@@ -382,7 +382,7 @@ fn facts_with(
         memory,
         vendor: None,
     });
-    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false } }
+    seq! { nodes::Facts { os, arch: "x86_64".into(), cpus: 32, memory: 128_000, gpus, permissions: Default::default(), grants: Default::default(), allocation: None, unconfined: vec![], user_setup: vec![], slots, gpu_slots, steady, fast_link, hostname: String::new(), os_only: false } }
 }
 #[allow(dead_code)]
 async fn join_machine(

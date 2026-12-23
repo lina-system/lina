@@ -136,10 +136,8 @@ impl Policy {
         let disk = host
             .disk(charges)
             .map(|(_, free)| free)
-            .unwrap_or_else(|err| {
-                eprintln!("lina-node: cannot measure work volume: {err}");
-                0
-            });
+            .inspect_err(|err| eprintln!("lina-node: cannot measure work volume: {err}"))
+            .ok();
         let mut budget = facts
             .memory
             .saturating_sub(self.host_mib)
@@ -179,7 +177,7 @@ impl Policy {
             .saturating_sub(self.host_mib)
             .saturating_sub(unrealized);
         let open = available.is_some()
-            && disk > 0
+            && disk.is_some_and(|free| free > 0)
             && self.cap.is_none_or(|cap| charges.len() < cap as usize);
         Live {
             warm: Vec::new(),
@@ -193,7 +191,7 @@ impl Policy {
             build_runs: builds,
             free_gpus: Vec::new(),
             unrealized_memory_mib: unrealized,
-            disk_mib: Some(disk),
+            disk_mib: disk,
             cap: self.cap,
             idle_memory_mib: Some(idle),
         }

@@ -1572,7 +1572,9 @@ async fn poll(
                 machine,
                 &poll.tools,
                 &poll.facts,
-                poll.live.is_none(),
+                poll.live
+                    .as_ref()
+                    .map(|live| serde_json::to_value(live).expect("a live report is JSON")),
                 !reports.has_report(machine),
             )
             .await?;

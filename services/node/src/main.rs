@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use lina_core::goals::contract::node_tools::{self, Mode};
-use lina_core::nodes::{Facts, Gpu, Os, Permissions as HostPermissions};
+use lina_core::nodes::{Allocation, Facts, Gpu, Grants, Os, Permissions as HostPermissions};
 use rustix::io::Errno;
 use rustix::process::{self, Pid};
 use serde::{Deserialize, Serialize};
@@ -179,6 +179,8 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         memory: sys(libc::_SC_PHYS_PAGES) * sys(libc::_SC_PAGESIZE) / (1024 * 1024),
         gpus: Vec::new(),
         permissions: HostPermissions::default(),
+        grants: Grants::default(),
+        allocation: None,
         unconfined: Vec::new(),
         user_setup: Vec::new(),
         slots,
@@ -617,7 +619,8 @@ impl Runner {
 
     async fn poll(&mut self) -> (Duration, Option<Uuid>) {
         self.sweep().await;
-        self.facts.permissions = upkeep::read_permissions().await;
+        self.facts.grants = upkeep::read_grants().await;
+        self.facts.permissions = self.facts.grants.held();
         let names_if = |pred: fn(&Kept) -> bool| -> Vec<String> {
             self.tools
                 .iter()
@@ -1017,7 +1020,7 @@ impl PollDriver for Runner {
                     pressure: Pressure::Backpressure,
                     build_runs: 0,
                     unrealized_memory_mib: 0,
-                    disk_mib: Some(0),
+                    disk_mib: None,
                     cap: policy.cap,
                     idle_memory_mib: None,
                 }
@@ -1725,13 +1728,20 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         warm,
         building: None,
         core: Arc::new(Core::new(&state.core, state.token)?),
-        facts: read_facts(
-            state.room,
-            state.gpu_slots,
-            state.steady,
-            state.fast_link,
-            state.os_only || options.os_only,
-        ),
+        facts: Facts {
+            allocation: Some(match (&container, &mac_account) {
+                (Some(_), _) => Allocation::ContainerSlots,
+                (None, Some(_)) => Allocation::AccountSlots,
+                (None, None) => Allocation::WholeDevice,
+            }),
+            ..read_facts(
+                state.room,
+                state.gpu_slots,
+                state.steady,
+                state.fast_link,
+                state.os_only || options.os_only,
+            )
+        },
         probed_gpus: Vec::new(),
         offered: state.gpus,
         limits: options.limits,
