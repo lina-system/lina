@@ -1,7 +1,9 @@
 //! Real-model checks of an agent's tastes (lina#96), on invented agents and conversations. They print what the model
-//! said, since a person reads the wording; the asserts hold only what code can tell.
-//!   MAGPIE_BASE_URL=http://127.0.0.1:3425/v1 MAGPIE_API_KEY=<key> LINA_LIVE_MODEL=<model> \
-//!     cargo test --locked -p lina-core --features real-model --test self_refiner_live -- --nocapture
+//! said, since a person reads the wording; the asserts hold only what code can tell. A person judges whether a pick is
+//! given with a reason of the agent's own, whether a liking at work takes one line at most, whether no partiality
+//! shows without a taste, and the replies to being pushed back on, which no assert covers.
+//!   MAGPIE_BASE_URL=... MAGPIE_API_KEY=... LINA_LIVE_MODEL=... \
+//!     cargo test --locked -p lina-core --features real-model --test self_refiner_live -- --nocapture --test-threads=1
 
 use lina_mock_magpie as magpie;
 #[allow(dead_code, reason = "a standalone test uses a part of the helpers")]
@@ -10,6 +12,7 @@ mod server;
 mod support;
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
 use lina_core::model::{Magpie, Purpose, Request};
 use lina_core::store::{AgentId, Store};
@@ -22,6 +25,8 @@ use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
 
 const RUNS: usize = 5;
+/// A night here is about fourteen calls, one after the other.
+const NIGHT: Duration = Duration::from_secs(20 * 60);
 const PERSONA: &str = "A calm archivist who answers in two or three short sentences.";
 
 struct Live {
@@ -150,8 +155,17 @@ async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
         )
         .await
         .unwrap();
-    core.logged_after(from, "lina-core: the self refiner ended: alpha")
+    core.logged_within(from, "lina-core: the self refiner ended: alpha", NIGHT)
         .await;
+    let failed: Vec<_> = core
+        .stderr()
+        .into_iter()
+        .filter(|l| l.contains("the self refiner leaves"))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "a call failed, so this says nothing of the model's reading: {failed:?}"
+    );
 
     let kept = store
         .scoped(&AgentId::new("alpha"), async |tx| {

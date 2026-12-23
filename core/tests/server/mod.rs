@@ -353,8 +353,15 @@ impl Core {
     /// work whose end the line tells.
     #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
     pub async fn logged_after(&self, from: usize, line: &str) {
+        self.logged_within(from, line, Duration::from_secs(60))
+            .await;
+    }
+
+    /// Like [`Core::logged_after`], for work that may take up to `limit`, such as calls to a real model.
+    #[allow(dead_code, reason = "only the tests that wait for a log line call it")]
+    pub async fn logged_within(&self, from: usize, line: &str, limit: Duration) {
         let mut lines = self.lines.clone();
-        let held = tokio::time::timeout(Duration::from_secs(60), async {
+        let held = tokio::time::timeout(limit, async {
             loop {
                 lines.borrow_and_update();
                 if self.stderr().iter().skip(from).any(|l| l.contains(line)) {
