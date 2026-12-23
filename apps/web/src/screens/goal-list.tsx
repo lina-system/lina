@@ -28,7 +28,7 @@ export function useGoalNavigation() {
   // Folding swaps the list for its strip, so the button that did it is redrawn there and takes the focus back.
   const top = useRef(0), refocus = useRef(false);
   // A side panel squeezes the list to its strip in a narrow window. The person can still unfold it until the panel closes.
-  const [held, setHeld] = useState(false);
+  const [held, setHeld] = useState(false), squeezed = useRef(false);
   const save = (patch: Partial<typeof defaults>) => {
     const next = { ...prefs, ...patch };
     writeJson("local", key, next); setPrefs(next);
@@ -40,8 +40,9 @@ export function useGoalNavigation() {
     if (agent) params.set("agent", agent);
     selectTab("home", `#/talk${params.size ? `?${params}` : ""}`);
   };
-  const setOpen = (open: boolean) => { refocus.current = true; setHeld(open); if (open !== prefs.open) save({ open }); };
-  return { prefs, save, open: prefs.open, setOpen, refocus, held, setHeld, owner, filter, solo, setSolo, fold, setFold, top };
+  // Folding a list that was unfolded in a squeeze only undoes that, so the kept choice stays.
+  const setOpen = (open: boolean) => { refocus.current = true; if (squeezed.current) setHeld(open); if (open !== prefs.open && (open || !squeezed.current)) save({ open }); };
+  return { prefs, save, open: prefs.open, setOpen, refocus, held, setHeld, squeezed, owner, filter, solo, setSolo, fold, setFold, top };
 }
 export const GoalNavigation = createContext<ReturnType<typeof useGoalNavigation> | null>(null);
 export const useGoals = () => useContext(GoalNavigation)!;

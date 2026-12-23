@@ -152,6 +152,42 @@ test("the goal list gives a side panel its room and takes it back when the panel
   await page.getByTestId("toggle-goals").click();
   await expect(list).toBeVisible();
   await expect(page.getByTestId("toggle-goals")).toBeFocused();
+  // Folding it again undoes only that: the list returns with the room.
+  await page.getByTestId("toggle-goals").click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("side-close").click();
+  await expect(list).toBeVisible();
+  // A fold and unfold with room to spare leaves nothing behind for the next panel.
+  await page.getByTestId("toggle-goals").click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("toggle-goals").click();
+  await expect(list).toBeVisible();
+  await page.getByTestId("talk-panel").click();
+  await expect(strip).toBeVisible();
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "aside");
+});
+
+test("a goal's detail beside its thread keeps 320 px", async ({ page }) => {
+  for (const width of [900, 1024, 1043, 1121]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo");
+    await page.getByTestId("thread-detail").click();
+    const detail = page.getByTestId("detail-pane");
+    await expect(detail).toBeVisible();
+    await expect.poll(async () => (await detail.boundingBox())!.width, { message: `${width}` }).toBeGreaterThanOrEqual(320);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${width}`).toBe(0);
+  }
+});
+
+test("the person's button opens their page after Settings was left open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1");
+  await page.getByTestId("nav-preferences").click();
+  await expect(page.getByTestId("screen-settings")).toBeVisible();
+  await page.getByTestId("nav-home").click();
+  await page.getByTestId("nav-settings").click();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
+  await expect(page.getByTestId("nav-settings")).toHaveAttribute("aria-current", "page");
 });
 
 test("a side panel keeps one element and one form once it opens", async ({ page }) => {

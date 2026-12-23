@@ -3,7 +3,7 @@
 .split[data-rail]:has(> .goal-list) { --goals: var(--list); grid-template-columns: var(--rail) var(--goals) minmax(0, 1fr); }
 @media (max-width: 1120px) { .split[data-rail]:has(> .goal-list) { --goals: var(--list-narrow); } }
 /* Past 1625 px the full list, a whole chat column and a side panel stand together. */
-@media (max-width: 1625px) { .split[data-rail]:is([data-beside], :has(.todo-panel)):has(> .goal-list:not(.is-folded)) { --goals: var(--list-beside); } }
+@media (max-width: 1625px) { .split[data-beside]:has(> .goal-list:not(.is-folded)) { --goals: var(--list-beside); } }
 .split[data-rail]:has(> .goal-list.is-folded) { --goals: var(--list-folded); }
 :is(.split, .stack)[data-rail]::before {
   --frame-edge: light-dark(var(--edge), color-mix(in srgb, var(--label) 22%, transparent));
@@ -137,7 +137,7 @@
 .goal-row:has(> [aria-current]) { color: var(--flat-ink); background: var(--flat-select); }
 .goal-row:has(> [aria-current]) button { color: inherit; }
 .goal-row > a[aria-current] > span { font-weight: var(--w-strong); }
-.goal-row > a[aria-current] > .state-pill:not([data-tone]) { background: var(--fill); color: inherit; }
+.goal-row > a[aria-current] > .state-pill:is(:not([data-tone]), [data-tone=wait]) { background: var(--fill); color: inherit; }
 .goal-row > button[aria-pressed=true], .goal-row:has(> [aria-current]) > button[aria-pressed=true] { color: var(--on-accent); background: var(--accent-fill); }
 /* Open related work marks the goals it links by their ink alone. */
 .goal-row[data-related]:not(:has(> [aria-current])) span { color: var(--accent); }
@@ -188,9 +188,8 @@
 .stack .goal-filters button { width: var(--touch-min); min-height: 48px; border-radius: var(--r-block); }
 .stack .goal-filters :is(.mark, .goal-everyone > .icon) { width: 30px; height: 30px; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .stack .goal-agent { padding: 0; }
-.stack .goal-list .goal-agent a { row-gap: 4px; }
 .stack .goal-branch { margin-top: 4px; padding-top: 0; }
-.stack .goal-list .goal-agent a { padding-block: 10px; }
+.stack .goal-list .goal-agent a { row-gap: 4px; padding-block: 10px; }
 .stack .goal-row a { min-height: 48px; padding: 13px 0 13px var(--row-start); }
 .stack .goal-row:has(> button:focus) a { padding-right: calc(var(--touch-min) + 2px); }
 .stack .goal-row > button { top: 2px; right: 0; width: var(--touch-min); }
