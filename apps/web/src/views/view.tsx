@@ -1,14 +1,19 @@
 // lina#25: one renderer for every view an agent makes. It knows the six kinds of part and nothing about any one kind of
 // work. A write shows only after the core confirms it; a refused write keeps what the person typed and shows the latest.
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskFile } from "../../../client/src/data/source";
 import { previewOf } from "../../../client/src/model/desk";
 import { Contents } from "../screens/desk-file";
-import { PreviewStatus } from "../screens/desk-media";
+import { PreviewStatus, readFailure, RetryPreview } from "../screens/desk-media";
 import { href, linkClick } from "../router";
-import { CheckIcon } from "../ui/icons";
+import { CheckIcon, PlusIcon } from "../ui/icons";
 import type { AccessIO } from "../../../client/src/views/access-model";
+import { HEAD_WORD, lacking, matching } from "../../../client/src/views/view-words";
+import { AudioTake, length } from "./view-audio";
+import { AgainIcon, AlertIcon, GoneIcon, ListIcon, LockIcon, PauseIcon, UnreadIcon, WaveIcon } from "./view-icons";
 import { Sharing, type Agent } from "./view-sharing";
+import "../ui/list-filters.css";
 import { SEP, VIEW_WORD, W } from "../../../client/src/words";
 import {
   choiceShape, confirmed, SINGLE_RECORD, fieldOf, hiddenSources, itemLabel, linkField, optionOf, partState, rowsOf, shown,
@@ -31,38 +36,63 @@ const STATE_WORD: Readonly<Record<"loading" | "no-access" | "missing" | "unsuppo
 /** `access` and `agents` come with an app that can let agents use a view's files (#26 v0.7). */
 export interface ViewHost extends ViewIO {
   file(ref: DeskRef): Promise<DeskFile>;
+  /** Who last changed a file and when, as the Desk's tree says; null while the tree is not read. */
+  about?(ref: DeskRef): string | null;
   watch?(listener: (urgent: boolean) => void): () => void;
   readonly access?: AccessIO;
   readonly agents?: readonly Agent[];
 }
+/** Parts that place their label themselves: beside the choice, and with the count over a list. */
+const OWN_LABEL: ReadonlySet<string> = new Set(["choice", "collection"]);
+/** Parts over the items of `of`: with no items they have nothing to draw, not even their label. */
+const OVER_ITEMS: ReadonlySet<string> = new Set(["preview", "choice", "memo"]);
 type Filter = { readonly key: string; readonly value: string } | null;
 
-export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
+/** A window's bar over the view: where it is, and the button that closes it. A phone has its own bar. */
+export interface ViewFrame { readonly place: (view: ViewRead | null) => string; readonly close: ComponentChildren }
+
+/** How much the first list or preview holds; nothing when it cannot be read. */
+function headLine(def: ViewDefinition, view: ViewRead): string {
+  const main = def.layout.find((p: LayoutPart) => p.kind === "preview" || p.kind === "collection") as LayoutPart | undefined, data = view.sources[(main?.kind === "preview" ? main.of : main?.source) ?? ""];
+  return [HEAD_WORD.kind, data?.state === "ok" ? (data.files ? HEAD_WORD.files : HEAD_WORD.records)(rowsOf(data).length) : null].filter(Boolean).join(SEP);
+}
+
+export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?: ViewFrame }) {
   const [view, setView] = useState<ViewRead | null>(null), [gone, setGone] = useState<string | null>(null);
+  const [unread, setUnread] = useState(false), shownOnce = useRef(false);
   const [filters, setFilters] = useState<Readonly<Record<string, Filter>>>({});
   const [current, setCurrent] = useState<Readonly<Record<string, string>>>({});
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
-  const sequence = useRef(0), reading = useRef(false);
+  const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
-  async function refresh(initial = false): Promise<ViewRead | null> {
+  async function refresh(): Promise<ViewRead | null> {
     const ticket = ++sequence.current;
     reading.current = true;
     const result = await io.open(id).catch(() => null);
     if (ticket !== sequence.current) return null;
     reading.current = false;
     if (!result?.ok) {
-      if (initial || (result && result.code !== "failed")) setGone(result?.code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
+      const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
+      setUnread(retry);
+      if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
     }
+    shownOnce.current = true;
+    setUnread(false);
     setGone(null);
     setView(result.view);
     return result.view;
   }
+  /** The retry button leaves with the failure it stood for, so the focus it held goes to the title. */
+  async function retry(e: { readonly currentTarget: HTMLElement }) {
+    const held = document.activeElement === e.currentTarget;
+    if (await refresh() && held && document.activeElement === document.body) title.current?.focus();
+  }
   useEffect(() => {
-    void refresh(true);
+    void refresh();
     let next = 0;
     const stop = io.watch?.(urgent => {
       if (!urgent && (reading.current || Date.now() < next)) return;
@@ -71,8 +101,16 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     });
     return () => { sequence.current++; stop?.(); };
   }, [id, io]);
-  if (gone) return <p class="empty" data-testid="view-gone">{gone}</p>;
-  if (!view) return <p class="empty">{W.loading}</p>;
+  if (gone || !view) {
+    const state = !gone && !unread ? <p class="empty">{W.loading}</p> : (
+      <div class="view-lost" role="status" data-testid={gone ? undefined : "view-unread"}>
+        <span class="view-lost-mark">{!gone ? <UnreadIcon /> : gone === VIEW_WORD.noAccess ? <LockIcon /> : <GoneIcon />}</span>
+        <p data-testid={gone ? "view-gone" : undefined}>{gone ?? W.readFailed()}</p>
+        {gone ? null : <button type="button" class="view-button" onClick={(e) => void retry(e)}><AgainIcon />{W.retry}</button>}
+      </div>
+    );
+    return frame ? <article class="detail view is-framed"><header class="view-head view-bar"><p class="view-place">{frame.place(null)}</p>{frame.close}</header>{state}</article> : state;
+  }
   const def = view.definition, hidden = hiddenSources(def);
   const setData = (name: string, data: SourceData) => setView((v) => (v ? { ...v, sources: { ...v.sources, [name]: data } } : v));
   const draft = (slot: string) => DRAFTS.get(`${id}/${slot}`);
@@ -119,19 +157,29 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
 
   const ctx: Ctx = { io, view, def, hidden, filters, current, busy, draft, setDraft, edit, setFilters, setCurrent };
   return (
-    <article class="detail view" data-testid="view">
-      <h2 class="view-title">{def.title}</h2>
-      <Originals ctx={{ def, hidden, view }} />
-      {io.access && io.agents ? <Sharing def={def} view={view} hidden={hidden} io={io.access} agents={io.agents} /> : null}
-      {def.layout.map((part) => {
-        const state = partState(part, view), notice = notices[part.id];
-        return (
-          <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
-            {state === "ready" || state === "empty" || state === "read-only" ? <Part part={part} state={state} ctx={ctx} /> : <p class="view-state">{STATE_WORD[state]}</p>}
-            {notice ? <p class="write-error" role="alert" data-testid="view-notice">{NOTICE_WORD[notice]}</p> : null}
-          </section>
-        );
-      })}
+    <article class={`detail view${frame ? " is-framed" : ""}`} data-testid="view">
+      <header class={`view-head${frame ? " view-bar" : ""}`}>
+        {frame ? <p class="view-place">{frame.place(view)}</p> : null}
+        <h2 class="view-title" ref={title} tabIndex={-1}>{def.title}</h2>
+        {frame ? <p class="view-meta">{headLine(def, view)}</p> : null}
+        {io.access && io.agents ? <Sharing def={def} view={view} hidden={hidden} io={io.access} agents={io.agents} /> : null}
+        {frame?.close}
+      </header>
+      <div class="view-body">
+        {unread ? <div class="view-banner" role="status" data-testid="view-unread"><AlertIcon /><span>{W.readFailed()}</span><button type="button" class="view-button is-quiet" onClick={(e) => void retry(e)}>{W.retry}</button></div> : null}
+        {def.layout.map((part: LayoutPart) => {
+          const state = partState(part, view), notice = notices[part.id], drawn = state === "ready" || state === "empty" || state === "read-only";
+          if (drawn && OVER_ITEMS.has(part.kind) && !rowsOf(view.sources[part.of ?? ""]).length) return null;
+          return (
+            <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
+              {part.label && !(drawn && OWN_LABEL.has(part.kind)) ? <h3 class="view-label">{part.label}</h3> : null}
+              {drawn ? <Part part={part} state={state} ctx={ctx} /> : <p class="view-state">{STATE_WORD[state]}</p>}
+              {notice ? <div class="view-banner" role="alert" data-testid="view-notice"><AlertIcon /><span>{NOTICE_WORD[notice]}</span></div> : null}
+            </section>
+          );
+        })}
+        <Originals ctx={{ def, hidden, view }} />
+      </div>
     </article>
   );
 }
@@ -160,19 +208,55 @@ function Part({ part, state, ctx }: { part: LayoutPart; state: PartState; ctx: C
 
 const label = (ctx: Ctx, source: string, row: Row) => itemLabel(ctx.def, ctx.hidden, source, row.id, ctx.view.sources[source]);
 
+type Sort = { readonly key: string; readonly by: 1 | -1 } | null;
+
 function Collection({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
+  const [sort, setSort] = useState<Sort>(null);
   const source = part.source ?? "", rows = rowsOf(ctx.view.sources[source]), cols = (part.fields ?? []).filter((f) => !part.hide?.includes(f.key)), filter = ctx.filters[part.id];
-  const visible = filter ? rows.filter((r) => r.values[filter.key] === filter.value) : rows;
-  if (!visible.length) return <p class="empty">{W.empty}</p>;
-  if (rows[0]?.file) return <ul class="rows view-rows">{visible.map((r) => <li key={r.id} class="row"><span class="title">{label(ctx, source, r)}</span></li>)}</ul>;
-  const cell = (r: Row, key: string) => { const f = fieldOf(ctx.def, source, key); return f?.type === "bool" ? (r.values[key] === true ? <CheckIcon /> : null) : shown(ctx.def, ctx.hidden, f, r.values[key], ctx.view.sources); };
+  const visible = filter ? rows.filter((r) => r.values[filter.key] === filter.value) : [...rows];
+  if (!visible.length) return <Nothing part={part} filter={rows.length ? filter : null} ctx={ctx} />;
+  const text = (r: Row, key: string) => shown(ctx.def, ctx.hidden, fieldOf(ctx.def, source, key), r.values[key], ctx.view.sources);
+  const cell = (r: Row, key: string) => (fieldOf(ctx.def, source, key)?.type === "bool" ? (r.values[key] === true ? <CheckIcon /> : null) : text(r, key));
+  if (sort) {
+    const { key, by } = sort, type = fieldOf(ctx.def, source, key)?.type;
+    const amount = (r: Row) => Number(r.values[key] ?? -Infinity); // Two rows without a number differ by NaN, which is no difference.
+    visible.sort((a, b) => by * (type === "bool" ? Number(a.values[key] === true) - Number(b.values[key] === true) : type === "number" ? amount(a) - amount(b) || 0 : text(a, key).localeCompare(text(b, key), "ko", { numeric: true })));
+  }
+  const numeric = new Set(cols.filter((c) => { const shownHere = visible.map((r) => text(r, c.key)).filter(Boolean); return shownHere.length > 0 && shownHere.every((v) => /^-?\d+(\.\d+)?$/.test(v)); }).map((c) => c.key));
+  const next = (key: string): Sort => (sort?.key !== key ? { key, by: 1 } : sort.by === 1 ? { key, by: -1 } : null);
   return (
-    <div class="md-table view-table"><table>
-      <thead><tr>{cols.map((c) => <th key={c.key}>{c.label}</th>)}</tr></thead>
-      <tbody>{visible.map((r) => <tr key={r.id}>{cols.map((c) => <td key={c.key}>{cell(r, c.key)}</td>)}</tr>)}</tbody>
-    </table></div>
+    <>
+      {part.label ? <h3 class="view-label">{part.label}<span>{visible.length}</span></h3> : null}
+      <div class="md-table view-table"><table>
+        <thead><tr>{cols.map((c) => {
+          const by = sort?.key === c.key ? sort.by : null;
+          return <th key={c.key} class={numeric.has(c.key) ? "is-number" : undefined} aria-sort={by === null ? undefined : by === 1 ? "ascending" : "descending"}><button type="button" onClick={() => setSort(next(c.key))}>{c.label}{by === null ? null : <span aria-hidden="true">{by === 1 ? "↑" : "↓"}</span>}</button></th>;
+        })}</tr></thead>
+        <tbody>{visible.map((r) => <tr key={r.id}>{cols.map((c) => <td key={c.key} class={numeric.has(c.key) ? "is-number" : undefined}>{cell(r, c.key)}</td>)}</tr>)}</tbody>
+      </table></div>
+    </>
   );
 }
+
+/** A list with nothing to show: what is absent, and the way on. A filter that hides every row is undone here; an empty
+ *  source points to the view's own form for it, when the person may add. */
+function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx: Ctx }) {
+  const source = part.source ?? "", name = filter ? shown(ctx.def, ctx.hidden, fieldOf(ctx.def, source, filter.key), filter.value) : part.label || undefined;
+  const form = ctx.def.layout.find((p: LayoutPart) => p.kind === "input" && p.source === source && partState(p, ctx.view) === "ready") as LayoutPart | undefined, first = form?.fields?.[0];
+  const tabs = ctx.def.layout.find((p: LayoutPart) => p.kind === "status" && p.filter && p.of === part.id);
+  const drawn = (e: MouseEvent, id: string | undefined) => [...((e.currentTarget as HTMLElement).closest(".view")?.querySelectorAll<HTMLElement>("[data-part]") ?? [])].find((el) => el.dataset.part === id);
+  // The button leaves with the empty list, so its focus goes to the tab it stands for: the first, which shows every row.
+  const showAll = (e: MouseEvent) => { drawn(e, tabs?.id)?.querySelector("button")?.focus(); ctx.setFilters((f) => ({ ...f, [part.id]: null })); };
+  return (
+    <div class="view-empty">
+      <span class="view-empty-mark"><ListIcon /></span>
+      <p>{lacking(filter && name ? matching(name) : name)}</p>
+      {filter ? <button type="button" class="view-button is-quiet" onClick={showAll}>{VIEW_WORD.all}</button>
+        : first ? <button type="button" class="view-button is-quiet" onClick={(e) => focusFirst(drawn(e, form?.id))}><PlusIcon />{first.label} {VIEW_WORD.add}</button> : null}
+    </div>
+  );
+}
+const focusFirst = (within: HTMLElement | undefined) => within?.querySelector<HTMLElement>("input, select")?.focus();
 
 function Status({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const source = part.source ?? "", key = part.key ?? "", field = fieldOf(ctx.def, source, key), rows = rowsOf(ctx.view.sources[source]), target = part.of ?? "";
@@ -181,10 +265,10 @@ function Status({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   if (!part.filter) return <p class="sub view-status">{values.map((o) => `${o.label} ${count(o.value)}`).join(SEP)}</p>;
   const now = ctx.filters[target]?.value ?? null;
   return (
-    <div class="view-chips" role="group">
+    <div class="underline-tabs view-filter" role="group" aria-label={part.label}>
       {[{ value: null, label: VIEW_WORD.all }, ...values].map((o) => (
-        <button key={o.value ?? ""} type="button" class="view-chip" aria-pressed={now === o.value} onClick={() => ctx.setFilters((f) => ({ ...f, [target]: o.value === null ? null : { key, value: o.value } }))}>
-          {o.label}{o.value === null ? null : <span class="count"> {count(o.value)}</span>}
+        <button key={o.value ?? ""} type="button" aria-pressed={now === o.value} onClick={() => ctx.setFilters((f) => ({ ...f, [target]: o.value === null ? null : { key, value: o.value } }))}>
+          {o.label} <span class="view-count">{o.value === null ? rows.length : count(o.value)}</span>
         </button>
       ))}
     </div>
@@ -212,7 +296,8 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
     void send(next);
   };
   return (
-    <div class="view-chips" role="group">
+    <div class="view-chips" role="group" aria-label={part.label}>
+      {part.label ? <span class="view-chips-label" aria-hidden="true">{part.label}</span> : null}
       {items.map((it) => {
         const on = saved.includes(it.id), waiting = attempt !== null && attempt.includes(it.id) !== on;
         return (
@@ -228,6 +313,7 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
   const values = ctx.draft(slot) ?? {}, fields = part.fields ?? [];
   const submit = async (e: Event) => {
     e.preventDefault();
+    if (!Object.values(values).some((v) => v.trim())) return focusFirst(e.currentTarget as HTMLFormElement);
     const typed: Record<string, unknown> = {};
     for (const { key } of fields) { const f = fieldOf(ctx.def, source, key), v = values[key]; if (v === undefined || v === "") continue; typed[key] = f?.type === "number" ? Number(v) : f?.type === "bool" ? v === "true" : v; }
     // What was typed while the save was on its way was not sent: only the values sent are cleared once saved.
@@ -248,7 +334,7 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
           </label>
         );
       })}
-      {readOnly ? null : <button type="submit" class="view-button" disabled={ctx.busy.has(slot) || !Object.values(values).some((v) => v.trim())} aria-busy={ctx.busy.has(slot) || undefined}>{VIEW_WORD.add}</button>}
+      {readOnly ? null : <button type="submit" class="view-button" disabled={ctx.busy.has(slot)} aria-busy={ctx.busy.has(slot) || undefined}><PlusIcon />{VIEW_WORD.add}</button>}
     </form>
   );
 }
@@ -266,21 +352,50 @@ function Memo({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; ct
   );
 }
 
+const fileName = (file: DeskRef) => file.path.slice(file.path.lastIndexOf("/") + 1);
+type Heard = { readonly duration: number | null; readonly playing: boolean };
+
 function Preview({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
-  const of = part.of ?? "", items = rowsOf(ctx.view.sources[of]), now = ctx.current[of] ?? null, row = items.find((i) => i.id === now);
+  const of = part.of ?? "", items = rowsOf(ctx.view.sources[of]), now = ctx.current[of] ?? null, row = items.find((i) => i.id === now), hidden = ctx.hidden.has(of);
+  const [heard, setHeard] = useState<Readonly<Record<string, Heard>>>({});
+  const pick = (id: string) => ctx.setCurrent((c) => ({ ...c, [of]: id }));
+  const about = (it: Row) => (hidden || !it.file ? null : ctx.io.about?.(it.file) ?? null);
+  const file = row?.file ? <FileShown key={row.id} file={row.file} name={label(ctx, of, row)} about={about(row)} io={ctx.io} onRead={(h) => setHeard((all) => ({ ...all, [row.id]: h }))} /> : null;
+  // Rows say who made a take and when, which a view that hides its files' names must not.
+  const listed = !hidden && items.length > 0 && items.every((it) => it.file && previewOf(fileName(it.file)) === "audio");
   return (
     <div class="view-preview">
-      <div class="view-tabs" role="tablist">{items.map((it) => <button key={it.id} type="button" role="tab" class="view-tab" aria-selected={it.id === now} disabled={it.file?.version === null} onClick={() => ctx.setCurrent((c) => ({ ...c, [of]: it.id }))}>{label(ctx, of, it)}</button>)}</div>
-      {row?.file ? <FileShown key={row.id} file={row.file} name={label(ctx, of, row)} io={ctx.io} /> : null}
+      <div class="view-tabs" role="tablist" aria-label={part.label}>{items.map((it) => <button key={it.id} type="button" role="tab" class="view-tab" aria-selected={it.id === now} disabled={it.file?.version === null} onClick={() => pick(it.id)}>{label(ctx, of, it)}</button>)}</div>
+      {listed ? (
+        <div class="view-takes">
+          <ol>{items.map((it, i) => {
+            const known = heard[it.id], gone = it.file?.version === null, sub = gone ? VIEW_WORD.gone : about(it);
+            return (
+              <li key={it.id}><button type="button" class="view-take" aria-current={it.id === now ? "true" : undefined} disabled={gone} onClick={() => pick(it.id)}>
+                <span class="view-take-mark">{it.id !== now ? i + 1 : known?.playing ? <WaveIcon /> : <PauseIcon />}</span>
+                <span class="view-take-name"><span>{label(ctx, of, it)}</span>{sub ? <small>{sub}</small> : null}</span>
+                {known?.duration ? <span class="view-take-time">{length(known.duration)}</span> : null}
+              </button></li>
+            );
+          })}</ol>
+          {file}
+        </div>
+      ) : file}
     </div>
   );
 }
 
-function FileShown({ file, name, io }: { file: DeskRef; name: string; io: ViewHost }) {
-  const [got, setGot] = useState<DeskFile | null>(null), kind = previewOf(file.path.slice(file.path.lastIndexOf("/") + 1));
-  useEffect(() => { let live = true; void io.file(file).then((f) => live && setGot(f), () => live && setGot({ ok: false, status: 0 })); return () => { live = false; }; }, [file.repo, file.path]);
+function FileShown({ file, name, about, io, onRead }: { file: DeskRef; name: string; about: string | null; io: ViewHost; onRead: (now: Heard) => void }) {
+  const [got, setGot] = useState<DeskFile | null>(null), [attempt, setAttempt] = useState(0), kind = previewOf(fileName(file));
+  useEffect(() => { let live = true; setGot(null); void io.file(file).then((f) => live && setGot(f), () => live && setGot({ ok: false, status: 0 })); return () => { live = false; }; }, [file.repo, file.path, attempt]);
   const content = got?.ok ? (got.kind === "bytes" ? got.blob : got.url) : null;
-  return <>{!got || !got.ok ? <PreviewStatus state={!got ? "loading" : "failed"} /> : null}{got?.ok && kind && content !== null ? <Contents preview={kind} name={name} content={content} size={got.size} /> : null}</>;
+  return (
+    <RetryPreview.Provider value={() => setAttempt((n) => n + 1)}>
+      {!got ? <PreviewStatus state="loading" /> : !got.ok ? <PreviewStatus state={readFailure(got)} />
+        : !kind ? <p class="empty">{W.unsupportedPreview}</p> : content === null ? <PreviewStatus state="no-url" />
+        : kind === "audio" ? <AudioTake content={content} name={name} about={about} onRead={onRead} /> : <Contents preview={kind} name={name} content={content} size={got.size} />}
+    </RetryPreview.Provider>
+  );
 }
 
 /** The Desk files a view reads, to open as they are. Files whose names the view hides are left out, or this would name them. */
