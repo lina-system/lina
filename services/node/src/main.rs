@@ -187,6 +187,7 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         fast_link,
         hostname: hostname(),
         os_only,
+        beside_server: false,
     }
 }
 
@@ -1023,6 +1024,7 @@ impl PollDriver for Runner {
                 }
             })
             .into();
+            self.facts.beside_server = self.pressure.beside_server();
             if has_blocking_reclaim_hold(&self.reclaiming_holds) {
                 if let Some(live) = &mut self.live {
                     live.pressure = Pressure::Backpressure;

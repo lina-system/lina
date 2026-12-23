@@ -10,6 +10,10 @@ fn output(program: &str, args: &[&str]) -> Option<String> {
         .flatten()
 }
 
+pub(super) fn beside_server() -> bool {
+    std::env::var_os("HOME").is_some_and(|h| std::path::Path::new(&h).join("lina-server").is_dir())
+}
+
 pub(super) fn sample(policy: &mut Policy) -> Option<Signal> {
     let level = output(
         "/usr/sbin/sysctl",
@@ -18,9 +22,7 @@ pub(super) fn sample(policy: &mut Policy) -> Option<Signal> {
     .trim()
     .parse()
     .ok()?;
-    let idle = if std::env::var_os("HOME")
-        .is_some_and(|h| std::path::Path::new(&h).join("lina-server").is_dir())
-    {
+    let idle = if beside_server() {
         policy.role_mib = policy.role_mib.saturating_add(2048);
         let text = output("/usr/sbin/ioreg", &["-c", "IOHIDSystem", "-r", "-d", "1"])?;
         text.lines()
