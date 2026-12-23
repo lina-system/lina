@@ -29,9 +29,12 @@ describe("reading a view", () => {
     expect(within(part("queue")).getByText("Lease")).toBeTruthy();
     offline = false;
     core.other(QUEUE.id, "items", { add: { values: { title: "Invoice" } } });
-    fireEvent.click(within(said).getByRole("button", { name: W.retry }));
+    const retry = within(said).getByRole("button", { name: W.retry });
+    retry.focus();
+    fireEvent.click(retry);
     await waitFor(() => expect(within(part("queue")).getByText("Invoice")).toBeTruthy());
     expect(screen.queryByTestId("view-unread")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: QUEUE.title })));
   });
 
   test("a first read that fails offers a retry, and a view that is not there does not", async () => {
@@ -41,8 +44,10 @@ describe("reading a view", () => {
     const retry = await screen.findByRole("button", { name: W.retry });
     expect(screen.queryByTestId("view-gone")).toBeNull();
     offline = false;
+    retry.focus();
     fireEvent.click(retry);
-    await screen.findByRole("heading", { name: QUEUE.title });
+    const title = await screen.findByRole("heading", { name: QUEUE.title });
+    await waitFor(() => expect(document.activeElement).toBe(title));
     cleanup();
     render(<ViewScreen id="view_000000000000" io={host(core)} />);
     expect((await screen.findByTestId("view-gone")).textContent).toBe(VIEW_WORD.gone);
@@ -101,8 +106,11 @@ describe("a list and its form", () => {
     await open(QUEUE, host(core));
     fireEvent.click(within(part("by_state")).getByRole("button", { name: /^Reviewed/ }));
     expect(within(part("queue")).getByText(/^Reviewed /)).toBeTruthy();
-    fireEvent.click(within(part("queue")).getByRole("button", { name: VIEW_WORD.all }));
+    const undo = within(part("queue")).getByRole("button", { name: VIEW_WORD.all });
+    undo.focus();
+    fireEvent.click(undo);
     expect(within(part("queue")).getByText("Lease")).toBeTruthy();
+    expect(document.activeElement).toBe(within(part("by_state")).getByRole("button", { pressed: true }));
   });
 
   test("a column sorts up, then down, then back to the order kept, and writes nothing", async () => {
