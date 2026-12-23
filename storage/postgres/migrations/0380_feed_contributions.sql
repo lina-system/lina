@@ -3,11 +3,15 @@
 -- that turn and the exact passage it rests on. memory.feed_contribute is the only writer and checks the citation against
 -- the stored page. Deleting the source or the span deletes the row. No existing row is changed.
 -- Rollback:
+--   DROP TRIGGER withdraw_unread_contributions ON talk.messages;
+--   DROP FUNCTION memory.withdraw_unread_contributions();
 --   DROP FUNCTION memory.feed_withdraw(bigint), memory.feed_owner_contributions(bigint, integer),
 --       memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text);
 --   DROP TABLE memory.feed_contributions;
---   DROP FUNCTION memory.feed_page_read(uuid, text, text), talk.web_page_read(uuid, bigint, bigint);
---   DROP FUNCTION memory.feed_outside(text), memory.feed_names(text), memory.feed_figures(text), memory.feed_plain(text);
+--   DROP FUNCTION memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint);
+--   DROP FUNCTION talk.web_page_read(uuid, bigint, bigint);
+--   DROP FUNCTION memory.feed_address(text), memory.feed_headings(text), memory.feed_names(text),
+--       memory.feed_figures(text), memory.feed_plain(text);
 
 CREATE TABLE memory.feed_contributions (
     contribution_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -55,20 +59,45 @@ CREATE FUNCTION memory.feed_plain(body text) RETURNS text
     SELECT btrim(regexp_replace(translate(lower(normalize(body, NFKC)), '‘’“”', '''''""'), '\s+', ' ', 'g'));
 $$;
 
--- The numbers and dates of *body*. A day of a month is ~month-day~ and its month ~month-0~, whether it is written
--- 2027-03-05, 5 March, March 5th or 3월 5일; 55,000 is 55000. Other numbers stay as written, without leading zeros.
+-- The numbers, dates and times of *body*. A day of a month is ~month-day~ and its month ~month-0~, whether it is written
+-- 2027-03-05, 5 March, March 5th or 3월 5일, and a range of days gives its first and last. A year written with a date is
+-- also ~month-0-year~. 7 pm and 오후 7시 are 19:00, noon is 12:00 and 55,000 is 55000. Other numbers stay as written,
+-- without leading zeros.
 CREATE FUNCTION memory.feed_figures(body text) RETURNS text[]
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     months constant text[] := ARRAY['jan(?:uary)?', 'feb(?:ruary)?', 'mar(?:ch)?', 'apr(?:il)?', 'may', 'june?',
         'july?', 'aug(?:ust)?', 'sep(?:t(?:ember)?)?', 'oct(?:ober)?', 'nov(?:ember)?', 'dec(?:ember)?'];
+    a_month constant text := '(' || array_to_string(months, '|') || ')\M';
+    until constant text := '\s*(?:[-–—~〜]|\mto\M|\mthrough\M|\muntil\M)\s*';
+    -- After a day: its weekday in brackets, then the sign of a range.
+    bis constant text := '(?:\s*\([^)]{1,4}\))?\s*(?:[-–—~〜]|부터)\s*';
     t text := lower(normalize(body, NFKC));
     dated text;
 BEGIN
     t := regexp_replace(t, '(\d),(?=\d{3}(?:\D|$))', '\1', 'g');
     t := regexp_replace(t, '(\d)(?:st|nd|rd|th)\M', '\1', 'g');
+
+    -- A time becomes ~p7:30~, with a or p for the half of the day, or ~h19:30~.
+    t := regexp_replace(t, '(?<![\d:.])0?(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])(?:m|\.m\.?)(?!\w)', ' ~\3\1:\2~ ', 'g');
+    t := regexp_replace(t, '오전\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?:\s*([0-5]?\d)\s*분)?)', ' ~a\1:\2\3~ ', 'g');
+    t := regexp_replace(t, '오후\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?:\s*([0-5]?\d)\s*분)?)', ' ~p\1:\2\3~ ', 'g');
+    t := regexp_replace(t, '(?<!\d)(1[3-9]|2[0-3])\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?', ' ~h\1:\2~ ', 'g');
+    t := regexp_replace(t, '\mnoon\M|정오', ' 12:00 ', 'g');
+    t := regexp_replace(t, '\mmidnight\M|자정', ' 0:00 ', 'g');
+
+    -- The last day of a range gets the month, and the year, that its first day names.
+    t := regexp_replace(t, '\m' || a_month || '\.?\s+(\d{1,2})' || until || '(\d{1,2})(?!\d|[:.]\d|\s+(?:of\s+)?'
+                           || a_month || ')', '\1 \2 ~ \1 \3', 'g');
+    t := regexp_replace(t, '(?<![\d:.~/-])(\d{1,2})' || until || '(\d{1,2})\s+(?:of\s+)?' || a_month,
+                        '\1 \3 ~ \2 \3', 'g');
+    t := regexp_replace(t, '(\d{1,2})\s*[월月]\s*(\d{1,2})\s*[일日]?' || bis || '(\d{1,2})\s*[일日](?![간間])',
+                        '\1월 \2일 ~ \1월 \3일', 'g');
+    t := regexp_replace(t, '(?<!\d)(\d{4})\s*([./-])\s*(\d{1,2})\s*\2\s*(\d{1,2})\.?' || bis
+                           || '(\d{1,2})\s*\2\s*(\d{1,2})(?!\d)', '\1.\3.\4 ~ \1.\5.\6', 'g');
+
     t := regexp_replace(t, '(?<!\d)(\d{4})\s*[-./년年]\s*0?(\d{1,2})\s*[-./월月]\s*0?(\d{1,2})(?!\d)',
-                        ' \1 ~\2-\3~ ~\2-0~ ', 'g');
+                        ' \1 ~\2-\3~ ~\2-0~ ~\2-0-\1~ ', 'g');
     t := regexp_replace(t, '(?<!\d)0?(\d{1,2})\s*[월月]\s*0?(\d{1,2})\s*[일日]', ' ~\1-\2~ ~\1-0~ ', 'g');
     t := regexp_replace(t, '(?<!\d)0?(\d{1,2})\s*[월月](?![요曜])', ' ~\1-0~ ', 'g');
     FOR i IN 1..12 LOOP
@@ -77,8 +106,15 @@ BEGIN
         t := regexp_replace(t, '\m' || months[i] || '\M\.?\s+0?(\d{1,2})(?!\d|:\d)', dated, 'g');
         t := regexp_replace(t, '\m' || months[i] || '\M\.?,?\s+(\d{4})(?!\d)', ' ~' || i || '-0~ \1 ', 'g');
     END LOOP;
-    RETURN coalesce((SELECT array_agg(DISTINCT regexp_replace(f.m[1], '^0+(?=\d)', ''))
-                     FROM regexp_matches(t, '(~\d+-\d+~|\d+(?:[.:]\d+)*)', 'g') AS f(m)), '{}');
+    t := regexp_replace(t, '~(\d+)-0~\s*,?\s*(\d{4})(?!\d)', '~\1-0~ \2 ~\1-0-\2~', 'g');
+    t := regexp_replace(t, '(?<!\d)(\d{4})\s*[년年]\s*~(\d+)-0~', '\1 ~\2-0~ ~\2-0-\1~', 'g');
+
+    RETURN coalesce((
+        SELECT array_agg(DISTINCT CASE
+            WHEN f.m[2] IS NULL THEN regexp_replace(f.m[1], '^0+(?=\d)', '')
+            ELSE CASE f.m[2] WHEN 'h' THEN f.m[3]::integer WHEN 'p' THEN f.m[3]::integer % 12 + 12
+                             ELSE f.m[3]::integer % 12 END || ':' || lpad(f.m[4], 2, '0') END)
+        FROM regexp_matches(t, '(~\d+-\d+(?:-\d+)?~|~([aph])(\d+):(\d*)~|\d+(?:[.:]\d+)*)', 'g') AS f(m)), '{}');
 END $$;
 
 -- The names *body* puts in quotation marks.
@@ -90,40 +126,63 @@ CREATE FUNCTION memory.feed_names(body text) RETURNS text[]
     CROSS JOIN LATERAL (SELECT memory.feed_plain(array_to_string(f.m, '')) AS name) AS n;
 $$;
 
--- Whether *address* is one page on a public host name. Addresses of this machine, of a private network and of a tailnet,
--- where LINA serves its own screens, are not outside.
-CREATE FUNCTION memory.feed_outside(address text) RETURNS boolean
+-- The headings that text following *above* stands under.
+CREATE FUNCTION memory.feed_headings(above text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT coalesce(
-        h.host LIKE '%.%'
-            AND h.host !~ '(?:^|\.)(?:0x[0-9a-f]*|[0-9]+)$'
-            AND h.host !~ '(?:^|\.)(?:localhost|local|localdomain|internal|intranet|lan|home|corp|home\.arpa|ts\.net)$',
-        false)
-    FROM (SELECT lower(rtrim(substring(address FROM
-              '^[Hh][Tt][Tt][Pp][Ss]?://([^][/?#:@\s]+)(?::\d+)?(?:[/?#]\S*)?$'), '.')) AS host) AS h;
+    SELECT string_agg(h.words, E'\n' ORDER BY h.n)
+    FROM (SELECT f.n, f.m[2] AS words, char_length(f.m[1]) AS level,
+              min(char_length(f.m[1])) OVER (ORDER BY f.n DESC
+                                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS below
+          FROM regexp_matches(above, '(?:^|\n) {0,3}(#{1,6})[ \t]+([^\n]+)', 'g') WITH ORDINALITY AS f(m, n)) AS h
+    WHERE h.level < coalesce(h.below, 7);
 $$;
 
--- Whether the runtime's own web reader brought *p_source*, kept with *p_message*. An MCP answer is kept as a web page too,
--- at an address its caller wrote. A page `read` brings again in the turn stays with its first message.
-CREATE FUNCTION talk.web_page_read(p_turn uuid, p_message bigint, p_source bigint) RETURNS boolean
+-- An address as one page is told from another: without its fragment, a slash at the end and the port its scheme
+-- implies, and with the scheme and host in lower case.
+CREATE FUNCTION memory.feed_address(address text) RETURNS text
+    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT rtrim(regexp_replace(lower(p.host), '^(http://.*):80$|^(https://.*):443$', '\1\2')
+                 || substr(p.page, char_length(p.host) + 1), '/')
+    FROM (SELECT a.page, coalesce(substring(a.page FROM '^[^:/?]+://[^/?]*'), '') AS host
+          FROM (SELECT split_part(address, '#', 1) AS page) AS a) AS p;
+$$;
+
+-- What is known of *p_source*, kept with *p_message*: whether that message stands, whether the runtime's own web reader
+-- brought the page, and the address it was at if a redirect led there. An MCP answer is kept as a web page too, at an
+-- address its caller wrote. A page `read` brings again in the turn stays with its first message.
+CREATE FUNCTION talk.web_page_read(p_turn uuid, p_message bigint, p_source bigint)
+    RETURNS TABLE (standing boolean, vouched boolean, landed text)
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT EXISTS (
-        SELECT FROM talk.messages AS m
-        WHERE m.turn_id = p_turn AND m.role = 'tool' AND m.tool_name = 'read' AND m.forgotten_at IS NULL
-            AND (m.message_id = p_message OR m.native -> 'repeated_sources' @> to_jsonb(p_source)));
+    SELECT coalesce(bool_or(m.message_id = p_message), false), coalesce(bool_or(m.tool_name = 'read'), false),
+        max(m.native #>> '{found,pages,0,url}') FILTER (WHERE m.tool_name = 'read')
+    FROM talk.messages AS m
+    WHERE m.turn_id = p_turn AND m.role = 'tool' AND m.forgotten_at IS NULL
+        AND (m.message_id = p_message
+             OR (m.tool_name = 'read' AND m.native -> 'repeated_sources' @> to_jsonb(p_source)));
 $$;
 
--- The caller's source of *p_turn* at an address. Of several, one the web reader brought, then one that holds the
--- passage, then the latest.
+-- The caller's source of *p_turn* at an address, the one asked for or the one a redirect led to. Of several, one the web
+-- reader brought, then one that holds the passage, then the latest.
 CREATE FUNCTION memory.feed_page_read(p_turn uuid, p_page text, p_passage text) RETURNS bigint
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT s.source_id
     FROM memory.sources AS s
+    CROSS JOIN LATERAL talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r
     WHERE s.turn_id = p_turn AND s.agent_id = public.lina_current_agent() AND s.holder = public.lina_current_person()
-        AND rtrim(split_part(s.origin, '#', 1), '/') = rtrim(split_part(p_page, '#', 1), '/')
-    ORDER BY talk.web_page_read(s.turn_id, s.message_id, s.source_id) DESC,
-        coalesce(strpos(s.body, p_passage) > 0, false) DESC, s.source_id DESC
+        AND memory.feed_address(p_page) IN (memory.feed_address(s.origin), memory.feed_address(r.landed))
+    ORDER BY r.vouched DESC, coalesce(strpos(s.body, p_passage) > 0, false) DESC, s.source_id DESC
     LIMIT 1;
+$$;
+
+-- The address the caller's source of *p_turn* was asked for at, and the one a redirect led to. The core parses both and
+-- refuses a host of this machine or its private network before it calls memory.feed_contribute.
+CREATE FUNCTION memory.feed_page_addresses(p_turn uuid, p_source bigint) RETURNS text[]
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT array_remove(ARRAY[s.origin, r.landed], NULL)
+    FROM memory.sources AS s
+    CROSS JOIN LATERAL talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r
+    WHERE s.source_id = p_source AND s.turn_id = p_turn AND s.agent_id = public.lina_current_agent()
+        AND s.holder = public.lina_current_person();
 $$;
 
 -- Records what the calling agent proposes from *p_source*, a page it read in *p_turn*. The outcome is added, repeated or
@@ -146,12 +205,14 @@ DECLARE
     v_agent text := public.lina_current_agent();
     v_person text := public.lina_current_person();
     held record;
+    page record;
     v_link text;
     v_at integer;
     v_span bigint;
     v_key text;
     v_known text[];
     v_said text;
+    v_figures text[];
     v_missing text[];
     made record;
 BEGIN
@@ -170,6 +231,8 @@ BEGIN
         RETURN;
     END IF;
 
+    -- Every way of forgetting the page locks the source, so this lock is enough. One on its message as well would wait
+    -- for a talk.forget_message that waits for the source.
     SELECT s.* INTO held
     FROM memory.sources AS s
     WHERE s.source_id = p_source AND s.turn_id = p_turn AND s.agent_id = v_agent AND s.holder = v_person
@@ -178,15 +241,12 @@ BEGIN
         RETURN QUERY SELECT 'unknown_source'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF held.kind <> 'web_page' OR NOT memory.feed_outside(held.origin) THEN
-        RETURN QUERY SELECT 'not_outside'::text, NULL::bigint, NULL::text;
-        RETURN;
-    END IF;
-    IF NOT memory.source_is_live(held.source_id) THEN
+    SELECT r.* INTO page FROM talk.web_page_read(held.turn_id, held.message_id, held.source_id) AS r;
+    IF held.kind = 'web_page' AND NOT page.standing THEN
         RETURN QUERY SELECT 'source_gone'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF NOT talk.web_page_read(held.turn_id, held.message_id, held.source_id) THEN
+    IF held.kind <> 'web_page' OR NOT page.vouched THEN
         RETURN QUERY SELECT 'not_outside'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -205,18 +265,25 @@ BEGIN
     END IF;
 
     v_link := coalesce(p_link, held.origin);
-    IF NOT memory.feed_outside(v_link)
-       OR (v_link <> held.origin
-           AND held.body !~ (regexp_replace(v_link, '([][(){}.*+?^$|\\])', '\\\1', 'g') || '[.,]?(?:$|[]\s<>"'')])')) THEN
+    IF v_link <> held.origin
+       AND held.body !~ (regexp_replace(v_link, '([][(){}.*+?^$|\\])', '\\\1', 'g') || '[.,]?(?:$|[]\s<>"'')])') THEN
         RETURN QUERY SELECT 'unsupported_link'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF strpos(memory.feed_plain(held.body), memory.feed_plain(p_event)) = 0 THEN
+    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) = 0
+       AND coalesce(strpos(memory.feed_plain(memory.feed_headings(left(held.body, v_at - 1))),
+                           memory.feed_plain(p_event)), 0) = 0 THEN
         RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
 
-    v_known := memory.feed_figures(p_passage) || memory.feed_figures(p_event);
+    -- "7 pm" also supports a plain "7".
+    v_known := memory.feed_figures(p_passage) || ARRAY(
+        SELECT regexp_replace(c.clock, '^0(?=\d)', '')
+        FROM regexp_matches(memory.feed_plain(p_passage),
+            '(\d{1,2}(?::\d{2})?)\s*[ap]\.?m|오[전후]\s*(\d{1,2}(?::\d{2})?)(?:\s*시\s*(\d{1,2})\s*분)?', 'g') AS h(m)
+        CROSS JOIN LATERAL unnest(h.m) AS c(clock)
+        WHERE c.clock IS NOT NULL);
     IF p_event_on IS NOT NULL
        AND (('~' || extract(month FROM p_event_on) || '-' || extract(day FROM p_event_on) || '~') <> ALL (v_known)
             OR held.body !~ ('(?:^|\D)' || extract(year FROM p_event_on) || '(?:\D|$)')) THEN
@@ -224,12 +291,19 @@ BEGIN
         RETURN;
     END IF;
     v_said := p_title || E'\n' || p_summary;
+    v_figures := memory.feed_figures(v_said);
     SELECT array_agg(m.missing ORDER BY m.missing) INTO v_missing
     FROM (
         SELECT CASE WHEN f.figure LIKE '~%-0~' THEN 'month ' || split_part(btrim(f.figure, '~'), '-', 1)
                     ELSE btrim(f.figure, '~') END AS missing
-        FROM unnest(memory.feed_figures(v_said)) AS f(figure)
-        WHERE f.figure <> ALL (v_known)
+        FROM unnest(v_figures) AS f(figure)
+        WHERE f.figure <> ALL (v_known) AND f.figure !~ '^~\d+-0-'
+            -- A date of the passage that has no year may get one the page names.
+            AND NOT (EXISTS (SELECT FROM unnest(v_figures) AS d(dated)
+                             WHERE d.dated ~ ('^~\d+-0-' || f.figure || '~$')
+                                 AND '~' || split_part(btrim(d.dated, '~'), '-', 1) || '-0~' = ANY (v_known))
+                     AND NOT EXISTS (SELECT FROM unnest(v_known) AS k(dated) WHERE k.dated ~ '^~\d+-0-')
+                     AND held.body ~ ('(?:^|\D)' || f.figure || '(?:\D|$)'))
         UNION
         SELECT n.name
         FROM unnest(memory.feed_names(v_said)) AS n(name)
@@ -240,7 +314,7 @@ BEGIN
         RETURN;
     END IF;
 
-    v_key := encode(sha256(convert_to(jsonb_build_array(held.origin, memory.feed_plain(p_event),
+    v_key := encode(sha256(convert_to(jsonb_build_array(memory.feed_address(held.origin), memory.feed_plain(p_event),
                                                         memory.feed_plain(p_passage))::text, 'UTF8')), 'hex');
     v_span := memory.add_span(held.source_id, v_at - 1, v_at - 1 + char_length(p_passage));
     IF v_span IS NULL THEN
@@ -303,10 +377,31 @@ BEGIN
     RETURN FOUND;
 END $$;
 
+-- Forgetting a `read` message removes what rested on it alone: a page an MCP answer brought first stays with that answer.
+CREATE FUNCTION memory.withdraw_unread_contributions() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    -- Waits for a proposal under way, so that the DELETE sees its row.
+    PERFORM FROM memory.sources AS s
+    WHERE s.turn_id = OLD.turn_id AND OLD.native -> 'repeated_sources' @> to_jsonb(s.source_id)
+    ORDER BY s.source_id
+    FOR UPDATE;
+    DELETE FROM memory.feed_contributions AS f
+    USING memory.sources AS s
+    WHERE s.source_id = f.source_id AND s.turn_id = OLD.turn_id
+        AND NOT (SELECT r.vouched FROM talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r);
+    RETURN NULL;
+END $$;
+CREATE TRIGGER withdraw_unread_contributions AFTER UPDATE OF forgotten_at ON talk.messages
+    FOR EACH ROW WHEN (OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL AND OLD.native ? 'repeated_sources')
+    EXECUTE FUNCTION memory.withdraw_unread_contributions();
+
 REVOKE ALL ON FUNCTION memory.feed_plain(text), memory.feed_figures(text), memory.feed_names(text),
-    memory.feed_outside(text), talk.web_page_read(uuid, bigint, bigint), memory.feed_page_read(uuid, text, text),
+    memory.feed_headings(text), memory.feed_address(text), talk.web_page_read(uuid, bigint, bigint),
+    memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint),
+    memory.withdraw_unread_contributions(),
     memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text),
     memory.feed_owner_contributions(bigint, integer), memory.feed_withdraw(bigint) FROM PUBLIC, lina_app;
-GRANT EXECUTE ON FUNCTION memory.feed_page_read(uuid, text, text),
+GRANT EXECUTE ON FUNCTION memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint),
     memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text),
     memory.feed_owner_contributions(bigint, integer), memory.feed_withdraw(bigint) TO lina_app;

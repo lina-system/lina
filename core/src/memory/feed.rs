@@ -3,13 +3,24 @@
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use url::{Host, Url};
 use uuid::Uuid;
 
-use crate::permissions::redact;
+use crate::permissions::{policy, redact};
 use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
     FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8::text::date, $9, $10)";
+/// Names `policy::private_host` leaves to DNS: a tailnet, where LINA serves its own screens, and those a home or office
+/// network gives out.
+const INSIDE: [&str; 6] = [
+    ".ts.net",
+    ".localdomain",
+    ".intranet",
+    ".lan",
+    ".home",
+    ".corp",
+];
 const OWNER_LIST: &str =
     "SELECT contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
         event, change, summary, reason, event_on::text, published_on::text,
@@ -77,7 +88,9 @@ pub enum Error {
     PassageForgotten,
     #[error("the link is neither the page's address nor a public link written out on the page")]
     UnsupportedLink,
-    #[error("the event is not named on the page; write its name as the page does")]
+    #[error(
+        "neither the passage nor a heading above it names the event; write its name as the page does, or quote a passage that names it"
+    )]
     UnsupportedEvent,
     #[error(
         "the passage does not name this day, or the page does not name its year; leave event_on out if it is not stated"
@@ -101,7 +114,23 @@ impl From<tokio_postgres::Error> for Error {
     }
 }
 
-/// The source the calling agent's *turn* read at the address *page*.
+/// Whether *address* is one page on a public host name. It is judged as a reader parses it, so another spelling of an
+/// inside address is inside too.
+fn outside(address: &str) -> bool {
+    !address.contains(char::is_whitespace)
+        && Url::parse(address).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.host().is_some_and(|host| {
+                    !policy::private_host(&host)
+                        && matches!(host, Host::Domain(name)
+                            if !INSIDE.iter().any(|end| name.trim_end_matches('.').ends_with(end)))
+                })
+        })
+}
+
+/// The source the calling agent's *turn* read at the address *page*: the one it asked for, or the one a redirect led to.
 pub async fn page_read(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -135,6 +164,23 @@ pub async fn contribute(
         .any(|text| redact::stored(text) != text)
     {
         return Err(Error::Secret);
+    }
+    let addresses: Option<Vec<String>> = tx
+        .query_one(
+            "SELECT memory.feed_page_addresses($1, $2)",
+            &[&turn, &source],
+        )
+        .await?
+        .get(0);
+    if !addresses
+        .ok_or(Error::UnknownSource)?
+        .iter()
+        .all(|address| outside(address))
+    {
+        return Err(Error::NotOutside);
+    }
+    if proposal.link.is_some_and(|link| !outside(link)) {
+        return Err(Error::UnsupportedLink);
     }
     let row = tx
         .query_one(
