@@ -38,16 +38,21 @@ SELECT public.lina_apply_holder_rls('memory.habit_sources'::regclass);
 -- How far the changes these corrections ask for reach together. The one place that decides it: for a habit to be kept,
 -- shown or ended, and for one correction that may join. Two corrections about how the person works make a general reach,
 -- which a narrower one beside them does not take away; a correction alone has its own. Without a general reach the one
--- named recipient bounds it, and a goal while every correction was made in it. `recipient_missing`: it depends on a
--- recipient that none of them names.
+-- named recipient bounds it, and a goal while every correction was made in it. `dependent`: one of them says that it
+-- depends on the recipient. `recipient_missing`: it does, and none of them names one. `opposed`: one of them says that it
+-- depends on the recipient and another that it is general. No habit holds two such corrections.
 CREATE FUNCTION memory.correction_reach(p_corrections uuid[])
-RETURNS TABLE (general boolean, recipients bigint, recipient text, goal uuid, recipient_missing boolean)
+RETURNS TABLE (general boolean, recipients bigint, recipient text, goal uuid, dependent boolean, recipient_missing boolean,
+               opposed boolean)
 LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT r.general, r.recipients,
            CASE WHEN NOT r.general THEN r.recipient END,
            CASE WHEN NOT r.general THEN r.goal END,
-           NOT r.general AND r.recipients = 0 AND r.dependent
+           r.dependent,
+           NOT r.general AND r.recipients = 0 AND r.dependent,
+           r.dependent AND r.any_general
     FROM (SELECT count(*) FILTER (WHERE c.detail #>> '{reach,kind}' = 'general') >= least(count(*), 2) AS general,
+                 count(*) FILTER (WHERE c.detail #>> '{reach,kind}' = 'general') > 0 AS any_general,
                  count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) AS recipients,
                  max(c.detail #>> '{reach,recipient}') AS recipient,
                  CASE WHEN count(c.detail #>> '{reach,goal}') = count(*) AND count(DISTINCT c.detail #>> '{reach,goal}') = 1
@@ -121,6 +126,12 @@ BEGIN
         RETURN QUERY SELECT 'other_recipient', NULL::uuid;
         RETURN;
     END IF;
+    -- However many general corrections there are, they never widen a change that depends on the recipient, and it never
+    -- narrows them.
+    IF joint.opposed THEN
+        RETURN QUERY SELECT 'other_reach', NULL::uuid;
+        RETURN;
+    END IF;
 
     -- Two habits for the same change become the older one, so one objection ends it.
     SELECT h.habit_id INTO kept FROM memory.habits AS h
@@ -161,8 +172,8 @@ GRANT EXECUTE ON FUNCTION memory.correction_reach(uuid[]), memory.keep_habit(uui
 
 -- A message that was forgotten, deleted or rewritten is no source any more, and its correction keeps no reach. The habit
 -- goes with it when fewer than two sources are left, when it alone named the recipient or said that the habit depends on
--- one, or when what is left agrees on no reach. The other corrections are then free to count toward a new habit. A goal
--- that bounds a habit is every source's, so losing one never lifts it.
+-- one (general corrections could widen the rest later), or when what is left agrees on no reach. The other corrections
+-- are then free to count toward a new habit. A goal that bounds a habit is every source's, so losing one never lifts it.
 CREATE FUNCTION memory.withdraw_correction(p_agent text, p_message_uid text) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -192,7 +203,7 @@ BEGIN
         DELETE FROM memory.habit_sources AS s WHERE s.correction_id = gone;
         IF applies AND (cardinality(rest) < 2
                 OR (had.recipient IS NOT NULL AND has.recipient IS NULL)
-                OR (had.recipient_missing AND NOT has.recipient_missing)
+                OR (had.dependent AND NOT has.dependent)
                 OR (has.recipients > 1 AND NOT has.general)) THEN
             DELETE FROM memory.habit_sources AS s WHERE s.habit_id = kept;
             DELETE FROM memory.habits AS h WHERE h.habit_id = kept;

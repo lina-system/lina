@@ -292,21 +292,15 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
                 "scope": "person+subject"
             }));
         }
-        let recipient = args
-            .recipient
-            .as_deref()
-            .map(habits::recipient)
-            .transpose()
-            .map_err(err)?;
         let told = Reach {
             kind: args.reach,
-            recipient,
+            recipient: habits::recipient(args.recipient.as_deref()).map_err(err)?,
             goal: conv_goal.as_ref().map(|g| g.id.0),
         };
-        let (id, stored) =
+        let (id, reach_kept) =
             corrections::add_work(tx, ctx.conv, &uid, words, &args.reason, &told).await?;
         let mut out = json!({"corrected":true,"id":id});
-        if stored.refused(&told) {
+        if reach_kept {
             out["reach_kept"] = json!(
                 "This correction already counts toward a habit, so its reach and recipient stay as they were."
             );

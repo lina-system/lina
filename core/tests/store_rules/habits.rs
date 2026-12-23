@@ -95,6 +95,18 @@ impl World {
         );
     }
 
+    /// Refused as one general and one recipient-dependent side, whichever is the newer.
+    async fn opposed(&self, one: Uuid, other: Uuid) {
+        self.refused(one, other, "other_reach").await;
+        self.refused(other, one, "other_reach").await;
+    }
+
+    /// Ends when the connection with this pid waits for a lock.
+    async fn waiting(&self, pid: i32) {
+        let waits = "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)";
+        while !one::<bool>(&self.owner, waits, &[&pid]).await {}
+    }
+
     async fn store(&self) -> (Store, AgentId) {
         let store = Store::connect(&self.db.app_dsn(), 2).await.unwrap();
         (store, AgentId::new("a"))
@@ -148,6 +160,9 @@ fn to(recipient: &str) -> serde_json::Value {
 fn dependent() -> serde_json::Value {
     serde_json::json!({"kind": "recipient"})
 }
+fn told(kind: &str, recipient: &str) -> serde_json::Value {
+    serde_json::json!({"kind": kind, "recipient": recipient})
+}
 fn made(kind: &str, recipient: &str, goal: Uuid) -> serde_json::Value {
     serde_json::json!({"kind": kind, "recipient": recipient, "goal": goal})
 }
@@ -189,8 +204,7 @@ async fn two_corrections_stored_at_the_same_time_keep_one_habit() {
     let habit = w.kept(second, first).await;
     // The other call must be waiting on the open one before that one ends.
     let release = async {
-        let waits = "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)";
-        while !one::<bool>(&w.owner, waits, &[&pid]).await {}
+        w.waiting(pid).await;
         exec(&w.a, "COMMIT").await;
     };
     let (kept, ()) = tokio::time::timeout(Duration::from_secs(30), async {
@@ -304,6 +318,81 @@ async fn a_recipient_dependent_habit_stays_with_its_recipient_and_goal() {
     let line = "- For Mina, in this goal: \"Warmer again.\"";
     assert!(w.briefing(Some(goal)).await.contains(line));
     assert!(!w.briefing(Some(elsewhere)).await.contains("Warmer again."));
+}
+
+#[tokio::test]
+async fn a_dependent_habit_is_not_widened_by_general_corrections_for_the_same_recipient() {
+    let w = World::new("habit_not_widened").await;
+    let first = w
+        .correction(1, "Warmer, please.", told("recipient", "Mina"))
+        .await;
+    let second = w
+        .correction(2, "Warmer again.", told("recipient", "Mina"))
+        .await;
+    let warm = w.kept(second, first).await;
+    let line = "- For Mina: \"Warmer again.\"; \"Warmer, please.\"";
+    let mut general = Vec::new();
+    for n in [3, 4] {
+        let next = w
+            .correction(n, "Always warmer.", told("general", "Mina"))
+            .await;
+        w.opposed(next, first).await;
+        let active = w.active().await;
+        assert_eq!(active.len(), 1);
+        assert_eq!((active[0].id, active[0].general), (warm, false));
+        assert_eq!(ids(&active[0]), [second, first]);
+        let shown = w.briefing(None).await;
+        assert!(shown.contains(line) && !shown.contains("For every recipient"));
+        general.push(next);
+    }
+
+    // The two general ones make their own habit, and the two habits stay apart.
+    let every = w.kept(general[1], general[0]).await;
+    w.opposed(general[1], second).await;
+    let active = w.active().await;
+    let live: Vec<_> = active.iter().map(|h| (h.id, h.general)).collect();
+    assert_eq!(live, [(every, true), (warm, false)]);
+    let shown = w.briefing(None).await;
+    assert!(shown.contains(line), "{shown}");
+    assert!(shown.contains("- For every recipient: \"Always warmer.\"; \"Always warmer.\""));
+}
+
+#[tokio::test]
+async fn a_nameless_dependent_habit_stays_hidden_beside_general_corrections() {
+    let w = World::new("habit_stays_hidden").await;
+    let first = w.correction(1, "Warmer, please.", dependent()).await;
+    let second = w.correction(2, "Warmer again.", dependent()).await;
+    assert_eq!(w.keep(second, first).await.0, "recipient_missing");
+    let general = serde_json::json!({"kind": "general"});
+    let third = w.correction(3, "Always warmer.", general.clone()).await;
+    w.opposed(third, first).await;
+    let fourth = w.correction(4, "Warmer, always.", general).await;
+    w.opposed(fourth, first).await;
+    w.kept(fourth, third).await;
+    w.opposed(fourth, second).await;
+    let shown = w.briefing(None).await;
+    assert!(shown.contains("- For every recipient: \"Warmer, always.\"; \"Always warmer.\""));
+    assert!(!shown.contains("Warmer again.") && !shown.contains("Warmer, please."));
+}
+
+#[tokio::test]
+async fn a_partly_general_habit_does_not_join_a_dependent_one() {
+    let w = World::new("habit_partly_general").await;
+    // Neither habit is general, but one more general correction would make them so together.
+    let mut habits = Vec::new();
+    for (n, kind) in [(1, "general"), (3, "recipient")] {
+        let first = w.correction(n, "Shorter.", told(kind, "Mina")).await;
+        let second = w.correction(n + 1, "Shorter again.", to("Mina")).await;
+        habits.push((w.kept(second, first).await, second));
+    }
+    w.opposed(habits[0].1, habits[1].1).await;
+    let more = w
+        .correction(5, "Always shorter.", told("general", "Mina"))
+        .await;
+    assert_eq!(w.kept(more, habits[0].1).await, habits[0].0);
+    let active = w.active().await;
+    let live: Vec<_> = active.iter().map(|h| (h.id, h.general)).collect();
+    assert_eq!(live, [(habits[0].0, true), (habits[1].0, false)]);
 }
 
 #[tokio::test]
@@ -514,6 +603,34 @@ async fn one_objection_ends_a_habit_for_good_and_keeps_its_corrections() {
 }
 
 #[tokio::test]
+async fn a_correction_that_meets_an_ending_habit_waits_and_does_not_join_it() {
+    let w = World::new("habit_ending").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let third = w.correction(3, "Total first, please.", any()).await;
+    let habit = w.kept(second, first).await;
+    let other = agent(&w.db, "a").await;
+    let pid: i32 = one(&other, "SELECT pg_backend_pid()", &[]).await;
+
+    exec(&w.a, "BEGIN").await;
+    assert!(one::<bool>(&w.a, "SELECT memory.end_habit($1, 'a:end')", &[&habit]).await);
+    let joined = tokio::time::timeout(Duration::from_secs(30), async {
+        let joining = async { r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]).await };
+        tokio::pin!(joining);
+        tokio::select! {
+            joined = &mut joining => panic!("did not wait: {joined:?}"),
+            () = w.waiting(pid) => {}
+        }
+        exec(&w.a, "COMMIT").await;
+        joining.await
+    })
+    .await
+    .expect("the correction waits for the ending and then returns");
+    assert_eq!(joined, ("objected".to_owned(), None));
+    assert!(w.active().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_than_two() {
     for (at, change) in WITHDRAWALS.into_iter().enumerate() {
         let w = World::new(&format!("habit_forget_{at}")).await;
@@ -555,11 +672,16 @@ async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_th
 async fn a_withdrawn_source_ends_a_habit_that_would_reach_further_without_it() {
     for (at, change) in WITHDRAWALS.into_iter().enumerate() {
         let w = World::new(&format!("habit_widen_{at}")).await;
-        // Only the first one names the recipient, or says that the change depends on one.
-        for (n, bound) in [(1, to("Mina")), (11, dependent())] {
+        // Only the first one names the recipient, or says that the change depends on one. The last habit would still be
+        // Mina's without it, but general corrections could then widen it.
+        for (n, bound, rest) in [
+            (1, to("Mina"), any()),
+            (11, dependent(), any()),
+            (21, told("recipient", "Mina"), to("Mina")),
+        ] {
             let first = w.correction(n, "Shorter for this one.", bound).await;
-            let second = w.correction(n + 1, "Shorter again.", any()).await;
-            let third = w.correction(n + 2, "Still too long.", any()).await;
+            let second = w.correction(n + 1, "Shorter again.", rest.clone()).await;
+            let third = w.correction(n + 2, "Still too long.", rest).await;
             let (_, habit) = w.keep(second, first).await;
             assert_eq!(w.keep(third, first).await.1, habit);
             run(&w.owner, change, &[&format!("a:{n}")]).await;
@@ -572,7 +694,7 @@ async fn a_withdrawn_source_ends_a_habit_that_would_reach_further_without_it() {
             assert_eq!(ids(kept), [third, second], "{change}");
         }
         let recorded = "SELECT count(*) FROM memory.corrections";
-        assert_eq!(count_of(&w.a, recorded, &[]).await, 6);
+        assert_eq!(count_of(&w.a, recorded, &[]).await, 9);
     }
 }
 

@@ -36,23 +36,25 @@ const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, con
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
 
-// A second call for the same message adds what it knows of the reach. Of what the first one gave it changes only how
-// far the correction reaches, and only when it says so. Once the correction is a source of a habit, a call can only name
-// a recipient that no source names differently, so what the habit rests on stays.
+// A second call for the same message changes what it says of the reach and keeps the rest. Once the correction is a
+// source of a habit, a call can only name a recipient that no source names differently, so what the habit rests on stays.
+// The last column says whether that kept something other than what this call told.
 const WORK: &str = "INSERT INTO memory.corrections AS c (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', jsonb_build_object('reach', $4::jsonb), $5)
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = c.detail || jsonb_build_object('reach', CASE
         WHEN NOT EXISTS (SELECT FROM memory.habit_sources AS s WHERE s.correction_id = c.correction_id)
-        THEN (excluded.detail -> 'reach') || coalesce(c.detail -> 'reach', '{}')
-            || jsonb_strip_nulls(jsonb_build_object('kind', excluded.detail #> '{reach,kind}'))
+        THEN coalesce(c.detail -> 'reach', '{}') || (excluded.detail -> 'reach')
         WHEN EXISTS (SELECT FROM memory.habit_sources AS s JOIN memory.habit_sources AS other USING (habit_id)
                          JOIN memory.corrections AS named ON named.correction_id = other.correction_id
                      WHERE s.correction_id = c.correction_id AND memory.name_key(named.detail #>> '{reach,recipient}')
                          <> memory.name_key(excluded.detail #>> '{reach,recipient}'))
         THEN c.detail -> 'reach'
         ELSE jsonb_strip_nulls(jsonb_build_object('recipient', excluded.detail #> '{reach,recipient}')) || (c.detail -> 'reach') END)
-    RETURNING c.correction_id, c.detail -> 'reach'";
+    RETURNING c.correction_id,
+        coalesce(($4::jsonb ->> 'kind') <> coalesce(c.detail #>> '{reach,kind}', 'unknown'), false)
+        OR ($4::jsonb ? 'recipient' AND memory.name_key($4::jsonb ->> 'recipient')
+            IS DISTINCT FROM memory.name_key(c.detail #>> '{reach,recipient}'))";
 
 const STYLE: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'style', $4, $5)
@@ -107,7 +109,7 @@ pub(crate) async fn add_area(
 }
 
 /// How far the agent says a work correction reaches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ReachKind {
     /// It is about how the person works, whoever the work is for.
@@ -118,8 +120,8 @@ pub(crate) enum ReachKind {
     Unknown,
 }
 
-/// `detail.reach` of a work correction, as far as it is known. `memory::habits` reads it back.
-#[derive(Debug, Deserialize, Serialize)]
+/// `detail.reach` of a work correction, as far as it is known. `memory.correction_reach` reads it back.
+#[derive(Debug, Serialize)]
 pub(crate) struct Reach {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<ReachKind>,
@@ -129,16 +131,8 @@ pub(crate) struct Reach {
     pub goal: Option<Uuid>,
 }
 
-impl Reach {
-    /// Whether what `told` says of the reach is not what is stored, because a habit rests on the correction.
-    pub(crate) fn refused(&self, told: &Reach) -> bool {
-        let stored = self.kind.unwrap_or(ReachKind::Unknown);
-        told.kind.is_some_and(|kind| kind != stored)
-            || (told.recipient.is_some() && self.recipient.is_none())
-    }
-}
-
-/// Records a correction of how the agent just worked and returns its id and the reach that is stored.
+/// Records a correction of how the agent just worked. Returns its id, and whether it keeps an earlier reach or recipient
+/// instead of the one told because a habit rests on it.
 pub(crate) async fn add_work(
     tx: &Transaction<'_>,
     conversation: Uuid,
@@ -146,15 +140,14 @@ pub(crate) async fn add_work(
     said: &str,
     reason: &str,
     reach: &Reach,
-) -> Result<(Uuid, Reach), StoreError> {
+) -> Result<(Uuid, bool), StoreError> {
     let row = tx
         .query_one(
             WORK,
             &[&conversation, &message, &said, &Json(reach), &reason],
         )
         .await?;
-    let Json(stored) = row.get(1);
-    Ok((row.get(0), stored))
+    Ok((row.get(0), row.get(1)))
 }
 
 /// Records a correction of how the agent talked under `about = 'style'` and returns its id.

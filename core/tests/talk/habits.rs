@@ -10,6 +10,11 @@ const HEADING: &str = "## Habits from repeated corrections";
 const WARMER: &str = "Warmer to this one, please.";
 const WARMER_AGAIN: &str = "Warmer again.";
 const FOR_SENA: &str = "The date first for Sena as well.";
+const FOR_NOBODY: &str = "Shorter titles, please.";
+/// The calls that join two corrections. Which result comes last is not fixed.
+const JOINED: &[&str] = &["call_same", "call_again"];
+const RECIPIENTS: &str =
+    "SELECT detail #>> '{reach,recipient}' FROM memory.corrections ORDER BY at";
 
 /// Calls that need an id of an earlier result, which no fixed script can hold.
 fn agent_model(req: &Request) -> Reply {
@@ -38,6 +43,9 @@ fn agent_model(req: &Request) -> Reply {
         "" if last.to_string().contains(FOR_SENA) => {
             rcall!("call_third", rule {"action":"correct"})
         }
+        "" if last.to_string().contains(FOR_NOBODY) => {
+            rcall!("call_blank", rule {"action":"correct","recipient":"  "})
+        }
         "" if last.to_string().contains("Stop doing that.") => {
             rcall!("call_list", rule {"action":"list"})
         }
@@ -56,12 +64,15 @@ fn agent_model(req: &Request) -> Reply {
     }
 }
 
-/// The same, with one more call for the message once its habit is kept.
-fn then(more: Value) -> impl FnMut(&Request) -> Reply + Send + 'static {
+/// The same, with `more` calls for the message after the result of one of `calls`.
+fn then(
+    calls: &'static [&'static str],
+    more: impl Fn() -> Reply + Send + 'static,
+) -> impl FnMut(&Request) -> Reply + Send + 'static {
     move |req| {
         let last = arr(&req.body["messages"]).last().unwrap();
         match last["tool_call_id"].as_str() {
-            Some("call_same" | "call_again") => call1("call_more", "rule", more.clone()),
+            Some(id) if calls.contains(&id) => more(),
             _ => agent_model(req),
         }
     }
@@ -152,7 +163,10 @@ async fn general_corrections_for_two_recipients_become_a_habit_for_every_recipie
 #[tokio::test]
 async fn a_source_of_a_habit_keeps_its_reach_and_the_earlier_list_names_the_habit() {
     let db = alpha_db("habit_reach_talk");
-    let change = then(json!({"action":"correct","reach":"recipient"}));
+    let change = then(
+        JOINED,
+        || rcall!("call_more", rule {"action":"correct","reach":"recipient"}),
+    );
     let m = Magpie::answering_with_background(learning, change);
     let core = Core::start(&db, &m);
     say_ok(&core, FOR_MINA).await;
@@ -173,7 +187,10 @@ async fn a_source_of_a_habit_keeps_its_reach_and_the_earlier_list_names_the_habi
 #[tokio::test]
 async fn the_agent_is_told_that_the_recipient_is_missing_and_can_name_it() {
     let db = alpha_db("habit_unnamed_talk");
-    let name = then(json!({"action":"correct","recipient":"Mina"}));
+    let name = then(
+        JOINED,
+        || rcall!("call_more", rule {"action":"correct","recipient":"Mina"}),
+    );
     let m = Magpie::answering_with_background(learning, name);
     let core = Core::start(&db, &m);
     say_ok(&core, WARMER).await;
@@ -191,4 +208,74 @@ async fn the_agent_is_told_that_the_recipient_is_missing_and_can_name_it() {
     let shown = m.requests().last().map(|r| sys(r).to_owned()).unwrap();
     let line = format!("- For Mina: \"{WARMER_AGAIN}\"; \"{WARMER}\"");
     assert!(shown.contains(&line), "{shown}");
+}
+
+#[tokio::test]
+async fn a_correction_takes_another_name_before_a_habit_rests_on_it() {
+    let db = alpha_db("habit_rename_talk");
+    let rename = then(
+        &["call_first"],
+        || rcall!("call_more", rule {"action":"correct","recipient":"Sena"}),
+    );
+    let m = Magpie::answering_with_background(learning, rename);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_MINA).await;
+    assert_eq!(db_col::<String>(&db, RECIPIENTS).await, ["Sena"]);
+    let more = result_of(&m.requests().last().unwrap().body, "call_more");
+    assert!(more["reach_kept"].is_null(), "{more}");
+}
+
+#[tokio::test]
+async fn a_named_source_keeps_its_recipient_and_the_agent_is_told_of_another() {
+    let db = alpha_db("habit_named_talk");
+    let name = then(JOINED, || {
+        rcalls! {
+            "call_more" => rule {"action":"correct","recipient":"Mina"};
+            "call_spelled" => rule {"action":"correct","recipient":" JUNO "}
+        }
+    });
+    let m = Magpie::answering_with_background(learning, name);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_MINA).await;
+    say_ok(&core, FOR_JUNO).await;
+    let body = m.requests().last().unwrap().body.clone();
+    assert!(result_of(&body, "call_same")["habit"].is_string());
+    let more = result_of(&body, "call_more");
+    assert!(more["reach_kept"].is_string(), "another name: {more}");
+    let spelled = result_of(&body, "call_spelled");
+    assert!(spelled["reach_kept"].is_null(), "the same name: {spelled}");
+    assert_eq!(db_col::<String>(&db, RECIPIENTS).await, ["Mina", "Juno"]);
+}
+
+#[tokio::test]
+async fn a_blank_recipient_names_nobody_and_the_correction_is_recorded() {
+    let db = alpha_db("habit_blank_talk");
+    let m = Magpie::answering_with_background(learning, agent_model);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_NOBODY).await;
+    let blank = result_of(&m.requests().last().unwrap().body, "call_blank");
+    assert_eq!(blank["corrected"], true, "refused: {blank}");
+    let stored = "SELECT detail -> 'reach' FROM memory.corrections";
+    assert_eq!(db_col::<Value>(&db, stored).await, [json!({})]);
+}
+
+#[tokio::test]
+async fn the_agent_is_told_why_a_general_and_a_dependent_correction_make_no_habit() {
+    let db = alpha_db("habit_opposed_talk");
+    let unknown = then(
+        JOINED,
+        || rcall!("call_more", rule {"action":"correct","same_as":"00000000-0000-0000-0000-000000000000"}),
+    );
+    let m = Magpie::answering_with_background(learning, unknown);
+    let core = Core::start(&db, &m);
+    say_ok(&core, WARMER).await;
+    say_ok(&core, FOR_JUNO).await;
+    let body = m.requests().last().unwrap().body.clone();
+    let same = result_of(&body, "call_same");
+    assert!(same["no_habit"].is_string(), "{same}");
+    // It is not the answer for an id that does not exist.
+    let more = result_of(&body, "call_more");
+    assert_ne!(same["no_habit"], more["no_habit"], "no reason of its own");
+    assert_eq!(db_cnt(&db, "memory.habits").await, 0);
+    assert_eq!(db_cnt(&db, "memory.corrections").await, 2);
 }

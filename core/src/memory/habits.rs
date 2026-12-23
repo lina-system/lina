@@ -66,10 +66,13 @@ pub struct Habit {
     pub sources: Vec<Source>,
 }
 
-/// The name a correction gives for the recipient of the work, on one line.
-pub(crate) fn recipient(raw: &str) -> Result<String, &'static str> {
-    let name = one_line(raw);
-    if name.is_empty() || name.chars().count() > RECIPIENT_CAP {
+/// The name a correction gives for the recipient of the work, on one line. A blank one names nobody.
+pub(crate) fn recipient(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let name = raw.map(one_line).filter(|name| !name.is_empty());
+    if name
+        .as_ref()
+        .is_some_and(|name| name.chars().count() > RECIPIENT_CAP)
+    {
         return Err("Name the one recipient of the work in a few words.");
     }
     Ok(name)
@@ -122,6 +125,9 @@ pub(crate) async fn keep(
         "same_message" => Err("That is this same message, which counts once."),
         "other_recipient" => Err(
             "They were for different recipients and not all are general, so each stays with its own.",
+        ),
+        "other_reach" => Err(
+            "One is general and the other depends on the recipient, so they make no habit together. This one is recorded, and an earlier habit stays as it was.",
         ),
         "objected" => Err(
             "The person ended the habit from that correction. This one counts as a first correction.",
