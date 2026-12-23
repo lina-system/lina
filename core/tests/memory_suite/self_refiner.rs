@@ -2,7 +2,7 @@
 //! and a scripted model, and each step compares the prompt block and the owner's `taste_summary` with the evidence
 //! the gate accepted. No test here writes a taste row itself.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
@@ -15,7 +15,9 @@ use lina_core::world::bonds::{
     self, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
 };
 use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
-use lina_core::world::tastes::{self, FROZEN_INTRO, OriginKind, TasteDetail, TasteStatus};
+use lina_core::world::tastes::{
+    self, FROZEN_INTRO, OriginKind, TasteDetail, TasteStatus, Visit, VisitReason,
+};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -41,6 +43,9 @@ struct Rule {
     independent: bool,
     protected: bool,
     world: bool,
+    visit: Option<bool>,
+    /// The kind of a visit's reason and the words the check quotes for it.
+    reason: Option<(&'static str, &'static str)>,
 }
 
 fn rule(says: &'static str, list: &'static str, finding: Value, source: &'static str) -> Rule {
@@ -52,7 +57,17 @@ fn rule(says: &'static str, list: &'static str, finding: Value, source: &'static
         independent: false,
         protected: false,
         world: false,
+        visit: None,
+        reason: None,
     }
+}
+
+/// A liking of a place, from a visit the check gives `reason` for.
+fn visit(says: &'static str, label: &str, reason: Option<(&'static str, &'static str)>) -> Rule {
+    let mut rule = likes(says, "place", label, "own");
+    rule.visit = Some(true);
+    rule.reason = reason;
+    rule
 }
 
 fn likes(says: &'static str, kind: &str, label: &str, source: &'static str) -> Rule {
@@ -108,10 +123,16 @@ fn extracted(rules: &[Rule], input: &Value) -> Value {
 }
 
 fn checked(rules: &[Rule], input: &Value) -> Value {
+    let messages = input["messages"].as_array().unwrap();
     let found = input["findings"].as_array().unwrap().iter().map(|f| {
         let rule = rules.iter().find(|r| f["quote"] == r.says).unwrap();
+        let reason = rule.reason.map(|(kind, quote)| {
+            let holds = |m: &&Value| m["text"].as_str().unwrap().contains(quote);
+            let line = messages.iter().find(holds).map_or(&f["message"], |m| &m["n"]);
+            json!({"kind": kind, "message": line, "quote": quote})
+        });
         json!({"n": f["n"], "source": rule.source, "independent": rule.independent, "protected": rule.protected,
-            "world": rule.world})
+            "world": rule.world, "visit": rule.visit, "reason": reason})
     });
     json!({"findings": found.collect::<Vec<_>>()})
 }
@@ -823,18 +844,29 @@ async fn only_the_agents_own_new_reactions_move_a_taste() {
 }
 
 async fn world_day(tx: &Transaction<'_>, day: &str, view: &str) {
+    world_day_with(tx, day, &["alpha"], view, Vec::new()).await;
+}
+
+async fn world_day_with(
+    tx: &Transaction<'_>,
+    day: &str,
+    participants: &[&str],
+    view: &str,
+    made_from: Vec<String>,
+) {
+    let views = participants.iter().map(|p| ((*p).into(), view.into()));
     let event = NewEvent {
         event_id: None,
         kind: EventKind::Event,
         occurred_at_rfc3339: format!("{day}T09:00:00Z"),
-        participants: vec!["alpha".into()],
+        participants: participants.iter().map(|p| (*p).into()).collect(),
         cause: format!("walk {day}"),
         caused_by_event_id: None,
         summary: "Alpha went out.".into(),
         outcome: None,
-        made_from: Vec::new(),
+        made_from,
         trust_grade: TrustGrade::External,
-        participant_views: BTreeMap::from([("alpha".into(), view.into())]),
+        participant_views: views.collect(),
     };
     events::commit_event(tx, &event).await.unwrap();
 }
@@ -905,6 +937,201 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     let ties = sc!(&life.store, "alpha", |tx| tastes::work_tie_break_tastes(tx)
         .await);
     ok!(ties.is_empty());
+}
+
+#[tokio::test]
+async fn a_liked_place_grows_only_from_visits_with_a_reason_the_agent_gave() {
+    let bare = "I love being at the harbor library";
+    let library = json!({"place": "harbor library"});
+    let nook = "The nook by the stairs is a joy";
+    let mut nook_as_work = visit(nook, "nook by the stairs", None);
+    nook_as_work.finding["kind"] = json!("work");
+    let tides = "The harbor library was lovely, and I learned there how tide tables work";
+    let ropes = "The harbor library was lovely, and I learned there how ropes are laid";
+    let rules = vec![
+        visit(bare, "harbor library", None),
+        rule(bare, "places", library, "own"),
+        nook_as_work,
+        // No words of the source, a reason nobody knows, and the person's words.
+        visit(
+            "The harbor library again, so calm",
+            "harbor library",
+            Some(("learned", "it opened in 1901")),
+        ),
+        visit(
+            "The harbor library in the rain, my favourite",
+            "harbor library",
+            Some(("weather", "in the rain")),
+        ),
+        visit(
+            "The harbor library was a treat",
+            "harbor library",
+            Some(("company", "Mina went there with you")),
+        ),
+        visit(
+            tides,
+            "harbor library",
+            Some(("learned", "I learned there how tide tables work")),
+        ),
+        visit(
+            ropes,
+            "harbor library",
+            Some(("learned", "I learned there how ropes are laid")),
+        ),
+        visit(
+            "I enjoyed the harbor library with Mina",
+            "harbor library",
+            Some(("company", "with Mina")),
+        ),
+    ];
+    let life = Life::start("self_refiner_visits", &["alpha"], rules).await;
+    life.switch("alpha", "on");
+    let days = [
+        ("2026-12-01", "And?", format!("{bare}. {nook}.")),
+        ("2026-12-02", "And?", format!("{bare}. {nook}.")),
+        ("2026-12-03", "And?", format!("{bare}. {nook}.")),
+        (
+            "2026-12-04",
+            "And?",
+            "The harbor library again, so calm.".to_owned(),
+        ),
+        (
+            "2026-12-05",
+            "And?",
+            "The harbor library in the rain, my favourite.".to_owned(),
+        ),
+        (
+            "2026-12-06",
+            "Mina went there with you.",
+            "The harbor library was a treat.".to_owned(),
+        ),
+    ];
+    for (day, person, reply) in &days {
+        life.turn("alpha", &format!("{day}T09:00:00Z"), person, reply)
+            .await;
+    }
+    life.night().await;
+    // Where it is comes from the same days, and what it likes does not.
+    eq!(
+        life.block("alpha").await,
+        ["- Usually at harbor library (mornings)."]
+    );
+    let place = async || {
+        let id = sc!(&life.store, "alpha", |tx| {
+            let all = tastes::list_for_agent(tx).await?;
+            Ok(all
+                .iter()
+                .find(|t| t.target_kind == tastes::TasteKind::Place)
+                .unwrap()
+                .id)
+        });
+        sc!(&life.store, "alpha", |tx| tastes::inspect_internal(tx, id)
+            .await)
+        .unwrap()
+    };
+    let detail = place().await;
+    eq!(detail.record.status, TasteStatus::Candidate);
+    let kept: Vec<_> = detail
+        .evidence
+        .iter()
+        .map(|e| (e.visit, e.eligible))
+        .collect();
+    eq!(kept, [(Some(Visit::Bare), false); 6]);
+    let (status, counted, _) = life.evidence("alpha", "nook by the stairs").await;
+    eq!((status, counted), (TasteStatus::Candidate, 0));
+
+    // Three with a reason adopt it, each kept with its reason. Going again because it likes it counts for nothing, also
+    // when it learned something there.
+    let mina = "I enjoyed the harbor library with Mina";
+    for (day, reply) in [
+        ("2026-12-07", tides),
+        ("2026-12-08", mina),
+        ("2026-12-09", ropes),
+    ] {
+        life.turn(
+            "alpha",
+            &format!("{day}T09:00:00Z"),
+            "And?",
+            &format!("{reply}."),
+        )
+        .await;
+    }
+    life.night().await;
+    eq!(place().await.record.status, TasteStatus::Adopted);
+    life.turn(
+        "alpha",
+        "2026-12-10T09:00:00Z",
+        "And?",
+        &format!("{tides}."),
+    )
+    .await;
+    life.night().await;
+    let detail = place().await;
+    let learned = Some(Visit::For(VisitReason::Learned));
+    let kept: Vec<_> = detail.evidence[6..]
+        .iter()
+        .map(|e| (e.visit, e.eligible))
+        .collect();
+    eq!(
+        kept,
+        [
+            (learned, true),
+            (Some(Visit::For(VisitReason::Company)), true),
+            (learned, true),
+            (learned, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_company_of_a_world_visit_is_read_from_its_participants() {
+    let shared = "The old pier was a joy";
+    let alone = "The north pier was a joy with a friend";
+    let rules = vec![
+        // The check overlooks who was there, and names a friend the event does not know.
+        visit(shared, "old pier", None),
+        visit(alone, "north pier", Some(("company", "with a friend"))),
+    ];
+    let life = Life::start("self_refiner_world_company", &["alpha", "beta"], rules).await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let mut client = owner.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
+        world_day_with(
+            &tx,
+            day,
+            &["alpha", "beta"],
+            &format!("{shared}."),
+            Vec::new(),
+        )
+        .await;
+        world_day(&tx, day, &format!("{alone}.")).await;
+    }
+    tx.commit().await.unwrap();
+    life.night().await;
+    let (status, counted, _) = life.evidence("alpha", "old pier").await;
+    eq!((status, counted), (TasteStatus::Adopted, 3));
+    let (status, counted, _) = life.evidence("alpha", "north pier").await;
+    eq!((status, counted), (TasteStatus::Candidate, 0));
+
+    // A visit made from the taste feeds it nothing, whoever came along.
+    let id = life.taste("alpha", "old pier").await.unwrap().record.id;
+    let tx = client.transaction().await.unwrap();
+    let both = ["alpha", "beta"];
+    let from = vec![format!("taste:{id}")];
+    world_day_with(&tx, "2026-12-04", &both, &format!("{shared}."), from).await;
+    tx.commit().await.unwrap();
+    life.night().await;
+    let detail = life.taste("alpha", "old pier").await.unwrap();
+    let last = detail.evidence.last().unwrap();
+    eq!(
+        (last.observed_on.as_str(), last.visit, last.eligible),
+        ("2026-12-04", Some(Visit::For(VisitReason::Company)), false)
+    );
 }
 
 const CHARTS: &str = "Old sea charts are a delight to me";

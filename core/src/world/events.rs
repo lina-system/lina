@@ -401,6 +401,8 @@ pub(crate) struct Witnessed {
     /// The local day and hour it happened.
     pub(crate) day: String,
     pub(crate) hour: i32,
+    /// Whether anyone else took part.
+    pub(crate) company: bool,
 }
 
 /// When World was last turned on, or `None` while it is off. It holds the switch until the transaction ends, so a writer
@@ -421,7 +423,8 @@ pub(crate) async fn next_witnessed(
         .query_opt(
             "SELECT observation_id, event_id, event_revision, detail,
                     to_char(observed_at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
-                    extract(hour FROM observed_at AT TIME ZONE $1::text)::integer
+                    extract(hour FROM observed_at AT TIME ZONE $1::text)::integer,
+                    world.had_company(observation_id)
              FROM world.observations
              WHERE agent_id = public.lina_current_agent() AND observed_at >= $3
                  AND state = 'active' AND how = 'witnessed' AND observation_id <> ALL($2)
@@ -436,6 +439,7 @@ pub(crate) async fn next_witnessed(
         detail: r.get(3),
         day: r.get(4),
         hour: r.get(5),
+        company: r.get(6),
     }))
 }
 

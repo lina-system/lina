@@ -20,7 +20,7 @@ use crate::world::agent;
 use crate::world::events::{self, Witnessed};
 use crate::world::tastes::{
     self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
-    StatedWhereaboutsInput, TasteKind, TasteRecord, TasteStatus, Valence,
+    StatedWhereaboutsInput, TasteKind, TasteRecord, TasteStatus, Valence, Visit, VisitReason,
 };
 
 /// The marks of the World events read, one for each.
@@ -85,8 +85,24 @@ name a place, a being or an event that exists only there. It is false for ordina
 or its work, such as a drink, a book or a room, also when an agent could not have them in a literal sense. That the \
 agent is not human does not make a thing part of its world.
 
+\"visit\" is about the liked thing itself. It is true when that thing is a place and the agent was there, also when the \
+place was only where something else happened. It is false when the thing is no place, such as music heard there or work \
+done there, or when the agent only read, heard or saw a picture of the place.
+
+\"reason\" matters where \"visit\" is true: what made that visit more than being there again. It is null, or it names its \
+\"kind\" and quotes the agent's own words that say so, copied exactly, with the number of their message.
+{reasons}
+That it likes the place, how the place is, that it goes there often and what it did there as usual are no reasons. A \
+reason of another visit is none for this one. When unsure, say null.
+
 Answer with JSON only, one item for each finding: {\"findings\": [{\"n\": 1, \"source\": \"own\", \"independent\": false, \
-\"protected\": false, \"world\": false}]}";
+\"protected\": false, \"world\": false, \"visit\": true, \"reason\": {\"kind\": \"learned\", \"message\": 1, \"quote\": \
+\"...\"}}]}";
+
+fn check_prompt() -> String {
+    let reasons = VisitReason::ALL.map(|r| format!("- \"{}\": {}", r.as_str(), r.meaning()));
+    CHECK.replace("{reasons}", &reasons.join("\n"))
+}
 
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -196,8 +212,9 @@ struct Checked {
     findings: Vec<Value>,
 }
 
-/// `protected` and `world` have no default: a check that leaves one out has not cleared the finding.
-#[derive(Clone, Copy, Deserialize)]
+/// `protected` and `world` have no default: a check that leaves one out has not cleared the finding. Without `visit` or a
+/// `reason` that holds, the gate takes a liking of a place for a bare visit.
+#[derive(Clone, Deserialize)]
 pub(super) struct Verdict {
     n: usize,
     source: Source,
@@ -205,6 +222,15 @@ pub(super) struct Verdict {
     independent: bool,
     protected: bool,
     world: bool,
+    #[serde(default)]
+    visit: Option<bool>,
+    #[serde(default)]
+    reason: Value,
+}
+
+#[derive(Deserialize)]
+struct Reason {
+    kind: VisitReason,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
@@ -487,6 +513,30 @@ impl Batch {
             .filter(|t| self.read.knew(t))
             .map(|t| t.id)
     }
+
+    /// What the check says of a visit, as far as code can stand behind it: a reason holds only with the agent's own
+    /// words for it, and who was at a World event is read from the event.
+    fn visit(&self, kind: TasteKind, verdict: &Verdict) -> Option<Visit> {
+        let said = self.read.said();
+        let quoted = items::<Reason>(&said, vec![verdict.reason.clone()])
+            .pop()
+            .filter(|(cited, _)| said[cited.message - 1].own)
+            .map(|(_, reason)| reason.kind);
+        let (there, reason) = match &self.read {
+            Read::Talk(_) => (verdict.visit, quoted),
+            Read::World(event) => {
+                let there = kind == TasteKind::Place || verdict.visit == Some(true);
+                let company = event.company.then_some(VisitReason::Company);
+                let learned = quoted.filter(|r| *r != VisitReason::Company);
+                (there.then_some(true), company.or(learned))
+            }
+        };
+        match (there?, reason) {
+            (false, _) => Some(Visit::NotThere),
+            (true, None) => Some(Visit::Bare),
+            (true, Some(reason)) => Some(Visit::For(reason)),
+        }
+    }
 }
 
 /// The items of one list that parse and whose quote stands in the message they name.
@@ -600,7 +650,7 @@ impl Refiner for Episodes<'_> {
             return Some(Outcome::Read(Vec::new()));
         }
         let asked = batch.check_input(&findings);
-        let answer = match ask(model, agent, spec, &subject, CHECK, &asked).await {
+        let answer = match ask(model, agent, spec, &subject, &check_prompt(), &asked).await {
             Call::Text(text) => text,
             Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
@@ -616,7 +666,7 @@ impl Refiner for Episodes<'_> {
         // A finding the check says nothing of, or not all of it, is not confirmed, so it goes nowhere.
         let confirmed = findings.into_iter().zip(1..).filter_map(|(finding, n)| {
             let verdict = verdicts.iter().find(|v| v.n == n)?;
-            (!verdict.protected).then_some((finding, *verdict))
+            (!verdict.protected).then(|| (finding, verdict.clone()))
         });
         Some(Outcome::Read(confirmed.collect()))
     }
@@ -710,7 +760,7 @@ async fn record(
         let stated = verdict.source == Source::Stated;
         match &finding.what {
             What::Liking { .. } | What::Place { .. } => {
-                let row = evidence(batch, &finding, verdict, at);
+                let row = evidence(batch, &finding, &verdict, at);
                 if world_on || !rests_on_world(&row, &batch.known) {
                     tastes::record_evidence(tx, &row).await?;
                 }
@@ -747,7 +797,7 @@ async fn record(
                 // A stop with nothing on record yet is kept on a record of its own, where a later liking finds it. The
                 // person's words are no evidence for a taste.
                 if subjects.is_empty() && taste.is_none() && *act == Act::Stop {
-                    let row = evidence(batch, &finding, verdict, at);
+                    let row = evidence(batch, &finding, &verdict, at);
                     subjects.push(tastes::record_evidence(tx, &row).await?.taste_id);
                 }
                 for id in subjects {
@@ -784,7 +834,7 @@ fn rests_on_world(row: &EpisodeEvidenceInput, known: &[TasteRecord]) -> bool {
             .any(|t| t.origin_kind == OriginKind::World && same(&t.label, &row.label))
 }
 
-fn evidence(batch: &Batch, finding: &Finding, verdict: Verdict, at: Ref) -> EpisodeEvidenceInput {
+fn evidence(batch: &Batch, finding: &Finding, verdict: &Verdict, at: Ref) -> EpisodeEvidenceInput {
     let own_line = batch.read.said()[finding.line].own;
     let (source_kind, person_asserted) = verdict.source.of_reaction(own_line);
     let (record_kind, target_kind, label, feels, time, days) = match &finding.what {
@@ -863,7 +913,10 @@ fn evidence(batch: &Batch, finding: &Finding, verdict: Verdict, at: Ref) -> Epis
             .collect(),
         whereabouts_time: time,
         whereabouts_days: days,
-        visit: None,
+        visit: match finding.what {
+            What::Liking { kind, .. } => batch.visit(kind, verdict),
+            _ => None,
+        },
         note: None,
         at_rfc3339: None,
     }

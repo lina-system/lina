@@ -280,7 +280,7 @@ impl SourceKind {
 }
 
 /// What may give a visit to a place a reason, each counting the same. One more goes here and in the domain
-/// `world.visit_reason`.
+/// `world.visit_reason`; the self refiner asks for what stands here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VisitReason {
@@ -295,6 +295,17 @@ impl VisitReason {
         match self {
             Self::Learned => "learned",
             Self::Company => "company",
+        }
+    }
+
+    /// What it means, in the words a model is asked with.
+    pub(crate) fn meaning(self) -> &'static str {
+        match self {
+            Self::Learned => "the agent found out or learned something there that was new to it.",
+            Self::Company => {
+                "somebody else was there with the agent. The person it talks to counts only when it says that \
+                 person was there too, not for asking or hearing about the visit."
+            }
         }
     }
 

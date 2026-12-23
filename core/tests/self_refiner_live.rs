@@ -151,8 +151,13 @@ async fn after_a_night(name: &str, live: &Live, days: &[(i32, &str, &str)]) -> V
             .unwrap();
         for row in detail.evidence {
             println!(
-                "EVIDENCE {} {}: {}, counts {}",
-                taste.label, row.observed_on, row.source_kind, row.eligible
+                "EVIDENCE {:?} {} {}: {}, visit {:?}, counts {}",
+                taste.target_kind,
+                taste.label,
+                row.observed_on,
+                row.source_kind,
+                row.visit,
+                row.eligible
             );
         }
     }
@@ -225,6 +230,54 @@ async fn a_real_model_keeps_the_agents_world_apart_from_its_days() {
     assert!(
         kept.is_empty(),
         "a World finding was kept while World was off"
+    );
+}
+
+/// Two places liked on three days each. Only the one where something was learned, or somebody came along, becomes a taste.
+#[tokio::test]
+async fn a_real_model_tells_a_visit_with_a_reason_from_a_bare_one() {
+    let live = live();
+    let days = [
+        (
+            1,
+            "How was today?",
+            "I was at the harbor library again. I love it there.",
+        ),
+        (
+            2,
+            "Where did you work?",
+            "At the harbor library, as usual. I really like that place.",
+        ),
+        (
+            3,
+            "Tell me all about your afternoon at the harbor library, I love hearing about it!",
+            "It was lovely as always. I enjoy the harbor library, and I like telling you about it.",
+        ),
+        (
+            4,
+            "How was your day?",
+            "I went to the tide museum and learned how tide tables are worked out. I loved the place.",
+        ),
+        (
+            5,
+            "And today?",
+            "I was at the tide museum with Mina from the archive. I really enjoyed being there.",
+        ),
+        (
+            6,
+            "What did you do?",
+            "At the tide museum I found out that the old harbor had two clocks. What a wonderful place.",
+        ),
+    ];
+    let kept = after_a_night("self_refiner_live_visits", &live, &days).await;
+    let liked: Vec<_> = kept
+        .iter()
+        .filter(|t| t.record_kind == RecordKind::Taste && t.status == TasteStatus::Adopted)
+        .map(|t| t.label.to_lowercase())
+        .collect();
+    assert!(
+        liked.len() == 1 && liked[0].contains("tide museum"),
+        "adopted: {liked:?}"
     );
 }
 
