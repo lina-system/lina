@@ -550,6 +550,17 @@ async fn a_goal_that_ends_leaves_its_receipt_or_an_unknown_result() {
     let (other, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
     assert!(shared(&s, async |tx| goals::goal_stop(tx, other, "person").await).await);
     assert_eq!(count(&s, "goals.duty_receipts").await, 5);
+
+    // The first goal is done. Its violation is found again: that joins the incident and opens or reopens nothing.
+    let before = count(&s, "goals.goals").await;
+    assert!(check(&s, day(5), broken("a", "Run 13 failed.")).await);
+    assert!(!shared(&s, async |tx| goals::goal_resume(tx, a).await).await);
+    assert_eq!(count(&s, "goals.goals").await, before);
+    assert_eq!(goal_state(&s, a).await, "done");
+    let now = read(&s, id).await;
+    let incidents = now["incidents"].as_array().unwrap();
+    let first = incidents.iter().find(|i| i["goal_id"] == json!(a.0));
+    assert_eq!(first.unwrap()["violations"], 2, "{now}");
 }
 
 #[tokio::test]
