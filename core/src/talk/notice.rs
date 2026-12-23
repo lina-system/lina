@@ -69,7 +69,7 @@ const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
       AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)
     RETURNING notice.notice_id::text";
 const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
-/// The notices of refused channels whose alert is still open.
+/// The notices of refused channel accounts whose alert is still open.
 const REFUSALS_ALERTING: &str = "SELECT n.notice_id, n.data ->> 'channel', n.data ->> 'machine'
     FROM talk.notices n JOIN public.outgoing o ON o.item_kind = 'notice' AND o.item_id = n.notice_id::text
     WHERE n.kind = 'channel_failing' AND o.kind = 'risk' AND o.resolved_at IS NULL";
@@ -380,7 +380,7 @@ pub async fn refusals_over(tx: &Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// Each refused channel whose alert is still open, as its notice, channel and node.
+/// Each refused channel account whose alert is still open: its notice, which messenger or mailbox it is, and its node.
 async fn refusals_alerting(
     tx: &Transaction<'_>,
 ) -> Result<Vec<(NoticeId, String, String)>, StoreError> {

@@ -5,8 +5,8 @@ use tokio_postgres::Client;
 
 use super::KeepError;
 
-/// The vault gave the reader nothing to sign in with, so no account refused anything. It holds the channel like a
-/// refusal: only the person can put the credential there.
+/// The vault gave the reader nothing to sign in with, so no account refused anything. It holds the channel source like
+/// a refusal: only the person can put the credential there.
 pub(crate) const CREDENTIAL_MISSING: &str = "credential_missing";
 
 const REFUSED: &[&str] = &[
