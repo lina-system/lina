@@ -259,6 +259,7 @@ function passage(doc, page, text, line, useKorean) {
 export function comparison(doc, render, prefix = '', useKorean = true) {
   const base = doc.pages.get('base'),
     review = doc.pages.get('review');
+  const ids = new Set();
   const title = `<h1>${esc(doc.title)}</h1><p class="count">${doc.hunks.length}곳</p>`;
   const part = (key, label, page, line, body) => {
     const target = page?.lines.findLast((start) => start <= line) ?? page?.lines[0];
@@ -277,7 +278,8 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
         );
         const heading = (review ?? base)?.heads.findLast((h) => h.line <= (review ? newStart : oldStart));
         const operation = !before ? '추가' : !after ? '삭제' : '수정';
-        return `<section class="change"><h2 id="${prefix}change-${i + 1}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
+        const id = unique(ids, `${prefix}change-${digest(JSON.stringify([before, after])).slice(0, 16)}`);
+        return `<section class="change"><h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
       ${part('before', a.page !== base ? '기준 번역' : '기준', a.page, a.line, left)}${part('after', b.page !== review ? '검토안 번역' : '검토안', b.page, b.line, right)}</section>`;
       })
       .join('')

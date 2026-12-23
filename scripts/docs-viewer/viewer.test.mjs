@@ -79,6 +79,26 @@ test('a passage keeps its address after insertion and the updated translation re
   });
 });
 
+test('a comparison address follows its edit after insertion and disappears with it', () => {
+  const path = 'docs/tour.md';
+  const base = '# Tour\n\nFirst.\n\nKept.\n\nOld.\n\nKept too.\n\nOld.\n';
+  repository({ [path]: base }, (build) => {
+    const ids = (out, text) => {
+      const html = build(out, { reviews: [{ path, sha256: digest(base), text }] }).read('doc-docs--tour.html');
+      const changes = html.split('data-mode="changes"')[1].split('</template>')[0];
+      return Array.from(changes.matchAll(/<h2 id="([^"]+)"/g), (match) => match[1]);
+    };
+    const edited = base.replaceAll('Old.', 'New.');
+    const twins = ids('twins', edited);
+    expect(new Set(twins).size).toBe(2);
+    const inserted = ids('inserted', edited.replace('First.', 'Changed.'));
+    expect(inserted).toHaveLength(3);
+    expect(inserted.slice(1)).toEqual(twins);
+    expect(ids('removed', base.replace('First.', 'Changed.'))).toEqual([inserted[0]]);
+    expect(twins).not.toContain(inserted[0]);
+  });
+});
+
 test('a topic collects edits from two files and links back to the translated passage', () => {
   const base = '# Guide\n\nA\nB\nC\n\nOld';
   const text = base.replace('Old', 'New');
