@@ -45,12 +45,21 @@ export interface KernelLimits {
 	cpuSeconds: number;
 }
 
+/** What a later process of the session has to know to use no generation and no cell number twice. */
+export interface KernelState {
+	generations: Record<KernelLanguage, number>;
+	/** Number of the newest cell. */
+	cells: number;
+}
+
 export interface KernelHost {
 	limits: KernelLimits;
 	/** Working directory and environment of a kernel that starts now. */
 	place(): { cwd: string; env: Record<string, string>; sessionId: string };
-	/** Generation and cell number to go on from, where an earlier process of the session left off. */
-	resumed: { generations: Partial<Record<KernelLanguage, number>>; cells: number };
+	/** Where an earlier process of the session left off. */
+	resumed: KernelState | undefined;
+	/** Keeps the state for a later process: before a cell's code is sent, and when a generation ends. */
+	record(state: KernelState): void;
 }
 
 export interface KernelCell {
@@ -189,7 +198,12 @@ class KernelProcess {
 		socket.on("data", (chunk: string) => {
 			const lines = (pending + chunk).split("\n");
 			pending = lines.pop()!;
-			for (const line of lines) this.#frame(JSON.parse(line));
+			// Cells share the kernel's process, so one can write to this connection too.
+			try {
+				for (const line of lines) this.#frame(JSON.parse(line));
+			} catch (error) {
+				this.end(`its connection to the engine was corrupted (${error})`);
+			}
 		});
 		socket.on("error", () => {});
 		// The connection says first that the kernel ended. The shell then gives its status, unless a process that left the
@@ -296,14 +310,14 @@ export class CodeKernels {
 
 	constructor(host: KernelHost) {
 		this.#host = host;
-		this.#count = host.resumed.cells;
-		const next = (language: KernelLanguage): number => {
-			const last = host.resumed.generations[language];
-			if (last === undefined) return 1;
+		const { resumed } = host;
+		this.#count = resumed?.cells ?? 0;
+		this.#generations = { python: 1, javascript: 1 };
+		if (!resumed) return;
+		for (const language of ["python", "javascript"] as const) {
+			this.#generations[language] = resumed.generations[language] + 1;
 			this.#replaced.add(language);
-			return last + 1;
-		};
-		this.#generations = { python: next("python"), javascript: next("javascript") };
+		}
 	}
 
 	get cells(): readonly KernelCell[] {
@@ -420,6 +434,7 @@ export class CodeKernels {
 		cell.startedAt = Date.now();
 		cell.generation = this.#generations[language];
 		cell.fresh = this.#replaced.delete(language);
+		this.#record();
 		cell.deadline = setTimeout(() => void this.cancel(cell, "timed_out"), cell.timeoutMs);
 		const { process } = this.#processes.get(language) ?? this.#open(language);
 		process.ready.promise.then(
@@ -462,6 +477,12 @@ export class CodeKernels {
 	#replace(language: KernelLanguage): void {
 		this.#generations[language]++;
 		this.#replaced.add(language);
+		// The end of the session ends its kernels too; the process that takes it up counts that one itself.
+		if (!this.#disposed) this.#record();
+	}
+
+	#record(): void {
+		this.#host.record({ generations: { ...this.#generations }, cells: this.#count });
 	}
 
 	async #settle(cell: KernelCell, execution: CellExecution): Promise<void> {

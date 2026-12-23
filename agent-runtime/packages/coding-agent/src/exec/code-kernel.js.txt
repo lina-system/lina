@@ -10,8 +10,16 @@ import { Writable } from "node:stream";
 const FRAME_CHARS = 32_768;
 const [socketPath, token] = process.argv.slice(-2);
 process.argv = process.argv.slice(0, 1);
-// The variable that makes this program run as Bun is not for the programs a cell starts.
+// The variable that makes this program run as Bun is not for the programs a cell starts. Unless told otherwise,
+// `Bun.spawn` hands on the environment this process began with, not `process.env`.
 delete process.env.BUN_BE_BUN;
+for (const name of ["spawn", "spawnSync"]) {
+	const start = Bun[name];
+	Bun[name] = (command, options) =>
+		Array.isArray(command)
+			? start(command, { env: process.env, ...options })
+			: start({ env: process.env, ...command });
+}
 globalThis.require = createRequire(path.join(process.cwd(), "cell.js"));
 
 const cells = new AsyncLocalStorage();

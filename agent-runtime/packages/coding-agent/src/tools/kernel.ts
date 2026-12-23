@@ -7,7 +7,13 @@ import type {
 import { type } from "@lina-agent-runtime/schema";
 import { prompt } from "@lina-agent-runtime/utils";
 import { raceJobSettlement } from "../async";
-import { CodeKernels, type KernelCell, type KernelLanguage, MAX_RUNNING_CELLS } from "../exec/code-kernel";
+import {
+	CodeKernels,
+	type KernelCell,
+	type KernelLanguage,
+	type KernelState,
+	MAX_RUNNING_CELLS,
+} from "../exec/code-kernel";
 import kernelDescription from "../prompts/tools/kernel.md" with { type: "text" };
 import kernelSubagent from "../prompts/tools/kernel-subagent.md" with { type: "text" };
 import type { ToolSession } from ".";
@@ -37,6 +43,8 @@ import { ToolAbortError, ToolError } from "./tool-errors";
 import { clampTimeout, TOOL_TIMEOUTS } from "./tool-timeouts";
 
 const DETACHED_PREVIEW_CHARS = 1_000;
+/** Session entry with the {@link KernelState}. A call cut short leaves no result to read it from. */
+const KERNEL_STATE_ENTRY = "code-kernel-state";
 
 const kernelSchema = type({
 	"action?": type('"run" | "wait" | "cancel" | "restart" | "status"').describe("default run"),
@@ -58,19 +66,12 @@ export interface KernelToolInput {
 
 const ended = (cell: KernelCell): boolean => cell.execution !== "queued" && cell.execution !== "running";
 
-/** Where the kernels of an earlier process of this session left off, from the results its transcript keeps. */
-function leftOff(session: ToolSession): { generations: Partial<Record<KernelLanguage, number>>; cells: number } {
-	const generations: Partial<Record<KernelLanguage, number>> = {};
-	let cells = 0;
-	for (const entry of session.sessionManager?.getBranch() ?? []) {
-		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "kernel")
-			continue;
-		const details = entry.message.details as KernelToolDetails | undefined;
-		if (!details?.generations) continue;
-		Object.assign(generations, details.generations);
-		for (const cell of details.cells) cells = Math.max(cells, cell.order);
-	}
-	return { generations, cells };
+/** Where the kernels of an earlier process of this session left off. */
+function leftOff(session: ToolSession): KernelState | undefined {
+	const last = session.sessionManager
+		?.getBranch()
+		.findLast(entry => entry.type === "custom" && entry.customType === KERNEL_STATE_ENTRY);
+	return last?.type === "custom" ? (last.data as KernelState) : undefined;
 }
 
 /** Runs cells in the session's code kernels ({@link CodeKernels}). */
@@ -118,6 +119,7 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 				sessionId: owningSessionId(this.session) ?? "",
 			}),
 			resumed: leftOff(this.session),
+			record: state => void this.session.sessionManager?.appendCustomEntry(KERNEL_STATE_ENTRY, state),
 		});
 		return this.#started;
 	}
@@ -195,8 +197,8 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 			throw new ToolAbortError(await this.#take(cell));
 		}
 		if (ended(cell)) {
-			const { text, meta } = await this.#report(cell);
 			cell.delivery = "delivered";
+			const { text, meta } = await this.#report(cell);
 			return {
 				content: [{ type: "text" as const, text }],
 				details: { ...this.#details([cell]), ...(meta && { meta }) },
@@ -269,8 +271,9 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 	/** An ended cell's result as text, which the model has from now on. */
 	async #take(cell: KernelCell): Promise<string> {
 		if (cell.delivery === "delivered") return `[${cell.id} ${cell.execution}; its result was already delivered]`;
-		const { text, meta } = await this.#report(cell);
+		// Taken before the first await: another call of the same message may ask for the cell meanwhile.
 		cell.delivery = "delivered";
+		const { text, meta } = await this.#report(cell);
 		return text + formatOutputNotice(meta);
 	}
 

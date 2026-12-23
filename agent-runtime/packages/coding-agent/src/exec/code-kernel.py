@@ -1,6 +1,13 @@
 # The Python side of a code kernel (code-kernel.ts), run as `python3 -c <this file> <socket> <token>`.
 # The main thread reads requests from the socket. Each cell runs on a thread of its own, and all share one `__main__`.
-import ast, asyncio, ctypes, inspect, io, json, linecache, os, signal, socket, sys, threading, traceback, types
+import sys
+
+# The working folder leads the path. A file there named like one of these modules must not take its place.
+path = sys.path[:]
+sys.path[:] = filter(None, path)
+import ast, asyncio, ctypes, inspect, io, json, linecache, os, select, signal, socket, threading, traceback, types
+
+sys.path[:] = path
 
 FRAME_CHARS = 32_768
 
@@ -70,8 +77,47 @@ class Bytes(io.RawIOBase):
         return True
 
 
-def end_children():
-    """Kills every process below this one, those in a group or a session of their own included."""
+def watch(kernel, connection, alive):
+    """Ends the kernel with everything a cell started once the engine is gone; returns when the kernel ended first."""
+    ends = select.poll()
+    # No event is asked for: the end of the other side is always reported.
+    ends.register(connection, 0)
+    ends.register(alive, 0)
+    if any(end == alive for end, _ in ends.poll()):
+        return
+    # A stopped kernel starts nothing more. Its children go first, while their parent still names them.
+    os.kill(kernel, signal.SIGSTOP)
+    end_children(kernel)
+    os.kill(kernel, signal.SIGKILL)
+    try:
+        os.killpg(kernel, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+
+
+def start_watcher(connection):
+    """
+    Starts `watch` in a process of its own, since a cell in a long C call lets no thread of the kernel run. Returns the
+    descriptor whose end tells it that the kernel is gone.
+    """
+    kernel = os.getpid()
+    alive, held = os.pipe()
+    if (child := os.fork()) == 0:
+        try:
+            # Forked twice, so a cell that waits for all of its children does not wait for this process.
+            if os.fork() == 0:
+                os.close(held)
+                os.closerange(0, 3)
+                watch(kernel, connection.fileno(), alive)
+        finally:
+            os._exit(0)
+    os.waitpid(child, 0)
+    os.close(alive)
+    return held
+
+
+def end_children(kernel):
+    """Kills every process below the kernel, those in a group or a session of their own included."""
     children = {}
     for name in filter(str.isdigit, os.listdir("/proc")):
         try:
@@ -80,7 +126,7 @@ def end_children():
         except OSError:
             continue
         children.setdefault(parent, []).append(int(name))
-    below = children.get(os.getpid(), [])
+    below = children.get(kernel, [])
     for pid in below:
         below.extend(children.get(pid, []))
     for pid in below:
@@ -99,8 +145,20 @@ def main():
     os.chdir(os.path.dirname(path))
     connection.connect(os.path.basename(path))
     os.chdir(folder)
-    # A forked child must not hold the connection open past the kernel's end.
-    os.register_at_fork(after_in_child=connection.close)
+    kernel = os.getpid()
+    held = start_watcher(connection)
+
+    def leave():
+        """
+        A forked child speaks for no cell: what it prints goes to the process's output. The connection's descriptor is
+        closed itself, because `close` leaves it open while `requests` reads from it.
+        """
+        if connection.fileno() >= 0:
+            threading.current_thread().lina_cell = None
+            os.close(connection.detach())
+            os.close(held)
+
+    os.register_at_fork(after_in_child=leave)
     sending = threading.Lock()
 
     def send(**frame):
@@ -144,7 +202,7 @@ def main():
     def run(cell, source):
         name = f"<cell {cell.id}>"
         linecache.cache[name] = (len(source), None, source.splitlines(True), name)
-        ok = True
+        failure = None
         try:
             try:
                 execute(source, name)
@@ -152,15 +210,19 @@ def main():
                 with cell.lock:
                     cells.pop(cell.id, None)
         except BaseException as error:
-            ok = False
             # The kernel's own frames lead the traceback; the cell's start at the first frame of its code.
             frames = error.__traceback__
             while frames is not None and not frames.tb_frame.f_code.co_filename.startswith("<cell "):
                 frames = frames.tb_next
-            cell.write("".join(traceback.format_exception(type(error), error, frames)))
+            failure = "".join(traceback.format_exception(type(error), error, frames))
+        if os.getpid() != kernel:
+            # A forked child that ran on to the end of the cell: only the kernel reports the cell.
+            sys.__stderr__.write(failure or "")
+            os._exit(0 if failure is None else 1)
+        cell.write(failure or "")
         cell.flush()
         cell.running = False
-        send(type="done", id=cell.id, ok=ok)
+        send(type="done", id=cell.id, ok=failure is None)
         os.write(marks, f"{token}:{cell.id}\n".encode())
 
     def interrupt(cell):
@@ -183,12 +245,8 @@ def main():
                 cell.thread.start()
             elif (cell := cells.get(request["id"])) is not None:
                 interrupt(cell)
-    # The engine is gone: nothing a cell started may outlive it. The children go first, while their parent still names them.
-    end_children()
-    try:
-        os.killpg(os.getpid(), signal.SIGKILL)
-    except ProcessLookupError:
-        os._exit(0)
+    # The engine is gone, and the watcher ends this process with everything below it.
+    signal.pause()
 
 
 main()

@@ -13,7 +13,7 @@ export interface KernelCellRecord {
 
 export interface KernelToolDetails {
 	meta?: OutputMeta;
-	/** The generation each language's kernel is at after the call; a later process of the session goes on from it. */
+	/** The generation each language's kernel is at after the call. */
 	generations: Record<KernelLanguage, number>;
 	/** The cells the call is about. */
 	cells: KernelCellRecord[];

@@ -47,11 +47,12 @@ const asked = (body: { messages: Array<{ content: unknown }> }, text: string): n
 /** Starts a child in the kernel's group and one in a session of its own, writes the three numbers down and never ends. */
 const HANGING: Record<Language, string> = {
 	python: [
-		"import os, subprocess, time",
+		"import os, subprocess",
 		"started = [os.getpid()] + [subprocess.Popen(['sleep', '600'], start_new_session=away).pid for away in (False, True)]",
 		"open('pids.new', 'w').write(' '.join(map(str, started)))",
 		"os.rename('pids.new', 'pids')",
-		"while True: time.sleep(0.01)",
+		// One long C call: no other thread of the kernel gets to run.
+		"sum(range(10**12))",
 	].join("\n"),
 	javascript: [
 		"const started = [process.pid, ...[false, true].map(detached => Bun.spawn(['sleep', '600'], { detached }).pid)]",
@@ -120,6 +121,22 @@ test("an engine that takes the session up again starts a higher generation", asy
 	expect(again.at(-1)!.details).toMatchObject({ generations: { python: 2 }, cells: [{ id: "py-2", generation: 2 }] });
 }, 90_000);
 
+test("an engine killed during the first cell leaves its generation and cell number used", async () => {
+	const layout = await makeLayout();
+	const first = await h.open(layout, { code_kernel });
+	h.recorder.script(cell("python", "open('up', 'w').close()\nimport time\nwhile True: time.sleep(0.01)"));
+	first.send(say("Work."));
+	// It answers the engine's questions until the engine is gone, which it reports as an error.
+	void first.driveTurn().catch(() => {});
+	while (!(await Bun.file(path.join(layout.project, "up")).exists())) await Bun.sleep(20);
+	process.kill(first.pid, "SIGKILL");
+	await first.exited;
+	const second = await h.open(layout, { code_kernel }, coreLines(first.seen));
+	const answer = (await turn(second, cell("python", "1 + 1"))).at(-1)!;
+	expect(answer.details.cells).toMatchObject([{ id: "py-2", generation: 2, execution: "completed" }]);
+	expect(answer.text).toContain("python generation 2 is new");
+}, 90_000);
+
 test("cells of one message run together and answer in the order they were sent", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
 	// All four must run at once to pass the gate, and the first ends last.
@@ -179,22 +196,38 @@ test("\`wait\` takes a detached result, which then does not arrive a second time
 	expect(asked(h.recorder.chatBodies.at(-1)!, "[py-1 completed;")).toBe(1);
 }, 90_000);
 
+test("two calls of one message that wait for the same cell get its result once", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel: { ...code_kernel, detach_ms: 3_000 } });
+	const wait = act("wait", { cell: "py-1" });
+	const answers = await turn(
+		engine,
+		cell("python", `${UNTIL_GO}print('ended')`),
+		{ parts: [wait, wait, GO] },
+		wait,
+	);
+	expect(answers.filter(answer => answer.text.includes("[py-1 completed; python"))).toHaveLength(1);
+}, 90_000);
+
 test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell takes its kernel along", async () => {
 	const layout = await makeLayout();
 	const engine = await h.open(layout, DETACH_SOON);
 	const answers = await turn(
 		engine,
-		cell("python", "kept = 5\nimport time\nopen('up', 'w').close()\nwhile True: time.sleep(0.01)"),
+		cell(
+			"python",
+			"import subprocess, time\nkept = subprocess.Popen(['sleep', '600'])\nopen('up', 'w').close()\nwhile True: time.sleep(0.01)",
+		),
 		call("bash", { command: "until [ -e up ]; do sleep 0.02; done" }),
 		act("cancel", { cell: "py-1" }),
-		cell("python", "kept"),
+		// The program it left in the background stays with the kernel.
+		cell("python", "('program', kept.poll())"),
 		cell("javascript", HANGING.javascript),
 		PIDS,
 		act("cancel", { cell: "js-3" }),
 	);
 	const [, pyCancelled, kept, , jsCancelled] = answers;
 	expect(pyCancelled!.details).toMatchObject({ generations: { python: 1 }, cells: [{ execution: "cancelled" }] });
-	expect(kept!.text).toContain("5");
+	expect(kept!.first).toBe("('program', None)");
 	expect(jsCancelled!.details).toMatchObject({ generations: { javascript: 2 }, cells: [{ execution: "cancelled" }] });
 	await noneLeft(layout.project);
 }, 90_000);
@@ -251,9 +284,11 @@ test("a stopped turn ends the cell it waits for and the ones it left running", a
 
 test("a kernel is held to its time, memory and processor limits", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel: { ...code_kernel, cpu_seconds: 2 } });
-	const [late, large, kept, burnt, next] = await turn(
+	const [, late, large, kept, burnt, next] = await turn(
 		engine,
-		cell("python", "kept = 7\nimport time\nwhile True: time.sleep(0.01)", { timeout: 1 }),
+		// Outside the cell with the short limit, which a slow start of the kernel counts against.
+		cell("python", "import time\nkept = 7"),
+		cell("python", "while True: time.sleep(0.01)", { timeout: 1 }),
 		cell("python", "block = b'1' * (2 << 30)"),
 		cell("python", "kept"),
 		cell("javascript", "while (true) {}"),
@@ -278,6 +313,54 @@ test("a kernel that crashes loses its cells, and the next cell starts a new gene
 	expect(crashed).toMatchObject({ isError: true, details: { cells: [{ execution: "lost", generation: 1 }] } });
 	expect(crashed!.first).toBe("last words");
 	expect(next!.details.cells).toMatchObject([{ execution: "completed", generation: 2 }]);
+}, 90_000);
+
+test("forked children print beside their cell, and only the kernel reports it", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [pool, forked, next] = await turn(
+		engine,
+		// Far more than a socket takes at once, so frames written by several processes would interleave.
+		cell(
+			"python",
+			"import multiprocessing, os\ndef work(n):\n    for _ in range(40): print('\\uac00' * 30000)\n    return n\nwith multiprocessing.get_context('fork').Pool(8) as pool: done = pool.map(work, range(8))\nprint('pool', done)",
+		),
+		cell("python", "if (pid := os.fork()) == 0: print('from the child')\nelse: print('child gave', os.waitpid(pid, 0)[1])"),
+		cell("python", "done"),
+	);
+	expect(pool!.details.cells).toMatchObject([{ execution: "completed", generation: 1 }]);
+	expect(forked!.text).toContain("from the child");
+	expect(forked!.text).toContain("child gave 0");
+	expect(next!.first).toBe("[0, 1, 2, 3, 4, 5, 6, 7]");
+}, 90_000);
+
+test("a cell that breaks the kernel's connection loses the kernel, not the engine", async () => {
+	const engine = await h.open(await makeLayout(), { code_kernel });
+	const [broken, next] = await turn(
+		engine,
+		// Python opens its own sockets as not inheritable, which tells the connection apart.
+		cell(
+			"python",
+			"import os, stat, time\nfor fd in range(3, 64):\n    try:\n        if stat.S_ISSOCK(os.fstat(fd).st_mode) and not os.get_inheritable(fd): os.write(fd, b'{\\n')\n    except OSError: pass\nwhile True: time.sleep(0.01)",
+		),
+		cell("python", "1"),
+	);
+	expect(broken).toMatchObject({ isError: true, details: { cells: [{ execution: "lost", generation: 1 }] } });
+	expect(broken!.text).toContain("connection to the engine was corrupted");
+	expect(next!.details.cells).toMatchObject([{ execution: "completed", generation: 2 }]);
+}, 90_000);
+
+test("files of the project do not stand in for the kernel's modules, nor its own variable reach a cell's programs", async () => {
+	const layout = await makeLayout();
+	for (const name of ["traceback", "types"]) await fs.writeFile(path.join(layout.project, `${name}.py`), "");
+	await fs.writeFile(path.join(layout.project, "mine.py"), "value = 3\n");
+	const engine = await h.open(layout, { code_kernel });
+	const [py, js] = await turn(
+		engine,
+		cell("python", "import mine\nmine.value"),
+		cell("javascript", "Bun.spawnSync(['sh', '-c', 'echo \"<$BUN_BE_BUN>\"']).stdout.toString().trim()"),
+	);
+	expect(py!.first).toBe("3");
+	expect(js!.first).toBe('"<>"');
 }, 90_000);
 
 test("cell output is masked and bounded as command output is", async () => {
