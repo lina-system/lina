@@ -50,20 +50,20 @@ Every client sends the owner's input in one shape, and the core turns it into th
 
 ## What was recorded about a failure
 
-`recorded_failure` lets an agent answer why a reply, a task's run, a routine's due time or an outward act failed or stopped, from the rows that already record it (lina#1764). It only reads, adds no event log, and a subagent may call it. With no `ref` it lists up to 20 failed or stopped records of the last 7 days (`days`, at most 90), newest first. With a `ref` it returns that `record`, the `earlier` failures its rows name, and the first of them in `start`.
+`recorded_failure` lets an agent answer why a reply, a task's run, a routine's due time or an outward act failed or stopped, from the rows that already record it (lina#1764). It only reads, adds no event log, and a subagent may call it. With no `ref` it lists up to 20 failed or stopped records of the last 7 days (`days`, at most 90), newest first. With a `ref` it returns that `record`, the first failure its rows lead to in `start`, and the `earlier` failures, nearest first. It shows at most 20 of them and counts the rest in `earlier_left_out`; `start` is the first of all.
 
 | Reference | Recorded cause | Link to an earlier failure |
 | --- | --- | --- |
 | `turn:<id>` | `talk.turns.cause`: `refused`, `unreachable`, `limit`, `ended_early`, `repeated` or `store`. `stopped_by_person` when the stop marked the person's message in the turn. | `same_instruction`: the turn before it that read the same message, or the message it retries. `limit_reset_of`: the turn whose limit reset queued it. |
-| `run:<id>` | `lost`, `round_limit`, `stopped_by_person`, `branch_taken_by_person` or `not_handed`, otherwise `goals.runs.failure_kind`. `node_event` says that the node was quiet or revoked. | `previous_attempt`: the attempt before it of the same task. |
-| `routine:<id>@<due time>` | None of its own. | `queued_turn`: the turn it queued, when that turn failed or was stopped. |
+| `run:<id>` | `lost`, `round_limit`, `stopped_by_person`, `branch_taken_by_person` or `not_handed`. `goal_stopped` or `task_dropped` when it was cancelled together with its goal or task. Otherwise `goals.runs.failure_kind`. `node_event` says that the node was quiet or revoked. | `previous_attempt`: the attempt before it of the same task, unless either was stopped on purpose. |
+| `routine:<id>@<due time>` | None of its own. | `queued_turn`: the turn it queued, when that turn failed, was stopped or finished with a write that did not succeed. |
 | `act:<id>` or `act:<id>@<attempt>` | None. `outcome_source` says who reported the outcome. | `previous_attempt`: the attempt's `predecessor_attempt`. |
 
-- **Only recorded links.** Records close in time are never joined. An attempt can fail for a cause of its own, so each record carries its own. A failure the person caused by stopping has no earlier one. A run lists its acts that failed or whose outcome is unknown in `acts_not_done`, and a turn its writing calls in `writes_not_done`; neither is called the cause.
-- **No recorded cause.** `cause` is then null, and `note` tells the agent to say so. The person's stop of a turn that holds no message of theirs, such as a goal's wake, leaves no mark and reads the same.
-- **Restarts.** The core keeps no record of a restart (#19). A turn it found unfinished at startup is `interrupted` with no cause, and the lookup neither confirms nor rules out a restart.
+- **Only recorded links.** Records close in time are never joined. An attempt can fail for a cause of its own, so each record carries its own. A stop has no earlier failure, and no later attempt began at one: `start` never leads past it. A run lists its acts that failed or whose outcome is unknown in `acts_not_done`, and a turn its writing calls in `writes_not_done`; neither is called the cause.
+- **No recorded cause.** `cause` is then null, and `note` tells the agent to say so. The person's stop of a turn that holds no message of theirs, such as a goal's wake, leaves no mark and reads the same. So does a run that ended with its goal once the goal is resumed, since resuming clears the goal's reason.
+- **Restarts.** The core keeps no record of a restart (#19). A turn it found unfinished at startup is `interrupted` with no cause, also when the person was editing its message, and the lookup neither confirms nor rules out a restart.
 - **Scope.** An agent reads its own turns and routines, and the runs and acts of the goals it keeps. The person must be able to read the conversation or the goal. Any other reference gets the same answer as one that does not exist.
-- **No words.** Error texts, causes and reasons in words, act summaries, results, titles and messages are not returned. `reason_in_words` says that the row holds one. A routine's name is returned so that the agent can tell which routine it was.
+- **No words.** Error texts, causes and reasons in words, act summaries, results, titles and messages are not returned. `reason_in_words` says that one is recorded: on the row, on the goal or task a run ended with, or as the result of a write that failed. A routine's name can hold a person's words, so its reference and its schedule stand for it.
 
 ## Two-axis request routing and kind labels
 

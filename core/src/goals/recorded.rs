@@ -10,14 +10,36 @@ use uuid::Uuid;
 use super::{query_map, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
-const RUN: &str = "SELECT r.attempt, r.state, r.cause, r.failure_kind, r.unverified_cause, r.state_at, r.started_by,
-        g.goal_id, g.state, g.end_reason, t.n, t.state,
+/// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed. `$3` is
+/// [`run::EXECUTION_FAILURES`] and `$4` is [`run::AWAITS_REVIEW`].
+macro_rules! failed {
+    () => {
+        "(r.state IN ('rejected', 'cancelled') OR r.state = 'unverified' AND (r.failure_kind IS NOT NULL
+            OR EXISTS (SELECT FROM unnest($3::text[]) AS w
+                WHERE strpos(r.unverified_cause, w) > 0 AND strpos(r.unverified_cause, $4) = 0)))"
+    };
+}
+/// Stopping a goal and dropping a task cancel the live run in the same transaction and keep the reason on their own row,
+/// so the run's end has the time of theirs.
+const RUN: &str = concat!(
+    "SELECT r.attempt, r.state, r.cause, r.failure_kind, ",
+    failed!(),
+    ", r.state_at, r.started_by, g.goal_id, g.state, g.end_reason, t.n, t.state,
         (SELECT d.data ->> 'kind' FROM goals.decisions d WHERE d.goal_id = g.goal_id AND d.origin = 'default'
             AND d.data ->> 'kind' IN ('node_quiet', 'node_revoked')
             AND d.data @> jsonb_build_object('run_id', r.run_id) LIMIT 1),
-        (SELECT p.run_id FROM goals.runs p WHERE p.task_id = r.task_id AND p.attempt = r.attempt - 1)
+        (SELECT p.run_id FROM goals.runs p WHERE p.task_id = r.task_id AND p.attempt = r.attempt - 1),
+        e.cause, coalesce(e.words, false)
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-    WHERE r.run_id = $1 AND g.agent = $2";
+        LEFT JOIN LATERAL (
+            SELECT 'task_dropped' AS cause, t.state_why <> '' AS words
+            WHERE r.state = 'cancelled' AND t.state = 'dropped' AND t.state_at = r.state_at
+            UNION ALL
+            SELECT 'goal_stopped', g.state_why <> ''
+            WHERE r.state = 'cancelled' AND g.state = 'stopped' AND g.state_at = r.state_at
+            LIMIT 1) AS e ON true
+    WHERE r.run_id = $1 AND g.agent = $2"
+);
 const RUN_ACTS: &str = "SELECT h.act_id, h.attempt, h.state
     FROM goals.runs r JOIN goals.acts a USING (task_id) JOIN goals.act_attempts h USING (act_id)
     WHERE r.run_id = $1 AND h.run_id = r.run_id AND h.state IN ('failed', 'outcome_unknown')
@@ -28,11 +50,13 @@ const ACT: &str = "SELECT h.attempt, a.kind, h.state, h.outcome_source, h.decisi
     FROM goals.acts a JOIN goals.act_attempts h USING (act_id) JOIN goals.tasks t ON t.task_id = a.task_id
         JOIN goals.goals g USING (goal_id)
     WHERE a.act_id = $1 AND g.agent = $2 AND h.attempt = coalesce($3::int, a.attempt)";
-const RECENT_RUNS: &str = "SELECT r.run_id, r.state_at
+const RECENT_RUNS: &str = concat!(
+    "SELECT r.run_id, r.state_at
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-    WHERE g.agent = $1 AND r.state_at > now() - make_interval(days => $2)
-      AND r.state IN ('rejected', 'cancelled', 'unverified')
-    ORDER BY r.state_at DESC LIMIT $3";
+    WHERE g.agent = $1 AND r.state_at > now() - make_interval(days => $2) AND ",
+    failed!(),
+    " ORDER BY r.state_at DESC LIMIT $5"
+);
 const RECENT_ACTS: &str = "SELECT a.act_id, a.state_at
     FROM goals.acts a JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE g.agent = $1 AND a.state_at > now() - make_interval(days => $2)
@@ -42,10 +66,12 @@ const RECENT_ACTS: &str = "SELECT a.act_id, a.state_at
 pub(crate) struct RecordedRun {
     pub(crate) attempt: i32,
     pub(crate) state: String,
-    pub(crate) cause: Option<&'static str>,
-    /// The row also holds a cause in words.
+    pub(crate) cause: Option<String>,
+    /// The run's row, or that of the goal or task it ended with, also holds a cause in words.
     pub(crate) words: bool,
     pub(crate) failed: bool,
+    /// The person ended it, or it ended with its goal or its task.
+    pub(crate) stopped: bool,
     pub(crate) at: SystemTime,
     pub(crate) started_by: String,
     pub(crate) goal: Uuid,
@@ -84,26 +110,29 @@ pub(crate) async fn run(
     agent: &AgentId,
     id: Uuid,
 ) -> Result<Option<RecordedRun>, StoreError> {
-    let Some(row) = tx.query_opt(RUN, &[&id, &agent.as_str()]).await? else {
+    let params: super::Params<'_> = &[
+        &id,
+        &agent.as_str(),
+        &run::EXECUTION_FAILURES.as_slice(),
+        &run::AWAITS_REVIEW,
+    ];
+    let Some(row) = tx.query_opt(RUN, params).await? else {
         return Ok(None);
     };
-    let (state, text, kind): (String, &str, Option<&str>) = (row.get(1), row.get(2), row.get(3));
-    // A run waiting for its review is unverified too, and has not failed.
-    let failed = match state.as_str() {
-        "rejected" | "cancelled" => true,
-        "unverified" => kind.is_some() || run::is_unverified_execution_failure(row.get(4)),
-        _ => false,
-    };
+    let (text, kind, failed): (&str, Option<&str>, bool) = (row.get(2), row.get(3), row.get(4));
+    let ended_with: Option<&str> = row.get(14);
     let code = failed.then(|| run::recorded_cause(text)).flatten();
     let kind = kind
         .filter(|_| failed)
         .map(|k| super::recovery::Cause::recorded(k).as_str());
+    let stopped = run::by_person(text) || ended_with.is_some();
     let acts = query_map(tx, RUN_ACTS, &[&id], |r| (r.get(0), r.get(1), r.get(2))).await?;
     Ok(Some(RecordedRun {
         attempt: row.get(0),
-        cause: code.or(kind),
-        words: failed && code.is_none() && !text.is_empty(),
+        cause: code.or(ended_with).or(kind).map(str::to_owned),
+        words: failed && code.is_none() && !text.is_empty() || row.get(15),
         failed,
+        stopped,
         at: row.get(5),
         started_by: row.get(6),
         goal: row.get(7),
@@ -112,12 +141,10 @@ pub(crate) async fn run(
         task: row.get(10),
         task_state: row.get(11),
         node_event: row.get(12),
-        // The person's own act needs no earlier attempt to explain it.
-        previous: row
-            .get::<_, Option<Uuid>>(13)
-            .filter(|_| !run::by_person(text)),
+        // A stop needs no earlier attempt to explain it.
+        previous: row.get::<_, Option<Uuid>>(13).filter(|_| !stopped),
         acts,
-        state,
+        state: row.get(1),
     }))
 }
 
@@ -141,18 +168,21 @@ pub(crate) async fn act(
     }))
 }
 
-/// The newest `limit` runs of the last `days` that ended without their result being accepted, each with its time. One
-/// that waits for its review is among them: [`RecordedRun::failed`] tells it apart.
+/// The newest `limit` runs of the last `days` that failed or were stopped, each with its time.
 pub(crate) async fn recent_runs(
     tx: &Transaction<'_>,
     agent: &AgentId,
     days: i32,
     limit: i64,
 ) -> Result<Vec<(Uuid, SystemTime)>, StoreError> {
-    query_map(tx, RECENT_RUNS, &[&agent.as_str(), &days, &limit], |r| {
-        (r.get(0), r.get(1))
-    })
-    .await
+    let params: super::Params<'_> = &[
+        &agent.as_str(),
+        &days,
+        &run::EXECUTION_FAILURES.as_slice(),
+        &run::AWAITS_REVIEW,
+        &limit,
+    ];
+    query_map(tx, RECENT_RUNS, params, |r| (r.get(0), r.get(1))).await
 }
 
 /// The newest `limit` acts of the last `days` that failed or whose outcome is unknown, each with its time.

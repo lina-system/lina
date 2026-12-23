@@ -78,7 +78,9 @@ struct Record {
     shown: Value,
     failed: bool,
     interrupted: bool,
-    /// The row holds a cause in words, which is not returned.
+    /// It was ended on purpose, by the person or with its goal or task.
+    stopped: bool,
+    /// A cause in words is recorded, which is not returned.
     words: bool,
     earlier: Option<(&'static str, Ref)>,
 }
@@ -86,7 +88,7 @@ struct Record {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "recorded_failure",
-        "Call this before you say why something failed, stopped or did not happen: a reply (turn), a task's run, a routine's due time or an outward act. With no ref it lists what was recorded as failed or stopped lately, newest first. With a ref from that list it returns that record, the earlier failures its rows name in `earlier`, and in `start` the first of them. Each has its own cause; a `previous_attempt` is only the attempt before, not the cause of the next. It returns recorded codes and references only. A null `cause` means none was recorded: say so and do not guess one. Service restarts are not recorded.",
+        "Call this before you say why something failed, stopped or did not happen: a reply (turn), a task's run, a routine's due time or an outward act. With no ref it lists what was recorded as failed or stopped lately, newest first. With a ref from that list it returns that record, the earlier failures its rows lead to in `earlier`, nearest first, and in `start` the first of all. Each has its own cause; a `previous_attempt` is only the attempt before, not the cause of the next. An attempt that was stopped on purpose is not followed. It returns recorded codes and references only. A null `cause` means none was recorded: say so and do not guess one. Service restarts are not recorded.",
         obj!({
             "ref": {"type": "string", "description": "turn:<id>, run:<id>, routine:<id>@<due time> or act:<id>, as this tool returns them. work_list gives the run_id of a run. Leave it out for the list."},
             "days": {"type": "integer", "minimum": 1, "maximum": MAX_DAYS, "description": format!("How many days back the list goes (default {DAYS}).")}
@@ -128,33 +130,45 @@ async fn look_up(tx: &Transaction<'_>, agent: &AgentId, reference: &str) -> Resu
     let Some(mut last) = read(tx, agent, asked).await? else {
         return refuse(format!("{reference} is not readable."));
     };
-    let mut out = json!({"record": last.shown, "earlier": [], "start": null});
+    let mut out = json!({"record": last.shown, "start": null, "earlier": []});
     if !last.failed {
         out["note"] = json!("No failure is recorded for this.");
         return Ok(out);
     }
     let mut earlier = Vec::new();
+    let mut left_out = 0;
     let mut notes = Notes::default();
     notes.add(&last);
     while let Some((link, next)) = last.earlier {
-        let Some(found) = read(tx, agent, next).await?.filter(|found| found.failed) else {
+        // A failure did not come from an attempt that was ended on purpose. A routine's due time ended as its turn did.
+        let Some(found) = read(tx, agent, next)
+            .await?
+            .filter(|found| found.failed && (link == QUEUED_TURN || !found.stopped))
+        else {
             break;
         };
-        let mut shown = found.shown.clone();
-        shown["link"] = json!(link);
-        earlier.push(shown);
-        notes.add(&found);
+        if earlier.len() < LISTED {
+            let mut shown = found.shown.clone();
+            shown["link"] = json!(link);
+            earlier.push(shown);
+            notes.add(&found);
+        } else {
+            left_out += 1;
+        }
         last = found;
     }
-    out["earlier"] = json!(earlier);
     out["start"] = last.shown["ref"].clone();
+    out["earlier"] = json!(earlier);
+    if left_out > 0 {
+        out["earlier_left_out"] = json!(left_out);
+    }
     if let Some(note) = notes.text() {
         out["note"] = json!(note);
     }
     Ok(out)
 }
 
-/// The records of a lookup whose cause has no code, by what the agent may say of them.
+/// The records of a lookup that no code explains in full, by what the agent may say of them.
 #[derive(Default)]
 struct Notes {
     silent: Vec<String>,
@@ -166,16 +180,16 @@ impl Notes {
     fn add(&mut self, record: &Record) {
         // A routine's due time that failed with the turn it queued has its cause on that turn.
         let told_by_turn = matches!(record.earlier, Some((QUEUED_TURN, _)));
-        if told_by_turn || !matches!(record.shown["cause"].as_str(), None | Some("other")) {
+        if told_by_turn {
             return;
         }
         let reference = arg_str(&record.shown, "ref").to_owned();
         if record.words {
             self.in_words.push(reference);
-        } else {
+        } else if matches!(record.shown["cause"].as_str(), None | Some("other")) {
             self.silent.push(reference);
+            self.interrupted |= record.interrupted;
         }
-        self.interrupted |= record.interrupted;
     }
 
     fn text(&self) -> Option<String> {
@@ -191,7 +205,7 @@ impl Notes {
         }
         if !self.in_words.is_empty() {
             notes.push(format!(
-                "The cause of {} is recorded only in words, which this tool does not return. Say that a reason is recorded, not what it is.",
+                "A reason for {} is recorded in words, which this tool does not return. Say that a reason is recorded, not what it is.",
                 self.in_words.join(", ")
             ));
         }
@@ -202,9 +216,8 @@ impl Notes {
 async fn list(tx: &Transaction<'_>, agent: &AgentId, days: i32) -> Result<Value, ToolErr> {
     let limit = LISTED as i64 + 1;
     let turns = talk::recent(tx, agent, days, limit).await?;
-    let ids: Vec<Uuid> = turns.iter().map(|(id, _)| *id).collect();
     let conversations = talk::conversations(tx, agent).await?;
-    let times = scheduler::recent_times(tx, agent, &conversations, &ids, days, limit).await?;
+    let times = scheduler::recent_times(tx, agent, &conversations, &turns, days, limit).await?;
     let runs = goals::recent_runs(tx, agent, days, limit).await?;
     let acts = goals::recent_acts(tx, agent, days, limit).await?;
     // A routine's due time stands for the turn it queued.
@@ -263,6 +276,7 @@ async fn turn(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Option<
         "session": if turn.kind == "goal" { "goal session" } else { "conversation" },
         "state": turn.state,
         "cause": turn.cause,
+        "reason_in_words": turn.words,
         "at": time(turn.at),
     });
     if let Some(resets) = turn.resets {
@@ -289,9 +303,10 @@ async fn turn(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Option<
     });
     Ok(Some(Record {
         shown,
-        failed: turn.failed() || !turn.calls.is_empty(),
+        failed: turn.failed(),
         interrupted: turn.state == "interrupted",
-        words: false,
+        stopped: turn.stopped,
+        words: turn.words,
         earlier,
     }))
 }
@@ -332,6 +347,7 @@ async fn run(tx: &Transaction<'_>, agent: &AgentId, id: Uuid) -> Result<Option<R
         shown,
         failed: run.failed,
         interrupted: false,
+        stopped: run.stopped,
         words: run.words,
         earlier: run.previous.map(|id| ("previous_attempt", Ref::Run(id))),
     }))
@@ -364,6 +380,7 @@ async fn act(
         shown,
         failed,
         interrupted: false,
+        stopped: false,
         words: act.words,
         earlier: act
             .predecessor
@@ -381,15 +398,21 @@ async fn routine(
     let Some(fire) = scheduler::time(tx, agent, &conversations, (id, slot)).await? else {
         return Ok(None);
     };
+    let turn = match fire.turn {
+        Some(turn) => talk::turn(tx, agent, turn).await?,
+        None => None,
+    };
+    let ended = turn.as_ref().filter(|turn| turn.failed());
     let mut shown = json!({
         "ref": Ref::Routine(id, slot).text(),
         "kind": "routine_time",
-        "routine": fire.name,
+        "cron": fire.cron,
+        "zone": fire.zone,
         "state": fire.outcome.as_deref().or(fire.dispatch.as_deref()),
         // The row has no cause code. The turn it queued has one when the model or the store ended that turn.
         "cause": null,
         "reason_in_words": fire.words,
-        "at": time(fire.at),
+        "at": time(ended.map_or(fire.at, |turn| turn.at)),
     });
     if fire.missed > 0 {
         shown["missed_times"] = json!(fire.missed);
@@ -398,18 +421,14 @@ async fn routine(
         shown["missed_from"] = json!(time(from));
         shown["missed_to"] = json!(time(to));
     }
-    let turn = match fire.turn {
-        Some(turn) => talk::turn(tx, agent, turn).await?,
-        None => None,
-    };
     if let Some(turn) = &turn {
         shown["turn"] = json!(Ref::Turn(turn.turn).text());
     }
-    let ended = turn.filter(talk::RecordedTurn::failed);
     Ok(Some(Record {
         shown,
         failed: fire.outcome.as_deref() == Some("failed") || fire.missed > 0 || ended.is_some(),
         interrupted: false,
+        stopped: false,
         words: fire.words,
         earlier: ended.map(|turn| (QUEUED_TURN, Ref::Turn(turn.turn))),
     }))

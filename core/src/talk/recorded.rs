@@ -11,13 +11,17 @@ use super::attempts;
 use crate::store::{AgentId, StoreError, Transaction};
 
 /// The person's stop marks each message they sent in the turn as carried by that same turn (crate::talk::awaiting). A
-/// turn the core found unfinished when it started has no such mark, so its `stopped` is false.
+/// turn the core found unfinished when it started has that mark only when the person was editing its message: the core
+/// then cancels the edit after it ended the turn (crate::talk::queued_edit), and a stop cancels it before.
 const TURN: &str = "SELECT t.turn_id, t.conversation_id, c.kind, t.state, t.cause, t.resets_at,
         coalesce(t.ended_at, t.created_at),
         (SELECT m.uid FROM talk.messages m WHERE m.turn_id = t.turn_id AND m.role = 'user' AND m.speaker = 'owner'
             ORDER BY m.message_id LIMIT 1),
         t.state = 'interrupted' AND EXISTS (SELECT FROM talk.messages m WHERE m.turn_id = t.turn_id
             AND m.role = 'user' AND m.speaker = 'owner' AND m.native ->> 'carried' = t.turn_id::text)
+            AND NOT EXISTS (SELECT FROM talk.queued_edits e WHERE e.turn_id = t.turn_id AND e.state = 'cancelled'
+                AND e.finished_at >= t.ended_at),
+        t.cause IS NULL AND t.error IS NOT NULL
     FROM talk.turns t JOIN talk.conversations c USING (conversation_id, agent_id)
     WHERE t.turn_id = $1 AND t.agent_id = $2";
 
@@ -67,6 +71,8 @@ pub(crate) struct RecordedTurn {
     pub(crate) state: String,
     pub(crate) cause: Option<String>,
     pub(crate) stopped: bool,
+    /// Why it failed is only in words: its own, or the result of a write that failed in a turn that finished.
+    pub(crate) words: bool,
     pub(crate) resets: Option<SystemTime>,
     pub(crate) at: SystemTime,
     pub(crate) message: Option<String>,
@@ -75,8 +81,9 @@ pub(crate) struct RecordedTurn {
 }
 
 impl RecordedTurn {
+    /// Whether it failed, was stopped, or finished with a write that did not succeed.
     pub(crate) fn failed(&self) -> bool {
-        matches!(self.state.as_str(), "failed" | "interrupted")
+        matches!(self.state.as_str(), "failed" | "interrupted") || !self.calls.is_empty()
     }
 }
 
@@ -103,17 +110,21 @@ pub(crate) async fn turn(
         row.get(4)
     };
     let calls = tx.query(CALLS, &[&conversation, &turn]).await?;
+    let calls: Vec<(Option<String>, String)> = calls.iter().map(|r| (r.get(0), r.get(1))).collect();
+    let state: String = row.get(3);
+    let refused = state == "complete" && calls.iter().any(|(_, ended)| ended == "failed");
     Ok(Some(RecordedTurn {
         turn,
         conversation,
         kind: row.get(2),
-        state: row.get(3),
+        state,
         cause,
         stopped,
+        words: row.get::<_, bool>(9) || refused,
         resets: row.get(5),
         at: row.get(6),
         message: row.get(7),
-        calls: calls.iter().map(|r| (r.get(0), r.get(1))).collect(),
+        calls,
     }))
 }
 
