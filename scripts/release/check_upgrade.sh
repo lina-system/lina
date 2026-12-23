@@ -11,7 +11,7 @@
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
 #     second run of the command during the backup is refused, and that the new release answers a message;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
-#     with what was said before the upgrade and without the later write;
+#     with what was said before the upgrade and without the later write, with its engine's state where it had it;
 #   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
 #     command each of the two runs printed gives back the whole previous release with its data;
 #   - upgrades with a migration that fails, and asserts that a second failing run prints that same backup and restore
@@ -103,6 +103,12 @@ go_back() {
     old "$2"
     [[ $(person show) == *Before* ]] || fail "$2: the restored store is not the one of the backup: $(person show)"
     diff "$tmp/programs" <(programs) || fail "$2: the programs are not exactly the previous release's"
+    diff "$tmp/marks" <(engine_marks) || fail "$2: the engine's state is not where the previous release has it"
+}
+
+# The files of this check in the engine's state, which an engine may rename as it starts.
+engine_marks() {
+    (cd "$root/engine/state" && find . -name check-upgrade | sort)
 }
 
 heard() {
@@ -145,6 +151,10 @@ say "$said" "the previous release"
 old_version=$("$root/lina-core" --version)
 old_migrations=$(migrations)
 old "the previous release"
+for folder in "$root"/engine/state/*/; do
+    touch "$folder/check-upgrade"
+done
+engine_marks >"$tmp/marks"
 expect "$old_version is installed and holds what was said"
 
 # --- a backup that fails ---------------------------------------------------------------------------------------

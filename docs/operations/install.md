@@ -127,7 +127,8 @@ If the upgrade fails after the backup, or the new release misbehaves, run the pr
 bash ~/lina-server/backups/<UTC time>-from-<old version>/restore.sh
 ```
 
-It stops the server, restores the database, puts back the old programs and service unit, and starts the old release.
+It stops the server, restores the database, puts back the old programs and service unit, gives the engine's state folder
+the name the old release uses ([docs/core/engine.md](../core/engine.md#engine-state)), and starts the old release.
 If it is cut short, run it again; the install command refuses until it has finished.
 What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
 since; run `storage check` as in step 4 below to compare them with the database.

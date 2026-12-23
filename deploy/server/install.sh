@@ -230,7 +230,7 @@ copy_release() {
 # it knows the tables this store has. Each upgrade has its own folder: `storage backup` replaces a folder of the same
 # day, which would lose the first of two upgrades' backups.
 back_up() {
-    local installed=$1 container=$2
+    local installed=$1 container=$2 engine_state=$root/engine/state
     folder=$root/backups/$(date -u +%Y-%m-%dT%H%M%SZ)-from-$installed
     mkdir -p "$root/backups"
     mkdir -m 700 "$folder"
@@ -241,7 +241,7 @@ back_up() {
     name_backup
     cat >"$restore" <<EOF
 #!/usr/bin/env bash
-# Goes back to lina-server $installed: its store as it was in this backup, its programs and its service.
+# Goes back to lina-server $installed: its store as it was in this backup, its programs, its engine's folder and its service.
 # What was written to the store after the backup is lost. With the argument "programs" it puts back the programs alone,
 # as install.sh does after an upgrade that was cut short while it replaced them.
 set -euo pipefail
@@ -266,6 +266,10 @@ mv $unfinished.new $unfinished
 docker exec $container dropdb -U lina --if-exists --force lina
 docker exec -i $container pg_restore -U lina --create --dbname postgres <$backup/db.dump
 programs
+# A release with lina-engine keeps the engine's state under that name; a later one's engine renamed it as it started.
+if [[ -e $folder/release/lina-engine && -d $engine_state/lina-agent-runtime && ! -e $engine_state/lina-engine ]]; then
+    mv $engine_state/lina-agent-runtime $engine_state/lina-engine
+fi
 install -m 644 $root/lina-server.service $unit_dir/lina-server.service
 systemctl --user daemon-reload
 rm $unfinished

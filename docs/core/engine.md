@@ -39,7 +39,7 @@ Stop the server and its engines before switching versions. Back up `LINA_AGENT_R
 
 On startup the engine uses `state/lina-agent-runtime` under `LINA_AGENT_RUNTIME_HOME`. If that directory exists, the engine leaves `state/lina-engine` and `state/omp` alone. Otherwise it renames `state/lina-engine` (the name before the program became `lina-agent-runtime`), or else `state/omp`, in place, or creates a new directory on a fresh install. If a move fails, correct the path or permissions and retry. The engine rejects a link or file where it needs a directory.
 
-To roll back, stop the server and engines and back up the current state. If the upgrade moved the directory and the old path is absent, rename `state/lina-agent-runtime` back to the name the previous engine uses (`state/lina-engine`, or `state/omp` before that release) before starting the previous core and engine. If both directories exist, preserve both and check the backups before choosing which state to restore.
+The `restore.sh` of an [upgrade by the install command](../operations/install.md#upgrade) renames `state/lina-agent-runtime` back to `state/lina-engine` when it goes back to a release that uses that name and only the new folder exists. To roll back by hand, stop the server and engines and back up the current state. If the upgrade moved the directory and the old path is absent, rename `state/lina-agent-runtime` back to the name the previous engine uses (`state/lina-engine`, or `state/omp` before that release) before starting the previous core and engine. If both directories exist, preserve both and check the backups before choosing which state to restore.
 
 ## Wire protocol (v1)
 
