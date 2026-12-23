@@ -255,7 +255,8 @@ check_backup() {
         echo "backup: the store does not say which repositories the backup must hold" >&2
         return 1
     fi
-    mapfile -t held < <(printf '%s\n' inbox brain "$areas" | sed '/^$/d' | sort -u)
+    areas=$(printf '%s\n' inbox brain "$areas" | sed '/^$/d' | sort -u) || return 1
+    mapfile -t held <<<"$areas"
     for name in "${held[@]}"; do
         repo=$root/repos/$name.git
         [[ -d $repo ]] || continue
