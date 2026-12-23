@@ -122,7 +122,7 @@
 .split .desk .desk-recent .section-head, .desk-body-head, .split .desk .desk-files + .list-section .section-head { font-weight: var(--w-title); }
 .split .desk .desk-recent .section-head, .desk-body-head { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .desk-count { color: var(--accent); font-variant-numeric: tabular-nums; }
-.desk-card { flex: 0 0 calc((100% + var(--gap)) / var(--visible) - var(--gap)); min-width: 0; margin-bottom: 4px; padding-bottom: 14px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--card-shadow); text-align: left; scroll-snap-align: start; }
+.desk-card { position: relative; flex: 0 0 calc((100% + var(--gap)) / var(--visible) - var(--gap)); min-width: 0; margin-bottom: 4px; padding-bottom: 14px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--card-shadow); text-align: left; scroll-snap-align: start; }
 .desk-card:hover { background: var(--hover); }
 .desk-card:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 .desk-card > :is(strong, small) { display: block; overflow: hidden; padding-inline: 16px; white-space: nowrap; text-overflow: ellipsis; }
