@@ -111,6 +111,72 @@ async fn held_front_of_queue_message_blocks_dispatch_until_saved_or_cancelled() 
 }
 
 #[tokio::test]
+async fn a_saved_edit_runs_when_the_client_disconnects_before_the_answer() {
+    let (release_first, gate_first) = mpsc::channel();
+    let replies = rs! {
+        Reply::Gated(vec!["First answer.".into()], gate_first),
+        says("Edited reply."),
+        says("Third answer.")
+    };
+    let (db, m, core) = start_alpha("talk_queued_edit_disconnect", replies);
+    let own = owner(&db).await;
+    hold(&own, "NEW.content LIKE '%Slow admission%'").await;
+
+    let (mut first, mut first_body) = (send(&core, "alpha", "First.").await, String::new());
+    read(&mut first, &mut first_body, Some("First answer.")).await;
+    let (mut second, mut second_body) = (
+        talk(&core, "alpha", typed_after("Stale draft")).await,
+        String::new(),
+    );
+    read(&mut second, &mut second_body, Some("event: talk.started")).await;
+    let second_id = vs(&frames(&second_body)[0].data, "message_id").to_owned();
+    let edit = post_edit(&core, &second_id, "hold", json!({"edit_id": "lost-answer"})).await;
+    assert_eq!(edit.status(), 200);
+    release_first.send(()).unwrap();
+    read(&mut first, &mut first_body, None).await;
+
+    // Another message is being admitted, so the save commits and then waits for the queue.
+    let request = |path: &str, body: &Value| {
+        client()
+            .post(format!("{}/alpha/talk{path}", core.agents))
+            .header("x-lina-token", TOKEN)
+            .json(body)
+    };
+    let third = tokio::spawn(request("", &typed_after("Slow admission")).send());
+    held(&own).await;
+    let body =
+        json!({"edit_id": "lost-answer", "parts": [{"type": "text", "text": "Fresh edited text"}]});
+    let path = format!("/messages/{second_id}/edit/save");
+    let save = tokio::spawn(request(&path, &body).send());
+    until("the save to commit", || async {
+        let q = "SELECT EXISTS (SELECT FROM talk.queued_edits WHERE state = 'saved')";
+        db_one::<bool>(&db, q).await.then_some(())
+    })
+    .await;
+    save.abort();
+    assert!(save.await.unwrap_err().is_cancelled());
+    // One more round trip, so the core has seen the first connection close.
+    let refused = post_edit(&core, &second_id, "cancel", json!({"edit_id": "lost-answer"})).await;
+    assert_eq!(refused.status(), 409);
+    own.batch_execute("SELECT pg_advisory_unlock(1089)")
+        .await
+        .unwrap();
+    assert_eq!(third.await.unwrap().unwrap().status(), 200);
+
+    let again: Value = post_edit(&core, &second_id, "save", body)
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!((&again["state"], &again["replayed"]), (&json!("saved"), &json!(true)));
+    read(&mut second, &mut second_body, None).await;
+    assert_eq!(reply_text(&frames(&second_body)), "Edited reply.");
+    let sent = m.requests()[1].body["messages"].to_string();
+    assert!(sent.contains("Fresh edited text"), "{sent}");
+    assert!(!sent.contains("Stale draft"), "{sent}");
+}
+
+#[tokio::test]
 async fn stopping_a_held_message_marks_it_carried_so_the_next_turn_ignores_it() {
     let (release_first, gate_first) = mpsc::channel();
     let replies = rs! {
