@@ -593,7 +593,8 @@ async fn a_teardown_longer_than_the_lease_renews_every_run_and_offers_no_room() 
         started.is_file().then_some(())
     })
     .await;
-    let ended = queue("Short run", RESULT).await;
+    // A run that ends without a result reports only after that sweep. A clean end is delivered before it.
+    let ended = queue("Failing run", "exit 3").await;
     eventually("the teardown was not held", async || {
         held.is_file().then_some(())
     })
@@ -606,7 +607,7 @@ async fn a_teardown_longer_than_the_lease_renews_every_run_and_offers_no_room() 
         for run in [ended, working] {
             eventually("the lease was not renewed during the teardown", async || {
                 h.shared(async |tx| {
-                    let sql = "SELECT lease_until > $2 FROM goals.runs WHERE run_id = $1 AND state = 'running'";
+                    let sql = "SELECT coalesce(state = 'running' AND lease_until > $2, false) FROM goals.runs WHERE run_id = $1";
                     Ok(tx.query_one(sql, &[&run.0, &past]).await?.get::<_, bool>(0))
                 })
                 .await
@@ -621,7 +622,8 @@ async fn a_teardown_longer_than_the_lease_renews_every_run_and_offers_no_room() 
     assert_eq!(h.run_state(waiting).await, "queued");
 
     fs::write(&open, "").unwrap();
-    h.reaches(ended, "proven").await;
+    let (_, exit_code, ..) = h.reaches(ended, "unverified").await;
+    assert_eq!(exit_code, Some(3));
     h.reaches(waiting, "proven").await;
     fs::write(&proceed, "").unwrap();
     h.reaches(working, "proven").await;
