@@ -121,6 +121,8 @@ Before it builds anything for a tag, the Release workflow fails it (`scripts/rel
 - `v0.M.P`: the `## Milestones` table of `docs/releases/<version>.md` has no row whose state is `Done: <evidence>` for a
   declared milestone, names one twice, or lists them out of order. Another version's milestone the table names must be
   closed too, and it names no `(later)` topic or `Upkeep (rolling)`.
+- The `## Epics` table (alpha) or `## Milestones` table (`0.M.P`) has a line after its header that is not a row of two
+  cells, such as one whose title has a `|` that is not written `\|`.
 - The milestones, their declaration or the epics cannot be read.
 
 The tag must also equal the version the commit builds, and released store migrations must be unchanged

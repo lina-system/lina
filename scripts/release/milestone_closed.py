@@ -21,6 +21,7 @@ A version's milestones are either one titled exactly with it (`0.1.1`) or topics
   the version but is not declared fails it. Any other milestone the table names is another version's, and closed too.
   `0.M.0` is tagged on the trunk (`main`, named `dev` before the switch); a fix release `0.M.P` (P > 0) on
   `release/0.M` after `v0.M.(P-1)`.
+- Every line of the `## Epics` or `## Milestones` table after its header is a row of two cells.
 - A build that is not a release (`.dev`, `.nightly`, `-dev`, `-nightly`, `-rc.K`), the old `0.0.1-alpha` forms and
   `1.0` or later are never tagged.
 """
@@ -45,28 +46,36 @@ TOPIC = re.compile(r"^(?P<place>[0-9]{2})\. \S.* \((?P<version>0\.[0-9]+\.[0-9]+
 EPIC_CELL = re.compile(r"^#([1-9][0-9]*)\b")
 CELL = r"(?:[^|\\]|\\.)*?"
 ROW = re.compile(rf"^\|\s*(?P<what>{CELL})\s*\|\s*(?P<state>{CELL})\s*\|\s*$")
+BORDER = re.compile(r"(?<!\\)\|")
+SEPARATOR = re.compile(r"^[\s:|-]+$")
 DONE = re.compile(r"Done:\s*\S.*")
 
 
-def table(notes: str | None, heading: str) -> dict[str, str]:
-    """The rows of the notes' table under `## <heading>`: first cell to second, the header row left out."""
-    if notes is None:
-        return {}
-    rows, inside, header = {}, False, True
-    for line in notes.splitlines():
+def table_lines(notes: str | None, heading: str) -> list[str]:
+    """The table lines under the notes' `## <heading>`, without the header and its separator."""
+    lines, inside = [], False
+    for line in (notes or "").splitlines():
         if line.startswith("## "):
-            inside, header = line.strip() == f"## {heading}", True
-            continue
-        found = ROW.match(line) if inside else None
-        if not found or set(found["state"]) <= set("-: "):
-            continue
-        if header:
-            header = False
-            continue
+            inside = line.strip() == f"## {heading}"
+        elif inside and BORDER.search(line):
+            lines.append(line)
+    return lines[2:] if len(lines) > 1 and SEPARATOR.match(lines[1]) else lines
+
+
+def table(notes: str | None, heading: str) -> dict[str, str]:
+    """The rows of the notes' table under `## <heading>`: first cell to second."""
+    rows: dict[str, str] = {}
+    for found in filter(None, map(ROW.match, table_lines(notes, heading))):
         what = found["what"].replace(r"\|", "|")
         # A name given twice has no one state, so a later Done row cannot hide an earlier open one.
         rows[what] = "" if what in rows else found["state"]
     return rows
+
+
+def table_problem(notes: str | None, heading: str) -> str | None:
+    """The first line `table` cannot read, which could hide a repeated or open row, or None."""
+    line = next((line for line in table_lines(notes, heading) if not ROW.match(line)), None)
+    return line and f"the release notes' {heading} table has the line {line!r}, which is not a row of two cells"
 
 
 def epics(notes: str | None) -> dict[int, str]:
@@ -146,6 +155,8 @@ def release_problem(
     for title in titles:
         if reason := milestone_problem(version, title, milestones):
             return reason
+    if reason := table_problem(notes, "Milestones"):
+        return reason
     rows = table(notes, "Milestones")
     for title in titles:
         if not DONE.fullmatch(rows.get(title, "")):
@@ -165,6 +176,8 @@ def release_problem(
 def alpha_problem(
     version: str, notes: str | None, issues: object, earlier: list[str], declared: dict[str, list[str]]
 ) -> str | None:
+    if reason := table_problem(notes, "Epics"):
+        return reason
     named = epics(notes)
     if not named:
         return f"{version}: the release notes' Epics table names no epic; an alpha follows a closed epic of 0.1.0"

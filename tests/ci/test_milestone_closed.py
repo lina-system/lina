@@ -46,6 +46,11 @@ def topic_rows(*titles: str) -> str:
     return notes("Milestones", *(title.replace("|", r"\|") + " | Done: run 9" for title in titles))
 
 
+def with_line(text: str, line: str) -> str:
+    """The notes with one more line at the end of their table."""
+    return text.replace("\n\n## Install", f"\n{line}\n\n## Install")
+
+
 def topic_release(milestones: list[dict], text: str | None = None, titles: list[str] = TOPICS) -> str | None:
     text = topic_rows(*TOPICS) if text is None else text
     return problem("0.1.0", milestones, text, ON_TRUNK, TAGS, declared={"0.1.0": titles})
@@ -148,6 +153,21 @@ def test_the_notes_hold_the_evidence_of_every_topic_in_order() -> None:
         assert f"names {other!r}, which is no version's milestone" in topic_release(done, topic_rows(*TOPICS, other))
     assert "'01. World | Timeline (0.2.0)', which still has 3" in topic_release(
         done, topic_rows(*TOPICS, "01. World | Timeline (0.2.0)"))
+
+
+def test_no_line_of_a_notes_table_is_skipped() -> None:
+    done = [milestone(title) for title in TOPICS] + BESIDE
+    first = TOPICS[0].replace("|", r"\|")
+    for state in ("", "-", "Open: failed"):
+        assert f"no row for {TOPICS[0]} whose" in topic_release(done, with_line(topic_rows(*TOPICS), f"| {first} | {state} |"))
+    for line in (f"| {TOPICS[0]} | Open: failed |", f"| {first} | Open: failed | note |", f"| {first} | Open: failed",
+                 f"{first} | Open: failed |", "| Feed | Sources (later) | Open: x |"):
+        assert f"{line!r}, which is not a row of two cells" in topic_release(done, with_line(topic_rows(*TOPICS), line))
+    assert "names 'Upkeep (rolling)', which is no version's" in topic_release(
+        done, with_line(topic_rows(*TOPICS), "| Upkeep (rolling) | |"))
+    for line, reason in (("| #2070 Owed | |", "is not 'Done: <evidence>'"),
+                         ("| #2072 Memory | Open: x | note |", "which is not a row of two cells")):
+        assert reason in problem("0.1.0-alpha.1", [], with_line(ALPHA_1, line), ON_TRUNK, TAGS, EPICS)
 
 
 def test_an_alpha_ships_an_epic_of_a_topic_declared_for_0_1_0() -> None:
