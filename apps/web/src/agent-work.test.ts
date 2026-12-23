@@ -31,11 +31,14 @@ test("a monitor's card shows its name and value and opens the monitor above the 
   const view = await openApp("#/talk/ag-1", { source: new SyntheticSource({ cards: true }) });
   try {
     const card = await view.findByTestId("monitor-card");
-    expect(card.textContent).toContain("Inventory");
-    expect(card.textContent).toContain("Stock is 8 units");
+    expect(card.textContent).toContain("Paper stock");
+    expect(card.textContent).toContain("Paper is 8 units");
     fireEvent.click(card);
     const panel = within(await view.findByTestId("side-panel"));
-    expect(within(await panel.findByTestId("automation-detail")).getByText("Inventory")).toBeTruthy();
+    const detail = within(await panel.findByTestId("automation-detail"));
+    expect(detail.getByText("Paper stock")).toBeTruthy();
+    expect(detail.getByText("모니터 · 조건 도달")).toBeTruthy();
+    expect(detail.queryAllByRole("button")).toEqual([]);
     expect(location.hash).toMatch(/^#\/talk\/ag-1\/automations\/.+/);
     fireEvent.click(panel.getByTestId("side-back"));
     await panel.findByRole("list", { name: "반복 작업" });
@@ -55,11 +58,11 @@ test("a monitor's card is a button named by what it shows, also without a title 
     }
   }
   const named = await openApp("#/talk/ag-1", { source: new SyntheticSource({ cards: true }) });
-  expect((await named.findByRole("button", { name: "Inventory Restock the shelf: Stock is 8 units (below 10 units)" })).getAttribute("type")).toBe("button");
+  expect((await named.findByRole("button", { name: "Paper stock Restock the shelf: Paper is 8 units (below 10 units)" })).getAttribute("type")).toBe("button");
   named.unmount();
   const view = await openApp("#/talk/ag-1", { source: new Gone({ cards: true }) });
   try {
-    fireEvent.click(await view.findByRole("button", { name: /^모니터 Restock the shelf: Stock is 8 units/ }));
+    fireEvent.click(await view.findByRole("button", { name: /^모니터 Restock the shelf: Paper is 8 units/ }));
     await within(await view.findByTestId("side-body")).findByText("찾을 수 없음");
   } finally {
     view.unmount();

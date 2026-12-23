@@ -1091,11 +1091,11 @@ const drivers = {
     });
     await step("a monitor's card shows its name and value and opens the monitor above the agent's recurring work", async () => {
       await openChat();
-      const monitor = page.getByRole("button", { name: "Inventory Restock the shelf: Stock is 8 units (below 10 units)", exact: true });
+      const monitor = page.getByRole("button", { name: "Paper stock Restock the shelf: Paper is 8 units (below 10 units)", exact: true });
       await monitor.click();
       await waitFor(() => /^#\/talk\/ag-1\/automations\/.+/.test(location.hash));
       const opened = hash();
-      await side().getByTestId("automation-detail").getByText("Inventory", { exact: true }).waitFor();
+      await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
       check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
       await side().getByTestId("side-back").click();
       await side().getByRole("list", { name: "반복 작업" }).waitFor();
