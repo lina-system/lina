@@ -483,8 +483,11 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
     const BACKGROUND_CONNECTIONS: usize = 12;
     const MESSAGE_ADMISSION: usize = 1;
-    let required_pool =
-        usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;
+    // The outside copy runs in a loop of its own.
+    let required_pool = usize::from(engine_limit.get())
+        + BACKGROUND_CONNECTIONS
+        + usize::from(sync_url.is_some())
+        + MESSAGE_ADMISSION;
     let pool = store_pool.unwrap_or(required_pool);
     if pool > tokio::sync::Semaphore::MAX_PERMITS {
         return Err(Error::Usage);

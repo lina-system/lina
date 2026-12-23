@@ -240,7 +240,7 @@ async fn one_candidate_is_published_and_its_run_starts_on_that_commit() {
         names,
         [published.as_str(), "refs/heads/main", "refs/lina/tags/v1"]
     );
-    assert_eq!(r.provider.asked(), [branch.clone()]);
+    assert_eq!(r.provider.asked(), [branch.as_str()]);
     assert_eq!(
         r.attempts().await,
         [("attached".to_owned(), Some(900), None)]
@@ -251,8 +251,12 @@ async fn one_candidate_is_published_and_its_run_starts_on_that_commit() {
             .unwrap();
     assert_eq!(asked.commit.as_ref(), Some(&commit));
     assert_eq!(
-        (asked.branch, asked.workflow, asked.attempt),
-        (branch, "ci.yml".to_owned(), 1)
+        (
+            asked.branch.as_str(),
+            asked.workflow.as_str(),
+            asked.attempt
+        ),
+        (branch.as_str(), "ci.yml", 1)
     );
     assert_eq!(
         (asked.api, asked.provider_attempt),
@@ -269,7 +273,7 @@ async fn one_candidate_is_published_and_its_run_starts_on_that_commit() {
         "--quiet",
         "--depth=2",
         "--branch",
-        &asked_branch(&published),
+        &branch,
         &from,
         &to,
     ];
@@ -288,10 +292,6 @@ async fn one_candidate_is_published_and_its_run_starts_on_that_commit() {
     r.c.drive().await;
     assert_ne!(r.c.main_tip(), r.tip);
     assert_eq!(r.c.main_file("first.txt"), "in the first commit");
-}
-
-fn asked_branch(name: &str) -> String {
-    name.trim_start_matches("refs/heads/").to_owned()
 }
 
 #[tokio::test]

@@ -2044,6 +2044,34 @@ fn serve_refuses_an_outside_address_with_no_repositories_and_does_not_repeat_it(
 }
 
 #[test]
+fn the_outside_copy_needs_a_store_connection_of_its_own() {
+    let pool = ["--engine-limit", "2", "--store-pool", "15"];
+    let copied = [
+        "--forge",
+        "file:///nowhere/{repo}.git",
+        "--forge-sync",
+        "https://git.example.com/{repo}.git",
+        "--forge-sync-repos",
+        "album",
+    ];
+    let mut serve = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+    serve.args([
+        "serve",
+        "--listen",
+        "127.0.0.1:0",
+        "--engine",
+        "lina-agent-runtime",
+    ]);
+    let out = serve.args(pool).args(copied).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("--store-pool 15 is below the required 16"),
+        "{said}"
+    );
+}
+
+#[test]
 fn serve_refuses_outside_checks_that_could_publish_unnamed_branches() {
     let ci = ["--forge-ci", "album=ci.yml"];
     let copied = [
