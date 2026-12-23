@@ -12,7 +12,7 @@ const machines = [
   },
   { name: '녹음실', running: 0, cap: 1, on: false, line: '연결 끊김', alert: true, keeper: 3, tools: [] },
 ]
-const modelNames = ['모델 가', '모델 나', '모델 다']
+const toolNames = ['도구 가', '도구 나', '도구 다']
 const depths = ['낮음', '보통', '높음']
 const accessWords = ['읽기만', '작업 폴더 쓰기', '전체']
 const settingChanges = [
@@ -110,13 +110,13 @@ const settingPages = {
       ),
   ],
   'default-runner': [
-    '기본 모델',
-    () => modelNames[0],
+    '기본 실행 도구',
+    () => toolNames[0],
     () =>
       setColumns(
-        `<section class="set-group"><h3>기본 모델</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 모델">${setChoice('자체 모델', '', false)}${setChoice(modelNames[0], '남은 양 72%', true)}${setChoice(modelNames[1], '남은 양 40%', false)}${setChoice(modelNames[2], '꺼짐', false, true)}</div>`,
+        `<section class="set-group"><h3>기본 실행 도구</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 실행 도구">${setChoice('LINA', '', false)}${setChoice(toolNames[0], '남은 양 72%', true)}${setChoice(toolNames[1], '남은 양 40%', false)}${setChoice(toolNames[2], '꺼짐', false, true)}</div>`,
         setFacts('지금 설정', [
-          ['기본 모델', modelNames[0]],
+          ['기본 실행 도구', toolNames[0]],
           ['범위', '새 작업 전체'],
         ]),
       ),
@@ -178,12 +178,12 @@ const settingPages = {
     () =>
       setColumns(
         setGroup('배정 규칙', [
-          setRow('1. 문서 → 모델 나', '', btn('rule:', '삭제')),
-          setRow('2. 급함 · S → 모델 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
-          setRow('그 외 → 모델 가'),
+          setRow('1. 문서 → 도구 나', '', btn('rule:', '삭제')),
+          setRow('2. 급함 · S → 도구 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
+          setRow('그 외 → 도구 가'),
         ]) +
-          setGroup('기본값', [setLink('settings/default-runner', '기본 모델', modelNames[0])]),
-        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
+          setGroup('기본값', [setLink('settings/default-runner', '기본 실행 도구', toolNames[0])]),
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
           setGroup('남은 양', [
             setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40),
             setQuota('서비스 나', '다 씀 · 5시간 후', 0),
