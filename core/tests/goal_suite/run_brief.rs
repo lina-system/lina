@@ -1177,10 +1177,13 @@ async fn a_standalone_shell_run_the_person_cancelled_is_nowhere_on_the_board() {
     assert!(shared(&s, async |tx| goals::run_cancel(tx, given.run).await).await);
     let path = format!("/goals/shell-runs/{goal}");
     let mut settled = Value::Null;
-    until("cancelled standalone shell run did not settle", async || {
-        settled = get_json(&core, &path).await;
-        settled["goal_state"].as_str() != Some("open")
-    })
+    until(
+        "cancelled standalone shell run did not settle",
+        async || {
+            settled = get_json(&core, &path).await;
+            settled["goal_state"].as_str() != Some("open")
+        },
+    )
     .await;
     assert_eq!(settled["goal_state"], "stopped", "{settled}");
     let board = get_json(&core, "/goals/board").await;
