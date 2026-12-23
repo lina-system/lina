@@ -849,7 +849,7 @@ pub(super) async fn model_beat_rules(
                 &source.as_str(),
                 &model,
                 &effort,
-                &i64::from(MIN_LABELLED_ITEMS),
+                &(MIN_LABELLED_ITEMS as i64),
             ],
         )
         .await?

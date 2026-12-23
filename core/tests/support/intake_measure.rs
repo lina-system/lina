@@ -28,7 +28,7 @@ pub async fn measure_items(
     source: Source,
     model: &str,
     against: Against,
-    count: u32,
+    count: usize,
 ) {
     // The rules leave the item at `pass`, so the label and the candidate's answer decide who is right.
     let (label, answer) = match against {
