@@ -204,20 +204,20 @@ describe("a change another window beat to the save", () => {
     await waitFor(() => expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]));
   });
 
-  test("a lost choice is not offered in place of a newer one made while the settings are read again", async () => {
-    const off = (value: true | null) => ({ devices: { nodes: { a: { off: value } } } }), at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
+  test("a lost choice is not offered in place of a newer one made while the settings are read again, and one of another field still is", async () => {
+    const off = (value: true | null, id = "a") => ({ devices: { nodes: { [id]: { off: value } } } }), at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node, b: {} } } } }) as unknown as SettingsView;
     let view = at("r1", {}), saved = view;
     const gate = openGate(), write = vi.fn(async () => { saved = at(`r${write.mock.calls.length + 1}`, { off: true }); return { ok: true, status: 200, data: { revision: saved.revision } }; });
-    // The read after the first save fails, so the choice waiting behind it loses; the read that follows is slow.
+    // The read after the first save fails, so the choices waiting behind it lose; the read that follows is slow.
     const invalidate = vi.fn(async () => { if (invalidate.mock.calls.length === 1) return; await gate.promise; view = saved; });
     const edits = new SettingsEdits({ get: () => view, status: () => "ok", write, invalidate } as unknown as Store, { note: () => {} }, () => {});
-    edits.change("device:a:off", off(true)); edits.change("device:a:off", off(null));
+    edits.change("device:a:off", off(true)); edits.change("device:a:off", off(null)); edits.change("device:b:off", off(true, "b"));
     await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2));
     edits.change("device:a:off", off(true));
     gate.open();
     await waitFor(() => expect(edits.busy).toBe(false));
     expect(write).toHaveBeenCalledTimes(2);
-    expect(edits.held).toBeNull();
+    expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]);
   });
 
   test("an older kept choice is not offered in place of a newer one made while its save runs", async () => {
