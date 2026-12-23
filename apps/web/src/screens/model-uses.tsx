@@ -54,7 +54,7 @@ export function ModelUses() {
   const patch = view && draft && patchFor(view.uses, draft);
   const unchecked = !connected && rows.some((use) => draft?.edits[use]?.model);
 
-  const settled = conflict && !saving && !!view && rows.every((use) => !draft?.edits[use] || isSaved(view.uses, use, draft.edits[use]));
+  const settled = conflict && !saving && status === "ok" && !!view && rows.every((use) => !draft?.edits[use] || isSaved(view.uses, use, draft.edits[use]));
   useEffect(() => { if (settled) drop(); }, [settled]);
 
   function edit(use: Use, next: Edit) {

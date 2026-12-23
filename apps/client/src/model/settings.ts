@@ -287,8 +287,11 @@ const valuesOf = (changes: readonly SettingsChange[], settings: Settings, models
 
 const entryOf = (path: string) => {
   const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
-  return size && parts.slice(0, size).join(".");
+  // A name may hold a dot, which the core's joined path does not mark: such a line stays as it was recorded.
+  return size && parts.length <= size + 1 ? parts.slice(0, size).join(".") : undefined;
 };
+// A joined device and the built-in runner exist without an entry, so only a field that defines the entry makes it one.
+const DEFINES = ["host", "role", "type", "provider"];
 
 /** The core records one line per field. The lines of one entry become one when together they added or removed all of it. */
 function entriesOf(changes: readonly SettingsChange[], settings: Settings): SettingsChange[] {
@@ -299,8 +302,9 @@ function entriesOf(changes: readonly SettingsChange[], settings: Settings): Sett
     const group = lines.filter((each) => entryOf(each.path) === entry);
     const now = entry.split(".").reduce<unknown>((at, key) => (isObject(at) ? at[key] : undefined), settings);
     const whole = changes.some((c) => entry === c.path || entry.startsWith(`${c.path}.`));
-    const removed = group.every((each) => each.to === null) && (whole || now === undefined);
-    const added = group.every((each) => each.from === null) && (whole || (now !== undefined && diffEntries(undefined, now, entry, true).every((field) => group.some((each) => each.path === field.path))));
+    const defined = entry !== `worker.runners.${BUILTIN_RUNNER}` && group.some((each) => DEFINES.includes(each.path.slice(entry.length + 1)));
+    const removed = defined && group.every((each) => each.to === null) && (whole || now === undefined);
+    const added = defined && group.every((each) => each.from === null) && (whole || (now !== undefined && diffEntries(undefined, now, entry, true).every((field) => group.some((each) => each.path === field.path))));
     // An entry without fields is recorded as a value of its own, which its first field replaces.
     if (!added && !removed) return line.path === entry && group.length > 1 ? [] : [line];
     if (joined.has(entry)) return [];

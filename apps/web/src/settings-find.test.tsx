@@ -177,7 +177,7 @@ describe("a change another window beat to the save", () => {
   test.each([500, 422])("two kept choices, the first refused with %s: both are still offered", async (status) => {
     const node = (id: string) => ({ devices: { nodes: { [id]: { off: true } } } });
     let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: {}, b: {} } } } } as unknown as SettingsView, answer = 412;
-    const store = { get: () => view, write: async () => ({ ok: false, status: answer, detail: null }), invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+    const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: answer, detail: null }), invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
     const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
     edits.change("device:a:off", node("a")); edits.change("device:b:off", node("b"));
     await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
@@ -185,6 +185,58 @@ describe("a change another window beat to the save", () => {
     edits.saveHeld();
     await waitFor(() => expect(edits.error("device:a:off")).toBeTruthy());
     await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
+  });
+
+  test("a newer choice for the same field, made while a refusal is read again, replaces the kept one", async () => {
+    const off = (id: string) => ({ devices: { nodes: { [id]: { off: true } } } });
+    let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: {}, b: {} } } } } as unknown as SettingsView, answer = 412, wait: Promise<void> | null = null;
+    const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: answer, detail: null }), invalidate: async () => { await wait; view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+    const edits = new SettingsEdits(store, { note: () => {} }, () => {}), gate = openGate();
+    edits.change("device:a:off", off("a")); edits.change("device:b:off", off("b"));
+    await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
+    answer = 500; wait = gate.promise;
+    edits.saveHeld();
+    await waitFor(() => expect(edits.error("device:a:off")).toBeTruthy());
+    edits.change("device:a:off", { devices: { nodes: { a: { off: null } } } });
+    gate.open();
+    await waitFor(() => expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]));
+  });
+
+  test("a kept choice is not settled against a copy that could not be read again", () => {
+    const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
+    let view = at("r1", {}), status = "ok";
+    const store = { get: () => view, status: () => status, write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { status = "failed"; } } as unknown as Store;
+    const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
+    edits.change("device:a:off", { devices: { nodes: { a: { off: null } } } });
+    return waitFor(() => expect(note).toHaveBeenCalledOnce()).then(() => {
+      expect(edits.held).toBeNull();
+      view = at("r2", { off: true }); status = "ok";
+      expect(edits.held?.mine).toHaveLength(1);
+    });
+  });
+
+  test("the banner cannot save once the settings are read-only, and keeps the choice", async () => {
+    const { view } = await lose(), { source, store } = view, read = source.read.bind(source), readonly = { ...store.get("settings")!, writable: false };
+    vi.spyOn(source, "read").mockImplementation(((route: Parameters<typeof read>[0], id?: string) => (route === "settings" ? Promise.resolve({ kind: "data", at: 1, data: readonly }) : read(route, id))) as typeof source.read);
+    await act(async () => { await store.invalidate([["settings"]]); });
+    expect((view.getByTestId("conflict-save") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  test("a model choice put back by hand is not dropped while the saved one cannot be read", async () => {
+    const source = makeSrc(), [one, two] = source.scene.settings.models.map(pickModel), use = (model: string, effort: "high" | "low") => ({ model_uses: { subagent: { L: { model, reasoning_effort: effort } } } });
+    source.settingsPatchedElsewhere(use(one, "high"));
+    const view = await open("#/settings/models", source);
+    await view.findByTestId("model-use-embedding");
+    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
+    const [model, effort] = within(view.getByTestId("model-use-L")).getAllByRole("combobox");
+    for (const value of [two, one]) fireEvent.change(model, { target: { value } });
+    fireEvent.change(effort, { target: { value: "high" } });
+    failReads(source, "modelUses", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { source.settingsPatchedElsewhere(use(two, "low")); });
+    await waitFor(() => expect(view.store.status("modelUses")).toBe("failed"));
+    vi.restoreAllMocks();
+    await act(async () => { await view.store.invalidate([["modelUses"]]); });
+    expect(view.queryByTestId("model-uses-save-mine")).not.toBeNull();
   });
 
   test("a model choice the other window saved too is settled", async () => {
@@ -229,7 +281,29 @@ test("a change cannot be undone while a newer one is missing from the history", 
   await act(async () => { source.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 7 } } } }); });
   await waitFor(() => expect(view.store.get("settings")!.revision.id).toBe(source.scene.settings.history.at(-1)!.rev));
   expect(button().disabled).toBe(true);
-  await waitFor(() => expect(view.getByTestId("rollback-row").textContent).toContain(W.readFailed()));
+  await waitFor(() => expect(view.getByTestId("history-failed").textContent).toContain(W.readFailed()));
+});
+
+test("a failed read of the history can be tried again", async () => {
+  const source = makeSrc(), view = await open("#/settings/history", source), button = () => view.getByTestId("rollback") as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  failReads(source, "settingsHistory", { kind: "failed", offline: false, at: 1 });
+  await act(async () => { source.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 7 } } } }); });
+  const retry = await within(view.getByTestId("setting-page")).findByRole("button", { name: W.retry });
+  vi.restoreAllMocks();
+  fireEvent.click(retry);
+  await waitFor(() => expect(button().disabled).toBe(false));
+  expect(view.queryByRole("button", { name: W.retry })).toBeNull();
+});
+
+test("an open undo question closes when another window makes a newer change", async () => {
+  const source = makeSrc(), view = await open("#/settings/history", source), button = () => view.getByTestId("rollback") as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  fireEvent.click(button());
+  await view.findByTestId("rollback-question");
+  await act(async () => { source.settingsPatchedElsewhere({ devices: { nodes: { "솔방울": { cap: 9 } } } }); });
+  await waitFor(() => expect(view.queryByTestId("rollback-question")).toBeNull());
+  await waitFor(() => expect(button().disabled).toBe(false));
 });
 
 test("a change cannot be undone while another is being saved", async () => {
@@ -248,7 +322,7 @@ test("a change cannot be undone while another is being saved", async () => {
 test("a conflict another window settled while it was shown does not come back", async () => {
   const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
   let view = at("r1", {});
-  const store = { get: () => view, write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { view = at("r2", { cap: 3 }); } } as unknown as Store;
+  const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { view = at("r2", { cap: 3 }); } } as unknown as Store;
   const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
   edits.change("device:a:off", { devices: { nodes: { a: { off: true } } } });
   await waitFor(() => expect(edits.held).not.toBeNull());
@@ -263,7 +337,7 @@ test("a lost change that already equals the saved value does not come back later
   const at = (id: string, off: boolean) => ({ writable: true, revision: { id }, settings: node(off) }) as unknown as SettingsView;
   let view = at("r1", false);
   const store = {
-    get: () => view,
+    get: () => view, status: () => "ok",
     write: async () => ({ ok: false, status: 412, detail: null }),
     invalidate: async () => { view = at("r2", true); },
   } as unknown as Store;
@@ -305,6 +379,27 @@ describe("change lines as the core records them, one per field and without an em
     const after = mergePatch(start, patch), lines = recorded(start, after);
     expect(labels(changedValues(lines, after, scene.models))).toEqual([W.added(name)]);
     expect(labels(undoValues(lines, after, scene.models))).toEqual([W.remove(name)]);
+  });
+
+  // A device that joined is listed without a settings entry, and the built-in runner needs none: their first change makes the entry.
+  const unlisted = mergePatch(start, { devices: { nodes: { "모래톱": null } } });
+  test.each([
+    ["switched off", { off: true }, W.takesWork, W.switchOff, W.switchOn],
+    ["given a limit", { cap: 3 }, W.concurrency, "3", "1"],
+  ])("undoing the first change of a joined device, %s, resets the value and does not remove the device", (_, fields, word, from, to) => {
+    const after = mergePatch(unlisted, { devices: { nodes: { "모래톱": fields } } }), value = { label: `모래톱 ${word}`, from, to };
+    expect(undoValues(recorded(unlisted, after), after, scene.models)).toEqual([value]);
+    expect(changedValues(recorded(after, unlisted), unlisted, scene.models)).toEqual([value]);
+  });
+
+  test("the first access choice of the built-in runner names the access", () => {
+    const before = mergePatch(start, { worker: { runners: { "lina-engine": null } } }), after = mergePatch(before, { worker: { runners: { "lina-engine": { type: "lina-engine", access: "full" } } } });
+    expect(labels(undoValues(recorded(before, after), after, scene.models)).some((label) => label.includes(W.access))).toBe(true);
+  });
+
+  test("a device with a dot in its name is not taken for another one added or removed", () => {
+    const before = mergePatch(start, { devices: { nodes: { "mini.local": { host: "h", off: true } } } }), after = mergePatch(before, { devices: { nodes: { "mini.local": { off: null } } } }), lines = recorded(before, after);
+    for (const label of labels([...changedValues(lines, after, scene.models), ...undoValues(lines, after, scene.models)])) expect([W.added("mini"), W.remove("mini")]).not.toContain(label);
   });
 
   test("a removed device is one line, and its undo adds it", () => {
@@ -351,6 +446,20 @@ test.each([
     fireEvent.submit(form);
   }
   await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith("ag-1", { [key]: mine }));
+});
+
+test("an agent's role saved elsewhere while the save reads the agent again is named too", async () => {
+  const source = makeSrc(), app = await openApp("#/talk/ag-1/settings", { source }), real = source.agentSettings.bind(source), gate = openGate(), save = vi.spyOn(source, "patchAgent");
+  const input = await waitFor(() => { const found = document.querySelector<HTMLInputElement>(".agent-settings [name=specialty]"); if (!found) throw new Error("no field"); return found; });
+  const form = input.closest("form")!;
+  vi.spyOn(source, "agentSettings").mockImplementation(async (id) => { await gate.promise; return real(id); });
+  fireEvent.input(input, { target: { value: "Mine" } });
+  fireEvent.submit(form);
+  await act(async () => { await source.patchAgent("ag-1", { specialty: "Theirs" }); await app.store.invalidate([["agents"]]); });
+  save.mockClear();
+  await act(async () => { gate.open(); });
+  await waitFor(() => expect(within(form).getByRole("alert").textContent).toContain("Theirs"));
+  expect(save).not.toHaveBeenCalled();
 });
 
 test("an offline device says that it takes no new work, on the list and on its own page", async () => {

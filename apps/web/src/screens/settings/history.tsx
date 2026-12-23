@@ -9,7 +9,7 @@ import { CodeIcon, FileIcon, LaptopIcon, UndoIcon } from "../../ui/icons";
 import { ErrorLine, useDismiss } from "../../ui/parts";
 import { ROLLBACK_KEY, useSettingsEdits } from "../../ui/settings-edits";
 import { Group, Lines, Pill, SettingRow } from "../settings-parts";
-import { DialogHead } from "./parts";
+import { DialogHead, Notice } from "./parts";
 import { useSettings } from "./state";
 
 const BY_ICON: Readonly<Record<string, () => preact.JSX.Element>> = { app: LaptopIcon, cli: CodeIcon, outside: FileIcon, rollback: UndoIcon };
@@ -26,10 +26,10 @@ function HistoryRow({ line }: { line: SettingsAuditLine }) {
   return <li class="row settings-row" data-testid="history-row"><span class="row-body"><span class="settings-lead"><Icon /></span><Lines title={title} /><span class="settings-end"><span>{at}</span><span class="sub">{place}</span></span></span></li>;
 }
 
-function Rollback({ last, failed }: { last: SettingsAuditLine | undefined; failed: boolean }) {
-  const { wide, settings, models } = useSettings(), edits = useSettingsEdits(), [asking, setAsking] = useState(false), row = useRef<HTMLLIElement>(null), question = useRef<HTMLDivElement>(null), asked = useRef(asking);
+function Rollback({ last }: { last: SettingsAuditLine | undefined }) {
+  const { wide, settings, models } = useSettings(), edits = useSettingsEdits(), [askedFor, setAskedFor] = useState<string>(), asking = askedFor !== undefined && askedFor === last?.rev, row = useRef<HTMLLIElement>(null), question = useRef<HTMLDivElement>(null), asked = useRef(asking);
   // An undo reverts the newest change, so it waits until that is the one shown here.
-  const blocked = !last || last.rev !== edits.view?.revision.id || edits.busy || edits.rollingBack, close = () => setAsking(false);
+  const blocked = !last || last.rev !== edits.view?.revision.id || edits.busy || edits.rollingBack, close = () => setAskedFor(undefined), ask = () => setAskedFor(last?.rev);
   useDismiss(asking, close, { preventDefault: true });
   useLayoutEffect(() => {
     if (asked.current !== asking) (asking ? question : row).current?.querySelector<HTMLElement>("[data-focus]")?.focus();
@@ -51,10 +51,10 @@ function Rollback({ last, failed }: { last: SettingsAuditLine | undefined; faile
     <Group label={W.rollbackOne}>
       <li class={`row settings-row${wide ? " has-control" : ""}`} ref={row} data-testid="rollback-row">
         {wide ? <><span class="row-body"><span class="settings-lead"><UndoIcon /></span><Lines title={W.rollbackOne} sub={last && [S.latest, historyLine(last, settings, models).sub].join(SEP)} /></span>
-          {asking ? <Pill text={S.confirming} tone="neutral" /> : <button type="button" class="settings-plain" disabled={blocked} onClick={() => setAsking(true)} data-focus data-testid="rollback">{W.undo}</button>}</>
-        : asking ? body : <button type="button" class="row-button settings-danger" disabled={blocked} onClick={() => setAsking(true)} data-focus data-testid="rollback">
+          {asking ? <Pill text={S.confirming} tone="neutral" /> : <button type="button" class="settings-plain" disabled={blocked} onClick={ask} data-focus data-testid="rollback">{W.undo}</button>}</>
+        : asking ? body : <button type="button" class="row-button settings-danger" disabled={blocked} onClick={ask} data-focus data-testid="rollback">
           <Lines title={W.rollbackOne} sub={last && [S.latest, historyLine(last, settings, models).sub].join(SEP)} /></button>}
-        <ErrorLine line={edits.error(ROLLBACK_KEY) ?? (last && failed ? W.readFailed() : undefined)} />
+        <ErrorLine line={edits.error(ROLLBACK_KEY)} />
       </li>
       {asking && wide && createPortal(<><div class="settings-scrim" aria-hidden="true" onClick={close} />{body}</>, document.body)}
     </Group>
@@ -66,8 +66,9 @@ export function HistoryPage() {
   const last = lines?.[0];
   return (
     <>
-      {locked ? null : <Rollback last={last} failed={status !== "ok" && status !== "pending"} />}
-      {!lines ? <p class="empty">{status === "pending" ? W.loading : W.readFailed()}</p> : !last ? <p class="empty">{W.empty}</p> : <>
+      {locked ? null : <Rollback last={last} />}
+      {status !== "ok" && status !== "pending" ? <Notice tone="error" title={W.readFailed()} action={W.retry} onAction={() => void store.invalidate([["settingsHistory", SETTINGS_HISTORY.all]])} testid="history-failed" /> : null}
+      {!lines ? status === "pending" ? <p class="empty">{W.loading}</p> : null : !last ? <p class="empty">{W.empty}</p> : <>
         <Group title={W.changes} testid="settings-history">{lines.map((line) => <HistoryRow key={line.rev} line={line} />)}</Group>
         <section class="settings-group" data-testid="latest-values">
           <h2 class="settings-head"><span>{S.changedAt(dateClock(last.at))}</span></h2>

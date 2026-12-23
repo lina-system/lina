@@ -74,7 +74,7 @@ export class SettingsEdits {
     const mine = diffFields(saved, this.lost.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), saved));
     if (mine.length) return { mine, elsewhere: diffSettings(this.lost.before, saved) };
     // Nothing differs any more: kept, it would come back with the next change made elsewhere.
-    this.lost = null;
+    if (this.store.status("settings") === "ok") this.lost = null;
     return null;
   }
   saveHeld(): void {
@@ -133,8 +133,10 @@ export class SettingsEdits {
 
   /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
   private async refused(): Promise<void> {
-    const edits = this.edits.filter((edit) => edit.held), before = this.basisSettings;
+    const kept = this.edits.filter((edit) => edit.held), before = this.basisSettings;
     await this.dropQueued();
+    // A newer choice for the same field may have been queued while the settings were read again.
+    const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
     if (edits.length) this.lost = { edits, before };
   }
 

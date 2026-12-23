@@ -69,7 +69,8 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
     // The write carries no revision, so an edited field that changed elsewhere is named once before mine replaces it.
     const read = await store.source.agentSettings(card.id);
     if (read.kind !== "data") return setSave({ kind: "refused", detail: W.agentLoadFailed });
-    const now = values(card, read.data), moved = FIELD_KEYS.filter((key) => patch[key] !== undefined && now[key] !== saved[key] && now[key] !== patch[key]);
+    const latest = store.get("agents")?.agents.find((each) => each.id === card.id) ?? card;
+    const now = values(latest, read.data), moved = FIELD_KEYS.filter((key) => patch[key] !== undefined && now[key] !== saved[key] && now[key] !== patch[key]);
     if (moved.length) {
       setSaved(now); setDraft({ ...now, ...patch });
       return setSave({ kind: "refused", detail: [S.conflict, ...moved.map((key) => `${FIELDS[key]} ${now[key]}`)].join(SEP) });
