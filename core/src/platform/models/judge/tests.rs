@@ -438,15 +438,15 @@ async fn world_check_reports_default_baseline_and_fallbacks_on_the_same_cases() 
     let mut turn = 0usize;
     let mock = Mock::answering(move |asked| {
         let req = message(asked);
-        if req["point"] == "may_delay" && turn.is_multiple_of(4) {
-            turn += 1;
-            return Reply::Stream(vec!["not json".to_owned()], None);
-        }
-        if req["point"] == "bond_reply" && turn % 4 == 1 {
-            turn += 1;
-            return Reply::Busy(1);
-        }
         turn += 1;
+        if turn.is_multiple_of(4) {
+            match req["point"].as_str().unwrap() {
+                "may_delay" => return Reply::Stream(vec!["not json".to_owned()], None),
+                "request_done" => return says("abstain"),
+                "bond_reply" => return Reply::Busy(1),
+                _ => {}
+            }
+        }
         says(req["answers"][0].as_str().unwrap())
     });
     let run = check_run(&mock);
@@ -459,12 +459,31 @@ async fn world_check_reports_default_baseline_and_fallbacks_on_the_same_cases() 
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     fs::remove_dir_all(&output).unwrap();
-    for (point, _, default_hits, expected_total) in world {
+    for (point, fixed, default_hits, expected_total) in world {
         let point_lines: Vec<&Value> = lines
             .iter()
             .filter(|line| line["point"] == point.name())
             .collect();
         assert_eq!(point_lines.len(), expected_total, "{point}");
+        // An abstention, an invalid reply and a failed request each stay a named non-answer beside the default.
+        let expected_why = match point {
+            Point::MayDelay | Point::RequestDone => Some("not_an_answer"),
+            Point::BondReply => Some("unreachable"),
+            _ => None,
+        };
+        let mut whys: Vec<&str> = Vec::new();
+        for line in &point_lines {
+            assert_eq!(line["default"], fixed, "{line}");
+            match line.get("fallback") {
+                Some(why) => {
+                    assert!(line.get("judge").is_none(), "{line}");
+                    whys.push(why.as_str().unwrap());
+                }
+                None => assert_eq!(line["judge"], fixed, "{line}"),
+            }
+        }
+        whys.dedup();
+        assert_eq!(whys, Vec::from_iter(expected_why), "{point}");
         let fallbacks = point_lines
             .iter()
             .filter(|line| line.get("fallback").is_some())
