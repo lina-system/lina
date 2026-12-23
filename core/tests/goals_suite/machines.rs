@@ -154,10 +154,10 @@ async fn no_edit_or_undo_leaves_a_joined_node_without_its_entry() {
 }
 
 #[tokio::test]
-async fn an_undo_past_a_node_rename_keeps_the_nodes_new_name() {
+async fn an_undo_gives_a_renamed_node_its_old_name_back() {
     let db = db_init("machines_renamed", &["alpha"]);
     let s = store(&db, 2).await;
-    join(&s, "box").await;
+    let id = join(&s, "box").await;
     let core = json!([{"name": "box", "roles": ["main_core"], "lifecycle": "joined"}]);
     let named = replace(&s, current(&s).await.rev, core, "The server").await;
     let by = json!({"kind": "cli"});
@@ -165,27 +165,61 @@ async fn an_undo_past_a_node_rename_keeps_the_nodes_new_name() {
         sh! { &s, |tx| nodes::machine_update(tx, from, Some(to), None, None, &by).await }.unwrap();
         current(&s).await
     };
+    let node = async |name: &str| sh! { &s, |tx| nodes::joined(tx, name).await };
+    let undo = async |rev: Option<i32>| {
+        let base = current(&s).await.rev;
+        match edit(&s, base, Edit::Undo(rev), "Undo").await {
+            Written::Written(newest) => newest,
+            other => panic!("{other:?}"),
+        }
+    };
+    let events = async || -> i64 {
+        q1! { &s, "SELECT count(*) FROM public.events WHERE kind = 'machine' AND id = $1", id.0.to_string() }
+    };
+
     let renamed = rename("box", "shed").await;
-    eq! { renamed.changes, json!([{"path": "box.name", "from": "box", "to": "shed"}]) };
+    let before = events().await;
+    let undone = undo(None).await;
+    eq! { undone.machines, named.machines };
+    eq! { undone.changes, json!([{"path": "shed.name", "from": "shed", "to": "box"}]) };
+    eq! { (node("box").await, node("shed").await), (Some(id), None) };
+    eq! { events().await, before + 1 };
 
-    // The new name is the node's, so the roster alone cannot take it back. The refusal says what does.
-    let refused = edit(&s, renamed.rev, Edit::Undo(None), "Undo").await;
-    ok! { matches!(&refused, Written::Invalid(faults) if faults[0].1.ends_with("rename the node shed to box")), "{refused:?}" };
-    eq! { current(&s).await.rev, renamed.rev };
+    // The undo is an edit too, so it can be undone.
+    eq! { undo(None).await.machines, renamed.machines };
+    eq! { (node("box").await, node("shed").await), (None, Some(id)) };
 
-    let mut both = json!(renamed.machines);
+    // Back over two renames and the undo between them, while another edit goes with them.
+    let last = rename("shed", "attic").await;
+    let mut both = json!(last.machines);
     both.as_array_mut().unwrap().push(laptop());
-    let added = replace(&s, renamed.rev, both, "My laptop").await;
-    let undone = edit(
-        &s,
-        added.rev,
-        Edit::Undo(Some(named.rev)),
-        "Only the server",
-    )
-    .await;
-    ok! { matches!(&undone, Written::Written(newest) if newest.machines == renamed.machines), "{undone:?}" };
+    replace(&s, last.rev, both, "My laptop").await;
+    eq! { undo(Some(named.rev)).await.machines, named.machines };
+    eq! { (node("box").await, node("attic").await), (Some(id), None) };
 
-    eq! { rename("shed", "box").await.machines, named.machines };
+    // Another machine took the old name: nothing is written.
+    let away = rename("box", "shed").await;
+    invite(&s, "box").await;
+    let other = sh! { &s, |tx| nodes::machine_join(tx, "box", "token-other").await }.unwrap();
+    let base = current(&s).await.rev;
+    let refused = edit(&s, base, Edit::Undo(Some(named.rev)), "Undo").await;
+    ok! { matches!(&refused, Written::Invalid(faults) if faults[0].1.contains("the node shed cannot be called box again")), "{refused:?}" };
+    eq! { (current(&s).await.rev, node("box").await, node("shed").await), (base, Some(other), Some(id)) };
+
+    // Two nodes whose names moved on: the one that holds the other's old name goes first.
+    rename("shed", "barn").await;
+    rename("box", "shed").await;
+    let back = undo(Some(base)).await;
+    ok! { back.entry("box").is_some() && back.entry("shed").is_some() && back.machines.len() == 2, "{back:?}" };
+    eq! { (node("box").await, node("shed").await), (Some(other), Some(id)) };
+
+    // A node removed under its new name does not come back in use under the old one.
+    sh! { &s, |tx| nodes::machine_remove(tx, "box", false).await }.unwrap();
+    rename("shed", "barn").await;
+    sh! { &s, |tx| nodes::machine_remove(tx, "barn", false).await }.unwrap();
+    let gone = undo(Some(away.rev)).await;
+    eq! { gone.entry("shed").unwrap().lifecycle, Lifecycle::Retired };
+    eq! { sh! { &s, |tx| nodes::own_hosts(tx).await }, Vec::<String>::new() };
 }
 
 #[tokio::test]

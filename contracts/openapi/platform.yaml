@@ -107,7 +107,7 @@ paths:
   /machines/undo:
     post:
       operationId: undoMachines
-      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node invited or joined since keeps its entry, a removed one stays retired, and a renamed one keeps its new name. When a new name is all there is to undo, it returns 422 invalid_roster and the way to rename the node back.
+      description: Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node invited or joined since keeps its entry, a removed one stays retired, and a renamed one gets its old name back. When another machine has that name now, it returns 422 invalid_roster.
       requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [base, reason], properties: {base: {$ref: '#/components/schemas/RosterRev'}, reason: {type: string, minLength: 1}, restore: {$ref: '#/components/schemas/RosterRev'}}}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RosterDocument'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '422': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /machines/reports/{name}:
