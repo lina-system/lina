@@ -96,6 +96,11 @@ pub const WITHDRAWN: &str =
     "Something this work had read was withdrawn. Check that this should still go out.";
 const PREFIX: &str = "outward:";
 
+/// The to-do key of the card that asks about the act `key` of `run` under `claim`.
+pub fn once_key(run: Uuid, claim: Uuid, key: &str) -> String {
+    format!("{PREFIX}{run}:{claim}:{key}")
+}
+
 impl Card {
     /// `key` is the act's key as the record of outward acts makes it from the whole content (lina#165), so a content
     /// that changes or loses a field is another act with another card. The words name the task by its number and the
@@ -104,7 +109,7 @@ impl Card {
         let draft = draft(content);
         Card {
             kind,
-            once: format!("{PREFIX}{run}:{claim}:{key}"),
+            once: once_key(run, claim, key),
             what: format!("Task {n} asks to {}.", kind.does),
             digest: content_version(kind.code, &draft),
             draft,

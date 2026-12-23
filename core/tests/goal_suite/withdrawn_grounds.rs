@@ -343,6 +343,42 @@ async fn a_withdrawal_just_after_the_start_is_recorded_and_the_act_is_not_repeat
 }
 
 #[tokio::test]
+async fn an_act_whose_card_was_approved_again_after_the_start_is_still_recorded() {
+    let (db, s) = store("grounds_reopened").await;
+    let o = owner(&db).await;
+    let (goal, conversation, task) = one_task(&s).await;
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let source = read(&o, &s, Reader::Session(conversation)).await;
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+    assert_eq!(ask(&s, run, claim, &draft()).await, Some(Begun::Go));
+    forget(&o, &source).await;
+
+    // Before the driver's pass the person opens the card again and approves it, which writes the new number on it.
+    let reopened = shared(&s, async |tx| goals::todo_reopen(tx, TodoId(todo)).await).await;
+    assert_eq!(reopened, goals::Reopened::Open);
+    while todo_state(&s, todo).await == "open" {
+        scoped(&s, "alpha", async |tx| {
+            goals::todo_answer(tx, TodoId(todo), goals::Answer::Option("approve")).await
+        })
+        .await;
+    }
+
+    goals::outward_withdrawn(&s).await;
+    let record = recorded(&s, goal).await;
+    assert_eq!(
+        record.len(),
+        1,
+        "approving the card again lost the record of the started act: {record:?}"
+    );
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        Some(Begun::OutcomeUnknown)
+    );
+    assert_eq!(acts(&s, task).await, [("started".to_owned(), true)]);
+}
+
+#[tokio::test]
 async fn a_page_opened_through_the_tool_is_a_ground() {
     let (db, s) = store("grounds_opened").await;
     let o = owner(&db).await;

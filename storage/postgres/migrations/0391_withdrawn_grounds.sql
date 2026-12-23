@@ -19,7 +19,7 @@
 --   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_summary(), memory.note_forgotten_grounds(),
 --       memory.note_withdrawn(bigint[], bigint[]), goals.settle_withdrawn_ground(),
 --       goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]), memory.any_gone(bigint[], uuid[]);
---   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at;
+--   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at, DROP COLUMN withdrawn_before;
 --   DROP INDEX memory.forgotten_time;
 
 -- Something a goal had read was withdrawn. It names neither the source nor its text.
@@ -37,8 +37,12 @@ CREATE INDEX withdrawn_grounds_goal ON goals.withdrawn_grounds (goal_id);
 REVOKE ALL ON goals.withdrawn_grounds FROM PUBLIC, lina_app;
 GRANT SELECT ON goals.withdrawn_grounds TO lina_app;
 
--- When the core recorded on the goal that a ground was withdrawn after this attempt had started.
-ALTER TABLE goals.act_attempts ADD COLUMN withdrawn_at timestamptz;
+-- withdrawn_before: how many of these notes the approval that started this attempt was given with. The card cannot tell
+-- later, since the person may reopen it. withdrawn_at: when the core recorded on the goal that a ground was withdrawn
+-- after the attempt had started.
+ALTER TABLE goals.act_attempts
+    ADD COLUMN withdrawn_before bigint NOT NULL DEFAULT 0,
+    ADD COLUMN withdrawn_at timestamptz;
 
 -- memory.note_forgotten_summary asks for each deleted summary whether its transaction wrote to the ledger.
 CREATE INDEX forgotten_time ON memory.forgotten (forgotten_at);

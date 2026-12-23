@@ -49,22 +49,22 @@ macro_rules! withdrawn {
     };
 }
 const WITHDRAWN: &str = concat!("SELECT ", withdrawn!("$1", "$2"));
-/// The newest attempt of each act that started with fewer withdrawn grounds on its card than there are now, and that
-/// is not on the goal's record as such. A failed one is left out: it asks again, on a card that says so itself.
+/// How many withdrawn grounds the newest card of an act was written with.
+const WITHDRAWN_ON_CARD: &str =
+    "SELECT coalesce((approval #>> '{data,withdrawn}')::bigint, 0) FROM goals.todos
+    WHERE once_key = $1 ORDER BY created_at DESC LIMIT 1";
+/// The newest attempt of each act that started with fewer withdrawn grounds than there are now, and that is not on the
+/// goal's record as such. A failed one is left out: it asks again, on a card that says so itself.
 const WITHDRAWN_AFTER_START: &str = concat!(
     "SELECT t.goal_id, t.n, a.act_id, a.attempt, a.kind
     FROM (SELECT DISTINCT goal_id FROM goals.withdrawn_grounds) touched
     JOIN goals.tasks t USING (goal_id)
     JOIN goals.acts a USING (task_id)
     JOIN goals.act_attempts h ON h.act_id = a.act_id AND h.attempt = a.attempt
-    JOIN LATERAL (SELECT w.approval FROM goals.todos w
-        WHERE w.task_id = a.task_id AND starts_with(w.once_key, 'outward:' || a.run_id || ':')
-            AND split_part(w.once_key, ':', 4) = a.key
-        ORDER BY w.created_at DESC LIMIT 1) card ON true
-    WHERE h.withdrawn_at IS NULL AND a.state <> 'failed'
+    WHERE a.floor AND h.withdrawn_at IS NULL AND a.state <> 'failed'
         AND ",
     withdrawn!("t.goal_id", "a.run_id"),
-    " > coalesce((card.approval #>> '{data,withdrawn}')::bigint, 0)
+    " > h.withdrawn_before
     ORDER BY a.created_at, a.act_id"
 );
 const RECORD_WITHDRAWN: &str = "UPDATE goals.act_attempts SET withdrawn_at = now()
@@ -319,6 +319,19 @@ pub(super) async fn hold(
         Ok(Some(todo))
     })
     .await
+}
+
+/// How many grounds were withdrawn when the approval that starts this act was given, for the attempt to keep. The card
+/// holds the number `hold` just compared, in this transaction; one read now could count a later withdrawal as known.
+pub(super) async fn withdrawn_before(
+    tx: &Transaction<'_>,
+    run: RunId,
+    claim: Claim,
+    key: &str,
+) -> Result<i64, StoreError> {
+    let once = outward::once_key(run.0, claim.0, key);
+    let on_card = tx.query_opt(WITHDRAWN_ON_CARD, &[&once]).await?;
+    Ok(on_card.map_or(0, |row| row.get(0)))
 }
 
 /// Records on its goal each act that had already started when a ground of its work was withdrawn: the act is neither
