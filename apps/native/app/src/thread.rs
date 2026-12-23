@@ -39,7 +39,7 @@ pub struct Thread {
     list: ListState,
     /// Messages that arrived while the reader was further up.
     unseen: usize,
-    /// A message is on its way. The next one waits for its answer, so they arrive in the order they were written.
+    /// A message is on its way. The next one waits until that is answered or given up, to keep the order.
     sending: bool,
     /// They wait above the composer until the field is free.
     refused: Vec<Refused>,

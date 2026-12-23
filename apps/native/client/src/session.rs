@@ -147,8 +147,8 @@ impl Session {
     ///
     /// # Errors
     /// Any [`ApiError`]. Keep the message then. When it does not say that the core refused the message or gave it up,
-    /// send the same value again: the core takes it once. One that still waits for a running turn keeps its place there,
-    /// in front of what was sent after it.
+    /// send the same value again: the core takes it once. One that still waits for a running turn keeps its place there
+    /// before later ones, but the core can take a message that does not wait, such as a numbered answer, before it.
     pub fn send(
         &self,
         to: ConversationKey,
