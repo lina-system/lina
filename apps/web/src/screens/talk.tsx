@@ -127,10 +127,12 @@ function dayWord(at: number, now: number): string {
 const drawnAsCard = (line: ThreadLine): line is ThreadLine & { readonly ref: MessageRef } => line.ref !== undefined && !(line.mine && (line.text.trim() || line.attached?.length));
 
 export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string) => Item | undefined): readonly ThreadLine[] {
-  const taken = new Map<number, string>(), closed = new Map<number, { readonly item: string; readonly label: string | undefined }>(), moved = new Set<number>();
+  const taken = new Map<number, string>(), closed = new Map<number, { readonly item: string | undefined; readonly label: string | undefined }>(), moved = new Set<number>();
+  let unread = false;
   lines.forEach((line, index) => {
     if (!drawnAsCard(line) || line.ref.kind !== "item") return;
     const item = itemOf(line.ref.id);
+    if (!item && !line.mine) unread = true;
     if (item && item.kind !== "todo") return;
     const itemTitle = item ? storedTitle(item.title) : null;
     const open = lines.flatMap((each, at) => (at >= index || taken.has(at) || closed.has(at) || moved.has(at) || !each.asked ? [] : itemTitle ? (storedTitle(each.asked.content) === itemTitle ? [at] : []) : (each.asked.state === "answered" && line.mine ? [at] : [])));
@@ -146,7 +148,10 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
     // holds another answer than the history kept, the person's correction of that default (lina#709).
     const live = item?.kind === "todo" && !item.todo.approval && (item.todo.went_ahead || (item.todo.answer !== null && item.todo.answer !== lines[asked].asked?.answer));
     // The entry that stands for its card keeps the kind label the core put on the card (lina#522).
-    if (lines[asked].asked?.state === "answered" && !live) closed.set(asked, { item: line.ref.id, label: line.label });
+    if (lines[asked].asked?.state === "answered" && !live) {
+      // A card above that is not read yet may own the entry when several match, so the entry then names no item.
+      closed.set(asked, { item: unread && open.length > 1 ? undefined : line.ref.id, label: line.label });
+    }
     // A card above its entry stays where the history lists it, with its kind label.
     else if (asked > index) { moved.add(asked); return; }
     else taken.set(asked, line.ref.id);
@@ -155,7 +160,7 @@ export function lapsedInPlace(lines: readonly ThreadLine[], itemOf: (id: string)
   return lines.flatMap((line, index): ThreadLine[] => {
     if (moved.has(index)) return [];
     const id = taken.get(index), stood = closed.get(index);
-    if (id === undefined) return [stood && line.asked ? { ...line, asked: { ...line.asked, item: stood.item }, ...(stood.label ? { label: stood.label } : {}) } : line];
+    if (id === undefined) return [stood && line.asked ? { ...line, asked: { ...line.asked, ...(stood.item ? { item: stood.item } : {}) }, ...(stood.label ? { label: stood.label } : {}) } : line];
     return [{ key: line.key, mine: false, text: "", at: line.at, state: "kept", ...(line.agent ? { agent: line.agent } : {}), ref: { kind: "item", id } }];
   });
 }

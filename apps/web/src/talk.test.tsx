@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { talkText, type AgentTalkEvent, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { talkText, type AgentTalkEvent, type AgentTalkHistory, type RouteName, type Routes, type TalkRequest } from "../../client/src/api/client";
 import { App, WIDE_QUERY } from "./app";
 import { routesFor } from "../../client/src/data/live";
 import { SEEN_KEY } from "./data/seen";
-import { nowSeconds } from "../../client/src/data/source";
+import { nowSeconds, type ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { APP_FIRST_LINE, SyntheticSource, syntheticAgentTalkFrames } from "./data/synthetic-source";
 import { approvalOf } from "./fixtures/approvals";
@@ -614,6 +614,13 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
   test("a question's reason stands under its title while it is open, once it is answered and after a reload, and the to-do list says it once (lina#1670)", async () => {
     const ID = "ask-why", TITLE = "원본 사진은 언제 지울까요?", REASON = "원본이 디스크의 절반을 써요. 일주일이면 사본을 확인할 수 있어요.";
     class Asking extends SyntheticSource {
+      /** As when the answered question is older than what the lists hold. */
+      unlisted = false;
+      override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+        const res = await super.read(name, id);
+        if (this.unlisted && name === "items" && res.kind === "data") { const body = res.data as Routes["items"]; body.items = body.items.filter((row) => row.id !== ID); }
+        return res;
+      }
       override async agentTalkHistory(agent: string) {
         const res = await super.agentTalkHistory(agent), todo = this.scene.rows.find((row) => row.id === ID);
         if (res.kind === "data" && todo?.kind === "todo") res.data.messages = [
@@ -641,7 +648,9 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     expect(underTitle(await chat.findByRole("group", { name: `${TITLE}${SEP}그대로 두기` }))).toBe(REASON);
     view.unmount();
 
-    const reloaded = await openApp("#/talk/ag-1", { source: again() });
+    const older = again();
+    older.unlisted = true;
+    const reloaded = await openApp("#/talk/ag-1", { source: older });
     const answered = await within(reloaded.getByTestId("agent-talk")).findByTestId("talk-answered");
     await waitFor(() => expect(underTitle(answered)).toBe(REASON));
     expect(answered.querySelector(".item-card-answer")?.textContent).toBe("그대로 두기");

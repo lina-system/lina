@@ -104,7 +104,9 @@ export function cardOf(item: Item, context: CardContext): Card {
   // A question that went ahead on its recommendation stays a question the person can still answer (lina#709). The gate
   // never goes ahead (lina#112).
   const wentAhead = item.todo.went_ahead && !item.todo.approval;
-  const reason = item.todo.approval || endable(item) || goalAsk(item) ? null : item.todo.reason || null;
+  // The core makes a question without options endable once its goal ends; one already answered stays a question.
+  const answered = closed(item) && !!item.todo.answer;
+  const reason = item.todo.approval || (endable(item) && !answered) || goalAsk(item) ? null : item.todo.reason || null;
 
   if (closed(item) && !wentAhead) {
     if (item.todo.answered_by === "agent" && item.todo.answer_source !== "this_turn") {

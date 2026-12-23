@@ -81,7 +81,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
           {dockLabel}
           {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
-          {/* A selected card stands in a list or a detail that already says the reason. */}
+          {/* Outside the chat, the to-do list and the detail draw the reason themselves. */}
           {card.reason && !selected ? <span class="item-card-reason">{card.reason}</span> : null}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
