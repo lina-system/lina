@@ -320,6 +320,14 @@ impl Life {
         requests
     }
 
+    /// Whether a request of the self refiner about episodes held `text`. It must have made one, so that no silence passes.
+    fn shown(&self, text: &str) -> bool {
+        let mut requests = self.asked(EXTRACT);
+        requests.extend(self.asked(CHECK));
+        ok!(!requests.is_empty(), "the self refiner asked nothing");
+        requests.iter().any(|r| r.body.to_string().contains(text))
+    }
+
     /// Turns World on or off as of `at`, the way the core's own setting does.
     async fn world(&self, on: bool, at: &str) {
         ex!(
@@ -870,10 +878,7 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
         life.taste("alpha", "kites").await.is_none(),
         "an event from before World was turned on made a taste"
     );
-    ok!(!life
-        .asked("You ")
-        .iter()
-        .any(|r| r.body.to_string().contains(kites)));
+    ok!(!life.shown(kites));
 
     // On, its events are episodes of the agent, and the taste they make keeps their origin.
     let tx = client.transaction().await.unwrap();
@@ -928,10 +933,7 @@ async fn a_finished_goal_waits_while_world_is_off_and_a_conversation_does_not() 
         "a goal formed a taste while World was off"
     );
     // The summary refiner reads goal sessions whatever the switch says; this one must not.
-    ok!(!life
-        .asked(EXTRACT)
-        .iter()
-        .any(|r| r.body.to_string().contains(CHARTS)));
+    ok!(!life.shown(CHARTS));
     eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
 
     // It was not marked as read, so it is read once World is on.
