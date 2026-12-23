@@ -45,7 +45,7 @@ export class InputCheck {
     this.record.addEventListener("focus", () => this.record.select());
     this.root.replaceChildren(...buttons, this.note, this.record);
     this.bridge.onEvenHubEvent((event) => this.keep(event));
-    this.send(async () => (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(this.page()))) === 0);
+    this.sendPage(async () => (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(this.page()))) === 0);
     this.write();
   }
 
@@ -53,7 +53,7 @@ export class InputCheck {
     const moved = step.surface !== (this.step?.surface ?? "text");
     this.step = step;
     this.tried.add(step);
-    if (moved) this.send(() => this.bridge.rebuildPageContainer(new RebuildPageContainer(this.page())));
+    if (moved) this.sendPage(() => this.bridge.rebuildPageContainer(new RebuildPageContainer(this.page())));
     else this.update();
     this.write();
   }
@@ -72,7 +72,16 @@ export class InputCheck {
 
   private send(draw: () => Promise<boolean>): void {
     this.drawing = this.drawing.then(draw).catch(() => false).then((drawn) => {
-      this.note.textContent = drawn ? "" : "The glasses refused the last page. Restart the check before you record anything more.";
+      if (!drawn) this.note.textContent = "The glasses refused the last page. Restart the check before you record anything more.";
+    });
+  }
+
+  // Only a page the glasses accept ends the warning: a new text also reaches the page that stayed when they refused one.
+  private sendPage(draw: () => Promise<boolean>): void {
+    this.send(async () => {
+      const drawn = await draw();
+      if (drawn) this.note.textContent = "";
+      return drawn;
     });
   }
 

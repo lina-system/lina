@@ -1,11 +1,11 @@
-import { evenHubEventFromJson, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
+import { waitForEvenAppBridge } from "@evenrealities/even_hub_sdk";
 import { expect, test } from "vitest";
 import { InputCheck, type InputBridge } from "./input";
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
-async function check(accepts = true) {
-  let touch: (event: EvenHubEvent) => void = () => {};
+async function check(accepts: () => boolean = () => true) {
+  const host = await waitForEvenAppBridge();
   const lens: string[] = [], captures: string[] = [];
   let clock = 0;
   const bridge: InputBridge = {
@@ -13,10 +13,10 @@ async function check(accepts = true) {
     rebuildPageContainer: async (page) => {
       lens.push(page.textObject?.[0]?.content ?? "");
       captures.push([...(page.textObject ?? []), ...(page.listObject ?? [])].filter((container) => container.isEventCapture === 1).map((container) => container.containerName).join());
-      return accepts;
+      return accepts();
     },
     textContainerUpgrade: async (change) => (lens.push(change.content ?? ""), true),
-    onEvenHubEvent: (callback) => ((touch = callback), () => {}),
+    onEvenHubEvent: (callback) => host.onEvenHubEvent(callback),
   };
   const root = document.createElement("div");
   new InputCheck(bridge, root, () => (clock += 100)).start();
@@ -25,9 +25,9 @@ async function check(accepts = true) {
     [...root.querySelectorAll("button")].find((button) => button.textContent === step)!.click();
     await settle();
   };
-  /** An event in the host's own form, read by the maker's SDK as on the phone. */
+  /** An event pushed as the phone app pushes it, through the maker's SDK. */
   const send = async (type: string, jsonData: Record<string, unknown>) => {
-    touch(evenHubEventFromJson({ type, jsonData }));
+    window._listenEvenAppMessage({ type: "listen_even_app_data", method: "evenHubEvent", data: { type, jsonData } });
     await settle();
   };
   return { lens, captures, choose, send, report: () => root.querySelector("textarea")!.value, note: () => root.querySelector("[role=status]")!.textContent };
@@ -70,8 +70,15 @@ test("each step captures input on its own container, and events do not redraw th
 });
 
 test("a page the glasses refuse is said on the phone, so its silence is not read as a missing gesture", async () => {
-  const { choose, note } = await check(false);
+  let accepts = false;
+  const { choose, send, note } = await check(() => accepts);
   expect(note()).toBe("");
   await choose("list | press");
   expect(note()).toContain("refused");
+  // The text of the page that stayed can still change, which says nothing about the refused one.
+  await send("sysEvent", {});
+  expect(note()).toContain("refused");
+  accepts = true;
+  await choose("text | press");
+  expect(note()).toBe("");
 });
