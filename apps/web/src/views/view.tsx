@@ -44,6 +44,8 @@ export interface ViewHost extends ViewIO {
 }
 /** Parts that place their label themselves: beside the choice, and with the count over a list. */
 const OWN_LABEL: ReadonlySet<string> = new Set(["choice", "collection"]);
+/** Parts over the items of `of`: with no items they have nothing to draw, not even their label. */
+const OVER_ITEMS: ReadonlySet<string> = new Set(["preview", "choice", "memo"]);
 type Filter = { readonly key: string; readonly value: string } | null;
 
 /** A window's bar over the view: where it is, and the button that closes it. A phone has its own bar. */
@@ -167,6 +169,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
         {unread ? <div class="view-banner" role="status" data-testid="view-unread"><AlertIcon /><span>{W.readFailed()}</span><button type="button" class="view-button is-quiet" onClick={(e) => void retry(e)}>{W.retry}</button></div> : null}
         {def.layout.map((part: LayoutPart) => {
           const state = partState(part, view), notice = notices[part.id], drawn = state === "ready" || state === "empty" || state === "read-only";
+          if (drawn && OVER_ITEMS.has(part.kind) && !rowsOf(view.sources[part.of ?? ""]).length) return null;
           return (
             <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
               {part.label && !(drawn && OWN_LABEL.has(part.kind)) ? <h3 class="view-label">{part.label}</h3> : null}

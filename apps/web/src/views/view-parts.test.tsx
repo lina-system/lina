@@ -80,6 +80,12 @@ describe("reading a view", () => {
     await open(def, host(new SyntheticViews().put(def, { ...VIEW_EXAMPLE_DATA, notes: { state: "missing" } })));
     expect(part("all_notes").textContent).toBe(`What we heard${VIEW_WORD.gone}`);
   });
+
+  test("a comparison with no files yet draws no player and no choice, and keeps its list", async () => {
+    const def = { ...COMPARE, sources: { ...COMPARE.sources, mixes: { kind: "files" as const, files: [] } } };
+    await open(def, host(new SyntheticViews().put(def)));
+    expect(screen.getAllByTestId("view-part").map((el) => el.dataset.part)).toEqual(["all_notes"]);
+  });
 });
 
 describe("a list and its form", () => {
