@@ -428,6 +428,11 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(mvData?.runners.map((r) => [r.name, r.state, r.usable])).toEqual([["claude", "ok", true], ["codex", "out_of_quota", false], ["dsh", "off", false]]);
     expect(mvData?.fallback).toMatchObject({ model: "anthropic/model-b", usable: true, warning: null });
     expect(mvData?.warnings).toHaveLength(2);
+    const worse = new SyntheticSource({ settings: "many-warnings" });
+    await worse.read("settings");
+    expect(await worse.patchSettings({ worker: { runners: { dsh: { on: false } } } }, "r3")).toMatchObject({ ok: true });
+    const both = await worse.read("settingsModels");
+    expect(both.kind === "data" && both.data.runners.find((r) => r.name === "dsh")).toMatchObject({ usable: false, warning: "dsh 모델이 꺼져 있습니다 · 다음 실행은 openai/model-d로 갑니다" });
 
     const store = new Store(new SyntheticSource());
     store.want([["settingsModels"]]);

@@ -14,6 +14,8 @@ export const SETTINGS_WORD = {
   remaining: "남은 양",
   lowest: "가장 적은 한도",
   noLimit: "한도 정보 없음",
+  noReplacement: "쓸 수 있는 대체 수단 없음",
+  replacementUnusable: "대체 수단 사용 불가",
   current: "지금 설정",
   usedBy: "쓰는 곳",
   see: (name: string) => `${name} 보기`,

@@ -52,7 +52,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
     expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["Claude, ChatGPT", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
-    expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다", "dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다"]);
+    expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 한도 도달", "dsh 꺼짐"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);
@@ -324,8 +324,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const vDown = (await openSet("#/settings", { source: sDown })).view;
     await waitFor(() => expect(vDown.getByTestId("models-stale").textContent).toBe(lineDown));
     expect(vDown.getAllByTestId("settings-warning").map((e) => e.textContent)).toEqual([
-      `Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
-      `dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
+      `Codex 한도 도달 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
+      `dsh 꺼짐 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
     const vLeft = (await openSet("#/settings/accounts", { source: again(sDown) })).view;
@@ -340,7 +340,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
     await waitFor(() => expect(nowOn(vLive.view, "history")).toBe("모래톱 동시 작업 3"));
     expect(elsewhere.settingsPatchedElsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } })).toEqual({ ok: true, rev: "r5" });
-    await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다"]));
+    await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 한도 도달"]));
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
     await waitFor(() => expect(vLive.view.queryByTestId("settings-warnings")).toBeNull());
     expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });

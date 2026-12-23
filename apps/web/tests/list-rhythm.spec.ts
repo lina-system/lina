@@ -27,9 +27,15 @@ test("both Me cards use one uninterrupted row rhythm and inset the mode selector
 
 test("model warnings have a distinct tint and keep the middle dot with its clause", async ({ page }) => {
   await open(page, "settings", 390);
+  await expect(page.getByTestId("settings-warning")).toHaveCount(2);
+  await page.evaluate(() => {
+    const unusable = { model: "openai/model-d", fallback_model: "openai/model-d" };
+    return (window as unknown as { __linaSettingsElsewhere: { write: (patch: unknown) => unknown } }).__linaSettingsElsewhere.write({ worker: { runners: { codex: unusable, "release-notes-and-handbook-writer": { type: "command", argv: ["writer"], ...unusable } } } });
+  });
+  await expect(page.getByTestId("settings-warning")).toHaveCount(3);
   const plain = await page.locator(".settings-group .rows").first().evaluate(el => getComputedStyle(el).backgroundColor);
   expect.soft(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
-  const lines = await page.getByTestId("settings-warning").evaluateAll(all => all.map(el => {
+  const lines = await page.getByTestId("settings-warning").filter({ hasText: "·" }).evaluateAll(all => all.map(el => {
     const range = document.createRange(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), tops: { letter: string; top: number }[] = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) for (let at = 0; at < node.textContent!.length; at++) {
       if (!node.textContent![at].trim()) continue;

@@ -150,7 +150,7 @@ export const W = {
   settings: "설정", settingsUse: "사용 환경", settingsData: "사용량과 연결", settingsManage: "기기와 관리", advanced: "고급", dndNoHours: "방해 금지 시간 없음",
   settingsReadOnly: "이 기기에서는 보기만 가능", settingsStale: "다른 곳에서 먼저 바뀜 · 새로 읽음",
   more: (n: number) => `외 ${n}개`, defaults: "기본값", defaultValue: "기본값",
-  defaultRunner: "기본 실행 도구", fallbackModel: "대체 모델", otherModel: "다른 모델",
+  defaultRunner: "기본 실행 도구", fallbackModel: "대체 모델",
   toolState: { passing: "정상", failing: "실패" } as Readonly<Record<string, string>>,
   failureWord: { no_start: "시작 안 됨", version: "버전 안 맞음", timeout: "시간 초과", no_token: "로그인 필요", sandbox: "샌드박스 오류", unknown: "알 수 없는 오류" } as Readonly<Record<string, string>>,
   toolFailing: (name: string) => `${name} 실패`, signIn: "로그인", runner: "실행 도구",

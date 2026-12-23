@@ -1,6 +1,6 @@
 import { useContext } from "preact/hooks";
 import { SETTINGS_HISTORY } from "../../../../client/src/api/client";
-import { devicesOf, historyLine, rulesOf, serviceQuotas, warningLines } from "../../../../client/src/model/settings";
+import { devicesOf, historyLine, rulesOf, serviceQuotas, settingsWarnings } from "../../../../client/src/model/settings";
 import { clock } from "../../../../client/src/time";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { SEP, W } from "../../../../client/src/words";
@@ -38,9 +38,9 @@ function useSummary(): Partial<Record<Page, string>> {
 }
 
 export function SettingsIndex() {
-  const { edits, settings, modelsView, staleAt, wide, locked } = useSettings(), summary = useSummary(), asOf = (line: string) => (staleAt === null ? line : [line, W.asOf(clock(staleAt))].join(SEP));
-  const modelWarnings = edits.view && modelsView ? warningLines(modelsView, settings).map(asOf) : [];
-  const warnings = [...modelWarnings, ...(edits.view?.warnings ?? []).map((w) => (w.path ? `${w.path}: ${w.message}` : w.message))];
+  const { edits, settings, modelsView, staleAt, wide, locked } = useSettings(), summary = useSummary();
+  const checks = edits.view && modelsView ? settingsWarnings(modelsView, settings).map(({ title, detail }) => [title, detail, staleAt === null ? undefined : W.asOf(clock(staleAt))].filter((part) => part !== undefined)) : [];
+  const warnings = [...checks, ...(edits.view?.warnings ?? []).map((w) => [w.path ? `${w.path}: ${w.message}` : w.message])];
   return (
     <div class="list settings settings-index" data-testid="screen-settings" data-revision={edits.view?.revision.id}>
       <ReadOnly />
@@ -49,12 +49,12 @@ export function SettingsIndex() {
         <div class={wide ? "settings-warnings settings-notice is-warning" : "settings-warnings"} data-testid="settings-warnings">
           {wide ? <AlertIcon /> : null}
           <ul>
-            {warnings.slice(0, WARNINGS_SHOWN).map((line) => <li key={line} class="settings-warning" data-testid="settings-warning">
-              {line.split(SEP).map((part, index) => <span key={index}>{index ? <><span class={wide ? "visually-hidden" : undefined}>{SEP}</span>{part}</> : part}</span>)}
+            {warnings.slice(0, WARNINGS_SHOWN).map((parts) => <li key={parts.join(SEP)} class="settings-warning" data-testid="settings-warning">
+              {parts.map((part, index) => <span key={index}>{index ? <><span class={wide ? "visually-hidden" : undefined}>{SEP}</span>{part}</> : part}</span>)}
             </li>)}
             {warnings.length > WARNINGS_SHOWN && <li class="settings-warning" data-testid="settings-warning-more">{W.more(warnings.length - WARNINGS_SHOWN)}</li>}
           </ul>
-          {wide && modelWarnings.length > 0 && <Link href={pageHref("advanced")} class="settings-plain">{`${W.advanced} ${W.settings}`}</Link>}
+          {wide && checks.length > 0 && <Link href={pageHref("advanced")} class="settings-plain">{`${W.advanced} ${W.settings}`}</Link>}
         </div>
       )}
       <div class="settings-groups">

@@ -39,7 +39,7 @@ function check(who: string, value: string | undefined, fallback: string | null, 
   if (!value) return { model: null, state: null, usable: true, fallback, warning: null };
   const state = stateOf(value, settings, scene);
   if (usable(state)) return { model: value, state, usable: true, fallback, warning: null };
-  const tail = who === FALLBACK_WHO ? " · 다음 실행은 원래 모델로 갑니다" : fallback && usable(stateOf(fallback, settings, scene)) ? ` · 다음 실행은 ${fallback}로 갑니다` : " · 대체 모델이 없습니다";
+  const tail = who === FALLBACK_WHO ? " · 다음 실행은 원래 모델로 갑니다" : fallback ? ` · 다음 실행은 ${fallback}로 갑니다` : " · 대체 모델이 없습니다";
   return { model: value, state, usable: false, fallback, warning: `${WARN[state]?.(who) ?? who}${tail}` };
 }
 
@@ -47,7 +47,7 @@ const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the mod
 
 export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const settings = currentSettings(scene), fallback = settings.worker?.models?.fallback ?? null;
-  const runners = Object.entries(settings.worker?.runners ?? {}).filter(([, r]) => r.on !== false).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
+  const runners = Object.entries(settings.worker?.runners ?? {}).map(([name, r]) => ({ name, ...check(name, r.model, r.fallback_model || fallback, settings, scene) }));
   const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));

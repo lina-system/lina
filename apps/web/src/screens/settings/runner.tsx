@@ -1,7 +1,7 @@
 import type { SettingsRunner } from "../../../../client/src/api/client";
-import { ACCESS, defaultRunner, EFFORTS, effortOf, effortWord, parseModel, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, warningLines, withEffort } from "../../../../client/src/model/settings";
+import { ACCESS, defaultRunner, EFFORTS, effortOf, effortWord, parseModel, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, settingsWarnings, withEffort } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
-import { SEP, W } from "../../../../client/src/words";
+import { W } from "../../../../client/src/words";
 import { ChoiceRow, Group, pageHref, SettingRow, SwitchRow } from "../settings-parts";
 import { ErrorIcon } from "../../ui/icons";
 import { effortLine, PickerBody, useQuota } from "./models";
@@ -30,10 +30,8 @@ function RunnerFacts({ name, runner }: { name: string; runner: SettingsRunner })
 }
 
 function RunnerWarning({ name }: { name: string }) {
-  const { modelsView, settings } = useSettings(), warning = modelsView?.runners.find((each) => each.name === name)?.warning;
-  if (!modelsView || !warning) return null;
-  const [title, ...rest] = warningLines({ ...modelsView, warnings: [warning] }, settings)[0].split(SEP);
-  return <Notice tone="warning" title={title} detail={rest.join(SEP)} testid="runner-warning" />;
+  const { modelsView, settings } = useSettings(), warning = modelsView && settingsWarnings(modelsView, settings).find(({ runner }) => runner === name);
+  return warning ? <Notice tone="warning" title={warning.title} detail={warning.detail} testid="runner-warning" /> : null;
 }
 
 export function RunnerPage({ name, field }: { name: string; field?: string }) {
