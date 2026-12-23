@@ -45,7 +45,7 @@ export function PictureStage({ pictures, at, onMove, name, caption, close, count
     </button>
   );
   return (
-    <div class="picture-stage" onTouchStart={(e) => { from.current = e.touches.length === 1 ? e.touches[0] : null; }}
+    <div class="picture-stage" onTouchStart={(e) => { from.current = e.touches.length === 1 && !strip.current?.contains(e.target as Node) ? e.touches[0] : null; }}
       onTouchEnd={(e) => {
         const start = from.current;
         from.current = null;

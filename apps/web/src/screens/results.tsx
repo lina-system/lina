@@ -152,6 +152,8 @@ function readPicture(store: Store, run: string, path: string, again = false): Pr
   const files = visit?.store === store && visit.run === run ? visit.files : null, kept = again ? undefined : files?.get(path);
   const read = kept ?? store.source.runFile(run, path);
   files?.set(path, read);
+  // A picture that could not be read is read again the next time it is shown.
+  void read.then((file) => { if (!file.ok && files?.get(path) === read) files.delete(path); });
   return read;
 }
 

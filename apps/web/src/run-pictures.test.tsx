@@ -78,6 +78,43 @@ test.each([
   expect(screen.queryByRole("img", { name: "one.png" })).toBeNull();
 });
 
+test("once the connection is back, the next picture is read again and not shown as lost", async () => {
+  let down = false;
+  const read = (name: string) => (): DeskFile => (down ? { ok: false, status: 0 } : picture(name));
+  const { source } = scene({ "one.png": read("one.png"), "two.png": read("two.png"), "three.png": read("three.png") });
+  vi.stubGlobal("IntersectionObserver", class {
+    constructor(private readonly seen: IntersectionObserverCallback) {}
+    observe() { this.seen([{ isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+    disconnect() {}
+  });
+  const view = await openApp("#/talk/ag-1/items/c-ask-1", { source, wide: false });
+  const row = await within(await view.findByTestId("item-results")).findByRole("link", { name: "one.png" });
+  vi.mocked(source.runFile).mockClear();
+  down = true;
+  row.click();
+  const lost = within(await view.findByRole("alert"));
+  await waitFor(() => expect(vi.mocked(source.runFile).mock.calls.some(([, name]) => name === "two.png")).toBe(true));
+  down = false;
+  lost.getByRole("button", { name: W.retry }).click();
+  await view.findByRole("img", { name: "one.png" });
+  view.getByRole("button", { name: REPORT_WORD.imageNext }).click();
+  await view.findByRole("img", { name: "two.png" });
+});
+
+test("a swipe on the thumbnails scrolls them and does not step, and one on the picture steps", async () => {
+  const { source, at } = scene(), view = await openApp("#/talk/ag-1/items/c-ask-1", { source, wide: false });
+  within(await view.findByTestId("item-results")).getByRole("link", { name: "one.png" }).click();
+  const swipe = (on: Element) => {
+    fireEvent.touchStart(on, { touches: [{ clientX: 300, clientY: 10 }] });
+    fireEvent.touchEnd(on, { changedTouches: [{ clientX: 60, clientY: 10 }] });
+  };
+  const image = await view.findByRole("img", { name: "one.png" });
+  swipe(view.getByRole("button", { name: "two.png" }));
+  expect(window.location.hash).toBe(at("one.png"));
+  swipe(image);
+  await waitFor(() => expect(window.location.hash).toBe(at("two.png")));
+});
+
 test("in a window a picture's one bar holds its name, size, download and Close, and a lost one offers no download", async () => {
   const { source, at } = scene({ "two.png": () => ({ ok: false, status: 404 }) });
   const bar = async (name: string) => {

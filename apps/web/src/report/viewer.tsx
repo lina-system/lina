@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { reportKey, type CoreReportSummary } from "../../../client/src/api/client";
 import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { href, plainClick } from "../router";
@@ -68,7 +68,12 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const { model, store, now } = useApp(), open = useOpen(), linkClick = useLinkClick();
   const key = reportKey(id, version), report = store.denied ? undefined : store.get("report", key), status = store.status("report", key);
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
+  const versionBar = useRef<HTMLDivElement>(null);
   useEscape(onEscape ?? onClose);
+  useLayoutEffect(() => {
+    const box = versionBar.current, shown = box?.querySelector<HTMLElement>("[aria-pressed=true]");
+    if (box && shown) box.scrollLeft = shown.offsetLeft - (box.clientWidth - shown.offsetWidth) / 2;
+  }, [report?.shownVersion, report?.versions.length]);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
   const bar = (title: string, tools: ComponentChildren) => head ? <header class="report-bar"><h1 class="report-title">{title}</h1>{tools}{onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null}</header> : tools;
@@ -87,7 +92,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
         <div class="report-sizes" role="radiogroup" aria-label={REPORT_WORD.textSize}>
           {(["s", "m", "l"] as const).map((each) => <button key={each} type="button" role="radio" aria-checked={size === each} class="report-tool" data-size={each} onClick={() => choose(each)}>{REPORT_WORD.sizes[each]}</button>)}
         </div>
-        <div class="report-versions" role="group" aria-label={REPORT_WORD.history} data-testid="report-versions">
+        <div class="report-versions" ref={versionBar} role="group" aria-label={REPORT_WORD.history} data-testid="report-versions">
           {versions.map((each) => (
             <button key={each.version} type="button" class="report-tool" aria-pressed={each.version === report.shownVersion} title={[dateClock(each.at), each.summary].filter(Boolean).join(SEP)} onClick={() => open({ kind: "report", id, ...(each.version === report.version ? {} : { version: each.version }) })}>
               {each.version === report.version ? REPORT_WORD.currentVersion(each.version) : REPORT_WORD.version(each.version)}

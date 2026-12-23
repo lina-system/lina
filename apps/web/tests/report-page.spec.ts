@@ -27,3 +27,29 @@ test("a report sets a column of numbers right, heading and cells, unless its wri
   await expect(numbers.first()).toBeAttached();
   expect(await numbers.evaluateAll((cells) => [...new Set(cells.map((cell) => `${cell.tagName} ${getComputedStyle(cell).textAlign}`))].sort())).toEqual(["TD right", "TH right"]);
 });
+
+test.describe("a report with many versions and long unbroken values", () => {
+  test.beforeEach(async ({ page }) => {
+    if (!phoneViewport(page)) await page.setViewportSize({ width: 1024, height: 900 });
+    await gotoSynthetic(page, "#/reports/rep_2f8d6b0c4e17", "&reports=demo");
+    await expect(page.getByTestId("report")).toHaveAttribute("data-version", "14");
+  });
+
+  test("a small table breaks a long value inside its cell", async ({ page }) => {
+    const past = await page.getByTestId("report").evaluate((report) => {
+      const edge = report.getBoundingClientRect().right;
+      return [...report.querySelectorAll("td, td *")].filter((el) => el.getBoundingClientRect().right > edge + 1).length;
+    });
+    expect(past).toBe(0);
+  });
+
+  test("the bar stays inside the pane and shows the current version", async ({ page }) => {
+    const report = page.getByTestId("report");
+    const seen = await report.evaluate((el) => {
+      const pane = el.getBoundingClientRect(), box = el.querySelector("[data-testid=report-versions]")!, list = box.getBoundingClientRect();
+      const current = box.querySelector("[aria-pressed=true]")!.getBoundingClientRect();
+      return { list: list.left >= pane.left - 1 && list.right <= pane.right + 1, current: current.left >= list.left - 1 && current.right <= list.right + 1 };
+    });
+    expect(seen).toEqual({ list: true, current: true });
+  });
+});
