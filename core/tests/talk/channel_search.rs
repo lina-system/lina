@@ -11,9 +11,9 @@ const EXPORT: &str = concat!(
 async fn chan_id(db: &Database, channel: &str, room: &str, key: &str) -> i64 {
     q1(
         db,
-        "SELECT m.message_id FROM memory.channel_messages AS m
-         JOIN memory.channel_rooms AS r USING (room_id)
-         JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
+        "SELECT m.message_id FROM channels.messages AS m
+         JOIN channels.rooms AS r USING (room_id)
+         JOIN channels.accounts AS own ON own.account_id = r.account_id
          WHERE own.channel = $1 AND r.key = $2 AND m.key = $3",
         &[&channel, &room, &key],
     )

@@ -3,8 +3,7 @@
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
-use crate::goals::cards;
-use crate::store::{self, Store};
+use crate::store::{AgentId, Store, StoreError};
 use crate::talk::tool_notice::{affix, day_of, field};
 use crate::talk::{self, Notice};
 use crate::voice::checks::{Language, language};
@@ -13,19 +12,14 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
     reference is empty, write in English. Name the channel, the machine when a line names one, and what happened. \
     Reply with that sentence alone. Say that reading stops until the person lifts the hold when a line says so.";
 
-const DUE: &str = "SELECT kind, data FROM memory.channel_notices_due($1::text::timestamptz)";
+const DUE: &str = "SELECT kind, data FROM channels.notices_due($1::text::timestamptz)";
 
-/// Writes due channel notices for the person's LINA agent (no-op if unset so nothing is marked told).
-pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
-    if let Err(error) = write(store, now).await {
-        store::report(&error);
-    }
-}
-
-async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreError> {
-    let Some(lina) = store.shared(async |tx| cards::keeper(tx).await).await? else {
-        return Ok(());
-    };
+/// Writes the due channel notices for `lina` and marks them told.
+pub(crate) async fn write(
+    store: &Store,
+    lina: &AgentId,
+    now: DateTime<Utc>,
+) -> Result<(), StoreError> {
     store
         .shared(async |tx| {
             let now = now.to_rfc3339();
@@ -36,7 +30,7 @@ async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreErro
                 } else {
                     Notice::ChannelSilent(&data)
                 };
-                talk::notice_add(tx, &lina, notice, None).await?;
+                talk::notice_add(tx, lina, notice, None).await?;
             }
             Ok(())
         })

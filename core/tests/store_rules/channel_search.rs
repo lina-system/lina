@@ -5,21 +5,21 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
     let (db, o) = open_owner("store_rules_channel_search").await;
     exec(
         &o,
-        "INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+        "INSERT INTO channels.accounts (channel, key, name, read_since) VALUES
             ('talk', 'own-t', 'Owner', now()),
             ('sms', 'own-s', 'Owner', now()),
             ('talk', 'mira-t', 'Mira Solen', NULL),
             ('sms', 'mira-s', 'Mira S.', NULL);
-         INSERT INTO memory.channel_rooms (account_id, key, name)
-         SELECT account_id, 'r-t', 'Mira Solen' FROM memory.channel_accounts WHERE key = 'own-t';
-         INSERT INTO memory.channel_rooms (account_id, key, name)
-         SELECT account_id, 'r-s', 'Mira S.' FROM memory.channel_accounts WHERE key = 'own-s';
-         INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+         INSERT INTO channels.rooms (account_id, key, name)
+         SELECT account_id, 'r-t', 'Mira Solen' FROM channels.accounts WHERE key = 'own-t';
+         INSERT INTO channels.rooms (account_id, key, name)
+         SELECT account_id, 'r-s', 'Mira S.' FROM channels.accounts WHERE key = 'own-s';
+         INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
          SELECT r.room_id, 'm1', s.account_id, '2026-11-14T08:00:00Z', 'Bring a warm jacket.', false
-         FROM memory.channel_rooms r, memory.channel_accounts s WHERE r.key = 'r-t' AND s.key = 'mira-t';
-         INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+         FROM channels.rooms r, channels.accounts s WHERE r.key = 'r-t' AND s.key = 'mira-t';
+         INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
          SELECT r.room_id, 's1', s.account_id, '2026-11-15T08:00:00Z', 'At the station now.', false
-         FROM memory.channel_rooms r, memory.channel_accounts s WHERE r.key = 'r-s' AND s.key = 'mira-s';",
+         FROM channels.rooms r, channels.accounts s WHERE r.key = 'r-s' AND s.key = 'mira-s';",
     )
     .await;
 
@@ -28,9 +28,9 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
 
     // lina_app keeps no direct table access to channel or roster tables.
     refused! { &a, SqlState::INSUFFICIENT_PRIVILEGE =>
-        "SELECT * FROM memory.channel_messages";
-        "SELECT * FROM memory.channel_rooms";
-        "SELECT * FROM memory.channel_accounts";
+        "SELECT * FROM channels.messages";
+        "SELECT * FROM channels.rooms";
+        "SELECT * FROM channels.accounts";
         "SELECT * FROM memory.people";
         "SELECT * FROM memory.person_links";
         "SELECT * FROM memory.line_channel_sources";
@@ -38,13 +38,13 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
 
     let m1: i64 = one(
         &o,
-        "SELECT message_id FROM memory.channel_messages WHERE key = 'm1'",
+        "SELECT message_id FROM channels.messages WHERE key = 'm1'",
         &[],
     )
     .await;
     let s1: i64 = one(
         &o,
-        "SELECT message_id FROM memory.channel_messages WHERE key = 's1'",
+        "SELECT message_id FROM channels.messages WHERE key = 's1'",
         &[],
     )
     .await;
@@ -76,7 +76,7 @@ async fn channel_search_functions_keep_tables_private_and_enforce_scope_and_link
     // Left-out rooms are hidden from open_channel_message and search_channels.
     exec(
         &o,
-        "UPDATE memory.channel_rooms SET left_out = true WHERE key = 'r-s'",
+        "UPDATE channels.rooms SET left_out = true WHERE key = 'r-s'",
     )
     .await;
     check! {

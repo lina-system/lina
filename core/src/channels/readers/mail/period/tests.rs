@@ -44,7 +44,7 @@ async fn only_complete_mail_ranges_count() {
         let endpoint = format!("{root}/{mode}");
         let progress = Progress::default();
         let read = || async {
-            let mailbox = Mailbox::open(&endpoint, &token, &[]).await.unwrap();
+            let mailbox = Mailbox::open(&endpoint, &token).await.unwrap();
             assert_eq!(mailbox.account(), "alpha@example.test");
             mailbox
                 .count(

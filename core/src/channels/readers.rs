@@ -20,12 +20,12 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
-use crate::memory::keep::{channels, passes};
+use crate::channels::{intake, passes};
 use crate::permissions::secrets::{Secret, Secrets as _, SecretsError, Vault};
 use crate::settings::{self, ChannelReaderConfig};
 use crate::store::{self, OwnerStore, Store};
 
-/// Node name recorded in `memory.channel_passes` for passes run by the core.
+/// Node name recorded in `channels.passes` for passes run by the core.
 pub const NODE: &str = "core";
 /// Default interval between reader passes.
 pub const PASS_INTERVAL: Duration = Duration::from_secs(10 * 60);
@@ -37,22 +37,22 @@ pub const MAX_CALLS_PER_PASS: usize = 50;
 pub(crate) const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 const ROOM_CURSORS: &str = "SELECT r.key, r.left_out,
-        (SELECT m.key FROM memory.channel_messages AS m
+        (SELECT m.key FROM channels.messages AS m
          WHERE m.room_id = r.room_id
          ORDER BY m.ts DESC, m.message_id DESC
          LIMIT 1),
-        (SELECT extract(epoch FROM m.ts)::bigint FROM memory.channel_messages AS m
+        (SELECT extract(epoch FROM m.ts)::bigint FROM channels.messages AS m
          WHERE m.room_id = r.room_id
          ORDER BY m.ts DESC, m.message_id DESC
          LIMIT 1)
-    FROM memory.channel_rooms AS r
-    JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
+    FROM channels.rooms AS r
+    JOIN channels.accounts AS a ON a.account_id = r.account_id
     WHERE a.channel = $1 AND a.read_since IS NOT NULL AND ($1 <> 'mail' OR a.key = $2)";
 
 const KNOWN_KEYS: &str = "SELECT m.key
-    FROM memory.channel_messages AS m
-    JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
-    JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
+    FROM channels.messages AS m
+    JOIN channels.rooms AS r ON r.room_id = m.room_id
+    JOIN channels.accounts AS a ON a.account_id = r.account_id
     WHERE a.channel = 'mail' AND a.read_since IS NOT NULL AND a.key = $1";
 
 /// Production uses the official HTTPS hosts.
@@ -108,7 +108,7 @@ impl ReaderState {
     }
 }
 
-/// Cursor state loaded from `memory.channel_*` so a reader asks only for newer messages.
+/// Cursor state loaded from `channels.*` so a reader asks only for newer messages.
 #[derive(Clone, Debug, Default)]
 pub struct ChannelCursor {
     pub room_last_key: HashMap<String, String>,
@@ -411,7 +411,6 @@ async fn run_channel(
                 mail::read_pass(
                     &endpoints.mail,
                     &token,
-                    &cfg.shared_mailboxes,
                     owner,
                     &mut next_state.mail,
                     max_calls,
@@ -449,7 +448,7 @@ async fn run_channel(
     match result {
         Ok(messages) => {
             let count = messages.len();
-            match channels::ingest(owner, &messages).await {
+            match intake::ingest(owner, &messages).await {
                 Ok(written) => {
                     *state = next_state;
                     let count_i32 = i32::try_from(count).unwrap_or(i32::MAX);

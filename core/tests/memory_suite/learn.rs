@@ -707,7 +707,7 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     }
     if intake == Intake::Channel {
         assert_eq!(
-            lina_core::memory::keep::channels::ingest(&mut o, &[report_message()])
+            lina_core::channels::intake::ingest(&mut o, &[report_message()])
                 .await
                 .unwrap(),
             0
@@ -792,10 +792,9 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
                 i64::from(intake != Intake::Span)
             );
         }
-        TargetRef::Channel(id) => assert_eq!(
-            cnt!(o, "memory.channel_messages WHERE message_id = $1", id),
-            0
-        ),
+        TargetRef::Channel(id) => {
+            assert_eq!(cnt!(o, "channels.messages WHERE message_id = $1", id), 0)
+        }
         _ => unreachable!(),
     }
     assert_eq!(
@@ -844,8 +843,8 @@ async fn review(name: &str, when: ForgetAt, intake: Intake) {
     assert_eq!(magpie.requests().len(), 1);
 }
 
-fn report_message() -> lina_core::memory::keep::channels::ChannelMessage {
-    lina_core::memory::keep::channels::ChannelMessage {
+fn report_message() -> lina_core::channels::intake::ChannelMessage {
+    lina_core::channels::intake::ChannelMessage {
         channel: "talk".into(),
         account: "local".into(),
         room: "port".into(),
@@ -862,19 +861,19 @@ fn report_message() -> lina_core::memory::keep::channels::ChannelMessage {
 }
 
 async fn channel_report(o: &mut tokio_postgres::Client) -> i64 {
-    batch!(o, "INSERT INTO memory.channel_accounts(channel,key,read_since) VALUES ('talk','local','2025-01-01');
-        INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'port' FROM memory.channel_accounts;
-        INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
-        SELECT room_id,'first',account_id,now(),'What shipped?',false FROM memory.channel_rooms;");
+    batch!(o, "INSERT INTO channels.accounts(channel,key,read_since) VALUES ('talk','local','2025-01-01');
+        INSERT INTO channels.rooms(account_id,key) SELECT account_id,'port' FROM channels.accounts;
+        INSERT INTO channels.messages(room_id,key,sender,ts,text,live)
+        SELECT room_id,'first',account_id,now(),'What shipped?',false FROM channels.rooms;");
     assert_eq!(
-        lina_core::memory::keep::channels::ingest(o, &[report_message()])
+        lina_core::channels::intake::ingest(o, &[report_message()])
             .await
             .unwrap(),
         1
     );
     q1!(
         o,
-        "SELECT message_id FROM memory.channel_messages WHERE key = 'report' AND live"
+        "SELECT message_id FROM channels.messages WHERE key = 'report' AND live"
     )
 }
 
@@ -894,8 +893,8 @@ async fn page_forget_blocks_a_pending_channel_fact_after_the_page_returns() {
 }
 
 async fn delayed_channel(name: &str, intake: Intake) {
+    use lina_core::channels::intake::{self, ChannelMessage};
     use lina_core::memory::forget::{self, Scope, TargetRef};
-    use lina_core::memory::keep::channels::{self, ChannelMessage};
     let db = db_init(name, &["a"]);
     let mut o = owner(&db).await;
     let s = store(&db, 2).await;
@@ -915,10 +914,10 @@ async fn delayed_channel(name: &str, intake: Intake) {
     } else {
         TargetRef::Channel(id)
     };
-    channels::ingest(&mut o, &[fresh]).await.unwrap();
+    intake::ingest(&mut o, &[fresh]).await.unwrap();
     let next: i64 = q1!(
         o,
-        "SELECT message_id FROM memory.channel_messages WHERE key='fresh'"
+        "SELECT message_id FROM channels.messages WHERE key='fresh'"
     );
     let (release, gate) = mpsc::channel();
     let model = Magpie::start(vec![
@@ -961,10 +960,10 @@ async fn delayed_channel(name: &str, intake: Intake) {
     .await;
     if intake == Intake::Channel {
         assert_eq!(
-            channels::ingest(&mut o, &[report_message()]).await.unwrap(),
+            intake::ingest(&mut o, &[report_message()]).await.unwrap(),
             0
         );
-        assert_eq!(cnt!(o, "memory.channel_messages WHERE key = 'report'"), 0);
+        assert_eq!(cnt!(o, "channels.messages WHERE key = 'report'"), 0);
         assert_eq!(
             cnt!(
                 o,

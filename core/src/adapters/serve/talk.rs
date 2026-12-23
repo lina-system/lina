@@ -2,6 +2,7 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -181,28 +182,33 @@ async fn run_check(app: Arc<App>, check: scheduler::Check) {
     }
 }
 
+/// Stores what the collector wrote, then brings earlier messages of connected accounts into their rooms.
 fn keep(app: &Arc<App>) {
-    let Some(spool) = app.spool.clone() else {
-        return;
-    };
     let app = Arc::clone(app);
     tokio::spawn(async move {
-        let ended = match std::env::current_exe() {
-            Ok(core) => Command::new(core).arg("keep").arg(&spool).output().await,
-            Err(error) => Err(error),
-        };
-        match ended {
-            Ok(output) => {
-                eprint!("{}", String::from_utf8_lossy(&output.stdout));
-                eprint!("{}", String::from_utf8_lossy(&output.stderr));
-                if !output.status.success() {
-                    eprintln!("lina-core: the keep job ended with {}", output.status);
-                }
-            }
-            Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
+        if let Some(spool) = &app.spool {
+            run_keep(&[spool.as_os_str()]).await;
         }
+        run_keep(&["channels".as_ref(), "backfill".as_ref()]).await;
         app.services.refine.notify_one();
     });
+}
+
+async fn run_keep(args: &[&OsStr]) {
+    let ended = match std::env::current_exe() {
+        Ok(core) => Command::new(core).arg("keep").args(args).output().await,
+        Err(error) => Err(error),
+    };
+    match ended {
+        Ok(output) => {
+            eprint!("{}", String::from_utf8_lossy(&output.stdout));
+            eprint!("{}", String::from_utf8_lossy(&output.stderr));
+            if !output.status.success() {
+                eprintln!("lina-core: the keep job ended with {}", output.status);
+            }
+        }
+        Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
+    }
 }
 
 pub(super) async fn background_wakes(app: Arc<App>) {
@@ -302,6 +308,7 @@ pub(super) async fn goals(app: Arc<App>) {
             .await;
         }
         let driving = app.driving.lock().await;
+        crate::upkeep::channel_notices(store, SystemTime::now().into()).await;
         let (turns, says) = drive::pass(&app.services, &mut cursor, last).await;
         if !turns.is_empty() {
             let mut waiting = app.waiting.lock().await;

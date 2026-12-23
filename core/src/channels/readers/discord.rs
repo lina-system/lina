@@ -11,8 +11,8 @@ use reqwest::header::AUTHORIZATION;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ChannelCursor, ReadError, http_client};
+use crate::channels::intake::{ChannelAttachment, ChannelMessage};
+use crate::channels::readers::{ChannelCursor, ReadError, http_client};
 
 pub const DEFAULT_API: &str = "https://discord.com/api/v10";
 const PAGE_LIMIT: usize = 100;

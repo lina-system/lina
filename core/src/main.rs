@@ -11,6 +11,7 @@ use std::time::{Duration, SystemTime};
 use std::{env, iter};
 
 use deadpool_postgres::ClientWrapper;
+use lina_core::channels::{self, IntakeError};
 use lina_core::forge::Git;
 use lina_core::forge::sync::OutsideSync;
 use lina_core::grade::{self, GradeError};
@@ -29,6 +30,7 @@ use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
+use lina_core::upkeep::backfill::{self, BackfillError};
 use lina_core::voice::{self, VoiceError};
 use lina_core::world::{agent, responsibilities};
 use tokio::net::TcpListener;
@@ -56,6 +58,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core library recheck <evidence file> <conditions file>
        lina-core keep <spool file>
        lina-core keep channels <export file>
+       lina-core keep channels backfill
        lina-core keep channels leave-out <channel> <account> <room>
        lina-core keep channels pass <channel> <machine> <at> <messages>
        lina-core keep channels failed <channel> <machine> <at> <code>
@@ -159,6 +162,10 @@ enum Error {
     Recheck(usize),
     #[error(transparent)]
     Keep(#[from] KeepError),
+    #[error(transparent)]
+    Intake(#[from] IntakeError),
+    #[error(transparent)]
+    Backfill(#[from] BackfillError),
     #[error(transparent)]
     People(#[from] PeopleError),
     #[error(transparent)]
@@ -478,7 +485,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             forge_sync.is_none(),
             "no --forge-sync: the Forge is copied to no outside host",
         ),
-        (spool.is_none(), "no --spool: the keep job stores nothing"),
+        (
+            spool.is_none(),
+            "no --spool: the keep job reads no collector messages",
+        ),
         (
             local,
             "no --owner-login and --owner-devices: the app talks and reads, and every owner-only change is refused",
@@ -1882,6 +1892,37 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+async fn channels_backfill() -> Result<(), Error> {
+    let mut owner = owner_store().await?;
+    let done = backfill::run(&mut owner).await?;
+    if done.wrote > 0 {
+        people::propose(&mut owner).await?;
+    }
+    let rest = if done.paused {
+        "the rest waits for room in the daily allowance"
+    } else {
+        "nothing older is left"
+    };
+    println!(
+        "lina-core: brought in {} earlier messages; {rest}",
+        done.wrote
+    );
+    let (other, none) = done.unclaimed;
+    if other + none > 0 {
+        println!(
+            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
+             they stay out"
+        );
+    }
+    if done.refused > 0 {
+        println!(
+            "lina-core: {} earlier messages have no room, id or sender and stay out",
+            done.refused
+        );
+    }
+    Ok(())
+}
+
 async fn turn_failure(client: &Client, id: &str) -> Result<(), Error> {
     let missing = || Error::NoFailedTurn(id.to_owned());
     let turn = Uuid::parse_str(id).map_err(|_| missing())?;
@@ -1926,19 +1967,19 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             Ok(())
         }
         ["keep", "channels", "pass", c, m, at, n] => {
-            Ok(keep::passes::good(&owner_client().await?, c, m, at, n).await?)
+            Ok(channels::passes::good(&owner_client().await?, c, m, at, n).await?)
         }
         ["keep", "channels", "failed", c, m, at, code] => {
-            Ok(keep::passes::failed(&owner_client().await?, c, m, at, code).await?)
+            Ok(channels::passes::failed(&owner_client().await?, c, m, at, code).await?)
         }
         ["keep", "channels", "held", c, m] => {
-            Ok(keep::passes::held(&owner_client().await?, c, m).await?)
+            Ok(channels::passes::held(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "lift", c, m] => {
-            Ok(keep::passes::lift(&owner_client().await?, c, m).await?)
+            Ok(channels::passes::lift(&owner_client().await?, c, m).await?)
         }
         ["keep", "channels", "leave-out", c, a, r] => {
-            Ok(keep::channels::leave_out(&mut owner_client().await?, c, a, r).await?)
+            Ok(channels::intake::leave_out(&mut owner_client().await?, c, a, r).await?)
         }
         ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
             set: PathBuf::from(set),
@@ -1947,9 +1988,10 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             model: recording_magpie().await?,
         })
         .await?),
+        ["keep", "channels", "backfill"] => channels_backfill().await,
         ["keep", "channels", export] => {
             let mut owner = owner_store().await?;
-            keep::channels::keep(&mut owner, export).await?;
+            channels::intake::keep(&mut owner, export).await?;
             Ok(people::propose(&mut owner).await?)
         }
         ["judge", "check", args @ ..] => judge_check(args).await,

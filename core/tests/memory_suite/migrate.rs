@@ -780,7 +780,7 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
     };
     eq! { after, stays };
     eq! { (after["talk.messages"], after["memory.pages"], after["public.settings"], after["talk.conversations"], after["public.nodes"]), (2, 2, 2, 2, 1) };
-    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["memory.channel_accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
+    eq! { (after["goals.reports"], after["memory.chunks"], after["memory.people"], after["channels.accounts"], after["world.agents"]), (1, 1, 2, 1, 2) };
     // The settings keep their revisions, and each names the machines as nodes: in the settings and in its changes.
     let settings: Vec<String> = rows! { c, "SELECT jsonb_build_array(settings, changes)::text FROM public.settings ORDER BY rev" };
     eq! { settings, [
