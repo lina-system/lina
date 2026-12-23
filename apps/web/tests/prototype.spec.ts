@@ -134,6 +134,7 @@ test("desktop rail holds five destinations; the Timeline is a Feed tab, Nodes an
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#desk");
   const rail = page.locator("#goal-board .g-mini"), names = ["홈", "피드", "데스크", "검색", "설정"];
+  await expect(rail.getByRole("button").first()).toHaveAccessibleName("LINA 홈");
   await expect(rail.locator("nav button")).toHaveCount(names.length);
   for (const [i, name] of names.entries()) await expect(rail.locator("nav button").nth(i)).toHaveAccessibleName(name);
   await button(page, "피드").click();
