@@ -67,9 +67,9 @@ function versionName(path: string, number: number) {
   return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
 }
 
-/** What a person or an agent wrote about a version; the core's own words for a save or a restore say nothing new. */
+/** What a person or an agent wrote about a version; the core's own words for a save or a restore, and the run id it ends a run's title with, say nothing new. */
 export function ownMessage({ message }: Version, path: string) {
-  const line = message.split("\n")[0];
+  const line = message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
   return line.endsWith(path) || line.startsWith(`Restore ${path} to `) ? "" : line;
 }
 

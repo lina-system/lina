@@ -143,3 +143,17 @@ test("a delivered version leads through its sources to the correction and the ne
   expect(await commits(source, file)).toEqual([expect.any(String), newer, delivered]);
   await original();
 });
+
+test("an earlier version's page and the history name a version by its run's title, without the run's id", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), [, , first] = await commits(source), read = source.deskVersions!.history.bind(source.deskVersions);
+  source.deskVersions!.history = async (file) => {
+    const result = await read(file);
+    if (result.kind !== "data") return result;
+    return { ...result, data: { versions: result.data.versions.map((version) => version.commit === first ? { ...version, message: "월간 보고서 (run 2) (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)" } : version) } };
+  };
+  const page = within(await (await openApp(address(first), { source })).findByTestId("screen-file"));
+  expect((await page.findByText(/^월간 보고서/)).textContent).toBe("월간 보고서 (run 2)");
+  cleanup();
+  const file = within(await (await openApp(href({ name: "file", ...take }), { source })).findByTestId("screen-file"));
+  expect((await file.findByText(/^월간 보고서/)).textContent).toBe("월간 보고서 (run 2)");
+});
