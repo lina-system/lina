@@ -1,6 +1,7 @@
 import type { ComponentChildren } from "preact";
 import { useEffect, useId, useState } from "preact/hooks";
-import { agentFinalItems, type Automation, type AutomationAction, type GoalItem, type NotebookEntries } from "../../../client/src/api/client";
+import { agentFinalItems, type Automation, type AutomationAction, type GoalItem } from "../../../client/src/api/client";
+import type { ReadResult, Source } from "../../../client/src/data/source";
 import type { Store } from "../../../client/src/data/store";
 import { itemLine, itemWords } from "../../../client/src/model";
 import { plainSchedule } from "../../../client/src/model/schedule";
@@ -15,8 +16,14 @@ import { useTurnWord } from "./talk";
 import "./agent-work.css";
 
 const toggleOf = (automation: Automation) => automation.state === "on" ? "pause" : automation.state === "off" ? "resume" : null;
-/** A routine's schedule in plain words, null when it has none; a monitor's condition or a follow-up's time as the core wrote it. */
-const plainWhen = (automation: Automation) => automation.kind === "routine" ? plainSchedule(automation.when) : automation.when;
+/** When a routine or a follow-up runs, or what a monitor watches, in plain words; null when it has none. */
+function plainWhen({ kind, when, measure, direction, threshold, unit }: Automation): string | null {
+  if (kind === "routine") return plainSchedule(when);
+  // A routine that checks a condition is a monitor too: its condition is a sentence and has no parts.
+  if (kind === "monitor") return direction ? `${measure} ${threshold} ${unit} ${AUTOMATION.direction[direction]}` : when;
+  const due = Date.parse(when.split(" ")[0]) / 1000;
+  return Number.isNaN(due) ? null : dateClock(due);
+}
 
 const GLYPH = {
   repeat: "M16 3.5 19.5 7 16 10.5M4.5 11V9.5A2.5 2.5 0 0 1 7 7h12.5M8 20.5 4.5 17 8 13.5M19.5 13v1.5A2.5 2.5 0 0 1 17 17H4.5",
@@ -51,25 +58,31 @@ function Row({ item, icon, title, line, alone = false }: { item: SideItem; icon:
   );
 }
 
+const GOING = ["on", "watching", "waiting"] as const satisfies readonly Automation["state"][];
+
 function automationLine(status: ReturnType<Store["status"]>, automations: readonly Automation[]): string {
   if (status === "pending") return W.loading;
   if (status !== "ok") return W.readFailed();
-  const on = automations.filter((each) => each.state === "on"), runs = on.flatMap((each) => each.next_run ?? []);
-  return [on.length ? `${AUTOMATION.on} ${on.length}` : automations.length ? AUTOMATION.off : W.empty, runs.length && `${AUTOMATION.next} ${dateClock(Math.min(...runs))}`].filter(Boolean).join(SEP);
+  const counts = GOING.map((state) => [state, automations.filter((each) => each.state === state).length] as const).filter(([, count]) => count);
+  const idle = automations.find((each) => each.state === "off") ?? automations[0], runs = automations.flatMap((each) => each.next_run ?? []);
+  return [...(counts.length ? counts.map(([state, count]) => `${AUTOMATION[state]} ${count}`) : [idle ? AUTOMATION[idle.state] : W.empty]), runs.length && `${AUTOMATION.next} ${dateClock(Math.min(...runs))}`].filter(Boolean).join(SEP);
 }
 
 function useAutomationChange(agent: string, id: string) {
-  const { store } = useApp(), [request, setRequest] = useState<"idle" | "pending" | "failed">("idle");
+  const { store } = useApp(), [pending, setPending] = useState(false), [refusedAt, setRefusedAt] = useState<number>();
+  const revision = () => store.get("automations", agent)?.automations.find((each) => each.id === id)?.revision;
   async function change(action: AutomationAction) {
-    setRequest("pending");
+    setPending(true); setRefusedAt(undefined);
     const result = await store.write((source) => source.changeAutomation(agent, id, action), { refresh: false });
     if (result.ok || result.status === 404) await store.invalidate([["automations", agent]]);
-    setRequest(result.ok ? "idle" : "failed");
+    setPending(false);
+    if (!result.ok) setRefusedAt(revision());
   }
-  return { request, change };
+  // A refusal is about the record it was given for: once that has changed, it says nothing.
+  return { pending, refused: refusedAt !== undefined && refusedAt === revision(), change };
 }
 
-/** The agent's card: who it is and what it does now. The status waits for the goals, so it never says resting too early. */
+/** The agent's card: who it is and what it does now. The status waits for the goals and the chat's history, so it never says resting too early. */
 function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | undefined; ready: boolean }) {
   const { model, store } = useApp(), open = useOpen(), side = useSideNav(), turn = useTurnWord(agent);
   const role = store.get("agents")?.agents.find((each) => each.id === agent)?.specialty;
@@ -79,7 +92,7 @@ function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | und
         <AgentMark id={agent} />
         <span class="lines"><strong class="wrap-line">{agentName(model, agent)}</strong>{role && <span class="sub wrap-line">{role}</span>}</span>
       </div>
-      {ready && (
+      {ready && (goal || turn !== undefined) && (
         <div role="group" aria-label={W.doingNow} data-testid="agent-now">
           {goal ? <button type="button" class="agent-now is-going" onClick={() => open({ kind: "item", id: goal.id })}><span class="wrap-line">{[STATE_WORD.in_progress, goal.title].join(SEP)}</span></button>
             : <span class={`agent-now${turn ? " is-going" : ""}`}><span class="wrap-line">{turn ?? W.resting}</span></span>}
@@ -90,14 +103,30 @@ function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | und
   );
 }
 
+/** A read of the panel outside the store. One that failed is made again when the store next changes; a refused one is not. */
+function usePanelRead<T>(agent: string, read: (source: Source, agent: string) => Promise<ReadResult<T>>): T | undefined {
+  const { store } = useApp(), [data, setData] = useState<T>();
+  useEffect(() => {
+    let current = true, failed = false;
+    const run = async () => {
+      failed = false;
+      const result = await read(store.source, agent);
+      if (!current) return;
+      if (result.kind === "data") setData(result.data);
+      failed = result.kind === "failed" && !result.denied;
+    };
+    const stop = store.subscribe(() => { if (failed) void run(); });
+    void run();
+    return () => { current = false; stop(); };
+  }, [agent, store, read]);
+  return data;
+}
+const readSettings = (source: Source, agent: string) => source.agentSettings(agent);
+const readNotebook = (source: Source, agent: string) => source.notebook(agent);
+
 // `relationship` stays out: the core writes one of two fixed sentences there, not the agent's own words (docs/design/chat.md, Read model).
 function Tastes({ agent }: { agent: string }) {
-  const { store } = useApp(), [tastes, setTastes] = useState<string>();
-  useEffect(() => {
-    let current = true;
-    void store.source.agentSettings(agent).then((read) => { if (current && read.kind === "data") setTastes(read.data.taste_summary); });
-    return () => { current = false; };
-  }, [agent, store]);
+  const tastes = usePanelRead(agent, readSettings)?.taste_summary;
   if (!tastes) return null;
   return (
     <section data-testid="agent-tastes">
@@ -108,12 +137,7 @@ function Tastes({ agent }: { agent: string }) {
 }
 
 function useNotebookLine(agent: string): string | undefined {
-  const { store } = useApp(), [entries, setEntries] = useState<NotebookEntries["entries"]>();
-  useEffect(() => {
-    let current = true;
-    void store.source.notebook(agent).then((read) => { if (current && read.kind === "data") setEntries(read.data.entries); });
-    return () => { current = false; };
-  }, [agent, store]);
+  const entries = usePanelRead(agent, readNotebook)?.entries;
   if (!entries?.length) return undefined;
   const going = entries.filter((entry) => entry.verdict === "open").length;
   return [W.notebookCount(entries.length), going && `${W.verdict.open} ${going}`].filter(Boolean).join(SEP);
@@ -170,15 +194,16 @@ type Fire = Automation["fires"][number];
 const outcomeWord = (fire: Fire) => AUTOMATION[fire.outcome ?? "fired"];
 const FIRE_MARK = { failed: "cross", quiet: "check", reported: "check", skipped_by_check: null } as const satisfies Record<NonNullable<Fire["outcome"]>, keyof typeof GLYPH | null>;
 
-function dayClock(at: number): string {
+function DayClock({ at }: { at: number }) {
   const time = clock(at);
-  return dateClock(at).replace(time, `(${AUTOMATION.dayNames[new Date(at * 1000).getDay()]}) ${time}`);
+  return <span><span class="routine-day">{dateClock(at).replace(time, `(${AUTOMATION.dayNames[new Date(at * 1000).getDay()]})`)}</span> {time}</span>;
 }
 
 function RoutineRow({ agent, automation }: { agent: string; automation: Automation }) {
-  const open = useOpen(), { request, change } = useAutomationChange(agent, automation.id), toggle = toggleOf(automation), last = automation.fires[0];
+  const open = useOpen(), { pending, refused, change } = useAutomationChange(agent, automation.id), toggle = toggleOf(automation), last = automation.fires[0];
   const mark = last?.outcome && FIRE_MARK[last.outcome];
-  const line = [plainWhen(automation), last && `${AUTOMATION.last} ${dateClock(last.at)}`, last?.outcome && outcomeWord(last)].filter(Boolean).join(SEP);
+  const planned = automation.kind === "follow_up" && automation.next_run !== null;
+  const line = [!planned && plainWhen(automation), last && `${AUTOMATION.last} ${dateClock(last.at)}`, last?.outcome && outcomeWord(last)].filter(Boolean).join(SEP);
   return (
     <li class={`row routine${automation.state === "off" ? " is-off" : ""}`}>
       <div class="routine-line">
@@ -188,12 +213,12 @@ function RoutineRow({ agent, automation }: { agent: string; automation: Automati
             <span class="title wrap-line">{automation.name}{mark && <span class={`routine-last${mark === "cross" ? " is-failed" : ""}`}><Glyph name={mark === "cross" ? "failed" : "passed"} /></span>}</span>
             <span class="sub wrap-line">{AUTOMATION[automation.state]}</span>
           </span>
-          {automation.next_run !== null && <span class="routine-next"><span class="sub">{AUTOMATION.next}</span><span>{dayClock(automation.next_run)}</span></span>}
+          {automation.next_run !== null && <span class="routine-next"><span class="sub">{AUTOMATION.next}</span><DayClock at={automation.next_run} /></span>}
         </button>
-        {toggle && <button type="button" role="switch" class="settings-switch" aria-label={`${automation.name} ${AUTOMATION.on}`} aria-checked={toggle === "pause"} disabled={request === "pending"} onClick={() => void change(toggle)}><span class="switch" aria-hidden="true" /></button>}
+        {toggle && <button type="button" role="switch" class="settings-switch" aria-label={`${automation.name} ${AUTOMATION.on}`} aria-checked={toggle === "pause"} disabled={pending} onClick={() => void change(toggle)}><span class="switch" aria-hidden="true" /></button>}
       </div>
       {line && <p class="sub wrap-line">{line}</p>}
-      {request === "failed" && <p class="routine-refused" role="alert">{W.writeFailed}</p>}
+      {refused && <p class="routine-refused" role="alert">{W.writeFailed}</p>}
     </li>
   );
 }
@@ -233,7 +258,7 @@ function FireItem({ fire }: { fire: Fire }) {
 }
 
 export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
-  const { store } = useApp(), { request, change } = useAutomationChange(agent, id);
+  const { store } = useApp(), { pending, refused, change } = useAutomationChange(agent, id);
   const automation = store.get("automations", agent)?.automations.find((entry) => entry.id === id);
   const status = store.status("automations", agent);
   if (!automation || status !== "ok") return <div class="agent-work"><ReadState status={status} empty={W.notFound} /></div>;
@@ -248,11 +273,11 @@ export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
       </dl>
       {canRun && (
         <div class="automation-actions">
-          {toggle && <button type="button" class="agent-button" disabled={request === "pending"} onClick={() => void change(toggle)}><Glyph name={toggle === "pause" ? "pause" : "play"} />{AUTOMATION[toggle]}</button>}
-          <button type="button" class="agent-button is-filled" disabled={request === "pending"} onClick={() => void change("run")}><Glyph name="play" />{AUTOMATION.run}</button>
+          {toggle && <button type="button" class="agent-button" disabled={pending} onClick={() => void change(toggle)}><Glyph name={toggle === "pause" ? "pause" : "play"} />{AUTOMATION[toggle]}</button>}
+          <button type="button" class="agent-button is-filled" disabled={pending} onClick={() => void change("run")}><Glyph name="play" />{AUTOMATION.run}</button>
         </div>
       )}
-      {request === "failed" && <p class="routine-refused" role="alert">{W.writeFailed}</p>}
+      {refused && <p class="routine-refused" role="alert">{W.writeFailed}</p>}
       <section class="group-card fires">
         <h3>{AUTOMATION.history}</h3>
         {automation.fires.length ? <ol aria-label={AUTOMATION.history}>{automation.fires.map((fire) => <FireItem key={fire.turn ?? fire.slot} fire={fire} />)}</ol> : <p class="sub">{W.empty}</p>}

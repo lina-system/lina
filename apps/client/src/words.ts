@@ -191,7 +191,7 @@ export const AUTOMATION = {
   title: "반복 작업", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
   watching: "감시 중", crossed: "조건 도달", ended: "종료됨", waiting: "대기 중", fired: "실행됨", dropped: "취소됨",
   pause: "일시 중지", resume: "재개", run: "지금 실행",
-  condition: "조건", runsAt: "실행 시각", history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", weekdays: "평일", weekend: "주말", dayNames: "일월화수목금토",
+  direction: { above: "초과", below: "미만", at_least: "이상", at_most: "이하" }, condition: "조건", runsAt: "실행 시각", history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", weekdays: "평일", weekend: "주말", dayNames: "일월화수목금토",
   weekly: (days: string) => `매주 ${days}`, monthly: (date: number) => `매월 ${date}일`, everyMinutes: (count: number) => `${count}분마다`, everyHours: (count: number) => `${count}시간마다`,
   missed: (count: number) => `${count}회 건너뜀`,
 };

@@ -168,27 +168,32 @@ The agent's card comes first, then the sections in this order, each under a smal
 
 | Part | Content |
 | --- | --- |
-| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. `메시지` closes the panel and puts the cursor in the composer. |
+| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. Nothing stands there until the goals and the chat's history are read. `메시지` closes the panel and puts the cursor in the composer. |
 | `오늘 World에서` | One line about the agent's day in World. |
 | `요즘 우리` | One line about how things are lately with the owner, from work done together, in the agent's own voice. |
 | `취향` | A few of the agent's tastes in one sentence. |
 | `목표` | The agent's goals, running ones first, each with its state and time. |
-| `기록과 설정` | `활동`, `반복 작업` with how many are on and the next run, `실험 노트` with its counts, and `에이전트 설정`. |
+| `기록과 설정` | `활동`, `반복 작업` with how many are on, watching or waiting and the next run, `실험 노트` with its counts, and `에이전트 설정`. |
 
 `반복 작업` opens the agent's routines and watches in the same panel, grouped by kind: the name, the state, the next run, a
 switch that pauses and resumes, and under it when it runs or what it watches, its last run and who created it. Pressing one
 opens its facts, its controls and its run history.
 
 - A section with no data is not drawn: no heading, no placeholder, no error. A read that fails, is refused on this device or
-  is still going counts as no data. The goals and the records keep their own empty and failed lines.
+  is still going counts as no data. One that failed is made again with the next change that arrives. The goals and the
+  records keep their own empty and failed lines.
 - No number, gauge, step or name of a mood is shown, and a hidden mood is never hinted at. A time or a count that belongs to
   the work, such as a schedule, may be shown.
 - A schedule is said in plain words (`평일 09:00`). One that has no plain words shows only its next run in the list; its own
-  page keeps the schedule as written.
+  page keeps the schedule as written. A monitor says its measure, threshold and unit with `이상`, `이하`, `초과` or `미만`, and a
+  follow-up its date and time.
+- In `목표` a goal's ring takes its tile's ink, not the agent's colour ([cards](cards.md)): the agent's colour is hard to see on
+  the tile in dark, and every goal here is the same agent's.
 - The list, a routine's own page and the count on the first page read one record. A pause or resume changes that record, and
   every place shows it. Who created it is information and does not decide who may change it.
 - The panel pauses and resumes a routine. It has no control that ends one. Only one that is on or paused has a switch.
-- The tastes sentence is shown as the core sends it. The settings page keeps its own tastes and relationship lines.
+- The tastes sentence is shown as the core sends it. The version on the settings page (#159) moves here: that
+  page drops its tastes and relationship lines. It still draws both today.
 
 ### Rooms with several agents
 
@@ -211,7 +216,8 @@ several agents are never merged into one panel.
 
 - The app leaves out what is missing. It never fills a missing field with a guess or a fixed sentence.
 - No payload the panel reads carries an agent-state number, step or mood name, under any field name. The core turns inner
-  state into words before it answers, or leaves it out. A number in these payloads is a time or a count of work.
+  state into words before it answers, or leaves it out. A number in these payloads is about the work: a time, a count, a cost, an order or a
+  value a monitor reads.
 - A free sentence cannot be checked by its type. A new one is shown only when the core code that writes it keeps this rule.
 
 ## Goal thread
