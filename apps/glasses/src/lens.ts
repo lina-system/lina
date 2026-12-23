@@ -40,8 +40,8 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
 }
 
 interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
-/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it. */
-interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; }
+/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it, `unmet` when it is recorded and what it approved failed. */
+interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; unmet: boolean; }
 export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
@@ -81,7 +81,7 @@ export class Lens {
     if (!newest()) return;
     const conversation = conversationOf(history, [...((ended ?? this.kept.ended)?.items ?? []), ...items.items]), sent = this.sent;
     if (sent && !sent.out) sent.read = true;
-    if (sent && sent.id !== conversation.question?.id) sent.status = null;
+    if (sent && !sent.unmet && sent.id !== conversation.question?.id) sent.status = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     // Without the ended to-dos the rest is still shown, under the reason the failed read left.
     this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { options: true } : {}) });
@@ -117,6 +117,7 @@ export class Lens {
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
+    if (this.sent?.unmet && this.sent.status) this.set({ status: (this.sent.status = null) });
     const end = Math.min(this.view.end ?? last, last);
     if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) this.set({ end: Math.max(0, end - 1) });
     else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT) this.set({ end: end + 1 >= last ? null : end + 1 });
@@ -130,10 +131,12 @@ export class Lens {
       this.sent.out = false;
       return this.load();
     }
-    const sent: Sent = (this.sent = { id, status: null, out: true, read: false });
+    const sent: Sent = (this.sent = { id, status: null, out: true, read: false, unmet: false });
     const result = await this.source.answer(id, { option });
     sent.out = false;
     sent.status = result.ok ? null : (result.detail ?? W.writeFailed);
+    // The core connects only after it recorded the approval, so this refusal is still news when its question is gone.
+    sent.unmet = !result.ok && (result.code?.startsWith("connection_") ?? false);
     const refused = !result.ok && result.status !== 0 && result.status !== 409 && result.status < 500;
     // A reply can come after a press gave it up and the core was read: what it says is newer than that read.
     sent.read = refused;

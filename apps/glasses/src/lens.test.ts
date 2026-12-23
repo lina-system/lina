@@ -342,7 +342,7 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
       touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: index } });
       await settle();
     };
-    return { core, sent, drawn, press, streams };
+    return { core, sent, drawn, press, streams, touch: (event: unknown) => touch(event) };
   }
   const LOST = { ok: false, status: 0, detail: null };
 
@@ -367,6 +367,18 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     await press(0);
     expect(sent).toEqual(["화요일"]);
     expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("a recorded approval whose connection was not saved says so until the person reads on", async () => {
+    const { drawn, press, streams, touch } = lossy((core, option) => ((core.answer = option), { ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." }));
+    await settle();
+    await press(0);
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("The connection could not be saved.\n\n언제가 좋아요?\n화요일");
+    touch({ textEvent: { eventType: OsEventTypeList.SCROLL_TOP_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
   });
 
   test("an answer the core never got is sent by the next press, after the read", async () => {
