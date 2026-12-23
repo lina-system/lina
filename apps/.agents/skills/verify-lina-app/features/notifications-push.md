@@ -28,9 +28,10 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 
 - Tap a LINA notification on the lock screen, in the notification center or in the browser's notification list.
 - Choose a row in the profile menu's `알림` list: it closes the menu, marks the notice read and opens the same address by link, so Enter and a tap both work and Back returns to the previous screen. A notice with no item stays text. An item the core no longer shows says `삭제됐거나 볼 수 없는 항목` and leaves the chat list.
-- Opening the list marks its notices read, and the rows unread at that moment keep their tint and dot while it is open. `안 읽음` holds those rows, older pages included, and any that arrive meanwhile. When more are unread than the first page holds, the older pages that hold them are read before anything is marked; if one of them fails, nothing is marked and the list offers `다시 시도`. `모두 읽음` shows only while a listed notice is still unread in the core: one that arrived with the list open, or one whose marking failed. When it goes, its focus moves to the chosen tab.
+- Opening the list marks its notices read, and the rows unread at that moment keep their tint and dot while it is open. `안 읽음` holds those rows, older pages included, and any that arrive meanwhile. When more are unread than the first page holds, the older pages that hold them are read before anything is marked; if one of them fails, nothing is marked, both tabs offer `다시 시도`, and `안 읽음` shows no count. `모두 읽음` shows only while a listed notice is still unread in the core: one that arrived with the list open, or one whose marking failed. When it goes, its focus moves to the chosen tab.
 - A finished sentence from the core stands as sent, with the agent's name on the last line. A notice sent as an action and its object starts with the name instead. The last line also carries the item's title or the machine, and the time.
 - A count shows only when the list holds every row it counts, so a list with older pages left to read shows no total. A list that could not be read says so with `다시 시도`; only a list that was read says `없음`.
+- The app has no line of its own for a failing or silent channel or a failing desk: until the core sends its sentence, such a row shows only the agent's name and the time.
 - Open the address of a notice in the browser (the same address the notification carries).
 
 ## Driving it with verify.mjs
@@ -43,7 +44,7 @@ Preconditions:
 - **Card from the core's address.** Load `/app/?source=synthetic&cards=demo#/talk/ag-1?card=G7`. Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive notifications-push`. The address stays `#/talk/ag-1?card=G7`, the card `G7` is in view with `is-marked`, and the write field is editable (focused at 1280).
 - **Card alone.** Load `/app/?source=synthetic&cards=demo#/talk?card=G7`. The address becomes `#/talk/ag-1?card=G7` and the card is marked as above.
 - **First row.** Load `/app/?source=synthetic#/todos?at=first`. The address becomes `#/todos` and the first row's button has the focus.
-- **Notice list.** Load `/app/?source=synthetic#/me`, open the profile menu and choose `알림`. The tabs read `전체 3` and `안 읽음 2`, two rows carry the unread dot, `안 읽음` leaves those two, and the first one opens `#/talk/ag-1?card=G1`.
+- **Notice list.** Load `/app/?source=synthetic#/me`, open the profile menu and choose `알림`. The tabs read `전체 3` and `안 읽음 2`, two rows carry the unread dot, and `안 읽음` leaves those two. Go back and choose `알림` again: `안 읽음 0` and no dot, because opening marked them. The first row opens `#/talk/ag-1?card=G1`.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/notifications-push/notifications-push-1280.png` and `-390.png`, with the step log in the matching `.json`.
 
 ## Gotchas
