@@ -21,6 +21,7 @@ import {
 	mcpTraceIdFromHeaders,
 	nonRetryableMCPTransportError,
 	normalizeMCPTransportError,
+	quotedAnswer,
 } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { MCP_PROTOCOL_VERSION, MCPMeta } from "../protocol";
@@ -591,7 +592,7 @@ export class HttpUpstream implements MCPTransport {
 			transport: "http",
 			stage: "receive",
 			failure: "http_status",
-			message: `HTTP ${status}: ${text}${suffix}`,
+			message: `HTTP ${status}: ${quotedAnswer(text)}${suffix}`,
 			retryable: status === 404 || status === 502 || status === 503,
 			code: status,
 			traceId,

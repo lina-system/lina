@@ -111,37 +111,86 @@ function errorCode(error: unknown): string | number | undefined {
 	return error.cause === undefined ? undefined : errorCode(error.cause);
 }
 
-// A quoted name and its value, as in a JSON body quoted by an error, also when
-// that JSON is itself inside a JSON text (`\"token\":\"…\"`). A value without a
-// clear end, such as a list, an object or a cut text, is masked to the end.
-// The OAuth names that sign-in reads from this text (`extractOAuthEndpoints`)
-// hold addresses and options, not secrets.
-const OAUTH_METADATA = String.raw`(?:authorization|token|bearer)[\w-]*(?:url|uri|endpoint|type|servers|supported)\\{0,8}["']|authorization\\{0,8}["']\s*:\s*\{`;
+// A server chooses the text and its length, and the patterns are not linear. Cutting the text to this many times its
+// limit before them is safe: a secret follows its name, so a cut one is still masked.
+const PATTERN_CHARS_FACTOR = 4;
+
+// Names that hold an address or an option of a sign-in, not a secret. Sign-in reads them from this text.
+const SIGN_IN_OPTION = String.raw`(?:ur[il]|endpoint|type|servers|supported)`;
+const SIGN_IN_ADDRESS = /(?:url|uri|endpoint)$/i;
+const NOT_SECRET = new RegExp(`${SIGN_IN_OPTION}$`, "i");
+
+function namesSecret(key: string, value: unknown): boolean {
+	if (value === null || typeof value === "boolean" || !SECRET_KEY.test(key) || NOT_SECRET.test(key)) return false;
+	// A server may list its sign-in addresses under `authorization`.
+	return !(
+		/^authorization$/i.test(key) &&
+		isRecord(value) &&
+		Object.keys(value).some(name => SIGN_IN_ADDRESS.test(name))
+	);
+}
+
+/** `value`, from parsed JSON, with every secret masked: under its name, in quoted text and in JSON inside a text. */
+function maskJson(value: unknown): unknown {
+	if (typeof value === "string")
+		return maskText(maskJsonText(value).slice(0, MAX_MESSAGE_CHARS * PATTERN_CHARS_FACTOR));
+	if (Array.isArray(value)) return value.map(maskJson);
+	if (!isRecord(value)) return value;
+	return Object.fromEntries(
+		Object.entries(value).map(([key, item]) => [key, namesSecret(key, item) ? "[redacted]" : maskJson(item)]),
+	);
+}
+
+/** `text` with the secrets of the JSON object it quotes masked; unchanged when it quotes none, or not a whole one. */
+function maskJsonText(text: string): string {
+	const start = text.indexOf("{");
+	const end = text.lastIndexOf("}") + 1;
+	if (start < 0 || end <= start) return text;
+	try {
+		const quoted: unknown = JSON.parse(text.slice(start, end));
+		const masked = JSON.stringify(maskJson(quoted));
+		return masked === JSON.stringify(quoted) ? text : text.slice(0, start) + masked + text.slice(end);
+	} catch {
+		// Not JSON, cut off, or nested too deep: the patterns of `maskText` have to do.
+		return text;
+	}
+}
+
+// A quoted name and its value in text that is no whole JSON, also inside a JSON text (`\"token\":\"…\"`). A list, an
+// object or a cut value has no end that a pattern can find, so it is masked to the end of the text.
+const QUOTE = String.raw`\\{0,8}(?:["']|u0022|u0027)`;
 const QUOTED_SECRET = new RegExp(
-	String.raw`((\\{0,8}["'])(?!${OAUTH_METADATA})[^"'\\]{0,64}${SECRET_KEY.source}[^"'\\]{0,64}\2\s*:\s*)(?:(\\{0,8}["'])[\s\S]*?(?:(?<!\\)\3|$)|[[{][\s\S]*|[^\s,}\]]+)`,
+	String.raw`((${QUOTE})(?![\w-]*${SIGN_IN_OPTION}\2|authorization\2\s*:\s*\{[^}]*(?:url|uri|endpoint)\2)` +
+		String.raw`[^"'\\]{0,64}${SECRET_KEY.source}[^"'\\]{0,64}\2\s*:\s*)` +
+		String.raw`(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|(${QUOTE})[\s\S]*?(?:(?<!\\)\3|$)|[[{][\s\S]*|(?!(?:null|true|false)\b)[^\s,}\]]+)`,
 	"gi",
 );
 
-function sanitizeDiagnosticText(value: string, maxChars: number): string {
+function maskText(text: string): string {
 	return (
-		value
-			// A server chooses this text and its length, and the patterns below are not linear.
-			// Cutting first is safe: a secret follows its name, so a cut one is still masked.
-			.slice(0, maxChars * 4)
-			.replace(FETCH_VERBOSE_ADVICE, "")
+		text
 			.replace(QUOTED_SECRET, "$1$2[redacted]$2")
 			// A credential is token68 and never contains `"`; `Bearer name="…"` is a
 			// WWW-Authenticate challenge whose params (resource_metadata, scope, error)
 			// drive OAuth discovery, so leave it intact.
 			.replace(/\b(Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi, "$1 [redacted]")
 			.replace(/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi, "$1[redacted]")
+			// A quote right before a separator ends the text around the name; it does not start a value.
 			.replace(
-				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)(?:"[^"]*"?|'[^']*'?|[^\s,;}]+)/gi,
+				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)(?:"(?![\s,;}\]]|$)(?:\\.|[^"\\])*"?|'(?![\s,;}\]]|$)(?:\\.|[^'\\])*'?|(?!["'](?:[\s,;}\]]|$))[^\s,;}])[^\s,;}]*/gi,
 				"$1[redacted]",
 			)
-			.slice(0, maxChars)
-			.trim()
 	);
+}
+
+/** A server's answer as an error quotes it: masked and cut before anything is added that must survive both. */
+export function quotedAnswer(text: string): string {
+	return sanitizeDiagnosticText(text, MAX_MESSAGE_CHARS);
+}
+
+function sanitizeDiagnosticText(value: string, maxChars: number): string {
+	const text = maskJsonText(value).slice(0, maxChars * PATTERN_CHARS_FACTOR);
+	return maskText(text.replace(FETCH_VERBOSE_ADVICE, "")).slice(0, maxChars).trim();
 }
 
 function sanitizeData(value: unknown, depth: number, seen: WeakSet<object>): unknown {

@@ -45,7 +45,7 @@ function startScopedServer(challenge: string) {
 				case "tools/call":
 					seen.toolCalls++;
 					if (request.headers.get("Authorization") !== WRITE_TOKEN) {
-						return new Response(JSON.stringify({ error: "insufficient_scope" }), {
+						return new Response(JSON.stringify({ error: "insufficient_scope", token_scopes: ["cabinet:read"] }), {
 							status: 403,
 							headers: { "Content-Type": "application/json", "WWW-Authenticate": challenge },
 						});

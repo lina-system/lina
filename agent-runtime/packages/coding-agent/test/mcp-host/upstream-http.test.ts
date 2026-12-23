@@ -11,7 +11,11 @@ import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
 import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
 import { McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
 import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
-import { analyzeAuthError, extractOAuthEndpoints } from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
+import {
+	analyzeAuthError,
+	extractOAuthChallengeScopes,
+	extractOAuthEndpoints,
+} from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import {
 	MCP_LEGACY_PROTOCOL_VERSION,
 	MCP_PROTOCOL_VERSION,
@@ -1021,15 +1025,56 @@ describe("handshake-era Streamable HTTP failures", () => {
 	});
 
 	it.each([
-		["a list", `{"hint":"retry later","tokens":["s3cret-a","s3cret-b"]}`],
-		["an object", `{"hint":"retry later","credentials":{"user":{"id":1},"pin":"s3cret-a"}}`],
-		["a value that was cut off", `{"hint":"retry later","access_token":"s3cret-a`],
-	])("masks everything after a secret that has no clear end: %s", async (_label, body) => {
+		["a list", `{"tokens":["s3cret-a","s3cret-b"],"hint":"retry later"}`],
+		["an object", `{"credentials":{"user":{"id":1},"pin":"s3cret-a"},"hint":"retry later"}`],
+		["a header object", `{"authorization":{"type":"basic","value":"s3cret-a"},"hint":"retry later"}`],
+		["a value that ends in a backslash", String.raw`{"password":"abc\\","token":"s3cret-b","hint":"retry later"}`],
+		[
+			"escaped quotes by number",
+			String.raw`{"body":"{\u0022token\u0022:\u0022s3cret-a\u0022}","hint":"retry later"}`,
+		],
+		["text inside JSON", String.raw`{"message":"password=\"my s3cret-a\"","hint":"retry later"}`],
+		["text with an escaped quote", String.raw`login failed: password="a\"s3cret-b" retry later`],
+		["text with a doubled quote", `bad connection string: Password="a""s3cret-b" retry later`],
+	])("masks a secret and keeps what follows it: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["a list", `{"hint":"retry later","tokens":["s3cret-a","s3cret-b"`],
+		["an object", `{"hint":"retry later","credentials":{"user":{"id":1},"pin":"s3cret-a"`],
+		["a header object", `{"hint":"retry later","authorization":{"type":"basic","value":"s3cret-a"`],
+		["a value with spaces", `{"hint":"retry later","access_token":"my s3cret-a`],
+		["a value after a backslash", String.raw`{"hint":"retry later","password":"abc\\","token":"s3cret-b`],
+		["escaped quotes by number", String.raw`{"hint":"retry later","body":"{\u0022token\u0022:\u0022my s3cret-a`],
+	])("masks a secret in JSON that was cut off: %s", async (_label, body) => {
 		const { url } = serve(() => new Response(body, { status: 500 }));
 		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
 
 		expect(error.message).toContain("retry later");
 		expect(error.message).not.toContain("s3cret");
+	});
+
+	it("masks a very long answer without holding up the engine", async () => {
+		const { url } = serve(() => new Response(`"token"${" ".repeat(1_000_000)}`, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(error.message).toContain("HTTP 500");
+	});
+
+	it.each([
+		["a list under a secret's name", `{"error":"insufficient_scope","token_scopes":["cabinet:read"]}`, ""],
+		["a long secret", `token=${"a".repeat(4_000)}`, ""],
+		["a description that ends in a secret's name", "", `error_description="missing token:", `],
+	])("keeps the sign-in challenge after %s", async (_label, body, description) => {
+		const challenge = `Bearer error="insufficient_scope", ${description}scope="mcp:read"`;
+		const { url } = serve(() => new Response(body, { status: 403, headers: { "WWW-Authenticate": challenge } }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(extractOAuthChallengeScopes(error)).toBe("mcp:read");
 	});
 
 	it.each([
@@ -1038,6 +1083,8 @@ describe("handshake-era Streamable HTTP failures", () => {
 	])("keeps the sign-in addresses of an error answer readable: %s", async (_label, bodyWith) => {
 		const body = bodyWith({
 			bearer_methods_supported: ["header"],
+			id_token_signing_alg_values_supported: ["RS256"],
+			tokens: [],
 			token_type: "bearer",
 			authorization_url: "https://auth.example.com/authorize",
 			token_endpoint: "https://auth.example.com/token",
