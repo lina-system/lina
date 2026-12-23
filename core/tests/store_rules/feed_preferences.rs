@@ -683,6 +683,63 @@ async fn an_invisible_character_around_a_name_does_not_change_it() {
 }
 
 #[tokio::test]
+async fn every_invisible_character_is_left_out_at_the_ends_of_a_name() {
+    let (db, o) = open_owner("feed_every_invisible").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    let chess = follow(&s, Subject::Topic, "Chess", &["alpha"]).await;
+    let alpha = ["alpha".to_owned()];
+    let ranges = [
+        '\u{ad}'..='\u{ad}',
+        '\u{34f}'..='\u{34f}',
+        '\u{115f}'..='\u{1160}',
+        '\u{180e}'..='\u{180e}',
+        '\u{200b}'..='\u{200f}',
+        '\u{202a}'..='\u{202e}',
+        '\u{2060}'..='\u{206f}',
+        '\u{2800}'..='\u{2800}',
+        '\u{3164}'..='\u{3164}',
+        '\u{fe00}'..='\u{fe0f}',
+        '\u{feff}'..='\u{feff}',
+        '\u{ffa0}'..='\u{ffa0}',
+    ];
+    for c in ranges.into_iter().flatten() {
+        for given in [
+            format!("example.com/club{c}"),
+            format!("{c}example.com/club"),
+            format!("{c}https://example.com/club"),
+        ] {
+            let out = say(&s, Signal::Exclude, Target::Source, &given).await;
+            if !excluded(&s, "alpha", &[], &["https://example.com/club/42"]).await {
+                wrong.0.push(format!("{given:?} does not cover the club"));
+            }
+            take_back(&s, out.feedback.id).await;
+        }
+        for given in [format!("Chess{c}"), format!("{c}Chess")] {
+            let again = as_person(&s, "owner", async |tx| {
+                let request = Uuid::new_v4();
+                let every = Interval::Default;
+                feed::follow(tx, request, Subject::Topic, &given, &alpha, every, &names()).await
+            })
+            .await;
+            if !matches!(&again, Err(Refused::AlreadyFollowed(held)) if held.id == chess.id) {
+                wrong.0.push(format!("{given:?} is a second follow"));
+            }
+        }
+        let alone = format!("{c}{c}");
+        let refused = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Topic, &alone).await
+        })
+        .await;
+        if refused != Err(Refused::Name) {
+            wrong.0.push(format!("{alone:?} is a topic"));
+        }
+    }
+    wrong.none();
+}
+
+#[tokio::test]
 async fn a_topic_may_be_a_symbol_but_not_punctuation_alone() {
     let (db, o) = open_owner("feed_symbol").await;
     exec(&o, AGENTS).await;
