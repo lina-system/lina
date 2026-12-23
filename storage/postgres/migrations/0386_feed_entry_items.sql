@@ -160,9 +160,9 @@ BEGIN
             NULL::text;
         RETURN;
     ELSIF held.body ~ ('^(?:[\s\uFEFF]|<\?(?:[^?]|\?(?!>))*\?>|<!--(?:[^-]|-(?!->))*-->|<![Dd][^>]*>'
-                       -- A document type that declares entities: quotes, comments and instructions may hold "]" and ">".
-                       || '|<![Dd][^[>]*\[(?:[^]"''<]|"[^"]*"|''[^'']*''|<!--(?:[^-]|-(?!->))*-->'
-                       || '|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?))*\]\s*>)*'
+                       -- A document type whose quotes, or the comments and instructions between "[" and "]", hold ">".
+                       || '|<![Dd](?:[^[>"'']|"[^"]*"|''[^'']*'')*(?:\[(?:[^]"''<]|"[^"]*"|''[^'']*''|<!--(?:[^-]|-(?!->))*-->'
+                       || '|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?))*\]\s*)?>)*'
                        || '<(?:[\w.-]+:)?(?:rss|feed|RDF)[\s/>]') THEN
         -- The source of a feed, read raw: its entries are known only from a plain read.
         RETURN QUERY SELECT 'feed_source'::text, NULL::bigint, NULL::text;

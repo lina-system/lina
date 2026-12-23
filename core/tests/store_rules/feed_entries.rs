@@ -723,6 +723,8 @@ async fn the_source_of_a_feed_is_no_page() {
         ("<!---->", "atom:feed"),
         ("<!DOCTYPE rss [<!ENTITY nbsp \"&#160;\">]>\n", "rss"),
         (entities, "rdf:RDF"),
+        ("<!DOCTYPE rss SYSTEM \"a>b\">\n", "rss"),
+        ("<!DOCTYPE rss SYSTEM 'a[>b' [<!ENTITY a \"]>\">]>\n", "rss"),
     ]
     .into_iter()
     .enumerate()
