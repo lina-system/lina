@@ -495,7 +495,7 @@ interface RemoteServerOptions {
 	/** The tool's result, instead of the usual one. Over HTTP+SSE the stream carries it also when `answer` is HTTP. */
 	/** Error that an SSE stream gives after `answer` replied to the POST. */
 	streamed?: JsonRpcError;
-	result?: () => MCPToolCallResult;
+	result?: () => unknown;
 	/** Redirect every POST to `/mcp` to the address that serves it, as a server does that wants a trailing slash. */
 	redirects?: boolean;
 	/** What `/moved` answers: the address a tool call that ran may be redirected to. */
@@ -584,7 +584,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 				case "tools/call": {
 					seen.toolCalls++;
 					const answer = await options.answer?.(seen.toolCalls);
-					result = options.result?.() ?? toolCallResult("recovered");
+					result = options.result ? options.result() : toolCallResult("recovered");
 					if (!(answer instanceof Response)) error = answer;
 					else if (kind === "sse" && (options.result || options.streamed)) {
 						posted = answer;
@@ -1018,6 +1018,66 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	const unusable: [string, unknown][] = [
+		["null", null],
+		["text", "done"],
+		["a list", []],
+		["an unknown result type", { resultType: "later", content: [] }],
+		["no content", {}],
+		["unreadable content", { content: [null] }],
+		["a request for input that names none", { resultType: "input_required" }],
+		[
+			"a request for input that nobody can give",
+			{ resultType: "input_required", inputRequests: { a: { method: "sampling/createMessage", params: {} } } },
+		],
+	];
+	const redirectedTo = (kind: RemoteKind) =>
+		unusable
+			// A handshake-era result has no type: the host ignores one, and the rest is a usable result.
+			.filter(([what]) => kind === "modern" || what !== "an unknown result type")
+			.map(([what, result]): [RemoteKind, string, unknown] => [kind, what, result]);
+	it.each([...redirectedTo("http"), ...redirectedTo("modern")])(
+		"tells the agent that a %s call may have run when its redirect ends in %s",
+		async (kind, _what, result) => {
+			const connected = await connect(kind, {
+				answer: n => (n === 1 ? redirectMoved(307) : undefined),
+				moved: async request => {
+					const { id } = (await request.json()) as { id: number };
+					return Response.json({ jsonrpc: "2.0", id, result });
+				},
+			});
+			await expectNotRepeated(connected);
+		},
+		20_000,
+	);
+
+	it("tells the agent that a call may have run when a redirecting server never stops asking for input", async () => {
+		const { call } = await connect("modern", {
+			answer: () => redirectMoved(307),
+			moved: async request => {
+				const { id } = (await request.json()) as { id: number };
+				return Response.json({
+					jsonrpc: "2.0",
+					id,
+					result: { resultType: "input_required", requestState: "again" },
+				});
+			},
+		});
+		const text = textOf(await call());
+		expect(text).toContain("round trips");
+		expect(text).toContain("may already have run; check its effect before retrying");
+	}, 20_000);
+
+	it("tells the agent that a call may have run when its redirect ends in null over HTTP+SSE", async () => {
+		const { remote, call } = await connect("sse", {
+			answer: () => redirectMoved(303),
+			moved: () => new Response(null, { status: 202 }),
+			result: () => null,
+		});
+		expect(textOf(await call())).toContain("may already have run; check its effect before retrying");
+		expect(remote.seen.toolCalls).toBe(1);
+	}, 20_000);
 
 	it("shows the details of a header mismatch that follows a redirect", async () => {
 		const { remote, call } = await connect("modern", {

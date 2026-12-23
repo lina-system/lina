@@ -23,7 +23,7 @@ import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
 import { formatMCPToolFailure, MCPTransportError, reportsLostSession, UNAVAILABLE_STATUS } from "./errors";
-import { OmpMeta } from "./host/contract";
+import { OmpMeta, unusableResult } from "./host/contract";
 import { insufficientScopeOf } from "./oauth-discovery";
 import type {
 	MCPAuthChallenge,
@@ -499,7 +499,9 @@ async function buildResult(
 	provider?: string,
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
-	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
+	const { content, rawContent } = await formatMCPContent(result.content, sessionManager).catch(error => {
+		throw unusableResult(result, error);
+	});
 	// The mark is between the host and this file; the details are saved with the session.
 	const { [OmpMeta.redirected]: _redirected, ...meta } = result._meta ?? {};
 	const details: MCPToolDetails = {

@@ -60,7 +60,7 @@ export interface ModuleUnit {
 	readonly exited: Promise<{ exitCode?: number; reason?: string }>;
 	snapshot?(): unknown;
 }
-import { MCPTransportError } from "../errors";
+import { MCPTransportError, nonRetryableMCPTransportError, normalizeMCPTransportError } from "../errors";
 import type { JsonRpcError, MCPRequestIdFormat } from "../types";
 
 /** Daemon unit kind and `call` module name. */
@@ -236,11 +236,25 @@ export const OmpMeta = {
 	redirected: "omp/redirected",
 } as const;
 
-/** Flag a tool's `result` with {@link OmpMeta.redirected}. */
+/**
+ * Flag a tool's `result` with {@link OmpMeta.redirected}.
+ *
+ * @throws SyntaxError when it is no object: nothing could carry the flag, and only the transport knows of the redirect.
+ */
 export function markRedirected<T>(result: T): T {
-	if (!isRecord(result)) return result;
+	if (!isRecord(result)) throw new SyntaxError("Malformed JSON-RPC response: the result is not an object");
 	const meta = isRecord(result._meta) ? result._meta : undefined;
 	return { ...result, _meta: { ...meta, [OmpMeta.redirected]: true } };
+}
+
+/** `error`, met while reading `result`. After a redirect it says so: the server that got the call may have run it. */
+export function unusableResult(result: unknown, error: unknown): unknown {
+	const meta = isRecord(result) ? result._meta : undefined;
+	if (!isRecord(meta) || meta[OmpMeta.redirected] !== true) return error;
+	return nonRetryableMCPTransportError(
+		normalizeMCPTransportError(error, { transport: "http", stage: "redirect" }),
+		true,
+	);
 }
 
 /**
