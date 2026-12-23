@@ -243,14 +243,20 @@ async fn the_write_card_and_the_owners_decision_name_the_same_node_and_page() {
         json!({"node":"page-node", "target": target, "task": 1})
     );
     let granted = "SELECT granted_at IS NOT NULL FROM permissions.write_grants WHERE todo_id = $1 AND node_id = $2 AND target = $3";
-    assert!(!q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await);
-    let (status, body) = post_json(
-        &core,
-        &format!("/goals/items/{todo}/answer"),
-        Some(&json!({"option":"approve"})),
-        true,
-    )
-    .await;
+    let path = format!("/goals/items/{todo}/answer");
+    let approve = json!({"option":"approve"});
+    let (status, body) = post_json(&core, &path, Some(&approve), false).await;
+    assert_eq!(
+        (
+            status,
+            &body["error"]["code"],
+            q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await
+        ),
+        (403, &json!("not_owner_device"), false)
+    );
+    // The owner's approve names the target as the card shows it.
+    let approve = json!({"option": "approve", "target": card["target"]});
+    let (status, body) = post_json(&core, &path, Some(&approve), true).await;
     assert_eq!(status, 200, "{body}");
     assert!(q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await);
     let sentence: String = q1(&s, "SELECT sentence FROM goals.decisions WHERE goal_id = $1 AND todo_id = $2 AND origin = 'person'", &[&goal.0, &todo]).await;
