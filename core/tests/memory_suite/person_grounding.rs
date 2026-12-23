@@ -74,7 +74,8 @@ async fn forwarded_only_turn_is_excluded_from_person_refiner() {
         ]})),
         conv
     );
-    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await);
+    let person = Person::nightly(lina_core::world::read::served);
+    let batch = sc!(&s, "a", |tx| person.next(tx).await);
     assert!(
         batch.is_none(),
         "forwarded-only turn must not be refined as the person's own words"
@@ -122,7 +123,8 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
     )
     .await;
 
-    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let person = Person::nightly(lina_core::world::read::served);
+    let batch = sc!(&s, "a", |tx| person.next(tx).await).expect("batch");
     let extract = json!({"conclusions": [
         {"text": "The person chose Saturday morning at Clayworks.", "messages": [1], "about": "person"},
         {"text": "The person wants a single session only.", "messages": [1], "about": "person"},
@@ -141,11 +143,11 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
         Reply::Stream(vec![verify.to_string()], None),
     ]);
     let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
-    let outcome = Person::NIGHT
+    let outcome = person
         .refine(&gateway, &AgentId::new("a"), &batch)
         .await
         .expect("outcome");
-    sc!(&s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+    sc!(&s, "a", |tx| person.store(tx, batch, outcome).await);
 
     let requests = mock.requests();
     assert_eq!(requests.len(), 2);

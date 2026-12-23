@@ -2,12 +2,6 @@
 # One crossing per line: <path> <use|read|write|call> <target> [<count>], as the script's docstring defines.
 # The list only shrinks: when code stops crossing, run the script with --shrink, so the crossing cannot come back.
 # An added line accepts a new crossing; the pull request says why the owning domain's code cannot serve it.
-core/src/goals/drive.rs read world.agents
-core/src/goals/read.rs read world.agent_list 2
-core/src/goals/read.rs read world.person
-core/src/goals/session.rs read world.agent_list
-core/src/goals/session.rs read world.person
-core/src/memory/briefing.rs read world.agents 2
 core/src/memory/channel_notice.rs use crate::goals::cards
 core/src/memory/channel_notice.rs use crate::goals::cards::keeper
 core/src/memory/channel_notice.rs use crate::talk
@@ -20,11 +14,6 @@ core/src/memory/people.rs use crate::goals::cards::identity
 core/src/memory/people.rs use crate::goals::cards::keeper
 core/src/memory/people.rs use crate::goals::cards::open_identity
 core/src/memory/people.rs use crate::goals::cards::update_identity
-core/src/memory/refine.rs read world.agent_list
-core/src/talk.rs read world.agents
-core/src/talk/compact.rs read world.agents
-core/src/talk/run.rs read world.agents
-core/src/talk/run.rs read world.person
 
 # Existing crossings found when coverage expanded to all core files, lina-node and SQL definitions (lina#1874).
 services/node/src/activity/masker.rs use lina_core::permissions::redact

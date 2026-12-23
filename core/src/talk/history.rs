@@ -11,9 +11,9 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::CONVERSATION;
 use super::attempts;
 use super::run::tool_call;
-use super::{AGENT, CONVERSATION};
 use crate::goals;
 use crate::model::Call;
 use crate::permissions::words::{self, Words};
@@ -538,11 +538,7 @@ pub async fn history_windowed(
     services
         .store
         .scoped(agent, async |transaction| {
-            if transaction
-                .query_opt(AGENT, &[&agent.as_str()])
-                .await?
-                .is_none()
-            {
+            if super::agent(transaction, agent).await?.is_none() {
                 return Ok(None);
             }
             let conversation: Option<Uuid> = transaction

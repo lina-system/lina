@@ -454,7 +454,14 @@ pub async fn serve_with_routine_clock(
     tokio::spawn(node::requests_settling(Arc::clone(&app)));
     tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
-    tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    tokio::spawn(async move {
+        refine::run(
+            &refining.services,
+            &refining.night,
+            crate::world::read::served,
+        )
+        .await
+    });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);

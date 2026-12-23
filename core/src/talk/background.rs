@@ -798,7 +798,7 @@ pub(super) async fn wake_ids(tx: &Transaction<'_>, turn_id: Uuid) -> Result<Vec<
 async fn agent_ids(store: &Store) -> Result<Vec<AgentId>, StoreError> {
     store
         .shared(async |tx| {
-            let mut ids: Vec<AgentId> = crate::goals::agents(tx)
+            let mut ids: Vec<AgentId> = crate::world::read::agents(tx)
                 .await?
                 .into_iter()
                 .map(|a| AgentId::new(a.id))

@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::reads;
 
 use crate::memory::learn;
-use crate::memory::refine::{self, ModelSpec, Refiner};
+use crate::memory::refine::{self, ModelSpec, ReadServed, Refiner};
 use crate::model::{MAX_TEXT, Magpie, ModelError, Purpose};
 use crate::quoted::{self, Quoted};
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
@@ -172,14 +172,18 @@ const ITEM_WAIT: &str = "SELECT extract(epoch FROM (
     WHERE kind = $1 AND item = $2 AND outcome IS NULL
         AND (due_at > coalesce($5::timestamptz, now()) OR $4::bool)";
 
-pub(super) async fn due_wait(store: &Store, opened: Option<SystemTime>) -> Option<Duration> {
+pub(super) async fn due_wait(
+    store: &Store,
+    read_served: ReadServed,
+    opened: Option<SystemTime>,
+) -> Option<Duration> {
     let agents = store
-        .shared(async |tx| refine::served_rows(tx).await)
+        .shared(async |tx| read_served(tx).await)
         .await
         .map_err(|e| store::report(&e))
         .ok()?;
     let mut soonest: Option<f64> = None;
-    for agent in &agents {
+    for (agent, _) in &agents {
         match store
             .scoped(agent, async |tx| {
                 let Some((_, model)) = refine::current_agent(tx).await? else {

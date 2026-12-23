@@ -1082,7 +1082,13 @@ async fn exercise(name: &str, mode: Case) {
             let beta = AgentId::new("beta");
             let (beta_rules, _) = s
                 .scoped(&beta, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts_for_goal(tx, &beta, goal).await
+                    let timezone = lina_core::world::read::timezone(tx, &beta).await?;
+                    lina_core::memory::briefing::rules_with_receipts_for_goal(
+                        tx,
+                        timezone.as_deref(),
+                        goal,
+                    )
+                    .await
                 })
                 .await
                 .unwrap();
@@ -1093,7 +1099,8 @@ async fn exercise(name: &str, mode: Case) {
             let alpha = AgentId::new("alpha");
             let (alpha_rules, _) = s
                 .scoped(&alpha, async |tx| {
-                    lina_core::memory::briefing::rules_with_receipts(tx, &alpha).await
+                    let timezone = lina_core::world::read::timezone(tx, &alpha).await?;
+                    lina_core::memory::briefing::rules_with_receipts(tx, timezone.as_deref()).await
                 })
                 .await
                 .unwrap();

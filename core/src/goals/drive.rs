@@ -29,7 +29,7 @@ use crate::permissions::ask::todo::Key;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 use crate::talk::goals::{self as talk, Opener, Said, Turn};
-use crate::world::others::Other;
+use crate::world::{self, others::Other};
 
 /// True when every non-dropped task of the goal is a `shell` task that opted out of agent wake-ups.
 macro_rules! no_wake_shell {
@@ -446,7 +446,6 @@ const STUCK_IF_UNCHANGED: &str = "UPDATE goals.goals SET wake_tries = $2::bigint
 
 const SKILLS: &str = "SELECT skills, needs, kind FROM goals.tasks t WHERE task_id = $1
     AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id AND r.state IN ('queued','running','checking','unverified'))";
-const ZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
 
 /// A task was held for its vault items after the session's last turn that could review it began
 /// (crate::goals::grounds).
@@ -600,10 +599,9 @@ pub(crate) async fn person_zone(store: &Store) -> Result<String, StoreError> {
     };
     store
         .scoped(&lina, async |tx| {
-            Ok(tx
-                .query_opt(ZONE, &[&lina.as_str()])
+            Ok(world::read::timezone(tx, &lina)
                 .await?
-                .map_or_else(|| "UTC".to_owned(), |r| r.get(0)))
+                .unwrap_or_else(|| "UTC".to_owned()))
         })
         .await
 }
@@ -615,13 +613,13 @@ pub(crate) async fn zone_in_tx(
     keeper: &AgentId,
 ) -> Result<String, StoreError> {
     let person = goals::person(tx).await?;
-    if let Some(lina) = person.lina_agent.as_deref()
-        && let Some(row) = tx.query_opt(ZONE, &[&lina]).await?
+    if let Some(lina) = person.lina_agent.map(AgentId::new)
+        && let Some(zone) = world::read::timezone(tx, &lina).await?
     {
-        return Ok(row.get(0));
+        return Ok(zone);
     }
-    if let Some(row) = tx.query_opt(ZONE, &[&keeper.as_str()]).await? {
-        return Ok(row.get(0));
+    if let Some(zone) = world::read::timezone(tx, keeper).await? {
+        return Ok(zone);
     }
     if let Some(rev) = crate::settings::settings_revision(tx, None).await?
         && let Some(z) = crate::outgoing::DndState::from_settings(&rev.settings).zone

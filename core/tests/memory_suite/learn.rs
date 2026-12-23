@@ -1279,7 +1279,8 @@ async fn rule_forget_excludes_the_rule_and_preserves_independent_evidence() {
     let agent = AgentId::new("a");
     let before = sc!(&s, "a", |tx| {
         tx.execute("SELECT memory.record_standing_rule($1, 'a:standing', 'conduct', 'all', '*', NULL, 'Always check the manifest.')", &[&rule]).await?;
-        lina_core::memory::briefing::rules(tx, &agent).await
+        let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+        lina_core::memory::briefing::rules(tx, timezone.as_deref()).await
     });
     assert!(before.contains("Always check the manifest."));
     for key in ["first", "second"] {

@@ -146,7 +146,10 @@ async fn real_model_names_both_versions_and_trusted_reason_without_opening_todo(
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
     let agent = AgentId::new("alpha");
     let rendered = store
-        .scoped(&agent, async |tx| briefing::render(tx, &agent).await)
+        .scoped(&agent, async |tx| {
+            let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+            briefing::render(tx, &agent, timezone.as_deref()).await
+        })
         .await
         .unwrap();
     let system_prompt = BASE_FILES

@@ -724,7 +724,8 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
         conv1
     );
     let briefing_before = sc! { &s, "alpha", |tx| {
-        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+        Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
     }};
 
     let (_, _, sp1, key1) = seed_source_span(
@@ -813,7 +814,8 @@ async fn custom_skill_offer_is_data_only_and_library_and_prefix_stay_unchanged()
         conv1
     );
     let briefing_after = sc! { &s, "alpha", |tx| {
-        Ok(briefing::render(tx, &agent).await?.sections().join("\n"))
+        let timezone = lina_core::world::read::timezone(tx, &agent).await?;
+        Ok(briefing::render(tx, &agent, timezone.as_deref()).await?.sections().join("\n"))
     }};
     eq!(lib_before, lib_after, "toolbox/ must remain unchanged");
     eq!(

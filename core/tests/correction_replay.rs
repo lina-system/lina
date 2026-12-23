@@ -815,7 +815,9 @@ async fn render_rules_and_record_receipt(
 ) -> (String, usize) {
     store
         .scoped(agent, async |tx| {
-            let (section, receipts) = briefing::rules_with_receipts(tx, agent).await?;
+            let timezone = lina_core::world::read::timezone(tx, agent).await?;
+            let (section, receipts) =
+                briefing::rules_with_receipts(tx, timezone.as_deref()).await?;
             let count = receipts.len();
             reads::record_rules(tx, reads::Target::Turn(turn_id), &receipts).await?;
             Ok((section, count))

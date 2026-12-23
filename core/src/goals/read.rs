@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::{GoalId, TaskId, TodoId, branch, query_col, query_map, query_opt_col};
+use super::{GoalId, TaskId, TodoId, branch, query_map, query_opt_col};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::permissions::words;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -342,10 +342,6 @@ static ITEM: LazyLock<String> = LazyLock::new(|| {
         " WHERE i.item_id = $1"
     ))
 });
-const AGENT_SERVED: &str =
-    "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
-const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
@@ -607,25 +603,6 @@ pub struct Filter<'a> {
     pub hold: Duration,
 }
 
-#[derive(Debug, Serialize)]
-pub struct Agent {
-    pub id: String,
-    pub name: String,
-    pub specialty: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_message_at: Option<f64>,
-    pub model: Option<String>,
-    pub reasoning_effort: Option<String>,
-    pub color: Option<String>,
-}
-
-#[derive(Debug, Default)]
-pub struct Person {
-    pub lina_agent: Option<String>,
-    pub watch_agent: Option<String>,
-    pub name: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Told {
     pub keeper: AgentId,
@@ -749,34 +726,6 @@ pub(crate) async fn item_for_board(
         return Ok(None);
     };
     Ok(read_rows(tx, vec![row]).await?.pop())
-}
-
-pub async fn agent_served(tx: &Transaction<'_>, agent: &AgentId) -> Result<bool, StoreError> {
-    query_col(tx, AGENT_SERVED, &[&agent.as_str()]).await
-}
-
-pub async fn person(tx: &Transaction<'_>) -> Result<Person, StoreError> {
-    Ok(tx
-        .query_opt(PERSON, &[])
-        .await?
-        .map_or_else(Person::default, |r| Person {
-            lina_agent: r.get(0),
-            watch_agent: r.get(1),
-            name: r.get(2),
-        }))
-}
-
-pub async fn agents(tx: &Transaction<'_>) -> Result<Vec<Agent>, StoreError> {
-    query_map(tx, AGENTS, &[], |r| Agent {
-        id: r.get(0),
-        name: r.get(1),
-        specialty: r.get(2),
-        last_message_at: r.get(3),
-        model: r.get(4),
-        reasoning_effort: r.get(5),
-        color: r.get(6),
-    })
-    .await
 }
 
 pub async fn todo_told(tx: &Transaction<'_>, todo: TodoId) -> Result<Option<Told>, StoreError> {

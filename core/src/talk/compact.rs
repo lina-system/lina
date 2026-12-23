@@ -15,14 +15,18 @@ use crate::talk::{self, Turn};
 
 const HEAD: usize = 2;
 
-const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
+const TRIGGER: &str = concat!(
+    "SELECT agents.context_window, conversations.stale,
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM talk.turns AS last
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
          ORDER BY last.seq DESC LIMIT 1)
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
-        JOIN world.agents ON agents.agent_id = turns.agent_id
-    WHERE turns.turn_id = $1";
+        ",
+    crate::world::read::join_settings!("turns.agent_id"),
+    "
+    WHERE turns.turn_id = $1"
+);
 const CONVERSATION: &str = "SELECT c.after_turn, c.stale,
         ({cut}),
         turns.seq
