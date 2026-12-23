@@ -278,19 +278,20 @@ async fn a_views_source_made_again_at_its_path_takes_no_edit_on_what_the_agent_w
     add(&version(&open().await), "req-3").await.unwrap();
 }
 
-#[tokio::test]
-async fn a_file_removed_and_put_back_on_a_merged_branch_has_no_allowance() {
-    let desk = Desk::new("merged").await;
-    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
-    assert!(desk.allow("beta", &notes, Can::Read).await);
-    assert_eq!(desk.may("beta", &notes).await, (true, false));
+/// A clone of the album in which someone commits without the core.
+struct Outside(PathBuf);
 
-    // The branch that is merged into never was without the file.
-    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("views-access-merged");
-    let clone = root.join("clone");
-    let git = |dir: &PathBuf, args: &[&str]| {
+impl Outside {
+    fn new(name: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("views-access-{name}"));
+        let clone = Self(root.join("clone"));
+        fs::create_dir_all(&clone.0).unwrap();
+        clone.git(&["clone", "--quiet", "../forge/album.git", "."]);
+        clone
+    }
+    fn git(&self, args: &[&str]) {
         let done = Command::new("git")
-            .current_dir(dir)
+            .current_dir(&self.0)
             .args([
                 "-c",
                 "user.name=Someone",
@@ -304,23 +305,154 @@ async fn a_file_removed_and_put_back_on_a_merged_branch_has_no_allowance() {
             .status()
             .unwrap();
         assert!(done.success(), "git {args:?}");
-    };
-    git(&root, &["clone", "--quiet", "forge/album.git", "clone"]);
-    git(&clone, &["checkout", "--quiet", "-b", "side"]);
-    git(&clone, &["rm", "--quiet", &notes.path]);
-    git(&clone, &["commit", "--quiet", "--message", "Remove"]);
-    fs::create_dir_all(clone.join("song")).unwrap();
-    fs::write(clone.join(&notes.path), b"[]\n").unwrap();
-    git(&clone, &["add", "--all"]);
-    git(&clone, &["commit", "--quiet", "--message", "Put back"]);
-    git(&clone, &["checkout", "--quiet", "-"]);
-    git(
-        &clone,
-        &["merge", "--quiet", "--no-ff", "--message", "Merge", "side"],
-    );
-    git(&clone, &["push", "--quiet", "origin", "HEAD"]);
+    }
+    fn write(&self, path: &str, bytes: &[u8]) {
+        let at = self.0.join(path);
+        fs::create_dir_all(at.parent().unwrap()).unwrap();
+        fs::write(at, bytes).unwrap();
+    }
+    fn commit(&self) {
+        self.git(&["add", "--all"]);
+        self.git(&["commit", "--quiet", "--message", "Outside"]);
+    }
+    fn push(&self) {
+        self.git(&["push", "--quiet", "origin", "HEAD"]);
+    }
+}
+
+#[tokio::test]
+async fn a_file_removed_and_put_back_on_a_merged_branch_has_no_allowance() {
+    let desk = Desk::new("merged").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    assert!(desk.allow("beta", &notes, Can::Read).await);
+    assert_eq!(desk.may("beta", &notes).await, (true, false));
+
+    // The branch that is merged into never was without the file.
+    let outside = Outside::new("merged");
+    outside.git(&["checkout", "--quiet", "-b", "side"]);
+    outside.git(&["rm", "--quiet", &notes.path]);
+    outside.git(&["commit", "--quiet", "--message", "Remove"]);
+    outside.write(&notes.path, b"[]\n");
+    outside.commit();
+    outside.git(&["checkout", "--quiet", "-"]);
+    outside.git(&["merge", "--quiet", "--no-ff", "--message", "Merge", "side"]);
+    outside.push();
 
     assert_eq!(desk.may("beta", &notes).await, (false, false));
+}
+
+#[tokio::test]
+async fn a_file_moved_over_an_allowed_one_has_no_allowance() {
+    let desk = Desk::new("over").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    let outside = Outside::new("over");
+    outside.write("private.json", b"[1]\n");
+    outside.write("diary.json", b"[2]\n");
+    outside.write("letter.json", b"[3]\n");
+    outside.commit();
+    outside.push();
+    let allowed = async || {
+        assert!(desk.allow("beta", &notes, Can::Edit).await);
+        assert_eq!(desk.may("beta", &notes).await, (true, true));
+    };
+
+    allowed().await;
+    outside.git(&["mv", "--force", "private.json", &notes.path]);
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "moved");
+
+    // Changed on the way, the moved file shares no content with the one that went.
+    allowed().await;
+    outside.git(&["mv", "--force", "diary.json", &notes.path]);
+    outside.write(&notes.path, b"[2, 2]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "and edited");
+
+    // The allowed file moves away and another one is made in its place.
+    allowed().await;
+    outside.git(&["mv", &notes.path, "moved.json"]);
+    outside.write(&notes.path, b"[4]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "moved away");
+
+    // The two files trade places, so no path is gone.
+    allowed().await;
+    outside.write("moved.json", b"[4]\n");
+    outside.write(&notes.path, b"[2, 2]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "traded");
+
+    // The merge itself moves the file; neither of its sides did.
+    allowed().await;
+    outside.git(&["checkout", "--quiet", "-b", "side"]);
+    outside.write("side.json", b"[]\n");
+    outside.commit();
+    outside.git(&["checkout", "--quiet", "-"]);
+    outside.git(&["merge", "--quiet", "--no-ff", "--no-commit", "side"]);
+    outside.git(&["mv", "--force", "letter.json", &notes.path]);
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false), "in a merge");
+}
+
+#[tokio::test]
+async fn a_merge_that_leaves_the_file_unclear_ends_its_allowance() {
+    let desk = Desk::new("unclear").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    assert!(desk.allow("beta", &notes, Can::Read).await);
+    let outside = Outside::new("unclear");
+    outside.git(&["checkout", "--quiet", "-b", "side"]);
+    outside.write(&notes.path, b"[1]\n");
+    outside.commit();
+    outside.git(&["checkout", "--quiet", "-"]);
+    outside.write(&notes.path, b"[2]\n");
+    outside.commit();
+    outside.git(&[
+        "merge",
+        "--quiet",
+        "--no-ff",
+        "--no-commit",
+        "--strategy=ours",
+        "side",
+    ]);
+    outside.write(&notes.path, b"[3]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (false, false));
+}
+
+#[tokio::test]
+async fn an_edit_made_outside_the_core_keeps_the_allowance() {
+    let desk = Desk::new("edited").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    let other = desk.save("album", "song/budget.json", b"[7]\n").await;
+    assert!(desk.allow("beta", &notes, Can::Edit).await);
+    let outside = Outside::new("edited");
+
+    // Alone, and together with other files that are changed and made.
+    outside.write(&notes.path, b"[1]\n");
+    outside.commit();
+    outside.write(&notes.path, b"[2]\n");
+    outside.write(&other.path, b"[8]\n");
+    outside.write("new.json", b"[9]\n");
+    outside.commit();
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (true, true));
+
+    // On a branch, while the other side removes a file of its own.
+    outside.git(&["checkout", "--quiet", "-b", "side"]);
+    outside.write(&notes.path, b"[3]\n");
+    outside.commit();
+    outside.git(&["checkout", "--quiet", "-"]);
+    outside.git(&["rm", "--quiet", &other.path]);
+    outside.commit();
+    outside.git(&["merge", "--quiet", "--no-ff", "--message", "Merge", "side"]);
+    outside.push();
+    assert_eq!(desk.may("beta", &notes).await, (true, true), "merged");
 }
 
 #[tokio::test]

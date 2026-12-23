@@ -240,6 +240,29 @@ async fn an_owner_device_edits_a_views_source_once_and_only_the_file_and_the_con
 }
 
 #[tokio::test]
+async fn a_file_renamed_over_an_allowed_one_has_no_allowance() {
+    let d = Served::start("views_renamed_over").await;
+    let owner = Some(OWNER_ADDRESS);
+    let shown = d.who().await;
+    let (st, answer) = d
+        .post("/desk/access/allow", owner, &d.allow(&shown, "beta", "read"))
+        .await;
+    eq! { st, StatusCode::OK, "{answer}" };
+    let agents = |who: &Value| -> Vec<String> {
+        let rows = who["agents"].as_array().unwrap().iter();
+        rows.map(|a| a["agent"].as_str().unwrap().to_owned()).collect()
+    };
+    eq! { agents(&d.who().await).contains(&"beta".to_owned()), true };
+
+    // Another file, which nobody allowed the agent, takes the path in one commit.
+    d.outside(|dir| fs::write(dir.join("private.md"), "Never allowed.\n").unwrap());
+    d.outside(|dir| fs::rename(dir.join("private.md"), dir.join(&d.data)).unwrap());
+    let now = d.who().await;
+    eq! { agents(&now), Vec::<String>::new(), "{now}" };
+    ne! { now["file"], shown["file"], "two files passed for one" };
+}
+
+#[tokio::test]
 async fn an_agent_binds_a_file_of_a_goal_it_keeps_once_the_run_is_accepted_and_no_other_agent_does()
 {
     let db = db_init("views_kept", &["alpha", "beta"]);

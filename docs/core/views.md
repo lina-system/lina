@@ -15,7 +15,7 @@ A view is a small tool an agent builds for the person from a fixed toolkit and k
 Every answer carries a `version` for the definition and for each source. It names the file, by its path and the commit that put it there, and its content, by the forge's version of the bytes ([storage.md](storage.md)). A write names the version its writer read:
 
 - **Conflict.** A source that changed since it was read takes no write. The answer holds the records as they are now and the change that was tried.
-- **Another file at the path.** A file removed and made again at the same path is another file, also with the same bytes: an edit from a screen that showed the old one is a conflict.
+- **Another file at the path.** A file removed and made again at the same path is another file, also with the same bytes: an edit from a screen that showed the old one is a conflict. So is a file moved over it. Where the history leaves open whether it is the same file, it counts as another one: a commit that changes the file and removes any other, one that trades content between it and another path, and a merge whose result is the file of neither side. An ordinary change keeps the file. Git does not record a file that was deleted and made again within one commit; that reads as a change.
 - **Sent again.** An edit carries an id its sender made once. Sent again after its answer was lost, it writes nothing and is answered with the source as it is now, on the file it was saved to only.
 - **Missing.** A source whose file is gone takes no write until the view's agent revises the definition and names a file. The core never binds one by itself.
 
