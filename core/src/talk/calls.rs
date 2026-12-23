@@ -153,8 +153,11 @@ impl<'a, T: 'a, C: 'a> Calls<'a, T, C> {
                     .ended
                     .iter_mut()
                     .for_each(|(_, waited)| *waited = true);
-                if !over && end.as_mut().poll(cx).is_ready() {
-                    over = true;
+                if !over {
+                    over = end.as_mut().poll(cx).is_ready();
+                }
+                // Also what the work started since.
+                if over {
                     state.running.clear();
                     state.end_cover();
                 }
@@ -227,6 +230,24 @@ mod tests {
             .expect("the stop frees what the call held");
         assert!(freed.is_err());
         assert!(calls.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_call_that_starts_after_the_stop_is_ended_too() {
+        let calls = Calls::<(), ()>::new();
+        let work = async {
+            for _ in 0..2 {
+                let (held, freed) = oneshot::channel::<()>();
+                calls.push(Box::pin(async move {
+                    let _held = held;
+                    future::pending::<()>().await
+                }));
+                assert!(freed.await.is_err());
+            }
+        };
+        timeout(BOUND, calls.during(future::ready(()), work))
+            .await
+            .expect("the stop frees what a later call holds");
     }
 
     #[tokio::test]
