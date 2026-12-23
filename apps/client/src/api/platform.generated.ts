@@ -359,7 +359,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Count open now-class outgoing notifications excluding reach_out. */
+        /** @description Count the open now items for the app icon, excluding reach_out. A question, an approval or a hand-over counts until it is answered, withdrawn or closed, whether or not it was opened; any other item counts until it is seen. */
         get: operations["getOutgoingBadge"];
         put?: never;
         post?: never;
@@ -930,6 +930,7 @@ export interface components {
             item: string;
         };
         CloseMessage: {
+            badge?: number;
             tag: string;
             /** @enum {string} */
             type: "close";

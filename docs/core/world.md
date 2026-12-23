@@ -103,7 +103,7 @@ When an original changes or is withdrawn, the core coordinates each owning domai
 
 ### Delivery boundary
 
-World makes no delivery of its own. A spoken chance goes to the shared platform dispatcher (`core/src/platform/outgoing.rs`, `public.outgoing`), which enforces the single do-not-disturb setting and pacing policy ([outgoing notifications](goals.md#outgoing-notifications-and-pacing)). Delivery to an outside messenger goes through `channels` ([#1914](https://github.com/lina-system/lina/issues/1914)), which receives released rows from the dispatcher and records each sent message once in `channels`.
+World makes no delivery of its own. A spoken chance goes to the shared platform dispatcher (`core/src/platform/outgoing.rs`, `public.outgoing`), which enforces the single notification switch and pacing policy ([outgoing notifications](goals.md#outgoing-notifications-and-pacing)). Delivery to an outside messenger goes through `channels` ([#1914](https://github.com/lina-system/lina/issues/1914)), which receives released rows from the dispatcher and records each sent message once in `channels`.
 
 ### Model routing and usage logging
 
