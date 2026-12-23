@@ -1,8 +1,10 @@
 // `LINA_NODE=<lina-node built with --features test-tools> npm run test:gate`: the daemon behind the node's production
 // gate, with a stand-in for the core only. The public address is never contacted: the gate holds each send before it
-// connects.
+// connects. NAME must resolve to that address through the hosts file, so that no DNS server is asked
+// (docs/core/browser.md gives the container flag).
 import * as assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import * as dns from "node:dns/promises";
 import { once } from "node:events";
 import * as fs from "node:fs/promises";
 import * as http from "node:http";
@@ -15,6 +17,7 @@ import { HostTools } from "../../../tests/browser/src/host/tools.ts";
 import { listening } from "../../../tests/browser/src/targets/fresh-host.ts";
 
 const PUBLIC = "93.184.215.14";
+const NAME = "public.example";
 
 describe("the browser host behind the node gate", () => {
   let folder: string;
@@ -30,6 +33,8 @@ describe("the browser host behind the node gate", () => {
   before(async () => {
     const program = process.env.LINA_NODE;
     if (!program) throw new Error("LINA_NODE names no lina-node built with --features test-tools");
+    const { address } = await dns.lookup(NAME).catch(() => ({ address: "nothing" }));
+    if (address !== PUBLIC) throw new Error(`${NAME} resolves to ${address}: the hosts file must name ${PUBLIC}`);
     folder = await fs.mkdtemp(path.join(os.tmpdir(), "host-node-gate-"));
     core = http.createServer(async (req, res) => {
       let body = "";
@@ -75,15 +80,18 @@ describe("the browser host behind the node gate", () => {
       Promise.all([send("http://${PUBLIC}/plain"), send("https://${PUBLIC}/tls"), send("http://${coreAt}/fetch"), end(image), end(socket)])
         .then((ends) => { out.textContent = "ended: " + ends.join(", "); });</script>`;
     const opened = await post("/v1/runs/gate/call", { action: "open", url: `data:text/html,${encodeURIComponent(page)}` });
-    const ended = await post("/v1/runs/gate/call", { action: "wait_for_text", text: `ended: ${Array(5).fill("network error").join(", ")}` });
-    assert.equal(ended.status, 200, ended.body.error);
+    const done = await post("/v1/runs/gate/call", { action: "wait_for_text", text: "ended: " });
+    assert.equal(done.status, 200, done.body.error);
 
     // The core hears of the TLS send only when Chromium accepted the certificate of the gate.
     assert.deepEqual(
       asked.toSorted((x, y) => x.host.localeCompare(y.host)),
       [{ host: `http://${PUBLIC}:80`, size: 6 }, { host: `https://${PUBLIC}:443`, size: 6 }],
     );
-    const lines = `${opened.body.text}\n${ended.body.text}`;
+    assert.deepEqual(reached, []);
+    const ended = await post("/v1/runs/gate/call", { action: "wait_for_text", text: `ended: ${Array(5).fill("network error").join(", ")}` });
+    assert.equal(ended.status, 200, ended.body.error);
+    const lines = `${opened.body.text}\n${done.body.text}\n${ended.body.text}`;
     assert.match(lines, new RegExp(`POST http://${PUBLIC} got no answer: the gate held it back`));
     assert.match(lines, new RegExp(`POST https://${PUBLIC} got no answer: the gate held it back`));
     assert.match(lines, new RegExp(`the gate refused POST http://${coreAt}`));
@@ -91,8 +99,8 @@ describe("the browser host behind the node gate", () => {
     const tools = new HostTools(hostUrl, "gate");
     await assert.rejects(tools.request({ url: `http://${coreAt}/request` }), /the gate refused GET/);
     asked.length = 0;
-    await assert.rejects(tools.request({ url: `https://${PUBLIC}/request`, method: "POST", body: { a: 1 } }), /POST https:\/\/93\.184\.215\.14 got no answer: the gate held it back/);
-    assert.deepEqual(asked, [{ host: `https://${PUBLIC}:443`, size: 7 }]);
+    await assert.rejects(tools.request({ url: `https://${NAME}/request`, method: "POST", body: { a: 1 } }), /POST https:\/\/public\.example got no answer: the gate held it back/);
+    assert.deepEqual(asked, [{ host: `https://${NAME}:443`, size: 7 }]);
     assert.deepEqual(reached, []);
     const audit = (await fs.readFile(path.join(folder, "outbound.jsonl"), "utf8")).trim().split("\n");
     assert.deepEqual(audit.map((line) => (JSON.parse(line) as { outcome: string }).outcome), ["refused", "refused", "refused"]);
