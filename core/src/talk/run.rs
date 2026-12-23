@@ -1835,6 +1835,14 @@ fn words(row: &Row) -> Words {
     }
 }
 
+#[cfg(feature = "test-tools")]
+pub(super) async fn test_setup(services: &Services, turn: &Turn) -> Result<(), StoreError> {
+    turn.scoped(&services.store, async |tx| {
+        setup(tx, services, turn).await.map(drop)
+    })
+    .await
+}
+
 async fn setup(
     tx: &Transaction<'_>,
     services: &Services,
@@ -1845,7 +1853,10 @@ async fn setup(
         Mode::App => (super::kind(tx, turn).await?, None),
     };
     match kind {
-        Kind::App => super::keep_prompt_with(tx, turn, services.briefing).await?,
+        Kind::App => {
+            session::lock_for_note(tx).await?;
+            super::keep_prompt_with(tx, turn, services.briefing).await?;
+        }
         Kind::Goal => session::keep_rules(tx, turn).await?,
     }
     let opening = tx.query(OPENING, &[&turn.id]).await?;

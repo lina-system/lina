@@ -1938,6 +1938,12 @@ pub async fn test_scrub_tool_result(store: &Store, turn: &Turn, uid: &str) -> Re
         .map_err(|failure| format!("{failure:?}"))
 }
 
+/// Prepares `turn` as its start does.
+#[cfg(feature = "test-tools")]
+pub async fn test_setup(services: &TestServices, turn: &Turn) -> Result<(), StoreError> {
+    run::test_setup(&services.0, turn).await
+}
+
 /// Marks the goal of `turn` as out of rounds and tells the app, as the end of such a turn does.
 #[cfg(feature = "test-tools")]
 pub async fn test_rounds_spent(store: &Store, turn: &Turn) -> Result<(), StoreError> {
