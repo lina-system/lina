@@ -57,7 +57,7 @@ The following links pin each candidate to [one source revision](https://github.c
 
 ### Korail acceptance example
 
-The [timetable lookup](https://github.com/lina-system/lina/issues/873) and [booking integration](https://github.com/lina-system/lina/issues/874) have separate acceptance criteria.
+The [timetable lookup](https://github.com/lina-system/lina/issues/873) and [booking integration](https://github.com/lina-system/lina/issues/874) have separate acceptance criteria. Booking stays disabled until the [KORAIL integration conditions](../docs/research/874-korail-booking-integration.md) are met.
 
 Use a synthetic workbook with two Seoul to Busan trains departing at 08:10 and 10:20 on a covered date. A request for departures between 08:00 and 09:00 returns only the first train, with the source and effective dates. A valid empty window, an uncovered date, and an unreadable workbook produce three distinct results. None establishes a cancellation, delay, fare, or seat count.
 
