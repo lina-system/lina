@@ -61,6 +61,15 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")]).toEqual([null, null]);
   });
 
+  test("a version read that fails is asked again while the stream stays open", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    let asked = 0;
+    source.read = (async (name, id) => (name === "status" && (asked += 1) === 1 ? { kind: "failed", offline: false, at: 0 } : read(name, id))) as SyntheticSource["read"];
+    const view = await openApp("#/todos", { source });
+    await waitFor(() => expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요"), { timeout: 4000 });
+    expect([asked, source.stream.length]).toEqual([2, 1]);
+  });
+
   test("a version answer that arrives after a newer one is left out, whichever read asked for it", async () => {
     for (const older of ["reopen", "settings"] as const) {
       const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source), store = new Store(source);

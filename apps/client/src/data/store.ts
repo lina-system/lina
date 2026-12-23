@@ -167,17 +167,18 @@ export class Store {
   /**
    * The version of the core on the other end of a stream that has just opened. It waits for the first paint only and
    * holds no other read back. A failure keeps what is known: no screen but the settings shows this route. A refresh
-   * that follows reads the route itself while a screen shows it.
+   * that follows reads the route itself while a screen shows it. True when the read failed and is to be asked again.
    */
-  async readCore(refreshing: boolean): Promise<void> {
-    if (refreshing && hasRoute(this.wanted, ["status"])) return;
+  async readCore(refreshing: boolean): Promise<boolean> {
+    if (refreshing && hasRoute(this.wanted, ["status"])) return false;
     await this.painted;
     const asked = ++this.asked, result = await this.source.read("status"), before = this.entries.get("status");
-    if ((before?.asked ?? 0) > asked) return;
+    if ((before?.asked ?? 0) > asked) return false;
     if (result.kind === "data") this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok", asked });
     else if (result.kind === "unchanged" && before?.status === "failed" && before.data !== undefined) this.entries.set("status", { ...before, status: "ok" });
-    else return;
+    else return result.kind === "failed" && !result.denied;
     this.changed();
+    return false;
   }
 
   caughtUp(cursor: string): Promise<void> {
