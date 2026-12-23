@@ -223,6 +223,27 @@ pub struct Branches {
 }
 
 impl Branches {
+    /// What the repository at `url` answers, asked from `dir`.
+    async fn listed(dir: &Path, url: &str) -> Result<Self, ForgeError> {
+        let listed = git(dir, &["ls-remote", "--symref", "--", url]).await?;
+        let listed = String::from_utf8_lossy(&listed);
+        let mut found = Self::default();
+        for entry in listed.lines() {
+            let Some((left, name)) = entry.split_once('\t') else {
+                continue;
+            };
+            if name == "HEAD" {
+                // The symref line names the branch; the line after it, with the commit, names none.
+                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
+                    found.default = Some(branch.to_owned());
+                }
+            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
+                found.tips.push((branch.to_owned(), left.to_owned()));
+            }
+        }
+        Ok(found)
+    }
+
     /// An empty bare repository in `dir` to fetch the listed branches into. git refuses a fetch between repositories
     /// that name their objects by different hashes, and the length of a tip is what a listing says of the hash.
     async fn scratch_repository(&self, dir: &Path) -> Result<PathBuf, ForgeError> {
@@ -283,24 +304,7 @@ impl Git {
     /// The name of the branch the repository opens on, and the tip of each of its branches.
     pub async fn branches(&self, repo: &str) -> Result<Branches, ForgeError> {
         let scratch = ScratchDir::new(&self.scratch).await?;
-        let url = self.url(repo);
-        let listed = git(&scratch.0, &["ls-remote", "--symref", "--", &url]).await?;
-        let listed = String::from_utf8_lossy(&listed);
-        let mut found = Branches::default();
-        for entry in listed.lines() {
-            let Some((left, name)) = entry.split_once('\t') else {
-                continue;
-            };
-            if name == "HEAD" {
-                // The symref line names the branch; the line after it, with the commit, names none.
-                if let Some(branch) = left.strip_prefix("ref: refs/heads/") {
-                    found.default = Some(branch.to_owned());
-                }
-            } else if let Some(branch) = name.strip_prefix("refs/heads/") {
-                found.tips.push((branch.to_owned(), left.to_owned()));
-            }
-        }
-        Ok(found)
+        Branches::listed(&scratch.0, &self.url(repo)).await
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.

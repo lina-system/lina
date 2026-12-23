@@ -190,6 +190,52 @@ async fn a_branch_deleted_in_the_forge_is_deleted_outside_only_when_the_copy_mad
 }
 
 #[tokio::test]
+async fn the_outside_default_branch_stays_though_the_host_would_let_it_go() {
+    let h = Hosts::setup("sync_default").await;
+    let there = h.outside.join("album.git");
+    git(&there, &["config", "receive.denyDeleteCurrent", "ignore"]);
+    git(&there, &["config", "receive.denyDeletes", "false"]);
+    for branch in ["work", "next"] {
+        push(&h.album, branch, "b.txt", branch);
+    }
+    h.sync().drive(&h.store, &h.forge).await;
+    // The Forge's own repository would refuse this one as a push.
+    let inside = h.forge_dir.join("album.git");
+    git(&inside, &["update-ref", "-d", "refs/heads/main"]);
+    h.delete("work");
+
+    // A host that names no default branch loses nothing.
+    let head = |branch: &str| {
+        let to = format!("refs/heads/{branch}");
+        git(&there, &["symbolic-ref", "HEAD", &to]);
+    };
+    head("nowhere");
+    h.sync().drive(&h.store, &h.forge).await;
+    let unnamed = "the outside host does not say which branch is its default".to_owned();
+    assert_eq!(
+        h.refused().await,
+        [
+            ("refs/heads/main".to_owned(), unnamed.clone()),
+            ("refs/heads/work".to_owned(), unnamed)
+        ]
+    );
+    assert!(h.at("main").is_some() && h.at("work").is_some());
+
+    head("main");
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(h.at("work"), None);
+    assert!(h.at("main").is_some());
+    let default = "it is the outside host's default branch".to_owned();
+    assert_eq!(h.refused().await, [("refs/heads/main".to_owned(), default)]);
+
+    // Nothing but the core's own check kept it.
+    head("next");
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(h.at("main"), None);
+    assert!(h.at("next").is_some());
+}
+
+#[tokio::test]
 async fn one_refused_branch_does_not_hold_back_the_others() {
     let h = Hosts::setup("sync_refused").await;
     let mut sync = h.sync();

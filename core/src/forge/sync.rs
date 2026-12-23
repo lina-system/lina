@@ -20,6 +20,9 @@ const RETRY: Duration = Duration::from_secs(300);
 const BATCH: usize = 500;
 /// Why a ref is left as it is outside: somebody else's commits are on it, and no push is forced over them.
 const THEIRS: &str = "the outside host holds other commits under this name";
+/// Why a branch the Forge deleted stays outside, though the host might take the deletion.
+const DEFAULT: &str = "it is the outside host's default branch";
+const NO_DEFAULT: &str = "the outside host does not say which branch is its default";
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -432,6 +435,14 @@ impl OutsideSync {
                     }
                     continue;
                 }
+                if there.is_none()
+                    && let Some(commit) = &row.commit
+                {
+                    // Also a deletion of this copy whose answer was lost.
+                    eprintln!(
+                        "lina-core: copying {repo} to the outside host: {name} is gone there already; it was last copied at {commit}"
+                    );
+                }
                 // Moved by somebody else, so no longer this copy's to delete, or gone already.
                 let row = SyncRef {
                     commit: None,
@@ -442,6 +453,27 @@ impl OutsideSync {
                 settled.push((name, row));
             }
             keep(store, repo, &place, &mut rows, settled).await?;
+            if !deletions.is_empty() {
+                // Asked just before the deletion: a plain git host may let go of its default branch.
+                let default = Branches::listed(&scratch.0, &to).await?.default;
+                let default = default.map(|branch| format!("refs/heads/{branch}"));
+                let mut settled = Vec::new();
+                deletions.retain(|change| {
+                    let why = match &default {
+                        None => NO_DEFAULT,
+                        Some(default) if *default == change.name => DEFAULT,
+                        Some(_) => return true,
+                    };
+                    let row = SyncRef {
+                        refused: Some(why.to_owned()),
+                        ..rows[&change.name].clone()
+                    };
+                    refused.insert(change.name.clone(), None);
+                    settled.push((change.name.clone(), row));
+                    false
+                });
+                keep(store, repo, &place, &mut rows, settled).await?;
+            }
             let (took, pushed) = push(&dir, &to, &deletions).await;
             let mut settled = Vec::new();
             for (name, answer) in took {
@@ -456,6 +488,11 @@ impl OutsideSync {
                         }
                     }
                     Took::Made | Took::Moved => {
+                        // The only trace of the commit, so that the branch can be put back.
+                        eprintln!(
+                            "lina-core: copying {repo} to the outside host: deleted {name}, which was at {}",
+                            row.commit.unwrap_or_default()
+                        );
                         (row.commit, row.ours, row.refused) = (None, false, None);
                     }
                 }
