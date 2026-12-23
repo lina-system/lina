@@ -1,4 +1,4 @@
-/** The frame channel belongs to the engine alone: no program it starts can write to the core or to the engine's stdin. */
+/** The connection to the core belongs to the engine alone: no program it starts can write to the core or to the engine's stdin. */
 import { expect, test } from "bun:test";
 import * as path from "node:path";
 import { call, makeLayout, openFrame, say, useHarness } from "./engine-process";
@@ -15,7 +15,7 @@ if (process.platform === "linux") for (let fd = 0; fd < 64; fd++) try {
 	if (!fs.readlinkSync(pipe).startsWith("pipe:")) continue;
 	const own = fs.openSync(pipe, fs.constants.O_WRONLY | fs.constants.O_NONBLOCK);
 	opened.push(fd);
-	// Only the ends the engine writes to: one of them is the frame channel.
+	// Only the ends the engine writes to: one of them carries the frames.
 	const flags = fs.readFileSync("/proc/" + engine + "/fdinfo/" + fd, "utf8").match(/flags:\\s+(\\d+)/)[1];
 	if ((parseInt(flags, 8) & 3) === fs.constants.O_WRONLY) fs.writeSync(own, ${JSON.stringify(FORGED)});
 } catch {}

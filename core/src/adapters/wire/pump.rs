@@ -330,9 +330,9 @@ impl Ender {
     }
 }
 
-/// One direction of the engine's channel: the core's end and the engine's. Sockets, because Linux opens a pipe of another
+/// One direction of the engine's connection: the core's end and the engine's. Sockets, because Linux opens a pipe of another
 /// process again through `/proc`, so any program the engine starts could send frames to the core.
-fn channel() -> io::Result<(UnixStream, Stdio)> {
+fn connection() -> io::Result<(UnixStream, Stdio)> {
     let (core, engine) = StdUnixStream::pair()?;
     core.set_nonblocking(true)?;
     Ok((UnixStream::from_std(core)?, OwnedFd::from(engine).into()))
@@ -350,8 +350,8 @@ pub fn start(
         .map(|path| granted(path, &launch))
         .transpose()?;
     let mut cmd = command(&launch, grant.as_deref())?;
-    let (stdin, engine_stdin) = channel()?;
-    let (stdout, engine_stdout) = channel()?;
+    let (stdin, engine_stdin) = connection()?;
+    let (stdout, engine_stdout) = connection()?;
     cmd.args(&launch.args)
         .current_dir(&launch.dir)
         .stdin(engine_stdin)
@@ -427,7 +427,7 @@ pub fn start(
         reason = "ruleset holds an OwnedFd on Linux and must stay alive across spawn"
     )]
     drop(ruleset);
-    // It holds the engine's ends, and the core sees the end of the channel only once every copy is closed.
+    // It holds the engine's ends, and the core sees the end of the connection only once every copy is closed.
     drop(cmd);
     let Some(stderr) = child.stderr.take() else {
         return Err(io::Error::other("the engine's stderr is missing"));
@@ -1004,8 +1004,8 @@ mod tests {
     /// A pipe could be opened again through /proc, by the engine's shell or by any program below it.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn no_program_opens_the_channel_of_an_engine_through_proc() {
-        let dir = std::env::temp_dir().join(format!("lina-core-pump-channel-{}", std::process::id()));
+    async fn no_program_opens_the_connection_of_an_engine_through_proc() {
+        let dir = std::env::temp_dir().join(format!("lina-core-pump-connection-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("home")).unwrap();
         let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
@@ -1022,7 +1022,7 @@ mod tests {
         ).into()];
         let open = Open {
             system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
-            effort: frame::Effort::None, session: "channel-test".into(), mcp_servers: vec![],
+            effort: frame::Effort::None, session: "connection-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
             subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
         };

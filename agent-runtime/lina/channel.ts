@@ -1,6 +1,6 @@
 /**
  * Moves the frame pipe off fd 1 and redirects fd 1 to stderr so child/worker output cannot corrupt frames.
- * The channel is the engine's alone: a program it starts could otherwise write frames to the core itself.
+ * The frame pipe is the engine's alone: a program it starts could otherwise write frames to the core itself.
  */
 import { dlopen, FFIType } from "bun:ffi";
 
