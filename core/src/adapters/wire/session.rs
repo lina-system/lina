@@ -139,7 +139,8 @@ fn draft_text(given: &[String], text: &str) -> String {
     )
 }
 
-const STOPPED: &str = "The turn was stopped.";
+/// What a stopped turn's call, ask or background task is refused with.
+pub(crate) const STOPPED: &str = "The turn was stopped.";
 
 const COLUMN_CUT: &str = "\u{2026}";
 

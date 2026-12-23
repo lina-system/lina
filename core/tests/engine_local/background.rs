@@ -699,3 +699,64 @@ async fn wake_turn_delivers_newly_queued_result_at_next_tool_boundary() {
         2
     );
 }
+
+/// The loop waits in its first `detach_task` while the rest queue behind it, and the stop is given before it goes on.
+#[tokio::test]
+async fn nothing_queued_behind_a_stop_starts_work() {
+    let stand_in = StandIn::new("engine-bg", "crossing_stop");
+    let (db, _magpie, core, _store) = start_server("crossing_stop", &stand_in).await;
+    let owner = owner_client(&db).await;
+    let locker = owner_client(&db).await;
+    locker
+        .batch_execute("BEGIN; LOCK TABLE talk.background_jobs IN SHARE ROW EXCLUSIVE MODE")
+        .await
+        .unwrap();
+
+    let mut frames = Vec::new();
+    for n in 0..6 {
+        frames.extend([
+            json!({"type": "detach_task", "id": format!("d{n}"), "call": format!("call_d{n}"), "label": "Job", "task": "await:[]", "context": ""}),
+            json!({"type": "ask", "id": format!("a{n}"), "call": format!("call_a{n}"), "tool": "read", "arguments": {"file_path": format!("{n}.txt")}, "tier": "read"}),
+            json!({"type": "tool_call", "id": format!("c{n}"), "call": format!("call_c{n}"), "tool": "calculate", "arguments": {"operation": "sum", "inputs": [
+                {"value": n.to_string(), "unit": "USD", "period": "2024", "link": "message:current"},
+                {"value": "3", "unit": "USD", "period": "2024", "link": "message:current"}
+            ]}}),
+        ]);
+    }
+    frames.push(json!({"type": "wait", "for": "stop"}));
+    stand_in.next(&frames);
+
+    let waiting = async |count: i64| {
+        wait_until("a write to the jobs table waits", async || {
+            let sql = "SELECT count(*) FROM pg_locks WHERE relation = 'talk.background_jobs'::regclass AND NOT granted";
+            (scalar::<i64>(&owner, sql, &[]).await >= count).then_some(())
+        })
+        .await;
+    };
+    let stop = async {
+        waiting(1).await;
+        let request = client()
+            .post(format!("{}/agents/alpha/talk/stop", api(&core)))
+            .header("x-lina-token", TOKEN)
+            .send();
+        // The endpoint signals the turn before it cancels the turn's jobs, which waits for the table.
+        let release = async {
+            waiting(2).await;
+            assert!(stand_in.of("stop").is_empty());
+            locker.batch_execute("COMMIT").await.unwrap();
+        };
+        let (resp, ()) = tokio::join!(request, release);
+        assert!(resp.unwrap().status().is_success());
+    };
+    tokio::join!(send_talk(&core, "Go. 0 1 2 3 4 5"), stop);
+
+    // The first job was being started when the stop came; nothing behind it starts.
+    let jobs: i64 = scalar(&owner, "SELECT count(*) FROM talk.background_jobs", &[]).await;
+    assert_eq!(jobs, 1, "a job started after the stop");
+    for n in 0..6 {
+        let ask = stand_in.answer(&format!("a{n}"));
+        assert_eq!(ask["reason"], "The turn was stopped.", "{ask}");
+        let call = stand_in.answer(&format!("c{n}"));
+        assert_eq!(call["text"], "The turn was stopped.", "{call}");
+    }
+}

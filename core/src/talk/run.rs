@@ -51,7 +51,7 @@ use crate::wire::frame::{
 };
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
-use crate::wire::session::{End, Event};
+use crate::wire::session::{End, Event, STOPPED};
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -2408,6 +2408,8 @@ impl<'a> Conversing<'a, '_> {
             (None::<Instant>, init_length, false);
         loop {
             tokio::select! {
+                // A stop that was given comes before the reports queued behind it (lina#2458).
+                biased;
                 () = &mut stop, if course == Course::Running => {
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
                     self.stop_turn(&mut length, &mut course);
@@ -2525,6 +2527,16 @@ impl<'a> Conversing<'a, '_> {
                         None => (None, false),
                     };
                     match report {
+                    // Reports queued before the session read the stop are still the stopped turn's: none starts work (lina#2458).
+                    Some(Report::Event(Event::ToolCall(call))) if course != Course::Running && !self.stream.interrupted_report(&call, course) => {
+                        self.handle.tool_result(call.id, STOPPED, true, None);
+                    }
+                    Some(Report::Event(Event::Ask(ask))) if course != Course::Running => {
+                        self.handle.verdict(ask.id, frame::Verdict::Block { reason: STOPPED.into() }, None);
+                    }
+                    Some(Report::Event(Event::DetachTask(req))) if course != Course::Running => {
+                        self.handle.detach_accepted(req.id, None, Some(STOPPED.into()));
+                    }
                     Some(Report::Event(Event::ToolCall(call))) => {
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
