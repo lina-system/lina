@@ -437,14 +437,17 @@ describe("sign-in after a refused connection", () => {
 		expect(oauthDiscovery.analyzeAuthError((await joined) as Error).requiresAuth).toBe(false);
 	});
 
-	it("masks a secret that the refusal after repeated crashes shows only the end of", async () => {
+	it.each([
+		["a secret that the cut would leave the end of", `client_secret=${"q".repeat(700)}`],
+		["short values that masking makes longer", `${"x".repeat(4_000)}\n${"pwd=q ".repeat(100)}`],
+	])("shows the newest output of a crashing server and masks %s", async (_label, output) => {
 		const script = `
 			const lines = require("node:readline").createInterface({ input: process.stdin });
 			lines.on("line", line => {
 				const { id, method } = JSON.parse(line);
 				if (id === undefined) return;
 				if (method === "tools/call") {
-					return process.stderr.write("client_secret=" + "q".repeat(700) + "\\nout of disk\\n", () => process.exit(3));
+					return process.stderr.write(${JSON.stringify(`${output}\nout of disk\n`)}, () => process.exit(3));
 				}
 				const result =
 					method === "initialize"
@@ -469,7 +472,7 @@ describe("sign-in after a refused connection", () => {
 		for (let i = 0; i < 6; i++) said = await call();
 		expect(said).toContain("not starting it again");
 		expect(said).toContain("out of disk");
-		expect(said).not.toContain("qqq");
+		expect(said).not.toMatch(/pwd=q|qqq/);
 	});
 
 	it("masks a secret in the registration address of the server's answer", async () => {

@@ -47,7 +47,6 @@ import {
 	MCP_ROOTS_METHOD,
 	MCP_STALE_OK,
 	MCP_STATUS_METHOD,
-	MCP_STDERR_TAIL_BYTES,
 	type McpEra,
 	type McpServerSpec,
 	type McpUpstreamExit,
@@ -1136,8 +1135,9 @@ export class McpEndpoint implements ModuleUnit {
 		} else {
 			const remaining = this.#refuseUntil - Date.now();
 			if (remaining <= 0) return undefined;
-			// Masked before the cut, which could take the name off a secret.
-			const detail = sanitizeDiagnosticText(this.#lastFailure, MCP_STDERR_TAIL_BYTES).slice(-CRASH_DETAIL_CHARS);
+			// Masked before the cut, which could take the name off a secret. What was kept is short already, and a mask can be
+			// longer than its value, so a limit here would lose the newest output.
+			const detail = sanitizeDiagnosticText(this.#lastFailure, Number.POSITIVE_INFINITY).slice(-CRASH_DETAIL_CHARS);
 			message =
 				`MCP server "${this.#name}" failed ${this.#refusedAfter} times within ${CRASH_WINDOW_MS / 1_000} s; ` +
 				`not starting it again for ${Math.ceil(remaining / 1_000)} s${detail ? `. Last output: ${detail}` : ""}`;
