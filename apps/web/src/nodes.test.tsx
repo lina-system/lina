@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { NODE_INVITE_CODE, SyntheticSource } from "./data/synthetic-source";
 import { machineRow } from "./fixtures/synthetic";
 import { joinStep } from "./screens/nodes";
-import { openApp, typeText } from "./test/helpers";
+import { FAKE_TIMERS, openApp, typeText } from "./test/helpers";
 import { W } from "../../client/src/words";
 
 afterEach(async () => {
@@ -155,8 +155,60 @@ describe("a node's state and measured facts", () => {
     expect(view.getByTestId("device-room").textContent?.includes("남은 자원 측정 안 됨")).toBe(report === undefined);
   });
 
+  test("a node whose free space was never measured is called usable neither on its page nor in the list", async () => {
+    const view = await openWith("모래톱", (node) => { node.live = live(); });
+    const pill = view.getByTestId("device-room").querySelector(".settings-pill")!;
+    expect([pill.textContent, pill.className.includes("done")]).toEqual(["여유 공간 측정 안 됨", false]);
+    await act(async () => { window.location.hash = "#/nodes"; });
+    const row = await waitFor(() => { const found = view.getAllByTestId("node-health").find((each) => each.textContent?.includes("모래톱")); if (!found) throw new Error("no row"); return found; });
+    expect(row.textContent).toContain("여유 공간 측정 안 됨");
+    expect(row.textContent).not.toContain("사용 가능");
+  });
+
+  test("a node whose running tasks hold its space waits for them and is not told to check its disk", async () => {
+    const view = await openWith("모래톱", (node) => { node.live = { ...live(2 * 1024), build_runs: 3 }; });
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("2 GB | 배정 대기");
+    expect(view.getByTestId("device-room").querySelector(".settings-pill")?.textContent).toBe("배정 대기");
+  });
+
+  describe("a page left open", () => {
+    afterEach(() => { vi.useRealTimers(); });
+    test.each([
+      ["keeps the last contact of a node that goes on reporting", true, "연결됨 · 마지막 확인 방금"],
+      ["shows that a node went silent", false, "연결 끊김 · 마지막 확인 20분 전"],
+    ])("%s", async (_, reporting, status) => {
+      vi.useFakeTimers(FAKE_TIMERS);
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), node = source.scene.devices.nodes.find((n) => n.name === "모래톱")!, read = source.read.bind(source);
+      node.seenAt = Math.floor(Date.now() / 1000);
+      source.read = (async (...asked: Parameters<typeof read>) => {
+        const answer = await read(...asked), at = Math.floor(Date.now() / 1000);
+        return asked[0] === "devices" ? { kind: "data", at, data: { ...structuredClone(source.scene.devices), at, nodes: source.scene.devices.nodes.map((n) => (n.name === "모래톱" && reporting ? { ...n, seenAt: at } : { ...n })) } } : answer;
+      }) as typeof source.read;
+      const view = await openApp("#/settings/device/" + encodeURIComponent("모래톱"), { source });
+      await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
+      expect(view.getByTestId("node-status").textContent).toBe(status);
+      expect(view.getByTestId("device-page").textContent?.includes("사용 가능")).toBe(reporting);
+    });
+
+    test("the node list also shows that a node went silent", async () => {
+      vi.useFakeTimers(FAKE_TIMERS);
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+      source.scene.devices.nodes.find((n) => n.name === "모래톱")!.seenAt = Math.floor(Date.now() / 1000);
+      source.read = (async (...asked: Parameters<typeof read>) => {
+        const at = Math.floor(Date.now() / 1000);
+        return asked[0] === "devices" ? { kind: "data", at, data: { ...structuredClone(source.scene.devices), at } } : read(...asked);
+      }) as typeof source.read;
+      const view = await openApp("#/nodes", { source }), line = () => view.getAllByTestId("node-health").find((row) => row.textContent?.includes("모래톱"))!.textContent;
+      await waitFor(() => expect(line()).toContain("사용 가능"));
+      await act(async () => { await vi.advanceTimersByTimeAsync(20 * 60_000); });
+      expect(line()).toContain("연결 끊김");
+      expect(line()).not.toContain("사용 가능");
+    });
+  });
+
   // Under 16 GiB the core gives a node no work, and a failed measurement arrives as zero.
-  test.each([[0, "디스크 공간 확인 필요"], [5 * 1024, "5 GB | 디스크 공간 확인 필요"], [16 * 1024, "16 GB | 사용 가능"]])("%i MiB of free space reads %s, and the node's own state agrees", async (disk, words) => {
+  test.each([[0, "디스크 공간 확인 필요"], [5 * 1024, "5 GB | 디스크 공간 확인 필요"], [16 * 1024 - 1, "15.9 GB | 디스크 공간 확인 필요"], [16 * 1024, "16 GB | 사용 가능"]])("%i MiB of free space reads %s, and the node's own state agrees", async (disk, words) => {
     const view = await openWith("모래톱", (node) => { node.live = live(disk); });
     expect(rowsOf(view, "node-facts")["여유 공간"]).toBe(words);
     expect(view.getByTestId("device-room").querySelector(".settings-pill")?.textContent).toBe(words.split(" | ").at(-1));

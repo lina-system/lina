@@ -75,10 +75,12 @@ export const lastSeen = (node: RecordNode, now: number) => (node.seenAt === null
 export const nodeStatus = (row: DeviceRow | undefined, node: RecordNode, now: number) => [(row && nodeLine(row)) || W.nodeWaiting, lastSeen(node, now)].filter(Boolean).join(SEP);
 /** A node's facts arrive together in its first report. */
 export const hasFacts = (node: RecordNode) => node.os !== null;
-/** When a node that is not connected now was last measured. The core keeps its contact time and its capacity report as one record. */
+/** When a node that is not connected now was last measured. The contact time belongs to the capacity report; without one, the other facts can be newer than it says. */
 export const lastValue = (row: DeviceRow | undefined, node: RecordNode, now: number) => (row?.connected || !hasFacts(node) ? null : node.seenAt === null ? SETTINGS_WORD.lastValueUndated : SETTINGS_WORD.lastValue(contactAge(node.seenAt, now)));
 export const toolAccess = (node: RecordNode) => (node.tools.length ? node.tools.map(toolProof).join(SEP) : W.toolMissing);
 export const gib = (mib: number) => Number((mib / 1024).toFixed(1));
+/** Rounded down, so that too little space never reads as the 16 GB that would be enough. */
+export const freeGib = (mib: number) => Math.floor((mib / 1024) * 10) / 10;
 // The core's WORKSPACE_MIB: a node with less free space gets no work. A failed measurement arrives as zero.
 const WORKSPACE_MIB = 16 * 1024;
 export const lacksSpace = (live: NonNullable<RecordNode["live"]>) => live.disk_mib !== undefined && live.disk_mib < WORKSPACE_MIB;

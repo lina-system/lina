@@ -1,10 +1,10 @@
 import type { RecordNode, SettingsPatch } from "../../../../client/src/api/client";
-import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, gib, hasFacts, lacksSpace, lastSeen, lastValue, nodeStatus, toolAccess, type DeviceRow } from "../../../../client/src/model/settings";
+import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, freeGib, hasFacts, lacksSpace, lastSeen, lastValue, nodeStatus, toolAccess, type DeviceRow } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
-import { NodeActions, roomLine, roomState } from "../nodes";
+import { NodeActions, roomLine, roomPill, shortage, useFreshNodes } from "../nodes";
 import { Group, Lines, pageHref, Pill, type PillState, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { Columns, Facts, Notice } from "./parts";
@@ -61,7 +61,7 @@ type NodeProps = { row: DeviceRow | undefined; node: RecordNode };
 function nodePill({ row, node: { live } }: NodeProps): PillState {
   if (!row || row.connected === null) return { text: W.nodeWaiting, tone: "neutral" };
   if (!row.connected) return { text: W.offline, tone: "failed" };
-  return live ? { text: roomState(live), tone: lacksSpace(live) || live.pressure !== "ok" ? "waiting" : "done" } : { text: W.connected, tone: "done" };
+  return live ? roomPill(live) : { text: W.connected, tone: "done" };
 }
 
 function Room({ row, node }: NodeProps) {
@@ -81,8 +81,8 @@ function Room({ row, node }: NodeProps) {
 
 function FreeSpace({ row, node: { live } }: NodeProps) {
   if (live?.disk_mib === undefined) return <SettingRow title={S.freeSpace} value={S.notMeasured} />;
-  const short = lacksSpace(live), pill: PillState | undefined = short ? { text: W.nodeDisk, tone: "waiting" } : row?.connected ? { text: W.nodePressure.ok, tone: "done" } : undefined;
-  return <SettingRow title={S.freeSpace} value={live.disk_mib === 0 ? undefined : `${gib(live.disk_mib)} GB`} pill={pill} />;
+  const pill: PillState | undefined = lacksSpace(live) ? { text: shortage(live), tone: "waiting" } : row?.connected ? { text: W.nodePressure.ok, tone: "done" } : undefined;
+  return <SettingRow title={S.freeSpace} value={live.disk_mib === 0 ? undefined : `${freeGib(live.disk_mib)} GB`} pill={pill} />;
 }
 
 function NodeFacts({ row, node }: NodeProps) {
@@ -112,6 +112,7 @@ function NodePermissions({ row, node }: NodeProps) {
 
 export function DevicePage({ name }: { name: string }) {
   const { settings, store, locked, now, wide } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  useFreshNodes(store);
   if (row?.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
   if (!row && !node) {
     if (store.status("devices") !== "ok") return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;

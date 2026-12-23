@@ -1,8 +1,9 @@
 import type { ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
+import type { Store } from "../../../client/src/data/store";
 import { KoreanInput } from "../korean-input";
 import { capOf, connectionWord, devicesOf, gib, hasReport, joinCommand, lacksSpace, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
@@ -13,7 +14,7 @@ import { useSettingsEdits } from "../ui/settings-edits";
 import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { CODE_WORD, SEP, W } from "../../../client/src/words";
 import { LaptopIcon } from "../ui/icons";
-import { ChoiceRow, Group, pageHref, Pill, SettingRow } from "./settings-parts";
+import { ChoiceRow, Group, pageHref, Pill, type PillState, SettingRow } from "./settings-parts";
 import { ToolSignIn } from "./settings/machine-tools";
 import { Columns, DialogHead, ReadOnly, Stats } from "./settings/parts";
 import { HeaderEnd, SettingsShell } from "./settings/shell";
@@ -89,17 +90,29 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
       <Link href={to} class="node-cells" current={selected === to} label={[name, load && `${W.nodeLoad} ${load}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
         <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
       </Link>
-      {live && <div class="sub node-capacity" data-testid="node-capacity">{[roomState(live), roomLine(live)].join(SEP)}</div>}
+      {live && <div class="sub node-capacity" data-testid="node-capacity">{[roomPill(live).text, roomLine(live)].join(SEP)}</div>}
     </li>
   );
 }
 
-export const roomState = (live: NonNullable<RecordNode["live"]>) => lacksSpace(live) ? W.nodeDisk : W.nodePressure[live.pressure];
+type Live = NonNullable<RecordNode["live"]>;
+/** Running tasks hold space until they end, so a shortage beside them is a wait and no fault of the disk. */
+export const shortage = (live: Live) => (live.disk_mib && live.build_runs ? W.nodePressure.backpressure : W.nodeDisk);
+export function roomPill(live: Live): PillState {
+  if (lacksSpace(live)) return { text: shortage(live), tone: "waiting" };
+  if (live.pressure !== "ok") return { text: W.nodePressure[live.pressure], tone: "waiting" };
+  return live.disk_mib === undefined ? { text: `${S.freeSpace} ${S.notMeasured}`, tone: "neutral" } : { text: W.nodePressure.ok, tone: "done" };
+}
+const NODES_REFRESH_MS = 60_000;
+/** A node's ordinary reports, and its silence, send no event. */
+export function useFreshNodes(store: Store) {
+  useEffect(() => { const timer = setInterval(() => void store.invalidate([["devices"]]), NODES_REFRESH_MS); return () => clearInterval(timer); }, [store]);
+}
 export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(gib(live.avail_memory_mib)), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
 
 function NodeHealth({ row, live }: { row: DeviceRow; live?: RecordNode["live"] }) {
   const failing = row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
-  return <SettingRow to={pageHref(`device/${row.name}`)} lead={<span class="settings-lead"><LaptopIcon /></span>} title={row.name} sub={row.connected && live ? [roomState(live), roomLine(live)].join(SEP) : nodeLine(row)} testid="node-health"
+  return <SettingRow to={pageHref(`device/${row.name}`)} lead={<span class="settings-lead"><LaptopIcon /></span>} title={row.name} sub={row.connected && live ? [roomPill(live).text, roomLine(live)].join(SEP) : nodeLine(row)} testid="node-health"
     control={row.connected && failing ? <ToolSignIn machine={row.name} tool={failing} /> : row.connected === null ? undefined : <Pill text={connectionWord(row)} tone={row.connected ? "done" : "failed"} />} />;
 }
 
@@ -107,6 +120,7 @@ export const NodesScreen = () => <SettingsShell page="nodes"><NodesPage /></Sett
 
 function NodesPage() {
   const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
+  useFreshNodes(store);
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
   const capOfRow = (name: string, fallback: number | undefined) => devices.nodes.find((node) => node.name === name)?.live?.cap ?? fallback;
