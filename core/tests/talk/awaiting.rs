@@ -207,9 +207,9 @@ pub(crate) fn judged(request: &Request) -> Option<(String, Value)> {
     Some((asked["point"].as_str()?.to_owned(), asked["facts"].clone()))
 }
 
-/// Every reply to the person promises more, and the judge says so each time it is asked.
-fn promising() -> Magpie {
-    let mut replies = 0;
+/// The agent's answers in order, and a judge that says a reply owes more each time it is asked.
+fn promising(replies: Vec<Reply>) -> Magpie {
+    let mut replies = replies.into_iter();
     Magpie::answering(move |request| {
         if let Some((point, _)) = judged(request) {
             let answer = if point == "more_owed" { "owes" } else { "ok" };
@@ -218,9 +218,14 @@ fn promising() -> Magpie {
         if request.body["model"] != "test-model" || !sys(request).contains("How LINA works") {
             return says("{}");
         }
-        replies += 1;
-        says(&format!("Part {replies}. Give me a moment."))
+        replies.next().expect("no turn beyond the scripted ones")
     })
+}
+
+/// What the agent said to the person, in order.
+async fn spoken(db: &Database) -> Vec<String> {
+    let said = "SELECT content FROM talk.messages WHERE role = 'assistant' AND content <> '' ORDER BY message_id";
+    db_col(db, said).await
 }
 
 fn asked_for_more(m: &Magpie) -> Vec<Value> {
@@ -234,15 +239,22 @@ fn asked_for_more(m: &Magpie) -> Vec<Value> {
 
 #[tokio::test]
 async fn a_reply_that_promises_more_is_followed_by_the_rest_once() {
+    const REST: &str = "I am so sorry. She taught you to swim, and you told me how she laughed.";
     let db = alpha_db("talk_awaiting_rest");
     db_batch(&db, FEELING_LIVE).await;
-    let m = promising();
+    let m = promising(rs! {
+        says("Give me a moment."),
+        says(REST),
+        says("One more thing, in a moment."),
+        says("Call your brother tonight."),
+    });
     let core = Core::start(&db, &m);
     done(&say(&core, "My grandmother died this morning.").await);
     until("the rest of the reply", || async {
         (turns(&db).await == ["complete", "complete"]).then_some(())
     })
     .await;
+    assert_eq!(spoken(&db).await, ["Give me a moment.", REST]);
     let rest = m
         .requests()
         .iter()
@@ -251,7 +263,7 @@ async fn a_reply_that_promises_more_is_followed_by_the_rest_once() {
         .find(|told| told.contains("No new message"))
         .expect("the extra turn says why it runs");
     has! { &rest; "you would say more" };
-    // The extra turn promises more too and is not asked about: the next message finds one extra turn, not two.
+    // The judge would say the extra turn owes more too, but it is not asked: the next message finds one extra turn, not two.
     done(&say(&core, "Thank you.").await);
     until("the second pair of turns", || async {
         (turns(&db).await == ["complete"; 4]).then_some(())
@@ -260,10 +272,29 @@ async fn a_reply_that_promises_more_is_followed_by_the_rest_once() {
     assert_eq!(
         asked_for_more(&m),
         [
-            json!({"message": "My grandmother died this morning.", "reply": "Part 1. Give me a moment."}),
-            json!({"message": "Thank you.", "reply": "Part 3. Give me a moment."}),
+            json!({"message": "My grandmother died this morning.", "reply": "Give me a moment."}),
+            json!({"message": "Thank you.", "reply": "One more thing, in a moment."}),
         ]
     );
+}
+
+/// The turn after an unanswered message may stay silent; the one that owes the rest may not.
+#[tokio::test]
+async fn an_empty_answer_is_not_taken_for_the_rest() {
+    let db = alpha_db("talk_awaiting_rest_empty");
+    db_batch(&db, FEELING_LIVE).await;
+    let m = promising(rs! {
+        says("Give me a moment."),
+        Reply::Stream(vec![], Some(usage(500, 3))),
+        says("I am so sorry."),
+    });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "My grandmother died this morning.").await);
+    until("the rest of the reply", || async {
+        (turns(&db).await == ["complete", "complete"]).then_some(())
+    })
+    .await;
+    assert_eq!(spoken(&db).await, ["Give me a moment.", "I am so sorry."]);
 }
 
 #[tokio::test]
@@ -271,7 +302,7 @@ async fn no_reply_is_asked_for_more_while_world_is_off() {
     let db = alpha_db("talk_awaiting_rest_off");
     db_batch(&db, FEELING_LIVE).await;
     db_batch(&db, "SELECT world.set_enabled(false, now())").await;
-    let m = promising();
+    let m = promising(rs! { says("Give me a moment."), says("Give me a moment.") });
     let core = Core::start(&db, &m);
     done(&say(&core, "My grandmother died this morning.").await);
     done(&say(&core, "Thank you.").await);

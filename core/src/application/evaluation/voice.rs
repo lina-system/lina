@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::application::display_rule::{self, Reading};
 use crate::application::inner_layer::{LiveInner, StoredInner};
+use crate::application::inner_life::Refusals;
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
@@ -991,7 +992,7 @@ async fn make_agent(
     if let Reading::Refused(why) = within(
         limit,
         "the reading of the display rule",
-        display_rule::read(store, &services.model, id),
+        display_rule::read(store, &services.model, id, &mut Refusals::default()),
     )
     .await
     .unwrap_or_else(|why| Ok(Reading::Refused(why)))?
@@ -1370,7 +1371,7 @@ async fn ask(
             // The dropped turn still counts as running, and its conversation takes no other turn until it ends.
             services
                 .store
-                .shared(async |tx| Ok(tx.execute("SELECT talk.recover_turns()", &[]).await?))
+                .shared(async |tx| crate::talk::recover_turns(tx).await)
                 .await
                 .map_err(store::stored)?;
             return Err(why);

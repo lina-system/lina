@@ -1,10 +1,14 @@
 //! A quarrel is kept as relationship memory and nowhere in World (lina#179), and the sentence of the right panel comes
 //! from that memory alone.
 
+use super::extraction::wait_for;
+use super::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
 use lina_core::application::display_rule::Reading;
+use lina_core::application::inner_life::Refusals;
 use lina_core::application::relationship_line;
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
 use lina_core::store::{AgentId, Store};
 use serde_json::json;
@@ -14,6 +18,8 @@ use uuid::Uuid;
 const QUARREL: &str =
     "The person and the agent quarrelled over a skipped backup, and the person apologised for it.";
 const LINE: &str = "We sorted out that skipped backup together.";
+const NEW_LINE: &str = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+    SELECT 'a', slug, current_date, 'agent', 'They cook.' FROM memory.pages WHERE person = 'owner' AND agent_id = 'a'";
 
 /// Everything the World schema holds, as text.
 const WORLD: &str = "SELECT string_agg(query_to_xml(format('SELECT * FROM world.%I', table_name), true, false, '')::text, '')
@@ -71,6 +77,17 @@ async fn an_ended_quarrel_is_one_line_of_the_pairs_memory_and_none_of_world() {
     let o = owner(&db).await;
     let s = crate::store(&db, 1).await;
     quarrel(&o, &s).await;
+    // The sentence the server writes from it is memory as well.
+    ex!(
+        o,
+        "UPDATE world.agents SET persona = 'Ada is brief.' WHERE agent_id = 'a'"
+    );
+    ex!(o, "SELECT world.set_enabled(true, now())");
+    let model = gateway(&Magpie::start(vec![text(LINE)]));
+    let written =
+        relationship_line::write(&s, &model, &AgentId::new("a"), &mut Refusals::default()).await;
+    assert_eq!(written.unwrap(), Reading::Stored);
+    assert_eq!(sentences(&o).await, [LINE]);
     let kept: Vec<String> = rows! { o, "SELECT l.text FROM memory.lines AS l JOIN memory.pages AS p ON p.slug = l.page_slug
     WHERE p.person = 'owner' AND p.agent_id = 'a' AND l.state = 'current'" };
     assert_eq!(kept, [QUARREL]);
@@ -95,7 +112,12 @@ async fn the_relationship_sentence_rests_on_unchanged_relationship_memory_alone(
         text("We talk often."),
     ]);
     let model = gateway(&mock);
-    let write = async || relationship_line::write(&s, &model, &a).await.unwrap();
+    let mut refusals = Refusals::default();
+    let mut write = async || {
+        relationship_line::write(&s, &model, &a, &mut refusals)
+            .await
+            .unwrap()
+    };
     let shown = async || sc!(&s, "a", |tx| relationship_line::current(tx).await);
 
     ex!(o, "SELECT world.set_enabled(true, now())");
@@ -123,4 +145,188 @@ async fn the_relationship_sentence_rests_on_unchanged_relationship_memory_alone(
     assert_eq!(shown().await, None);
     assert_eq!(write().await, Reading::Stored);
     assert_eq!(shown().await.as_deref(), Some("We talk often."));
+
+    // With World off the core's fixed sentence stands, and the agent's own is back with World.
+    ex!(o, "SELECT world.set_enabled(false, now())");
+    assert_eq!(shown().await, None);
+    ex!(o, "SELECT world.set_enabled(true, now())");
+    assert_eq!(shown().await.as_deref(), Some("We talk often."));
+}
+
+/// The stored sentences, whether or not a read would show them.
+async fn sentences(o: &Client) -> Vec<String> {
+    rows! { o, "SELECT line FROM memory.relationship_lines" }
+}
+
+/// The person tells agent `a` to forget the one line of their relationship memory.
+async fn forget_the_line(o: &Client, s: &Store) {
+    let line: i64 = q1!(
+        o,
+        "SELECT line_id FROM memory.lines WHERE text = $1",
+        QUARREL
+    );
+    let conv: Uuid = q1!(
+        o,
+        "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'a'"
+    );
+    let order = format!("Forget line:{line}");
+    let (turn, _, _) = insert_turn_msg(o, conv, "a", "running", "order", None, &order).await;
+    let a = AgentId::new("a");
+    forget::run(s, None, &a, turn, &[TargetRef::Line(line)], Scope::Item)
+        .await
+        .unwrap();
+}
+
+async fn ready(name: &str) -> (crate::support::Database, Client, Store) {
+    let db = db_init(name, &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 4).await;
+    ex!(
+        o,
+        "UPDATE world.agents SET persona = 'Ada is brief.' WHERE agent_id = 'a'"
+    );
+    ex!(o, "SELECT world.set_enabled(true, now())");
+    quarrel(&o, &s).await;
+    (db, o, s)
+}
+
+#[tokio::test]
+async fn every_change_of_the_relationship_memory_erases_the_sentence_written_from_it() {
+    let (_db, o, s) = ready("relationship_erased").await;
+    let changes = [
+        "UPDATE memory.lines SET text = text || ' It ended well.'",
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'corrected'",
+        "UPDATE memory.lines SET state = 'current', ended_at = NULL, end_reason = NULL",
+        "UPDATE memory.pages SET compiled_truth = 'They plan trips.' WHERE person = 'owner' AND agent_id = 'a'",
+        NEW_LINE,
+        "DELETE FROM memory.lines WHERE text = 'They cook.'",
+        "DELETE FROM memory.pages WHERE person = 'owner' AND agent_id = 'a'",
+    ];
+    for change in changes {
+        sc!(&s, "a", |tx| {
+            tx.execute(
+                "SELECT memory.set_relationship_line($1, repeat('0', 64))",
+                &[&LINE],
+            )
+            .await?;
+            Ok(())
+        });
+        assert_eq!(sentences(&o).await, [LINE], "before {change}");
+        // Marking a line as used changes nothing the sentence rests on.
+        ex!(o, "UPDATE memory.lines SET use_state = 'read'");
+        assert_eq!(sentences(&o).await, [LINE], "before {change}");
+        ex!(o, change);
+        assert_eq!(sentences(&o).await, [""; 0], "after {change}");
+    }
+}
+
+#[tokio::test]
+async fn forgetting_the_only_line_leaves_no_sentence_stored() {
+    let (_db, o, s) = ready("relationship_forgotten").await;
+    let model = gateway(&Magpie::start(vec![text(LINE)]));
+    let (a, mut refusals) = (AgentId::new("a"), Refusals::default());
+    let mut write = async || {
+        relationship_line::write(&s, &model, &a, &mut refusals)
+            .await
+            .unwrap()
+    };
+    assert_eq!(write().await, Reading::Stored);
+    assert_eq!(sentences(&o).await, [LINE]);
+    forget_the_line(&o, &s).await;
+    assert_eq!(sentences(&o).await, [""; 0]);
+    assert_eq!(write().await, Reading::NotDue, "nothing is left to say");
+}
+
+#[tokio::test]
+async fn a_sentence_is_not_stored_when_its_memory_is_forgotten_while_the_model_writes_it() {
+    let (db, o, s) = ready("relationship_race").await;
+    let (asked, mut was_asked) = tokio::sync::mpsc::unbounded_channel();
+    let (go, may_answer) = std::sync::mpsc::channel::<()>();
+    let mock = Magpie::answering(move |_| {
+        asked.send(()).unwrap();
+        may_answer.recv().unwrap();
+        text(LINE)
+    });
+    let model = gateway(&mock);
+    let (a, mut refusals) = (AgentId::new("a"), Refusals::default());
+
+    // A forget that has not committed yet: the write neither waits for it nor stores the sentence.
+    let mut other = owner(&db).await;
+    let open = other.transaction().await.unwrap();
+    let (written, ()) = tokio::join!(
+        relationship_line::write(&s, &model, &a, &mut refusals),
+        async {
+            was_asked.recv().await.unwrap();
+            open.execute("DELETE FROM memory.lines WHERE text = $1", &[&QUARREL])
+                .await
+                .unwrap();
+            go.send(()).unwrap();
+        }
+    );
+    assert!(matches!(written.unwrap(), Reading::Refused(_)));
+    open.rollback().await.unwrap();
+    assert_eq!(sentences(&o).await, [""; 0]);
+
+    // One that has.
+    let (written, ()) = tokio::join!(
+        relationship_line::write(&s, &model, &a, &mut refusals),
+        async {
+            was_asked.recv().await.unwrap();
+            forget_the_line(&o, &s).await;
+            go.send(()).unwrap();
+        }
+    );
+    assert!(matches!(written.unwrap(), Reading::Refused(_)));
+    assert_eq!(sentences(&o).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_sentence_is_not_stored_while_a_new_line_is_being_added() {
+    let (db, o, s) = ready("relationship_adding").await;
+    let model = gateway(&Magpie::start(vec![text(LINE)]));
+    let mut other = owner(&db).await;
+    let open = other.transaction().await.unwrap();
+    open.execute(NEW_LINE, &[]).await.unwrap();
+    let written =
+        relationship_line::write(&s, &model, &AgentId::new("a"), &mut Refusals::default())
+            .await
+            .unwrap();
+    assert!(matches!(written, Reading::Refused(_)), "{written:?}");
+    open.commit().await.unwrap();
+    assert_eq!(sentences(&o).await, [""; 0]);
+}
+
+#[tokio::test]
+async fn a_line_added_while_the_sentence_is_being_stored_erases_it() {
+    let (db, o, s) = ready("relationship_added").await;
+    let other = owner(&db).await;
+    let (held, is_held) = tokio::sync::oneshot::channel();
+    let store = async {
+        sc!(&s, "a", |tx| {
+            let hold: bool = tx
+                .query_one("SELECT memory.hold_relationship_memory()", &[])
+                .await?
+                .get(0);
+            assert!(hold);
+            tx.execute(
+                "SELECT memory.set_relationship_line($1, repeat('0', 64))",
+                &[&LINE],
+            )
+            .await?;
+            held.send(()).unwrap();
+            wait_for(
+                &o,
+                "SELECT EXISTS (SELECT FROM pg_stat_activity
+                 WHERE datname = current_database() AND wait_event_type = 'Lock')",
+            )
+            .await;
+            Ok(())
+        });
+    };
+    let add = async {
+        is_held.await.unwrap();
+        ex!(other, NEW_LINE);
+    };
+    tokio::join!(store, add);
+    assert_eq!(sentences(&o).await, [""; 0]);
 }

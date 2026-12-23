@@ -3,6 +3,7 @@
 
 use serde::Deserialize;
 
+use crate::application::inner_life::Refusals;
 use crate::memory::{briefing, refine};
 use crate::model::{Magpie, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError};
@@ -48,10 +49,11 @@ struct FixedRule {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
-    /// World is off, the agent has no persona or model, or neither text changed since the last reading.
+    /// World is off, the agent has no persona or model, nothing changed since the last reading, or the answers to this
+    /// same input were refused too often.
     NotDue,
     Stored,
-    /// Nothing was stored; the next pass asks again.
+    /// Nothing was stored; a later pass asks again.
     Refused(String),
 }
 
@@ -118,10 +120,18 @@ fn effective(raw: &str, input: &Input) -> Result<(DisplayRule, Option<MoodStreng
 }
 
 /// Reads `agent`'s display rule again when its persona or its own fixed rules changed since the last reading.
-pub async fn read(store: &Store, model: &Magpie, agent: &AgentId) -> Result<Reading, StoreError> {
+pub async fn read(
+    store: &Store,
+    model: &Magpie,
+    agent: &AgentId,
+    refusals: &mut Refusals,
+) -> Result<Reading, StoreError> {
     let Some(asked) = input(store, agent).await? else {
         return Ok(Reading::NotDue);
     };
+    if refusals.spent(agent, &asked.source.model, &asked.digest) {
+        return Ok(Reading::NotDue);
+    }
     let answer = model
         .complete(Request {
             purpose: Purpose::Person { agent },
@@ -138,7 +148,10 @@ pub async fn read(store: &Store, model: &Magpie, agent: &AgentId) -> Result<Read
     };
     let (rule, cap) = match effective(&text, &asked) {
         Ok(read) => read,
-        Err(reason) => return Ok(Reading::Refused(reason)),
+        Err(reason) => {
+            refusals.count(agent, &asked.source.model, &asked.digest);
+            return Ok(Reading::Refused(reason));
+        }
     };
     // The persona or a rule may have changed while the model answered.
     match input(store, agent).await? {

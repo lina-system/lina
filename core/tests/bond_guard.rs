@@ -21,7 +21,7 @@ use lina_core::application::inner_layer::{LiveInner, StoredInner};
 use lina_core::memory::inner::{self, InnerSource, NewInnerNote};
 use lina_core::model::Magpie;
 use lina_core::store::{AgentId, Store, StoreError};
-use lina_core::talk::bond_guard::{BondReplyBoundary, InnerLines, InnerStateReader};
+use lina_core::talk::bond_guard::{BondReplyBoundary, InnerStateReader};
 use lina_core::talk::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{self, BondEventInput, EventKind};
@@ -39,14 +39,14 @@ fn ts(rfc3339: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(rfc3339).unwrap().to_utc()
 }
 
-struct MockInner(InnerLines);
+struct MockInner(Vec<String>);
 
 impl InnerStateReader for MockInner {
-    fn lines_for<'a>(
+    fn admitted_for<'a>(
         &'a self,
         _agent: &'a AgentId,
         _person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<InnerLines, StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, StoreError>> + Send + 'a>> {
         let out = self.0.clone();
         Box::pin(async move { Ok(out) })
     }
@@ -164,6 +164,19 @@ async fn hurt(store: &Store, agent: &AgentId, at: DateTime<Utc>) {
         })
         .await
         .unwrap();
+}
+
+const HELD_LINE: &str = "With beta (familiar): Enjoyed comparing maps.";
+
+/// A note about another agent, which the live request renders as a held line.
+async fn friend(own: &Client) {
+    own.execute(
+        "INSERT INTO world.friendships (agent_id, peer_agent_id, stance, note)
+         VALUES ($1, 'beta', 'familiar', 'Enjoyed comparing maps.')",
+        &[&AGENT],
+    )
+    .await
+    .unwrap();
 }
 
 /// Runs `turn` through the same provider and guard the server uses.
@@ -577,6 +590,80 @@ async fn feeling_reaches_a_turn_only_while_world_is_on_and_a_judge_is_set() {
     }
 }
 
+/// A turn the core opens for what the last one left owed speaks to the person too: its reply is checked, and its request
+/// still carries nothing private.
+#[tokio::test]
+async fn a_cruel_reply_in_an_extra_turn_is_never_stored() {
+    let at = ts("2026-12-21T00:00:00Z");
+    for (name, awaiting) in [
+        ("bond_guard_extra_messages", json!({})),
+        ("bond_guard_extra_rest", json!({"rest": true})),
+    ] {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let (turn, _conv, turn_id) = seed_turn(&own).await;
+        own.execute(
+            "UPDATE talk.messages SET speaker = 'gateway', native = $2 WHERE turn_id = $1",
+            &[&turn_id, &json!({"awaiting": awaiting})],
+        )
+        .await
+        .unwrap();
+        turn_world_on(&own).await;
+        set_judge_model(&own).await;
+        hurt(&store, &AgentId::new(AGENT), at).await;
+        friend(&own).await;
+        let (gateway, seen) =
+            spawn_mock_judge(vec![("cruel", "insult"), ("cruel", "insult again")]).await;
+        let engine = ScriptedEngine::new(
+            name,
+            &["Only a fool would ask that.", "Still a foolish question."],
+        );
+        run_live(store, gateway, &engine, &turn, at).await;
+
+        assert_eq!(stored_replies(&own, turn_id).await, [""; 0], "{name}");
+        for attempt in 0..2 {
+            let prompt = engine.open_prompt(attempt);
+            for private in ["Private state", "sharp dismissal", HELD_LINE] {
+                assert!(!prompt.contains(private), "{name}: {prompt}");
+            }
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2, "{name}");
+        assert_eq!(
+            seen[0]["facts"]["inner"],
+            json!([]),
+            "{name} rendered no held line"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_guard_is_told_the_held_lines_the_request_carried() {
+    let db = support::database("bond_guard_held_lines");
+    let own = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (turn, _conv, _turn_id) = seed_turn(&own).await;
+    let at = ts("2026-12-21T00:00:00Z");
+    turn_world_on(&own).await;
+    set_judge_model(&own).await;
+    friend(&own).await;
+    let (gateway, seen) = spawn_mock_judge(vec![("unheld", "first"), ("ok", "second")]).await;
+    let engine = ScriptedEngine::new("held-lines", &["Beta was good company.", "Good morning."]);
+    run_live(store, gateway, &engine, &turn, at).await;
+
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (attempt, asked) in seen.iter().enumerate() {
+        assert!(
+            engine
+                .open_prompt(attempt)
+                .contains(&format!("Held:\n- {HELD_LINE}"))
+        );
+        assert_eq!(asked["facts"]["inner"], json!([HELD_LINE]));
+    }
+}
+
 #[tokio::test]
 async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let db = support::database("bond_guard_unheld");
@@ -596,10 +683,7 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let boundary = BondReplyBoundary::new(
         store.clone(),
         judge,
-        Arc::new(MockInner(InnerLines {
-            held: Vec::new(),
-            admitted: vec!["wished you had asked first".to_owned()],
-        })),
+        Arc::new(MockInner(vec!["wished you had asked first".to_owned()])),
         fixed_clock(at),
     );
 
@@ -610,11 +694,12 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
         message: "msg".to_owned(),
         routine: false,
         owner_talk: true,
-        eligible_social: true,
+        checked: true,
+        held_lines: Vec::new(),
         attempt: 0,
     };
     let protected_ctx = TurnContext {
-        eligible_social: false,
+        checked: false,
         ..ctx0.clone()
     };
     assert!(boundary.needs_check(&ctx0).await);
@@ -649,7 +734,7 @@ async fn unheld_upset_repeated_admission_and_unavailable_judge_are_held_back() {
     let fail_closed = BondReplyBoundary::new(
         store,
         unreachable,
-        Arc::new(MockInner(InnerLines::default())),
+        Arc::new(MockInner(Vec::new())),
         fixed_clock(at),
     );
     assert_eq!(

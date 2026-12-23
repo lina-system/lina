@@ -4,6 +4,7 @@
 use std::time::SystemTime;
 
 use lina_core::application::display_rule::{self, Reading};
+use lina_core::application::inner_life::{self, Refusals};
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
@@ -109,7 +110,15 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
         answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
     ]);
     let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
-    let read = async |agent: &AgentId| display_rule::read(&store, &gateway, agent).await.unwrap();
+    let mut refusals = Refusals::default();
+    let mut read = async |agent: &AgentId| {
+        display_rule::read(&store, &gateway, agent, &mut refusals)
+            .await
+            .unwrap()
+    };
+    let rendered = async |agent: &AgentId| {
+        bonds::render_bond_state(&state(&store, agent).await, None, false, false, false).unwrap()
+    };
 
     assert_eq!(read(&mina).await, Reading::NotDue, "World is off");
     owner
@@ -118,6 +127,11 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
         .unwrap();
     assert_eq!(read(&mina).await, Reading::Stored);
     assert_eq!(read(&noa).await, Reading::Stored);
+    let (dry_text, warm_text) = (rendered(&mina).await, rendered(&noa).await);
+    assert!(dry_text.contains("Usually reveals little of a held feeling."));
+    assert!(dry_text.contains("turning back to work") && dry_text.contains(slip));
+    assert!(warm_text.contains("Usually reveals much of a held feeling."));
+    assert!(warm_text.contains("showing it directly") && !warm_text.contains("Slip pattern"));
     let (dry, warm) = (state(&store, &mina).await, state(&store, &noa).await);
     let (dry, warm) = (dry.display_rule.unwrap(), warm.display_rule.unwrap());
     assert_eq!(
@@ -177,6 +191,9 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     };
     assert_eq!(hurt(&mina, "capped").await, Some(MoodStrength::Mild));
     assert_eq!(hurt(&noa, "uncapped").await, Some(MoodStrength::Strong));
+    let under_rule = rendered(&mina).await;
+    assert!(under_rule.contains("Usually reveals much of a held feeling."));
+    assert!(under_rule.contains("How much of the current feeling shows: noticeably."));
 
     rule(
         &store,
@@ -189,6 +206,11 @@ async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
     .await;
     assert_eq!(read(&mina).await, Reading::Stored);
     assert_eq!(state(&store, &mina).await.display_rule.unwrap(), dry);
+    // The same mild hurt shows less once the rule is gone.
+    let without_rule = rendered(&mina).await;
+    assert!(without_rule.contains("Current feeling is mildly hurt."));
+    assert!(without_rule.contains("Usually reveals little of a held feeling."));
+    assert!(without_rule.contains("How much of the current feeling shows: barely."));
     assert_eq!(magpie.requests().len(), 4);
 }
 
@@ -213,13 +235,102 @@ async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_ask
         answer("low", &["deny"], None, Value::Null),
     ]);
     let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let mut refusals = Refusals::default();
     for _ in 0..2 {
-        let read = display_rule::read(&store, &gateway, &mina).await.unwrap();
+        let read = display_rule::read(&store, &gateway, &mina, &mut refusals)
+            .await
+            .unwrap();
         assert!(matches!(read, Reading::Refused(_)), "{read:?}");
         assert_eq!(state(&store, &mina).await.display_rule, None);
     }
-    let read = display_rule::read(&store, &gateway, &mina).await.unwrap();
+    let read = display_rule::read(&store, &gateway, &mina, &mut refusals)
+        .await
+        .unwrap();
     assert_eq!(read, Reading::Stored);
     let rule = state(&store, &mina).await.display_rule.unwrap();
     assert_eq!(rule.covers, [CoverWay::Deny]);
+}
+
+#[tokio::test]
+async fn one_input_is_asked_three_times_when_its_answers_are_refused() {
+    let (db, owner) = open_owner("display_rule_spent").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", DRY).await;
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    let mina = AgentId::new("mina");
+    let magpie = Magpie::answering(|_| answer("low", &[], Some("Mina gets terse."), Value::Null));
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let nobody = Gateway::new("http://127.0.0.1:9/v1", "test-key").unwrap();
+    let mut refusals = Refusals::default();
+
+    let mut read = async |gateway: &Gateway| {
+        display_rule::read(&store, gateway, &mina, &mut refusals)
+            .await
+            .unwrap()
+    };
+
+    // A model that gives no answer was not refused one.
+    for _ in 0..4 {
+        assert!(matches!(read(&nobody).await, Reading::Refused(_)));
+    }
+    for _ in 0..3 {
+        assert!(matches!(read(&gateway).await, Reading::Refused(_)));
+    }
+    assert_eq!(read(&gateway).await, Reading::NotDue);
+    assert_eq!(magpie.requests().len(), 3);
+
+    // A changed persona is a new input, with asks of its own.
+    owner
+        .execute(
+            "UPDATE world.agents SET persona = persona || ' Mina likes tea.'",
+            &[],
+        )
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        assert!(matches!(read(&gateway).await, Reading::Refused(_)));
+    }
+    assert_eq!(read(&gateway).await, Reading::NotDue);
+    assert_eq!(magpie.requests().len(), 6);
+
+    // A restart starts the count again.
+    let again = display_rule::read(&store, &gateway, &mina, &mut Refusals::default()).await;
+    assert!(matches!(again.unwrap(), Reading::Refused(_)));
+    assert_eq!(magpie.requests().len(), 7);
+}
+
+#[tokio::test]
+async fn an_error_of_the_store_for_one_agent_leaves_the_others_their_reading() {
+    const READ: &str = "SELECT count(*) FROM world.agents WHERE display_rule_digest IS NOT NULL";
+    let (db, owner) = open_owner("display_rule_pass").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", DRY).await;
+    seed(&owner, "noa", WARM).await;
+    // Whichever agent the pass comes to first cannot store its reading.
+    owner
+        .batch_execute(
+            "SELECT world.set_enabled(true, now());
+             CREATE SEQUENCE public.stored;
+             GRANT USAGE ON SEQUENCE public.stored TO PUBLIC;
+             CREATE FUNCTION public.fail_first() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+                 IF nextval('public.stored') = 1 THEN RAISE EXCEPTION 'no room'; END IF; RETURN NEW; END $$;
+             CREATE TRIGGER fail_first BEFORE UPDATE OF display_rule_digest ON world.agents
+                 FOR EACH ROW EXECUTE FUNCTION public.fail_first();",
+        )
+        .await
+        .unwrap();
+    let magpie = Magpie::answering(|_| answer("low", &["deny"], None, Value::Null));
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let mut refusals = Refusals::default();
+    inner_life::pass(&store, &gateway, &mut refusals)
+        .await
+        .unwrap();
+    assert_eq!(count_of(&owner, READ, &[]).await, 1);
+    inner_life::pass(&store, &gateway, &mut refusals)
+        .await
+        .unwrap();
+    assert_eq!(count_of(&owner, READ, &[]).await, 2);
 }
