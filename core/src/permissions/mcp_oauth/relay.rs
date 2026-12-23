@@ -365,7 +365,30 @@ impl OAuthRelay {
             let validated = check_oauth_endpoint(&upstream_url, endpoint, self.resolver.as_ref())
                 .await
                 .map_err(|_| invalid())?;
-            let registration=pinned_client(&validated).map_err(|_|invalid())?.post(validated.url).json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"})).send().await.and_then(|r|r.error_for_status()).map_err(|_|invalid())?.json::<Value>().await.map_err(|_|invalid())?;
+            let reply = pinned_client(&validated)
+                .map_err(|_| invalid())?
+                .post(validated.url)
+                .json(&serde_json::json!({"redirect_uris":[redirect_uri],"token_endpoint_auth_method":"none"}))
+                .send()
+                .await
+                .map_err(|_| invalid())?;
+            // The provider answered and took no client for this address; another address may still work.
+            if reply.status().is_client_error() {
+                return Err(RelayError::bad_request(
+                    "registration_refused",
+                    if redirect_mode == RedirectMode::Server {
+                        "The provider refused this core's sign-in address. Sign in again to use another address."
+                    } else {
+                        "The provider refused this sign-in address."
+                    },
+                ));
+            }
+            let registration = reply
+                .error_for_status()
+                .map_err(|_| invalid())?
+                .json::<Value>()
+                .await
+                .map_err(|_| invalid())?;
             provider["client_id"] = registration["client_id"].clone();
         }
         let client_id = provider["client_id"]

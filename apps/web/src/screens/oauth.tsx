@@ -60,7 +60,7 @@ export function OAuthForm({ source, agents }: Props) {
     const redirect_mode = !pending ? refused === key ? "loopback_ip" : undefined : pending.redirect_mode === "server" ? "loopback_ip" : pending.redirect_mode === "loopback_ip" ? "loopback_localhost" : "deep_link";
     const result = await source.startOAuth({ ...input, redirect_mode });
     if (!result.ok) {
-      if (!redirect_mode && result.status === 400) setRefused(key);
+      if (!redirect_mode && result.code === "registration_refused") setRefused(key);
       return setError(result.detail || W.writeFailed);
     }
     const url = new URL(result.data.authorize_url);

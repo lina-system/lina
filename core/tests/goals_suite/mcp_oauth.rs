@@ -12,7 +12,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicUsize, Ordering},
+    atomic::{AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 use tokio::{
@@ -257,6 +257,8 @@ struct Provider {
     asked: Arc<Notify>,
     /// A test that locks this holds back the answer to a token request.
     held: Arc<tokio::sync::Mutex<()>>,
+    /// The status a registration of an address other than a loopback one gets, 0 to accept it.
+    refuses: Arc<AtomicU16>,
 }
 
 impl Provider {
@@ -274,6 +276,7 @@ impl Provider {
         let mut own = endpoints.clone();
         own["client_id"] = "own".into();
         let (registered, tokens) = (asked.registered.clone(), asked.clone());
+        let refuses = asked.refuses.clone();
         let mock = Router::new()
             .route(
                 "/metadata",
@@ -286,7 +289,15 @@ impl Provider {
                         .lock()
                         .unwrap()
                         .push(body["redirect_uris"].clone());
-                    Json(json!({"client_id":"mail"}))
+                    let address = body["redirect_uris"][0].as_str().unwrap();
+                    let status = match refuses.load(Ordering::SeqCst) {
+                        status if status > 0 && !address.starts_with("http://") => status,
+                        _ => 200,
+                    };
+                    (
+                        StatusCode::from_u16(status).unwrap(),
+                        Json(json!({"client_id":"mail"})),
+                    )
                 }),
             )
             .route(
@@ -639,6 +650,31 @@ async fn each_redirect_mode_registers_its_own_address() {
         let expected = (route == "mail").then(|| json!([address]));
         assert_eq!(registered, expected, "{named}");
     }
+}
+
+#[tokio::test]
+async fn a_provider_that_refuses_the_callback_page_is_told_apart_from_a_wrong_setting() {
+    let (db, dir) = signing_in("mcp_refused_page");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    let start = async |mode: Option<&str>| {
+        let mut body = json!({"agent":"alpha","route":"mail"});
+        if let Some(mode) = mode {
+            body["redirect_mode"] = mode.into();
+        }
+        let path = "/oauth/flows";
+        api_req(Method::POST, &core, path, Some(TOKEN), Some(OWNER_ADDRESS))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    };
+    for (status, code) in [(400, "registration_refused"), (500, "invalid_config")] {
+        provider.refuses.store(status, Ordering::SeqCst);
+        assert_eq!(refusal(start(None).await).await, (400, code.into()));
+    }
+    assert_eq!(start(Some("loopback_ip")).await.status(), StatusCode::OK);
 }
 
 /// The core runs in this process, so the test moves its clock past the ten minutes.
