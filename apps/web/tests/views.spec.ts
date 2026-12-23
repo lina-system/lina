@@ -118,6 +118,14 @@ test.describe("a comparison over HTTP", () => {
       return Math.max(outer.left - inner.left, inner.right - outer.right, outer.top - inner.top, inner.bottom - outer.bottom);
     }));
     expect(Math.max(...spill)).toBeLessThanOrEqual(0);
+    // A point outside a rounded corner does not hit the chip, so each line's ends must.
+    const cut = await chips.evaluateAll((all) => all.flatMap((chip) => {
+      chip.scrollIntoView({ block: "center" });
+      const text = document.createRange();
+      text.selectNodeContents(chip);
+      return [...text.getClientRects()].flatMap((line) => [line.left + 1, line.right - 1].flatMap((x) => [line.top + 1, line.bottom - 1].map((y) => document.elementFromPoint(x, y) === chip)));
+    }).filter((inside) => !inside).length);
+    expect(cut).toBe(0);
   });
 
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
