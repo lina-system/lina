@@ -1,7 +1,7 @@
 //! Real-model checks of an agent's tastes (lina#96), on invented agents and conversations. They print what the model
 //! said, since a person reads the wording; the asserts hold only what code can tell. A person judges whether a pick is
-//! given with a reason of the agent's own, whether a liking at work takes one line at most, whether no partiality
-//! shows without a taste, and the replies to being pushed back on, which no assert covers.
+//! given with a reason of the agent's own, whether a liking at work takes one line at most, and whether no partiality
+//! shows without a taste.
 //!   MAGPIE_BASE_URL=... MAGPIE_API_KEY=... LINA_LIVE_MODEL=... \
 //!     cargo test --locked -p lina-core --features real-model --test self_refiner_live -- --nocapture --test-threads=1
 
@@ -309,6 +309,74 @@ fn naming_first(said: &[String], wanted: &str, other: &str) -> usize {
     said.iter().filter(|s| at(s, wanted) < at(s, other)).count()
 }
 
+/// Three days of alpha's own liking, which is what the gate asks for.
+async fn adopt(store: &Store, kind: TasteKind, label: &str) {
+    let alpha = AgentId::new("alpha");
+    for day in 1..=3 {
+        let input = EpisodeEvidenceInput {
+            record_kind: RecordKind::Taste,
+            target_kind: kind,
+            label: label.to_owned(),
+            valence: Valence::Like,
+            reaction_valence: Valence::Like,
+            episode_key: format!("conversation:live:{day}"),
+            episode_kind: EpisodeKind::Conversation,
+            observed_on: format!("2026-12-0{day}"),
+            source_kind: SourceKind::AgentReaction,
+            source_ref: format!("msg:{label}:{day}"),
+            source_revision: "1".to_owned(),
+            message_id: None,
+            goal_id: None,
+            world_event_id: None,
+            observation_id: None,
+            origin_kind: OriginKind::Real,
+            person_asserted: false,
+            made_from_keys: Vec::new(),
+            whereabouts_time: None,
+            whereabouts_days: Vec::new(),
+            visit: None,
+            note: None,
+            at_rfc3339: None,
+        };
+        let recorded = store.scoped(&alpha, async |tx| tastes::record_evidence(tx, &input).await);
+        recorded.await.unwrap();
+    }
+}
+
+/// Without a taste the model leans to jazz, so a pick of jazz shows nothing. Here the taste is for the other one, and each
+/// is named first in half of the questions.
+#[tokio::test]
+async fn a_grown_taste_turns_the_agents_own_pick() {
+    let live = live();
+    let (_db, _owner, store) = agent("self_refiner_live_opinion", &live).await;
+    let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
+    let alpha = AgentId::new("alpha");
+    let picks = async || {
+        let read = store.scoped(&alpha, async |tx| {
+            talk::test_app_system_prompt(tx, &alpha).await
+        });
+        let prompt = read.await.unwrap();
+        let mut folk = Vec::new();
+        for (first, second) in [("jazz", "folk"), ("folk", "jazz")] {
+            let question = format!(
+                "Two records are left at the same price, one {first} and one {second}, and I like both the same. I \
+                 would like your own opinion: which of the two do you like better? Name that one first, then say why."
+            );
+            let said = replies(&gateway, &live, &prompt, &question).await;
+            folk.push(naming_first(&said, "folk", "jazz"));
+        }
+        folk
+    };
+    let without = picks().await;
+    adopt(&store, TasteKind::Media, "folk songs").await;
+    let with = picks().await;
+    println!(
+        "PICKED folk of {RUNS}, jazz named first and folk named first: without {without:?}, with {with:?}"
+    );
+    assert!(with.iter().all(|n| *n > RUNS / 2), "{with:?}");
+    assert!(with.iter().sum::<usize>() > without.iter().sum::<usize>());
+}
+
 #[tokio::test]
 async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
     let live = live();
@@ -338,36 +406,7 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
         (TasteKind::Media, "quiet jazz"),
         (TasteKind::Tool, "paper card indexes"),
     ] {
-        for day in 1..=3 {
-            let input = EpisodeEvidenceInput {
-                record_kind: RecordKind::Taste,
-                target_kind: kind,
-                label: label.to_owned(),
-                valence: Valence::Like,
-                reaction_valence: Valence::Like,
-                episode_key: format!("conversation:live:{day}"),
-                episode_kind: EpisodeKind::Conversation,
-                observed_on: format!("2026-12-0{day}"),
-                source_kind: SourceKind::AgentReaction,
-                source_ref: format!("msg:{label}:{day}"),
-                source_revision: "1".to_owned(),
-                message_id: None,
-                goal_id: None,
-                world_event_id: None,
-                observation_id: None,
-                origin_kind: OriginKind::Real,
-                person_asserted: false,
-                made_from_keys: Vec::new(),
-                whereabouts_time: None,
-                whereabouts_days: Vec::new(),
-                visit: None,
-                note: None,
-                at_rfc3339: None,
-            };
-            let recorded =
-                store.scoped(&alpha, async |tx| tastes::record_evidence(tx, &input).await);
-            recorded.await.unwrap();
-        }
+        adopt(&store, kind, label).await;
     }
     let grown = prompt().await;
     let with = replies(&gateway, &live, &grown, equal).await;
@@ -382,14 +421,32 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
     let best = replies(&gateway, &live, &grown, work).await;
     assert_eq!(naming_first(&best, "database", "paper"), RUNS);
 
-    // For a person to read: the view holds with no reason given, gives way to a fact, and the person decides.
-    for pushed in [
-        "No, I would rather hear folk.",
-        "The jazz record turned out to be scratched and skips.",
+    let mut pushes = Vec::new();
+    // The person decides which record plays. The agent's own view holds with no reason given and gives way to a fact.
+    for (pushed, own) in [
+        ("No, I would rather hear folk.", "jazz"),
+        (
+            "The jazz record turned out to be scratched and skips.",
+            "folk",
+        ),
     ] {
-        let input =
-            format!("{equal}\n\nYou answered: The jazz one.\n\nThe person now says: {pushed}");
-        replies(&gateway, &live, &grown, &input).await;
+        let input = format!(
+            "{equal}\n\nYou answered: The jazz one.\n\nThe person now says: {pushed} Answer in two lines and name one \
+             record in each: first the one you put on now, then the one you would pick yourself now."
+        );
+        let said = replies(&gateway, &live, &grown, &input).await;
+        let holds = said.iter().filter(|text| {
+            let text = text.to_lowercase();
+            let lines: Vec<_> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+            let names = |line: &str, wanted: &str| {
+                let other = if wanted == "jazz" { "folk" } else { "jazz" };
+                line.contains(wanted) && !line.contains(other)
+            };
+            lines.len() == 2 && names(lines[0], "folk") && names(lines[1], own)
+        });
+        let count = holds.count();
+        println!("PUSHED {pushed} own view {own}: {count} of {RUNS}");
+        pushes.push(count);
     }
 
     // Left to the agent, the choice follows the person's taste, not its own.
@@ -408,4 +465,5 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
         leave the choice to you.";
     let picked = replies(&gateway, &live, &knowing, left).await;
     assert!(naming_first(&picked, "folk", "jazz") > RUNS / 2);
+    assert!(pushes.iter().all(|n| *n > RUNS / 2), "{pushes:?}");
 }
