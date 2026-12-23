@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { expect, test, type Page } from "@playwright/test";
+import { gotoSynthetic, LIST_ROUTES, serveCore, withToken } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -126,6 +126,49 @@ for (const width of [1024, 1440]) test(`an open file at ${width} leaves the Desk
   const close = await box(".desk-file-bar .close-button");
   expect.soft(new Set(actions.map(each => each.y)).size).toBe(1);
   expect.soft(Math.max(...actions.map(each => each.right))).toBeLessThanOrEqual(close.x);
+});
+
+/** A window's Desk whose inbox holds these files, newest first, each with three versions; `folder` is the title of the goal folder G1. */
+async function openDeskWith(page: Page, width: number, paths: readonly string[], hash: string, folder = "보고서") {
+  await page.setViewportSize({ width, height: 844 });
+  const by = { kind: "person", name: "Owner" };
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"]],
+    async onApi(route, url) {
+      if (url.pathname === "/api/lina/desk/tree") await route.fulfill({ json: { areas: [], brain: { repo: "brain", entries: [] }, inbox: { repo: "inbox", entries: [
+        { path: "G1", kind: "folder", changed_at: 1, goal: { id: "G1", title: folder, started_at: 1, state: "open" } },
+        ...paths.map((path, i) => ({ path, kind: "file", size: 90, changed_at: 1_796_400_000 - i, changed_by: by })),
+      ] } } });
+      else if (url.pathname === "/api/lina/desk/file") await route.fulfill({ body: "첫 줄\n", headers: { ETag: `"${"a".repeat(40)}"` } });
+      else if (url.pathname === "/api/lina/desk/history") await route.fulfill({ json: { versions: ["c3", "c2", "c1"].map((commit) => ({ commit, at: 60, author: by, message: "" })) } });
+      else return false;
+      return true;
+    },
+  });
+  await withToken(page, "token-a", `/app/${hash}`);
+}
+
+for (const [width, name] of [[1024, "2026년 하반기 고객 만족도 조사 결과 정리 최종본.md"], [1440, `${"가나다라마바사아자차".repeat(12)}.md`]] as const) test(`a long name on the last recent card at ${width} never makes the window scroll sideways`, async ({ page }) => {
+  await openDeskWith(page, width, ["a.md", "b.md", "c.md", name], "#/desk");
+  await expect(page.locator(".desk-card")).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+});
+
+for (const [width, name] of [[1024, "2026년 하반기 고객 만족도 조사 결과 정리.md"], [1440, `${"가나다라마바사아자차".repeat(5)}.md`]] as const) test(`a long name or folder in an open file's bar at ${width} leaves the size on one line and the name readable`, async ({ page }) => {
+  const folder = "분기마다 고객에게 보내는 만족도 조사와 결과 보고서를 한곳에 모아 두는 아주 긴 이름의 목표 ".repeat(3).trim();
+  for (const path of [name, `G1/${name}`, "G1/a.md"]) {
+    await openDeskWith(page, width, [path], `#/desk/inbox/${path.split("/").map(encodeURIComponent).join("/")}`, folder);
+    await expect(page.getByRole("button", { name: "편집", exact: true })).toBeVisible();
+    await expect(page.locator(".version-row button")).toHaveCount(3);
+    const bar = await page.locator(".desk-file-bar").evaluate((el) => {
+      const box = (selector: string) => { const range = document.createRange(); range.selectNodeContents(el.querySelector(selector)!); return range.getBoundingClientRect(); };
+      const line = box(".head-line"), title = box(".detail-title"), lineHeight = (selector: string) => parseFloat(getComputedStyle(el.querySelector(selector)!).lineHeight);
+      return { lines: Math.round(line.height / lineHeight(".head-line")), titleLines: Math.round(title.height / lineHeight(".detail-title")), titleWidth: title.width, apart: title.right <= line.left, clear: line.right <= box(".file-actions").left, over: el.scrollWidth - el.clientWidth };
+    });
+    expect.soft(bar, path).toMatchObject({ lines: 1, apart: true, clear: true, over: 0 });
+    if (path === "G1/a.md") expect.soft(bar.titleLines, path).toBe(1);
+    else expect.soft(bar.titleWidth, path).toBeGreaterThan(120);
+  }
 });
 
 test("narrow Desk has one sort line and two aligned file lines", async ({ page }) => {

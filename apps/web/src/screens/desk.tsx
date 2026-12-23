@@ -12,6 +12,7 @@ import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../../../client/src/words";
 import { DeskSelect } from "./desk-filter";
+import { DeskFailure } from "./desk-media";
 import { DownIcon, FileTextIcon, OpenFolderIcon, SortIcon, StarIcon, UpIcon, UploadIcon } from "./desk-icons";
 import { DeskSearch } from "./desk-search";
 import "./desk.css";
@@ -99,10 +100,10 @@ function filterNodes(nodes: readonly DeskNode[], type: string, author: string): 
 }
 
 type Held = { readonly repo: string; readonly nodes: readonly DeskNode[] };
-/** The files left by a filter, under the folder each stands in. */
-function placesOf({ repo, nodes }: Held, place: string): { place: string; repo: string; files: DeskNode[] }[] {
+/** The files left by a filter, under the folder each stands in: `place` by the names shown, `folder` by its path on disk. */
+function placesOf({ repo, nodes }: Held, place: string, folder = ""): { place: string; repo: string; folder: string; files: DeskNode[] }[] {
   const files = nodes.filter((node) => node.kind === "file");
-  return [...(files.length ? [{ place, repo, files }] : []), ...nodes.flatMap((node) => node.kind === "folder" ? placesOf({ repo, nodes: node.children }, `${place}/${node.name}`) : [])];
+  return [...(files.length ? [{ place, repo, folder, files }] : []), ...nodes.flatMap((node) => node.kind === "folder" ? placesOf({ repo, nodes: node.children }, `${place}/${node.name}`, node.path) : [])];
 }
 
 const INBOX = "group:inbox", AREAS = "group:areas";
@@ -164,8 +165,10 @@ export function DeskScreen() {
   }, [tree, selected]);
   if (!tree) {
     const status = store.status("desk");
-    if (status !== "failed" && status !== "missing") return <p class="empty" role="status">{W.loading}</p>;
-    return <p class="empty" role="status">{store.offline ? W.offline : W.readFailed()} <button type="button" class="text-button" onClick={() => void store.invalidate([["desk"]])}>{W.retry}</button></p>;
+    const line = status !== "failed" && status !== "missing" ? <p class="empty" role="status">{W.loading}</p>
+      : <DeskFailure message={store.offline ? W.offline : W.readFailed()} retry={() => void store.invalidate([["desk"]])} />;
+    // A window keeps the Desk's own frame, so nothing moves when the files arrive.
+    return wide ? <div class="list desk">{line}</div> : line;
   }
   const toggle: Toggle = (key, steps) => {
     const closing = open.has(key), at = trail.findIndex((step) => step.key === key);
@@ -214,6 +217,8 @@ export function DeskScreen() {
   const group = (title: string, rows: ComponentChildren, some: boolean) =>
     <section class="list-section"><h2 class="section-head"><span>{title}</span></h2>{some ? <ul class="rows desk-tree">{rows}</ul> : <p class="empty">{W.empty}</p>}</section>;
   const places = wide && filterCount ? [...placesOf(inbox, W.deskInbox), ...areas.flatMap((a) => a.repos.flatMap((r) => placesOf(r, r.repo)))] : null;
+  // Two goals may carry one title; their folders on disk then tell the headings apart.
+  const shared = (place: string) => places!.filter((each) => each.place === place).length > 1;
   return (
     <List.Provider value={{ pins, toggle: pin, wide, tree: beside, at: inside ? trail[trail.length - 1].key : undefined }}><div class="list desk" ref={root} data-testid="screen-desk">
       <DeskSearch folded={beside && !finding} focused={beside && finding}>
@@ -243,7 +248,7 @@ export function DeskScreen() {
               {FILE_WORDS.columns[column]}{wide ? column !== sort.column ? <SortIcon /> : sort.direction === 1 ? <UpIcon /> : <DownIcon /> : column === sort.column && (sort.direction === 1 ? " ↑" : " ↓")}
             </button>
           ))}</div>
-          {places ? (places.length ? places.map(({ place, repo, files: found }) => <div key={`${repo}/${place}`}>{group([place, type ? DESK_WORD.kinds(type, found.length) : DESK_WORD.files(found.length)].join(SEP), <Nodes repo={repo} nodes={found} depth={0} open={open} toggle={toggle} />, true)}</div>) : <p class="empty" role="status">{W.searchNone}</p>) : <>
+          {places ? (places.length ? places.map(({ place, repo, folder, files: found }) => <div key={folderKey(repo, folder)}>{group([place, shared(place) && folder, type ? DESK_WORD.kinds(type, found.length) : DESK_WORD.files(found.length)].filter(Boolean).join(SEP), <Nodes repo={repo} nodes={found} depth={0} open={open} toggle={toggle} />, true)}</div>) : <p class="empty" role="status">{W.searchNone}</p>) : <>
             {group(W.deskInbox, inboxRows(0), inbox.nodes.length > 0)}
             {areas.length ? group(W.deskAreas, areaRows(0), true) : null}
           </>}
