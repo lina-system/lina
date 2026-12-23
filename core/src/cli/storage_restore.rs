@@ -360,8 +360,7 @@ impl Restore<'_> {
         );
         server.batch_execute(&create).await?;
         let mut cmd = postgres(&self.at(&self.staging), self.container, "pg_restore");
-        cmd.arg("--exit-on-error")
-            .stdin(fs::File::open(self.set.join("db.dump"))?)
+        cmd.stdin(fs::File::open(self.set.join("db.dump"))?)
             .stdout(Stdio::null());
         run_postgres(cmd, "pg_restore", self.container, "restore there").await?;
 

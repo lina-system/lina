@@ -51,6 +51,10 @@ pub fn postgres(config: &Config, container: Option<&str>, tool: &str) -> Command
     cmd
 }
 
+/// `pg_restore` 17 and later starts with this setting, which an older store does not know. It goes on after the store's
+/// refusal and counts it, so one ignored error with this command is a whole restore.
+const NEWER_SETTING: &str = "Command was: SET transaction_timeout = 0;";
+
 /// Runs a command of [`postgres`]. `there` ends the advice given when this machine lacks the tool.
 pub async fn run_postgres(
     mut cmd: Command,
@@ -58,7 +62,9 @@ pub async fn run_postgres(
     container: Option<&str>,
     there: &str,
 ) -> Result<(), Error> {
-    let child = match cmd.stderr(Stdio::piped()).kill_on_drop(true).spawn() {
+    // Its messages are read below.
+    cmd.env("LC_ALL", "C").stderr(Stdio::piped());
+    let child = match cmd.kill_on_drop(true).spawn() {
         Err(e) if e.kind() == io::ErrorKind::NotFound && container.is_none() => {
             return Err(Error::Storage(format!(
                 "{tool} is not on this machine: pass --store-container <the store's container> to {there}"
@@ -70,10 +76,17 @@ pub async fn run_postgres(
         .wait_with_output()
         .await
         .map_err(|e| failed(tool, &e.to_string()))?;
-    if !out.status.success() {
-        return Err(failed(tool, &String::from_utf8_lossy(&out.stderr)));
+    if out.status.success() {
+        return Ok(());
     }
-    Ok(())
+    let said = String::from_utf8_lossy(&out.stderr);
+    match said.split_once(NEWER_SETTING) {
+        Some((_, rest)) if rest.trim() == "pg_restore: warning: errors ignored on restore: 1" => {
+            Ok(())
+        }
+        Some((_, rest)) => Err(failed(tool, rest)),
+        None => Err(failed(tool, &said)),
+    }
 }
 
 pub fn git() -> Command {
