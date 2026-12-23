@@ -248,6 +248,8 @@ pub enum OutgoingError {
     MidRunBlocked,
     #[error("risk outgoing records may only be written by core self-check paths")]
     RiskCoreOnly,
+    #[error("an agent reaches out only while World is on")]
+    WorldOff,
     #[error("outgoing class cannot be downgraded from {from:?} to {to:?}")]
     ClassDowngradeNotAllowed { from: Class, to: Class },
     #[error("invalid dnd settings: {0}")]
@@ -456,7 +458,8 @@ const OPEN_NOW_BADGE: &str = "SELECT count(*)::bigint
 /// Records a non-risk outgoing notification inside the caller's transaction.
 ///
 /// Enforces all four purpose invariants, mid-run blocking, single-acknowledgement cap,
-/// core-only `risk` guard, single classification table, and `once_key` deduplication.
+/// core-only `risk` guard, single classification table, and `once_key` deduplication. A `reach_out`
+/// is refused while the owner's World switch is off (`0380_world_switch.sql` drops those still open).
 pub async fn record(
     tx: &Transaction<'_>,
     new: NewOutgoing<'_>,
@@ -465,6 +468,9 @@ pub async fn record(
 ) -> Result<Option<OutgoingId>, OutgoingError> {
     if new.kind == Kind::Risk {
         return Err(OutgoingError::RiskCoreOnly);
+    }
+    if new.kind == Kind::ReachOut && crate::world::friendships::active_since(tx).await?.is_none() {
+        return Err(OutgoingError::WorldOff);
     }
     let purpose = new.purpose.ok_or(OutgoingError::MissingPurpose)?;
     validate_purpose_rules(

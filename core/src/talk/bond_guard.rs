@@ -17,6 +17,7 @@ use super::presend::{Boundary, CheckOutcome, DraftReply, SafePath, TurnContext};
 use crate::platform::models::judge::{Asker, By, Case, Judge, Point};
 use crate::store::{AgentId, Store};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
+use crate::world::friendships;
 
 /// Snapshot of held and already-admitted inner lines supplied by `#567` once wired.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -100,11 +101,20 @@ impl Boundary for BondReplyBoundary {
             let Ok(state) = self
                 .store
                 .scoped(&turn.agent, async |tx| {
-                    bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now).await
+                    if !friendships::is_enabled(tx).await? {
+                        return Ok(None);
+                    }
+                    bonds::read(tx, &turn.agent, OWNER_PERSON_ID, now)
+                        .await
+                        .map(Some)
                 })
                 .await
             else {
                 return CheckOutcome::Unavailable;
+            };
+            // With World off the reply was written with no feeling to check it against.
+            let Some(state) = state else {
+                return CheckOutcome::Pass;
             };
             let inner = self.inner.lines_for(&turn.agent, OWNER_PERSON_ID).await;
             let mood_json = if turn.attempt > 0 {

@@ -427,6 +427,7 @@ async fn upgrade_only_promotion_with_fake_clock_and_no_downgrade() {
 #[tokio::test(flavor = "multi_thread")]
 async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_follows() {
     let db = db_init("outgoing_dnd_and_channels", &["alpha"]);
+    db.world_on();
     let s = store(&db, 2).await;
     let magpie = Magpie::start(Vec::new());
     let core = Core::start(&db, &magpie);
@@ -1629,6 +1630,7 @@ async fn todo_revise_and_ask_again_sync_outgoing_snapshot_and_deliver_latest() {
 #[tokio::test(flavor = "multi_thread")]
 async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
     let db = db_init("outgoing_digest_display_name", &["alpha", "beta"]);
+    db.world_on();
     db.lina_core(&[
         "agent",
         "set",

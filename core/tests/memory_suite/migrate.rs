@@ -2267,3 +2267,35 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
 }
+
+#[tokio::test]
+async fn the_world_switch_migration_keeps_world_rows_and_refuses_new_ones_while_off() {
+    let (store, c) = store_below(&number_of("_world_switch.sql")).await;
+    // World writers did not all read the switch before this migration, so rows can exist with World off.
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    SELECT world.publish_post(NULL, e.event_id, 1, 'alpha', 'The harbor today.', '2026-12-01T10:00:00Z')
+        FROM world.commit_event(NULL, 'event', '2026-12-01T09:00:00Z', ARRAY['alpha'], 'walk', NULL, 'Walked by the harbor.', NULL, '{}', 'external', '{\"alpha\":\"Quiet.\"}') AS e;
+    INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
+        VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Hello');" };
+    const ROWS: &str = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(s)) FROM world.engine_state AS s),
+        (SELECT jsonb_agg(to_jsonb(e)) FROM world.shared_events AS e),
+        (SELECT jsonb_agg(to_jsonb(o)) FROM world.observations AS o),
+        (SELECT jsonb_agg(to_jsonb(p)) FROM world.posts AS p),
+        (SELECT jsonb_agg(to_jsonb(o)) FROM public.outgoing AS o))";
+    let before: Value = q1! { c, ROWS };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, ROWS };
+    eq! { after, before };
+    for refused in [
+        "SELECT world.publish_post(NULL, event_id, 1, 'alpha', 'Again.', now()) FROM world.shared_events",
+        "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
+            VALUES (gen_random_uuid(), 'alpha', 'reach_out', 'answer', 'now', 'Again')",
+    ] {
+        assert!(c.batch_execute(refused).await.is_err(), "{refused}");
+    }
+    batch! { c, "INSERT INTO public.outgoing (id, agent, kind, purpose, class, title)
+    VALUES (gen_random_uuid(), 'alpha', 'notice', 'answer', 'now', 'Work')" };
+}

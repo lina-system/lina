@@ -1,0 +1,903 @@
+//! The one World switch (lina#1955): what the model is sent once World is off, and what becomes of World work that was
+//! waiting, running or ready to deliver when it was turned off.
+
+#[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
+mod support;
+#[allow(
+    dead_code,
+    reason = "standalone test uses a subset of the scripted engine"
+)]
+#[path = "support/world_engine.rs"]
+mod world_engine;
+
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use chrono::{DateTime, TimeDelta, Utc};
+use lina_core::application::inner_deriver::{
+    self, AppraisalConfig, DeriverError, ScanOutcome, StepOutcome,
+};
+use lina_core::memory::inner::{InnerSource, OWNER_PERSON_ID};
+use lina_core::memory::inner_deriver::{
+    self as jobs, DeriverEventKind, NewDeriverJob, NewTimer, TimerKind,
+};
+use lina_core::model::Magpie as Gateway;
+use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
+use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
+use lina_core::store::{AgentId, OwnerStore, Store};
+use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, TurnContext};
+use lina_core::talk::{self, TestServices, Turn};
+use lina_core::world::bonds::{BondEventInput, EventKind};
+use lina_core::world::context::{
+    FictionOrigin, PrivateFeeling, Provider, Snapshot, WorldEventRecall,
+};
+use lina_core::world::events::{self, NewEvent, TrustGrade};
+use lina_core::world::models::{WorldModels, WorldStep};
+use lina_core::world::runner::{
+    CycleOutcome, CyclePlan, DaySpec, ExchangeOutcome, ExchangeSpec, WorldRunner,
+};
+use lina_core::world::tastes::{
+    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind,
+    StatedWhereaboutsInput, TasteKind, Valence,
+};
+use lina_mock_magpie::{Magpie, Reply};
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use world_engine::{End, Engine, Meeting, Played, now, owner, play, seed_agent, seed_turn};
+
+const WAIT: Duration = Duration::from_secs(30);
+const PRIVATE: [&str; 4] = [
+    "quietly annoyed about the skipped check",
+    "still remembers the brushed-off warning",
+    "felt sidelined after the silence",
+    "Visited the harbor bookstore after rain.",
+];
+
+/// A provider that offers its state whatever the switch says, as one with a stale snapshot would.
+struct Offering;
+
+impl Provider for Offering {
+    fn snapshot(&self, agent: &str) -> Snapshot {
+        Snapshot {
+            agent: agent.to_owned(),
+            enabled: true,
+            events: vec![WorldEventRecall {
+                id: "harbor".to_owned(),
+                revision: "r1".to_owned(),
+                summary: PRIVATE[3].to_owned(),
+                origin: FictionOrigin::World,
+                sources: Vec::new(),
+            }],
+            private_feeling: Some(PrivateFeeling {
+                mood: Some(PRIVATE[0].to_owned()),
+                held_lines: vec![PRIVATE[1].to_owned()],
+                inner_text: Some(PRIVATE[2].to_owned()),
+                sources: Vec::new(),
+                bond: None,
+            }),
+        }
+    }
+}
+
+struct Passing;
+
+impl Boundary for Passing {
+    fn needs_check(&self, _turn: &TurnContext) -> bool {
+        true
+    }
+
+    fn check<'a>(
+        &'a self,
+        _turn: &'a TurnContext,
+        _draft: &'a DraftReply,
+    ) -> Pin<Box<dyn Future<Output = CheckOutcome> + Send + 'a>> {
+        Box::pin(async { CheckOutcome::Pass })
+    }
+}
+
+fn services(store: &Store, label: &str, boundary: Arc<dyn Boundary>) -> TestServices {
+    TestServices::with_world_state(
+        store.clone(),
+        Engine::home(label),
+        boundary,
+        Arc::new(Offering),
+    )
+}
+
+async fn switch(own: &Client, enabled: bool) {
+    own.execute("SELECT world.set_enabled($1, now())", &[&enabled])
+        .await
+        .unwrap();
+}
+
+async fn count(own: &Client, sql: &str) -> i64 {
+    own.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+fn say(words: &str) -> Value {
+    json!({"do": "say", "text": words})
+}
+
+/// One turn of the conversation: the person writes and the agent answers.
+async fn talk_once(
+    own: &Client,
+    store: &Store,
+    conversation: Option<Uuid>,
+    label: &str,
+) -> (Turn, Played) {
+    let turn = seed_turn(own, "alpha", conversation, "How was your afternoon?", None).await;
+    let services = services(store, label, Arc::new(presend::Disabled));
+    let played = play(
+        &services,
+        label,
+        &turn,
+        &[say("Fine, thanks.")],
+        End::Completed,
+    )
+    .await;
+    (turn, played)
+}
+
+fn holds_all(played: &Played) {
+    let sent = played.everything();
+    for private in PRIVATE {
+        assert!(
+            sent.contains(private),
+            "World is on and the request lacks {private:?}"
+        );
+    }
+}
+
+fn holds_none(played: &Played, when: &str) {
+    let sent = played.everything();
+    for private in PRIVATE {
+        assert!(
+            !sent.contains(private),
+            "{when}: the request holds {private:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn no_request_holds_world_state_once_world_is_off_warm_compacted_or_restarted() {
+    let db = support::database("world_switch_requests");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    // A new store has World off.
+    let (first, played) = talk_once(&own, &store, None, "switch-new").await;
+    holds_none(&played, "a new store");
+    let conversation = Some(first.conversation);
+
+    switch(&own, true).await;
+    let (_, played) = talk_once(&own, &store, conversation, "switch-on").await;
+    holds_all(&played);
+
+    switch(&own, false).await;
+    let (warm, played) = talk_once(&own, &store, conversation, "switch-warm").await;
+    assert!(
+        played.frames[0].iter().any(|f| f["type"] == "line"),
+        "the session is warm"
+    );
+    holds_none(&played, "a warm session");
+
+    own.execute("UPDATE talk.conversations SET stale = true", &[])
+        .await
+        .unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            talk::test_compact_place(tx, &warm.agent, warm.conversation, warm.id).await
+        })
+        .await
+        .unwrap()
+        .expect("the conversation is compacted");
+    let (_, played) = talk_once(&own, &store, conversation, "switch-compacted").await;
+    holds_none(&played, "after a compaction");
+
+    // A core that starts again reads the switch from the store.
+    drop(store);
+    own.execute("SELECT talk.recover_turns()", &[])
+        .await
+        .unwrap();
+    let restarted = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let (_, played) = talk_once(&own, &restarted, conversation, "switch-restarted").await;
+    holds_none(&played, "after a restart");
+
+    switch(&own, true).await;
+    let (_, played) = talk_once(&own, &restarted, conversation, "switch-on-again").await;
+    holds_all(&played);
+}
+
+#[tokio::test]
+async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_request_and_the_checked_reply()
+ {
+    let db = support::database("world_switch_mid_reply");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+
+    let meet = json!({"do": "meet"});
+    let sum = json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}});
+    let cases: [(&str, Arc<dyn Boundary>, Vec<Value>); 2] = [
+        (
+            "tool",
+            Arc::new(presend::Disabled),
+            vec![meet.clone(), sum, say("It is 4.")],
+        ),
+        ("checked", Arc::new(Passing), vec![meet, say("It is 4.")]),
+    ];
+    let mut conversation = None;
+    for (label, boundary, steps) in cases {
+        switch(&own, true).await;
+        let turn = seed_turn(&own, "alpha", conversation, "What is 2 + 2?", None).await;
+        conversation = Some(turn.conversation);
+        let services = services(&store, label, boundary);
+        let (meeting, port) = Meeting::open().await;
+        let engine = Engine::new(&format!("mid-{label}"), &steps, port);
+        let runs = talk::test_engine(
+            engine.program(),
+            Engine::home(&format!("mid-engine-{label}")),
+        );
+        let (frames, _kept) = mpsc::unbounded_channel();
+        let person = async {
+            let here = meeting.arrived().await;
+            switch(&own, false).await;
+            here.go().await;
+            // The model that starts over reaches the same step again.
+            meeting.arrived().await.go().await;
+        };
+        let whole = async {
+            tokio::join!(
+                talk::test_run_turn(
+                    &services,
+                    &runs,
+                    turn.clone(),
+                    frames,
+                    std::future::pending()
+                ),
+                person
+            )
+        };
+        tokio::time::timeout(WAIT, whole)
+            .await
+            .expect("the turn ends in time");
+
+        let played = engine.played();
+        let prompts = played.prompts();
+        assert_eq!(prompts.len(), 2, "{label}");
+        assert!(PRIVATE.iter().all(|p| prompts[0].contains(p)), "{label}");
+        assert!(
+            PRIVATE.iter().all(|p| !prompts[1].contains(p)),
+            "{label}: {}",
+            prompts[1]
+        );
+        let replies: Vec<String> = own
+            .query(
+                "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant' AND content <> ''",
+                &[&turn.id],
+            )
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(replies, ["It is 4."], "{label}");
+    }
+}
+
+/// World's own parts over one store, with a gateway that reports each request and answers when told to.
+struct World {
+    own: Client,
+    store: Store,
+    owner_store: OwnerStore,
+    gateway: Magpie,
+    arrived: mpsc::UnboundedReceiver<std::sync::mpsc::Sender<()>>,
+    alpha: AgentId,
+    messages: i32,
+    conversation: Uuid,
+    _db: support::Database,
+}
+
+const READING: &str = r#"{"kind":"thanks","about":"the note","expected":null,"felt":"glad","plain_unsaid":"That was kind.","held":"","let_go_ids":[]}"#;
+
+impl World {
+    async fn new(name: &str) -> Self {
+        let db = support::database(name);
+        let own = owner(&db).await;
+        for agent in ["alpha", "beta"] {
+            seed_agent(&own, agent).await;
+        }
+        let conversation = own
+            .query_one(
+                "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                 VALUES (gen_random_uuid(), 'alpha', 'app', 'BASE') RETURNING conversation_id",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let (report, arrived) = mpsc::unbounded_channel();
+        let gateway = Magpie::concurrent(move |request| {
+            let (release, gate) = std::sync::mpsc::channel();
+            report.send(release).unwrap();
+            let exchange = json!({
+                "summary": "Shared tea.", "participant_views": {"alpha": "Tea.", "beta": "Tea."}, "peer_updates": []
+            });
+            let is_exchange = request.body.to_string().contains("participants");
+            let text = if is_exchange {
+                exchange.to_string()
+            } else {
+                READING.to_owned()
+            };
+            Reply::Gated(vec![text], gate)
+        });
+        Self {
+            store: Store::connect(&db.app_dsn(), 6).await.unwrap(),
+            owner_store: OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+                .await
+                .unwrap(),
+            own,
+            gateway,
+            arrived,
+            alpha: AgentId::new("alpha"),
+            messages: 0,
+            conversation,
+            _db: db,
+        }
+    }
+
+    fn client(&self) -> WorldClient {
+        let gateway = Gateway::new(&self.gateway.base_url(), "synthetic-magpie-key").unwrap();
+        WorldClient::new(
+            Arc::new(gateway.recording(self.store.clone())),
+            WorldModels {
+                cheap: "cheap-world".into(),
+                strong: "strong-world".into(),
+            },
+            self.store.clone(),
+        )
+    }
+
+    fn runner(&self) -> WorldRunner {
+        WorldRunner::new(
+            self.owner_store.clone(),
+            self.store.clone(),
+            Arc::new(self.client()),
+        )
+    }
+
+    /// The next request the gateway got, held until the result is used.
+    async fn request(&mut self) -> std::sync::mpsc::Sender<()> {
+        let request = tokio::time::timeout(WAIT, self.arrived.recv()).await;
+        request.expect("a request in time").unwrap()
+    }
+
+    async fn person_writes(&mut self) {
+        self.messages += 1;
+        let turn = Uuid::new_v4();
+        self.own
+            .execute(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES ($1, 'alpha', $2, 'complete', 'test-model', 'low')",
+                &[&turn, &self.conversation],
+            )
+            .await
+            .unwrap();
+        self.own
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id, role,
+                     speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', 'alpha', 'owner', $2, $2, $3, 'user', 'owner', 'agent', 'Thank you for the note.',
+                     encode(sha256('Thank you for the note.'), 'hex'), now(), '{}')",
+                &[&format!("m-{}", self.messages), &self.conversation.to_string(), &turn],
+            )
+            .await
+            .unwrap();
+    }
+
+    async fn scan(&self) -> ScanOutcome {
+        inner_deriver::enqueue_new_owner_messages(
+            &self.store,
+            &self.alpha,
+            OWNER_PERSON_ID,
+            "app",
+            now(),
+            AppraisalConfig::default(),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn step(&self) -> StepOutcome {
+        step(self.store.clone(), self.client()).await
+    }
+
+    async fn schedule(&self, due_at: DateTime<Utc>) -> Result<Uuid, lina_core::store::StoreError> {
+        let timer = NewTimer {
+            person_id: OWNER_PERSON_ID.to_owned(),
+            kind: TimerKind::AfterGap,
+            key: "gap:1".to_owned(),
+            source_message_id: None,
+            source_revision: None,
+            due_at,
+        };
+        self.store
+            .scoped(&self.alpha, async |tx| {
+                jobs::schedule_timer(tx, &timer).await
+            })
+            .await
+    }
+
+    async fn reach_out(&self, key: &str) -> Result<bool, OutgoingError> {
+        let result = self
+            .store
+            .scoped(&self.alpha, async |tx| {
+                Ok(outgoing::record(
+                    tx,
+                    NewOutgoing {
+                        agent: "alpha",
+                        kind: Kind::ReachOut,
+                        purpose: Some(Purpose::Answer),
+                        item_kind: None,
+                        item_id: None,
+                        title: "Hello",
+                        body: "Thinking of the harbor.",
+                        attention: None,
+                        due_at: None,
+                        deliver_after: None,
+                        once_key: Some(key),
+                        blocking: false,
+                        irreversible_loss_on_wait: false,
+                        monitor_exceeded: false,
+                        failed_or_stopped_run: false,
+                    },
+                    now(),
+                    "UTC",
+                )
+                .await)
+            })
+            .await
+            .unwrap();
+        result.map(|id| id.is_some())
+    }
+
+    /// Reach-outs the dispatcher would release within the next two days.
+    async fn released(&self) -> usize {
+        let mut released = 0;
+        for hours in [1, 24, 48] {
+            let at = now() + TimeDelta::hours(hours);
+            let batch = self
+                .store
+                .shared(async |tx| outgoing::dispatch_due(tx, at, "UTC", None).await)
+                .await
+                .unwrap();
+            released += batch.released.len();
+        }
+        released
+    }
+
+    /// Rows World writes. None may appear while it is off.
+    async fn rows(&self) -> [i64; 6] {
+        let mut out = [0; 6];
+        for (n, table) in [
+            "world.shared_events",
+            "world.posts",
+            "world.bond_events",
+            "memory.inner_notes",
+            "memory.inner_deriver_jobs",
+            "public.outgoing",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            out[n] = count(&self.own, &format!("SELECT count(*) FROM {table}")).await;
+        }
+        out
+    }
+
+    async fn calls(&self) -> i64 {
+        count(
+            &self.own,
+            "SELECT count(*) FROM public.model_calls WHERE selection LIKE 'world:%'",
+        )
+        .await
+    }
+}
+
+async fn step(store: Store, client: WorldClient) -> StepOutcome {
+    inner_deriver::run_once(
+        &store,
+        Some(&client),
+        &AgentId::new("alpha"),
+        OWNER_PERSON_ID,
+        now() + TimeDelta::seconds(1),
+        AppraisalConfig::default(),
+    )
+    .await
+    .unwrap()
+}
+
+fn tea(at: DateTime<Utc>) -> ExchangeSpec {
+    ExchangeSpec {
+        occurred_at_rfc3339: at.to_rfc3339(),
+        participants: vec!["alpha".into(), "beta".into()],
+        cause: "tea".into(),
+        topic: "tea".into(),
+        caused_by_event_id: None,
+        made_from: Vec::new(),
+        trust_grade: TrustGrade::External,
+    }
+}
+
+fn walk() -> NewEvent {
+    NewEvent {
+        event_id: None,
+        kind: events::EventKind::Event,
+        occurred_at_rfc3339: now().to_rfc3339(),
+        participants: vec!["alpha".into()],
+        cause: "walk".into(),
+        caused_by_event_id: None,
+        summary: "Walked by the harbor.".into(),
+        outcome: None,
+        made_from: Vec::new(),
+        trust_grade: TrustGrade::External,
+        participant_views: [("alpha".to_owned(), "The harbor was quiet.".to_owned())].into(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn world_off_makes_no_job_call_event_post_or_chance_and_keeps_what_is_there() {
+    let mut world = World::new("world_switch_off").await;
+    switch(&world.own, true).await;
+    world.person_writes().await;
+    let mut client = world.owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let event = events::commit_event(&tx, &walk()).await.unwrap().event_id;
+    events::publish_post(&tx, None, event, 1, "alpha", "The harbor today.", None)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let thanks = |key: &str| {
+        BondEventInput::record_fact(EventKind::WorkDoneTogether, key, now().date_naive(), now())
+    };
+    inner_deriver::apply_record_fact(&world.store, &world.alpha, &thanks("goal:1"))
+        .await
+        .unwrap();
+
+    const KEPT: &str = "SELECT jsonb_build_array(
+        (SELECT jsonb_agg(to_jsonb(a) ORDER BY agent_id) FROM world.agents a),
+        (SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events e),
+        (SELECT jsonb_agg(to_jsonb(o) ORDER BY observation_id) FROM world.observations o),
+        (SELECT jsonb_agg(to_jsonb(p) ORDER BY post_id) FROM world.posts p),
+        (SELECT jsonb_agg(to_jsonb(b) ORDER BY agent_id, person_id) FROM world.bonds b),
+        (SELECT jsonb_agg(to_jsonb(m) ORDER BY message_id) FROM talk.messages m))";
+    let kept: Value = world.own.query_one(KEPT, &[]).await.unwrap().get(0);
+    assert!(
+        kept.as_array().unwrap().iter().all(|rows| !rows.is_null()),
+        "{kept}"
+    );
+    let rows = world.rows().await;
+    switch(&world.own, false).await;
+
+    let scan = world.scan().await;
+    assert_eq!((scan.scanned, scan.enqueued), (0, 0));
+    let job = NewDeriverJob {
+        person_id: OWNER_PERSON_ID.to_owned(),
+        episode_key: "goal:2".to_owned(),
+        source: InnerSource::Goal(Uuid::new_v4()),
+        event_kind: DeriverEventKind::GoalEnded,
+        occurred_at: now(),
+        observed_on: now().date_naive(),
+        due_at: now(),
+        max_attempts: 3,
+    };
+    assert!(
+        inner_deriver::enqueue_event(&world.store, &world.alpha, &job)
+            .await
+            .is_err()
+    );
+    assert!(world.schedule(now()).await.is_err());
+    assert_eq!(world.step().await, StepOutcome::Idle);
+    let fact =
+        inner_deriver::apply_record_fact(&world.store, &world.alpha, &thanks("goal:2")).await;
+    assert!(matches!(fact, Err(DeriverError::WorldOff)), "{fact:?}");
+    assert!(matches!(
+        world.reach_out("off").await,
+        Err(OutgoingError::WorldOff)
+    ));
+
+    let tx = client.transaction().await.unwrap();
+    assert!(events::commit_event(&tx, &walk()).await.is_err());
+    tx.rollback().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    assert!(
+        events::publish_post(&tx, None, event, 1, "alpha", "Again.", None)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+
+    let plan = CyclePlan {
+        exchanges: vec![tea(now())],
+        days: vec![DaySpec {
+            agent: "alpha".into(),
+            occurred_at_rfc3339: now().to_rfc3339(),
+            hint: None,
+        }],
+    };
+    assert_eq!(
+        world.runner().run_cycle(&plan).await.unwrap(),
+        CycleOutcome::Disabled
+    );
+    for step in WorldStep::ALL {
+        let request = WorldRequest {
+            agent: &world.alpha,
+            step,
+            activity: Uuid::new_v4(),
+            system: "s",
+            input: "i",
+        };
+        let answer = world.client().send(request).await;
+        assert!(
+            matches!(answer.result, Err(WorldCallError::Off)),
+            "{}",
+            step.name()
+        );
+    }
+
+    assert_eq!(world.gateway.requests().len(), 0);
+    assert_eq!(world.calls().await, 0);
+    assert_eq!(world.rows().await, rows);
+    let after: Value = world.own.query_one(KEPT, &[]).await.unwrap().get(0);
+    assert_eq!(after, kept);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_only() {
+    let mut world = World::new("world_switch_tastes").await;
+    switch(&world.own, true).await;
+    let mut client = world.owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let before = events::commit_event(&tx, &walk()).await.unwrap();
+    tx.commit().await.unwrap();
+    switch(&world.own, false).await;
+    world.person_writes().await;
+
+    let today = now().date_naive().to_string();
+    let talked = |record_kind, target_kind| EpisodeEvidenceInput {
+        record_kind,
+        target_kind,
+        label: "quiet harbor".to_owned(),
+        valence: Valence::Like,
+        reaction_valence: Valence::Like,
+        episode_key: "conv:1".to_owned(),
+        episode_kind: EpisodeKind::Conversation,
+        observed_on: today.clone(),
+        source_kind: SourceKind::AgentReaction,
+        source_ref: "msg:1".to_owned(),
+        source_revision: "rev:1".to_owned(),
+        message_id: None,
+        goal_id: None,
+        world_event_id: None,
+        observation_id: None,
+        origin_kind: OriginKind::Real,
+        person_asserted: false,
+        made_from_keys: Vec::new(),
+        whereabouts_time: None,
+        whereabouts_days: Vec::new(),
+        note: None,
+        at_rfc3339: None,
+    };
+    let lived =
+        |talked: EpisodeEvidenceInput, event: &events::CommittedEvent| EpisodeEvidenceInput {
+            episode_key: format!("world:event:{}", event.event_id),
+            episode_kind: EpisodeKind::WorldEvent,
+            source_ref: format!("world:obs:{}", event.observation_ids[0]),
+            world_event_id: Some(event.event_id),
+            observation_id: Some(event.observation_ids[0]),
+            origin_kind: OriginKind::World,
+            ..talked
+        };
+    let record = async |input: EpisodeEvidenceInput| {
+        world
+            .store
+            .scoped(&world.alpha, async |tx| {
+                tastes::record_evidence(tx, &input).await
+            })
+            .await
+    };
+    const HELD: &str =
+        "SELECT (SELECT count(*) FROM world.tastes) + (SELECT count(*) FROM world.taste_evidence)
+        + (SELECT count(*) FROM world.taste_events)";
+    let kinds = [
+        (RecordKind::Taste, TasteKind::Place),
+        (RecordKind::Whereabouts, TasteKind::Whereabouts),
+    ];
+    for (record_kind, target_kind) in kinds {
+        let talked = || talked(record_kind, target_kind);
+        // A World event, and a conversation that carries one in any of its fields.
+        for from_world in [
+            lived(talked(), &before),
+            EpisodeEvidenceInput {
+                origin_kind: OriginKind::World,
+                ..talked()
+            },
+            EpisodeEvidenceInput {
+                made_from_keys: vec![events::event_source_ref(before.event_id, before.revision)],
+                ..talked()
+            },
+            EpisodeEvidenceInput {
+                source_ref: format!("world:obs:{}", before.observation_ids[0]),
+                ..talked()
+            },
+            EpisodeEvidenceInput {
+                source_kind: SourceKind::InnerNote,
+                ..talked()
+            },
+        ] {
+            assert!(record(from_world.clone()).await.is_err(), "{from_world:?}");
+        }
+    }
+    assert_eq!(count(&world.own, HELD).await, 0);
+
+    for (record_kind, target_kind) in kinds {
+        let formed = record(talked(record_kind, target_kind)).await.unwrap();
+        assert_eq!((formed.eligible, formed.support_episodes), (true, 1));
+    }
+    let said = world
+        .own
+        .query_one(
+            "SELECT message_id, message_id::text || ':' || xmin::text FROM talk.messages",
+            &[],
+        )
+        .await
+        .unwrap();
+    let stated = StatedWhereaboutsInput {
+        place: "corner cafe".to_owned(),
+        time_of_day: None,
+        days: Vec::new(),
+        observed_on: today.clone(),
+        source_ref: "msg:m-1".to_owned(),
+        source_revision: said.get(1),
+        message_id: said.get(0),
+        note: None,
+        at_rfc3339: None,
+    };
+    world
+        .store
+        .scoped(&world.alpha, async |tx| {
+            tastes::state_whereabouts(tx, &stated).await
+        })
+        .await
+        .unwrap();
+
+    // World on again takes up events from then on, and none from before.
+    switch(&world.own, true).await;
+    let tx = client.transaction().await.unwrap();
+    let after = events::commit_event(&tx, &walk()).await.unwrap();
+    tx.commit().await.unwrap();
+    let place = || talked(RecordKind::Taste, TasteKind::Place);
+    assert!(record(lived(place(), &before)).await.is_err());
+    let formed = record(lived(place(), &after)).await.unwrap();
+    assert_eq!(formed.support_episodes, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_world_off_before_dispatch_withdraws_waiting_work_and_on_again_replays_nothing() {
+    let mut world = World::new("world_switch_before").await;
+    switch(&world.own, true).await;
+    world.person_writes().await;
+    assert_eq!(world.scan().await.enqueued, 1);
+    world.schedule(now()).await.unwrap();
+    assert!(world.reach_out("waiting").await.unwrap());
+    // Written before the pause, and not read yet when World goes off.
+    world.person_writes().await;
+
+    switch(&world.own, false).await;
+    world.person_writes().await;
+    assert_eq!(world.step().await, StepOutcome::Idle);
+    assert_eq!(world.released().await, 0);
+
+    switch(&world.own, true).await;
+    let rows = world.rows().await;
+    assert_eq!(world.scan().await.enqueued, 0);
+    assert_eq!(world.step().await, StepOutcome::Idle);
+    let fired = inner_deriver::fire_due_timers(
+        &world.store,
+        &world.alpha,
+        OWNER_PERSON_ID,
+        now() + TimeDelta::days(1),
+        AppraisalConfig::default(),
+    )
+    .await
+    .unwrap();
+    assert!(fired.fired.is_empty());
+    assert_eq!(world.released().await, 0);
+    assert_eq!(world.rows().await, rows);
+    assert_eq!(world.gateway.requests().len(), 0);
+
+    // The same work is taken on again for what happens from now on.
+    world.person_writes().await;
+    assert_eq!(world.scan().await.enqueued, 1);
+    assert!(world.reach_out("new").await.unwrap());
+    assert_eq!(world.released().await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_that_arrives_after_world_went_off_is_rejected_and_its_call_stays_counted() {
+    let mut world = World::new("world_switch_during").await;
+    for (round, back_on) in [(1, false), (2, true)] {
+        switch(&world.own, true).await;
+        world.person_writes().await;
+        assert_eq!(world.scan().await.enqueued, 1);
+        let rows = world.rows().await;
+
+        let reading = tokio::spawn(step(world.store.clone(), world.client()));
+        let release_reading = world.request().await;
+        let runner = world.runner();
+        let meeting = tokio::spawn(async move { runner.run_pair_exchange(&tea(now())).await });
+        let release_meeting = world.request().await;
+
+        switch(&world.own, false).await;
+        if back_on {
+            switch(&world.own, true).await;
+        }
+        release_reading.send(()).unwrap();
+        release_meeting.send(()).unwrap();
+
+        let read = tokio::time::timeout(WAIT, reading).await.unwrap().unwrap();
+        assert!(!matches!(read, StepOutcome::Committed { .. }), "{read:?}");
+        let met = tokio::time::timeout(WAIT, meeting)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let expected = if back_on {
+            ExchangeOutcome::CancelledStaleGeneration
+        } else {
+            ExchangeOutcome::CancelledDisabled
+        };
+        assert_eq!(met, expected);
+
+        assert_eq!(world.rows().await, rows);
+        assert_eq!(world.calls().await, 2 * round);
+        assert_eq!(world.step().await, StepOutcome::Idle);
+        assert_eq!(
+            world.gateway.requests().len(),
+            usize::try_from(2 * round).unwrap()
+        );
+        if back_on {
+            assert_eq!(world.scan().await.enqueued, 0);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_was_ready_to_deliver_is_dropped_and_a_sent_one_keeps_its_record() {
+    let world = World::new("world_switch_after").await;
+    switch(&world.own, true).await;
+    assert!(world.reach_out("sent").await.unwrap());
+    assert_eq!(world.released().await, 1);
+    assert!(world.reach_out("ready").await.unwrap());
+
+    switch(&world.own, false).await;
+    assert_eq!(world.released().await, 0);
+    switch(&world.own, true).await;
+    assert_eq!(world.released().await, 0);
+    let states = "SELECT once_key || ' ' || state FROM public.outgoing ORDER BY once_key";
+    let states: Vec<String> = world
+        .own
+        .query(states, &[])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| r.get(0))
+        .collect();
+    assert_eq!(states, ["ready dropped", "sent sent"]);
+}

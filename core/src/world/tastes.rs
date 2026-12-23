@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
+use crate::world::friendships;
 
 /// Ceiling on the frozen taste and whereabouts block rendered into a conversation prompt.
 pub const FROZEN_BLOCK_CAP: usize = 1_200;
@@ -455,11 +456,14 @@ pub struct TasteDetail {
     pub events: Vec<TasteEventRow>,
 }
 
-/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope.
+/// Records an episode reaction and re-runs the 7-rule adoption gate in the calling agent's scope. While World is off the
+/// store takes a real conversation only (`world.forms_taste_while_off`, `0380_world_switch.sql`).
 pub async fn record_evidence(
     tx: &Transaction<'_>,
     input: &EpisodeEvidenceInput,
 ) -> Result<RecordedEvidence, StoreError> {
+    // The switch before the message, event and taste rows.
+    friendships::active_since(tx).await?;
     let row = tx
         .query_one(
             "SELECT taste_id, status, origin_kind, eligible, support_episodes, support_days, contrary_episodes

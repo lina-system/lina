@@ -1614,6 +1614,10 @@ async fn world_slot(
     let handoff_review = super::transfer_show::review(turn);
     let ids = crate::world::context::source_message_ids(&snapshot);
     turn.scoped(store, async |tx| {
+        // The owner's switch decides, whatever the provider's snapshot says of itself.
+        if !crate::world::friendships::is_enabled(tx).await? {
+            return Ok(None);
+        }
         let protected_work = if kind == Kind::App {
             tx.query_one(PROTECTED_WORK, &[&turn.id])
                 .await?
@@ -3277,7 +3281,15 @@ impl<'a> Conversing<'a, '_> {
                 () = &mut *stop => return HeldAction::Finish(Ended::Stopped),
                 outcome = self.services.presend.check(&ctx, &draft) => outcome,
             };
-            if matches!(checked, CheckOutcome::Pass) && self.held_tools_stale().await {
+            // A draft written from a World slot that no longer holds (World turned off, a source corrected) is not sent.
+            if matches!(checked, CheckOutcome::Pass)
+                && (self.held_tools_stale().await
+                    || self
+                        .world_recheck()
+                        .check(self.services, self.turn)
+                        .await
+                        .unwrap_or(true))
+            {
                 CheckOutcome::Retry
             } else {
                 checked

@@ -130,6 +130,7 @@ fn assert_no_world(text: &str, ctx: &str) {
 async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labelled_recall() {
     let db = support::database("world_slot_ephemeral");
     let own = owner(&db).await;
+    db.world_on();
     let store = app_store(&db).await;
     let alpha = AgentId::new("alpha");
     let beta = AgentId::new("beta");
@@ -586,6 +587,7 @@ async fn private_world_state_stays_ephemeral_and_isolated_while_goal_gets_labell
 async fn steer_and_retry_reevaluate_world_slot_when_turn_becomes_protected_or_invalid() {
     let db = support::database("world_slot_steer");
     let own = owner(&db).await;
+    db.world_on();
     let store = app_store(&db).await;
     let alpha = AgentId::new("alpha");
     seed_agent_and_relationship(&own, "alpha").await;
@@ -762,6 +764,7 @@ async fn steer_and_retry_reevaluate_world_slot_when_turn_becomes_protected_or_in
 async fn kind_classification_invalidates_loaded_world_slot_mid_turn() {
     let db = support::database("world_slot_kind");
     let own = owner(&db).await;
+    db.world_on();
     let store = app_store(&db).await;
     let alpha = AgentId::new("alpha");
     seed_agent_and_relationship(&own, "alpha").await;

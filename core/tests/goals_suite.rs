@@ -112,6 +112,8 @@ mod todo;
 mod usage_agents;
 #[path = "goals_suite/views.rs"]
 mod views;
+#[path = "goals_suite/world_switch.rs"]
+mod world_switch;
 #[path = "goals_suite/world_usage.rs"]
 mod world_usage;
 #[path = "goals_suite/write_grants.rs"]

@@ -197,10 +197,17 @@ fn views_json(views: &BTreeMap<String, String>) -> Value {
     Value::Object(map)
 }
 
+/// Takes the World switch before the event rows a writer locks: the lock order of 0345. The store itself refuses the
+/// new row while World is off (`0380_world_switch.sql`).
+async fn hold_switch(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    crate::world::friendships::active_since(tx).await.map(drop)
+}
+
 pub async fn commit_event(
     tx: &Transaction<'_>,
     event: &NewEvent,
 ) -> Result<CommittedEvent, StoreError> {
+    hold_switch(tx).await?;
     let outcome = outcome_json(event.outcome.as_ref());
     let views = views_json(&event.participant_views);
     let row = tx
@@ -238,6 +245,7 @@ pub async fn record_heard_from_observation(
     allowed_detail: &str,
     observed_at_rfc3339: Option<&str>,
 ) -> Result<Uuid, StoreError> {
+    hold_switch(tx).await?;
     let row = tx
         .query_one(
             "SELECT world.record_heard_observation_from_obs($1, $2, $3, $4, $5::text::timestamptz)",
@@ -262,6 +270,7 @@ pub async fn publish_post(
     body: &str,
     published_at_rfc3339: Option<&str>,
 ) -> Result<Uuid, StoreError> {
+    hold_switch(tx).await?;
     let row = tx
         .query_one(
             "SELECT world.publish_post($1, $2, $3, $4, $5, $6::text::timestamptz)",
@@ -285,6 +294,7 @@ pub async fn record_heard_from_post(
     post_id: Uuid,
     observed_at_rfc3339: Option<&str>,
 ) -> Result<Uuid, StoreError> {
+    hold_switch(tx).await?;
     let row = tx
         .query_one(
             "SELECT world.record_heard_observation_from_post($1, $2, $3, $4::text::timestamptz)",

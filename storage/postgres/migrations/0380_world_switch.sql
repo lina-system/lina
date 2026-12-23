@@ -1,0 +1,145 @@
+-- One World switch (lina#1955): world.engine_state (0345) now governs every World writer, not only the friendship ones.
+-- New World rows are refused while World is off or when they describe a time before the last resume, and each
+-- transition withdraws the World work still open, so a late result finds no claim and turning World on replays nothing.
+-- Existing events, posts, bonds, friendships, notes and call records stay. No stored row is removed.
+-- Lock order: world.engine_state, then talk.messages, then the bond advisory lock 179 or the event graph lock, then
+-- job, timer, bond, event, taste and outgoing rows, then the public.events lock. A writer calls world.active_since() first;
+-- the triggers below run after its row locks, so they only refuse and are not where the order is kept.
+-- Rollback:
+--   DROP TRIGGER outgoing_world_off ON public.outgoing;
+--   DROP TRIGGER inner_deriver_timers_world_off ON memory.inner_deriver_timers;
+--   DROP TRIGGER inner_deriver_jobs_world_off ON memory.inner_deriver_jobs;
+--   DROP TRIGGER taste_evidence_world_off ON world.taste_evidence;
+--   DROP TRIGGER bond_events_world_off ON world.bond_events;
+--   DROP TRIGGER posts_world_off ON world.posts;
+--   DROP TRIGGER observations_world_off ON world.observations;
+--   DROP TRIGGER shared_events_world_off ON world.shared_events;
+--   DROP TRIGGER engine_state_drop_reach_outs ON world.engine_state;
+--   DROP TRIGGER engine_state_withdraw_inner_deriver ON world.engine_state;
+--   DROP FUNCTION public.drop_reach_outs_on_world_switch(), memory.withdraw_inner_deriver_on_world_switch(),
+--       world.refuse_taste_evidence_while_off(), world.forms_taste_while_off(world.taste_evidence),
+--       world.refuse_post_while_off(), world.refuse_while_off(), world.active_since();
+
+-- The time World has been on since, or NULL while it is off. Holds the engine_state lock of
+-- world.require_active_generation until commit, so a writer that saw World on finishes before it can be turned off.
+CREATE FUNCTION world.active_since() RETURNS timestamptz
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_since timestamptz;
+BEGIN
+    SELECT CASE WHEN s.enabled THEN coalesce(s.resumed_at, s.toggled_at) END INTO v_since
+    FROM world.engine_state AS s
+    WHERE s.singleton = 1
+    FOR UPDATE;
+    RETURN v_since;
+END $$;
+REVOKE ALL ON FUNCTION world.active_since() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION world.active_since() TO lina_app;
+
+-- The optional argument names the column that says when the new row's event happened.
+CREATE FUNCTION world.refuse_while_off() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM world.require_active_generation(NULL, (to_jsonb(NEW) ->> TG_ARGV[0])::timestamptz);
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION world.refuse_while_off() FROM PUBLIC, lina_app;
+
+-- A post is as old as the event it shows: one from before a pause is not posted after it (#338).
+CREATE FUNCTION world.refuse_post_while_off() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM world.require_active_generation(
+        NULL,
+        (SELECT least(e.occurred_at, NEW.published_at) FROM world.shared_events AS e WHERE e.event_id = NEW.event_id)
+    );
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION world.refuse_post_while_off() FROM PUBLIC, lina_app;
+
+-- The one rule for tastes and whereabouts while World is off: a real conversation may still form them, and nothing that
+-- carries a World record or a private note may.
+CREATE FUNCTION world.forms_taste_while_off(p_evidence world.taste_evidence) RETURNS boolean
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT p_evidence.episode_kind = 'conversation'
+        AND p_evidence.origin_kind = 'real'
+        AND p_evidence.source_kind <> 'inner_note'
+        AND NOT EXISTS (
+            SELECT FROM unnest(p_evidence.made_from_keys || p_evidence.episode_key || p_evidence.source_ref) AS k
+            WHERE starts_with(k, 'world:')
+        )
+$$;
+REVOKE ALL ON FUNCTION world.forms_taste_while_off(world.taste_evidence) FROM PUBLIC, lina_app;
+
+-- Other evidence needs World on, and a World event from before a pause is not taken up after it.
+CREATE FUNCTION world.refuse_taste_evidence_while_off() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF NOT world.forms_taste_while_off(NEW) THEN
+        PERFORM world.require_active_generation(
+            NULL,
+            (SELECT e.occurred_at FROM world.shared_events AS e WHERE e.event_id = NEW.world_event_id)
+        );
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION world.refuse_taste_evidence_while_off() FROM PUBLIC, lina_app;
+
+CREATE TRIGGER shared_events_world_off BEFORE INSERT ON world.shared_events
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off('occurred_at');
+-- Witnessed observations come with their event or with a correction of it, and corrections still apply while off.
+CREATE TRIGGER observations_world_off BEFORE INSERT ON world.observations
+    FOR EACH ROW WHEN (NEW.how = 'heard') EXECUTE FUNCTION world.refuse_while_off('observed_at');
+CREATE TRIGGER posts_world_off BEFORE INSERT ON world.posts
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_post_while_off();
+CREATE TRIGGER bond_events_world_off BEFORE INSERT ON world.bond_events
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off('occurred_at');
+CREATE TRIGGER taste_evidence_world_off BEFORE INSERT ON world.taste_evidence
+    FOR EACH ROW WHEN (NOT NEW.is_legacy) EXECUTE FUNCTION world.refuse_taste_evidence_while_off();
+CREATE TRIGGER inner_deriver_jobs_world_off BEFORE INSERT ON memory.inner_deriver_jobs
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off('occurred_at');
+CREATE TRIGGER inner_deriver_timers_world_off BEFORE INSERT ON memory.inner_deriver_timers
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off();
+CREATE TRIGGER outgoing_world_off BEFORE INSERT ON public.outgoing
+    FOR EACH ROW WHEN (NEW.kind = 'reach_out') EXECUTE FUNCTION world.refuse_while_off();
+
+-- Withdrawing a claimed job takes its claim token, so the answer of a call already sent commits nothing. The call
+-- keeps its row in public.model_calls.
+CREATE FUNCTION memory.withdraw_inner_deriver_on_world_switch() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE memory.inner_deriver_jobs
+    SET state = 'withdrawn',
+        claim_token = NULL,
+        claim_expires_at = NULL,
+        last_error = NULL,
+        withdrawn_at = NEW.toggled_at,
+        updated_at = NEW.toggled_at
+    WHERE state IN ('queued', 'claimed');
+    UPDATE memory.inner_deriver_jobs SET needs_rescan = false WHERE needs_rescan;
+    UPDATE memory.inner_deriver_timers
+    SET state = 'cancelled',
+        resolved_at = NEW.toggled_at
+    WHERE state = 'scheduled';
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION memory.withdraw_inner_deriver_on_world_switch() FROM PUBLIC, lina_app;
+
+CREATE FUNCTION public.drop_reach_outs_on_world_switch() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    UPDATE public.outgoing
+    SET state = 'dropped',
+        resolved_at = coalesce(resolved_at, NEW.toggled_at),
+        updated_at = NEW.toggled_at
+    WHERE kind = 'reach_out' AND state IN ('pending', 'held');
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION public.drop_reach_outs_on_world_switch() FROM PUBLIC, lina_app;
+
+CREATE TRIGGER engine_state_withdraw_inner_deriver AFTER UPDATE ON world.engine_state
+    FOR EACH ROW WHEN (OLD.generation <> NEW.generation)
+    EXECUTE FUNCTION memory.withdraw_inner_deriver_on_world_switch();
+CREATE TRIGGER engine_state_drop_reach_outs AFTER UPDATE ON world.engine_state
+    FOR EACH ROW WHEN (OLD.generation <> NEW.generation)
+    EXECUTE FUNCTION public.drop_reach_outs_on_world_switch();
