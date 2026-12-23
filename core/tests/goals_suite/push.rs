@@ -385,7 +385,7 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
     let after = st.svc.after(3).await;
     tokio::time::sleep(IDLE).await;
     eq! { st.svc.taken().len(), 3, "a push was sent twice" };
-    let got: Vec<Value> = after[1..]
+    let mut got: Vec<Value> = after[1..]
         .iter()
         .map(|p| {
             let m = phone.read(p);
@@ -393,7 +393,10 @@ async fn after_a_restart_a_device_gets_what_changed_while_the_core_was_down_and_
         })
         .collect();
     let mut want = vec![close(first, 1), show(second, "Book the band", 1)];
-    want.sort_by_key(|m| m["tag"].as_str().unwrap().to_owned());
+    // The sender may sweep before the dispatcher releases the new question, so the two pushes have no fixed order.
+    for msgs in [&mut got, &mut want] {
+        msgs.sort_by_key(|m| m["tag"].as_str().unwrap().to_owned());
+    }
     eq! { got, want };
 }
 
