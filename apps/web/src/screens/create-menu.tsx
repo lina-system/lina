@@ -14,11 +14,14 @@ export function CreateMenu() {
   const items = () => [...menu.current!.querySelectorAll("button")];
   useLayoutEffect(() => { if (open) items()[0].focus({ preventScroll: true }); }, [open]);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
+  // Search or a page opened from the keyboard takes the menu's place.
+  useLayoutEffect(() => setOpen(false), [page]);
   const route = parse(currentPath().at(-1)!);
   const message = () => {
-    if (route.name === "talk" && !page) return askFocus("message", true);
+    // A side panel without room beside the chat covers it, so the message needs the chat on its own.
+    if (route.name === "talk" && !page && !document.querySelector("[inert] .agent-talk-form")) return askFocus("message", true);
     const recent = recentFor("home").map(hash => parse(hash)).find(seen => seen.name === "talk");
-    const id = route.name === "thread" ? route.agent : firstChat(model, recent?.name === "talk" ? recent.id : store.get("settings")?.lina_agent);
+    const id = route.name === "talk" ? route.id : route.name === "thread" ? route.agent : firstChat(model, recent?.name === "talk" ? recent.id : store.get("settings")?.lina_agent);
     if (!id) return;
     askFocus("message", false);
     navigate({ name: "talk", id }, { pick: "home" });

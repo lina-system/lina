@@ -313,6 +313,58 @@ for (const width of [768, 1440]) {
   });
 }
 
+for (const [width, from, entry] of [
+  [1440, "#/feed?page=search", "todo"], [768, "#/talk/ag-3/me", "todo"], [768, "#/talk/ag-1/me", "message"],
+  [1440, "#/goals/G1", "todo"], [1440, "#/talk", "message"],
+] as const) {
+  test(`the + menu at ${width}px on ${from} starts a ${entry} with the cursor in its field`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, from, "", null);
+    await page.getByTestId("create").click();
+    await page.getByTestId(`create-${entry}`).click();
+    await expect(entry === "todo" ? page.locator(".quick-add-form input").first() : page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+  });
+}
+
+test("a new message from a chat that its panel covers opens the chat with the cursor in its field", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  await page.getByTestId("talk-panel").click();
+  await page.getByTestId("toggle-goals").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "page");
+  await page.getByTestId("create").click();
+  await page.getByTestId("create-message").click();
+  await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+});
+
+test("Search opened by its shortcut closes the + menu", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/feed");
+  await page.getByTestId("create").click();
+  await expect(page.getByTestId("create-menu")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByTestId("search-palette")).toBeVisible();
+  await expect(page.getByTestId("create-menu")).toHaveCount(0);
+});
+
+test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  const toggle = page.getByTestId("toggle-goals"), list = page.getByTestId("goal-list"), strip = page.getByTestId("goal-strip"), panel = page.getByTestId("side-panel");
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("talk-panel").click();
+  await expect(panel).toBeVisible();
+  await toggle.click();
+  await expect(list).toBeVisible();
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(strip).toBeVisible();
+});
+
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const title = page.getByTestId("screen-title");

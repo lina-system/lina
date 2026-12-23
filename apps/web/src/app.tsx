@@ -265,7 +265,7 @@ function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false,
   const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043);
   const atHome = !WORK_ONLY && activeTab() === "home", squeezed = beside && narrow;
   useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
-  const List = goals.open && (!squeezed || goals.held) ? GoalList : GoalStrip;
+  const List = (squeezed ? goals.held : goals.open) ? GoalList : GoalStrip;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-beside={beside || undefined} data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
