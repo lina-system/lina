@@ -76,6 +76,51 @@ async fn setting_a_goal_done_opens_no_to_do_and_keeps_its_decisions() {
     assert_eq!(decisions().await, before);
 }
 
+#[tokio::test]
+async fn an_end_whose_turn_had_not_begun_is_told_once_after_a_restart() {
+    let (db, s) = store("goal_end_restart").await;
+    let mut goals_done = Vec::new();
+    for title in ["Paint the shed", "Mend the gate"] {
+        let (goal, _, _) = open_goal(&s, "alpha", title, "do it well", &[]).await;
+        assert!(
+            shared(&s, async |tx| goals::goal_done(tx, goal, None, &[], &[])
+                .await)
+            .await
+        );
+        assert_eq!(goals::ends(&s, false).await.len(), 1);
+        goals_done.push(goal);
+    }
+    // The second turn had begun. What it did is unknown, so it is not run again.
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let begun = "UPDATE talk.turns SET state = 'running' WHERE turn_id =
+        (SELECT turn_id FROM talk.messages WHERE native #>> '{ended,goal}' = $1::uuid::text)";
+    assert_eq!(owner.execute(begun, &[&goals_done[1].0]).await.unwrap(), 1);
+
+    let m = keyed(vec![
+        ("app", text("The shed is painted.")),
+        ("app", text("You are welcome.")),
+    ]);
+    let core = driver(&db, &m);
+    until("the end was not told after the restart", async || {
+        app_turns(&s).await == ["complete", "interrupted"]
+    })
+    .await;
+    assert!(joined(&asked(&m, "app")[0]).contains("Paint the shed"));
+    drop(core);
+
+    let core = driver(&db, &m);
+    talk(&core, "Thanks.").await;
+    assert_eq!(
+        app_turns(&s).await,
+        ["complete", "interrupted", "complete"],
+        "a second restart tells nothing again"
+    );
+    assert_eq!(asked(&m, "app").len(), 2);
+}
+
 /// The agent has no app conversation yet, so telling the end and taking the message both make it (lina#1726).
 #[tokio::test]
 async fn a_message_sent_while_a_goals_end_is_being_told_is_answered() {
