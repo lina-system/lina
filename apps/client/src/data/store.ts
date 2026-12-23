@@ -134,7 +134,9 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
+  /** The owner ended this device's access. The token is gone already, so no later answer saves the lists again. */
+  deviceForgotten(): void { this.stored?.clear(); }
+  replaceToken(): void { this.keptAt = null; this.slowReadAt = null; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }

@@ -13,7 +13,7 @@ import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, defaultListFor, forgetPaths, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -21,7 +21,7 @@ import { clearGoalDrafts, GoalThread, ThreadHead } from "./screens/goal-thread";
 import { FeedScreen, FeedArticle, FeedTool } from "./screens/feed";
 import { ScenarioCatalog, ScenarioDetail } from "./screens/scenarios";
 import { MeScreen } from "./screens/destinations";
-import { DeskScreen } from "./screens/desk";
+import { DeskScreen, forgetPins } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
 import { ViewRoute } from "./views/view-route";
 import { FrameClose, ItemScreen } from "./screens/details";
@@ -415,7 +415,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   if (isFrame(nav.route)) stood.current = { base: href(base), hash: nav.hash };
   else if (stood.current && stood.current.base !== nav.hash) stood.current = null;
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
-  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); } : null;
+  const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); store.deviceForgotten(); forgetPins(); forgetPaths(); setKept(null); } : null;
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);

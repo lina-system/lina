@@ -8,7 +8,7 @@ import { readSse, SseParser, type SseFrame } from "../../client/src/data/sse";
 import { LIST_ROUTES, SLOW_ROUTES, Store } from "../../client/src/data/store";
 import { STORED_FORMAT, storedCopy, storedKey, type StoredCopy } from "../../client/src/data/stored";
 import { AGENT_REPLY_DELTAS, FIXTURE_REFERENCE, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
-import { headerToken } from "../../client/src/data/token";
+import { forgetToken, headerToken, TOKEN_KEY } from "../../client/src/data/token";
 import { openGate, settle } from "./test/helpers";
 import { APP_BUILD, APP_VERSION } from "./version";
 
@@ -588,7 +588,7 @@ describe("stored copy", () => {
   };
 
   function memory(fail: { get?: boolean; set?: boolean } = {}) {
-    const items = new Map<string, string>();
+    const items = new Map([[TOKEN_KEY, "token-a"]]);
     return {
       items,
       getItem: (k: string) => { if (fail.get) throw new Error("storage refused"); return items.get(k) ?? null; },
@@ -611,6 +611,44 @@ describe("stored copy", () => {
     await settle(30);
     return { store, drawn, stop };
   }
+
+  test("an answer that arrives after the device was forgotten saves nothing until a new token is kept", async () => {
+    const storage = memory(), source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const { store, stop } = await openStored(source, copyIn(storage));
+    expect(storage.items.has(KEY)).toBe(true);
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => { answer = resolve; }), read = source.read.bind(source);
+    vi.spyOn(source, "read").mockImplementation((async (...route: Parameters<typeof read>) => { await late; return read(...route); }) as typeof source.read);
+    const reading = store.refresh();
+    forgetToken(storage);
+    store.deviceForgotten();
+    expect(storage.items.has(KEY)).toBe(false);
+    answer();
+    await reading;
+    expect(storage.items.has(KEY)).toBe(false);
+    storage.items.set(TOKEN_KEY, "token-b");
+    store.replaceToken();
+    await store.refresh();
+    expect(storage.items.has(KEY)).toBe(true);
+    stop();
+  });
+
+  test("another open window does not save the lists again after the device was forgotten", async () => {
+    const storage = memory(), source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const here = await openStored(new SyntheticSource({ scene: source.scene }), copyIn(storage)), other = await openStored(source, copyIn(storage));
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => { answer = resolve; }), read = source.read.bind(source);
+    vi.spyOn(source, "read").mockImplementation((async (...route: Parameters<typeof read>) => { await late; return read(...route); }) as typeof source.read);
+    const reading = other.store.refresh(), before = other.store.version;
+    forgetToken(storage);
+    here.store.deviceForgotten();
+    answer();
+    await reading;
+    expect(other.store.version).toBeGreaterThan(before);
+    expect(storage.items.has(KEY)).toBe(false);
+    here.stop();
+    other.stop();
+  });
 
   function askedWithStream(source: Source) {
     const names = askedRoutes(source);
@@ -721,7 +759,7 @@ describe("stored copy", () => {
     const synMem = memory();
     const pSyn = await openStored(sSyn, storedCopy(sSyn, { storage: () => synMem, origin: ORIGIN }));
     expect(pSyn.store.version).toBeGreaterThan(0);
-    expect(synMem.items.size).toBe(0);
+    expect([...synMem.items.keys()]).toEqual([TOKEN_KEY]);
     pSyn.stop();
   });
 

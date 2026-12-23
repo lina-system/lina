@@ -6,6 +6,7 @@ import { BACKOFF_MAX_MS, backoffMs, Live, LIVE_SETTLE_MS, routesFor, type LiveHo
 import { nowSeconds, type Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
+import { TOKEN_KEY } from "../../client/src/data/token";
 import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, settle, setWide } from "./test/helpers";
@@ -394,7 +395,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
   });
 
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
-    const items = new Map<string, string>();
+    const items = new Map([[TOKEN_KEY, "token-a"]]);
     const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
       storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
       origin: "https://hub.test",
