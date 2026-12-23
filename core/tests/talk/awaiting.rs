@@ -195,3 +195,85 @@ async fn a_failed_turn_gets_no_extra_turn_and_the_next_turn_carries_its_message(
     quiet(&db, &m, 2).await;
     assert_eq!(stored(&db).await.0, ["failed", "complete"]);
 }
+
+const FEELING_LIVE: &str = r#"SELECT world.set_enabled(true, now());
+    INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+        '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]');"#;
+
+/// The decision point a judge request asks about, with its facts.
+fn judged(request: &Request) -> Option<(String, Value)> {
+    let asked: Value = serde_json::from_str(&text_of(arr(&request.body["messages"]).last()?)).ok()?;
+    Some((asked["point"].as_str()?.to_owned(), asked["facts"].clone()))
+}
+
+/// Every reply to the person promises more, and the judge says so each time it is asked.
+fn promising() -> Magpie {
+    let mut replies = 0;
+    Magpie::answering(move |request| {
+        if let Some((point, _)) = judged(request) {
+            let answer = if point == "more_owed" { "owes" } else { "ok" };
+            return says(&json!({"answer": answer, "reason": "scripted"}).to_string());
+        }
+        if request.body["model"] != "test-model" || !sys(request).contains("How LINA works") {
+            return says("{}");
+        }
+        replies += 1;
+        says(&format!("Part {replies}. Give me a moment."))
+    })
+}
+
+fn asked_for_more(m: &Magpie) -> Vec<Value> {
+    m.requests()
+        .iter()
+        .filter_map(judged)
+        .filter(|(point, _)| point == "more_owed")
+        .map(|(_, facts)| facts)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_reply_that_promises_more_is_followed_by_the_rest_once() {
+    let db = alpha_db("talk_awaiting_rest");
+    db_batch(&db, FEELING_LIVE).await;
+    let m = promising();
+    let core = Core::start(&db, &m);
+    done(&say(&core, "My grandmother died this morning.").await);
+    until("the rest of the reply", || async {
+        (turns(&db).await == ["complete", "complete"]).then_some(())
+    })
+    .await;
+    let rest = m
+        .requests()
+        .iter()
+        .filter(|r| judged(r).is_none())
+        .map(|r| text_of(arr(&r.body["messages"]).last().unwrap()))
+        .find(|told| told.contains("No new message"))
+        .expect("the extra turn says why it runs");
+    has! { &rest; "you would say more" };
+    // The extra turn promises more too and is not asked about: the next message finds one extra turn, not two.
+    done(&say(&core, "Thank you.").await);
+    until("the second pair of turns", || async {
+        (turns(&db).await == ["complete"; 4]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        asked_for_more(&m),
+        [
+            json!({"message": "My grandmother died this morning.", "reply": "Part 1. Give me a moment."}),
+            json!({"message": "Thank you.", "reply": "Part 3. Give me a moment."}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn no_reply_is_asked_for_more_while_world_is_off() {
+    let db = alpha_db("talk_awaiting_rest_off");
+    db_batch(&db, FEELING_LIVE).await;
+    db_batch(&db, "SELECT world.set_enabled(false, now())").await;
+    let m = promising();
+    let core = Core::start(&db, &m);
+    done(&say(&core, "My grandmother died this morning.").await);
+    done(&say(&core, "Thank you.").await);
+    assert_eq!(turns(&db).await, ["complete", "complete"]);
+    assert!(asked_for_more(&m).is_empty());
+}

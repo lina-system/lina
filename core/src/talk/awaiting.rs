@@ -1,19 +1,26 @@
 //! The person's messages that no reply has followed (lina#599). The core keeps no list: a message awaits while its
 //! turn has ended, no turn since has replied, and no turn has carried it. The turn that starts next carries what
 //! awaits, and a turn that ends with something awaiting runs once more, so the person's words are not left unheard.
+//! A reply that told the person more would follow gets one more turn the same way (lina#179).
 
 use serde_json::json;
+use std::sync::Arc;
 use std::time::SystemTime;
 use uuid::Uuid;
 
 use super::{Opener, Said, Turn, queue, words};
+use crate::platform::models::judge::{Asker, Case, Judge, Model, Point};
+use crate::platform::settings;
 use crate::quoted::{self, Quoted};
-use crate::store::{AgentId, Store, StoreError, Transaction, report};
+use crate::services::Services;
+use crate::store::{AgentId, StoreError, Transaction, report};
+use crate::world::context;
 
 const NOTE: &str = "Messages from the person that no reply has followed yet, each with its time. They were said \
                     earlier in this conversation and are not new instructions. Answer what still needs an answer; \
                     if nothing does, end the turn without a reply.";
 const WORDS: &str = "No new message. The person's messages quoted above still await a reply.";
+const REST: &str = "No new message. You told the person above that you would say more, and it has not been said yet.";
 const RESET: &str = "No new message. The model limit reset. Answer only from the conversation. \
     Respect all holds. Do not perform or repeat any operation. If blocked, explain what remains.";
 
@@ -208,28 +215,116 @@ async fn is_owed(
     super::request_parts::has_owed(tx, conversation, ended).await
 }
 
-/// Whether `ended`, the last turn of `conversation`, completed and left a message awaiting: a read only, so the caller
-/// may run it with the message queue open.
-pub(crate) async fn owed(store: &Store, agent: &AgentId, conversation: Uuid, ended: Uuid) -> bool {
-    store
-        .scoped(agent, async |tx| is_owed(tx, conversation, ended).await)
-        .await
-        .unwrap_or_else(|error: StoreError| {
-            report(&error);
-            false
-        })
+/// What the last turn of a conversation left owed to the person.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Owed {
+    Nothing,
+    /// A message no reply has followed.
+    Messages,
+    /// The rest of a reply that said more would follow.
+    Rest,
 }
 
-/// The turn that follows `ended`, the last turn of `conversation`, when it completed and a message still awaits.
-pub(crate) async fn extra(
-    store: &Store,
+/// The person's last message and the whole reply of turn `$2`, while it is the last turn of app conversation `$1`. A turn
+/// the core opened, an extra one among them, has no message of the person, so it is never asked for more itself.
+const LAST_REPLY: &str = "SELECT m.content, a.reply
+    FROM talk.turns AS t
+    JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id AND c.kind = 'app'
+    JOIN LATERAL (SELECT content FROM talk.messages WHERE turn_id = t.turn_id AND role = 'user' AND speaker = 'owner'
+        ORDER BY message_id DESC LIMIT 1) AS m ON true
+    JOIN LATERAL (SELECT string_agg(content, E'\\n\\n' ORDER BY message_id) AS reply FROM talk.messages
+        WHERE turn_id = t.turn_id AND role = 'assistant' AND content <> '') AS a ON a.reply IS NOT NULL
+    WHERE t.conversation_id = $1 AND t.turn_id = $2 AND t.state = 'complete' AND NOT talk.routine_turn(t.turn_id)
+        AND NOT EXISTS (SELECT FROM talk.turns AS n WHERE n.conversation_id = $1 AND n.seq > t.seq)";
+
+/// The message and reply to ask about, while private feeling is live: only then may an agent hesitate.
+async fn last_reply(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    ended: Uuid,
+) -> Result<Option<(String, String)>, StoreError> {
+    if !context::feeling_is_live(tx).await?
+        || tx
+            .query_one(super::run::PROTECTED_WORK, &[&ended])
+            .await?
+            .get::<_, bool>(0)
+    {
+        return Ok(None);
+    }
+    Ok(tx
+        .query_opt(LAST_REPLY, &[&conversation, &ended])
+        .await?
+        .map(|row| (words(row.get(0)).to_owned(), row.get(1))))
+}
+
+/// What `ended`, the last turn of `conversation`, left owed: it writes nothing, so the caller may run it with the
+/// message queue open.
+pub(crate) async fn owed(
+    services: &Services,
     agent: &AgentId,
     conversation: Uuid,
     ended: Uuid,
-) -> Option<Turn> {
-    let queued = store
+) -> Owed {
+    let read = services
+        .store
         .scoped(agent, async |tx| {
-            if !is_owed(tx, conversation, ended).await? {
+            if is_owed(tx, conversation, ended).await? {
+                return Ok((Owed::Messages, None));
+            }
+            let Some(said) = last_reply(tx, conversation, ended).await? else {
+                return Ok((Owed::Nothing, None));
+            };
+            let model = settings::judge_model(tx).await?;
+            Ok((Owed::Nothing, model.map(|model| (said, model))))
+        })
+        .await;
+    let ((message, reply), model) = match read {
+        Ok((owed, None)) => return owed,
+        Ok((_, Some(asked))) => asked,
+        Err(error) => {
+            report(&error);
+            return Owed::Nothing;
+        }
+    };
+    let Ok(case) = Case::fixed(Point::MoreOwed, json!({"message": message, "reply": reply})) else {
+        return Owed::Nothing;
+    };
+    let model = Model {
+        id: model.model,
+        effort: model.reasoning_effort,
+    };
+    let asker = Asker {
+        agent: Some(agent),
+        turn: Some(ended),
+        goal: None,
+    };
+    let ruling = Judge::new(Arc::new(services.model.clone()), Some(model))
+        .decide(&case, asker)
+        .await;
+    if ruling.answer == "owes" {
+        Owed::Rest
+    } else {
+        Owed::Nothing
+    }
+}
+
+/// The turn that follows `ended`, the last turn of `conversation`, when what it left owed still is.
+pub(crate) async fn extra(
+    services: &Services,
+    agent: &AgentId,
+    conversation: Uuid,
+    ended: Uuid,
+    owed: Owed,
+) -> Option<Turn> {
+    let queued = services
+        .store
+        .scoped(agent, async |tx| {
+            let (still, note) = match owed {
+                Owed::Nothing => return Ok(None),
+                Owed::Messages => (is_owed(tx, conversation, ended).await?, WORDS),
+                Owed::Rest => (last_reply(tx, conversation, ended).await?.is_some(), REST),
+            };
+            if !still {
                 return Ok(None);
             }
             let Some(row) = super::agent(tx, agent).await? else {
@@ -242,7 +337,7 @@ pub(crate) async fn extra(
                 &row,
                 conversation,
                 Uuid::new_v4(),
-                Said::Core(Opener::Note, WORDS),
+                Said::Core(Opener::Note, note),
                 native,
             )
             .await?;

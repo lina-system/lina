@@ -48,6 +48,7 @@ points! {
     RequestDone "request_done",
     BondReply "bond_reply",
     QuarrelLeak "quarrel_leak",
+    MoreOwed "more_owed",
 }
 
 impl fmt::Display for Point {
@@ -201,6 +202,11 @@ impl Point {
                 Free,
             ),
             Self::QuarrelLeak => (Fixed(&["ok", "leak"]), DefaultOf::Fixed("ok"), Free),
+            Self::MoreOwed => (
+                Fixed(&["settled", "owes"]),
+                DefaultOf::Fixed("settled"),
+                Free,
+            ),
         };
         Spec {
             answers,

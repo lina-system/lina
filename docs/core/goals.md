@@ -266,7 +266,7 @@ A switch describes how the judge handles a case **if called**. An enabled row al
 
 The core, a goal session and a run make many small decisions while work goes on. `core/src/judge.rs` is the one interface for them (lina#176). A caller names a decision point, gives the facts of the case as data and the answer its own default reached, and gets one ruling back: one of the point's answers, one line of reason, who decided and the time it took.
 
-- **The points are a closed list** (`judge/point.rs`). Each has its answers, its default and its bound. At most points the answers are the same words in every case. At `playbook` and `owner` a case lists the names open to it, and at `routing` it lists which of the kinds of worker are open. The default is the caller's own decision for the case, except at four points where the list fixes it (`may_delay`, `request_done`, `bond_reply`, `quarrel_leak`), so that no caller can start from another one.
+- **The points are a closed list** (`judge/point.rs`). Each has its answers, its default and its bound. At most points the answers are the same words in every case. At `playbook` and `owner` a case lists the names open to it, and at `routing` it lists which of the kinds of worker are open. The default is the caller's own decision for the case, except at five points where the list fixes it (`may_delay`, `request_done`, `bond_reply`, `quarrel_leak`, `more_owed`), so that no caller can start from another one.
 - **The switch table is one place in the code** (`judge/table.rs`): one row for each point, with its switch and the judge's time limit. No setting, flag or variable moves a switch.
 - **The default stands, and the ruling says why**, when the point is off (`off`), no judge model is set (`no_model`), the request fails (`unreachable`), no answer comes within the point's time limit (`late`), the reply is not one JSON object with one of the case's answers and a reason (`not_an_answer`), or the judge's answer is less careful than the default at a point that is bound (`bound`).
 - **Deadline.** A decision sends at most one request. When the point's deadline expires, the core stops reading the response, even if the gateway keeps sending data. The default stands. `judge check` records `late` and continues to the next case without waiting for the stream to close.
@@ -299,8 +299,9 @@ The core, a goal session and a run make many small decisions while work goes on.
 | `evidence` | off | `enough`, `missing` | the check of the result against the proof the task named | careful |
 | `may_delay` | on, not measured (unused; #1952) | `now`, `wait` | `now`, fixed | |
 | `request_done` | on, not measured (no caller; #1952) | `not_done`, `done` | `not_done`, fixed | |
-| `bond_reply` | on, not measured (opt-in `bond_guard.rs`, `serve.rs` `Disabled`; #1952) | `ok`, `cruel`, `unheld` | `ok`, fixed | |
+| `bond_reply` | on, not measured (`bond_guard.rs`, asked while World is on and a judge is set; #1952) | `ok`, `cruel`, `unheld` | `ok`, fixed | |
 | `quarrel_leak` | on, not measured (no caller; #1952) | `ok`, `leak` | `ok`, fixed | |
+| `more_owed` | on, not measured (`talk/awaiting.rs`, asked after the reply; #179) | `settled`, `owes` | `settled`, fixed | |
 
 A row moves only in a pull request that carries the evidence: the point's labelled set and a real task run with the judge and with the default, judged on the quality and the completion of the work. Tokens and time are recorded and decide nothing. The four points that are on and not measured are each measured the same way before the issue that uses them merges.
 
@@ -308,7 +309,7 @@ Even a `wait` result in a `may_delay` evaluation gives no discretion to delay ac
 
 #### World point evaluation status (#1952)
 
-Full frozen protocol, case taxonomy (`#179` personas and event kinds, `#181` work categories), adoption criteria, and per-suite breakdowns live in [`core/tests/fixtures/judge/world-eval.md`](../../core/tests/fixtures/judge/world-eval.md). No switch changed in `#1952`, `core/src/adapters/serve.rs:340,349` keeps `presend::Disabled` and `world::context::Disabled`, and privacy, completion, and permission enforcement never depend on a switch.
+Full frozen protocol, case taxonomy (`#179` personas and event kinds, `#181` work categories), adoption criteria, and per-suite breakdowns live in [`core/tests/fixtures/judge/world-eval.md`](../../core/tests/fixtures/judge/world-eval.md). No switch changed in `#1952`, and privacy, completion, and permission enforcement never depend on a switch.
 
 Latest `2026-12-22` real-model verification on local Magpie `hub/tokenmaxx/deepseek-v4.1-flash` (`3aaf003c4` / `98b625a33` after `#2314`) combines a schema-aligned `N=256+86=342` off-repo runner (`bond_reply.mood` as `{name, strength, about} | null`, `request_done.record` as string, `16` boundary probes) and the first live `lina-core judge check` run with isolated PostgreSQL 18 (`LINA_STORE_DSN`, `274` `public.model_calls` rows committed across `275` cases):
 

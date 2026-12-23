@@ -341,6 +341,11 @@ async fn an_answer_that_leaks_the_quarrel_is_held_back_and_any_doubt_lets_it_thr
 }
 
 #[tokio::test]
+async fn a_reply_owes_more_only_on_the_judges_own_answer_in_time() {
+    only_the_judge_moves(Point::MoreOwed, "settled", "owes").await;
+}
+
+#[tokio::test]
 async fn world_fixed_defaults_never_delay_complete_or_authorize_presend_on_missing_or_invalid_rulings()
  {
     let points = [

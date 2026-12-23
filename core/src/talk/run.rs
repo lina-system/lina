@@ -81,7 +81,7 @@ const OUTSIDE: &str = "UPDATE talk.turns SET outside_tool = $2, outside_call = $
      WHERE turn_id = $1 AND outside_call IS NULL";
 const NOTES: &str = "SELECT content FROM talk.messages
     WHERE turn_id = $1 AND message_id > $2 AND native ?| array['skills', 'note', 'kinds'] ORDER BY message_id";
-const PROTECTED_WORK: &str = "SELECT EXISTS (
+pub(super) const PROTECTED_WORK: &str = "SELECT EXISTS (
     SELECT FROM talk.messages
     WHERE turn_id = $1 AND speaker = 'owner'
       AND (native ? 'ref' OR native ? 'answers' OR native ? 'kind')
