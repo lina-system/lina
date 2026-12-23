@@ -29,7 +29,8 @@ const MAX_ABOUT_PAGES: i64 = 2;
 const MAX_ABOUT_LINES: i64 = 8;
 const MAX_EVIDENCE_CHARS: usize = 14_000;
 const MAX_EVIDENCE_BYTES: usize = 18_000;
-const RESPONSE_MAX_BYTES: usize = crate::RESULT_MAX - 1;
+/// Matches `open`'s 24 KiB cap: above it the runtime keeps only the head and tail of a result, which can lose `evidence`.
+const RESPONSE_MAX_BYTES: usize = 24 * 1024;
 const LINE_CHARS: usize = 1_000;
 const PAGE_CHARS: usize = 2_400;
 const SUMMARY_CHARS: usize = 1_200;
@@ -793,9 +794,9 @@ pub async fn answer(
             )
         };
         let mut empty = json!({
+            "evidence": [],
             "answer": answer_text,
             "citations": [],
-            "evidence": [],
             "unknown": unknown_text,
             "cached": false,
         });
@@ -983,8 +984,9 @@ fn noted(unknown: Option<String>, note: &str) -> Option<String> {
 ///
 /// `evidence` names every row the answer was built from, cited or not, and is never cut: forgetting finds this copy
 /// of the answer in a conversation only by the references in it (`talk.forget_quoted_results`), while
-/// `Dependencies::as_pairs` drops the cached one. The messages, sources and spans behind a line have no reference
-/// of their own here; forgetting one of them looks for its lines.
+/// `Dependencies::as_pairs` drops the cached one. It comes first, so a result that masking makes longer still keeps it.
+/// The messages, sources and spans behind a line have no reference of their own here; forgetting one of them looks for
+/// the lines it has now, so it misses a result built from a line that a page edit has replaced since.
 fn fit_response(
     snap: &Snapshot,
     cited: &[&EvidenceItem],
@@ -1002,9 +1004,9 @@ fn fit_response(
     let build =
         |citations: &[Value], answer: &str, unknown: &Option<String>, external: &Option<String>| {
             let mut obj = json!({
+                "evidence": evidence,
                 "answer": answer,
                 "citations": citations,
-                "evidence": evidence,
                 "unknown": unknown,
                 "cached": cached,
             });

@@ -5295,3 +5295,31 @@ async fn forget_line_leaves_ask_results_built_from_another_line_of_its_page() {
     }
     assert_eq!(copies_left(&db, KEPT, &next).await, (3, 3, true));
 }
+
+#[tokio::test]
+async fn forget_line_reaches_a_long_ask_result_without_citations() {
+    const GONE: &str = "Rowan keeps vermilion sextants in the cellar.";
+    let db = alpha_db("talk_forget_ask_long");
+    instruments_page(&db, "").await;
+    let gone_ref = format!("line:{}", line(&db, "instruments", "agent", GONE).await);
+    // Above 24 KiB the runtime keeps 10 KiB of head and of tail.
+    let answer = format!("{GONE} {}", "Nothing else is stored. ".repeat(600));
+    let unknown = "The date is not stored. ".repeat(500);
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_ask_long", ask {"question": "sextants"}),
+            says(&json!({"answer": answer, "citations": [], "unknown": unknown}).to_string()),
+            says("Found."),
+            rcall!("call_forget_long", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Look that up.").await;
+    let before = m.requests().last().unwrap().clone();
+    has! { vs(paired_tool_result(&before, "call_ask_long"), "content"); GONE };
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+}
