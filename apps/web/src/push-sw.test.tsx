@@ -349,6 +349,18 @@ describe("push notifications and bell notices", () => {
     expect(source.outgoing.seen).toEqual([report]);
   });
 
+  test("a seen call refused after the person has left the item is not sent again, or it would drop a newer row (lina#177)", async () => {
+    const source = new SyntheticSource(), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    let refuse = () => {};
+    const mark = vi.spyOn(source, "markOutgoingSeen").mockImplementation(() => new Promise((resolve) => { refuse = () => resolve({ ok: false, status: 500, detail: "store" }); }));
+    const outgoing = new Outgoing(source, device().host), leave = outgoing.opened({ item_kind: "todo", item_id: "T2" });
+    leave();
+    refuse();
+    await vi.waitFor(() => expect(warn).toHaveBeenCalled());
+    await outgoing.update();
+    expect(mark).toHaveBeenCalledTimes(1);
+  });
+
   test("bell notices list, live arrival, pagination, retry, mark-read and sentence update", async () => {
     const word = (id: string, sentence: string, at: number) => ({ id, agent: "a-1", kind: "word" as const, sentence, data: null, item_id: "G1", at });
     const many = (n: number, now: number) => Array.from({ length: n }, (_, i) => ({ ...word(`6f1d2c3a-0000-4000-8000-${String(n - i).padStart(12, "0")}`, `기록 ${n - i}`, now - i), read: false }));
