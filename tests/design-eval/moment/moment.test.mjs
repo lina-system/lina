@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { readRecord, resume } from '../correction/record.mjs';
@@ -342,6 +342,31 @@ test('a case that a command is still writing blocks restriction and removal, so 
       rmSync(`${correction}.next`);
       act(file);
       assert.deepEqual([correction, `${correction}.next`].map((path) => existsSync(path)), [false, false]);
+    }
+  }
+});
+
+test('a refused restriction or removal deletes no case of any moment and leaves no lock', () => {
+  const obstacles = {
+    'the last case is being written': [(file, last) => writeFileSync(`${last}.next`, ''), nell],
+    'the last case cannot be deleted': [(file, last) => { rmSync(last); mkdirSync(last); }, nell],
+    // The lock is taken away while it is held, so there is nothing left to put in place.
+    'the project cannot be saved': [() => {}, (file) => ({ person: nell.person, get project() { rmSync(`${file}.next`); return nell.project; } })],
+  };
+  const acts = [(file, session) => restrict(file, session, 'shelf-session', { from: 2500, to: 4000 }), (file, session) => remove(file, session, 'shelf-session')];
+  for (const act of acts) {
+    for (const [name, [obstruct, session]] of Object.entries(obstacles)) {
+      const file = decided();
+      note(file, nell, { ...jumped, id: 'again' });
+      decide(file, nell, 'again', DECISION);
+      const [first, last] = ['reed-jumped', 'again'].map((id) => handOver(file, nell, id, shelf, request).correction);
+      obstruct(file, last);
+      const files = () => readdirSync(dirname(file)).sort();
+      const [before, project, saved] = [files(), readFileSync(file, 'utf8'), readFileSync(first, 'utf8')];
+
+      assert.throws(() => act(file, typeof session === 'function' ? session(file) : session), undefined, name);
+      assert.deepEqual(files(), before, name);
+      assert.deepEqual([readFileSync(file, 'utf8'), readFileSync(first, 'utf8')], [project, saved], name);
     }
   }
 });

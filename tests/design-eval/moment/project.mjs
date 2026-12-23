@@ -1,6 +1,6 @@
 // Models who may find a moment, in one JSON file per project. It is not the product's access control: whoever can
 // read the file can read everything in it, and a session is believed about who it is.
-import { readFileSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { discard, replace, writeRecord } from '../correction/record.mjs';
 import { digest } from '../shared/runner.mjs';
 import { describe } from './moment.mjs';
@@ -153,13 +153,46 @@ function buildCase(file, project, id, dir, request) {
   return { ...result, correction: caseFile(file, id) };
 }
 
-// A case holds events and words from the recording, so it goes when they do.
-function dropCases(file, project, recording) {
-  for (const moment of project.moments) if (moment.recording === recording) discard(caseFile(file, moment.id));
+/** Runs `act` while it holds the lock of every file. `replace` unlocks a file and leaves it as it was when its callback throws. */
+function holding([file, ...others], act) {
+  if (!file) return act();
+  const finished = new Error('finished');
+  try {
+    replace(file, () => {
+      holding(others, act);
+      throw finished;
+    });
+  } catch (error) {
+    if (error !== finished) throw error;
+  }
+}
+
+/**
+ * Changes the project and deletes the cases made from one recording, which hold its events and words. Every case is held
+ * before the first is deleted, and those already deleted are put back if the project cannot be saved.
+ */
+function withdraw(file, session, name, change) {
+  const deleted = new Map();
+  try {
+    update(file, session, enterAsOwner, (project) => {
+      change(project);
+      const cases = project.moments.filter(({ recording }) => recording === name).map(({ id }) => caseFile(file, id));
+      holding(cases, () => {
+        for (const path of cases.filter((path) => existsSync(path))) {
+          const saved = readFileSync(path);
+          rmSync(path);
+          deleted.set(path, saved);
+        }
+      });
+    });
+  } catch (error) {
+    for (const [path, saved] of deleted) writeFileSync(path, saved);
+    throw error;
+  }
 }
 
 export function restrict(file, session, name, span) {
-  update(file, session, enterAsOwner, (project) => {
+  withdraw(file, session, name, (project) => {
     const index = project.recordings.findIndex(({ id }) => id === name);
     need(index >= 0, `there is no recording "${name}"`);
     need(isSpan(span), 'a restriction needs a start and an end');
@@ -167,16 +200,14 @@ export function restrict(file, session, name, span) {
     project.recordings[index] = recording;
     const hidden = new Set(recording.speech.filter(({ withheld }) => withheld).map(({ id }) => id));
     for (const moment of project.moments) if (moment.recording === name && hidden.has(moment.comment)) delete moment.reading;
-    dropCases(file, project, name);
   });
 }
 
 /** Takes the recording away. The decision and its interval stay; the words, frames and reading do not. */
 export function remove(file, session, name) {
-  update(file, session, enterAsOwner, (project) => {
+  withdraw(file, session, name, (project) => {
     need(project.recordings.some(({ id }) => id === name), `there is no recording "${name}"`);
     project.recordings = project.recordings.filter(({ id }) => id !== name);
     for (const moment of project.moments) if (moment.recording === name) delete moment.reading;
-    dropCases(file, project, name);
   });
 }

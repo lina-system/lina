@@ -77,7 +77,8 @@ project, and its `notCompared` names drags that the replay could not reach.
 For that reason `decide` and `note` refuse a decision or a reading that repeats three words in a row from the recording, or all
 of a shorter comment. The name of a removed recording cannot be given to another one while a moment refers to it.
 
-Both are refused while a command writes the correction record, so that it cannot come back. If a command was killed, its
+Both are refused while a command writes one of the recording's correction records, so that it cannot come back. A refusal
+changes no file. If a command was killed, its
 `.next` file can still hold words from the recording: delete the file that the message names, then restrict or remove again.
 A `resume` whose record was deleted or replaced while it replayed saves nothing and exits 2.
 
