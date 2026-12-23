@@ -77,6 +77,8 @@ impl Owner {
 pub(super) enum Lookup {
     Owner(Device),
     NotOwner,
+    /// No owner devices are set, so no device is the owner's.
+    NoOwner,
     /// The lookup failed, or nothing needed one. It opens no gate.
     Unknown,
 }
@@ -85,7 +87,7 @@ impl Lookup {
     pub(super) fn device(&self) -> Option<&Device> {
         match self {
             Self::Owner(device) => Some(device),
-            Self::NotOwner | Self::Unknown => None,
+            Self::NotOwner | Self::NoOwner | Self::Unknown => None,
         }
     }
 
@@ -93,7 +95,7 @@ impl Lookup {
     pub(super) fn reason(&self) -> Option<&'static str> {
         match self {
             Self::Owner(_) => None,
-            Self::NotOwner => Some(NOT_OWNER_DEVICE),
+            Self::NotOwner | Self::NoOwner => Some(NOT_OWNER_DEVICE),
             Self::Unknown => Some("device_unknown"),
         }
     }
@@ -110,13 +112,16 @@ pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     };
     let but = match asking {
         Lookup::Owner(_) => return None,
-        Lookup::NotOwner => "",
-        Lookup::Unknown => " The core could not find out which device this is.",
+        Lookup::NotOwner => ".",
+        Lookup::NoOwner => {
+            ", and none is set: start lina-core serve with --owner-login and --owner-devices."
+        }
+        Lookup::Unknown => ". The core could not find out which device this is.",
     };
     Some(Refusal::new(
         StatusCode::FORBIDDEN,
         NOT_OWNER_DEVICE,
-        format!("Only an owner device can answer {request} request.{but}"),
+        format!("Only an owner device can answer {request} request{but}"),
     ))
 }
 
@@ -198,7 +203,7 @@ impl Asker {
     /// The device at this address. Each call runs whois, and none runs with no owner devices set.
     pub(super) async fn device(&self, owner: &Owner) -> Lookup {
         if !owner.anybody() {
-            return Lookup::NotOwner;
+            return Lookup::NoOwner;
         }
         let Some(address) = self.0 else {
             return Lookup::Unknown;
@@ -230,7 +235,7 @@ impl Asker {
         });
         let device = match self.device(owner).await {
             Lookup::Owner(_) => "-owner",
-            Lookup::NotOwner => "",
+            Lookup::NotOwner | Lookup::NoOwner => "",
             Lookup::Unknown => return None,
         };
         Some(failed.map_or_else(|| device.to_owned(), |n| format!("{device}-{n}")))
@@ -254,7 +259,7 @@ impl OptionalFromRequestParts<Arc<App>> for Device {
     ) -> Result<Option<Self>, Infallible> {
         Ok(match Asker(address(parts)).device(&app.owner).await {
             Lookup::Owner(device) => Some(device),
-            Lookup::NotOwner | Lookup::Unknown => None,
+            Lookup::NotOwner | Lookup::NoOwner | Lookup::Unknown => None,
         })
     }
 }
