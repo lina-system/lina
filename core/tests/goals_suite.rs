@@ -64,6 +64,8 @@ mod devices;
 mod events;
 #[path = "goals_suite/evidence.rs"]
 mod evidence;
+#[path = "goals_suite/feed.rs"]
+mod feed;
 #[path = "goals_suite/finish.rs"]
 mod finish;
 #[path = "goals_suite/follows.rs"]

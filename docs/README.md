@@ -44,7 +44,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 
 ### Cognition engine (Moirai)
 
-- **Primary:** [Cognition engine](../cognition-engine/README.md) · [Memory and Brain](core/pages.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
+- **Primary:** [Cognition engine](../cognition-engine/README.md) · [Memory and Brain](core/pages.md) · [Information feed](core/feed.md) · [Learning](core/learn.md) · [Ontology](core/ontology.md)
 - [Architecture](ARCHITECTURE.md#cognition-engine-moirai) · [Briefings](core/pages.md#frozen-session-briefing) · [Source records](core/channels.md)
 
 ### World engine (Cradle)
@@ -70,7 +70,7 @@ If an example conflicts with the architecture, follow the architecture. Check th
 ### Shared contracts
 
 - **Primary:** [Frame protocol](core/engine.md) · [Server API](core/README.md) · [Event stream](core/events.md) · [Contracts module](../contracts/README.md)
-- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
+- [Architecture](ARCHITECTURE.md#shared-contracts) · [Platform](../contracts/openapi/platform.yaml) · [Permissions](../contracts/openapi/permissions.yaml) · [Goals](../contracts/openapi/goals.yaml) · [Memory](../contracts/openapi/memory.yaml) · [Nodes](../contracts/openapi/platform-node.yaml)
 
 ### Library
 

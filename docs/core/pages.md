@@ -35,6 +35,8 @@ A figure check in `talk.figure_checks` keeps the three times of each source it r
 
 A feed holds many announcements, so its source has no `published_on`. `memory.source_entries` keeps the dates of each entry shown: `published_on` and `published_at` only when the feed states a publication time the core can read, and `updated_at` for a stated update, which is never read as a publication. `start_char` and `end_char` are the entry's characters in the source's body, as a span counts them. `memory.sources.final_url` is where a page was after redirects. `memory.source_reads` says how each address the `read` tool was given answered: `read`, `empty` (no text, or a feed without entries) or `failed` with a fixed code ([engine.md](engine.md#feeds-and-failed-reads)). These rows go when their source is deleted or their message is forgotten.
 
+An agent can cite a kept web page and its dates in a proposal for the [information feed](feed.md).
+
 Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
 
 ## What `remember` accepts
