@@ -2152,6 +2152,72 @@ mod tests {
         assert_eq!(wait, (PAUSE, None));
     }
 
+    #[tokio::test]
+    async fn node_logs_a_lasting_listing_failure_once_until_it_recovers() {
+        const CHILD: &str = "LINA_TEST_SWEEP_CHILD";
+        // The log goes to the process's own stderr, so the sweeps run in a child whose stderr is read.
+        if let Some(raw) = std::env::var_os(CHILD) {
+            let (dir, container): (PathBuf, Option<slot::ContainerConfig>) =
+                serde_json::from_str(raw.to_str().unwrap()).unwrap();
+            let sweep_gate = Arc::default();
+            for down in [true, true, false, true] {
+                if down {
+                    fs::write(dir.join("down"), "").unwrap();
+                } else {
+                    fs::remove_file(dir.join("down")).unwrap();
+                }
+                let state = SweepState {
+                    active_runs: Arc::default(),
+                    active_assignments: Arc::default(),
+                    reclaiming_holds: Arc::default(),
+                    pending_reclaims: Arc::default(),
+                    sweep_gate: Arc::clone(&sweep_gate),
+                };
+                run_sweep(dir.join("node"), container.clone(), None, state).await;
+            }
+            return;
+        }
+        let dir = test_support::TempDir::new("sweep-log");
+        fs::create_dir(dir.path().join("node")).unwrap();
+        test_support::script(
+            dir.path(),
+            "docker",
+            &format!(
+                "#!/bin/sh\n[ -f '{}' ] || exit 0\necho stopped >&2\nexit 1\n",
+                dir.path().join("down").display()
+            ),
+        );
+        let mut path = dir.path().as_os_str().to_owned();
+        path.push(":");
+        path.push(std::env::var_os("PATH").unwrap());
+        let container = slot::ContainerConfig {
+            image: "worker".into(),
+            runtime: None,
+            memory_mib: 1,
+            cpus: 1.0,
+        };
+        for (container, prefix) in [
+            (Some(container), "lina-node: sweep: list "),
+            (None, "lina-node: host sweep: list "),
+        ] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "tests::node_logs_a_lasting_listing_failure_once_until_it_recovers",
+                    "--nocapture",
+                ])
+                .env(CHILD, serde_json::to_string(&(dir.path(), container)).unwrap())
+                .env("PATH", &path)
+                .output()
+                .unwrap();
+            let log = String::from_utf8(out.stderr).unwrap();
+            assert!(out.status.success(), "{log}");
+            // Four listings fail in the first sweep and again in the one after the recovery.
+            let logged = log.lines().filter(|l| l.starts_with(prefix)).count();
+            assert_eq!(logged, 8, "{prefix:?} lines in:\n{log}");
+        }
+    }
+
     #[test]
     fn startup_unresolved_ledger_entry_holds_capacity_until_cleared() {
         let dir = std::env::temp_dir().join(format!("lina-node-seed-hold-{}", Uuid::new_v4()));
