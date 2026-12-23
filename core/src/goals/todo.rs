@@ -176,7 +176,7 @@ const HELD: &str = "SELECT w.todo_id, w.what, w.goal_id, g.title, t.n
     WHERE w.keeper = $1 AND w.state = 'open' AND w.once_key IS NULL AND w.opened_by = 'agent'
         AND cardinality(w.options) > 0 AND w.options @> $2 AND w.options <@ $2
     ORDER BY w.created_at, w.todo_id";
-const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement, what, why, material FROM goals.todos
+const SAME: &str = "SELECT goal_id, task_id, coalesce(same_as, todo_id), judgement AND recommend = '', what, why, material FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'open' AND once_key IS NULL AND opened_by = 'agent'
         AND approval IS NULL AND cardinality(options) > 0 AND options @> $3 AND options <@ $3";
 const ADOPT: &str = "UPDATE goals.todos
@@ -658,8 +658,9 @@ pub async fn todo_same(
         emit(tx, Kind::Todo, same_as.0, goal).await?;
     }
     // A question merged into a judgement loses its recommendation, its wait and the recommended choice of its push
-    // (lina#114): a judgement waits for the person's own answer.
-    if new.judgement && !row.get::<_, bool>(3) {
+    // (lina#114): a judgement waits for the person's own answer. So does an older judgement that still carries one.
+    let settled: bool = row.get(3);
+    if new.judgement && !settled {
         let revision = Revision {
             what: row.get(4),
             why: row.get(5),
