@@ -1,6 +1,6 @@
 # Settings and quiet hours
 
-The `나` tab and the owner's profile menu both offer the shared do-not-disturb switch, the light or dark choice and `설정`. Settings lists eight pages in three groups. Each row shows its page's current value.
+The `나` tab and the owner's profile menu both offer the shared do-not-disturb switch, the light or dark choice and `설정`. Settings lists nine pages in three groups. Each row shows its page's current value. `언어` is its own feature ([language](./language.md)).
 
 ## Platforms
 

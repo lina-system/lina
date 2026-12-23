@@ -179,7 +179,7 @@ async function checkInstance(state) {
   const chromium = await loadChromium();
   const browser = await chromium.launch();
   try {
-    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const page = await browser.newPage({ locale: "ko-KR", viewport: { width: 1280, height: 800 } });
     // Probe a weekday. The sample adds a personal to-do to today's count on Sundays.
     await page.clock.setFixedTime(new Date(2026, 11, 16, 12));
     await page.goto(state.url + APP_PATH);
@@ -389,7 +389,7 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
 // A context like the drive's, with touch, to send the touches a finger would.
 async function touchContext(page, options = {}) {
   const { width, height } = page.viewportSize();
-  const context = await page.context().browser().newContext({ baseURL: new URL(page.url()).origin, viewport: { width, height }, deviceScaleFactor: 1, hasTouch: true, ...options });
+  const context = await page.context().browser().newContext({ baseURL: new URL(page.url()).origin, locale: "ko-KR", viewport: { width, height }, deviceScaleFactor: 1, hasTouch: true, ...options });
   return context;
 }
 
@@ -2789,6 +2789,71 @@ const drivers = {
     });
   },
 
+  async language(page, step) {
+    const DRAFT = "보내지 않고 둔 말", choices = page.getByTestId("settings-language");
+    const reads = async (where, lang, name) => {
+      await where.locator('html[lang="' + lang + '"]').waitFor({ state: "attached", timeout: 10_000 });
+      await where.getByRole("heading", { name, exact: true }).first().waitFor();
+    };
+    const find = async (query, href) => {
+      await page.getByTestId("settings-search").fill(query);
+      const found = page.getByTestId("settings-result").first().getByRole("link");
+      check((await found.getAttribute("href")) === href, query + " finds " + (await found.getAttribute("href")) + " first");
+      return found;
+    };
+    const choose = async (name, lang, heading) => {
+      const loaded = page.waitForEvent("load");
+      await choices.getByRole("radio", { name, exact: true }).click();
+      await loaded;
+      await reads(page, lang, heading);
+      await choices.getByRole("radio", { name, exact: true, checked: true }).waitFor();
+    };
+    const field = page.locator(".agent-talk-form textarea");
+    await step("leave a draft in Pesk's chat and choose English under 설정, found by its name", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await field.fill(DRAFT);
+      await page.evaluate(() => { location.hash = "#/settings"; });
+      await reads(page, "ko", "설정");
+      await (await find("영어", "#/settings/language")).click();
+      await choose("English", "en", "Language");
+      return hashOf(page) + ", lang en, English checked";
+    });
+    await step("the service worker is registered for English", async () => {
+      await waitCheck(page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL.endsWith("?language=en"), null, { timeout: 15_000 }), "no active worker for English");
+      return page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).active.scriptURL.split("/").at(-1));
+    });
+    await step("the draft is still in Pesk's chat", async () => {
+      await page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+      await field.waitFor();
+      check((await field.inputValue()) === DRAFT, "the field holds " + JSON.stringify(await field.inputValue()));
+      return (await field.getAttribute("placeholder")) + ": " + DRAFT;
+    });
+    await step("English holds after a reload, and 한국어 brings Korean back", async () => {
+      await openApp(page, "#/settings");
+      await reads(page, "en", "Settings");
+      const found = await find("알람", "#/settings/alerts"), line = await found.innerText();
+      check(line.includes("Notifications"), "알람 finds " + line);
+      await page.evaluate(() => { location.hash = "#/settings/language"; });
+      await choose("한국어", "ko", "언어");
+      return "알람 finds Notifications, then 언어";
+    });
+    await step("with nothing chosen, an English browser shows English and a French one Korean", async () => {
+      const shown = [];
+      for (const [locale, lang, settings] of [["en-US", "en", "Settings"], ["fr-FR", "ko", "설정"]]) {
+        const context = await touchContext(page, { locale });
+        try {
+          const own = await context.newPage();
+          await openApp(own, "#/settings");
+          await reads(own, lang, settings);
+          shown.push(locale + " " + settings);
+        } finally {
+          await context.close();
+        }
+      }
+      return shown.join(", ");
+    });
+  },
+
   async install(page, step) {
     await step("open the app", async () => {
       await openApp(page, "#/");
@@ -2887,7 +2952,7 @@ async function drive(args) {
       for (const width of WIDTHS) {
         const dir = path.join(evidenceRoot, id);
         mkdirSync(dir, { recursive: true });
-        const context = await browser.newContext({ baseURL: state.url, viewport: { width, height: width > 600 ? 800 : 844 }, deviceScaleFactor: 1 });
+        const context = await browser.newContext({ baseURL: state.url, locale: "ko-KR", viewport: { width, height: width > 600 ? 800 : 844 }, deviceScaleFactor: 1 });
         const page = await context.newPage();
         const steps = [];
         let defect = null;
