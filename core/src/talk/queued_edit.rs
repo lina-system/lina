@@ -3,7 +3,8 @@
 //! A hold pauses dispatch of the queued turn in the database (`talk.queued_edits`)
 //! until the owner saves a replacement or cancels using the matching `edit_id`.
 //! `hold`, `save`, `cancel`, and `talk::begin` serialize in `edit_id` -> `talk.turns` (ascending `seq`)
-//! -> `talk.messages` -> `events::LOCK` order.
+//! -> `talk.messages` -> `events::LOCK` order. A `save` that can delete a pasted or forwarded part takes
+//! `forget::LOCK` before all of them and the graph lock after `events::LOCK`, as a forget does.
 
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -13,6 +14,7 @@ use uuid::Uuid;
 use super::input::Input;
 use super::{AGENT, FIRST_LINE, add_user_msg, uid};
 use crate::events;
+use crate::memory::{forget, impact::LOCK_GRAPH};
 use crate::model::with_images;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -56,7 +58,7 @@ const UPDATE_MESSAGE: &str = "UPDATE talk.messages
 const FIND_OUTSIDE: &str = "SELECT message_id FROM talk.messages
      WHERE turn_id = $1 AND speaker = 'outside' AND message_id > $2
        AND native ?| array['forwarded', 'pasted']
-     ORDER BY message_id LIMIT 1";
+     ORDER BY message_id LIMIT 1 FOR UPDATE";
 const UPDATE_OUTSIDE: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
@@ -447,6 +449,11 @@ pub(crate) async fn save(
                 let Some(agent_row) = tx.query_opt(AGENT, &[&agent.as_str()]).await? else {
                     return Ok(Err(SaveAttempt::Done(EditError::UnknownAgent)));
                 };
+                // An edit without a pasted or forwarded part deletes the message that held one, and with it every
+                // line that cites only that message. Such a delete takes the locks of a forget, in its order.
+                if input.outside().is_none() {
+                    tx.execute(forget::LOCK, &[]).await?;
+                }
                 let timezone: String = agent_row.get("timezone");
                 let context_window: i32 = agent_row.get("context_window");
                 let Some(edit) = tx.query_opt(LOCK_EDIT, &[&edit_id]).await? else {
@@ -500,6 +507,10 @@ pub(crate) async fn save(
                 {
                     return Ok(Err(SaveAttempt::Done(EditError::ActionInEdit)));
                 }
+                let existing_outside: Option<i64> = tx
+                    .query_opt(FIND_OUTSIDE, &[&turn_id, &message_id])
+                    .await?
+                    .map(|r| r.get(0));
                 // Lock later queued goal turns and digest rows before acquiring events::LOCK
                 // (directly below or via talk.messages_emit_event) so save(A) matches hold(B),
                 // talk::begin(B), and talk.forget_message lock order.
@@ -536,10 +547,6 @@ pub(crate) async fn save(
                 let native = merge_native(existing_native.map(|j| j.0), parts, input);
                 tx.execute(UPDATE_MESSAGE, &[&message_id, &content, &native])
                     .await?;
-                let existing_outside: Option<i64> = tx
-                    .query_opt(FIND_OUTSIDE, &[&turn_id, &message_id])
-                    .await?
-                    .map(|r| r.get(0));
                 match (existing_outside, input.outside()) {
                     (Some(outside_id), Some(block)) => {
                         tx.execute(
@@ -549,6 +556,8 @@ pub(crate) async fn save(
                         .await?;
                     }
                     (Some(outside_id), None) => {
+                        tx.execute(events::LOCK, &[]).await?;
+                        tx.execute(LOCK_GRAPH, &[]).await?;
                         tx.execute(DELETE_OUTSIDE, &[&outside_id]).await?;
                     }
                     (None, Some(block)) => {

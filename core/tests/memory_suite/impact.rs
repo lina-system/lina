@@ -9,6 +9,7 @@ use futures_util::future::join_all;
 use lina_core::Tools;
 use lina_core::forge::{Author, BRAIN, Change, Forge};
 use lina_core::goals::{self, DeadlineError, DeadlineSpec, GoalId, NewTask, TaskKind};
+use lina_core::memory::briefing;
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::impact::{self, Input, Root, Scope as ImpactScope};
 use lina_core::memory::keep::channels;
@@ -464,6 +465,116 @@ async fn deleting_two_lines_never_deadlocks_with_a_correction_that_cites_a_line_
     }
     assert_eq!(cnt!(c, "memory.claims"), 2);
     assert_numbered(&c).await;
+}
+
+#[tokio::test]
+async fn dropping_the_voice_checks_lines_never_deadlocks_with_a_correction() {
+    let db = db_init("impact_voice", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let (writer, voice) = (owner(&db).await, owner(&db).await);
+    let pid: i32 = q1!(voice, "SELECT pg_backend_pid()");
+    let page = project(&c, false).await;
+    batch!(
+        c,
+        "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth)
+             VALUES ('person:owner','*','person','Owner','') ON CONFLICT DO NOTHING"
+    );
+    // The delete takes the first line's claim and so the scope, then changes the cited line that points at the second.
+    let (evidence, gone) = (line(&c, "*").await, line(&c, "*").await);
+    let cited = line(&c, "*").await;
+    ex!(
+        c,
+        "UPDATE memory.lines SET page_slug='person:owner' WHERE line_id=ANY($1)",
+        vec![evidence, gone]
+    );
+    ex!(
+        c,
+        "UPDATE memory.lines SET state='replaced', replaced_by=$1 WHERE line_id=$2",
+        gone,
+        cited
+    );
+    let supported: Uuid = q1!(c, MAKE, page, "Supported", "demo");
+    let moved: Uuid = q1!(c, MAKE, page, "Moved", "demo");
+    correct(&c, supported, "2026-03-06", evidence, "start").await;
+    let work = task(Uuid::new_v4());
+    depend(&s, work, Input::Milestone(MilestoneId(supported))).await;
+    let forget = async {
+        briefing::drop_voice_person_lines(&voice, &[evidence, gone])
+            .await
+            .unwrap();
+    };
+    let corrected = correct_during(&c, &writer, forget, pid, moved, cited).await;
+    assert!(corrected.is_ok(), "{corrected:?}");
+    assert_eq!(cnt!(c, "memory.lines WHERE page_slug='person:owner'"), 0);
+    assert_eq!(cnt!(c, "memory.claims"), 1);
+    assert_eq!(fenced(&s, "a", &[work]).await, [work].into());
+    assert_numbered(&c).await;
+}
+
+#[tokio::test]
+async fn forgetting_two_pages_never_deadlocks_with_a_correction_or_loses_a_capture() {
+    for reversed in [false, true] {
+        let db = db_init(&format!("impact_two_pages_{reversed}"), &["a"]);
+        let c = owner(&db).await;
+        let writer = owner(&db).await;
+        let s = store(&db, 1).await;
+        let mut held = Vec::new();
+        for title in ["Album", "Tour"] {
+            let slug: String = q1!(
+                c,
+                "SELECT memory.page_for('project',$1,'{}',false,true)",
+                title
+            );
+            let page: i64 = q1!(c, "SELECT page_id FROM memory.pages WHERE slug=$1", slug);
+            let cited = line(&c, "*").await;
+            ex!(
+                c,
+                "UPDATE memory.lines SET page_slug=$1 WHERE line_id=$2",
+                slug,
+                cited
+            );
+            let id: Uuid = q1!(c, MAKE, page, title, "demo");
+            correct(&c, id, "2026-03-06", cited, "start").await;
+            let work = task(Uuid::new_v4());
+            depend(&s, work, Input::Milestone(MilestoneId(id))).await;
+            held.push((slug, id, cited, work));
+        }
+        let mut targets: Vec<TargetRef> = held
+            .iter()
+            .map(|(slug, ..)| TargetRef::Page(slug.clone()))
+            .collect();
+        if reversed {
+            targets.reverse();
+        }
+        let conv = open_conv(&c, "a", "app").await;
+        let who = Some("person:owner");
+        let (order, _, _) =
+            insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget both pages.").await;
+        let agent = AgentId::new("a");
+        let pid = s
+            .shared(async |tx| {
+                let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
+                Ok(row.get::<_, i32>(0))
+            })
+            .await
+            .unwrap();
+        let forget = async {
+            let done = forget::run(&s, None, &agent, order, &targets, Scope::Item).await;
+            assert_eq!(done.unwrap().forgotten.len(), 2);
+        };
+        // A milestone of the first page, moved by a line of the second.
+        let corrected = correct_during(&c, &writer, forget, pid, held[0].1, held[1].2).await;
+        assert_eq!(
+            corrected.unwrap_err().code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "reversed {reversed}"
+        );
+        assert_eq!(cnt!(c, "memory.claims"), 0);
+        let both = [held[0].3, held[1].3];
+        assert_eq!(fenced(&s, "a", &both).await, both.into());
+        assert_numbered(&c).await;
+    }
 }
 
 #[tokio::test]
@@ -1220,6 +1331,40 @@ async fn a_capture_of_zero_is_complete_and_a_missing_one_is_unavailable() {
     assert_eq!(found(&s, seq, Root::Claim(claim)).await, Some(uses(&[])));
     ex!(c, "DELETE FROM memory.impact_runs WHERE seq=$1", seq);
     assert_eq!(found(&s, seq, Root::Claim(claim)).await, None);
+}
+
+#[tokio::test]
+async fn a_revision_of_another_milestone_is_unavailable() {
+    let db = db_init("impact_other_revision", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let page = project(&c, false).await;
+    let mut made = Vec::new();
+    for name in ["Original", "Remix"] {
+        let id: Uuid = q1!(c, MAKE, page, name, "demo");
+        let evidence = line(&c, "*").await;
+        let work = task(Uuid::new_v4());
+        let dep = depend(&s, work, Input::Milestone(MilestoneId(id))).await;
+        let (seq, claim) = correct(&c, id, "2026-03-06", evidence, "start").await;
+        sc!(&s, "a", |tx| impact::settle(tx, work).await);
+        made.push((id, seq, claim, evidence, uses(&[(work, &[dep])])));
+    }
+    for (n, (id, _, claim, _, used)) in made.iter().enumerate() {
+        for root in [Root::Milestone(*id), Root::Claim(*claim)] {
+            assert_eq!(found(&s, made[n].1, root).await.as_ref(), Some(used));
+            assert_eq!(found(&s, made[1 - n].1, root).await, None);
+        }
+    }
+    assert_eq!(
+        found(&s, made[0].1, Root::Claim(Uuid::new_v4())).await,
+        None
+    );
+
+    // The claim is gone. Its last change still belongs to its milestone alone.
+    ex!(c, "DELETE FROM memory.lines WHERE line_id=$1", made[0].3);
+    let last: i64 = q1!(c, "SELECT max(seq) FROM memory.impact_runs");
+    assert!(found(&s, last, Root::Claim(made[0].2)).await.is_some());
+    assert_eq!(found(&s, last, Root::Claim(made[1].2)).await, None);
 }
 
 #[tokio::test]

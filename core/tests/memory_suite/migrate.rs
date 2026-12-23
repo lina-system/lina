@@ -2347,3 +2347,74 @@ async fn the_memory_impact_migration_links_existing_bindings_and_captures_a_miss
             .collect();
     eq! { captured, [missed, missed_fu, orphan, orphan_fu].into() };
 }
+
+#[tokio::test]
+async fn the_memory_impact_migration_holds_a_deadline_of_a_milestone_its_goal_cannot_read() {
+    let (store, c) = store_below(&number_of("_memory_impact.sql")).await;
+    let ids: Vec<Uuid> = (0..8).map(|_| Uuid::new_v4()).collect();
+    let [
+        conv,
+        goal,
+        theirs,
+        private,
+        shared,
+        theirs_ms,
+        private_ms,
+        shared_ms,
+    ] = ids[..]
+    else {
+        unreachable!()
+    };
+    let other: i64 =
+        q1! { c, "INSERT INTO memory.people (name) VALUES ('Second') RETURNING person_id" };
+    let group: i64 =
+        q1! { c, "INSERT INTO memory.groups (name) VALUES ('Band') RETURNING group_id" };
+    batch! { c, &format!("
+        INSERT INTO memory.group_members (group_id, person_id) SELECT {group}, person_id FROM memory.people;
+        INSERT INTO world.agents (agent_id, model, display_name)
+            VALUES ('alpha', 'test-model', 'Alpha'), ('beta', 'test-model', 'Beta');
+        INSERT INTO talk.conversations (conversation_id, agent_id, holder, kind, system_prompt)
+            VALUES ('{conv}', 'alpha', 'owner', 'goal', 'You are alpha.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+            VALUES ('{goal}', 'alpha', '{conv}', 'Album launch', 'Ship it', 'open');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{theirs}', '{goal}', 1, 'Demo', 'Done', 'other', 'Do it'),
+                   ('{private}', '{goal}', 2, 'Master', 'Done', 'other', 'Do it'),
+                   ('{shared}', '{goal}', 3, 'Print', 'Done', 'other', 'Do it');
+        INSERT INTO memory.pages (slug, agent_id, holder, type, title, compiled_truth)
+            VALUES ('theirs', '*', 'roster:{other}', 'project', 'Album', ''),
+                   ('private@beta', 'beta', 'owner', 'project', 'Album', ''),
+                   ('shared', '*', 'group:{group}', 'project', 'Album', '');
+        INSERT INTO memory.milestones (milestone_id, agent_id, holder, project_page_id, deliverable, kind)
+            SELECT v.id, p.agent_id, p.holder, p.page_id, 'Original', 'demo' FROM memory.pages p
+                JOIN (VALUES ('{theirs_ms}'::uuid, 'theirs'), ('{private_ms}', 'private@beta'), ('{shared_ms}', 'shared'))
+                    v(id, slug) USING (slug);
+        INSERT INTO memory.claims (milestone_id, agent_id, holder, due_date, source_key)
+            SELECT milestone_id, agent_id, holder, '2030-01-10', 'first' FROM memory.milestones;
+        INSERT INTO goals.task_deadlines (task_id, milestone_id, claim_id, due_date, zone, edit_origin)
+            SELECT v.task, c.milestone_id, c.claim_id, c.due_date, 'UTC', 'agent' FROM memory.claims c
+                JOIN (VALUES ('{theirs_ms}'::uuid, '{theirs}'::uuid), ('{private_ms}', '{private}'), ('{shared_ms}', '{shared}'))
+                    v(id, task) ON v.id = c.milestone_id;
+    ") };
+
+    store.migrate("lina");
+
+    let mut links: Vec<(Uuid, String, String, bool)> = rows! { c, "SELECT d.consumer_id, d.agent_id, d.holder,
+        EXISTS (SELECT FROM memory.impact_captures h WHERE h.dep_id = d.dep_id AND h.settled_at IS NULL)
+        FROM memory.dependencies d WHERE d.consumer_kind = 'task'" => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    let owners = |task, held| (task, "*".to_owned(), "owner".to_owned(), held);
+    let mut expected = vec![
+        owners(theirs, true),
+        owners(private, true),
+        (shared, "*".to_owned(), format!("group:{group}"), false),
+    ];
+    links.sort();
+    expected.sort();
+    eq! { links, expected };
+    // The person of the goal can clear both holds.
+    batch! { c, "SET lina.agent_id = 'alpha'" };
+    for task in [theirs, private] {
+        let settled: i64 = q1! { c, "SELECT memory.settle_captures('task', $1)", task };
+        eq! { settled, 1 };
+    }
+}

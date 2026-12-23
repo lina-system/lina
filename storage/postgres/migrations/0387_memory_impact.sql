@@ -5,7 +5,7 @@
 -- goals.task_deadlines, follow-ups, public.outgoing.
 -- A transaction that needs several scopes, or the rows of several consumers, takes them in one call.
 -- Rollback: restore memory.correct_milestone from 0347 and memory.forget_unsupported_claims from 0325, drop
--- trigger lock_milestone_scope, then drop the functions and the five tables created here.
+-- triggers lock_milestone_scope and erase_descriptions, then drop the functions and the five tables created here.
 
 -- Each holder has its own sequence, so nobody learns of another holder's changes from a number.
 CREATE TABLE memory.graph_scopes (
@@ -60,6 +60,7 @@ CREATE TABLE memory.impact_runs (
     agent_id text NOT NULL,
     holder text NOT NULL CHECK (public.lina_valid_holder(holder)),
     seq bigint NOT NULL,
+    milestone_id uuid,                               -- whose value changed; NULL for the links an upgrade found
     captured int NOT NULL CHECK (captured >= 0),
     PRIMARY KEY (agent_id, holder, seq),
     FOREIGN KEY (agent_id, holder, seq) REFERENCES memory.graph_events
@@ -97,24 +98,32 @@ SELECT public.lina_apply_holder_rls('memory.graph_events'::regclass);
 SELECT public.lina_apply_holder_rls('memory.impact_runs'::regclass);
 SELECT public.lina_apply_holder_rls('memory.impact_captures'::regclass);
 
--- Links that already exist become each scope's first event. A deadline whose milestone is already forgotten has no
--- scope left to read, so its opaque ids go to the shared one, where its old date is still held back.
+-- Links that already exist become each scope's first event. A deadline goes to its milestone's scope only when the
+-- agent and the person of its goal can read that milestone. When it is forgotten, or belongs to another agent or person,
+-- its opaque ids go to the shared scope of the goal's own person, who can then clear the hold on its old date.
+CREATE TEMPORARY TABLE bound_deadlines ON COMMIT DROP AS
+SELECT d.task_id, d.follow_up_id, d.milestone_id, d.claim_id, m.milestone_id IS NOT NULL AS readable,
+    coalesce(m.agent_id, '*') AS agent_id, coalesce(m.holder, v.holder) AS holder
+FROM goals.task_deadlines d JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
+JOIN talk.conversations v USING (conversation_id)
+LEFT JOIN memory.milestones m ON m.milestone_id = d.milestone_id AND m.agent_id IN ('*', g.agent)
+    AND (m.holder = v.holder OR EXISTS (SELECT FROM memory.group_members b JOIN memory.people p USING (person_id)
+        WHERE m.holder = 'group:' || b.group_id
+            AND v.holder = CASE WHEN p.owner THEN 'owner' ELSE 'roster:' || p.person_id END));
+
 INSERT INTO memory.graph_scopes (agent_id, holder, last_seq)
 SELECT agent_id, holder, 1 FROM memory.milestones
 UNION
-SELECT '*', 'owner', 1 FROM goals.task_deadlines d
-WHERE NOT EXISTS (SELECT FROM memory.milestones m WHERE m.milestone_id = d.milestone_id);
+SELECT agent_id, holder, 1 FROM bound_deadlines;
 
 INSERT INTO memory.dependencies (agent_id, holder, consumer_kind, consumer_id, field, input_kind, input_id, from_seq)
 SELECT c.agent_id, c.holder, 'milestone', c.milestone_id, 'due', 'claim', c.claim_id, 1
 FROM memory.claims c WHERE c.replaced_at IS NULL
 UNION ALL
-SELECT coalesce(m.agent_id, '*'), coalesce(m.holder, 'owner'), 'task', d.task_id, 'due', 'milestone', d.milestone_id, 1
-FROM goals.task_deadlines d LEFT JOIN memory.milestones m USING (milestone_id)
+SELECT b.agent_id, b.holder, 'task', b.task_id, 'due', 'milestone', b.milestone_id, 1 FROM bound_deadlines b
 UNION ALL
-SELECT coalesce(m.agent_id, '*'), coalesce(m.holder, 'owner'), 'reminder', d.follow_up_id, 'deliver_at', 'task', d.task_id, 1
-FROM goals.task_deadlines d LEFT JOIN memory.milestones m USING (milestone_id)
-WHERE d.follow_up_id IS NOT NULL;
+SELECT b.agent_id, b.holder, 'reminder', b.follow_up_id, 'deliver_at', 'task', b.task_id, 1 FROM bound_deadlines b
+WHERE b.follow_up_id IS NOT NULL;
 
 INSERT INTO memory.graph_events (agent_id, holder, seq, changes)
 SELECT s.agent_id, s.holder, 1, coalesce(jsonb_agg(jsonb_build_object('op', 'link', 'dep', d.dep_id,
@@ -125,10 +134,9 @@ GROUP BY s.agent_id, s.holder;
 
 -- A deadline computed from a claim that is no longer current missed its correction.
 WITH stale AS (
-    SELECT coalesce(m.agent_id, '*') AS agent_id, coalesce(m.holder, 'owner') AS holder, d.task_id, d.follow_up_id
-    FROM goals.task_deadlines d LEFT JOIN memory.milestones m USING (milestone_id)
-    LEFT JOIN memory.claims c ON c.milestone_id = m.milestone_id AND c.replaced_at IS NULL
-    WHERE d.claim_id IS DISTINCT FROM c.claim_id
+    SELECT b.agent_id, b.holder, b.task_id, b.follow_up_id FROM bound_deadlines b
+    LEFT JOIN memory.claims c ON b.readable AND c.milestone_id = b.milestone_id AND c.replaced_at IS NULL
+    WHERE b.claim_id IS DISTINCT FROM c.claim_id
 ), missed AS (
     SELECT d.agent_id, d.holder, d.dep_id, d.consumer_kind, d.consumer_id
     FROM memory.dependencies d JOIN stale t ON d.agent_id = t.agent_id AND d.holder = t.holder
@@ -240,6 +248,13 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     FROM matched m, memory.dependents($1, $2, m.consumer_kind, m.consumer_id, $5, $6) w
 $$;
 
+-- The milestone a claim gives its value to, also after the claim is gone.
+CREATE FUNCTION memory.claim_milestone(claim uuid) RETURNS uuid
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce((SELECT c.milestone_id FROM memory.claims c WHERE c.claim_id = $1),
+        (SELECT d.consumer_id FROM memory.dependencies d WHERE d.input_kind = 'claim' AND d.input_id = $1 LIMIT 1))
+$$;
+
 -- Capture the tasks and reminders that use this input, by a link or by a description it matches. The row locks make
 -- a send-time check wait for the commit.
 CREATE FUNCTION memory.capture(scope text, scope_holder text, seq bigint, kind text, id uuid) RETURNS int
@@ -249,7 +264,9 @@ DECLARE
     deps uuid[];
     n int;
 BEGIN
-    INSERT INTO memory.impact_runs (agent_id, holder, seq, captured) VALUES ($1, $2, $3, 0);
+    -- A page delete can have removed the claim already. Its link still names the milestone.
+    INSERT INTO memory.impact_runs (agent_id, holder, seq, milestone_id, captured) VALUES ($1, $2, $3,
+        CASE $4 WHEN 'milestone' THEN $5 ELSE memory.claim_milestone($5) END, 0);
     SELECT array_agg(DISTINCT u.dep_id) INTO deps FROM (
         SELECT w.dep_id, w.consumer_kind FROM memory.dependents($1, $2, $4, $5) w
         UNION ALL
@@ -561,12 +578,12 @@ REVOKE ALL ON FUNCTION memory.may_use_scope(text, text), memory.lock_scope(text,
     memory.capture(text, text, bigint, text, uuid), memory.end_claim_links(uuid, bigint), memory.lock_milestone_scope(),
     memory.erase_descriptions()
     FROM PUBLIC, lina_app;
-REVOKE ALL ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
+REVOKE ALL ON FUNCTION memory.claim_milestone(uuid), memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
     memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
     memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.share_graph(),
     memory.lock_graph() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
+GRANT EXECUTE ON FUNCTION memory.claim_milestone(uuid), memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
     memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
     memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.share_graph(),

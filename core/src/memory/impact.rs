@@ -18,7 +18,9 @@ const MAX_ROWS: i32 = 10_000;
 
 /// One statement, so the scope's sequence, the walk and the captures come from one snapshot.
 const USES: &str = "SELECT s.epoch, s.generation, s.last_seq,
-        EXISTS (SELECT FROM memory.impact_runs r WHERE r.agent_id = s.agent_id AND r.holder = s.holder AND r.seq = $2),
+        EXISTS (SELECT FROM memory.impact_runs r WHERE r.agent_id = s.agent_id AND r.holder = s.holder AND r.seq = $2
+            AND ($3 = 'task' OR r.milestone_id IS NULL
+                OR r.milestone_id = CASE $3 WHEN 'claim' THEN memory.claim_milestone($4) ELSE $4 END)),
         u.part, u.depth, u.dep_id, u.consumer_kind, u.consumer_id
     FROM memory.graph_scopes s
     LEFT JOIN LATERAL (
@@ -191,7 +193,8 @@ pub async fn settle(tx: &Transaction<'_>, consumer: Consumer) -> Result<i64, Sto
 }
 
 /// Everything that used, uses or newly matches the value changed at `seq`: the current uses of `root`
-/// and every capture up to `seq` that is not settled. Unavailable when any part may be incomplete.
+/// and every capture up to `seq` that is not settled. Unavailable when any part may be incomplete, or when `seq`
+/// changed another milestone than `root`.
 pub async fn impact(
     tx: &Transaction<'_>,
     scope: Scope<'_>,
