@@ -7,19 +7,21 @@ LINA Helper can collect four streams of activity: finished typed text, app switc
 ## What has to be true before anything is read
 
 1. The root-owned policy file grants the stream. Neither `observe` nor `operate` does.
-2. The owner switched the stream on. Every switch starts off.
+2. The stream is switched on. Every switch starts off. [Who can switch it](#switches-pause-and-state) is wider than the owner at the menu.
 3. A policy decision and a sink are connected.
 4. macOS already granted the permissions the stream needs. The Helper never asks for one.
-5. Capture is not paused, and LINA's own computer use does not hold the input lease.
+5. Capture is not paused, and LINA's own computer use does not hold the input lease. What was copied or typed meanwhile is not collected afterwards.
 6. The decision allows the app, then the window title, then the field. It is asked before each of these is read, and again right before the event is handed over.
 
 A missing answer at any step means nothing is collected.
+
+For typed text the title is read again before each look at the field. If it changed, the burst ends without that look and goes out under the title it was typed under, and the new title is decided like a new window's. At the hand-over the decision is asked about both titles, so text typed just before a move to an excluded title is dropped.
 
 | Stream and policy action | macOS permissions | Event |
 | --- | --- | --- |
 | `capture.typed_text` | Accessibility, Input Monitoring | Finished text, the field's role, name and site, and the app and window it was typed in |
 | `capture.app_switches` | None. Window titles and focus changes inside an app need Accessibility | App switch or window focus with app and title |
-| `capture.clicks` | Input Monitoring | The app that owns the topmost window under the pointer |
+| `capture.clicks` | Input Monitoring | The app that owns the window the click event names |
 | `capture.clipboard` | Paste from Other Apps set to Allow (macOS 15.4 and later) | The copied text and the app in front |
 
 ## Switches, pause and state
@@ -34,15 +36,18 @@ lina-helperctl permissions --arg open=input_monitoring
 
 The same switches and pauses are in a menu bar item, which appears once the policy grants a stream. Switches and pause are kept in `capture.json` in the Helper's home and survive a restart. A pause drops the text being typed.
 
+**Who can do this.** Not only the owner at the menu bar. Every local caller the Helper accepts can use these actions: a process of the same user, or root, signed by the Helper's team; in a development build without a team, any validly signed one. It can switch a granted stream on or off, start a pause, and end a pause the owner started.
+
 A stream reads `not_granted`, `off`, `not_connected`, `permission_missing`, `paused`, `driven_by_lina` or `on`. A denied permission leaves its stream off; no other source takes its place.
 
 ## Typed text
 
-- **No keys.** The event tap reports that a key went down, never which one. The text comes from the field itself, compared with what stood there before typing.
+- **No keys.** The event tap reports that a key went down and whether it was Return without a shortcut, never any other key. The text comes from the field itself, compared with what stood there before typing.
 - **Composition.** Text an input method has not committed is left out, and a pause does not end a burst while a syllable is open. If an app does not report composition and an input method is selected, its text is read only after the field is left.
-- **Bursts** end after 2 seconds without a key, on an app, window or field switch, and when the field is emptied in one step, as on sending a message.
-- **Typed, not pasted.** Changes that follow a shortcut or a click are not typed text.
-- **Protected fields.** Secure fields and fields named like a password, code, card, account or payment field are never read. The same holds for one-line fields without a label, for unknown roles and sites, and while macOS secure input is active. A key press there ends in the event tap: no text, time, count or record.
+- **Bursts** end after 2 seconds without a key, on an app, window, title or field switch, and when Return empties the field, as on sending a message.
+- **Erased text** is not recorded: a field emptied in any other way than by Return leaves nothing. If input came after the last look at the field and the field cannot be read again, the burst is dropped and counted.
+- **Typed, not written by the app.** Changes that follow a shortcut or a click are not typed text. After a key, an insertion counts as typed only if it is at most one character longer than the number of keys pressed. Composed text that the key commits comes on top. A terminal's output, a long completion or a recalled message is longer and is left out.
+- **Protected fields.** Secure fields and fields whose name is on the list in `CaptureField.swift` (passwords, codes, cards, accounts, payment, national ID numbers) are never read. The same holds for one-line fields without a label, for unknown roles and sites, for a browser's own pages and extensions, and while macOS secure input is active. A key press there ends in the event tap: no text, time, count or record. Keys pressed before the app reports the new focus are held in memory for a moment and never handed over.
 - A field with more than 100,000 characters is not read.
 
 ## Masking and clipboard
@@ -59,4 +64,35 @@ The clipboard is checked every half second and right before an app switch. One c
 - `CaptureSink.accept(_:)` receives one event at a time and may be slow. `CaptureEvent.id` is the native event id and stays the same if the sink retries. If it throws, the event is dropped and counted. Captured content is never written to this Mac's disk.
 - `CaptureScreenSession` is optional. While a separately authorized session is active, typing and clipboard events may ask it for a read, at most once every 1.5 seconds.
 
-`status` counts events lost to a full queue, a failed hand-over, an oversized field or unverified composition, and how often macOS disabled the event tap and the Helper switched it on again.
+`status` counts events lost to a full queue, a failed hand-over, an oversized field or text that could not be verified, and how often macOS disabled the event tap and the Helper switched it on again.
+
+## Known gaps
+
+**Never tried on a real Mac session.** The tests use stand-ins. Not run: a real input method, the real event tap, fields and titles of other apps, a real clipboard, and typing "abcd" in an Electron app or in Chrome's address bar and then ending the Helper.
+
+**Protected content that can still get through**
+
+- Field names are recognized in English and Korean. In German, French, Spanish, Japanese and simplified Chinese only the word for "password" is. A visible password or card field with another name is read.
+- An unlabelled text area is read. Masking there catches only labelled secrets and known shapes.
+- Masking sees one burst and the field around it. A card number typed with a pause of 2 seconds or more goes out in parts, and the first part may not be masked.
+- Text that stood in the field for 2 seconds without a key is already handed over when it is erased later.
+
+**Typed text that is missing or cut**
+
+- Text the app writes is told apart by its length only. Up to one character more than the keys pressed in the last half second to second passes as typed.
+- A word that autocorrect replaces can be left out, except for its unchanged letters. So can a kanji or hanzi conversion in an app that hides composition.
+- A message sent with a button or a shortcut is recorded only as far as an earlier pause had already ended the burst.
+- When a title changes while typing, as with an "edited" mark, letters typed since the last look, or a syllable still open, can be missing.
+- An open burst is dropped without a count if macOS secure input is active when the app, window or field changes.
+- An app that answers no Accessibility request within 0.25 seconds is treated as unreadable for that moment.
+
+**Labels and rules**
+
+- An app that shows new content before it changes the title is seen under the old title until then.
+- A framed page is known by the frame's own host. A rule against the outer site does not match it.
+- Browser pages without a readable host, and extension pages, are refused as a whole, not by name.
+- A copy carries the app and title in front when the clipboard is checked, up to half a second later. Only an app switch checks it first.
+- A click event without a window number falls back to the topmost window at that point, which may not be the one clicked.
+- A policy grant or macOS permission that disappears and returns between two checks, half a second apart, is not noticed.
+
+**Open question.** Whether callers other than the owner at the menu bar may switch a stream on or end a pause is not decided.
