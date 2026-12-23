@@ -152,6 +152,19 @@ test('a later correction supersedes only the choice it touches', () => {
   assert.throws(() => supersede(glider, { by: 'Mara Quill', instruction: 'Louder.', choices: [{ id: 'sound' }] }), /no choice "sound"/);
 });
 
+test('a change is judged between numbers only', () => {
+  const measure = { path: 'bag', as: 'last', from: 'start', to: 'settled' };
+  const more = (as) => ({
+    ...requestOf('packing-list'), assumptions: [],
+    choices: [{ id: 'more-bags', kind: 'change', says: 'More bags.', measure: { ...measure, as }, relation: 'above', to: { value: 0 } }],
+  });
+  const record = createRecord(more('last'), original('packing-list'));
+  assert.equal(evaluate(record, original('packing-list')).applied, true);
+  const text = copy('packing-list', ['observe: () => state,', "observe: () => ({ ...state, bag: 'none' }),"]);
+  assert.deepEqual(problems(evaluate(record, text)), { 'more-bags': 'missing-observation' });
+  assert.throws(() => createRecord(more('trace'), original('packing-list')), /compares a trace/);
+});
+
 const cli = (...args) => spawnSync(process.execPath, [join(here, 'cli.mjs'), ...args], { cwd: temp, encoding: 'utf8' });
 
 test('a fresh process continues after an attempt that was killed, and replays after an unrelated edit', () => {

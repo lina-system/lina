@@ -54,10 +54,16 @@ function preserve(choice, runs) {
     ? met(measured) : unmet('broken-preserved', `${choice.measure.path} differs from the baseline`, measured);
 }
 
+function amount(evidence, what) {
+  const value = measure(evidence, what);
+  if (typeof value !== 'number') throw new Missing(`"${what.path}" is not a number`);
+  return value;
+}
+
 function change({ measure: what, relation, to }, runs) {
-  const candidate = measure(runs.candidate, what);
-  const [name, against] = to === 'baseline' ? ['baseline', measure(runs.baseline, what)]
-    : to.measure ? [to.measure.path, measure(runs.candidate, to.measure)] : ['value', to.value];
+  const candidate = amount(runs.candidate, what);
+  const [name, against] = to === 'baseline' ? ['baseline', amount(runs.baseline, what)]
+    : to.measure ? [to.measure.path, amount(runs.candidate, to.measure)] : ['value', to.value];
   const measured = { candidate, [name]: against };
   if (!same(candidate, against) && (relation === 'below') === (candidate < against)) return met(measured);
   const reason = to !== 'baseline' ? 'relation-not-met' : same(candidate, against) ? 'unchanged' : 'reversed';

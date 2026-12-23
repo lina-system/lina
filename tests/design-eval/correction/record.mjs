@@ -24,6 +24,7 @@ function validate(record) {
     preserve: ({ id, measure: what }) => measure(id, what),
     change({ id, measure: what, relation, to }) {
       measure(id, what);
+      check(what.as !== 'trace' && to?.measure?.as !== 'trace', `${id} compares a trace, which has no size`);
       check(['below', 'above'].includes(relation), `${id} has no known relation`);
       if (to?.measure) measure(id, to.measure);
       else check(to === 'baseline' || typeof to?.value === 'number', `${id} is compared with nothing`);

@@ -57,7 +57,7 @@ Every choice has an `id`, a `kind` and a plain sentence in `says`:
 | `open` | none | Never judged. It stays the maker's choice. |
 
 A `measure` is `{path, as, from, to}`: a state path between two marks, read as `last`, `trace` (every value), `peak`
-(largest size) or `time` (milliseconds while true).
+(largest size) or `time` (milliseconds while true). A `change` compares numbers, so it cannot use `trace`.
 
 The record is one JSON file. It holds the request's `action`, `choices`, `assumptions` and `preferences`, plus `source`
 (baseline revision and evidence), `corrections` (each author's exact words), `superseded` and `attempts`.
