@@ -54,6 +54,10 @@ async function undo(view: View) {
   fireEvent.click(view.getByTestId("rollback"));
   fireEvent.click(view.getByTestId("rollback-confirm"));
 }
+const failSettings = (source: SyntheticSource) => {
+  const read = source.read.bind(source);
+  return vi.spyOn(source, "read").mockImplementation(((route: Parameters<typeof read>[0], id?: string) => (route === "settings" ? Promise.resolve({ kind: "failed", status: 500, offline: false, retryable: false }) : read(route, id))) as typeof source.read);
+};
 const quiet = async (view: View) => fireEvent.click(await within(openProfile(view)).findByRole("switch", { name: `${W.dnd} ${W.dndOff}` }));
 
 test.each([
@@ -71,6 +75,28 @@ test.each([
   if (script) expect((await view.findByTestId("settings-conflict")).textContent).toContain("모래톱");
 });
 
+// The switch is back where the old copy has it, so no banner names the lost choice. Without IndexedDB, a change that nothing holds back ends in `updateFailed`.
+test.each([
+  ["is offered once they are read again", false, W.updateSetting], ["lets it go once they are read again with that choice saved", true, W.updateFailed],
+])("a lost choice that equals the old copy on screen holds the change back while the settings cannot be read, and %s", async (_, savedElsewhere, then) => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const source = makeSrc(), view = await openApp("#/settings/devices", { source });
+  await view.findByRole("switch", { name: "모래톱 켜기" });
+  const failing = failSettings(source);
+  await turnOff(view);
+  fireEvent.click(view.getByRole("switch", { name: "모래톱 켜기" }));
+  await view.findByText(W.settingsStale);
+  expect([source.settingsWrites.map(({ status }) => status), view.queryByTestId("settings-conflict")]).toEqual([[200], null]);
+  await go("language");
+  const group = await choose(view, "English");
+  await waitFor(() => expect(group.getByText(W.updateBusy)).toBeTruthy());
+  failing.mockRestore();
+  await act(async () => { if (savedElsewhere) source.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { off: null } } } }); await view.store.invalidate([["settings"]]); });
+  expect(view.queryByTestId("settings-conflict") === null).toBe(savedElsewhere);
+  await choose(view, "English");
+  await waitFor(() => expect(group.getByText(then)).toBeTruthy());
+});
+
 test("a browser that cannot keep the choice says so and stays as it is", async () => {
   const view = await openApp("#/settings/language"), write = Storage.prototype.setItem;
   vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
@@ -83,10 +109,7 @@ test("a browser that cannot keep the choice says so and stays as it is", async (
 
 test.each([["readonly"], ["down"]] as const)("the language is this device's own choice: open with settings %s", async (script) => {
   const source = makeSrc(script === "readonly" ? script : null);
-  if (script === "down") {
-    const read = source.read.bind(source);
-    vi.spyOn(source, "read").mockImplementation(((route: Parameters<typeof read>[0], id?: string) => (route === "settings" ? Promise.resolve({ kind: "failed", status: 500, offline: false, retryable: false }) : read(route, id))) as typeof source.read);
-  }
+  if (script === "down") failSettings(source);
   const view = await openApp("#/settings/language", { source }), group = within(await view.findByTestId("settings-language"));
   expect(group.getAllByRole<HTMLButtonElement>("radio").map((each) => [each.textContent, each.disabled])).toEqual([["한국어", false], ["English", false]]);
 });

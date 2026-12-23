@@ -77,6 +77,8 @@ export class SettingsEdits {
     if (this.store.status("settings") === "ok") this.lost = null;
     return null;
   }
+  /** A lost choice that equals the old copy on screen: no banner offers it until the settings are read again. */
+  get hidden() { return this.held === null && this.lost !== null; }
   saveHeld(): void {
     if (!this.writable) return;
     const edits = this.lost?.edits ?? [];
