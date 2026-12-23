@@ -1,12 +1,12 @@
 import { createPortal } from "preact/compat";
 import { useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
-import type { FeedArticle as Article, PostMessage, TimelinePost } from "../../../client/src/api/unbuilt";
+import type { FeedArticle as Article, PostMessage, ServiceResult, TimelinePost } from "../../../client/src/api/unbuilt";
 import type { Store } from "../../../client/src/data/store";
 import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { useService } from "../data/use-service";
 import { type Annotation, type FeedReading, type PersonalPost, interleave, uniqueArticles } from "../../../client/src/model/feed";
 import { back, currentPath, linkClick, navigate, openPage, parse } from "../router";
-import { CloseIcon, PlusIcon } from "../ui/icons";
+import { ChevronIcon, CloseIcon, PlusIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
 import { AgentMark, agentName, PersonMark, personName, useApp, useDismiss } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
@@ -27,16 +27,26 @@ interface ReadingState extends FeedReading {
   focusSwitch?: boolean;
   scroll: Record<FeedView, number>;
   positions: Map<string, { ratio: number; paragraph?: string; offset: number }>;
+  /** Days the person unfolded or folded. */
+  days: Map<string, boolean>;
 }
 const reading = new WeakMap<Store, ReadingState>();
 function readingState(store: Store): ReadingState {
   let state = reading.get(store);
   if (!state) {
     const initial = store.source.initialFeedReading?.() ?? { annotations: new Map() };
-    state = { ...initial, view: rememberedFeedView(), scroll: { timeline: 0, articles: 0 }, positions: new Map() };
+    state = { ...initial, view: rememberedFeedView(), scroll: { timeline: 0, articles: 0 }, positions: new Map(), days: new Map() };
     reading.set(store, state);
   }
   return state;
+}
+
+const clock = () => new Date().toTimeString().slice(0, 5);
+
+/** What an empty screen says. A failed read has no result kind yet, so it stays at loading. */
+function missing(...results: (ServiceResult<unknown> | undefined)[]) {
+  if (results.some(result => !result)) return W.loading;
+  return results.some(result => result?.kind === "unbuilt") ? F.unbuilt : W.empty;
 }
 
 function Photo({ file }: { file: File }) {
@@ -84,15 +94,27 @@ function Post({ post, selected }: { post: Article | TimelinePost; selected?: str
 }
 
 function Paragraph({ id, text: body, annotations, selected }: { id: string; text: string; annotations: Map<string, Annotation>; selected: boolean }) {
+  const { store } = useApp();
   const [annotation, setAnnotation] = useState<Annotation>(() => annotations.get(id) ?? {});
   const change = (next: Annotation) => {
     annotations.set(id, next);
     setAnnotation(next);
   };
-  const copy = useRef<HTMLParagraphElement>(null);
-  const { note, underline } = annotation;
+  const copy = useRef<HTMLParagraphElement>(null), field = useRef<HTMLTextAreaElement>(null);
+  const { note, notedAt, draft, underline } = annotation;
+  const editing = draft !== undefined, active = selected || editing;
+  // A draft restored with the article must not take the focus.
+  useLayoutEffect(() => { if (editing && selected) field.current?.focus(); }, [editing]);
+  const close = (next: Annotation) => {
+    change(next);
+    copy.current?.focus();
+  };
+  const save = () => {
+    const text = draft?.trim() || undefined;
+    close({ underline, note: text, notedAt: text === note ? notedAt : clock() });
+  };
   const mark = () => {
-    if (underline) return change({ note });
+    if (underline) return change({ ...annotation, underline: undefined });
     const selection = window.getSelection();
     if (!copy.current || !selection?.rangeCount || selection.isCollapsed) return;
     const range = selection.getRangeAt(0);
@@ -101,26 +123,44 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
     before.setStart(copy.current, 0);
     before.setEnd(range.startContainer, range.startOffset);
     const start = before.toString().length;
-    change({ note, underline: [start, start + range.toString().length] });
+    change({ ...annotation, underline: [start, start + range.toString().length] });
   };
-  return <section data-paragraph={id} data-selected={selected || undefined}>
+  return <section data-paragraph={id} data-selected={active || undefined}>
     <p class="feed-copy" ref={copy} tabIndex={0}>{underline
       ? <>{body.slice(0, underline[0])}<u>{body.slice(...underline)}</u>{body.slice(underline[1])}</>
       : body}</p>
-    {selected && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}>{underline ? F.unmark : F.mark}</button>}
-    <details open={!!note}><summary>{F.note}</summary>
-      <textarea aria-label={F.note} value={note ?? ""} onInput={event => change({ underline, note: event.currentTarget.value })} />
-    </details>
+    <div class="feed-memo" data-editing={editing || undefined}>
+      {active && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}>{underline ? F.unmark : F.mark}</button>}
+      <details open={editing || !!note}>
+        <summary onClick={event => {
+          event.preventDefault();
+          if (editing) field.current?.focus();
+          else change({ ...annotation, draft: note ?? "" });
+        }}>{F.note}</summary>
+        {note && !editing && <div class="feed-comment">
+          <PersonMark /><strong>{personName(store)}</strong><time>{notedAt}</time>
+          <div>{note}</div>
+        </div>}
+        <div class="feed-memo-field" hidden={!editing}>
+          <textarea ref={field} aria-label={F.note} value={draft ?? note ?? ""} onInput={event => change({ ...annotation, draft: event.currentTarget.value })} />
+          {editing && <div>
+            <button class="feed-memo-save" type="button" onClick={save}>{W.save}</button>
+            <button type="button" onClick={() => close({ underline, note, notedAt })}>{W.cancel}</button>
+          </div>}
+        </div>
+      </details>
+    </div>
   </section>;
 }
 
 function Reader({ article, state }: { article: Article; state: ReadingState }) {
-  const reader = useRef<HTMLElement>(null);
+  const { model } = useApp(), reader = useRef<HTMLElement>(null);
   const [selected, select] = useState<string>();
   useDismiss(!!selected, () => select(undefined));
   useLayoutEffect(() => {
     const pick = (event: Event) => {
-      const section = event.target instanceof Element && event.target.closest<HTMLElement>("[data-paragraph]");
+      // Save and Cancel leave the page before this runs, so read the path the event was sent along.
+      const section = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && !!node.dataset.paragraph);
       select(section && reader.current?.contains(section) ? section.dataset.paragraph : undefined);
     };
     document.addEventListener("click", pick);
@@ -152,9 +192,13 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
     });
   }
   return <article class="feed-reader" ref={reader} onScroll={event => remember(event.currentTarget)}>
-    <div class="sub">{[article.source, article.author, article.day, article.time, F.minutes(article.minutes)].join(SEP)}</div>
+    <div class="sub">{article.source}</div>
     <h2>{article.title}</h2>
-    <p><AgentMark id={article.agent} /> {article.reason}</p>
+    <div class="feed-byline">
+      <span class="mark" aria-hidden="true">{Array.from(article.author)[0]}</span><strong>{article.author}</strong>
+      <span>{F.published(`${article.day} ${article.time}`)}</span><span>{F.readTime(article.minutes)}</span>
+    </div>
+    <p class="feed-reason"><AgentMark id={article.agent} /><strong>{agentName(model, article.agent)}</strong><span>{article.reason}</span></p>
     <Cover hero={article.hero} />
     {article.paragraphs.map(p => <Paragraph key={p.id} id={p.id} text={p.text} annotations={annotations} selected={p.id === selected} />)}
     {article.url && /^https?:\/\//i.test(article.url) && <a href={article.url} target="_blank" rel="noopener noreferrer">{F.original}</a>}
@@ -168,9 +212,9 @@ function useNewPosts(posts: readonly { postedAt: number }[], lastVisit?: number)
   return seen && latest > seen ? () => setSeen(latest) : undefined;
 }
 
-type FeedItems = { articles: readonly Article[]; selected?: string };
+type FeedItems = { articles: readonly Article[]; feed?: ServiceResult<readonly Article[]>; selected?: string };
 
-function Timeline({ articles, selected }: FeedItems) {
+function Timeline({ articles, feed, selected }: FeedItems) {
   const { store } = useApp();
   const timeline = useService(store.source.readTimeline, store.refreshes);
   const daily = timeline?.kind === "data" ? timeline.data.posts : [];
@@ -178,7 +222,7 @@ function Timeline({ articles, selected }: FeedItems) {
   const newShares = useNewPosts(articles, state.lastTimeline), newDaily = useNewPosts(daily, state.lastTimeline);
   const posts = useMemo(() => interleave(articles, daily), [articles, daily]);
   const own = store.source.personalPosts ?? [];
-  return <FeedList view="timeline" count={own.length + posts.length}
+  return <FeedList view="timeline" count={own.length + posts.length} empty={missing(feed, timeline)}
     showNew={newShares || newDaily ? () => { state.lastTimeline = undefined; newShares?.(); newDaily?.(); } : undefined}>
     {own.map((post, i) => <article class="feed-post" key={own.length - i}>
       <div class="feed-strand"><PersonMark /><Message message={post} /></div>
@@ -208,8 +252,8 @@ function FeedViewSwitch({ view, onReselect }: { view: FeedView; onReselect: () =
   </header>;
 }
 
-function FeedList({ view, count, children, showNew }: {
-  view: FeedView; count: number; children: preact.ComponentChildren; showNew?: () => void;
+function FeedList({ view, count, empty, children, showNew }: {
+  view: FeedView; count: number; empty: string; children: preact.ComponentChildren; showNew?: () => void;
 }) {
   const { store } = useApp(), state = readingState(store), list = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -224,31 +268,45 @@ function FeedList({ view, count, children, showNew }: {
     <FeedViewSwitch view={view} onReselect={top} />
     {showNew && <button class="feed-new" type="button" onClick={top}><span>{F.newPosts}</span></button>}
     <div class="feed-scroll" aria-label={F[view]} ref={list} onScroll={event => { state.scroll[view] = event.currentTarget.scrollTop; }}>
-      {count ? children : <p class="empty empty-row">{W.empty}</p>}
+      {count ? children : <p class="empty empty-row">{empty}</p>}
     </div>
   </div>;
 }
 
-function Articles({ articles, selected }: FeedItems) {
-  const state = readingState(useApp().store);
+function Articles({ articles, feed, selected }: FeedItems) {
+  const { store, wide } = useApp(), state = readingState(store);
   const [lastVisit] = useState(state.lastArticle);
   useLayoutEffect(() => {
     for (const item of articles) state.lastArticle = Math.max(state.lastArticle ?? 0, item.postedAt);
   }, [articles, state]);
-  const boundary = articles.reduce((last, item, i) => lastVisit !== undefined && item.postedAt > lastVisit ? i : last, -1);
-  return <FeedList view="articles" count={articles.length}>
-    {articles.map((item, index) => <div key={item.id}>
-      {item.day !== articles[index - 1]?.day && <h2 class="feed-day">{item.day}</h2>}
-      <a class="feed-story" href={articleHref(item.id)} onClick={linkClick} aria-current={item.id === selected ? "page" : undefined}>
-        <Cover hero={item.hero} />
-        <h3>{item.title}</h3>
-        <p>{item.summary}</p>
-        <span class="sub">{[item.source, item.day].join(SEP)}<AgentMark id={item.agent} />
-          {item.shares.map(share => <AgentMark key={share.agent} id={share.agent} />)}
-        </span>
-      </a>
-      {index === boundary && <div class="feed-since">{F.since}</div>}
-    </div>)}
+  const unseen = (item: Article) => lastVisit !== undefined && item.postedAt > lastVisit;
+  const boundary = articles.filter(unseen).at(-1);
+  const days: { day: string; items: Article[] }[] = [];
+  for (const item of articles) {
+    if (days.at(-1)?.day !== item.day) days.push({ day: item.day, items: [] });
+    days.at(-1)!.items.push(item);
+  }
+  return <FeedList view="articles" count={articles.length} empty={missing(feed)}>
+    {days.map(({ day, items }, index) => {
+      const rows = items.map(item => <div key={item.id}>
+        <a class="feed-story" href={articleHref(item.id)} onClick={linkClick} aria-current={item.id === selected ? "page" : undefined}>
+          <Cover hero={item.hero} />
+          <h3>{item.title}</h3>
+          <p>{item.summary}</p>
+          <span class="sub">{[item.source, item.day].join(SEP)}<AgentMark id={item.agent} />
+            {item.shares.map(share => <AgentMark key={share.agent} id={share.agent} />)}
+          </span>
+        </a>
+        {item === boundary && <div class="feed-since">{F.since}</div>}
+      </div>);
+      const title = <h2 class="feed-day">{day}</h2>;
+      if (!wide || index === 0) return <section class="feed-group" key={day}>{title}{rows}</section>;
+      return <details class="feed-group" key={day}
+        open={state.days.get(day) ?? items.some(item => item.id === selected || unseen(item))}>
+        <summary onClick={event => { state.days.set(day, !event.currentTarget.closest("details")!.open); }}>{title}<small>{items.length}</small><span class="feed-unfold">{F.unfold}<ChevronIcon /></span><span class="feed-fold">{F.fold}<ChevronIcon /></span></summary>
+        {rows}
+      </details>;
+    })}
   </FeedList>;
 }
 
@@ -258,7 +316,7 @@ function Browse({ view, ...items }: FeedItems & { view: FeedView }) {
 
 function useArticles() {
   const { store } = useApp(), feed = useService(store.source.readFeed, store.refreshes);
-  return useMemo(() => feed?.kind === "data" ? uniqueArticles(feed.data) : [], [feed]);
+  return { feed, articles: useMemo(() => feed?.kind === "data" ? uniqueArticles(feed.data) : [], [feed]) };
 }
 
 function closeCompose() {
@@ -279,12 +337,14 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
   const [text, setText] = useState(""), [photo, setPhoto] = useState<File>();
   const [toolbar, setToolbar] = useState<HTMLElement | null>(null);
   useLayoutEffect(() => { if (wide) setToolbar(document.getElementById("feed-publish")); }, [wide]);
-  const input = useRef<HTMLInputElement>(null);
+  const input = useRef<HTMLInputElement>(null), field = useRef<HTMLTextAreaElement>(null);
+  // On a phone the focus would raise the keyboard during the page push.
+  useLayoutEffect(() => { if (wide) field.current?.focus(); }, []);
   const empty = !text.trim() && !photo;
   useDismiss(wide, closeCompose);
   function publish() {
     if (empty) return;
-    posts.unshift({ text: text.trim(), photo, time: new Date().toTimeString().slice(0, 5) });
+    posts.unshift({ text: text.trim(), photo, time: clock() });
     const state = readingState(store);
     state.scroll.timeline = 0;
     state.lastTimeline = undefined;
@@ -293,7 +353,7 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
   const send = <button class="settings-save" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
   const form = <form id="feed-compose" class="feed-compose" onSubmit={event => { event.preventDefault(); publish(); }}>
     <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong></div>
-    <textarea aria-label={F.compose} rows={5} value={text} onInput={event => setText(event.currentTarget.value)} />
+    <textarea ref={field} aria-label={F.compose} rows={5} value={text} onInput={event => setText(event.currentTarget.value)} />
     <input hidden type="file" ref={input} accept="image/*" onChange={event => {
       const file = event.currentTarget.files?.[0];
       if (file?.type.startsWith("image/")) setPhoto(file);
@@ -310,19 +370,19 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
 }
 
 export function FeedScreen({ view = rememberedFeedView() }: { view?: FeedView }) {
-  const { store, page } = useApp(), articles = useArticles();
+  const { store, page } = useApp(), items = useArticles();
   return page === "compose" && store.source.personalPosts
     ? <Compose posts={store.source.personalPosts} />
-    : <Browse view={view} articles={articles} />;
+    : <Browse view={view} {...items} />;
 }
 
 export function FeedArticle({ id }: { id: string }) {
   const { store, wide } = useApp(), state = readingState(store);
-  const articles = useArticles(), article = articles.find(item => item.id === id);
+  const items = useArticles(), article = items.articles.find(item => item.id === id);
   return <div class="feed-reading" data-testid="screen-feed-article">
     {article ? <>
-      {wide && <Browse view={state.view} articles={articles} selected={id} />}
+      {wide && <Browse view={state.view} {...items} selected={id} />}
       <Reader key={id} article={article} state={state} />
-    </> : <p class="empty">{W.empty}</p>}
+    </> : <p class="empty">{items.feed?.kind === "data" ? W.notFound : missing(items.feed)}</p>}
   </div>;
 }

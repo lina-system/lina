@@ -18,7 +18,7 @@ test("Feed rows clear the tabs and use dividers only between entries", async ({ 
     const head = (await page.locator(".navbar, .toolbar").first().boundingBox())!;
     expect.soft(row.y - head.y - head.height).toBeGreaterThanOrEqual(8);
     const face = (await page.locator(".feed-post .mark").first().boundingBox())!;
-    expect.soft(face.y - row.y - row.height).toBeCloseTo(20, 0);
+    expect.soft(face.y - row.y - row.height).toBeCloseTo(width < 900 ? 20 : 30, 0);
     for (const selector of [".feed-post", ".feed-story"]) {
       if (selector === ".feed-story") await page.getByRole("radio", { name: "아티클" }).click();
       const rows = page.locator(selector);
@@ -32,7 +32,7 @@ test("Feed rows clear the tabs and use dividers only between entries", async ({ 
       range.selectNodeContents(el);
       return range.getBoundingClientRect().toJSON();
     });
-    expect.soft(Math.abs(date.top - row.y - row.height - 20)).toBeLessThanOrEqual(1);
+    expect.soft(Math.abs(date.top - row.y - row.height - (width < 900 ? 20 : 29))).toBeLessThanOrEqual(1);
     if (width === 768) {
       const image = (await page.locator(".feed-story img").first().boundingBox())!;
       expect.soft(image.y - date.bottom).toBeGreaterThanOrEqual(12);
@@ -50,13 +50,12 @@ test("Feed selection stays inside the row with balanced padding and legible dark
     await expect(current).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     const fill = await current.evaluate(el => {
-      const style = getComputedStyle(el), date = document.createRange();
-      date.selectNodeContents(el.previousElementSibling!);
-      const bounds = el.getBoundingClientRect(), next = document.querySelectorAll(".feed-story")[1].getBoundingClientRect();
+      const style = getComputedStyle(el), day = el.closest(".feed-group")!.querySelector(".feed-day")!;
+      const bounds = el.getBoundingClientRect(), next = document.querySelector(".feed-scroll")!.lastElementChild!.getBoundingClientRect();
       return {
         box: [bounds.left, bounds.right], line: [next.left, next.right], shadow: style.boxShadow,
         padding: [style.paddingLeft, style.paddingRight, style.paddingTop, style.paddingBottom],
-        gap: bounds.top - date.getBoundingClientRect().bottom, fill: style.backgroundColor,
+        gap: bounds.top - day.getBoundingClientRect().bottom, fill: style.backgroundColor,
       };
     });
     expect.soft(fill.box).toEqual(fill.line);
@@ -64,10 +63,14 @@ test("Feed selection stays inside the row with balanced padding and legible dark
     expect.soft(fill.shadow).toBe("none");
     expect.soft(new Set(fill.padding).size).toBe(1);
     expect.soft(parseFloat(fill.padding[0])).toBeGreaterThanOrEqual(8);
-    expect.soft(Math.abs(fill.gap - 8)).toBeLessThanOrEqual(1);
+    expect.soft(fill.gap).toBe(10);
     const filter = await page.locator(".feed-story .feed-document").evaluate(el => getComputedStyle(el).filter);
     expect.soft(Number(filter.match(/brightness\(([\d.]+)\)/)?.[1])).toBeLessThanOrEqual(0.6);
-    expect.soft(await page.locator(".feed-reader details[open] textarea").evaluate(el => getComputedStyle(el).resize)).toBe("none");
+    const reader = page.locator(".feed-reader");
+    await reader.locator(".feed-copy").first().click();
+    await reader.locator("summary:visible").click();
+    await expect(reader.getByRole("textbox")).toBeFocused();
+    await expect.soft(reader.getByRole("textbox")).toHaveCSS("resize", "none");
   }
 });
 
@@ -97,7 +100,7 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
     await gotoSynthetic(page, "#/feed/a/studio", width === 390 ? fixture : "&chats=demo&todos=many&finished=many&chat=long");
     if (width === 390) await page.addStyleTag({ content: ":root { --safe-top: 47px; --safe-bottom: 34px }" });
     const reader = page.locator(".feed-reader");
-    await expect(reader.locator("details[open] textarea")).toBeVisible();
+    await expect(reader.locator(".feed-comment")).toBeVisible();
     await page.evaluate(() => document.fonts.ready);
     const edge = width === 390 ? (await page.getByTestId("tab-bar").boundingBox())!.y : 844;
     const closed = reader.locator("details:not([open]) textarea");
@@ -114,7 +117,7 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
         return (next ?? el).getBoundingClientRect()[next ? "top" : "bottom"] - memo.getBoundingClientRect().bottom;
       });
       expect.soft(gap).toBeGreaterThanOrEqual(0);
-      const button = (await section.locator("button").boundingBox())!;
+      const button = (await section.getByRole("button", { name: "밑줄" }).boundingBox())!;
       expect.soft((await section.locator("summary").boundingBox())!.y).toBe(button.y);
     }
     await reader.evaluate(el => { el.scrollTop = el.scrollHeight; });
@@ -189,7 +192,7 @@ test("Article headings, covers and the selected summary stay legible in the spli
   await gotoSynthetic(page, "#/feed?view=articles", fixture);
   const day = (await page.locator(".feed-day").first().boundingBox())!;
   const first = page.locator(".feed-story").first();
-  expect.soft((await first.locator("h3").boundingBox())!.y - day.y - day.height).toBeLessThanOrEqual(8);
+  expect.soft((await first.locator("h3").boundingBox())!.y - day.y - day.height).toBeCloseTo(14, 0);
   const cover = page.locator('.feed-story[href$="/ridge"] img');
   await expect.soft(cover).toHaveCSS("object-fit", "contain", { timeout: 500 });
   expect.soft(await cover.evaluate(el => parseFloat(getComputedStyle(el).borderWidth))).toBeGreaterThan(0);

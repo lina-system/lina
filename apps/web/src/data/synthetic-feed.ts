@@ -102,7 +102,7 @@ export function syntheticFeed({ now, agents }: Scene, newPosts = false) {
     return {
       lastArticle: lastVisit, lastTimeline: newPosts ? lastVisit : now,
       annotations: new Map([[room.id, new Map([["room", {
-        underline: [0, opening.length], note: "다음 녹음 때는 창가와 책상 앞에서 같은 구절을 비교해 보기.",
+        underline: [0, opening.length], note: "다음 녹음 때는 창가와 책상 앞에서 같은 구절을 비교해 보기.", notedAt: date(2).time,
       }]])]]),
     };
   }
