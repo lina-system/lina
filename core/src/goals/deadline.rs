@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use super::{Kind, TaskId, event, lock};
 use crate::day::parse_zone;
+use crate::memory::impact::{self, Input, Root};
 use crate::memory::milestones::{self, ClaimId, Due as MilestoneDue, MilestoneId};
+use crate::memory::ontology::Consumer;
 use crate::outgoing;
 use crate::scheduler::cron::RoutineError;
 use crate::scheduler::{self, RoutineChange, RoutineId, RoutineKind, TargetKind};
@@ -553,6 +555,30 @@ fn reminder_from_info(info: scheduler::FollowUpInfo) -> Reminder {
     }
 }
 
+/// Record that the task takes its due value from `milestone` and its reminder from the task, so a
+/// correction finds both.
+async fn register_uses(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    replaced: Option<MilestoneId>,
+    milestone: MilestoneId,
+    follow_up: Option<Uuid>,
+) -> Result<(), StoreError> {
+    let consumer = Consumer::Task(task.0.as_u128());
+    let reminder = follow_up.map(|id| Consumer::Reminder(id.as_u128()));
+    if let Some(old) = replaced {
+        if let Some(reminder) = reminder {
+            impact::undepend(tx, reminder, Root::Task(task.0)).await?;
+        }
+        impact::undepend(tx, consumer, Root::Milestone(old.0)).await?;
+    }
+    impact::depend(tx, consumer, &Input::Milestone(milestone)).await?;
+    if let Some(reminder) = reminder {
+        impact::depend(tx, reminder, &Input::Task(task.0)).await?;
+    }
+    Ok(())
+}
+
 /// Bind `task` to `milestone` using the milestone's current claim at the current clock time.
 pub async fn bind(
     tx: &Transaction<'_>,
@@ -585,6 +611,7 @@ pub async fn bind_at(
     now: DateTime<Utc>,
 ) -> Result<Deadline, DeadlineError> {
     lock(tx).await?;
+    impact::lock_bindings(tx, &[task.0], &[milestone]).await?;
     let meta = task_meta(tx, task).await?;
     let default_zone = super::drive::zone_in_tx(tx, &meta.keeper).await?;
     let known_at: SystemTime = tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0);
@@ -605,8 +632,12 @@ pub async fn bind_at(
     let rem_at_sql = reminder_at.map(format_time);
     let (due_at_col, due_date_col, zone_col) = due.as_columns();
     let claim_uuid = claim_id.map(|id| id.0);
+    let replaced = existing
+        .as_ref()
+        .map(|prev| prev.milestone_id)
+        .filter(|old| *old != milestone);
 
-    match existing {
+    let follow_up = match existing {
         None => {
             let (follow_up_id, reminder_auto_version) = match reminder_spec {
                 Some((at, zone)) if at > now => {
@@ -633,6 +664,7 @@ pub async fn bind_at(
                 ],
             )
             .await?;
+            follow_up_id
         }
         Some(prev) => {
             let (follow_up_id, reminder_auto_version) = match (prev.follow_up_id, reminder_spec) {
@@ -678,8 +710,10 @@ pub async fn bind_at(
                 ],
             )
             .await?;
+            follow_up_id
         }
-    }
+    };
+    register_uses(tx, task, replaced, milestone, follow_up).await?;
 
     event(tx, Kind::Task, task.0).await?;
     Ok(read(tx, task).await?.expect("bound deadline row exists"))
@@ -707,6 +741,7 @@ pub async fn move_due_at(
     now: DateTime<Utc>,
 ) -> Result<MoveOutcome, DeadlineError> {
     lock(tx).await?;
+    impact::lock_bindings(tx, &[task.0], &[]).await?;
     let Some(row) = tx.query_opt(SELECT_LOCKED, &[&task.0]).await? else {
         return Err(DeadlineError::DeadlineNotFound(task));
     };
@@ -737,6 +772,8 @@ pub async fn move_due_at(
         }
         (None, Some((at, zone))) if at > now => {
             let (id, rev) = create_follow_up(tx, &meta, task, at, &zone, &prompt, now).await?;
+            let reminder = Consumer::Reminder(id.as_u128());
+            impact::depend(tx, reminder, &Input::Task(task.0)).await?;
             (Some(id), Some(rev))
         }
         (Some(fid), _) => {

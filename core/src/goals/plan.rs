@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::{GoalId, Kind, RunId, TaskId, TodoId, deadline, emit, exec_hit, goal_stop, lock, run};
 use crate::goals::handoff::{Outward, Proof};
 use crate::goals::node_tools;
+use crate::memory::impact;
 use crate::nodes::{GpuVendor, Grant, Os};
 use crate::permissions::secrets;
 use crate::store::{AgentId, StoreError, Transaction};
@@ -285,6 +286,10 @@ pub async fn plan_change_in(
         });
     }
     let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
+    let milestones: Vec<_> = deadlines.iter().flatten().map(|d| d.milestone).collect();
+    if !milestones.is_empty() {
+        impact::lock_bindings(transaction, &[], &milestones).await?;
+    }
     for (id, spec) in added.iter().zip(deadlines) {
         if let Some(spec) = spec {
             deadline::bind(

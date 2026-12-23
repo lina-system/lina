@@ -459,6 +459,20 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Lock the messages a forget will withdraw, before the lines drawn from them.
+pub(crate) async fn lock_for_forget(
+    tx: &Transaction<'_>,
+    uids: &[&str],
+) -> Result<Vec<i64>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT message_id FROM talk.messages WHERE uid = ANY($1) ORDER BY message_id FOR UPDATE",
+            &[&uids],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,

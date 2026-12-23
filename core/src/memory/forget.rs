@@ -413,6 +413,7 @@ async fn run_tx(
         &[],
     )
     .await?;
+    lock_lines(tx, refs).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -544,6 +545,31 @@ async fn run_tx(
         already_forgotten,
         reason: "forgotten",
     })
+}
+
+/// Lock every line these targets can remove. Removing a claim's evidence locks its scope, and a
+/// correction that waits for that scope may already hold one of the later lines.
+async fn lock_lines(tx: &Transaction<'_>, refs: &[TargetRef]) -> Result<(), StoreError> {
+    let (mut lines, mut uids, mut sources, mut spans, mut pages, mut channels) =
+        (vec![], vec![], vec![], vec![], vec![], vec![]);
+    for target in refs {
+        match target {
+            TargetRef::Line(id) => lines.push(*id),
+            TargetRef::Message(uid) => uids.push(uid.as_str()),
+            TargetRef::Source(id) => sources.push(*id),
+            TargetRef::Span(id) => spans.push(*id),
+            TargetRef::Page(slug) => pages.push(slug.as_str()),
+            TargetRef::Channel(id) => channels.push(*id),
+            TargetRef::Rule(_) | TargetRef::Style(_) => {}
+        }
+    }
+    let messages = records::lock_for_forget(tx, &uids).await?;
+    tx.execute(
+        "SELECT memory.lock_forget_lines($1,$2,$3,$4,$5,$6)",
+        &[&lines, &messages, &sources, &spans, &pages, &channels],
+    )
+    .await?;
+    Ok(())
 }
 
 async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {
