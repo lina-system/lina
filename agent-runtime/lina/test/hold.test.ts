@@ -293,6 +293,24 @@ describe("result gate", () => {
 		expect(h.recorder.chatBodies).toHaveLength(1);
 	}, 90_000);
 
+	test("a gated verdict holds the request after the call's result, until continue or hold", async () => {
+		const engine = await open(await makeLayout());
+		h.recorder.script(call("bash", { command: "true" }), call("bash", { command: "echo again" }), { text: "Never sent." });
+		engine.send(say("run it twice"));
+		const first = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: first.id, verdict: "allow", gate: true });
+		engine.send({ type: "continue", id: first.id });
+		const second = await engine.nextOfType("ask");
+		engine.send({ type: "verdict", id: second.id, verdict: "allow", gate: true });
+		let line: Frame;
+		do line = await engine.nextOfType("line");
+		while (JSON.parse(line.line as string).message?.role !== "toolResult" || !(line.line as string).includes("again"));
+		// Without the gate the third request is on its way before this frame arrives.
+		engine.send({ type: "hold" });
+		await engine.nextOfType("held");
+		expect(h.recorder.chatBodies).toHaveLength(2);
+	}, 90_000);
+
 	test("hold on a gated tool_result stops continuation even while a background process runs", async () => {
 		const layout = await makeLayout();
 		const engine = await open(layout);

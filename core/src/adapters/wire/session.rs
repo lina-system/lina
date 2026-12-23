@@ -366,7 +366,12 @@ impl Session {
 
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
-        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
+        self.verdict_gated(id, verdict, note, false)
+    }
+
+    #[rustfmt::skip]
+    pub fn verdict_gated(&mut self, id: String, verdict: Verdict, note: Option<String>, gate: bool) -> Vec<Act> {
+        self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note, gate })).into_iter().collect()
     }
 
     #[rustfmt::skip]

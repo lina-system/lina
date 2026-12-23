@@ -660,3 +660,97 @@ async fn a_forget_before_a_rule_result_is_stored_still_empties_the_call() {
     assert_eq!(args, json!({}));
     has! { &result; "\"active\"", FORGOTTEN };
 }
+
+/// Runs in the engine's own shell until the test opens the pipe. The core answers before the command starts and hears
+/// of it again only with its result.
+fn waiting_bash() -> Reply {
+    let wait = r#"mkfifo "$TMPDIR/release"; touch "$TMPDIR/running"; cat "$TMPDIR/release"; echo waited"#;
+    bash("call_wait", wait)
+}
+
+/// Says `said` and does `meanwhile` while the command of [`waiting_bash`] runs.
+async fn say_during_bash(core: &Core, said: &str, meanwhile: impl Future<Output = ()>) -> Vec<Frame> {
+    let steps = async {
+        let release = written(&core.home, "running").await.with_file_name("release");
+        meanwhile.await;
+        let opened = tokio::task::spawn_blocking(move || fs::write(release, ""));
+        opened.await.unwrap().unwrap();
+    };
+    tokio::join!(say(core, said), steps).0
+}
+
+#[tokio::test]
+async fn a_forget_while_the_engine_runs_its_own_tool_reaches_the_next_request() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    let db = alpha_db("talk_forget_args_engine_tool");
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_keep", remember {"text": KEPT}),
+            rcall!("call_dock", open {"ref": &dock}),
+            waiting_bash(),
+            says("Checked."),
+        },
+    );
+    let said = "I keep coral whistles in the shed. Keep that.";
+    let frames = say_during_bash(&core, said, async {
+        let own = owner(&db).await;
+        forget_as(&own, "alpha", LINE, KEPT).await;
+        forget_as(&own, "alpha", LINE, "Birch oars hang by the dock.").await;
+    })
+    .await;
+    done(&frames);
+    has! { &pair(&m.requests()[2], "call_dock").1; "Birch oars" };
+    assert_eq!(m.requests().len(), 4);
+    let next = &m.requests()[3];
+    emptied(next, "call_keep");
+    gone_from_calls(&db, next, KEPT).await;
+    lacks! { &pair(next, "call_dock").1; "Birch oars" };
+    has! { &pair(next, "call_wait").1; "waited" };
+}
+
+/// The request after a call of the engine's own tools waits for the core. It goes out however the calls of a batch end.
+#[tokio::test]
+async fn every_end_of_an_engine_tool_call_lets_the_next_request_go() {
+    let batch = Reply::Calls(vec![
+        call("call_ok", "bash", json!({"command": "echo fine"})),
+        call("call_fails", "bash", json!({"command": "exit 3"})),
+        call("call_late", "bash", json!({"command": "sleep 60", "timeout": 1})),
+        call("call_refused", "bash", json!({"command": "git push --force origin main"})),
+        call("call_no_file", "read", json!({"path": "no-such-file"})),
+        call("call_no_tool", "no_such_tool", json!({})),
+    ]);
+    let (_db, m, core) = start_alpha("talk_forget_args_ends", rs! { batch, says("All ended.") });
+    say_ok(&core, "Try these.").await;
+    assert_eq!(m.requests().len(), 2);
+    let next = &m.requests()[1];
+    has! { &pair(next, "call_ok").1; "fine" };
+    has! { &pair(next, "call_refused").1; CARD };
+    for id in ["call_fails", "call_late", "call_no_file", "call_no_tool"] {
+        assert!(!pair(next, id).1.is_empty(), "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_ends_a_turn_whose_engine_tool_still_runs() {
+    let (db, m, core) = start_alpha("talk_forget_args_stop", rs! { waiting_bash() });
+    tokio::join!(say(&core, "Wait for it."), async {
+        written(&core.home, "running").await;
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+    });
+    assert_eq!(turns(&db).await, ["interrupted"]);
+    assert_eq!(m.requests().len(), 1);
+}
+
+/// Without the mark nobody knows whether the engine holds forgotten words, so no request follows and the turn fails.
+#[tokio::test]
+async fn a_turn_that_cannot_check_for_forgets_fails_instead_of_waiting() {
+    let (db, m, core) = start_alpha("talk_forget_args_no_mark", rs! { waiting_bash() });
+    say_during_bash(&core, "Wait for it.", async {
+        db_batch(&db, "ALTER FUNCTION memory.forget_mark() RENAME TO forget_mark_away").await;
+    })
+    .await;
+    assert_eq!(turns(&db).await, ["failed"]);
+    assert_eq!(m.requests().len(), 1);
+}
