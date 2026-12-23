@@ -60,18 +60,33 @@ CREATE FUNCTION memory.feed_plain(body text) RETURNS text
 $$;
 
 -- The numbers, dates and times of *body*. A day of a month is ~month-day~ and its month ~month-0~, whether it is written
--- 2027-03-05, 5 March, March 5th or 3월 5일, and a range of days gives its first and last. A year written with a date is
--- also ~month-0-year~. 7 pm and 오후 7시 are 19:00, noon is 12:00 and 55,000 is 55000. Other numbers stay as written,
--- without leading zeros.
+-- 2027-03-05, 5 March, March 5th or 3월 5일, and a range of days on one line gives its first and last. A number that may
+-- also be a price, a count or a length is no day and stays a number: "March 5 - 20% off", "3월 5일부터 3일 동안". A year
+-- written with a date is also ~month-0-year~. 7 pm and 오후 7시 are 19:00, noon is 12:00 and 55,000 is 55000. Other
+-- numbers stay as written, without leading zeros.
 CREATE FUNCTION memory.feed_figures(body text) RETURNS text[]
     LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     months constant text[] := ARRAY['jan(?:uary)?', 'feb(?:ruary)?', 'mar(?:ch)?', 'apr(?:il)?', 'may', 'june?',
         'july?', 'aug(?:ust)?', 'sep(?:t(?:ember)?)?', 'oct(?:ober)?', 'nov(?:ember)?', 'dec(?:ember)?'];
-    a_month constant text := '(' || array_to_string(months, '|') || ')\M';
-    until constant text := '\s*(?:[-–—~〜]|\mto\M|\mthrough\M|\muntil\M)\s*';
-    -- After a day: its weekday in brackets, then the sign of a range.
-    bis constant text := '(?:\s*\([^)]{1,4}\))?\s*(?:[-–—~〜]|부터)\s*';
+    -- "5-7" and "5 to 7" join days. "5 - 7" may only separate, so more must show that it joins.
+    joined constant text := '(?:[-–—~〜]|[ \t]+(?:to|through|until)[ \t]+)';
+    spaced constant text := '[ \t]*[-–—~〜][ \t]*';
+    -- What may follow the last day of a range: the end of the statement or a year and, after a joined one, also a
+    -- further mark or a word that no counted thing begins with.
+    ended constant text := '$|\n|[;!?)]|\.(?!\d)|(?:,[ \t]*|[ \t])\d{4}(?!\d)';
+    the_end constant text := '(?=[ \t]*(?:' || ended || '))';
+    no_unit constant text := '(?![ \t]+(?:in[ \t]+the[ \t]+(?:morning|afternoon|evening)|at[ \t]+night)\M)(?=[ \t]*(?:'
+        || ended || '|[,:](?!\d)|[(|*_"''’”»~]|[ \t][-–—]'
+        || '|(?:at|in|on|and|from|with|is|are|was|were|will)\M))';
+    weekday constant text := '(?:[ \t]*\([^)\n]{1,4}\))?';
+    -- In Korean ~ joins with or without spaces.
+    tilde constant text := '(?:[ \t]*[~〜][ \t]*|[-–—])';
+    korean_day constant text := '(?<!\d)0?(\d{1,2})[ \t]*[월月][ \t]*0?(\d{1,2})[ \t]*[일日]?' || weekday;
+    korean_last constant text := '0?(\d{1,2})[ \t]*[일日]';
+    korean_range constant text := ' ~\1-0~ ~\1-\2~ ~\1-\2<\3~ ';
+    full_date constant text := '(?<!\d)(\d{4})[ \t]*([./-])[ \t]*(\d{1,2})[ \t]*\2[ \t]*(\d{1,2})\.?' || weekday;
+    short_date constant text := '(0?[1-9]|1[0-2])[ \t]*\2[ \t]*(0?[1-9]|[12]\d|3[01])(?!\d)';
     t text := lower(normalize(body, NFKC));
     dated text;
 BEGIN
@@ -80,27 +95,41 @@ BEGIN
 
     -- A time becomes ~p7:30~, with a or p for the half of the day, or ~h19:30~.
     t := regexp_replace(t, '(?<![\d:.])0?(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])(?:m|\.m\.?)(?!\w)', ' ~\3\1:\2~ ', 'g');
-    t := regexp_replace(t, '오전\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?:\s*([0-5]?\d)\s*분)?)', ' ~a\1:\2\3~ ', 'g');
-    t := regexp_replace(t, '오후\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?:\s*([0-5]?\d)\s*분)?)', ' ~p\1:\2\3~ ', 'g');
+    t := regexp_replace(t, '(오[전후]\s*0?(?:1[0-2]|[1-9])|(?<!\d)(?:1[3-9]|2[0-3]))\s*시\s*반'
+                           || '(?=$|[^가-힣]|에|부터|까지|쯤|이다|이며|입니다|정도)', '\1시 30분', 'g');
+    t := regexp_replace(t, '오전\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?)',
+                        ' ~a\1:\2\3~ ', 'g');
+    t := regexp_replace(t, '오후\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?)',
+                        ' ~p\1:\2\3~ ', 'g');
     t := regexp_replace(t, '(?<!\d)(1[3-9]|2[0-3])\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?', ' ~h\1:\2~ ', 'g');
     t := regexp_replace(t, '\mnoon\M|정오', ' 12:00 ', 'g');
     t := regexp_replace(t, '\mmidnight\M|자정', ' 0:00 ', 'g');
 
-    -- The last day of a range gets the month, and the year, that its first day names.
-    t := regexp_replace(t, '\m' || a_month || '\.?\s+(\d{1,2})' || until || '(\d{1,2})(?!\d|[:.]\d|\s+(?:of\s+)?'
-                           || a_month || ')', '\1 \2 ~ \1 \3', 'g');
-    t := regexp_replace(t, '(?<![\d:.~/-])(\d{1,2})' || until || '(\d{1,2})\s+(?:of\s+)?' || a_month,
-                        '\1 \3 ~ \2 \3', 'g');
-    t := regexp_replace(t, '(\d{1,2})\s*[월月]\s*(\d{1,2})\s*[일日]?' || bis || '(\d{1,2})\s*[일日](?![간間])',
-                        '\1월 \2일 ~ \1월 \3일', 'g');
-    t := regexp_replace(t, '(?<!\d)(\d{4})\s*([./-])\s*(\d{1,2})\s*\2\s*(\d{1,2})\.?' || bis
-                           || '(\d{1,2})\s*\2\s*(\d{1,2})(?!\d)', '\1.\3.\4 ~ \1.\5.\6', 'g');
+    -- A range gives its last day the month, and the year, that its first day names. ~3-5<7~ is the last day of March 5-7
+    -- and ~3-5>7~ the first of 5-7 March, if the two are in order.
+    t := regexp_replace(t, korean_day || '[ \t]*부터[ \t]*' || korean_last || weekday || '[ \t]*까지', korean_range, 'g');
+    t := regexp_replace(t, korean_day || tilde || korean_last
+                           || '(?![ \t]*(?:[간間내후뒤전째차]|동안|이내|안에|만에|짜리))', korean_range, 'g');
+    t := regexp_replace(t, korean_day || spaced || korean_last || weekday || '(?:[ \t]*까지|' || the_end || ')',
+                        korean_range, 'g');
+    t := regexp_replace(t, full_date || '[ \t]*부터[ \t]*' || short_date || '\.?' || weekday || '[ \t]*까지',
+                        '\1.\3.\4 ~ \1.\5.\6 ', 'g');
+    t := regexp_replace(t, full_date || tilde || short_date || '(?![ \t]*(?:uhr|h\M|시|[ap]\.?m))',
+                        '\1.\3.\4 ~ \1.\5.\6', 'g');
 
     t := regexp_replace(t, '(?<!\d)(\d{4})\s*[-./년年]\s*0?(\d{1,2})\s*[-./월月]\s*0?(\d{1,2})(?!\d)',
                         ' \1 ~\2-\3~ ~\2-0~ ~\2-0-\1~ ', 'g');
     t := regexp_replace(t, '(?<!\d)0?(\d{1,2})\s*[월月]\s*0?(\d{1,2})\s*[일日]', ' ~\1-\2~ ~\1-0~ ', 'g');
     t := regexp_replace(t, '(?<!\d)0?(\d{1,2})\s*[월月](?![요曜])', ' ~\1-0~ ', 'g');
     FOR i IN 1..12 LOOP
+        dated := ' ~' || i || '-\1~ ~' || i || '-\1<\2~ ~' || i || '-0~ ';
+        t := regexp_replace(t, '\m' || months[i] || '\M\.?[ \t]+0?(\d{1,2})' || joined || '0?(\d{1,2})' || no_unit,
+                            dated, 'g');
+        t := regexp_replace(t, '\m' || months[i] || '\M\.?[ \t]+0?(\d{1,2})' || spaced || '0?(\d{1,2})' || the_end,
+                            dated, 'g');
+        t := regexp_replace(t, '(?<![\d:.~/-])0?(\d{1,2})' || joined || '0?(\d{1,2})[ \t]+(?:of[ \t]+)?' || months[i]
+                               || '\M\.?',
+                            ' ~' || i || '-\1>\2~ ~' || i || '-\2~ ~' || i || '-0~ ', 'g');
         dated := ' ~' || i || '-\1~ ~' || i || '-0~ ';
         t := regexp_replace(t, '(?<![\d:.])0?(\d{1,2})\s+(?:of\s+)?' || months[i] || '\M\.?', dated, 'g');
         t := regexp_replace(t, '\m' || months[i] || '\M\.?\s+0?(\d{1,2})(?!\d|:\d)', dated, 'g');
@@ -111,10 +140,15 @@ BEGIN
 
     RETURN coalesce((
         SELECT array_agg(DISTINCT CASE
+            WHEN f.m[5] IS NOT NULL THEN
+                CASE WHEN f.m[6]::integer < f.m[8]::integer AND f.m[8]::integer <= 31
+                     THEN '~' || f.m[5] || '-' || r.day || '~' ELSE r.day END
             WHEN f.m[2] IS NULL THEN regexp_replace(f.m[1], '^0+(?=\d)', '')
             ELSE CASE f.m[2] WHEN 'h' THEN f.m[3]::integer WHEN 'p' THEN f.m[3]::integer % 12 + 12
                              ELSE f.m[3]::integer % 12 END || ':' || lpad(f.m[4], 2, '0') END)
-        FROM regexp_matches(t, '(~\d+-\d+(?:-\d+)?~|~([aph])(\d+):(\d*)~|\d+(?:[.:]\d+)*)', 'g') AS f(m)), '{}');
+        FROM regexp_matches(t, '(~\d+-\d+(?:-\d+)?~|~([aph])(\d+):(\d*)~|~(\d+)-(\d+)([<>])(\d+)~|\d+(?:[.:]\d+)*)', 'g')
+            AS f(m)
+        CROSS JOIN LATERAL (SELECT CASE f.m[7] WHEN '<' THEN f.m[8] ELSE f.m[6] END AS day) AS r), '{}');
 END $$;
 
 -- The names *body* puts in quotation marks.
@@ -199,6 +233,8 @@ DECLARE
     page record;
     v_link text;
     v_at integer;
+    v_next integer;
+    v_places integer := 1;
     v_span bigint;
     v_key text;
     v_known text[];
@@ -210,12 +246,17 @@ BEGIN
     IF v_agent IS NULL OR v_person IS NULL THEN
         RAISE EXCEPTION 'a contribution needs an agent and a person' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    IF char_length(btrim(p_passage)) BETWEEN 10 AND 2000 IS NOT TRUE
+    -- feed_plain knows every kind of blank, btrim only the space.
+    IF char_length(memory.feed_plain(p_passage)) >= 10 IS NOT TRUE
+       OR char_length(memory.feed_plain(p_event)) >= 2 IS NOT TRUE
+       OR memory.feed_plain(p_title) <> '' IS NOT TRUE
+       OR memory.feed_plain(p_summary) <> '' IS NOT TRUE
+       OR memory.feed_plain(p_reason) <> '' IS NOT TRUE
        OR char_length(p_passage) > 2000
-       OR char_length(btrim(p_title)) BETWEEN 1 AND 300 IS NOT TRUE
-       OR char_length(btrim(p_event)) BETWEEN 2 AND 200 IS NOT TRUE
-       OR char_length(btrim(p_summary)) BETWEEN 1 AND 1000 IS NOT TRUE
-       OR char_length(btrim(p_reason)) BETWEEN 1 AND 500 IS NOT TRUE
+       OR char_length(btrim(p_title)) > 300
+       OR char_length(btrim(p_event)) > 200
+       OR char_length(btrim(p_summary)) > 1000
+       OR char_length(btrim(p_reason)) > 500
        OR char_length(p_link) > 2000
        OR p_address IS NULL
        OR p_change IN ('announced', 'changed', 'postponed', 'cancelled') IS NOT TRUE THEN
@@ -262,11 +303,18 @@ BEGIN
         RETURN QUERY SELECT 'unsupported_link'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) = 0
-       AND coalesce(strpos(memory.feed_plain(memory.feed_headings(left(held.body, v_at - 1))),
-                           memory.feed_plain(p_event)), 0) = 0 THEN
-        RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
-        RETURN;
+    -- A page may repeat the passage under several headings. Each place reads the page again, so only the first 20 count.
+    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) = 0 THEN
+        WHILE coalesce(strpos(memory.feed_plain(memory.feed_headings(left(held.body, v_at - 1))),
+                              memory.feed_plain(p_event)), 0) = 0 LOOP
+            v_next := strpos(substr(held.body, v_at + 1), p_passage);
+            IF v_next = 0 OR v_places = 20 THEN
+                RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
+                RETURN;
+            END IF;
+            v_at := v_at + v_next;
+            v_places := v_places + 1;
+        END LOOP;
     END IF;
 
     -- "7 pm" also supports a plain "7".
@@ -373,7 +421,8 @@ END $$;
 CREATE FUNCTION memory.withdraw_unread_contributions() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    -- Waits for a proposal under way, so that the DELETE sees its row.
+    -- Waits for a proposal under way, so that the DELETE sees its row. The core lets one forgetting run at a time
+    -- (core/src/memory/forget.rs), so this lock and one of memory.forget_source do not wait for each other there.
     PERFORM FROM memory.sources AS s
     WHERE s.turn_id = OLD.turn_id AND OLD.native -> 'repeated_sources' @> to_jsonb(s.source_id)
     ORDER BY s.source_id

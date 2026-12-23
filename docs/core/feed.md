@@ -24,15 +24,17 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 `memory.feed_contribute` is the only writer. `lina_app` has `SELECT` on the table and nothing else. Each refusal has its own outcome, which `core/src/memory/feed.rs` turns into a typed error. A refusal writes nothing.
 
 1. The source belongs to the calling agent, the current person and this turn (`unknown_source`).
-2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well.
+2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well. **Exception:** a `read` of several addresses in one call keeps only the addresses asked for, so there a redirect to a private address is not noticed.
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
 4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`).
 5. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
-6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text.
+6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
 7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
 8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
-The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. Both are compared in the form that [replays](#replays-and-removal) use. A read of several addresses in one call keeps only the addresses asked for.
+The title, event, summary and reason must hold more than blanks, line breaks and no-break spaces among them, and stay within their length (`invalid`).
+
+The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. Both are compared in the form that [replays](#replays-and-removal) use. A page from a read of several addresses in one call can be named only by the address asked for.
 
 These forms count as equal, so a summary can be in another language than its page:
 
@@ -41,8 +43,22 @@ These forms count as equal, so a summary can be in another language than its pag
 | `2027-03-05`, `5 March`, `March 5th`, `3월 5일` | Each of the others |
 | `March 5-7`, `1-3 October`, `3월 5일~7일`, `2027. 3. 5.부터 3. 12.까지` | The first and the last day. The days between are not |
 | `19:00`, `19시` | `7 pm`, `오후 7시`; `noon` for `12:00` and `midnight` for `0:00` |
+| `오후 7시 반` | `19:30`, `7:30 pm`. `오후 3시간` is a length and gives no time |
 | `September 9`, with `2027` elsewhere on the page | `September 9, 2027`, unless the passage dates something with a year itself |
 | `55,000` | `55000` |
+
+A number after a day is the last day of a range only where nothing else can be meant. The range stands on one line, and within one month its days are in order.
+
+| Written as | Counts as a range |
+| --- | --- |
+| `March 5-7`, `March 5 to 7` | Before the end of the statement, a year, a mark or a word such as "at" or "from". Not in `March 5-20% off`, `March 5-12 artists` or `March 5 until 7 in the evening` |
+| `March 5 - 7`, `3월 5일 - 7일` | Only before the end of the statement or a year, and in Korean also before `까지` |
+| `5-7 March`, `5 to 7 March` | Yes. `5 - 7 March` does not |
+| `3월 5일~7일` | Yes, unless a word such as `간`, `동안` or `이내` follows |
+| `3월 5일부터 7일까지` | Only with `까지` |
+| `2027.3.5~3.7`, `2027.3.5-3.7` | Yes, unless a sign of a time such as `Uhr` follows. `2027.3.5 - 3.7` does not |
+
+Otherwise the number stays a plain number: the passage supports "20% off" and no March 20. A range the rule does not recognize can still be repeated as the page writes it.
 
 ### What the support rule cannot catch
 
@@ -52,6 +68,8 @@ The rule compares figures, dates and quoted names. It does not read meaning, and
 - a passage about something else under a heading that names the event: below the heading "Harbor Festival", the passage "Subscribe to our newsletter for updates." carries "The Harbor Festival is cancelled because of a fire.";
 - a `change` that does not fit the passage, or an event name that is a common word;
 - a number that is in the passage but belongs to something else, or has another unit or currency;
+- a number directly after a month's name as its day, also in "in March 12 artists perform" or on the next line;
+- a passage that stops before the words that give a number its meaning, such as "March 5 - 20" from "March 5 - 20% off";
 - a number written as a word, and a name without quotation marks;
 - a year in `event_on` that the page names for something else;
 - a page on a public address that is itself wrong, or that is LINA served on the person's own domain.

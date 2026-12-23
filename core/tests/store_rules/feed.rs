@@ -1161,6 +1161,273 @@ async fn proposing_while_the_page_s_message_is_forgotten_does_not_deadlock() {
 }
 
 #[tokio::test]
+async fn a_number_after_a_day_is_a_day_only_where_it_can_be_nothing_else() {
+    let w = World::new("feed_ranges").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut n = 0;
+    let mut wrong = Vec::new();
+    let mut said = async |passage: &str, summary: &str, event_on| {
+        n += 1;
+        let body = format!("# Harbor Festival 2027\n{passage}\n");
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), &body)
+            .await;
+        let p = Proposal {
+            event_on,
+            ..plain(passage, "Harbor Festival", summary)
+        };
+        w.propose("alpha", turn, source, &p).await
+    };
+    for (passage, unsaid, unsaid_day, honest) in [
+        (
+            "신청은 3월 5일부터 3일 동안 받습니다.",
+            "It is on March 3.",
+            day(2027, 3, 3),
+            "Applications open on March 5 for 3 days.",
+        ),
+        (
+            "신청은 3월 5일부터 14일 이내에 받습니다.",
+            "It is on March 14.",
+            day(2027, 3, 14),
+            "Apply within 14 days of March 5.",
+        ),
+        (
+            "It opens March 5 - 20% off all tickets.",
+            "It opens on March 20.",
+            day(2027, 3, 20),
+            "It opens on March 5 with 20% off.",
+        ),
+        (
+            "It opens March 5-15% off all tickets.",
+            "It opens on March 15.",
+            day(2027, 3, 15),
+            "It opens on March 5 with 15% off.",
+        ),
+        (
+            "It opens March 5\n- 12 artists perform",
+            "It is on March 12.",
+            day(2027, 3, 12),
+            "It opens on March 5 with 12 artists.",
+        ),
+        (
+            "It opens March 5 - 30 stalls in the hall.",
+            "It is on March 30.",
+            day(2027, 3, 30),
+            "It opens on March 5 with 30 stalls.",
+        ),
+        (
+            "Open March 5 until 7 in the evening.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "It closes at 7 on March 5.",
+        ),
+        (
+            "Seats: 20\n- 3 October: opening night",
+            "It is on October 20.",
+            day(2027, 10, 20),
+            "It opens on October 3 with 20 seats.",
+        ),
+        (
+            "It opens 2027.03.05 - 10.30 Uhr.",
+            "It is on October 30.",
+            day(2027, 10, 30),
+            "It opens on March 5, 2027 at 10.30.",
+        ),
+    ] {
+        let answer = said(passage, unsaid, None).await;
+        if !matches!(answer, Err(Error::UnsupportedText(_))) {
+            wrong.push(format!("{passage:?}: {unsaid:?}: {answer:?}"));
+        }
+        let answer = said(passage, "It takes place.", unsaid_day).await;
+        if !matches!(answer, Err(Error::UnsupportedEventDate)) {
+            wrong.push(format!("{passage:?}: {unsaid_day:?}: {answer:?}"));
+        }
+        let answer = said(passage, honest, None).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: {honest:?}: {answer:?}"));
+        }
+    }
+    for (passage, first, last) in [
+        ("Open March 5-7 at the main hall.", "March 5", "March 7"),
+        ("Open March 5 - 7, 2027.", "March 5", "March 7"),
+        ("Open from March 5 to 7.", "March 5", "March 7"),
+        ("The fair runs 1-3 October.", "October 1", "October 3"),
+        ("축제는 3월 5일~7일 열립니다.", "March 5", "March 7"),
+        (
+            "축제는 3월 5일(금)부터 7일(일)까지 열립니다.",
+            "March 5",
+            "March 7",
+        ),
+        (
+            "축제는 2027. 3. 5.부터 3. 12.까지입니다.",
+            "March 5",
+            "March 12",
+        ),
+    ] {
+        let honest = format!("It runs from {first} to {last}.");
+        let answer = said(passage, &honest, None).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: {honest:?}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_korean_time_keeps_its_half_hour_and_a_length_is_no_time() {
+    let w = World::new("feed_korean_time").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut wrong = Vec::new();
+    for (n, (passage, summary, supported)) in [
+        (
+            "축제는 오후 3시간 동안 진행됩니다.",
+            "It starts at 3 pm.",
+            false,
+        ),
+        (
+            "축제는 오전 3시간 동안 진행됩니다.",
+            "It starts at 3 am.",
+            false,
+        ),
+        (
+            "축제는 오후 3시간 동안 진행됩니다.",
+            "It lasts 3 hours.",
+            true,
+        ),
+        (
+            "축제는 오후 7시 반에 시작합니다.",
+            "It starts at 7 pm.",
+            false,
+        ),
+        (
+            "축제는 오후 7시 반에 시작합니다.",
+            "It starts at 7:30 pm.",
+            true,
+        ),
+        (
+            "축제는 오후 7시 반에 시작합니다.",
+            "7시 반에 시작한다.",
+            true,
+        ),
+        (
+            "축제는 19시 반에 시작합니다.",
+            "It starts at 7:30 pm.",
+            true,
+        ),
+        (
+            "축제는 오후 7시 반려견과 함께합니다.",
+            "It starts at 7 pm.",
+            true,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), passage)
+            .await;
+        let answer = w
+            .propose("alpha", turn, source, &plain(passage, "축제", summary))
+            .await;
+        if !(if supported {
+            matches!(answer, Ok(Contributed::Added(_)))
+        } else {
+            matches!(answer, Err(Error::UnsupportedText(_)))
+        }) {
+            wrong.push(format!("{passage}: {summary}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_field_of_blanks_is_empty_whatever_blanks_it_holds() {
+    let w = World::new("feed_blank").await;
+    let turn = w.turn("alpha", "owner").await;
+    let breaks = "\n".repeat(12);
+    let body = format!("# Harbor Festival\nSubscribe to our newsletter for updates.{breaks}End");
+    let source = w.page(turn, NEWS, &body).await;
+    let good = plain(
+        "Subscribe to our newsletter for updates.",
+        "Harbor Festival",
+        "The Harbor Festival is cancelled.",
+    );
+    let mut wrong = Vec::new();
+    for blank in ["\u{a0}\u{a0}", "\u{2003}\u{2003}", "\n\n"] {
+        for (field, p) in [
+            (
+                "event",
+                Proposal {
+                    event: blank,
+                    ..good
+                },
+            ),
+            (
+                "title",
+                Proposal {
+                    title: blank,
+                    ..good
+                },
+            ),
+            (
+                "summary",
+                Proposal {
+                    summary: blank,
+                    ..good
+                },
+            ),
+            (
+                "reason",
+                Proposal {
+                    reason: blank,
+                    ..good
+                },
+            ),
+        ] {
+            let answer = w.propose("alpha", turn, source, &p).await;
+            if !matches!(answer, Err(Error::Invalid)) {
+                wrong.push(format!("{field} {blank:?}: {answer:?}"));
+            }
+        }
+    }
+    let p = Proposal {
+        passage: &breaks,
+        ..good
+    };
+    let answer = w.propose("alpha", turn, source, &p).await;
+    if !matches!(answer, Err(Error::Invalid)) {
+        wrong.push(format!("passage: {answer:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_passage_written_twice_counts_where_its_heading_names_the_event() {
+    let w = World::new("feed_twice").await;
+    let turn = w.turn("alpha", "owner").await;
+    let passage = "Sold out until further notice.";
+    let page = format!("# Winter Gala\n{passage}\n# Harbor Festival\n{passage}\n");
+    let source = w.page(turn, NEWS, &page).await;
+    let gala = plain(passage, "Winter Gala", "It is sold out.");
+    let first = w.added("alpha", turn, source, &gala).await;
+    let festival = plain(passage, "Harbor Festival", "It is sold out.");
+    let second = w.added("alpha", turn, source, &festival).await;
+    let starts =
+        "SELECT p.start_char FROM memory.feed_contributions JOIN memory.spans AS p USING (span_id)
+        WHERE contribution_id = $1";
+    check! {
+        one::<i32>(&w.o, starts, &[&first]).await => page.find(passage).unwrap() as i32;
+        one::<i32>(&w.o, starts, &[&second]).await => page.rfind(passage).unwrap() as i32;
+    }
+    let elsewhere = plain(passage, "Spring Parade", "It is sold out.");
+    let refused = w.propose("alpha", turn, source, &elsewhere).await;
+    assert!(
+        matches!(refused, Err(Error::UnsupportedEvent)),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
 async fn an_address_is_compared_as_a_reader_parses_it() {
     let w = World::new("feed_parsed").await;
     let p = Proposal {
