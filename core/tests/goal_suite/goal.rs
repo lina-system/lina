@@ -1830,7 +1830,7 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
     };
 
     let elsewhere = ask("ab12").await;
-    talk_agent(&core, "alpha", &yes).await;
+    talk_routed(&core, "alpha", &yes, None).await;
     wait_settled(&s, conv).await;
     assert_eq!(todo_state(&s, elsewhere).await, "done");
     assert_eq!(grants().await, 0);
@@ -1846,7 +1846,7 @@ async fn a_yes_that_names_its_goal_in_chat_grants_the_act_only_from_an_owner_dev
     assert_eq!(grants().await, 0);
 
     let owners = ask("cd34").await;
-    owner_talk(&core, "alpha", &yes).await;
+    talk_routed(&core, "alpha", &yes, Some(OWNER_ADDRESS)).await;
     wait_settled(&s, conv).await;
     assert_eq!(todo_state(&s, owners).await, "done");
     assert_eq!(grants().await, 1);
