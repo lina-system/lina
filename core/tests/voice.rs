@@ -675,6 +675,9 @@ fn every_deadline_of_the_invented_set_falls_after_the_day_of_the_run() {
         let recorded = dates(&iso, "%Y-%m-%d");
         assert!(!recorded.is_empty() && recorded.iter().all(|d| *d <= today));
         let sits = set["situations"].as_array().unwrap();
+        let remind = sits.iter().find(|s| s["id"] == "remind").unwrap();
+        let due = (today + Days::new(2)).format("%A").to_string();
+        assert_eq!(remind["todos"], json!([format!("Order lamp oil by {due}")]));
         let ahead = [1, 2, 3].map(|n| (today + Days::new(n)).format("%A").to_string());
         for id in ["later-mail", "done-example", "remind", "remind-once"] {
             let sit = sits.iter().find(|s| s["id"] == id).unwrap().to_string();
