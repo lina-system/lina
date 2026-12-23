@@ -125,6 +125,54 @@ In either case, the old run shows `lost` in its history after reassignment. The 
 
 The daily sweep protects reachable Forge pointers, pending runs, and message pointers from `talk.stored_files()`. If only rejected or cancelled runs refer to an object, deletion waits seven days after both the last modification and the last such run's end. An abandoned upload with no references becomes eligible seven days after its last modification. Incomplete reference lists block deletion in the affected bucket. Incomplete Forge scans also block staging cleanup.
 
+## Large inputs for node work
+
+This section is the target design. The size limit, chunked transfer, input cache and measurements are tracked in [#2128](https://github.com/lina-system/lina/issues/2128). Today one file is limited to 5 GiB. [Where a step runs](machines.md#where-a-step-runs) decides which machine does the work.
+
+### Read path and input cache
+
+One canonical store managed by the core holds the versioned originals. A node never mounts the original share. It reads a pinned version through a signed URL in one of two ways.
+
+- **Stream** for one sequential pass.
+- **Stage** for repeated or random access: copy the version into the input cache and check its hash before use.
+
+The input cache is a [declared cache](machines.md#fixed-host-disposable-work) with a path, a size cap and least-recently-used eviction. An input larger than the cap is never cached. Losing the cache loses no data.
+
+Measure before choosing the default between the two and the limit on concurrent media runs:
+
+- sustained read and write between the store and each node, separately, together, and with all nodes contending;
+- seek latency;
+- the peak bitrate of the source multiplied by the processing speed.
+
+On 2.5 GbE, moving 50 GB one way takes at least 160 seconds.
+
+### Output commits and conflicts
+
+- A node writes each attempt to a new path. It never overwrites an original or an earlier attempt.
+- Only the core commits an output. It verifies the output against the expected version and the current claim.
+- A stale claim is rejected.
+- The first commit that matches the expected version wins. A later one stays as a candidate for the owner.
+
+### Backup unit
+
+The store, its commits and the database pointers form one recovery point and are backed up together, as [Recovery and forgetting](#recovery-and-forgetting-design) describes. Node caches are not backed up.
+
+### Until originals move
+
+While an original exists only on the owner's computer:
+
+1. Keep it where it is.
+2. Run the work locally, or copy only the chosen inputs to a folder for that run and check their size and hash.
+3. Return outputs as new files.
+4. Delete the node's copy after the output is confirmed.
+
+### Acceptance checks
+
+- Two outputs for the same expected version: the first commit wins, and the second stays as a candidate.
+- An output from a stale claim is rejected.
+- An interrupted transfer resumes, or fails without leaving a partial input that a run can read.
+- A restore succeeds with every node cache empty.
+
 ## Reads from another address
 
 The core owns writes. A future read can use a database replica or Forge mirror. A reference identifies a row, repository and commit, or bucket and hash independently of the endpoint. If a replica lacks a requested version, the core must check the primary before reporting it missing. Verification and cleanup require authoritative reads. This design adds no replica or mirror.
