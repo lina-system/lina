@@ -2,9 +2,10 @@
 //! Every returned block carries its path (`sum:a > sum:b > msg:c`), and any incomplete outcome
 //! uses the single generic marker `"partly omitted"` with no reason so callers cannot infer
 //! whether a budget cut, depth cut, visit cap, forgotten input, or unreadable input applied.
+//! For the same reason `next` names only summaries and messages the caller could already read, and
+//! an input that cannot be read neither counts as a visit nor leaves a trace in it.
 
-use std::collections::hash_map::Entry;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -27,22 +28,37 @@ pub const MAX_VISITS: usize = 256;
 /// Matches `open`'s 24 KiB cap so serialized JSON stays below the runtime spill threshold and 32 KiB `RESULT_MAX`.
 pub const EXPAND_MAX_BYTES: usize = 24 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct CursorFrame {
-    id: i64,
-    ord: i32,
-    d: usize,
-}
+/// The same words whether the summary is missing, withdrawn, another person's, or has no readable input.
+pub const NO_SOURCE: &str =
+    "No readable source is left here. Search again for a current reference.";
+const READ_ON: &str =
+    "This read is partial. Call expand again with the same ref and this next to read on from here.";
+const READ_BELOW: &str =
+    "A block of kind sum is at the depth limit. Call expand with its ref to read below it.";
+const NO_DEPTH: &str = "Depth 0 reads nothing. Call expand with a depth of 1 or more.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Cursor {
-    r: i64,
     /// Original traversal depth bound so continuing with only `ref` and `next` keeps the same frontier.
     d: usize,
-    s: Vec<CursorFrame>,
+    /// The open summaries, from the root down.
+    s: Vec<i64>,
+    /// The last readable input reached in the innermost open summary.
+    after: Option<SummaryInput>,
+    /// Characters of `after` already returned when it was cut, or 0 when it is finished.
     o: usize,
-    /// True once any non-resumable omission (forgotten, unreadable, empty inputs, or depth cut) occurred.
-    p: bool,
+}
+
+struct Frame {
+    id: i64,
+    inputs: Vec<SummaryInput>,
+    pos: usize,
+    after: Option<SummaryInput>,
+}
+
+enum Source {
+    Summary(SummaryNode),
+    Message(SummaryOriginal),
 }
 
 #[derive(Debug)]
@@ -86,93 +102,49 @@ fn err(msg: impl Serialize) -> Value {
 }
 
 fn encode_cursor(cursor: &Cursor) -> String {
-    let frames: Vec<String> = cursor
-        .s
-        .iter()
-        .map(|f| format!("{}.{}.{}", f.id, f.ord, f.d))
-        .collect();
-    format!(
-        "v1:r{}:d{}:o{}:p{}:{}",
-        cursor.r,
-        cursor.d,
-        cursor.o,
-        u8::from(cursor.p),
-        frames.join(",")
-    )
+    let after = cursor
+        .after
+        .as_ref()
+        .map(|i| format!("{}.{}", i.source_kind, i.source_id))
+        .unwrap_or_default();
+    let open: Vec<String> = cursor.s.iter().map(i64::to_string).collect();
+    format!("v2:d{}:o{}:a{after}:{}", cursor.d, cursor.o, open.join(","))
 }
 
 fn decode_cursor(raw: &str, expected_root: i64) -> Result<Cursor, Value> {
     let bad = || err("next is not a valid expand continuation.");
-    let rest = raw.strip_prefix("v1:").ok_or_else(bad)?;
-    let mut parts = rest.split(':');
-    let r = parts
-        .next()
-        .and_then(|s| s.strip_prefix('r'))
-        .and_then(|s| s.parse::<i64>().ok())
-        .ok_or_else(bad)?;
-    let d_max = parts
-        .next()
-        .and_then(|s| s.strip_prefix('d'))
-        .and_then(|s| s.parse::<usize>().ok())
-        .ok_or_else(bad)?;
-    let o = parts
-        .next()
-        .and_then(|s| s.strip_prefix('o'))
-        .and_then(|s| s.parse::<usize>().ok())
-        .ok_or_else(bad)?;
-    let p = match parts.next() {
-        Some("p0") => false,
-        Some("p1") => true,
-        _ => return Err(bad()),
-    };
-    let stack_raw = parts.next().ok_or_else(bad)?;
-    if parts.next().is_some() || stack_raw.is_empty() {
+    let fields: Vec<&str> = raw.split(':').collect();
+    let ["v2", d, o, after, open] = fields[..] else {
         return Err(bad());
-    }
-    let mut s = Vec::new();
-    for item in stack_raw.split(',') {
-        let mut fields = item.split('.');
-        let id = fields
-            .next()
-            .and_then(|v| v.parse::<i64>().ok())
-            .ok_or_else(bad)?;
-        let ord = fields
-            .next()
-            .and_then(|v| v.parse::<i32>().ok())
-            .ok_or_else(bad)?;
-        let d = fields
-            .next()
-            .and_then(|v| v.parse::<usize>().ok())
-            .ok_or_else(bad)?;
-        if fields.next().is_some() {
-            return Err(bad());
+    };
+    let number = |field: &str, mark: char| field.strip_prefix(mark)?.parse::<usize>().ok();
+    let d = number(d, 'd').ok_or_else(bad)?;
+    let o = number(o, 'o').ok_or_else(bad)?;
+    let after = match after.strip_prefix('a').ok_or_else(bad)? {
+        "" => None,
+        named => {
+            let (kind, id) = named.split_once('.').ok_or_else(bad)?;
+            if !matches!(kind, "summary" | "message") {
+                return Err(bad());
+            }
+            Some(SummaryInput {
+                source_kind: kind.to_owned(),
+                source_id: id.parse().map_err(|_| bad())?,
+            })
         }
-        s.push(CursorFrame { id, ord, d });
-    }
-    if r != expected_root {
+    };
+    let s = open
+        .split(',')
+        .map(|id| id.parse::<i64>().map_err(|_| bad()))
+        .collect::<Result<Vec<_>, _>>()?;
+    if s[0] != expected_root {
         return Err(err("next does not match ref."));
     }
-    if d_max == 0
-        || d_max > MAX_DEPTH
-        || s.is_empty()
-        || s.len() > d_max
-        || s[0].id != expected_root
-    {
+    let distinct: HashSet<i64> = s.iter().copied().collect();
+    if d > MAX_DEPTH || s.len() > d || distinct.len() != s.len() || (o > 0 && after.is_none()) {
         return Err(bad());
     }
-    let mut seen = HashSet::with_capacity(s.len());
-    for (idx, frame) in s.iter().enumerate() {
-        if frame.ord < 0 || frame.d != idx || !seen.insert(frame.id) {
-            return Err(bad());
-        }
-    }
-    Ok(Cursor {
-        r,
-        d: d_max,
-        s,
-        o,
-        p,
-    })
+    Ok(Cursor { d, s, after, o })
 }
 
 fn parse_summary_ref(raw: &str) -> Result<i64, Value> {
@@ -245,7 +217,7 @@ fn parse_request(args: &Value) -> Result<Request, Value> {
     })
 }
 
-fn format_path(stack: &[CursorFrame], leaf: &str) -> String {
+fn format_path(stack: &[Frame], leaf: &str) -> String {
     let mut parts: Vec<String> = stack.iter().map(|f| format!("sum:{}", f.id)).collect();
     parts.push(leaf.to_owned());
     parts.join(" > ")
@@ -352,6 +324,18 @@ fn build_response(root_ref: &str, blocks: &[Value], next: Option<&str>, omitted:
     if let Some(cursor) = next {
         response["next"] = json!(cursor);
     }
+    let mut notes = Vec::new();
+    if next.is_some() {
+        notes.push(READ_ON);
+    } else if blocks.is_empty() {
+        notes.push(NO_SOURCE);
+    }
+    if blocks.iter().any(|b| b["kind"] == "sum") {
+        notes.push(READ_BELOW);
+    }
+    if !notes.is_empty() {
+        response["note"] = json!(notes.join(" "));
+    }
     response
 }
 
@@ -359,7 +343,7 @@ fn json_len(value: &Value) -> usize {
     serde_json::to_string(value).map_or(usize::MAX, |s| s.len())
 }
 
-fn partly_omitted(root_id: i64) -> Value {
+fn no_source(root_id: i64) -> Value {
     build_response(&format!("sum:{root_id}"), &[], None, true)
 }
 
@@ -433,7 +417,7 @@ impl EmitCtx {
     }
 }
 
-fn msg_spec<'a>(stack: &[CursorFrame], orig: &'a SummaryOriginal) -> BlockSpec<'a> {
+fn msg_spec<'a>(stack: &[Frame], orig: &'a SummaryOriginal) -> BlockSpec<'a> {
     let reference = format!("msg:{}", orig.uid);
     let parts = picture_refs(&orig.uid, orig.image_count);
     let full_text = annotate_pictures(&orig.content, &parts);
@@ -451,7 +435,7 @@ fn msg_spec<'a>(stack: &[CursorFrame], orig: &'a SummaryOriginal) -> BlockSpec<'
     }
 }
 
-fn sum_spec<'a>(stack: &[CursorFrame], node: &'a SummaryNode) -> BlockSpec<'a> {
+fn sum_spec<'a>(stack: &[Frame], node: &'a SummaryNode) -> BlockSpec<'a> {
     let reference = format!("sum:{}", node.id);
     BlockSpec {
         path: format_path(stack, &reference),
@@ -467,34 +451,41 @@ fn sum_spec<'a>(stack: &[CursorFrame], node: &'a SummaryNode) -> BlockSpec<'a> {
     }
 }
 
-fn advance_ord(stack: &mut Vec<CursorFrame>, current_ord: i32) {
-    let Some(frame) = stack.last_mut() else {
-        return;
-    };
-    match current_ord.checked_add(1) {
-        Some(next) => frame.ord = next,
-        None => {
-            stack.pop();
-        }
-    }
+/// Loads the inputs of `id`, placed after `after`, or on it when `cut` says it was only partly returned.
+async fn open_frame(
+    tx: &Transaction<'_>,
+    id: i64,
+    after: Option<SummaryInput>,
+    cut: bool,
+) -> Result<Frame, StoreError> {
+    let inputs = summaries::inputs(tx, id).await?;
+    let pos = after
+        .as_ref()
+        .and_then(|a| inputs.iter().position(|i| i == a))
+        .map_or(0, |p| if cut { p } else { p + 1 });
+    Ok(Frame {
+        id,
+        inputs,
+        pos,
+        after,
+    })
 }
 
-fn pop_exhausted(
-    stack: &mut Vec<CursorFrame>,
-    inputs_cache: &HashMap<i64, Vec<SummaryInput>>,
-    pos_cache: &HashMap<i64, usize>,
-) {
-    while let Some(top) = stack.last() {
-        let Some(list) = inputs_cache.get(&top.id) else {
-            break;
-        };
-        let pos = pos_cache.get(&top.id).copied().unwrap_or(0);
-        if pos >= list.len() {
-            stack.pop();
-        } else {
-            break;
-        }
+/// Reads one input under the caller's RLS scope. A summary already open above is not read again.
+async fn read_source(
+    tx: &Transaction<'_>,
+    stack: &[Frame],
+    input: &SummaryInput,
+) -> Result<Option<Source>, StoreError> {
+    if input.source_kind == "message" {
+        let original = records::summary_original_by_id(tx, input.source_id).await?;
+        return Ok(original.map(Source::Message));
     }
+    if stack.iter().any(|f| f.id == input.source_id) {
+        return Ok(None);
+    }
+    let node = summaries::node(tx, input.source_id).await?;
+    Ok(node.map(Source::Summary))
 }
 
 /// Runs `expand` inside a single agent-and-holder-scoped transaction with no model calls.
@@ -516,39 +507,49 @@ async fn run_tx(
     req: &Request,
     max_bytes: usize,
 ) -> Result<Value, StoreError> {
-    let root_ref = format!("sum:{}", req.root_id);
     if req.max_depth == 0 {
-        return Ok(partly_omitted(req.root_id));
+        let mut response = no_source(req.root_id);
+        response["note"] = json!(NO_DEPTH);
+        return Ok(response);
     }
 
-    let (mut stack, mut char_offset, mut permanent_omission) = match &req.cursor {
-        Some(cursor) => {
-            // Re-verify every ancestor summary under RLS so withdrawn or foreign frames never resume.
-            for frame in &cursor.s {
-                if summaries::node(tx, frame.id).await?.is_none() {
-                    return Ok(partly_omitted(req.root_id));
-                }
-            }
-            (cursor.s.clone(), cursor.o, cursor.p)
+    let start = req.cursor.clone().unwrap_or_else(|| Cursor {
+        d: req.max_depth,
+        s: vec![req.root_id],
+        after: None,
+        o: 0,
+    });
+    let mut char_offset = start.o;
+    let mut stack: Vec<Frame> = Vec::new();
+    for (idx, &id) in start.s.iter().enumerate() {
+        // Re-verify every ancestor summary under RLS so withdrawn or foreign frames never resume.
+        if summaries::node(tx, id).await?.is_none() {
+            return Ok(no_source(req.root_id));
         }
-        None => {
-            if summaries::node(tx, req.root_id).await?.is_none() {
-                return Ok(partly_omitted(req.root_id));
+        let frame = match start.s.get(idx + 1) {
+            Some(&child) => {
+                let below = SummaryInput {
+                    source_kind: "summary".to_owned(),
+                    source_id: child,
+                };
+                open_frame(tx, id, Some(below), false).await?
             }
-            (
-                vec![CursorFrame {
-                    id: req.root_id,
-                    ord: 0,
-                    d: 0,
-                }],
-                0,
-                false,
-            )
-        }
-    };
+            None => open_frame(tx, id, start.after.clone(), char_offset > 0).await?,
+        };
+        stack.push(frame);
+    }
 
-    let mut inputs_cache: HashMap<i64, Vec<SummaryInput>> = HashMap::new();
-    let mut pos_cache: HashMap<i64, usize> = HashMap::new();
+    let root_ref = format!("sum:{}", req.root_id);
+    // The longest `next` this call can end with, wherever the walk goes after a block is placed.
+    let reserve = encode_cursor(&Cursor {
+        d: req.max_depth,
+        s: vec![i64::MAX; req.max_depth],
+        after: Some(SummaryInput {
+            source_kind: "message".to_owned(),
+            source_id: i64::MAX,
+        }),
+        o: usize::MAX,
+    });
     let mut emit = EmitCtx {
         root_ref: root_ref.clone(),
         budget_chars: req.budget_chars,
@@ -557,156 +558,68 @@ async fn run_tx(
         blocks: Vec::new(),
     };
     let mut visits = 0usize;
-    let mut truncated = false;
 
-    while let Some(top) = stack.last().cloned() {
-        if let Entry::Vacant(e) = inputs_cache.entry(top.id) {
-            let list = summaries::inputs_from(tx, top.id, top.ord).await?;
-            e.insert(list);
-            pos_cache.insert(top.id, 0);
-        }
-        let pos = pos_cache.get(&top.id).copied().unwrap_or(0);
-        let Some(inp) = inputs_cache
-            .get(&top.id)
-            .and_then(|list| list.get(pos))
-            .cloned()
-        else {
-            if inputs_cache.get(&top.id).is_some_and(Vec::is_empty) && top.ord == 0 {
-                permanent_omission = true;
-            }
+    while let Some(top) = stack.last() {
+        let Some(input) = top.inputs.get(top.pos).cloned() else {
             stack.pop();
-            char_offset = 0;
             continue;
         };
-        if visits >= req.max_visits {
-            truncated = true;
-            break;
-        }
-        visits += 1;
-
-        let reserve = encode_cursor(&Cursor {
-            r: req.root_id,
-            d: req.max_depth,
-            s: stack.clone(),
-            o: char_offset.max(usize::MAX / 2),
-            p: true,
-        });
-
-        match inp.source_kind.as_str() {
-            "summary" => {
-                let Ok(child_id) = inp.source_id.parse::<i64>() else {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    permanent_omission = true;
-                    char_offset = 0;
-                    continue;
-                };
-                if stack.iter().any(|f| f.id == child_id) {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    permanent_omission = true;
-                    char_offset = 0;
-                    continue;
-                }
-                let Some(node) = summaries::node(tx, child_id).await? else {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    permanent_omission = true;
-                    char_offset = 0;
-                    continue;
-                };
-                let child_d = top.d + 1;
-                if child_d < req.max_depth {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    char_offset = 0;
-                    stack.push(CursorFrame {
-                        id: child_id,
-                        ord: 0,
-                        d: child_d,
-                    });
-                    continue;
-                }
-                let spec = sum_spec(&stack, &node);
-                match emit.try_emit(&spec, char_offset, &reserve) {
-                    EmitOutcome::Emitted => {
-                        permanent_omission = true;
-                        *pos_cache.entry(top.id).or_default() += 1;
-                        advance_ord(&mut stack, inp.ordinal);
-                        char_offset = 0;
-                    }
-                    EmitOutcome::BudgetCut => {
-                        truncated = true;
-                        break;
-                    }
-                    EmitOutcome::Sliced { next_offset } => {
-                        permanent_omission = true;
-                        char_offset = next_offset;
-                        truncated = true;
-                        break;
-                    }
-                }
+        let source = read_source(tx, &stack, &input).await?;
+        let mut below = None;
+        if let Some(source) = &source {
+            if visits >= req.max_visits {
+                break;
             }
-            "message" => {
-                let Ok(msg_id) = inp.source_id.parse::<i64>() else {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    permanent_omission = true;
-                    char_offset = 0;
-                    continue;
-                };
-                let Some(orig) = records::summary_original_by_id(tx, msg_id).await? else {
-                    *pos_cache.entry(top.id).or_default() += 1;
-                    advance_ord(&mut stack, inp.ordinal);
-                    permanent_omission = true;
-                    char_offset = 0;
-                    continue;
-                };
-                let spec = msg_spec(&stack, &orig);
+            visits += 1;
+            let spec = match source {
+                Source::Summary(node) if stack.len() < req.max_depth => {
+                    below = Some(open_frame(tx, node.id, None, false).await?);
+                    None
+                }
+                Source::Summary(node) => Some(sum_spec(&stack, node)),
+                Source::Message(original) => Some(msg_spec(&stack, original)),
+            };
+            if let Some(spec) = spec {
                 match emit.try_emit(&spec, char_offset, &reserve) {
-                    EmitOutcome::Emitted => {
-                        *pos_cache.entry(top.id).or_default() += 1;
-                        advance_ord(&mut stack, inp.ordinal);
-                        char_offset = 0;
-                    }
-                    EmitOutcome::BudgetCut => {
-                        truncated = true;
-                        break;
-                    }
+                    EmitOutcome::Emitted => {}
+                    EmitOutcome::BudgetCut => break,
                     EmitOutcome::Sliced { next_offset } => {
                         char_offset = next_offset;
-                        truncated = true;
                         break;
                     }
                 }
             }
-            _ => {
-                *pos_cache.entry(top.id).or_default() += 1;
-                advance_ord(&mut stack, inp.ordinal);
-                permanent_omission = true;
-                char_offset = 0;
+        }
+        char_offset = 0;
+        if let Some(top) = stack.last_mut() {
+            top.pos += 1;
+            if source.is_some() {
+                top.after = Some(input);
             }
         }
+        stack.extend(below);
     }
 
-    pop_exhausted(&mut stack, &inputs_cache, &pos_cache);
-    let next = if truncated && !stack.is_empty() {
-        Some(encode_cursor(&Cursor {
-            r: req.root_id,
+    // Only a cut leaves the walk with a summary still open.
+    let next = stack.last().map(|top| {
+        encode_cursor(&Cursor {
             d: req.max_depth,
-            s: stack,
+            s: stack.iter().map(|f| f.id).collect(),
+            after: if char_offset > 0 {
+                top.inputs.get(top.pos).cloned()
+            } else {
+                top.after.clone()
+            },
             o: char_offset,
-            p: permanent_omission,
-        }))
-    } else {
-        None
-    };
-
+        })
+    });
+    // Asked of the whole tree at the end, so no earlier `next` has to carry that something was unreadable.
+    let omitted = next.is_none() && summaries::tree_omits(tx, req.root_id, req.max_depth).await?;
     Ok(build_response(
         &root_ref,
         &emit.blocks,
         next.as_deref(),
-        permanent_omission,
+        omitted,
     ))
 }
 
@@ -717,28 +630,18 @@ mod tests {
     #[test]
     fn cursor_roundtrips_and_rejects_mismatch_or_bad_stack() {
         let cursor = Cursor {
-            r: 10,
             d: 2,
-            s: vec![
-                CursorFrame {
-                    id: 10,
-                    ord: 1,
-                    d: 0,
-                },
-                CursorFrame {
-                    id: 4,
-                    ord: 2,
-                    d: 1,
-                },
-            ],
+            s: vec![10, 4],
+            after: Some(SummaryInput {
+                source_kind: "message".to_owned(),
+                source_id: 55,
+            }),
             o: 12,
-            p: true,
         };
         let encoded = encode_cursor(&cursor);
         assert_eq!(redact::stored(&encoded), encoded);
         assert_eq!(decode_cursor(&encoded, 10).unwrap(), cursor);
         assert!(decode_cursor(&encoded, 11).is_err());
-        assert!(decode_cursor("not-a-cursor", 10).is_err());
 
         // Continuing with only ref and next preserves the cursor's depth; a conflicting depth is refused.
         let resumed = parse_request(&json!({"ref": "sum:10", "next": encoded})).unwrap();
@@ -751,58 +654,19 @@ mod tests {
             2
         );
 
-        let cycle = Cursor {
-            r: 10,
-            d: 4,
-            s: vec![
-                CursorFrame {
-                    id: 10,
-                    ord: 0,
-                    d: 0,
-                },
-                CursorFrame {
-                    id: 10,
-                    ord: 0,
-                    d: 1,
-                },
-            ],
-            o: 0,
-            p: false,
-        };
-        assert!(decode_cursor(&encode_cursor(&cycle), 10).is_err());
-
-        let neg_ord = Cursor {
-            r: 10,
-            d: 1,
-            s: vec![CursorFrame {
-                id: 10,
-                ord: -1,
-                d: 0,
-            }],
-            o: 0,
-            p: false,
-        };
-        assert!(decode_cursor(&encode_cursor(&neg_ord), 10).is_err());
-
-        let too_deep = Cursor {
-            r: 10,
-            d: 1,
-            s: vec![
-                CursorFrame {
-                    id: 10,
-                    ord: 0,
-                    d: 0,
-                },
-                CursorFrame {
-                    id: 4,
-                    ord: 0,
-                    d: 1,
-                },
-            ],
-            o: 0,
-            p: false,
-        };
-        assert!(decode_cursor(&encode_cursor(&too_deep), 10).is_err());
+        for (case, bad) in [
+            ("not a cursor", "not-a-cursor"),
+            ("cycle", "v2:d4:o0:a:10,10"),
+            ("too deep", "v2:d1:o0:a:10,4"),
+            ("no depth", "v2:d0:o0:a:10"),
+            ("depth over the maximum", "v2:d17:o0:a:10"),
+            ("negative offset", "v2:d1:o-1:amessage.5:10"),
+            ("offset into nothing", "v2:d1:o3:a:10"),
+            ("unknown input kind", "v2:d1:o0:apage.5:10"),
+            ("empty stack", "v2:d1:o0:a:"),
+        ] {
+            assert!(decode_cursor(bad, 10).is_err(), "{case}");
+        }
     }
 
     #[test]

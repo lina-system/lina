@@ -439,6 +439,10 @@ const SUMMARY_ORIGINAL: &str = "SELECT m.uid,
     FROM talk.messages AS m
     WHERE m.message_id = $1 AND m.forgotten_at IS NULL";
 
+/// The rows [`summary_original_by_id`] can read for the summary input `i`.
+pub(crate) const LIVE_ORIGINAL: &str = "SELECT FROM talk.messages AS m
+    WHERE m.message_id = i.source_id::bigint AND m.forgotten_at IS NULL";
+
 /// Reads one live original message referenced by `memory.summary_inputs` under the caller's RLS scope.
 pub(crate) async fn summary_original_by_id(
     tx: &Transaction<'_>,

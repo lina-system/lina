@@ -116,6 +116,49 @@ fn assert_generic_omitted(resp: &Value) {
     }
 }
 
+/// Follows `next` until the read ends and returns every page.
+async fn read_pages(s: &Store, agent: &str, mut args: Value) -> Vec<Value> {
+    let mut pages: Vec<Value> = Vec::new();
+    loop {
+        ok!(pages.len() < 20, "pagination did not terminate: {pages:?}");
+        let res = run_expand(s, agent, args.clone()).await;
+        let next = res.get("next").cloned();
+        pages.push(res);
+        let Some(next) = next else {
+            return pages;
+        };
+        args["next"] = next;
+    }
+}
+
+fn block_refs(pages: &[Value]) -> Vec<&str> {
+    pages
+        .iter()
+        .flat_map(|p| p["blocks"].as_array().unwrap())
+        .map(|b| b["ref"].as_str().unwrap())
+        .collect()
+}
+
+/// A stored summary over exactly these messages, in this order.
+async fn summary_over(o: &Client, conv: Uuid, turn: i64, messages: &[i64]) -> i64 {
+    let id: i64 = q1!(
+        o,
+        "INSERT INTO memory.summaries (agent_id, holder, conversation_id, depth, from_turn, to_turn, text)
+         VALUES ('alpha', 'owner', $1, 0, $2, $2, 'over') RETURNING summary_id",
+        conv,
+        turn
+    );
+    ex!(
+        o,
+        "INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+         SELECT $1, u.ord - 1, 'alpha', 'owner', 'message', u.id::text, u.id || ':1'
+         FROM unnest($2::bigint[]) WITH ORDINALITY AS u(id, ord)",
+        id,
+        messages
+    );
+    id
+}
+
 struct Tree {
     conv: Uuid,
     root: i64,
@@ -747,7 +790,7 @@ async fn other_agent_and_other_holder_summaries_are_not_returned() {
         );
 
         // Tampered continuation referencing a foreign holder summary also returns no data.
-        let forged_cursor = format!("v1:r{alpha_sum}:d2:o0:p0:{alpha_sum}.0.0,{sum_id}.0.1");
+        let forged_cursor = format!("v2:d2:o0:a:{alpha_sum},{sum_id}");
         let resumed = run_expand(
             &s,
             "alpha",
@@ -846,4 +889,244 @@ async fn multibyte_expansion_stays_under_tool_output_limit_without_losing_text()
         "expected multiple pages for 42 KB Korean message"
     );
     eq!(rebuilt, body);
+}
+
+#[tokio::test]
+async fn a_page_with_more_to_read_is_the_same_whether_or_not_an_input_is_hidden() {
+    let db = db_init("expand_hidden_continuation", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    let mut ids = Vec::new();
+    let mut turn = 0;
+    for uid in ["first", "hidden", "second", "third"] {
+        let (seq, id, _) = insert_turn_msg(
+            &o,
+            MsgRow {
+                agent: "alpha",
+                conv,
+                holder: "owner",
+                uid: &format!("alpha:{uid}"),
+                speaker: "owner",
+                content: &format!("the {uid} message"),
+                native: json!({}),
+            },
+        )
+        .await;
+        ids.push(id);
+        turn = seq;
+    }
+    ex!(
+        o,
+        "UPDATE talk.messages SET content = '', forgotten_at = now() WHERE message_id = $1",
+        ids[1]
+    );
+    let sum = summary_over(&o, conv, turn, &ids).await;
+    let limits = [json!({"budget_tokens": 7}), json!({"max_visits": 1})];
+
+    let mut with_hidden = Vec::new();
+    for limit in &limits {
+        let mut args = limit.clone();
+        args["ref"] = json!(format!("sum:{sum}"));
+        with_hidden.push((read_pages(&s, "alpha", args.clone()).await, args));
+    }
+    // The same summary, now without the row of the hidden input.
+    ex!(
+        o,
+        "DELETE FROM memory.summary_inputs WHERE summary_id = $1 AND source_id = $2",
+        sum,
+        ids[1].to_string()
+    );
+    for (hidden, args) in with_hidden {
+        let plain = read_pages(&s, "alpha", args).await;
+        eq!(
+            block_refs(&plain),
+            ["msg:alpha:first", "msg:alpha:second", "msg:alpha:third"]
+        );
+        eq!(hidden.len(), plain.len());
+        let (hidden_end, hidden_pages) = hidden.split_last().unwrap();
+        let (plain_end, plain_pages) = plain.split_last().unwrap();
+        eq!(hidden_pages, plain_pages);
+        eq!(hidden_end["blocks"], plain_end["blocks"]);
+        assert_generic_omitted(hidden_end);
+        eq!(plain_end["status"], json!(expand::COMPLETE));
+    }
+}
+
+#[tokio::test]
+async fn a_partial_read_says_how_to_go_on_and_survives_a_change_between_calls() {
+    let db = db_init("expand_change_between_calls", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let bodies = [
+        "opening message of the talk",
+        "a long second message that one small page cannot hold",
+        "outside message",
+        "closing message of the talk",
+    ];
+    let tree = seed_depth_two(&o, &s, "alpha", "alpha", bodies).await;
+    let root = format!("sum:{}", tree.root);
+    let kept = ["msg:alpha:m0", "msg:alpha:m2", "msg:alpha:m3"];
+
+    // At the depth limit every block names a reference that reads on from there.
+    let shallow = run_expand(&s, "alpha", json!({"ref": root, "depth": 1})).await;
+    assert_generic_omitted(&shallow);
+    ok!(shallow["note"].is_string(), "{shallow}");
+    let mut below = Vec::new();
+    for block in shallow["blocks"].as_array().unwrap() {
+        below.extend(read_pages(&s, "alpha", json!({"ref": block["ref"]})).await);
+    }
+    let whole = run_expand(&s, "alpha", json!({"ref": root})).await;
+    ok!(whole.get("note").is_none(), "{whole}");
+    eq!(block_refs(&below), block_refs(std::slice::from_ref(&whole)));
+
+    // The first page takes m0, and the second stops inside m1.
+    let first = run_expand(&s, "alpha", json!({"ref": root, "budget_tokens": 10})).await;
+    ok!(first["note"].is_string(), "{first}");
+    let second = run_expand(
+        &s,
+        "alpha",
+        json!({"ref": root, "budget_tokens": 10, "next": first["next"]}),
+    )
+    .await;
+    eq!(
+        block_refs(&[first.clone(), second.clone()]),
+        ["msg:alpha:m0", "msg:alpha:m1"]
+    );
+    ok!(second["blocks"][0]["text"].as_str().unwrap().len() < bodies[1].len());
+
+    // m1 is out of the reader's sight by the next call: the rest follows, whole and once.
+    let other: i64 = q1!(
+        o,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second', false) RETURNING person_id"
+    );
+    ex!(
+        o,
+        "UPDATE talk.messages SET holder = $2 WHERE message_id = $1",
+        tree.msgs[1].0,
+        format!("roster:{other}")
+    );
+    let rest = read_pages(&s, "alpha", json!({"ref": root, "next": second["next"]})).await;
+    eq!(block_refs(&rest), kept[1..]);
+    ok!(rest[0]["blocks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|b| b.get("offset").is_none()));
+    assert_generic_omitted(rest.last().unwrap());
+    ex!(
+        o,
+        "UPDATE talk.messages SET holder = 'owner' WHERE message_id = $1",
+        tree.msgs[1].0
+    );
+
+    // Forgetting m1 withdraws the tree. The old token then reads like a summary that never was.
+    ex!(
+        o,
+        "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE message_id = $1",
+        tree.msgs[1].0
+    );
+    let resumed = json!({"ref": root, "next": second["next"]});
+    let mut never = run_expand(&s, "alpha", json!({"ref": "sum:999999999"})).await;
+    never["ref"] = json!(root);
+    eq!(run_expand(&s, "alpha", resumed.clone()).await, never);
+    eq!(never["note"], json!(expand::NO_SOURCE));
+
+    // Only the levels above m1 are gone. Rebuilt, they are new references: the old token stays closed, and the
+    // new root reads what is left.
+    let mut kept_sums: Vec<(i64, i64, String)> = Vec::new();
+    for id in [tree.leaves[0], tree.mids[1]] {
+        kept_sums.extend(rows!(
+            o,
+            "SELECT from_turn, to_turn, summary_id::text || ':' || xmin::text
+             FROM memory.summaries WHERE summary_id = $1",
+            id => |r| (r.get(0), r.get(1), r.get(2))
+        ));
+    }
+    let [(first, first_to, leaf_rev), (_, last, mid_rev)] = &kept_sums[..] else {
+        panic!("forgetting m1 withdrew a summary it is not under: {kept_sums:?}");
+    };
+    let (_, new_mid) = store_sum(
+        &s,
+        "alpha",
+        tree.conv,
+        1,
+        (*first, *first_to),
+        std::slice::from_ref(leaf_rev),
+        "mid 0 again",
+    )
+    .await;
+    let (rebuilt, _) = store_sum(
+        &s,
+        "alpha",
+        tree.conv,
+        2,
+        (*first, *last),
+        &[new_mid, mid_rev.clone()],
+        "root again",
+    )
+    .await;
+    eq!(run_expand(&s, "alpha", resumed).await, never);
+    let again = read_pages(
+        &s,
+        "alpha",
+        json!({"ref": format!("sum:{rebuilt}"), "budget_tokens": 10}),
+    )
+    .await;
+    eq!(block_refs(&again), kept);
+    eq!(again.last().unwrap()["status"], json!(expand::COMPLETE));
+}
+
+#[tokio::test]
+async fn a_summary_with_no_readable_source_says_so_like_a_missing_one() {
+    let db = db_init("expand_no_source", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    let other: i64 = q1!(
+        o,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second', false) RETURNING person_id"
+    );
+    let other = format!("roster:{other}");
+    let mut ids = Vec::new();
+    let mut turn = 0;
+    for (uid, holder) in [("alpha:gone", "owner"), ("alpha:theirs", other.as_str())] {
+        let (seq, id, _) = insert_turn_msg(
+            &o,
+            MsgRow {
+                agent: "alpha",
+                conv,
+                holder,
+                uid,
+                speaker: "owner",
+                content: "not for this reader",
+                native: json!({}),
+            },
+        )
+        .await;
+        ids.push(id);
+        turn = seq;
+    }
+    ex!(
+        o,
+        "UPDATE talk.messages SET content = '', forgotten_at = now() WHERE message_id = $1",
+        ids[0]
+    );
+    let sum = summary_over(&o, conv, turn, &ids).await;
+
+    let res = run_expand(&s, "alpha", json!({"ref": format!("sum:{sum}")})).await;
+    assert_generic_omitted(&res);
+    eq!(res["blocks"], json!([]));
+    eq!(res["note"], json!(expand::NO_SOURCE));
+    let mut missing = run_expand(&s, "alpha", json!({"ref": "sum:999999999"})).await;
+    missing["ref"] = res["ref"].clone();
+    eq!(res, missing);
+    // A call that asked for no level has read nothing, so it must not claim there is nothing.
+    let none = run_expand(
+        &s,
+        "alpha",
+        json!({"ref": format!("sum:{sum}"), "depth": 0}),
+    )
+    .await;
+    ok!(none["note"] != json!(expand::NO_SOURCE), "{none}");
 }

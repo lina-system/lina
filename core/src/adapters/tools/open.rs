@@ -10,6 +10,7 @@ use super::{Needs, Step, Tools, arg_str, err, refuse, scoped_tx, store_err};
 use crate::artifacts;
 use crate::forge::Git;
 use crate::goals::{self, RunId};
+use crate::memory::expand;
 use crate::memory::learn::findings;
 use crate::memory::reads;
 use crate::memory::trust;
@@ -185,7 +186,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         needs.services.learned_findings,
     );
     let mut desc = format!(
-        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
+        "Open the whole text behind the ref of a search hit ({REFS}), at most {PAGE_CHARS} characters per call. A sum: ref is a summary of older turns: it opens to the messages it stands for, or to the summaries under it, each behind its own ref. To read from a summary down to the original messages in one call, pass the same ref to expand. A line: ref is a line of a brain page: it gives its page's ref and the msg: refs of its sources. A page: ref is a brain page: it opens to its text, then its lines, each behind its own ref; a replaced or ended line shows its state in place of its text. A goal, to-do or decision ref is a row of the work record, and every agent may open every one of them. Its text is the text search indexes. A decision's grade says who made it: owner the person, agent the agent's assumption, default the default. A goal ref may carry the goal's title instead of its id: one goal of that title opens, several answer with their refs. A file:<run id>/<name> ref is a file a proven run of a goal of yours handed in, by the name its result gives; its text comes in pages like a message, and only the goal's own agent may open it. When 'next' is a number, call again with at=next for the rest. A person's shared page and your own page about the same person are two pages, and opening one names the other when it exists."
     );
     if needs.services.learned_findings {
         desc.push_str(
@@ -436,6 +437,9 @@ pub(super) async fn open(
                 let q = [Quoted { source: reference, date, origin: row.get("origin"), text: slice }];
                 answer["external"] = json!(quoted::block(&q));
                 answer.as_object_mut().expect("an answer is an object").remove("text");
+            }
+            if matches!(target, Target::Summary(_)) && total_len == 0 {
+                answer["note"] = json!(expand::NO_SOURCE);
             }
             (crate::permissions::redact::stored_json(&answer), page_bound)
         };
