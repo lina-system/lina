@@ -69,6 +69,8 @@ The node advertises support by including `exited` on every regular poll, even wh
 
 The node stops renewing the claim while it keeps the allocation reserved. After exit it saves the run ID and claim digest in `worker-exits.json` and sends them in `exited` on the next regular poll. It retries across disconnects and restarts until a poll succeeds. The core matches the node, run and revoked claim digest before freeing capacity. Duplicate receipts leave the run cancelled and cannot release another assignment.
 
+Under pressure, runs yield in this order (accepted design, [#2118](https://github.com/lina-system/lina/issues/2118)): a [standing duty](goals.md#standing-duties)'s routine work first, then a duty's repair already under way, then work the person started. A run that yields goes [back to the queue](machines.md#pressure-eviction-and-requeue) and does not count as failed.
+
 ### End report receipts
 
 When the assignment advertises `supports_end_report`, the node retains the final serialized end report in an encrypted file before cleanup. It sends those exact bytes to `/end-report` under the claim. A 202 response means the core has committed the encrypted bytes and pending record together. The node then sends the same bytes to `/end`. A 422 or a lost acknowledgement keeps delivery pending. The node retries the same registration without rerunning the tool. Older cores keep the original end protocol.
