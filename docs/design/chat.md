@@ -195,12 +195,6 @@ opens its facts, its controls and its run history.
 - The tastes sentence is shown as the core sends it. The settings page has no tastes line; it keeps its
   relationship line.
 
-### Rooms with several agents
-
-The panel always belongs to one named agent, and its header names that agent. In a room, pressing an agent's face or name
-opens that agent's panel; pressing another's replaces it. The room's header has no panel button of its own, and states of
-several agents are never merged into one panel.
-
 ### Read model
 
 | Field | Source | Now |
