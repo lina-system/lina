@@ -485,12 +485,24 @@ async fn an_offline_node_keeps_its_last_report_with_its_time_until_its_token_is_
     let (mut h, gate) = gated("livelast", &[]).await;
     let (_, token) = h.join("box").await;
     let node = async |h: &Harness| api(h, Method::GET, "/nodes", None).await.1["nodes"][0].clone();
-    assert!(node(&h).await["lastReport"].is_null());
+    assert!(node(&h).await.get("lastReport").is_none());
     let mut body = report();
     body["live"]["disk_mib"] = json!(4096);
     assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
+    // The stored report is replaced once it is five minutes old.
+    h.shared(async |tx| {
+        tx.execute(
+            "UPDATE public.nodes SET contact_at = now() - interval '6 minutes'",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    body["live"]["disk_mib"] = json!(2048);
+    assert_eq!(send(&h.scripted(&token), &body).await, StatusCode::OK);
     let before = node(&h).await["lastReport"].clone();
-    assert_eq!(before["live"]["disk_mib"], 4096);
+    assert_eq!(before["live"]["disk_mib"], 2048);
     let args = owner_args(&gate.0);
     drop(h.core);
     h.core = Core::start_with_args(
@@ -508,7 +520,7 @@ async fn an_offline_node_keeps_its_last_report_with_its_time_until_its_token_is_
     let (status, _) = api(&h, Method::POST, "/nodes/box/remove", Some(renew)).await;
     assert_eq!(status, StatusCode::OK);
     let renewed = node(&h).await;
-    assert!(renewed["lastReport"].is_null());
+    assert!(renewed.get("lastReport").is_none());
     assert_eq!(renewed["reported"], false);
 }
 

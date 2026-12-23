@@ -1017,7 +1017,7 @@ pub struct Machine {
     pub grants: Value,
     pub allocation: Option<String>,
     /// The newest report the core knows, with its time: the running core's own, else the stored one.
-    #[serde(rename = "lastReport")]
+    #[serde(rename = "lastReport", skip_serializing_if = "Option::is_none")]
     pub last_report: Option<Value>,
 }
 
