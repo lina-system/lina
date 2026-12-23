@@ -289,13 +289,16 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const changed = scroller.scrollTop !== lastTop.current;
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
+    // A page grown too short for the place read moves the window up by itself: the resize brings the place back.
+    if (!atEnd.current && scroller.scrollHeight - scroller.clientHeight < lastTop.current) return;
     if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
     if (pending) box.reading = end ? undefined : readingPosition();
     const up = scroller.scrollTop < lastTop.current || (!end && scroller.scrollTop <= 0);
     lastTop.current = scroller.scrollTop;
     if (up) { follow.stopScroll(); springing.current = false; }
-    if (!end && !up && !pending) return;
+    // Only a move reaches the end: an event for a place already set can find the end nearer in the middle of a reflow.
+    if (end ? !changed : !up && !pending) return;
     atEnd.current = end; setAway(!end); if (end) setUnseen(0);
   };
   useLayoutEffect(() => {
@@ -345,8 +348,12 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
       const scroller = scrollerOf(row);
       scroller.scrollTop += row.getBoundingClientRect().top - scrollerEdge(scroller) - reading.gap;
       lastTop.current = scroller.scrollTop;
-      atEnd.current = atBottom(scroller);
-      setAway(!atEnd.current);
+      // A place is kept only while reading up. The page can still grow after this pass, so measuring the end here can
+      // find it too near and send the window there.
+      atEnd.current = false;
+      setAway(true);
+      // The page may be too short to reach the place yet: keep the place itself, and the next resize goes on to it.
+      topMessage.current = { element: row, gap: reading.gap };
     }
     else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
@@ -355,9 +362,9 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     }
     else if (before.lines.length === 0 || (lastMine !== null && lastMine !== before.lastMine) || atEnd.current) toEnd();
     else { const arrived = arrivedAfter(before.lines, lines); if (arrived) setUnseen((c) => c + arrived); }
+    if (!atEnd.current && !(reading && row)) noteTop();
     // A card that takes the typing bubble's place keeps its key and has no words: its ref is what changed (lina-app#474).
   }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id, last?.draft, lastMine, mark, message]);
-  useLayoutEffect(() => { if (!atEnd.current) noteTop(); }, [historyPending, lines.length, last?.key, last?.text, last?.ref?.id]);
   const marked = useRef<string | MessageTarget | undefined>(undefined), again = openedAgain(), lastAgain = useRef(again);
   // The card is drawn only once its item is read, which can land after the lines (lina#33): its arrival moves to it too.
   const markDrawn = mark !== undefined && itemOf(mark) !== undefined;
