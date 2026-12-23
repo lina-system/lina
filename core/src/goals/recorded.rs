@@ -10,12 +10,13 @@ use uuid::Uuid;
 use super::{query_map, run};
 use crate::store::{AgentId, StoreError, Transaction};
 
-/// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed. `$3` is
-/// [`run::EXECUTION_FAILURES`] and `$4` is [`run::AWAITS_REVIEW`].
+/// Whether run `r` failed or was stopped. One that waits for its review is unverified too, and has not failed: its program
+/// ended, so it has an exit code. A run the core could not start has none. `$3` is [`run::EXECUTION_FAILURES`] and `$4` is
+/// [`run::AWAITS_REVIEW`].
 macro_rules! failed {
     () => {
         "(r.state IN ('rejected', 'cancelled') OR r.state = 'unverified' AND (r.failure_kind IS NOT NULL
-            OR EXISTS (SELECT FROM unnest($3::text[]) AS w
+            OR r.exit_code IS NULL OR EXISTS (SELECT FROM unnest($3::text[]) AS w
                 WHERE strpos(r.unverified_cause, w) > 0 AND strpos(r.unverified_cause, $4) = 0)))"
     };
 }

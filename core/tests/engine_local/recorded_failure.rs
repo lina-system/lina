@@ -702,6 +702,7 @@ async fn runs_that_have_not_failed_and_other_agents_hide_no_failure() {
     let failed = s.run(node, s.task("alpha", "The failed one").await).await;
     let act = s.refused_act(&failed, "The price question").await;
     s.lose(failed.run).await;
+    let mut waits = String::new();
     for n in 0..21 {
         let title = format!("Another {n}");
         let run = s.run(node, s.task("alpha", &title).await).await;
@@ -719,6 +720,7 @@ async fn runs_that_have_not_failed_and_other_agents_hide_no_failure() {
             })
             .await
             .unwrap();
+        waits = format!("run:{}", run.run.0);
         let theirs = s.run(node, s.task("beta", &title).await).await;
         s.refused_act(&theirs, &title).await;
         s.lose(theirs.run).await;
@@ -729,6 +731,9 @@ async fn runs_that_have_not_failed_and_other_agents_hide_no_failure() {
     let expected = [format!("act:{act}@1"), format!("run:{}", failed.run.0)];
     assert_eq!(refs, expected, "{listed}");
     assert_eq!(listed["more"], false, "{listed}");
+    let found = s.look_up(&core, &waits).await;
+    assert_eq!(found["record"]["state"], "unverified", "{found}");
+    assert_eq!(found["start"], Value::Null, "{found}");
 }
 
 /// A long chain still names where it began. The failures nearest to the one asked about are shown, and the rest counted.
@@ -817,6 +822,67 @@ async fn the_list_puts_a_routine_where_its_turn_ended() {
         "{listed}"
     );
     assert_eq!(listed["more"], true, "{listed}");
+}
+
+/// The core ends a run it cannot start before any program ran: a secret is missing, its command is refused, or its skills
+/// are not there. Each is listed and read as a failure whose reason is recorded in words.
+#[tokio::test]
+async fn a_run_that_could_not_start_is_a_recorded_failure() {
+    let s = Setup::new("recorded_failure_unstarted").await;
+    let core = s.start();
+    let node = s.node().await;
+    let mut expected = Vec::new();
+    for cause in [
+        "secrets: no item titled \"Vendor login\"",
+        "shell: the command is not allowed",
+    ] {
+        let run = s.run(node, s.task("alpha", cause).await).await;
+        let ended = s
+            .store
+            .shared(async |tx| goals::run_unstarted(tx, run.run, run.claim, cause).await)
+            .await
+            .unwrap();
+        assert!(ended);
+        expected.push(format!("run:{}", run.run.0));
+    }
+    let task = s.task("alpha", "Without its skill").await;
+    let new = NewRun {
+        brief: "go",
+        started_by: StartedBy::Plan,
+        tool: Some(TOOL),
+    };
+    let unjoined = s
+        .store
+        .shared(async |tx| {
+            let run = goals::run_queue(tx, task, new).await?.expect("queued");
+            assert!(goals::run_unjoined(tx, run, "skills: no skill named route-notes").await?);
+            Ok(run)
+        })
+        .await
+        .unwrap();
+    expected.push(format!("run:{}", unjoined.0));
+
+    expected.sort_unstable();
+
+    let listed = s.look(&core, json!({})).await;
+    let mut refs = listed_refs(&listed);
+    refs.sort_unstable();
+    let mut read = Vec::new();
+    for reference in &expected {
+        let found = s.look_up(&core, reference).await;
+        let record = &found["record"];
+        read.push(json!([
+            found["start"],
+            record["cause"],
+            record["reason_in_words"]
+        ]));
+        for words in ["Vendor login", "not allowed", "route-notes"] {
+            assert!(!found.to_string().contains(words), "{found}");
+        }
+    }
+    let failed: Vec<Value> = expected.iter().map(|r| json!([r, null, true])).collect();
+    // Both at once, so that a failure shows what the list and the lookups say.
+    assert_eq!((json!(refs), read), (json!(expected), failed));
 }
 
 /// The rows hold words in many places. The tool returns none of them, and no row of another agent or of a conversation
@@ -913,7 +979,9 @@ async fn no_words_and_no_record_of_another_agent_or_person_leave_the_tool() {
         hidden.push(format!("turn:{turn}"));
     }
     let own_routine_turn = hidden.remove(3);
+    let their_turn = hidden.last().unwrap().clone();
     let own_time = times.remove(0);
+    let their_time = times.last().unwrap().clone();
     hidden.extend(times);
 
     let rows = "SELECT jsonb_build_array(
@@ -960,6 +1028,29 @@ async fn no_words_and_no_record_of_another_agent_or_person_leave_the_tool() {
     )
     .await;
     assert_eq!(writing, 0);
+
+    // With the other person active, alpha reads its failure with them and neither its run nor its act for the owner.
+    drop(core);
+    s.owner
+        .batch_execute(&format!(
+            "DO $$ BEGIN EXECUTE format('ALTER ROLE lina_app IN DATABASE %I SET lina.holder = %L',
+                 current_database(), 'roster:{other}'); END $$"
+        ))
+        .await
+        .unwrap();
+    let core = s.start();
+    let found = s.look_up(&core, &their_turn).await;
+    assert_eq!(found["start"], json!(their_turn), "{found}");
+    let listed = s.look(&core, json!({"days": 90})).await.to_string();
+    assert!(listed.contains(&their_time), "{listed}");
+    for reference in &own[1..3] {
+        let found = s.look_up(&core, reference).await;
+        assert!(
+            found["error"].is_string() && found.get("record").is_none(),
+            "{reference}: {found}"
+        );
+        assert!(!listed.contains(&reference[4..]), "{listed}");
+    }
 }
 
 /// One completion of the live model: its message.
