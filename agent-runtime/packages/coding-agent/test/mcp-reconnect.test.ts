@@ -476,8 +476,8 @@ describe("MCPTool.execute retry on connection error", () => {
 
 type RemoteKind = "http" | "sse" | "modern";
 
-/** Lets the host keep a result of a 2026-07-28 server and answer from it. */
-const STORED = { ttlMs: 60_000, cacheScope: "private" };
+/** Lets the host keep a result of a 2026-07-28 server and answer from it, whatever credentials ask. */
+const STORED = { ttlMs: 60_000, cacheScope: "public" };
 
 interface RemoteServerOptions {
 	/** Streamable HTTP: issue an `Mcp-Session-Id` and answer 404 to one the server no longer knows. */
@@ -610,8 +610,8 @@ describe("a remote tool call that fails", () => {
 			await removeWithRetries(workDir);
 		};
 		const type = kind === "sse" ? "sse" : "http";
-		const open = async () => {
-			await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy } }, {});
+		const open = async (headers?: Record<string, string>) => {
+			await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy, headers } }, {});
 			expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
 		};
 		await open();
@@ -738,18 +738,26 @@ describe("a remote tool call that fails", () => {
 		"sends a writing call once although the host's own tools/list before it %s",
 		async (_label, failure) => {
 			let down = false;
+			let failedLists = 0;
 			const { manager, remote, open, call } = await connect("modern", {
-				refuse: ({ id, method }) => (down && method === "tools/list" ? failure(id) : undefined),
+				refuse: ({ id, method }) => {
+					if (!down || method !== "tools/list") return undefined;
+					failedLists++;
+					return failure(id);
+				},
 			});
-			// A new upstream has seen no tool yet, while the host still answers from the list it stored.
+			// Other credentials get an upstream of their own. It has seen no tool yet, while the
+			// host still answers from the list it stored.
 			await manager.disconnectAll();
 			down = true;
-			await open();
+			await open({ Authorization: "Bearer renewed" });
+			expect(failedLists).toBe(0);
 			manager.addConnectionStatusListener(event => {
 				if (event.type === "connected") down = false;
 			});
 
 			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(failedLists).toBeGreaterThan(0);
 			expect(remote.seen.toolCalls).toBe(1);
 		},
 		20_000,
