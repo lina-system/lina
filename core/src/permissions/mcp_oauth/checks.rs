@@ -31,6 +31,14 @@ pub(crate) struct Check<'a> {
     pub detail: &'a Value,
 }
 
+/// A connection as it is now. A check made with another entry or sign-in says nothing about it.
+#[derive(Clone)]
+pub struct Version {
+    /// The `fingerprint` of the server's entry.
+    pub entry: String,
+    pub sign_in: Option<Uuid>,
+}
+
 /// Tells a changed server entry from the one a check was made with. A hash, since an entry can hold keys.
 pub(crate) fn fingerprint(entry: &Value) -> String {
     base16ct::lower::encode_string(&Sha256::digest(entry.to_string()))
@@ -50,6 +58,22 @@ pub(crate) async fn all(tx: &Transaction<'_>) -> Result<Vec<Value>, StoreError> 
         .iter()
         .map(|row| row.get(0))
         .collect())
+}
+
+/// Whether the last read of `agent` through `route` worked, made with the connection as it is `now`.
+pub(crate) async fn read_works(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    route: &str,
+    now: &Version,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT EXISTS (SELECT FROM permissions.mcp_checks
+        WHERE agent_id = $1 AND route = $2 AND kind = 'read' AND ok
+            AND entry = $3 AND sign_in IS NOT DISTINCT FROM $4)";
+    let row = tx
+        .query_one(sql, &[&agent.as_str(), &route, &now.entry, &now.sign_in])
+        .await?;
+    Ok(row.get(0))
 }
 
 /// Replaces the last check of this kind. The time of the last success stays while the entry and the sign-in are the

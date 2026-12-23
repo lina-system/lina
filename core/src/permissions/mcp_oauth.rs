@@ -12,6 +12,7 @@ mod tests;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+pub use checks::Version;
 pub use proxy::{McpOAuthProxy, ProxyRouteGrant};
 pub use redact::SecretMasker;
 pub use relay::{

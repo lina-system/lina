@@ -118,7 +118,7 @@ fn runtime(app: &App) -> Result<&Arc<crate::permissions::mcp_oauth::McpOAuthRunt
 }
 
 async fn connections(State(app): AppState) -> JsonRes {
-    let rows = crate::services::mcp::connections(runtime(&app)?, &app.services.store)
+    let listed = crate::services::mcp::connections(runtime(&app)?, &app.services.store)
         .await
         .map_err(|why| match why {
             Unlisted::Store(error) => Refusal::store(error),
@@ -128,6 +128,7 @@ async fn connections(State(app): AppState) -> JsonRes {
                 what,
             ),
         })?;
+    let rows: Vec<Value> = listed.into_iter().map(|one| one.row).collect();
     Ok(Json(json!({"connections": rows})))
 }
 

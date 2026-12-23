@@ -5,6 +5,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{EndedBy, GoalId, NewTodo, OpenedBy, TaskId, TodoId, lock, todo_close, todo_open};
+use crate::permissions::mcp_oauth::{Version, checks};
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND state = 'open'";
@@ -31,18 +32,26 @@ fn named(route: &str, account: Option<&str>) -> String {
     json!({"route": route, "account": account}).to_string()
 }
 
-/// The open wait of `goal` for this connection, opened when the goal has none. The caller holds its steps on it.
-pub(crate) async fn wait(
+/// The open wait of `goal` for this connection, opened when the goal has none. The caller holds its steps on it. None
+/// when `agent` has already read through the connection as it is `now`, which is None while it needs a sign-in.
+pub async fn wait(
     tx: &Transaction<'_>,
     goal: GoalId,
     agent: &AgentId,
     route: &str,
     account: Option<&str>,
-) -> Result<TodoId, StoreError> {
+    now: Option<&Version>,
+) -> Result<Option<TodoId>, StoreError> {
+    // A read saves its check under this lock too: it is either seen here or finds the to-do opened below.
     lock(tx).await?;
+    if let Some(now) = now
+        && checks::read_works(tx, agent, route, now).await?
+    {
+        return Ok(None);
+    }
     let key = format!("connection:{}:{}", goal.0, named(route, account));
     if let Some(row) = tx.query_opt(OPEN, &[&key]).await? {
-        return Ok(TodoId(row.get(0)));
+        return Ok(Some(TodoId(row.get(0))));
     }
     let label = account.map(|name| format!(" (account {name})"));
     let what = format!(
@@ -63,9 +72,10 @@ pub(crate) async fn wait(
         held: false,
         opened_by: OpenedBy::Agent,
     };
-    Ok(todo_open(tx, agent, new)
+    let todo = todo_open(tx, agent, new)
         .await?
-        .expect("the goal has no open wait for this connection under the event lock"))
+        .expect("the goal has no open wait for this connection under the event lock");
+    Ok(Some(todo))
 }
 
 /// Ends the waits of `agent`'s open goals for this connection, after a read through it worked. A stopped goal goes on

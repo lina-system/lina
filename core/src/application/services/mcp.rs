@@ -1,6 +1,6 @@
 use crate::goals::connection;
 use crate::permissions::mcp_oauth::{
-    GrantKey, McpOAuthRuntime, checks,
+    GrantKey, McpOAuthRuntime, Version, checks,
     registration::{self, CONFLICT, FAILED, Registration},
     store::{GrantStore, Source, switched_off},
 };
@@ -98,12 +98,19 @@ impl From<StoreError> for Unlisted {
     }
 }
 
+pub(crate) struct Listed {
+    /// What the owner API shows.
+    pub(crate) row: Value,
+    /// None while the server needs a sign-in.
+    pub(crate) now: Option<Version>,
+}
+
 /// One row for each agent and server on its list. Being listed, signed in, seen with tools and read from are separate
 /// facts: a check made with an earlier sign-in or server entry says nothing about the current one, so it reads as null.
 pub(crate) async fn connections(
     runtime: &McpOAuthRuntime,
     store: &Store,
-) -> Result<Vec<Value>, Unlisted> {
+) -> Result<Vec<Listed>, Unlisted> {
     let (lists, checks) = store
         .shared(async |tx| Ok((agent::mcp_lists(tx).await?, checks::all(tx).await?)))
         .await?;
@@ -143,16 +150,18 @@ pub(crate) async fn connections(
                     grant = Some(saved);
                 }
             }
-            let sign_in = json!(grant.as_ref().and_then(|grant| grant.sign_in));
-            let current = !oauth || grant.is_some();
-            let fingerprint = checks::fingerprint(&entry);
+            let now = (!oauth || grant.is_some()).then(|| Version {
+                entry: checks::fingerprint(&entry),
+                sign_in: grant.as_ref().and_then(|grant| grant.sign_in),
+            });
             let check = |kind: &str| {
+                let now = now.as_ref()?;
+                let sign_in = json!(now.sign_in);
                 checks.iter().find(|check| {
-                    current
-                        && check["agent"] == agent
+                    check["agent"] == agent
                         && check["route"] == route
                         && check["kind"] == kind
-                        && check["entry"] == fingerprint
+                        && check["entry"] == now.entry
                         && check["sign_in"] == sign_in
                 })
             };
@@ -166,7 +175,7 @@ pub(crate) async fn connections(
             } else {
                 None
             };
-            rows.push(json!({
+            let row = json!({
                 "agent": agent,
                 "route": route,
                 "account": oauth.then_some(account),
@@ -196,7 +205,8 @@ pub(crate) async fn connections(
                 "read": check("read").map(|check| json!({
                     "ok": check["ok"], "at": check["at"], "ok_at": check["ok_at"], "tool": check["detail"]["tool"]
                 })),
-            }));
+            });
+            rows.push(Listed { row, now });
         }
     }
     Ok(rows)

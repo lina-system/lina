@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::{Json, Router, routing};
+use lina_core::permissions::mcp_oauth::Version;
 use tokio::sync::Notify;
 
 use crate::common::*;
@@ -225,15 +226,44 @@ async fn sign_in(core: &Core, agent: &str, route: &str) {
     assert_eq!(callback(core, &flow, &flow["state"]).await, 200);
 }
 
-/// Whether the last read of `agent` through `route` worked; null when none counts for the connection as it is now.
-async fn read_ok(core: &Core, agent: &str, route: &str) -> Value {
+async fn connection(core: &Core, agent: &str, route: &str) -> Value {
     let view = get_json(core, "/mcp/connections").await;
     let rows = view["connections"].as_array().unwrap();
-    let row = rows
-        .iter()
+    rows.iter()
         .find(|row| row["agent"] == agent && row["route"] == route)
-        .unwrap();
-    row["read"]["ok"].clone()
+        .unwrap()
+        .clone()
+}
+
+/// Whether the last read of `agent` through `route` worked; null when none counts for the connection as it is now.
+async fn read_ok(core: &Core, agent: &str, route: &str) -> Value {
+    connection(core, agent, route).await["read"]["ok"].clone()
+}
+
+/// Saves the last read of `agent` through `route`, as a turn does when the read ends.
+async fn save_read(s: &Store, agent: &str, route: &str, version: &Version, ok: bool) {
+    let sql =
+        "INSERT INTO permissions.mcp_checks (agent_id, route, kind, entry, sign_in, ok, detail)
+        VALUES ($1, $2, 'read', $3, $4, $5, '{}') ON CONFLICT (agent_id, route, kind)
+        DO UPDATE SET entry = EXCLUDED.entry, sign_in = EXCLUDED.sign_in, ok = EXCLUDED.ok";
+    shared(s, async |tx| {
+        tx.execute(
+            sql,
+            &[&agent, &route, &version.entry, &version.sign_in, &ok],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+}
+
+/// What a step of `goal` that needs the `work` account of `alpha` waits on.
+async fn wait_for(s: &Store, goal: GoalId, now: Option<&Version>) -> Option<Uuid> {
+    shared(s, async |tx| {
+        goals::connection::wait(tx, goal, &alpha(), "work", Some("work"), now).await
+    })
+    .await
+    .map(|todo| todo.0)
 }
 
 #[tokio::test]
@@ -358,6 +388,39 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
         talk(&core, "Read one row.").await;
         wait_runs(&s, step, 1).await;
     }
+}
+
+/// A read can end after the plan looked at the connection and before it saves the step. The wait looks again under the
+/// lock such a read is saved under.
+#[tokio::test]
+async fn no_wait_opens_once_the_agent_has_read_through_the_connection_as_the_plan_found_it() {
+    let (_db, s) = store_agents("connection_wait_seen", &["alpha", "beta"]).await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let version = |entry: &str, sign_in: Option<u128>| Version {
+        entry: entry.to_owned(),
+        sign_in: sign_in.map(Uuid::from_u128),
+    };
+    let now = version("entry", Some(2));
+    let todo = wait_for(&s, goal, Some(&now)).await;
+    assert!(todo.is_some(), "no read yet");
+
+    let others = [
+        ("beta", "work", version("entry", Some(2)), true),
+        ("alpha", "home", version("entry", Some(2)), true),
+        ("alpha", "work", version("earlier entry", Some(2)), true),
+        ("alpha", "work", version("entry", Some(1)), true),
+        ("alpha", "work", version("entry", None), true),
+        ("alpha", "work", version("entry", Some(2)), false),
+    ];
+    for (n, (agent, route, read, ok)) in others.iter().enumerate() {
+        save_read(&s, agent, route, read, *ok).await;
+        assert_eq!(wait_for(&s, goal, Some(&now)).await, todo, "read {n}");
+    }
+
+    save_read(&s, "alpha", "work", &now, true).await;
+    assert_eq!(wait_for(&s, goal, Some(&now)).await, None);
+    // The plan found the account signed out, so no earlier read counts.
+    assert_eq!(wait_for(&s, goal, None).await, todo);
 }
 
 #[tokio::test]

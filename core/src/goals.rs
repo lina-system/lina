@@ -23,7 +23,7 @@ pub(crate) mod attempts;
 pub(crate) mod branch;
 pub(crate) mod cards;
 pub mod check;
-pub(crate) mod connection;
+pub mod connection;
 pub mod contract;
 pub mod dated_checks;
 pub mod deadline;

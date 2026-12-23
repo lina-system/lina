@@ -26,7 +26,7 @@ use crate::goals::{
     NewTask, NewTodo, OpenedBy, Origin, Outward, Proof, TaskKind, TodoId,
 };
 use crate::memory::briefing;
-use crate::permissions::mcp_oauth::McpOAuthRuntime;
+use crate::permissions::mcp_oauth::{McpOAuthRuntime, Version};
 use crate::permissions::secrets::{self, Secrets as _, SecretsError};
 use crate::playbook::{self, Pair};
 use crate::skills;
@@ -138,6 +138,9 @@ struct Add {
 struct Connection {
     route: String,
     account: Option<String>,
+    /// As [`find_connections`] found it.
+    #[serde(skip)]
+    now: Option<Version>,
 }
 
 #[derive(Deserialize)]
@@ -432,8 +435,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-/// Finds the connection each task waits for among the agent's own and fills in its account. One the agent has already
-/// read from since its sign-in leaves nothing to wait for.
+/// Finds the connection each task waits for among the agent's own and fills in its account and how it is now.
 async fn find_connections(
     add: &mut [Add],
     ctx: &Ctx,
@@ -443,18 +445,18 @@ async fn find_connections(
         return Ok(());
     }
     let oauth = oauth.ok_or_else(|| err("connections are not available here"))?;
-    let mut rows = crate::services::mcp::connections(oauth, &ctx.store)
+    let mut listed = crate::services::mcp::connections(oauth, &ctx.store)
         .await
         .map_err(|_| err("your connections cannot be read now, so no task can wait for one"))?;
-    rows.retain(|row| row["agent"] == ctx.agent.as_str());
+    listed.retain(|one| one.row["agent"] == ctx.agent.as_str());
     for task in add {
         let Some(wanted) = &mut task.waits_for_connection else {
             continue;
         };
-        let Some(row) = rows.iter().find(|row| row["route"] == wanted.route) else {
-            let names: Vec<&str> = rows
+        let Some(found) = listed.iter().find(|one| one.row["route"] == wanted.route) else {
+            let names: Vec<&str> = listed
                 .iter()
-                .filter_map(|row| row["route"].as_str())
+                .filter_map(|one| one.row["route"].as_str())
                 .collect();
             return Err(err(format!(
                 "waits_for_connection of '{}' names '{}', which is not a connection of yours; you have: {}",
@@ -467,6 +469,7 @@ async fn find_connections(
                 }
             )));
         };
+        let row = &found.row;
         if let Some(why) = row["unusable"].as_str() {
             return Err(err(format!(
                 "the connection '{}' of '{}' cannot be used: {why}",
@@ -484,9 +487,7 @@ async fn find_connections(
             )
         );
         wanted.account = account.map(str::to_owned);
-        if row["read"]["ok"] == true {
-            task.waits_for_connection = None;
-        }
+        wanted.now = found.now.clone();
     }
     Ok(())
 }
@@ -933,7 +934,10 @@ async fn change(
         };
         if let Some(wanted) = wanted {
             let account = wanted.account.as_deref();
-            hold.push(connection::wait(tx, goal.id, &goal.agent, &wanted.route, account).await?);
+            let now = wanted.now.as_ref();
+            hold.extend(
+                connection::wait(tx, goal.id, &goal.agent, &wanted.route, account, now).await?,
+            );
         }
         let mut seen = HashSet::new();
         hold.retain(|id| seen.insert(id.0));
