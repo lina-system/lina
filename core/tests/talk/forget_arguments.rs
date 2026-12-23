@@ -119,6 +119,22 @@ async fn forgetting_a_message_empties_the_call_in_a_running_goal() {
     forget_while_running("goal", "beta", MESSAGE, "I keep coral whistles").await;
 }
 
+/// A shared line to open.
+async fn dock(db: &Database) -> String {
+    db_batch(db, "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '')").await;
+    db_one(db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.') RETURNING 'line:' || line_id").await
+}
+
+const HOLD_DOCK: &str = "BEGIN; SELECT FROM memory.lines WHERE page_slug = 'dock' FOR UPDATE";
+
+async fn open_waits(db: &Database) {
+    until("the open to wait", || async {
+        let waiting: i64 = db_cnt(db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'").await;
+        (waiting > 0).then_some(())
+    })
+    .await;
+}
+
 /// `agent` forgets while an engine of beta's, in the chat or in a goal, holds the call and waits on its next tool.
 async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, words: &str) {
     const KEPT: &str = "Rowan keeps coral whistles in the shed.";
@@ -132,8 +148,7 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
         vec![],
     );
     let own = owner(&db).await;
-    own.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '')").await.unwrap();
-    let dock: String = db_one(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.') RETURNING 'line:' || line_id").await;
+    let dock = dock(&db).await;
     let mut replies = rs! {
         (holder, rcall!("call_keep", remember {"text": KEPT})),
         (holder, rcall!("call_dock", open {"ref": &dock})),
@@ -156,20 +171,14 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
     };
 
     // The open waits for this lock, so the forget lands while beta's engine holds the call.
-    own.batch_execute("BEGIN; SELECT FROM memory.lines WHERE page_slug = 'dock' FOR UPDATE")
-        .await
-        .unwrap();
+    own.batch_execute(HOLD_DOCK).await.unwrap();
     let turn = async {
         let words = typed("I keep coral whistles in the shed. Keep that, then check the dock.");
         let sent = client().post(route).header("x-lina-token", TOKEN).json(&words);
         sent.send().await.unwrap().text().await.unwrap()
     };
     let forgotten = async {
-        until("the open to wait", || async {
-            let waiting: i64 = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'").await;
-            (waiting > 0).then_some(())
-        })
-        .await;
+        open_waits(&db).await;
         forget_as(&owner(&db).await, agent, forget, words).await;
         own.batch_execute("COMMIT").await.unwrap();
     };
@@ -217,7 +226,44 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
     let (kept, ()) = tokio::join!(post(&core, "beta", "I keep quartz bells by the door."), forget);
     done(&kept);
     done(&post(&core, "beta", "Go on.").await);
-    let next = m.requests().pop().unwrap();
-    emptied(&next, "call_keep");
-    lacks! { &next.body.to_string(); GONE };
+    for next in &m.requests()[1..] {
+        emptied(next, "call_keep");
+        lacks! { &next.body.to_string(); GONE };
+    }
+}
+
+/// The engine sends no result of a batch before the ones ahead of it, so a slow call widens the time to the next request.
+#[tokio::test]
+async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next_request() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    let (db, _, _) = start_agents("talk_forget_args_batch", &["alpha", "beta"], vec![]);
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_dock" => open {"ref": &dock};
+                "call_keep" => remember {"text": KEPT};
+            },
+            says("Checked."),
+        },
+    );
+    let own = owner(&db).await;
+    own.batch_execute(HOLD_DOCK).await.unwrap();
+    let forgotten = async {
+        until("the line", || async {
+            let kept = "memory.lines WHERE text = 'Rowan keeps coral whistles in the shed.'";
+            (db_cnt(&db, kept).await > 0).then_some(())
+        })
+        .await;
+        open_waits(&db).await;
+        forget_as(&owner(&db).await, "alpha", LINE, KEPT).await;
+        own.batch_execute("COMMIT").await.unwrap();
+    };
+    let said = "I keep coral whistles in the shed. Keep that and check the dock.";
+    let (frames, ()) = tokio::join!(post(&core, "beta", said), forgotten);
+    done(&frames);
+    let next = &m.requests()[1];
+    emptied(next, "call_keep");
+    has! { &pair(next, "call_dock").1; "Birch oars" };
 }

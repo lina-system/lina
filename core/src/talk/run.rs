@@ -388,6 +388,8 @@ struct Setup {
     world_slot_sent: Option<String>,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
+    /// What was forgotten when the running engine took the conversation. A forget since then may reach a remember call.
+    forget_mark: ForgetMark,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
     presend_attempt: u32,
@@ -1782,7 +1784,8 @@ async fn launch(
     .await?;
     setup.world_slot_sent = slot_sent;
     if setup.tool_digests.is_none() {
-        setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
+        let (digests, mark) = load_tool_digests_and_mark(&services.store, turn).await?;
+        (setup.tool_digests, setup.forget_mark) = (Some(digests), mark);
     }
     setup.term_slot_sent = term_sent;
     open.system_prompt = prompt;
@@ -1975,6 +1978,7 @@ async fn setup(
         notes: notes.join("\n\n"),
         world_slot_sent: None,
         tool_digests: None,
+        forget_mark: ForgetMark::default(),
         term_slot_sent: None,
         presend_attempt: 0,
         mcp: row.get(10),
@@ -2055,15 +2059,6 @@ async fn load_tool_digests_and_mark(
     .map_err(Failure::store)
 }
 
-async fn load_tool_digests(
-    store: &crate::store::Store,
-    turn: &Turn,
-) -> Result<HashMap<String, String>, Failure> {
-    load_tool_digests_and_mark(store, turn)
-        .await
-        .map(|(digests, _)| digests)
-}
-
 fn tool_result_info(
     agent: &crate::store::AgentId,
     conversation: Uuid,
@@ -2100,9 +2095,14 @@ fn tool_result_digest(
     tool_result_info(agent, conversation, scope, line).map(|(_, _, uid, sha)| (uid, sha))
 }
 
+/// `None` for a remember result: its line is kept, so it is not to be tried again, and the store itself empties the call
+/// when its words were forgotten.
 fn scrub_tool_line_json(line: &str, note: &str) -> Option<String> {
     let mut entry: Value = serde_json::from_str(line).ok()?;
     let msg = entry.get_mut("message")?.as_object_mut()?;
+    if KEEPING_TOOLS.contains(&msg.get("toolName")?.as_str()?) {
+        return None;
+    }
     msg.remove("details");
     msg.insert(
         "content".to_owned(),
@@ -2321,10 +2321,12 @@ async fn refresh_goal_tool_lines(
     turn: &Turn,
     goal_lines: &mut [String],
     prev_digests: Option<&HashMap<String, String>>,
-) -> Result<HashMap<String, String>, Failure> {
-    let rows = turn
+) -> Result<(HashMap<String, String>, ForgetMark), Failure> {
+    let (mark, rows) = turn
         .scoped(&services.store, async |tx| {
-            Ok(tx
+            // Before the rows, so a forget between the two is one the new engine still has to hear of.
+            let mark = crate::memory::forget::mark(tx).await?;
+            let rows = tx
                 .query(
                     "SELECT uid, content, content_sha256, forgotten_at IS NOT NULL
                      FROM talk.messages
@@ -2333,7 +2335,8 @@ async fn refresh_goal_tool_lines(
                        AND (tool_name IN ('search', 'open', 'expand', 'ask') OR tool_name = ANY($2))",
                     &[&turn.conversation.to_string(), &&KEEPING_TOOLS[..]],
                 )
-                .await?)
+                .await?;
+            Ok((mark, rows))
         })
         .await
         .map_err(Failure::store)?;
@@ -2357,7 +2360,7 @@ async fn refresh_goal_tool_lines(
         &stored,
         prev_digests,
     );
-    Ok(digests)
+    Ok((digests, mark))
 }
 
 async fn hear(services: &Services, turn: &Turn, timezone: Option<String>) -> Heard {
@@ -2392,7 +2395,8 @@ struct Conversing<'a, 's> {
     sent_background: HashSet<Uuid>,
     wake_delivered: bool,
     server_access: BTreeMap<String, Access>,
-    /// Validated forget marks (frame_id, mark, gated) for in-flight search/open results awaiting `Event::Line`.
+    /// Forget marks (frame_id, mark, gated) of in-flight results awaiting `Event::Line`: the validated one of a
+    /// search/open result, the engine's first one of a remember call.
     pending_tool_marks: HashMap<String, PendingToolMark>,
     /// Validated search/open results buffered in `self.held`, awaiting pre-send commit.
     held_tool_marks: Vec<HeldToolMark>,
@@ -2557,6 +2561,10 @@ impl<'a> Conversing<'a, '_> {
                     };
                     match report {
                     Some(Report::Event(Event::ToolCall(call))) => {
+                        if KEEPING_TOOLS.contains(&call.tool.as_str()) && !call.subagent {
+                            // The words of the call can be older than the call, so it is held against the mark the engine began with.
+                            self.pending_tool_marks.insert(call.call.clone(), (call.id.clone(), self.setup.forget_mark, true));
+                        }
                         // A subagent's host tool call was counted at its `ask`, which it passed to get here.
                         let gate = if call.subagent && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&call.tool, &call.arguments, course) };
                         match gate {
@@ -3222,6 +3230,11 @@ impl<'a> Conversing<'a, '_> {
                 } else if hold {
                     self.handle.hold();
                 }
+                let gate = gate
+                    || self
+                        .pending_tool_marks
+                        .values()
+                        .any(|(frame, _, gated)| *gated && *frame == id);
                 if gate {
                     self.handle.tool_result_gated(id, text, is_error, note);
                 } else {
@@ -3376,7 +3389,7 @@ impl<'a> Conversing<'a, '_> {
         self.discard_held_attempt();
         if self.setup.kind == Kind::Goal {
             let before = self.setup.goal_lines.clone();
-            let digests = refresh_goal_tool_lines(
+            let (digests, mark) = refresh_goal_tool_lines(
                 self.services,
                 self.turn,
                 &mut self.setup.goal_lines,
@@ -3384,7 +3397,7 @@ impl<'a> Conversing<'a, '_> {
             )
             .await?;
             // Keep the exact snapshot that scrubbed goal_lines so a forget before relaunch still triggers reopen.
-            self.setup.tool_digests = Some(digests);
+            (self.setup.tool_digests, self.setup.forget_mark) = (Some(digests), mark);
             cold::goal(self.services, self.turn, &mut self.setup.goal_lines)
                 .await
                 .map_err(Failure::store)?;
@@ -4487,7 +4500,8 @@ fn clear_held_state(
 mod tests {
     use super::{
         Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
-        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        rewrite_goal_tool_lines, scrub_tool_line_json, should_defer_world_reopen,
+        tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4504,6 +4518,15 @@ mod tests {
         assert!(opener_missing("head", "hello", &mut persisted));
         let mut unpersisted = vec!["other".to_owned()];
         assert!(opener_missing("head", "hello", &mut unpersisted));
+    }
+
+    #[test]
+    fn a_racy_remember_result_is_not_offered_for_a_second_try() {
+        let line = |tool: &str| {
+            serde_json::json!({"message": {"toolName": tool, "content": []}}).to_string()
+        };
+        assert!(scrub_tool_line_json(&line("search"), "Try again.").is_some());
+        assert_eq!(scrub_tool_line_json(&line("remember"), "Try again."), None);
     }
 
     #[test]
