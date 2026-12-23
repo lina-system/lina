@@ -1,5 +1,5 @@
 // The correction record: one JSON file that a fresh process can continue from.
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge, MEASURES } from './judge.mjs';
 
@@ -80,25 +80,55 @@ export function supersede(record, { by, instruction, choices, assumptions = [], 
 
 export const readRecord = (file) => validate(JSON.parse(readFileSync(file, 'utf8')));
 
-/** Renamed into place, so a process that stops here leaves the previous record whole. */
-export function writeRecord(file, record) {
-  writeFileSync(`${file}.next`, `${JSON.stringify(record, null, 2)}\n`);
-  renameSync(`${file}.next`, file);
+/**
+ * Creating <file>.next is the lock, and renaming it into place both publishes the record and unlocks it.
+ * A process that stops here leaves the previous record whole.
+ */
+function replace(file, make) {
+  const next = `${file}.next`;
+  let handle;
+  try {
+    handle = openSync(next, 'wx');
+  } catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw new Error(`another command is writing this record; if none is running, delete ${next}`);
+  }
+  try {
+    const record = make();
+    writeFileSync(handle, `${JSON.stringify(record, null, 2)}\n`);
+    closeSync(handle);
+    renameSync(next, file);
+    return record;
+  } catch (error) {
+    rmSync(next, { force: true });
+    throw error;
+  }
 }
+
+export const writeRecord = (file, record) => replace(file, () => record);
+
+/** `change` gets the record as it is now, so an update never brings back an older copy. */
+export const updateRecord = (file, change) => replace(file, () => change(readRecord(file)));
 
 /**
  * Replays the action on the artifact as it is now and saves the result. A saved report is history:
- * whether the correction is applied comes only from the replay this call runs.
+ * whether the correction is applied comes only from the replay this call runs. A correction that arrives
+ * during the replay is kept, and the replay is judged against it.
  */
 export function resume(file, dir) {
-  const record = readRecord(file);
-  for (const earlier of record.attempts) if (earlier.state === 'started') earlier.state = 'stopped';
-  const attempt = { state: 'started', revision: revisionOf(dir) };
-  record.attempts.push(attempt);
-  writeRecord(file, record);
-  const candidate = capture(dir, record.action);
-  const report = judge(record, { candidate, revision: revisionOf(dir) });
-  Object.assign(attempt, { state: 'finished', evidence: candidate, report });
-  writeRecord(file, record);
-  return { ...report, attempts: record.attempts.map(({ state, revision }) => ({ state, revision })) };
+  const started = updateRecord(file, (record) => ({
+    ...record,
+    attempts: [
+      ...record.attempts.map((earlier) => (earlier.state === 'started' ? { ...earlier, state: 'stopped' } : earlier)),
+      { state: 'started', revision: revisionOf(dir) },
+    ],
+  }));
+  const candidate = capture(dir, started.action);
+  const { attempts } = updateRecord(file, (record) => {
+    const report = judge(record, { candidate, revision: revisionOf(dir) });
+    const finished = { state: 'finished', revision: candidate.revision, evidence: candidate, report };
+    return { ...record, attempts: record.attempts.with(started.attempts.length - 1, finished) };
+  });
+  const { report } = attempts[started.attempts.length - 1];
+  return { ...report, attempts: attempts.map(({ state, revision }) => ({ state, revision })) };
 }

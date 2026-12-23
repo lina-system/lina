@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -170,6 +170,53 @@ test('a fresh process continues after an attempt that was killed, and replays af
     assert.deepEqual(result.conditions.map(({ id, says }) => [id, says]), asked);
     assert.deepEqual(result.open.map(({ id }) => id), ['look']);
   }
+});
+
+const reversedLater = {
+  by: 'Mara Quill',
+  instruction: 'I changed my mind: sideways should be stronger than it was.',
+  choices: [{ ...requestOf('glider').choices.find(({ id }) => id === 'sideways-weaker-than-before'), says: 'Stronger.', relation: 'above' }],
+};
+
+test('a correction that arrives during a replay is kept and judged', () => {
+  const dir = copy('glider', WEAKER);
+  const file = join(dir, '..', 'record.json');
+  const request = join(dir, '..', 'later.json');
+  writeRecord(file, glider);
+  writeFileSync(request, JSON.stringify(reversedLater));
+  // The artifact runs the other command to its end while it is being replayed.
+  edit(dir, ['const FADE_MS = 120;', `const FADE_MS = 120;
+(await import('node:child_process')).execFileSync(process.execPath, ${JSON.stringify([join(here, 'cli.mjs'), 'supersede', file, request])});`]);
+  const result = cli('resume', file, dir);
+  assert.equal(result.status, 1, result.stderr);
+  const report = JSON.parse(result.stdout);
+  assert.deepEqual(problems(report), { 'sideways-weaker-than-before': 'reversed' });
+  const saved = readRecord(file);
+  for (const { length } of [report.instructions, saved.corrections, saved.attempts.at(-1).report.instructions]) assert.equal(length, 2);
+  assert.deepEqual(saved.superseded.map(({ id }) => id), ['sideways-weaker-than-before']);
+});
+
+test('a command refuses to write over a record that another one is writing, or to start one over', () => {
+  const dir = copy('glider', WEAKER);
+  const file = join(dir, '..', 'record.json');
+  const request = join(dir, '..', 'later.json');
+  writeRecord(file, glider);
+  writeFileSync(request, JSON.stringify(reversedLater));
+  const before = readFileSync(file, 'utf8');
+  assert.equal(cli('record', join(here, 'glider.request.json'), dir, file).status, 2);
+  writeFileSync(`${file}.next`, '');
+  for (const args of [['supersede', file, request], ['resume', file, dir]]) {
+    const result = cli(...args);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /another command is writing/);
+  }
+  assert.equal(readFileSync(file, 'utf8'), before);
+
+  rmSync(`${file}.next`);
+  writeFileSync(request, JSON.stringify({ ...reversedLater, instruction: '' }));
+  assert.equal(cli('supersede', file, request).status, 2);
+  assert.equal(existsSync(`${file}.next`), false, 'a refused correction leaves the record unlocked');
+  assert.equal(readFileSync(file, 'utf8'), before);
 });
 
 test('a saved report that says applied is not believed', () => {

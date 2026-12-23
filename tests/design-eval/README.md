@@ -21,7 +21,11 @@ node cli.mjs supersede /tmp/glider.json later.json                     # replace
 
 `resume` exits 0 when the correction is applied, 1 when it is not, and 2 when the command could not run. It needs only the
 record and the artifact, and always replays. It never believes a saved report. An attempt that was cut off is kept as
-`stopped`.
+`stopped`. A correction that arrives during a replay is kept, and the replay is judged against it. `record` never replaces
+an existing record.
+
+A command that writes the record first creates `<record>.next`. If one was killed at that moment, the next command names
+the file to delete.
 
 To try the glider by hand, serve its folder with `python3 -m http.server --directory artifacts/glider` and open the page.
 
