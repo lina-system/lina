@@ -1,8 +1,7 @@
 //! Korean wording of a forget request. The verb closes a Korean sentence, so a command counts only when a
 //! known imperative ends the message. A negated, reported or asked form ends differently and is no request.
-//! Some endings also close a plain statement (`비서는 매일 일정을 삭제해 줘요`, the secretary deletes the schedule for me).
-//! Next to words that describe a memory those never delete, nor does any ending next to a word that may be the subject:
-//! the person is asked.
+//! A Korean sentence hides its subject, so `일정을 삭제해 주세요` can also tell what someone does for the person. A command
+//! therefore deletes only a reference or the message just before it. Words that describe a memory make the core ask.
 
 use std::sync::LazyLock;
 
@@ -18,18 +17,6 @@ static COMMAND: LazyLock<Regex> = LazyLock::new(|| {
             |(?:잊으|지우|없애|(?:삭제|제거)\s*하)(?:세요|십시오)
             |(?:삭제|제거)\s*부탁\s*(?:해요?|드려요|드립니다)
             |(?:(?:기억|저장|기록|보관)\s*하|남기)지\s*(?:마(?:요|세요|십시오|라)?|말아(?:\s*(?:줘요?|주세요|주십시오)|요|라)?)
-        )$",
-    )
-    .unwrap()
-});
-static MAY_STATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?x)(?:
-            (?:지워(?:\s*버려)?|(?:삭제|제거)\s*해|없애)\s*줘요?
-            |잊어|지워|버려|(?:삭제|제거)\s*해|없애
-            |(?:잊으|지우|없애|(?:삭제|제거)\s*하)세요
-            |부탁\s*(?:해요?|드려요|드립니다)
-            |남기지\s*\S+(?:\s*\S+)?
         )$",
     )
     .unwrap()
@@ -61,36 +48,36 @@ pub(super) fn object(text: &str) -> Option<&str> {
         .map(|found| found.name("object").unwrap().as_str())
 }
 
-/// Whether the ending also closes a statement: `얼룩을 지워줘요` (it removes stains), `음식 남기지 마` (leave no food).
-pub(super) fn may_state(text: &str) -> bool {
-    MAY_STATE.is_match(text)
-}
-
-/// Whether a word may carry a particle other than that of an object, or a condition. Such a word can be the subject of a
-/// statement (`할머니가 얼룩을 지워 주세요`, grandmother removes the stains for me), and its form alone does not tell it from a
-/// noun like `고양이` or `포도`. `고양이를` names the object without doubt.
-pub(super) fn may_have_subject(object: &str) -> bool {
-    object.split_whitespace().any(|word| {
-        word.chars().nth(1).is_some()
-            && word.ends_with([
-                '이', '가', '서', '은', '는', '도', '만', '와', '과', '랑', '고', '의', '면',
-            ])
-    })
-}
-
-/// Whether the command names what it means without room for another reading.
-pub(super) fn is_clear(text: &str, explicit: bool) -> bool {
-    let Some(found) = COMMAND.captures(text) else {
+/// Whether a command with references means exactly these: nothing but joining words between them, so that
+/// `line:12는 기억, line:13은 지워줘` (keep the first, delete the second) deletes neither.
+pub(super) fn names_only_references(text: &str) -> bool {
+    let Some(object) = object(text) else {
         return false;
     };
-    let object = found.name("object").unwrap().as_str();
-    if explicit {
-        return HISTORY.replace(object, "").split_whitespace().all(|word| {
-            let word = word
-                .trim_end_matches(',')
-                .trim_start_matches(['"', '\'', '`', '(', '[', '{']);
+    let object = HISTORY.replace(object, "");
+    let words: Vec<&str> = object
+        .split_whitespace()
+        .map(|word| {
+            word.trim_end_matches(',')
+                .trim_start_matches(['"', '\'', '`', '(', '[', '{'])
+        })
+        .collect();
+    let is_reference = |word: &&str| TargetRef::parse(designated(word)).is_ok();
+    let (Some(first), Some(last)) = (
+        words.iter().position(is_reference),
+        words.iter().rposition(is_reference),
+    ) else {
+        return false;
+    };
+    words[..first]
+        .iter()
+        .all(|word| matches!(*word, "이제" | "기억에서" | "메모리에서"))
+        && words[first..=last]
+            .iter()
+            .all(|word| is_reference(word) || matches!(*word, "및" | "그리고"))
+        && words[last + 1..].iter().all(|word| {
             matches!(
-                word,
+                *word,
                 "기억"
                     | "기억을"
                     | "내용"
@@ -98,25 +85,10 @@ pub(super) fn is_clear(text: &str, explicit: bool) -> bool {
                     | "이제"
                     | "기억에서"
                     | "메모리에서"
-                    | "및"
-                    | "그리고"
                     | "모두"
                     | "전부"
                     | "다"
-            ) || TargetRef::parse(designated(word)).is_ok()
-        });
-    }
-    if is_previous_message(object) {
-        return true;
-    }
-    !object.contains([
-        ':', ',', '.', '!', '"', '\'', '`', '“', '”', '‘', '’', '「', '」',
-    ]) && !object.ends_with([" 안", " 못"])
-        && !object.split_whitespace().any(|word| {
-            matches!(
-                word,
-                "말고" | "빼고" | "제외하고" | "대신" | "또는" | "혹은" | "그리고"
-            ) || word.ends_with("거나")
+            )
         })
 }
 
@@ -124,96 +96,8 @@ pub(super) fn asks_history(object: &str) -> bool {
     HISTORY.is_match(object)
 }
 
-pub(super) fn asks_source_or_page(object: &str) -> bool {
-    ["메시지", "출처", "대화", "첨부", "페이지", "파일", "문서"]
-        .iter()
-        .any(|word| object.contains(word))
-}
-
 pub(super) fn is_previous_message(object: &str) -> bool {
     PREVIOUS.is_match(object)
-}
-
-/// The words, as written, that must all appear in the one remembered line the request means.
-pub(super) fn terms(object: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    let mut words = object.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        let about = words
-            .peek()
-            .is_some_and(|next| matches!(*next, "대한" | "대해" | "관한"));
-        let word = if about {
-            word.strip_suffix('에').unwrap_or(word)
-        } else {
-            word
-        };
-        if !matches!(
-            bare_term(word),
-            "내" | "제"
-                | "나의"
-                | "저의"
-                | "대한"
-                | "대해"
-                | "관한"
-                | "관련"
-                | "기억"
-                | "기억에서"
-                | "메모리에서"
-                | "사실"
-                | "내용"
-                | "것"
-                | "거"
-                | "이제"
-                | "모두"
-                | "전부"
-                | "다"
-        ) {
-            terms.push(word.to_owned());
-        }
-    }
-    terms
-}
-
-/// Whether `word` of a remembered line is `term`, bare or with a particle. A single syllable never takes a
-/// particle here: `포도` (grape) must not match `포` (jerky).
-fn same_word(word: &str, term: &str) -> bool {
-    let Some(particle) = word.strip_prefix(term) else {
-        return false;
-    };
-    let Some(last) = term.chars().next_back() else {
-        return false;
-    };
-    match particle {
-        "" => true,
-        _ if is_syllable(last) && term.chars().count() == 1 => false,
-        "을" | "은" | "이" | "과" => !is_syllable(last) || closed(last),
-        "를" | "는" | "가" | "와" => !is_syllable(last) || !closed(last),
-        "의" | "에" | "에서" | "에게" => true,
-        _ => false,
-    }
-}
-
-/// Whether `word` of a remembered line could be the requested `term`. Any ending counts, since a second line that may
-/// be meant only makes the core ask. A compound counts too (`흰국화` for `국화`), except for a single syllable.
-pub(super) fn may_mean(word: &str, term: &str) -> bool {
-    let term = bare_term(term);
-    word.starts_with(term) || term.chars().nth(1).is_some() && word.contains(term)
-}
-
-/// Whether `word` can only be the requested `term`. `이`, `가`, `은` and `과` also end nouns, so `고양` (a city) does
-/// not surely mean `고양이` (a cat), nor `김정은` (a name) the word `김정`. `는` also ends verbs: `자라` (a turtle), `자라는` (growing).
-pub(super) fn surely_means(word: &str, term: &str) -> bool {
-    [term, without_object_particle(term)].iter().any(|term| {
-        same_word(word, term)
-            && (!term.ends_with(is_syllable)
-                || !matches!(&word[term.len()..], "이" | "가" | "은" | "는" | "과"))
-    })
-}
-
-fn bare_term(term: &str) -> &str {
-    term.strip_suffix('은')
-        .filter(|stem| stem.ends_with(closed))
-        .unwrap_or_else(|| without_object_particle(term))
 }
 
 /// The reference inside a word that may carry quotes and a particle, as in `` `page:notes`를 ``.
@@ -283,68 +167,40 @@ mod tests {
     }
 
     #[test]
-    fn an_ending_that_closes_a_statement_is_told_from_a_request() {
-        for text in [
-            "얼룩을 지워줘요",
-            "벌레 없애 줘",
-            "일정을 삭제해 줘",
-            "약속을 잊어버려",
-            "비밀번호를 잊으세요",
-            "비서에게 일정 삭제 부탁해요",
-            "음식 남기지 마",
-            "음식 남기지 말아 주세요",
-        ] {
-            assert!(object(text).is_some() && may_state(text), "{text}");
-        }
-        for text in [
-            "난초를 잊어줘",
-            "난초를 잊어버려 줘",
-            "난초를 삭제해 주세요",
-            "난초를 지워라",
-            "난초를 삭제하십시오",
-            "난초를 기억하지 마세요",
-            "난초를 저장하지 말아 줘",
-        ] {
-            assert!(object(text).is_some() && !may_state(text), "{text}");
-        }
-    }
-
-    #[test]
-    fn a_word_that_may_be_the_subject_is_told_from_an_object() {
-        for object in [
-            "할머니가 얼룩을",
-            "어머니께서 벌레를",
-            "튤립도",
-            "이사하면 주소를",
-        ] {
-            assert!(may_have_subject(object), "{object}");
-        }
-        for object in ["파란 난초를", "고양이를", "휴가 계획을", "튤립"] {
-            assert!(!may_have_subject(object), "{object}");
-        }
-    }
-
-    #[test]
     fn particles_are_dropped_only_where_they_fit() {
         assert_eq!(designated("line:12를"), "line:12");
         assert_eq!(designated("`page:notes`와"), "`page:notes");
         assert_eq!(designated("page:회의록을"), "page:회의록");
         assert_eq!(designated("page:가을"), "page:가을");
-        assert!(same_word("난초를", "난초"));
-        assert!(same_word("고양이를", "고양이"));
-        assert!(!same_word("포도", "포"));
-        assert!(!same_word("난초밭", "난초"));
-        assert!(same_word("lina를", "lina"));
-        assert!(may_mean("LINA", "LINA를") && surely_means("LINA", "LINA를"));
-        assert!(may_mean("고양이", "고양") && !surely_means("고양이", "고양"));
-        assert!(may_mean("김정의", "김정은") && !surely_means("김정의", "김정은"));
-        assert!(surely_means("김정은", "김정은"));
-        assert!(may_mean("국화다", "국화를") && !surely_means("국화다", "국화를"));
-        assert!(!surely_means("자라는", "자라"));
         assert_eq!(designated("page:김정은"), "page:김정은");
-        assert_eq!(terms("파란 난초에 대한 기억"), ["파란", "난초"]);
         assert!(asks_history("page:notes와 모든 이력"));
         assert!(asks_history("page:notes 이력까지"));
         assert!(!asks_history("page:notes 이력"));
+    }
+
+    #[test]
+    fn only_references_and_joining_words_name_what_to_forget() {
+        for text in [
+            "line:12 잊어줘",
+            "line:12와 line:13을 지워줘",
+            "line:12, line:13 모두 지워줘",
+            "line:12 그리고 line:13 삭제해 주세요",
+            "이제 line:12 내용을 지워줘",
+            "page:notes와 모든 이력을 지워줘",
+        ] {
+            assert!(names_only_references(text), "{text}");
+        }
+        for text in [
+            "line:12는 기억, line:13은 지워줘",
+            "line:12 기억 line:13 지워줘",
+            "line:12만 기억, line:13은 삭제해 주세요",
+            "line:12는 다 기억 line:13 지워줘",
+            "line:12 안 지워 주세요",
+            "line:12 말고 line:13 지워줘",
+            "할머니가 line:12 지워 주세요",
+            "파란 난초를 잊어줘",
+        ] {
+            assert!(!names_only_references(text), "{text}");
+        }
     }
 }

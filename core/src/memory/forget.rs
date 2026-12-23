@@ -589,6 +589,20 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
             false,
         ));
     }
+    let lower = order
+        .content
+        .trim()
+        .trim_end_matches(['.', '!'])
+        .to_ascii_lowercase();
+    if korean::object(&lower).is_some()
+        && !explicit_refs(&order.content).is_empty()
+        && !korean::names_only_references(&lower)
+    {
+        return Err(ForgetError::refuse(
+            "Ask which item the person wants to forget.",
+            true,
+        ));
+    }
     if scope == Scope::Item && asks_history(&order.content) {
         return Err(ForgetError::refuse(
             "the requested scope does not match",
@@ -611,9 +625,6 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
     }
     Ok(())
 }
-
-/// Whether a word of a remembered line stands for a word of the request.
-type Means = fn(&str, &str) -> bool;
 
 async fn authorize_target(
     tx: &Transaction<'_>,
@@ -664,33 +675,23 @@ async fn authorize_target(
         .trim()
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
-    let exact = |word: &str, term: &str| word == term;
-    let (may_mean, surely_means): (Means, Means) = if korean::object(&lower).is_some() {
-        (korean::may_mean, korean::surely_means)
-    } else {
-        (exact, exact)
-    };
-    let (terms, previous, elsewhere) = match korean::object(&lower) {
-        Some(object) => (
-            korean::terms(object),
-            korean::is_previous_message(object),
-            korean::asks_source_or_page(object)
-                || korean::may_state(&lower)
-                || korean::may_have_subject(object),
-        ),
-        None => (
-            significant_terms(&lower),
-            is_deictic(&lower),
-            asks_source(&lower) || asks_page(&lower),
-        ),
-    };
-    let has_all_terms = |text: &str, means: Means| {
-        terms.iter().all(|term| {
-            text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                .any(|word| means(word, term))
-        })
-    };
-    if previous {
+    if let Some(object) = korean::object(&lower) {
+        return match target {
+            TargetRef::Message(uid)
+                if korean::is_previous_message(object)
+                    && order.prev_msg_count == 1
+                    && order.prev_msg_uid.as_ref() == Some(uid) =>
+            {
+                Ok(None)
+            }
+            _ => Err(ForgetError::refuse(
+                "Ask which item the person wants to forget.",
+                true,
+            )),
+        };
+    }
+    let terms = significant_terms(&lower);
+    if is_deictic(&lower) {
         if let TargetRef::Message(uid) = target
             && order.prev_msg_count == 1
             && order.prev_msg_uid.as_ref() == Some(uid)
@@ -699,31 +700,39 @@ async fn authorize_target(
         }
     } else if let TargetRef::Line(id) = target
         && !terms.is_empty()
-        && !elsewhere
+        && !asks_source(&lower)
+        && !asks_page(&lower)
     {
         let lines = tx.query(CANDIDATE_LINES, &[]).await?;
-        let mut matches = lines
-            .iter()
-            .filter(|row| has_all_terms(&row.get::<_, &str>(1).to_ascii_lowercase(), may_mean));
+        let mut matches = lines.iter().filter(|row| {
+            let text = row.get::<_, &str>(1).to_ascii_lowercase();
+            terms.iter().all(|term| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                    .any(|word| word == term)
+            })
+        });
         if let Some(row) = matches.next()
             && row.get::<_, i64>(0) == *id
             && matches.next().is_none()
-            && has_all_terms(&row.get::<_, &str>(1).to_ascii_lowercase(), surely_means)
         {
             return Ok(Some(row.get(1)));
         }
     } else if let TargetRef::Style(id) = target
         && !terms.is_empty()
-        && !elsewhere
+        && !asks_source(&lower)
+        && !asks_page(&lower)
     {
         let styles = crate::memory::style::list_for_agent(tx, "owner").await?;
-        let mut matches = styles
-            .iter()
-            .filter(|line| has_all_terms(&style_match_text(line), may_mean));
+        let mut matches = styles.iter().filter(|line| {
+            let text = style_match_text(line);
+            terms.iter().all(|term| {
+                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                    .any(|word| word == term)
+            })
+        });
         if let Some(line) = matches.next()
             && line.style_id == *id
             && matches.next().is_none()
-            && has_all_terms(&style_match_text(line), surely_means)
         {
             return Ok(None);
         }
@@ -777,7 +786,7 @@ fn has_forget_intent(text: &str) -> bool {
         return false;
     }
     if korean::object(lower).is_some() {
-        return korean::is_clear(lower, !explicit_refs(lower).is_empty());
+        return true;
     }
     let negated = [
         "do not forget",
