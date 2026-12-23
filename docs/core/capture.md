@@ -105,7 +105,9 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 | Forgetting | It starts in the domain that owns the original. Everything derived cites its originals, so it can be found and removed. Forgetting an item covers every revision of its event. |
 | Collection only | No step on the collection path sends, replies or marks anything read. |
 
-**Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Phone numbers stay, mobile numbers included, in captured screen text and in heard speech. The owner decided that on 2026-12-24, and it replaces the masking of mobile numbers in the design on #90 and in #1969. Names stay too, so memory can still know people. Where masking runs is still open on [#2035](https://github.com/lina-system/lina/issues/2035).
+**Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Phone numbers stay, mobile numbers included, in captured screen text and in heard speech. The owner decided that on 2026-12-24, and it replaces the masking of mobile numbers in the design on #90 and in #1969. Names stay too, so memory can still know people.
+
+The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fixed rules find the common forms, with the maskers `permissions` has, and no extra model reads the text for it. Some cases get through, such as an account number with no label, bank name or IBAN check digits, a password nothing marks as one, or a number spoken as words. Masking once, before recording, is a provisional choice ([#2035](https://github.com/lina-system/lina/issues/2035)).
 
 Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
@@ -212,7 +214,8 @@ No other domain call to or from `capture` is allowed.
 
 ## Undecided
 
-- **Where masking runs, and whether names stay.** This page masks once, before recording, and leaves names. [#2035](https://github.com/lina-system/lina/issues/2035) still shows the question as open. Phone numbers are decided: they stay.
+- **Where masking runs.** This page masks once, before recording, as a provisional default ([#2035](https://github.com/lina-system/lina/issues/2035)). What it covers is decided.
+- **How forgetting by app or site reaches what was derived from an expired original.** The reference that outlives the content keeps neither name. [#1973](https://github.com/lina-system/lina/issues/1973) has to settle this before a device source ships.
 - **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
 - **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, and text and links come from another source than photos and files, so a different answer changes that one value.
