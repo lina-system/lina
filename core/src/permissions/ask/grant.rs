@@ -1,5 +1,7 @@
 //! Stored one-shot approval grants in `permissions.call_grants`.
 
+use std::time::SystemTime;
+
 use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -50,6 +52,14 @@ pub struct CheckedGrant {
     pub allowed_decision_id: Option<i64>,
 }
 
+/// One use of a grant. A later answer or a later use of the same call has another time.
+#[derive(Clone, Debug)]
+pub struct Spent {
+    pub answer: Option<i64>,
+    version: String,
+    at: SystemTime,
+}
+
 // A card can be reopened. Its id and content version alone cannot identify an answer.
 pub async fn record(
     tx: &Transaction<'_>,
@@ -84,7 +94,10 @@ const TAKE_WITH_ANSWER: &str = "UPDATE permissions.call_grants g SET used_at = c
               AND d.evidence->'request_turn'=to_jsonb($6::uuid) AND d.evidence #>> '{by,device}' IS NOT NULL
               AND d.evidence->>'method'='button')
           )))
-    RETURNING g.answer_id";
+    RETURNING g.answer_id, g.used_at";
+
+const GIVE_BACK: &str = "UPDATE permissions.call_grants SET used_at = NULL
+    WHERE conversation_id = $1 AND content_version = $2 AND used_at = $3 AND answer_id IS NOT DISTINCT FROM $4";
 
 const ANSWER_ROW: &str = "SELECT d.agent_id, d.conversation_id, d.kind, d.choice, d.evidence
      FROM permissions.decisions d
@@ -137,7 +150,7 @@ pub async fn take_with_answer(
     version: &str,
     summary: &str,
     expected: Option<ApprovalRef>,
-) -> Result<Option<Option<i64>>, StoreError> {
+) -> Result<Option<Spent>, StoreError> {
     Ok(tx
         .query_opt(
             TAKE_WITH_ANSWER,
@@ -151,7 +164,25 @@ pub async fn take_with_answer(
             ],
         )
         .await?
-        .map(|row| row.get(0)))
+        .map(|row| Spent {
+            answer: row.get(0),
+            version: version.to_owned(),
+            at: row.get(1),
+        }))
+}
+
+/// Undoes `spent`, for a call that was never let run. The grant keeps its age, and one revoked meanwhile stays so.
+pub(crate) async fn give_back(
+    tx: &Transaction<'_>,
+    conv: Uuid,
+    spent: &Spent,
+) -> Result<(), StoreError> {
+    tx.execute(
+        GIVE_BACK,
+        &[&conv, &spent.version, &spent.at, &spent.answer],
+    )
+    .await?;
+    Ok(())
 }
 
 pub async fn has_card_answer(
@@ -340,10 +371,11 @@ pub async fn reopened(
     once_key: &str,
     summary: &str,
 ) -> Result<(), StoreError> {
+    // A used grant is revoked as well: its call may not have been let run yet, and then gives it back.
     tx.execute(
         "UPDATE permissions.call_grants g SET revoked_at=clock_timestamp()
         FROM permissions.decisions d WHERE d.decision_id=g.answer_id AND d.kind='approval_answer'
-          AND d.evidence->'card'=to_jsonb($1::uuid) AND g.used_at IS NULL AND g.revoked_at IS NULL",
+          AND d.evidence->'card'=to_jsonb($1::uuid) AND g.revoked_at IS NULL",
         &[&card],
     )
     .await?;
@@ -366,7 +398,7 @@ pub async fn reopened(
         tx.execute(
             "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
              WHERE conversation_id=$1 AND content_version=$2 AND summary=$3
-               AND answer_id IS NULL AND used_at IS NULL AND revoked_at IS NULL",
+               AND answer_id IS NULL AND revoked_at IS NULL",
             &[&conversation, &content_version, &summary],
         )
         .await?;

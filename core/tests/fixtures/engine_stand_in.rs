@@ -7,7 +7,7 @@
 //! goes on writing to its output, `send:<frames>` writes the frames, a JSON list, as they are and goes on, and `send-and-die:<frames>`
 //! writes them and then aborts in the middle of the turn, `complain-and-die:<text>` writes the text to its standard error
 //! and aborts in the middle of the turn, `linger:<frames>` settles completed, waits for its input to close and then for a later stand-in to start on the same record, and only then writes the frames, `late:<frames>` writes a piece, waits for its input to close, and only then writes the frames, and `await:<frames>` writes the frames, waits
-//! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists, and `{"type":"wait","for":<type>}` until the core sends a frame of that type. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
+//! until each `tool_call` and `ask` among them has its answer, and settles completed, with the says it read meanwhile; a frame `{"type":"wait","file":<path>}` among them is not written: the stand-in waits there until the file exists, and `{"type":"wait","for":<type>}` until the core sends a frame of that type. An `ask` with `"runs":<path>`, which is not sent, is a call that does something: once allowed, its command is added to that file as a line. A say the core opens a turn with starts with its own first line, `[LINA ...]`, and a blank line; the
 //! text after them is what is read. A fourth argument is a file that gets the lines the core sent before `open`, as a JSON list; with it the stand-in does not echo `open`, and every frame
 //! from `open` on is added, one to a line, to the same path with `.sent` after it. A turn whose `say` a test does not write, as a goal's wake, takes its frames from that path with `.next` after it: the
 //! file is removed and read as `await:<frames>`; the same path with `.every` after it is read so at every `say` and stays.
@@ -46,20 +46,41 @@ fn next_frame(lines: &mut impl Iterator<Item = String>) -> Option<Value> {
     Some(frame)
 }
 
+/// Takes the call that `frame` answers out of those that wait, and runs it when it was allowed and `runs` something.
+fn answered(waiting: &mut Vec<Value>, frame: &Value) {
+    if frame["type"] != "tool_result" && frame["type"] != "verdict" {
+        return;
+    }
+    waiting.retain(|call| {
+        if call["id"] != frame["id"] {
+            return true;
+        }
+        if frame["verdict"] == "allow"
+            && let Some(file) = call["runs"].as_str()
+        {
+            let mut ran = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(file)
+                .unwrap();
+            writeln!(ran, "{}", call["arguments"]["command"].as_str().unwrap()).unwrap();
+        }
+        false
+    });
+}
+
 /// Reads the core's frames while `until` holds of the calls still unanswered, and says whether the input lasted.
 fn read_until(
     lines: &mut impl Iterator<Item = String>,
-    waiting: &mut Vec<(Value, Value)>,
+    waiting: &mut Vec<Value>,
     says: &mut u32,
-    until: impl Fn(&[(Value, Value)]) -> bool,
+    until: impl Fn(&[Value]) -> bool,
 ) -> bool {
     while until(waiting) {
         let Some(frame) = next_frame(lines) else {
             return false;
         };
-        if frame["type"] == "tool_result" || frame["type"] == "verdict" {
-            waiting.retain(|(id, _)| *id != frame["id"]);
-        }
+        answered(waiting, &frame);
         *says += u32::from(frame["type"] == "say");
     }
     true
@@ -282,14 +303,14 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                     .next()
                     .unwrap()
                     .unwrap();
-                let mut waiting: Vec<(Value, Value)> = frames
+                let mut waiting: Vec<Value> = frames
                     .iter()
                     .filter(|frame| frame["type"] == "tool_call" || frame["type"] == "ask")
-                    .map(|frame| (frame["id"].clone(), frame["call"].clone()))
+                    .cloned()
                     .collect();
                 // A say read while a call waits is a steer of this turn, which settles it too.
                 let mut says = 1;
-                for frame in &frames {
+                for (n, frame) in frames.iter().enumerate() {
                     if frame["type"] == "wait" {
                         // `{"type":"wait","for":"stop"}` reads the core's frames up to the first of that type, so each is recorded.
                         if let Some(kind) = frame["for"].as_str() {
@@ -297,8 +318,10 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                                 let Some(read) = next_frame(lines) else {
                                     return;
                                 };
-                                if read["type"] == "tool_result" || read["type"] == "verdict" {
-                                    waiting.retain(|(id, _)| *id != read["id"]);
+                                answered(&mut waiting, &read);
+                                // The turn that settled before a retry left its calls open for good.
+                                if read["type"] == "retry" {
+                                    waiting.retain(|call| frames[n..].contains(call));
                                 }
                                 says += u32::from(read["type"] == "say");
                                 if read["type"] == kind {
@@ -339,11 +362,13 @@ fn serve(pids: &str, record: Option<&String>, lines: &mut impl Iterator<Item = S
                         && line["message"]["role"] == "toolResult"
                     {
                         let call = line["message"]["toolCallId"].clone();
-                        let open = |w: &[(Value, Value)]| w.iter().any(|(_, c)| *c == call);
+                        let open = |w: &[Value]| w.iter().any(|c| c["call"] == call);
                         if !read_until(lines, &mut waiting, &mut says, open) {
                             return;
                         }
                     }
+                    let mut frame = frame.clone();
+                    frame.as_object_mut().unwrap().remove("runs");
                     send(&frame.to_string());
                 }
                 if !read_until(lines, &mut waiting, &mut says, |w| !w.is_empty()) {

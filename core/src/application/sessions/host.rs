@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::goals;
+use crate::permissions::ask::grant::{self, Spent};
 use crate::permissions::ask::todo::{self, Todo, content_version};
 use crate::permissions::ask::{Question, act_key};
 use crate::permissions::decision;
@@ -107,14 +108,19 @@ pub struct Settling {
 
 enum Pending {
     Granted(String, bool),
+    /// The row of a call `ask` allowed, and the grant it took, for [`Host::give_back`].
+    Allowed(String, Option<Spent>),
     Kept(i64, keep::Handle),
     Remote(i64, decision::Remote),
-    Held { command: String, folder: PathBuf },
+    Held {
+        command: String,
+        folder: PathBuf,
+    },
 }
 
 enum Staged {
     Card,
-    Ready(String),
+    Ready(String, Option<Spent>),
     Conflict,
 }
 
@@ -197,10 +203,10 @@ impl Host<'_> {
                     )
                     .await?;
                     Ok(match row {
-                        Some(record) => Staged::Ready(record),
+                        Some(record) => Staged::Ready(record, None),
                         None if mutating => Staged::Conflict,
                         // Read-only calls keep the first stored row when the model reuses a call id.
-                        None => Staged::Ready(call.call.clone()),
+                        None => Staged::Ready(call.call.clone(), None),
                     })
                 })
                 .await
@@ -209,7 +215,7 @@ impl Host<'_> {
         let result = match staged {
             Ok(Staged::Card) => json!({"error": CARD}),
             Ok(Staged::Conflict) => json!({"error": CALL_CONFLICT}),
-            Ok(Staged::Ready(record)) => match question {
+            Ok(Staged::Ready(record, _)) => match question {
                 Some(q @ Question::Clarify { .. }) => {
                     let result = self.clarify(call, &arguments, &q, mutating).await;
                     self.finish_call(&record, false).await;
@@ -280,6 +286,55 @@ impl Host<'_> {
         pending
     }
 
+    /// Undoes what [`Self::ask`] stored for the allowed calls `unsent` picks: the row, as the call never started, and the
+    /// person's yes, which is still theirs to use for that exact call. Only for a verdict no engine was told: one that
+    /// was may have run its call. When this cannot be stored, the yes stays spent. When it is dropped halfway, a later
+    /// call does it.
+    pub(crate) async fn give_back(&self, unsent: impl Fn(&str) -> bool) {
+        let due: Vec<(String, String, Option<Spent>)> = self
+            .settling
+            .lock()
+            .expect("settling is never poisoned")
+            .iter()
+            .filter_map(|s| match &s.pending {
+                Pending::Allowed(record, spent) if unsent(&s.call) => {
+                    Some((s.call.clone(), record.clone(), spent.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        for (call, record, spent) in due {
+            let undone = self
+                .scoped(async |tx| {
+                    if crate::talk::tool_calls::unstage(tx, self.conversation, &record, self.turn)
+                        .await?
+                        && let Some(spent) = &spent
+                    {
+                        grant::give_back(tx, self.conversation, spent).await?;
+                    }
+                    Ok(())
+                })
+                .await;
+            let stored = undone.is_ok();
+            if let Err(error) = undone {
+                report(&error);
+            } else {
+                self.staged_asks
+                    .lock()
+                    .expect("staged_asks is never poisoned")
+                    .remove(&call);
+            }
+            self.settling
+                .lock()
+                .expect("settling is never poisoned")
+                .retain(|other| match &other.pending {
+                    Pending::Allowed(allowed, _) => *allowed != record,
+                    Pending::Granted(granted, _) => !stored || *granted != record,
+                    _ => true,
+                });
+        }
+    }
+
     /// Settles pending records belonging to this host without marking another turn's staged calls `unknown`.
     pub async fn close_detached(&self) {
         let mut rest =
@@ -346,6 +401,7 @@ impl Host<'_> {
                     self.finish_call(&record, mutating).await;
                     continue;
                 }
+                Pending::Allowed(..) => continue,
                 Pending::Held { command, folder } => {
                     if let Some((id, content)) = scratch_refused
                         && id == s.call.as_str()
@@ -906,7 +962,14 @@ impl Host<'_> {
                 self.staged_asks
                     .lock()
                     .expect("staged_asks is never poisoned")
-                    .insert(ask.call.clone(), record);
+                    .insert(ask.call.clone(), record.clone());
+                self.settling
+                    .lock()
+                    .expect("settling is never poisoned")
+                    .push(Settling {
+                        call: ask.call.clone(),
+                        pending: Pending::Allowed(record, None),
+                    });
                 Verdict::Allow
             }
             Ok(None) => Verdict::Block {
@@ -935,7 +998,7 @@ impl Host<'_> {
             .stage_or_ask(&ask.call, &ask.tool, &args, targets, question, track)
             .await
         {
-            Ok(Staged::Ready(record)) => {
+            Ok(Staged::Ready(record, spent)) => {
                 if track
                     && let Err(error) = self.record_dispatch(&record, CallDispatch::Unknown).await
                 {
@@ -948,10 +1011,16 @@ impl Host<'_> {
                 self.settling
                     .lock()
                     .expect("settling is never poisoned")
-                    .push(Settling {
-                        call: ask.call.clone(),
-                        pending: Pending::Granted(record, track),
-                    });
+                    .extend(
+                        [
+                            Pending::Allowed(record.clone(), spent),
+                            Pending::Granted(record, track),
+                        ]
+                        .map(|pending| Settling {
+                            call: ask.call.clone(),
+                            pending,
+                        }),
+                    );
                 Verdict::Allow
             }
             Ok(Staged::Card) => Verdict::Block {
@@ -1076,7 +1145,7 @@ impl Host<'_> {
         self.scoped(async |tx| {
             for (key, what) in std::iter::once(&exact).chain(&acts) {
                 tx.batch_execute("SAVEPOINT stage_approved").await?;
-                if let Some(answer_id) =
+                if let Some(spent) =
                     crate::talk::approval::take_with_answer(tx, self.conversation, key, what, None)
                         .await?
                 {
@@ -1114,12 +1183,12 @@ impl Host<'_> {
                                 "tool": name,
                                 "call": call,
                                 "grant_key": key,
-                                "answer_id": answer_id,
+                                "answer_id": spent.answer,
                             }),
                         )
                         .await?;
                         tx.batch_execute("RELEASE SAVEPOINT stage_approved").await?;
-                        return Ok(Staged::Ready(record));
+                        return Ok(Staged::Ready(record, Some(spent)));
                     }
                     // Preserve the single-use grant when the call row could not be inserted.
                     tx.batch_execute("ROLLBACK TO SAVEPOINT stage_approved")

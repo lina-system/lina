@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::pin::pin;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
@@ -13,6 +14,7 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
@@ -328,6 +330,8 @@ enum Answer {
         call: String,
         verdict: frame::Verdict,
         note: Option<String>,
+        /// Held until the answer is sent or dropped, for the asks that wait on it (`Conversing::closed_asks`).
+        open: watch::Receiver<()>,
     },
 }
 
@@ -980,11 +984,19 @@ pub async fn run(
                 pending_tool_marks: HashMap::new(),
                 held_tool_marks: Vec::new(),
                 racy_held_tools: Vec::new(),
+                asks: Arc::new(watch::Sender::new(())),
+                closed_asks: Vec::new(),
+                dropped: Vec::new(),
+                told: HashSet::new(),
             };
             let ended = match (c.converse(&host, stop).await, c.repeated.take()) {
                 (Ended::Stopped, Some(failure)) => Ended::Failed(failure),
                 (ended, _) => ended,
             };
+            // A stop also ends what the person allowed in the turn.
+            if !matches!(ended, Ended::Stopped) {
+                host.give_back(|call| !c.told.contains(call)).await;
+            }
             if c.setup.kind == Kind::App {
                 let opening = Words {
                     text: format!("{}\n\n{}", c.setup.notes, c.setup.said.text),
@@ -2367,6 +2379,15 @@ struct Conversing<'a, 's> {
     held_tool_marks: Vec<HeldToolMark>,
     /// Buffered search/open results invalidated before commit; must be discarded or scrubbed.
     racy_held_tools: Vec<RacyHeldTool>,
+    /// Each answer still being made carries this. [`Self::close_asks`] starts another, and an answer that carries one
+    /// closed before is not sent: a new engine counts its `c`/`a` IDs from 1 again. A verdict also holds a receiver.
+    asks: Arc<watch::Sender<()>>,
+    /// The closed ones with a verdict still being made. A new ask waits for them, as each may give a yes back.
+    closed_asks: Vec<Arc<watch::Sender<()>>>,
+    /// Answers no engine was sent, for [`Self::give_back`].
+    dropped: Vec<Answer>,
+    /// The calls whose verdict went to an engine, which may have run them.
+    told: HashSet<String>,
 }
 
 fn now_millis() -> u64 {
@@ -2394,7 +2415,10 @@ impl<'a> Conversing<'a, '_> {
             self.sent_background
                 .extend(self.setup.background_ids.iter().copied());
         }
-        let mut answers: FuturesUnordered<BoxFuture<'_, PendingAnswer>> = FuturesUnordered::new();
+        let mut answers: FuturesUnordered<BoxFuture<'_, (Arc<watch::Sender<()>>, PendingAnswer)>> =
+            FuturesUnordered::new();
+        // Beside `answers`: one of those can hold the lock that this waits for.
+        let mut undoing: FuturesUnordered<BoxFuture<'_, ()>> = FuturesUnordered::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered { count, reopened }) => {
@@ -2407,8 +2431,13 @@ impl<'a> Conversing<'a, '_> {
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
         loop {
+            if !self.dropped.is_empty() {
+                undoing.push(self.give_back(host));
+            }
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
+                    // A stop also ends what the person allowed in the turn.
+                    undoing.clear();
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
                     self.stop_turn(&mut length, &mut course);
                 }
@@ -2421,7 +2450,7 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.end_drafts(DraftEnd::Steered);
                         pending = if reopened { count } else { pending + count };
                         let refused = matches!(length, Length::Refused { .. });
-                        if refused { length = Length::Idle; }
+                        if refused || reopened { length = Length::Idle; }
                         if again.take().is_some() || refused { retries.tried = 0; }
                     }
                     Ok(_) => {}
@@ -2454,7 +2483,15 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((mut answer, heard, digests, stale_world, validated_mark)) = answers.next() => {
+                Some(()) = undoing.next() => {}
+                Some((asked, (mut answer, heard, digests, stale_world, validated_mark))) = answers.next() => {
+                    // What a late answer read is for an engine that is gone. Only the person's words it heard still count.
+                    let late = !Arc::ptr_eq(&asked, &self.asks);
+                    let (digests, stale_world, validated_mark) = if late {
+                        (Ok(None), Ok(false), None)
+                    } else {
+                        (digests, stale_world, validated_mark)
+                    };
                     // All store checks (steers, World slot, tool digests, and final forget_mark
                     // for search/open) completed inside the answer future so no DB await occurs
                     // between the final freshness validation and `deliver`.
@@ -2510,7 +2547,11 @@ impl<'a> Conversing<'a, '_> {
                                 .insert(call_id, (id.clone(), mark, gated));
                         }
                     }
-                    self.deliver(answer, &mut length);
+                    if !late {
+                        self.deliver(answer, &mut length);
+                    } else if course == Course::Running {
+                        self.dropped.push(answer);
+                    }
                     if held_waiting_for_answers && answers.is_empty() {
                         held_waiting_for_answers = false;
                         match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
@@ -2592,18 +2633,22 @@ impl<'a> Conversing<'a, '_> {
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
+                        let (earlier, open) = (self.closed_asks.clone(), self.asks.subscribe());
                         match gate {
                             Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                                for asks in earlier {
+                                    asks.closed().await;
+                                }
                                 let verdict = match refused {
                                     Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                     None if hosted => frame::Verdict::Allow,
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note }
+                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note, open }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -2740,6 +2785,7 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     Some(Report::Event(Event::Settled { says, outcome })) => {
+                        self.close_asks(&mut length);
                         self.stream.end_drafts(DraftEnd::Discarded);
                         pending = pending.saturating_sub(says);
                         if matches!(length, Length::Holding | Length::Long) { length = Length::Idle; }
@@ -2897,6 +2943,37 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
+    /// No engine reads an answer to an ask made so far: it settled over them, or it was ended. What a summary kept of them
+    /// was never sent, so a call it had allowed did not start.
+    fn close_asks(&mut self, length: &mut Length<'_>) {
+        let closed = mem::replace(&mut self.asks, Arc::new(watch::Sender::new(())));
+        self.closed_asks.push(closed);
+        self.closed_asks.retain(|asks| asks.receiver_count() > 0);
+        if let Length::Covering { kept, .. } = length {
+            self.dropped.append(kept);
+        }
+    }
+
+    /// Undoes what the dropped answers had allowed. They hold up the new asks until that is stored.
+    fn give_back<'h>(&mut self, host: &'h Host<'h>) -> BoxFuture<'h, ()> {
+        let dropped = mem::take(&mut self.dropped);
+        let unsent: HashSet<String> = dropped
+            .iter()
+            .filter_map(|answer| match answer {
+                Answer::Verdict {
+                    call,
+                    verdict: frame::Verdict::Allow,
+                    ..
+                } if !self.told.contains(call) => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        Box::pin(async move {
+            host.give_back(|call| unsent.contains(call)).await;
+            drop(dropped);
+        })
+    }
+
     fn stop_turn(&mut self, length: &mut Length<'_>, course: &mut Course) {
         if let Length::Covering { kept, .. } = mem::replace(length, Length::Idle) {
             self.flush_kept(kept);
@@ -3020,10 +3097,11 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_answer(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'a, PendingAnswer>>,
+        answers: &mut FuturesUnordered<BoxFuture<'a, (Arc<watch::Sender<()>>, PendingAnswer)>>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
+        let asked = Arc::clone(&self.asks);
         if matches!(length, Length::Long) && self.setup.kind == Kind::Goal {
             self.handle.hold();
             *length = Length::Holding;
@@ -3043,13 +3121,13 @@ impl<'a> Conversing<'a, '_> {
             let digests = load_tool_digests_and_mark(&services.store, turn)
                 .await
                 .map(Some);
-            (answer, heard, digests, stale_world, None)
+            (asked, (answer, heard, digests, stale_world, None))
         }));
     }
 
     fn push_revalidated_answer<'h>(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'h, PendingAnswer>>,
+        answers: &mut FuturesUnordered<BoxFuture<'h, (Arc<watch::Sender<()>>, PendingAnswer)>>,
         length: &mut Length<'a>,
         host: &'h Host<'h>,
         call: frame::Call,
@@ -3070,7 +3148,8 @@ impl<'a> Conversing<'a, '_> {
         let tz = (self.setup.kind == Kind::Goal).then(|| self.setup.timezone.clone());
         let world_recheck = self.world_recheck();
         let (services, turn) = (self.services, self.turn);
-        answers.push(Box::pin(async move {
+        let asked = Arc::clone(&self.asks);
+        let answer = async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
                 let answer = Answer::Result {
                     hold: true,
@@ -3143,7 +3222,8 @@ impl<'a> Conversing<'a, '_> {
                 note,
             };
             (answer, heard, Ok(last_digests), last_stale_world, None)
-        }));
+        };
+        answers.push(Box::pin(async move { (asked, answer.await) }));
     }
 
     async fn reopen(
@@ -3204,6 +3284,7 @@ impl<'a> Conversing<'a, '_> {
                 call,
                 verdict,
                 note,
+                open,
             } => {
                 if hard_hold {
                     self.handle.hold_now();
@@ -3213,6 +3294,8 @@ impl<'a> Conversing<'a, '_> {
                 self.stream
                     .verdict(&call, matches!(verdict, frame::Verdict::Allow));
                 self.handle.verdict(id, verdict, note);
+                self.told.insert(call);
+                drop(open);
             }
         }
     }
@@ -3681,8 +3764,14 @@ impl<'a> Conversing<'a, '_> {
                 self.steered.push(words);
                 pending.push(steer);
             }
-            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs.
-            if should_defer_world_reopen(answers_in_flight, matches!(*length, Length::Holding)) {
+            // Never replace the runtime while tool/approval futures still hold its `c`/`a` IDs, or before it has read the
+            // result of a call that ran.
+            let unread = matches!(&*length, Length::Covering { kept, .. }
+                if kept.iter().any(|a| matches!(a, Answer::Result { .. })));
+            if should_defer_world_reopen(
+                answers_in_flight || unread,
+                matches!(*length, Length::Holding),
+            ) {
                 for steer in pending {
                     steer.steered(self.turn.conversation);
                 }
@@ -3706,6 +3795,7 @@ impl<'a> Conversing<'a, '_> {
                 }
             }
             self.discard_held_attempt();
+            self.close_asks(length);
             let count = self.resume(tools, false).await;
             for steer in pending {
                 steer.steered(self.turn.conversation);
