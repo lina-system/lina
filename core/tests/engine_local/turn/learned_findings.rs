@@ -1116,9 +1116,9 @@ async fn store_result(c: &TurnCtx, call: &str, tool: &str, result: &str) {
         .unwrap();
 }
 
-/// Four findings rest on the same three messages, and one of the messages is forgotten. All of them stay. The one that
+/// Five findings rest on the same three messages, and one of the messages is forgotten. All of them stay. The one that
 /// quotes the message leaves earlier results. So does a later version that no longer cites it but kept a quoting title
-/// or repeats its words (lina#2505).
+/// or repeats its words. No version keeps the words, and a new search shows what is left (lina#2505).
 #[tokio::test]
 async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it_quotes_the_forgotten_text()
  {
@@ -1127,6 +1127,8 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
     const STANDS: &str = "Recount the pantry jars every week.";
     const TITLE: &str = "Pantry shelf QX88214";
     const REFINED: &str = "Check QX88214 twice a month.";
+    const PARTIAL: &str = "Pantry shelf QX88214 by hand";
+    const LEFT: &str = "Pantry jars are counted by hand.";
     let c = TurnCtx::with_env(
         "learned_forget_quote",
         &[],
@@ -1170,6 +1172,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             for (key, summary) in [("pantry-quotes", QUOTES), ("pantry-stands", STANDS)] {
                 let passages = json!([
                     {"id": "summary", "field": "summary", "text": summary, "by": "review", "span_ids": [sp1, sp2]},
+                    {"id": "step:1", "field": "step", "text": "Note the count.", "by": "review", "span_ids": [sp1, sp2]},
                     {"id": "limit:1", "field": "limit", "text": "Pantry only.", "by": "review", "span_ids": [sp3]}
                 ]);
                 let id: Uuid = tx
@@ -1199,24 +1202,29 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
                 learn::EditOutcome::Edited { version: 2 }
             );
             ids.push(titled);
-            // The review saw the old summary and repeats it, but cites only the other two messages.
-            let mut refined = None;
-            for (spans, base) in [(vec![sp3], None), (vec![sp1, sp2], Some(1))] {
-                let passages = json!([
-                    {"id": "summary", "field": "summary", "text": REFINED, "by": "review", "span_ids": spans},
-                    {"id": "step:1", "field": "step", "text": "Write it down.", "by": "review", "span_ids": [sp1, sp2]}
-                ]);
-                let row = tx
-                    .query_one(
-                        "SELECT finding_id, version FROM memory.save_finding('pantry-refined', NULL, 'Pantry month', $1, $2)",
-                        &[&passages, &base],
-                    )
-                    .await?;
-                refined = Some((row.get::<_, Uuid>(0), row.get::<_, i32>(1)));
+            // The review saw the old text and repeats it, but cites only the other two messages.
+            for (key, title, summary, step) in [
+                ("pantry-refined", "Pantry month", REFINED, "Write it down."),
+                ("shelf-qx88214", PARTIAL, LEFT, "Start at QX88214."),
+            ] {
+                let mut saved = None;
+                for (spans, base) in [(vec![sp3], None), (vec![sp1, sp2], Some(1))] {
+                    let passages = json!([
+                        {"id": "summary", "field": "summary", "text": summary, "by": "review", "span_ids": spans},
+                        {"id": "step:1", "field": "step", "text": step, "by": "review", "span_ids": [sp1, sp2]}
+                    ]);
+                    let row = tx
+                        .query_one(
+                            "SELECT finding_id, version FROM memory.save_finding($1, NULL, $2, $3, $4)",
+                            &[&key, &title, &passages, &base],
+                        )
+                        .await?;
+                    saved = Some((row.get::<_, Uuid>(0), row.get::<_, i32>(1)));
+                }
+                let (id, version) = saved.unwrap();
+                assert_eq!(version, 2);
+                ids.push(id);
             }
-            let (refined, version) = refined.unwrap();
-            assert_eq!(version, 2);
-            ids.push(refined);
             Ok(ids)
         })
         .await
@@ -1228,6 +1236,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("open", "q_stands"),
         ("open", "q_title"),
         ("open", "q_refined"),
+        ("open", "q_partial"),
     ];
     c.stand_in.next(&[
         tool_call("q_search", "search", json!({"query": "Pantry"})),
@@ -1251,6 +1260,11 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             "open",
             json!({"ref": format!("finding:{}@v2", findings[3])}),
         ),
+        tool_call(
+            "q_partial",
+            "open",
+            json!({"ref": format!("finding:{}@v2", findings[4])}),
+        ),
         answer_frame("a1", Some(1), "Read."),
     ]);
     c.post("Run a routine greeting.").await;
@@ -1261,6 +1275,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             (STANDS, "q_stands"),
             (TITLE, "q_title"),
             (REFINED, "q_refined"),
+            (PARTIAL, "q_partial"),
         ] {
             assert_eq!(
                 result.contains(text),
@@ -1287,7 +1302,36 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             &[&findings],
         )
         .await;
-    assert_eq!(active, 4, "two sources are enough to keep a finding");
+    assert_eq!(active, 5, "two sources are enough to keep a finding");
+    let holding: i64 = c
+        .scalar(
+            "SELECT (SELECT count(*) FROM memory.finding_versions AS v WHERE to_jsonb(v)::text ~* 'qx88214')
+                + (SELECT count(*) FROM memory.findings WHERE finding_key ~* 'qx88214')",
+            &[],
+        )
+        .await;
+    assert_eq!(holding, 0, "a finding still holds the forgotten words");
+    c.stand_in.next(&[
+        tool_call("q_again", "search", json!({"query": "Pantry"})),
+        tool_call("q_code", "search", json!({"query": "QX88214"})),
+        tool_call(
+            "q_left",
+            "open",
+            json!({"ref": format!("finding:{}@v2", findings[4])}),
+        ),
+        answer_frame("a3", Some(3), "Read."),
+    ]);
+    c.post("Run a routine greeting.").await;
+    for call in ["q_again", "q_code", "q_left"] {
+        let shown = c.answer(call)["text"].as_str().unwrap().to_owned();
+        assert!(
+            !shown
+                .replace("\"query\":\"QX88214\"", "")
+                .contains("QX88214"),
+            "{call}: {shown}"
+        );
+        assert_eq!(shown.contains(LEFT), call != "q_code", "{call}: {shown}");
+    }
     for (_, call) in results {
         let stored: String = c
             .scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])

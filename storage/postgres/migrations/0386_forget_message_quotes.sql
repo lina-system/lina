@@ -727,14 +727,21 @@ CREATE FUNCTION memory.quotes(body text, passage text) RETURNS boolean
 $$;
 REVOKE ALL ON FUNCTION memory.quotes(text, text) FROM PUBLIC;
 
--- Before the passage is gone: a finding that quotes it leaves earlier results, also when it keeps enough other sources.
--- Every version is compared: a later one can repeat the words, or keep the title, without citing the passage itself.
+-- Before the passage is gone: a finding that quotes it leaves earlier results and loses the quoting text, also when it
+-- keeps enough other sources. Every version is compared: a later one can repeat the words without citing the passage.
+-- A quoting title becomes the start of the summary. A version left without a summary is withdrawn; the finding is not,
+-- unless memory.withdraw_finding_spans then counts too few sources. Links to the deleted source stay for that trigger.
 CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     passage text;
     gone_span bigint;
-    refs text[];
+    cited uuid[];
+    quoting memory.finding_versions%ROWTYPE;
+    kept jsonb;
+    fields record;
+    clean_title text;
+    refs text[] := '{}';
 BEGIN
     IF TG_TABLE_NAME = 'sources' THEN
         passage := OLD.body;
@@ -744,16 +751,50 @@ BEGIN
         SELECT substr(s.body, OLD.start_char + 1, OLD.end_char - OLD.start_char) INTO passage
         FROM memory.sources AS s WHERE s.source_id = OLD.source_id;
     END IF;
-    SELECT array_agg(DISTINCT 'finding:' || v.finding_id || '@v' || v.version) INTO refs
-    FROM (SELECT DISTINCT fvs.finding_id
-          FROM memory.finding_version_spans AS fvs
-          WHERE fvs.source_id = OLD.source_id AND (gone_span IS NULL OR fvs.span_id = gone_span)) AS cited
-    JOIN memory.finding_versions AS v USING (finding_id)
-    WHERE memory.quotes(
-            concat_ws(' ', v.title, v.summary, v.when_applies, array_to_string(v.steps, ' '),
-                array_to_string(v.checks, ' '), array_to_string(v.limits, ' '), v.rationale),
-            passage);
-    IF refs IS NOT NULL THEN
+    IF passage IS NULL THEN
+        RETURN OLD;
+    END IF;
+    SELECT array_agg(DISTINCT fvs.finding_id) INTO cited
+    FROM memory.finding_version_spans AS fvs
+    WHERE fvs.source_id = OLD.source_id AND (gone_span IS NULL OR fvs.span_id = gone_span);
+
+    FOR quoting IN
+        SELECT v.* FROM memory.finding_versions AS v
+        WHERE v.finding_id = ANY(cited)
+            AND memory.quotes(
+                concat_ws(' ', v.title, v.summary, v.when_applies, array_to_string(v.steps, ' '),
+                    array_to_string(v.checks, ' '), array_to_string(v.limits, ' '), v.rationale),
+                passage)
+        ORDER BY v.finding_id, v.version
+    LOOP
+        refs := refs || ('finding:' || quoting.finding_id || '@v' || quoting.version);
+        SELECT coalesce(jsonb_agg(item ORDER BY pos), '[]') INTO kept
+        FROM jsonb_array_elements(quoting.passages) WITH ORDINALITY AS p(item, pos)
+        WHERE NOT memory.quotes(coalesce(item->>'text', ''), passage);
+        SELECT * INTO fields FROM memory.rebuild_finding_fields(kept);
+        clean_title := CASE WHEN memory.quotes(quoting.title, passage) THEN left(fields.summary, 80) ELSE quoting.title END;
+        UPDATE memory.finding_versions
+        SET passages = kept, title = clean_title, summary = fields.summary, when_applies = fields.when_applies,
+            steps = fields.steps, checks = fields.checks, limits = fields.limits, rationale = fields.rationale,
+            withdrawn_at = CASE WHEN btrim(clean_title) = '' OR btrim(fields.summary) = ''
+                THEN coalesce(withdrawn_at, now()) ELSE withdrawn_at END
+        WHERE finding_id = quoting.finding_id AND version = quoting.version;
+        DELETE FROM memory.finding_version_spans AS fvs
+        WHERE fvs.finding_id = quoting.finding_id AND fvs.version = quoting.version
+            AND fvs.source_id <> OLD.source_id
+            AND fvs.passage_key <> ALL (ARRAY(SELECT coalesce(item->>'id', '') FROM jsonb_array_elements(kept) AS item));
+        UPDATE learning.reviews
+        SET status = 'deferred', reason_code = 'evidence_withdrawn', rationale = '', finding = NULL
+        WHERE (review_id = quoting.review_id
+                OR (finding->>'finding_id' = quoting.finding_id::text AND finding->>'version' = quoting.version::text))
+            AND memory.quotes(concat_ws(' ', rationale, finding::text), passage);
+    END LOOP;
+    UPDATE memory.finding_versions SET previous_summary = NULL
+    WHERE finding_id = ANY(cited) AND memory.quotes(previous_summary, passage);
+    UPDATE memory.findings SET finding_key = 'withdrawn:' || finding_id, updated_at = now()
+    WHERE finding_id = ANY(cited) AND memory.quotes(finding_key, passage);
+
+    IF cardinality(refs) > 0 THEN
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
             p_gone_refs => refs);
     END IF;
