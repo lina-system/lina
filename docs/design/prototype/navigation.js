@@ -2,6 +2,7 @@ const host = $('#app'),
   stack = [],
   scrollAreas = ['main', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
 let current,
+  shown = null, // the conversation on screen
   depth = 0,
   drag = null,
   under = null
@@ -46,6 +47,7 @@ function parse(route) {
   return { page: p, id, key, sub, pick, route: pick ? base + '/' + pick : base }
 }
 function capture() {
+  if (shown) readingPlace.save(shown, host.querySelector('main'))
   const scroll = {}
   for (const s of scrollAreas) {
     const el = host.querySelector(s)
@@ -56,8 +58,16 @@ function capture() {
 function reference(key) {
   return { ...item(key), ...capture(), route: current.page === 'world' ? current.route : key }
 }
+// A conversation returns to its own reading place, not to the offset its visit had.
+function placeScroll(root, key, scroll = {}) {
+  for (const [s, [x, y]] of Object.entries(scroll)) root.querySelector(s)?.scrollTo(x, y)
+  if (key) readingPlace.restore(key, root.querySelector('main'))
+}
 function draw(route, state = {}) {
+  const key = conversationKey(route),
+    redrawn = route === current && key === shown
   current = route
+  shown = key
   compare = state.compare ?? null
   calculator = !!state.calculator
   more = state.more || ''
@@ -70,7 +80,7 @@ function draw(route, state = {}) {
     } catch {}
   goalSidebar.mount()
   document.title = 'LINA · ' + ($('h1')?.textContent || '메뉴')
-  for (const [s, [x, y]] of Object.entries(state.scroll || {})) host.querySelector(s)?.scrollTo(x, y)
+  placeScroll(host, key, state.scroll)
   const main = $('main'),
     bar = $('header.large'),
     big = $('.big')
@@ -89,12 +99,8 @@ function draw(route, state = {}) {
     el?.scrollIntoView({ block: 'center' })
     el?.classList.add('highlight')
     target = null
-  } else if (
-    !state.scroll?.main &&
-    (route.sub === 'comments' || (page === 'talk' && !route.sub && messages[agent].length))
-  )
-    main.scrollTop = main.scrollHeight
-  if (route.page === 'goal' && !state.scroll?.main) goalTalk.restore(route.id, main)
+  } else if (redrawn) main.scrollTop = state.scroll.main[1]
+  else if (!state.scroll?.main && route.sub === 'comments') main.scrollTop = main.scrollHeight
   if (state.title) {
     const anchor = host
       .querySelector(`[data-item="${state.key}"]`)
@@ -167,7 +173,6 @@ function go(path, state = {}, { replace = false } = {}) {
   const route = parse(path)
   if (current.route === route.route) return
   const prev = capture()
-  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   stack[depth] = { route: current, ...prev }
   const up = stack.slice(0, depth).findLastIndex((s) => s.route.route === route.route)
   if (up >= 0) {
@@ -196,7 +201,6 @@ function back() {
 function sync() {
   const route = parse(location.hash.slice(1))
   if (history.state?.depth === depth && current.route === route.route) return
-  if (current.page === 'goal') goalTalk.rememberPosition(current.id, $('main'))
   drag = null
   $('#share').close()
   stack[depth] = { route: current, ...capture() }
@@ -253,7 +257,7 @@ function previewBack() {
   agent = oldAgent
   ;({ compare, calculator, more, picker, repeatRun } = now)
   under.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
-  for (const [s, [x, y]] of Object.entries(prev.scroll || {})) under.querySelector(s)?.scrollTo(x, y)
+  placeScroll(under, conversationKey(prev.route), prev.scroll)
   if (under.querySelector('main').scrollTop > 48)
     under.querySelector('header')?.style.setProperty('--small', 1)
   host.style.transition = 'none'

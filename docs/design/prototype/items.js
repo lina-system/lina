@@ -151,6 +151,7 @@ function shareWith(a) {
   const ref = sharing
   thread(ref.key).shares++
   messages[a].push({ card: cards.push(ref) - 1 }, { incoming: true, text: ref.answer })
+  readingPlace.drop('agent:' + a)
   // On a phone the share page gives way to the conversation, so Back returns to the item.
   talk(a, null, { replace: current.sub === 'share' })
 }

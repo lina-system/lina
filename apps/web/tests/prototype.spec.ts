@@ -57,6 +57,121 @@ test("goal threads keep history and drafts separate from one-shot chat targets",
   await expect(page.locator("#app .gt-new .mine")).toHaveText(["첫차는 몇 시야?", "마지막 문단"]);
 });
 
+test("each ordinary chat and goal reopens at its own reading place with its own draft", async ({ page }) => {
+  const phone = (page.viewportSize()?.width ?? 0) <= 900;
+  const main = page.locator("#app main");
+  const settled = async (hash: string) => {
+    await expect(page).toHaveURL(origin + hash);
+    await expect(page.locator(".layer")).toHaveCount(0);
+  };
+  const place = (selector = "#app main") =>
+    page.locator(selector).evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      const first = [...el.querySelectorAll(".mine")].find((row) => row.getBoundingClientRect().bottom > top)!;
+      return { text: first.textContent, offset: first.getBoundingClientRect().top - top };
+    });
+  const chat = { hash: "#talk/0", row: page.locator('[data-do="talk:0"].g-chat'), field: page.getByRole("textbox", { name: "리나에게 메시지" }), send: "보내기", draft: "일반 초안", count: 18, up: 160 };
+  const parent = { hash: "#goal/0", row: page.locator('[data-g="show:0"]'), field: input(page, "겨울 바다 특집 발행"), send: "겨울 바다 특집 발행에 보내기", draft: "특집 초안", count: 10, up: 230 };
+  const child = { hash: "#goal/1", row: page.locator('[data-g="show:1"]'), field: input(page, "겨울호 원고 교정"), send: "겨울호 원고 교정에 보내기", draft: "교정 초안", count: 10, up: 300 };
+  type Talk = typeof chat;
+  const places = new Map<Talk, Awaited<ReturnType<typeof place>>>();
+  const fromList = async (talk: Talk) => {
+    if (phone) {
+      await button(page, "뒤로").click();
+      await settled("#home");
+    }
+    await talk.row.click();
+    await settled(talk.hash);
+  };
+  const same = async (talk: Talk) => {
+    await expect(talk.field).toHaveValue(talk.draft);
+    const now = await place(), kept = places.get(talk)!;
+    expect(now.text).toBe(kept.text);
+    expect(Math.abs(now.offset - kept.offset)).toBeLessThanOrEqual(1);
+  };
+
+  await page.goto(origin + "#goal/1");
+  for (const talk of [chat, parent, child]) {
+    await fromList(talk);
+    for (let i = 1; i <= talk.count; i++) {
+      await talk.field.fill(talk.draft + " " + i);
+      await button(page, talk.send).click();
+    }
+    await talk.field.fill(talk.draft);
+    // The waiting list sits above the messages and folds on the next visit; the place must not move with it.
+    if (talk === chat) await page.locator('#app [data-do="wait"]').dispatchEvent("click");
+    await main.evaluate((el, up) => (el.scrollTop = el.scrollHeight - el.clientHeight - up), talk.up);
+    places.set(talk, await place());
+    expect(places.get(talk)!.text).toContain(talk.draft);
+  }
+
+  for (const talk of [chat, parent, child]) {
+    await fromList(talk);
+    await same(talk);
+  }
+  // The goal header leads to the ordinary chat.
+  for (const goal of [child, parent]) {
+    await fromList(goal);
+    await button(page, "리나 일반 대화").click();
+    await settled(chat.hash);
+    await same(chat);
+  }
+
+  // Back from a page above each conversation.
+  await button(page, "파일 추가").click();
+  await settled("#talk/0/attach");
+  await page.goBack();
+  await settled(chat.hash);
+  await same(chat);
+  for (const goal of [parent, child]) {
+    await fromList(goal);
+    // A plain click would scroll the file into view first and move the place.
+    await page.locator("#app .fileCard").first().dispatchEvent("click");
+    await expect(page).toHaveURL(/#desk\/\d+$/);
+    await expect(page.locator(".layer")).toHaveCount(0);
+    await page.goBack();
+    await settled(goal.hash);
+    await same(goal);
+  }
+  await fromList(chat);
+  if (phone) {
+    await button(page, "파일 추가").click();
+    await settled("#talk/0/attach");
+    await page.mouse.move(5, 400);
+    await page.mouse.down();
+    await page.mouse.move(225, 400, { steps: 12 });
+    // The page under the finger already stands where the chat will open.
+    const under = await place(".layer main");
+    expect(under.text).toBe(places.get(chat)!.text);
+    expect(Math.abs(under.offset - places.get(chat)!.offset)).toBeLessThanOrEqual(1);
+    await page.mouse.up();
+    await settled(chat.hash);
+    await same(chat);
+  }
+
+  // A link to a task wins over the saved place.
+  const task = page.locator("#app #task0");
+  await expect(task).not.toBeInViewport();
+  if (phone) {
+    await button(page, "뒤로").click();
+    await settled("#home");
+    await button(page, "메뉴").click();
+    await settled("#menu");
+  }
+  await button(page, "검색").click();
+  await settled("#search");
+  await page.locator("#search").fill("교정본 읽기");
+  await page.locator("#found").getByRole("button", { name: "교정본 읽기" }).click();
+  await settled(chat.hash);
+  await expect(task).toHaveClass(/highlight/);
+  await expect(task).toBeInViewport({ ratio: 1 });
+  await expect(chat.field).toHaveValue(chat.draft);
+  // Sending goes to the newest message.
+  await button(page, chat.send).click();
+  await expect(main.locator(".mine").last()).toHaveText(chat.draft);
+  await expect(main.locator(".mine").last()).toBeInViewport({ ratio: 1 });
+});
+
 test("desktop keeps the goal list through agent switches; only the menu fold hides it", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#goal/1");
