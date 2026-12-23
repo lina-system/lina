@@ -279,7 +279,7 @@ async fn said(
     // The limit admits every message the contract allows, with its images and files at the most `input::MAX_BYTES`
     // allows, so a body over it is too large whatever its parts.
     let body = body.map_err(|_| too_large())?;
-    let Json(request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
+    let Json(mut request) = Json::<TalkRequest>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_talk_body",
             "the body is {\"parts\": [...]} with an optional \"after_this\" and an optional \"id\", a UUID; each part has a \"type\" of text, image, \
