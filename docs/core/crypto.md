@@ -65,7 +65,7 @@ Numbers are big endian. Each seal makes a new random data key and new nonces.
 
 The body's AAD leaves out the key id and epoch. A rotation can therefore replace the header and leave the body's nonce, ciphertext and tag as they are.
 
-**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use. If another key becomes the current one meanwhile, the rotation fails and leaves the rest to the newer one. The store has to check that in one step with each replaced header and with the retirement.
+**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use. If another key becomes the current one meanwhile, the rotation fails and leaves the rest to the newer one. The store has to check that in one step with each replaced header and with the retirement. If an envelope under an older key turns up after the last search, the rotation fails too and retires nothing. A rotation covers only envelopes wrapped by the keys it replaces, so not a root key sealed under its recovery key.
 
 What it does not do:
 

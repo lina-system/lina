@@ -49,6 +49,8 @@ pub enum Error {
     Encrypt,
     #[error("another key became the current one during the rotation")]
     Overtaken,
+    #[error("an envelope still needs an older key")]
+    StillNeeded,
 }
 
 /// Which key-encryption key wrapped a data key. It stands readable in the header.
@@ -176,7 +178,8 @@ pub struct Behind {
     pub envelope: Vec<u8>,
 }
 
-/// The envelopes and keys of one owner. What a method did is durable when it returns, and each can be repeated.
+/// The keys of one owner that a rotation replaces, and the live envelopes they wrap. An envelope wrapped by a key of another
+/// kind is not one of them: a root key sealed under its recovery key stays out of `behind` and `retire_others`. What a method did is durable when it returns, and each can be repeated.
 pub trait Rotating: Keys + Sync {
     type Error: From<Error> + Send;
 
@@ -211,6 +214,9 @@ pub async fn rotate<R: Rotating>(store: &R, owner: &[u8], to: KeyName) -> Result
         if behind.is_empty() {
             if store.retire_others(to).await? {
                 return Ok(());
+            }
+            if store.current()?.name == to {
+                return Err(Error::StillNeeded.into());
             }
             break;
         }
@@ -641,6 +647,8 @@ mod tests {
         steps: Mutex<usize>,
         /// The steps before which another rotation, to key 3, moves everything and retires the rest.
         other: Option<(usize, usize)>,
+        /// The step before which an envelope under key 1 appears.
+        late: Option<usize>,
     }
 
     impl Vault {
@@ -657,6 +665,7 @@ mod tests {
                 stop: Mutex::new(None),
                 steps: Mutex::new(0),
                 other: None,
+                late: None,
             }
         }
 
@@ -666,6 +675,10 @@ mod tests {
                 *steps += 1;
                 *steps - 1
             };
+            if self.late == Some(at) {
+                let sealed = seal(&ring(&[1]), place(b"d"), BODY).unwrap();
+                self.disk.lock().unwrap().rows.insert(b"d".to_vec(), sealed);
+            }
             if let Some((moves, retires)) = self.other {
                 let mut disk = self.disk.lock().unwrap();
                 if at == moves {
@@ -815,6 +828,18 @@ mod tests {
                 vault.assert_only(3);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn an_envelope_that_appears_after_the_last_search_keeps_the_older_key() {
+        let mut vault = Vault::new();
+        vault.late = Some(7);
+        let ended = rotate(&vault, OWNER, name(2)).await;
+        assert_eq!(ended, Err(Ended::Envelope(Error::StillNeeded)));
+        assert_eq!(vault.disk.lock().unwrap().keys, [2, 1]);
+        vault.assert_readable();
+        rotate(&vault, OWNER, name(2)).await.unwrap();
+        vault.assert_only(2);
     }
 
     #[tokio::test]
