@@ -2,6 +2,10 @@ use super::{Policy, Presence, Signal, any_running, mac_signal};
 use std::ffi::c_void;
 use std::process::{Command, ExitCode};
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Whether the last audio reading failed, so that a Mac that stays closed says why once, not on every poll.
+static UNREADABLE: AtomicBool = AtomicBool::new(false);
 
 fn output(program: &str, args: &[&str]) -> Option<String> {
     let result = Command::new(program).args(args).output().ok()?;
@@ -24,9 +28,13 @@ pub(super) fn sample(policy: &mut Policy) -> Option<Signal> {
         .is_some_and(|h| std::path::Path::new(&h).join("lina-server").is_dir());
     let presence = shared.then(|| {
         policy.role_mib = policy.role_mib.saturating_add(2048);
+        let recording = recording();
+        if !UNREADABLE.swap(recording.is_none(), Ordering::Relaxed) && recording.is_none() {
+            eprintln!("lina-node: cannot read the audio input state; no new work until it can");
+        }
         Presence {
             idle_seconds: idle_seconds(),
-            recording: recording(),
+            recording,
         }
     });
     mac_signal(level, presence)

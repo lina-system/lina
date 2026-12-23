@@ -253,6 +253,8 @@ mod tests {
             let typing = mac_signal(level, seen(Some(0), None));
             assert!(matches!(typing, Some(Signal::Severe)));
         }
+        let critical = mac_signal(4, seen(None, None));
+        assert!(matches!(critical, Some(Signal::Severe)));
         let free = mac_signal(1, seen(Some(90), Some(false)));
         assert!(matches!(free, Some(Signal::Clear)));
     }
