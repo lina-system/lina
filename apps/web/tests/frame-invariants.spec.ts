@@ -180,13 +180,17 @@ test("a current timeline has no new-post prompt", async ({ page }) => {
   expect(await page.getByText("새 글", { exact: true }).count()).toBe(0);
 });
 
-test("Desk filter shares the search button shape and height", async ({ page }) => {
+test("Desk filter shares the search button's height on a phone and the search field's middle in a window", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const search = page.locator(".desk-search-form button[type=submit]");
   const filter = page.locator(".desk-filter-toggle");
   await expect(search).toBeVisible();
   await expect(filter).toHaveClass(/\bsettings-save\b/);
-  expect((await filter.boundingBox())!.height).toBe((await search.boundingBox())!.height);
+  const box = (await filter.boundingBox())!;
+  if (page.viewportSize()!.width < 900) return expect(box.height).toBe((await search.boundingBox())!.height);
+  const field = (await page.locator(".desk-search input").boundingBox())!;
+  expect(box.y + box.height / 2).toBeCloseTo(field.y + field.height / 2, 0);
+  expect(box.x).toBeGreaterThan(field.x + field.width);
 });
 
 test("Settings and Nodes retain Me’s visible rail indicator and Desk has the same destinations", async ({ page }) => {
@@ -208,12 +212,13 @@ test("Settings and Nodes retain Me’s visible rail indicator and Desk has the s
 });
 
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
+  const phone = page.viewportSize()!.width < 900;
   await gotoSynthetic(page, "#/desk");
   const title = page.getByTestId("screen-title");
   await expect(title).toHaveText("데스크");
   await expect(title).toHaveCSS("font-size", "23px");
   await expect(page.locator(".desk-search input")).toBeVisible();
-  await expect(page.locator(".desk-search + .desk-recent .canon-ref").first()).toBeVisible();
+  await expect(page.locator(`.desk-search + .desk-recent ${phone ? ".canon-ref" : ".desk-card"}`).first()).toBeVisible();
   const columns = page.locator(".desk-recent + .desk-scroll .desk-columns");
   await expect(columns.getByRole("button")).toHaveCount(5);
   await expect(columns).toHaveCSS("border-top-width", "1px");
@@ -226,7 +231,7 @@ test("Desk opens with a large title, search, recent cards and sortable columns b
   const [value] = await selects.first().selectOption({ index: 1 });
   await toggle.press("Space");
   await expect(selects).toHaveCount(0);
-  await expect(toggle).toContainText("(1)");
+  await expect(toggle).toContainText(phone ? "(1)" : "1");
   await toggle.click();
   await expect(selects.first()).toHaveValue(value);
 });

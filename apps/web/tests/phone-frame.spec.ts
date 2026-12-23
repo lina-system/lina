@@ -13,7 +13,7 @@ test("page headers follow the content column and share a surface", async ({ page
       ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
-      ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
+      ["desk/inbox/quote.pdf", width >= 900 ? ".desk-files" : ".file-path"],
     ]) {
       await gotoSynthetic(page, `#/${route}`, `&chats=demo&todos=prepared&width=${width}`);
       const body = page.locator(content).first(), header = page.locator(".toolbar, .navbar").first();
@@ -528,7 +528,7 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
     await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
     await open("desk/inbox/quote.pdf");
-    await gap(head, phone ? "@.file-path" : ".desk-search input", "control-gap");
+    await gap(head, phone ? "@.file-path" : ".desk-files", "control-gap");
     await serveCore(page);
     for (const view of ["articles", "timeline"]) {
       await page.goto(`/app/#/feed?view=${view}`);

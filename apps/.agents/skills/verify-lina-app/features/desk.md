@@ -15,8 +15,12 @@ Find a file in the Desk and follow it to the work that produced it. A direct lin
 - A direct link opens the folders that contain the file. Closing the preview leaves those folders open.
 - Search finds file names, file contents and Brain pages. Each result includes its repository and path.
 - The file list: a head of sort words with no fill, then one row per file with its name, who changed it (a face and the name), the date, the size and the kind; a Desk 660 px wide or less folds each row into two lines.
+- In a window the four newest files stand above the list as cards with a picture of their kind, and a folder row says how many folders and files it holds. Opening a folder replaces the cards with the way to it; each step leads back. A filter lists the matching files under the folder each stands in.
+- In a window `파일 올리기` puts one file in the inbox. A name already there is refused with `같은 이름의 파일 있음`, and nothing is replaced.
+- In a window an open file or tool leaves the Desk a 340 px column: the file tree and the tools, with search and the filter as buttons beside the title. The file fills the rest under one bar: its folders, name, size and kind, then its actions, with `닫기` last. Closing it returns to the list at the same place.
 - A file shows its folders above its name and, after its size and kind, `초안` or `최종본`. Under `연결` it lists its related work, runs and citing Brain pages, one row each. It links to tools that can read it and checks access again when opening a tool.
-- A file with a history shows every version as a button, oldest first, the newest reading `vN 현재`, and a line naming the one shown (its number, who saved it, when). An earlier version opens a compare with the newest: a count of lines added and removed, then the lines with `+` or `-`. The actions under it are `vN 복원` (it restores as a new version) and `비교 닫기`, and a download for each of the two versions; with no compare open they are `편집` or `새 버전 올리기`, `최종 승인` on a draft, and `vN 받기`.
+- In a window 1200 px or wider the compare sets the two versions side by side, and under the file the history lists each version with who saved it, when, and `vN 복원` on the earlier ones.
+- A file with a history shows every version as a button, oldest first, the newest reading `vN 현재`, and a line naming the one shown (its number, who saved it, when). An earlier version opens a compare with the newest: a count of lines added and removed, then the lines with `+` or `-`. The actions under it are `vN 복원` (it restores as a new version) and `비교 닫기`, and a download for each of the two versions; with no compare open they are, in a window's bar or under the versions on a phone, `편집` or `새 버전 올리기`, `최종 승인` on a draft, and `vN 받기`.
 - Selecting a result from a goal or linked to-do opens that run's file. Its `데스크에서 열기` button opens the Desk file, which links back to the same work.
 - A file with no preview shows its name, size and reason. Retry requests the file again when its address is missing or the read fails.
 - When the download service reports an expired address, Retry requests a new one. A refused address or an unexplained 403 stops the download without requesting another address. A refused app token returns the user to sign-in.
@@ -46,6 +50,7 @@ Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 - **Context.** Search for `Backup schedule` to find `brain/client.md`. Search for `contract.pdf` and distinguish `home` from `inbox`. Open `inbox/G3/contract.pdf`, check its final mark and follow the link to the citing page. From the file, visit the goal and the linked to-do in turn. In each detail, select the second result and follow its original file link back to the inbox PDF.
 
 - **Versions.** Open `#/desk/studio/notes/mix/take-1.txt` with `&desk=versions` (the synthetic Desk then keeps a history for `take-1.txt` and `plan.md`). Check the buttons `v1`, `v2`, `v3 현재`. Choose `v1`: the compare reads `v1 → v3 · 추가 2줄 · 삭제 2줄` and `v1 복원` shows. `비교 닫기` takes the compare away.
+- **Folder and filter.** On a wide `#/desk`, open `studio` and check the way above the list; `데스크` in it brings the recent files back. Filter by `TXT` and check the heading `studio/notes/mix · TXT 1개`.
 
 ## Gotchas
 

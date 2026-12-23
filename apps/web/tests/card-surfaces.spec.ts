@@ -71,16 +71,18 @@ test("quick add, grouping and cards line up, with space for a wrapped goal", asy
 test("Desk only accents filters with applied values", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const toggle = page.locator(".desk-filter-toggle");
-  const search = page.locator(".desk-search-form [type=submit]");
-  const neutral = await search.evaluate(el => getComputedStyle(el).backgroundColor);
-  const ink = await search.evaluate(el => getComputedStyle(el).color);
+  const phone = page.viewportSize()!.width < 900;
+  // A phone's filter matches the search button beside it; a window's is a raised pill of its own.
+  const rest = phone ? page.locator(".desk-search-form [type=submit]") : toggle;
+  const neutral = await rest.evaluate(el => getComputedStyle(el).backgroundColor);
+  const ink = await rest.evaluate(el => getComputedStyle(el).color);
   await expect(toggle).toHaveCSS("background-color", neutral);
   await toggle.click();
   await expect(toggle).toHaveCSS("color", ink);
   await page.locator(".desk-filter select").first().selectOption({ index: 1 });
   await expect(toggle).not.toHaveCSS("color", ink);
   await toggle.click();
-  await expect(toggle).toContainText("(1)");
+  await expect(toggle).toContainText(phone ? "(1)" : "1");
   await expect(toggle).not.toHaveCSS("background-color", neutral);
   await expect(toggle).toHaveCSS("background-color", await page.getByTestId("nav-desk").evaluate(el => {
     const probe = document.createElement("span");
@@ -93,7 +95,7 @@ test("Desk only accents filters with applied values", async ({ page }) => {
 });
 
 test("recent file scrollers show whole cards before scrolling", async ({ page }) => {
-  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk/inbox/quote.pdf"], [1440, "desk/inbox/quote.pdf"]] as const) {
+  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk"], [1440, "desk"]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, `#/${route}`);
     const items = page.locator(".desk-cards").first();
@@ -106,9 +108,25 @@ test("recent file scrollers show whole cards before scrolling", async ({ page })
   }
 });
 
-for (const width of [390, 1440]) test(`narrow Desk at ${width} has one sort line and two aligned file lines`, async ({ page }) => {
+for (const width of [1024, 1440]) test(`an open file at ${width} leaves the Desk a column and fills the rest, its actions on one line and Close last`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 });
-  await gotoSynthetic(page, width === 390 ? "#/desk" : "#/desk/inbox/quote.pdf");
+  await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+  const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  await expect(page.locator(".desk-pdf canvas").first()).toBeVisible();
+  await expect(page.locator(".desk-files [aria-current=page]")).toHaveText("quote.pdf");
+  const column = await box(".list-pane"), file = await box(".desk-file-bar");
+  expect.soft(column.width).toBe(340);
+  expect.soft(file.x).toBeCloseTo(column.x + column.width, 0);
+  expect.soft(file.x + file.width).toBeGreaterThan(width - 16);
+  const actions = await page.locator(".desk-file-bar .file-actions > *").evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().toJSON()));
+  const close = await box(".desk-file-bar .close-button");
+  expect.soft(new Set(actions.map(each => each.y)).size).toBe(1);
+  expect.soft(Math.max(...actions.map(each => each.right))).toBeLessThanOrEqual(close.x);
+});
+
+test("narrow Desk has one sort line and two aligned file lines", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/desk");
   await expect(page.locator(".desk-entry").first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const boxes = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(el => {
@@ -135,11 +153,6 @@ for (const width of [390, 1440]) test(`narrow Desk at ${width} has one sort line
     el.nextElementSibling!.querySelector("h2")!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
   expect.soft(gap).toBeGreaterThanOrEqual(16);
   await expect.soft(page.getByTestId("view-row").first().locator("svg")).toBeVisible();
-  if (width === 1440) {
-    const filter = page.locator(".desk-filter-toggle"), download = page.locator(".desk-download").first();
-    await expect.soft(download).toHaveCSS("border-radius", await filter.evaluate(el => getComputedStyle(el).borderRadius));
-    expect.soft((await download.boundingBox())!.height).toBe((await filter.boundingBox())!.height);
-  }
 });
 
 test("dark PDF previews use dark paper with light ink", async ({ page }) => {

@@ -1284,6 +1284,19 @@ const drivers = {
       return text(file);
     });
     await step("search the Desk and follow the contract through its citing page and work", () => deskContext(page));
+    if (page.viewportSize().width >= 900) await step("open a folder, follow the way back and filter by kind", async () => {
+      await openApp(page, "#/desk");
+      const way = tree.getByRole("navigation", { name: "파일", exact: true });
+      await tree.getByRole("button", { name: "studio", exact: true }).click();
+      await way.getByText("studio", { exact: true }).waitFor();
+      await way.getByRole("button", { name: "데스크", exact: true }).click();
+      await way.waitFor({ state: "detached" });
+      await tree.getByRole("button", { name: "필터", exact: true }).click();
+      await tree.getByRole("combobox", { name: "종류" }).selectOption("TXT");
+      const place = tree.getByRole("heading", { name: "studio/notes/mix · TXT 1개", exact: true });
+      await place.waitFor();
+      return text(place);
+    });
     await step("a file with a history lists its versions, compares an earlier one and closes the compare", async () => {
       await openApp(page, "#/desk/studio/notes/mix/take-1.txt", "&desk=versions");
       const versions = file.getByRole("group", { name: "버전 기록" }).getByRole("button");

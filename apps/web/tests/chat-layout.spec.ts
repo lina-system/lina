@@ -756,7 +756,7 @@ test.describe("conversation surfaces", () => {
 
   test("the file list distinguishes the filter and active sort from inactive columns", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
-    await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+    await gotoSynthetic(page, "#/desk");
     const filter = page.getByRole("button", { name: "필터", exact: true });
     await expect(filter).toBeVisible();
     const ink = (pressed: boolean) => page.locator(`.desk-columns [aria-pressed="${pressed}"]`).first().evaluate(el => getComputedStyle(el).color);
