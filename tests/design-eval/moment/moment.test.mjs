@@ -438,9 +438,26 @@ test('words without a time are withheld when only other words lie outside the pe
   assert.match(readFileSync(projectWith(inventRecording(shelf, { speech })), 'utf8'), /Then it jumped/);
 });
 
-test('a field outside the documented format is not written down', () => {
-  const recording = { ...inventRecording(shelf, { withheld: [{ from: 3900, to: 5000 }] }), transcript: 'Then it jumped here.' };
-  assert.doesNotMatch(readFileSync(projectWith(recording), 'utf8'), /Then it jumped/);
+test('a field outside the documented format is not written down, at any level', () => {
+  const extra = { transcript: 'Then it jumped here.' };
+  const plain = inventRecording(shelf, { withheld: [{ from: 3900, to: 5000 }] });
+  const { permission, frames, speech } = plain;
+  const recording = {
+    ...plain, ...extra,
+    permission: { ...permission, ...extra, withheld: permission.withheld.map((span) => ({ ...span, ...extra })) },
+    frames: frames.map((frame) => ({ ...frame, ...extra })),
+    speech: speech.map((segment) => ({ ...segment, ...extra })),
+  };
+  const file = projectWith(recording);
+  restrict(file, nell, 'shelf-session', { from: 6100, to: 6200, ...extra });
+  assert.doesNotMatch(readFileSync(file, 'utf8'), /Then it jumped|transcript/);
+
+  // Everything documented is, with what the artifact put in an event or a state.
+  const typed = { ...inventRecording(shelf), id: 'second' };
+  typed.frames[1].event.field = { name: 'label' };
+  supply(file, nell, typed);
+  const { version, ...stored } = JSON.parse(readFileSync(file, 'utf8')).recordings[1];
+  assert.deepEqual(stored, typed);
 });
 
 test('with nothing pointed at, the only action so far is inferred and marked so', () => {

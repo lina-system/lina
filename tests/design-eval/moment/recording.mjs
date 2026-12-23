@@ -2,6 +2,20 @@
 
 export const isTimed = ({ from, to }) => Number.isFinite(from) && Number.isFinite(to);
 
+/** The fields the README documents, at every level. `event`, `state` and `start` stay as the artifact had them. */
+export function documented({ id, artifact, permission: { by, project, from, to, withheld }, start, frames, speech }) {
+  return {
+    id,
+    artifact,
+    permission: { by, project, from, to, withheld: withheld.map((span) => ({ from: span.from, to: span.to })) },
+    start,
+    frames: frames.map(({ t, event, state }) => ({ t, event, state })),
+    speech: speech.map((segment) => ({
+      id: segment.id, speaker: segment.speaker, from: segment.from, to: segment.to, inaudible: segment.inaudible, text: segment.text,
+    })),
+  };
+}
+
 /** The earliest time at which something is withheld, or Infinity. A withheld span counts even if no frame marks it. */
 export function hiddenFrom({ frames, permission: { from, to, withheld } }) {
   return Math.min(

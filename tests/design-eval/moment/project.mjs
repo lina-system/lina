@@ -4,7 +4,7 @@ import { existsSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'n
 import { discard, replace, writeRecord } from '../correction/record.mjs';
 import { digest } from '../shared/runner.mjs';
 import { describe } from './moment.mjs';
-import { actionsOf, isTimed, permitted, restricted } from './recording.mjs';
+import { actionsOf, documented, isTimed, permitted, restricted } from './recording.mjs';
 import { correctionCase, reproduce } from './reproduce.mjs';
 
 const need = (value, problem) => {
@@ -55,7 +55,7 @@ const isSpan = (span) => isTimed(span) && span.from <= span.to;
 /** Only the permitted part of the documented fields is ever written down. `version` names the recording as it was supplied. */
 export function supply(file, session, recording) {
   update(file, session, enterAsOwner, (project) => {
-    const { id, artifact, permission, start: startedWith, frames, speech } = recording;
+    const { id, permission, frames, speech } = recording;
     need(permission.project === project.id, 'this recording is not permitted for this project');
     need([permission, ...permission.withheld].every(isSpan), 'a permission needs the times it covers, from start to end');
     need(frames.every(({ t }, i) => Number.isFinite(t) && (i === 0 || t >= frames[i - 1].t)), 'every frame needs a time, in order');
@@ -64,7 +64,7 @@ export function supply(file, session, recording) {
     need(!project.recordings.some((other) => other.id === id), `"${id}" is already here`);
     // A moment keeps the name of a removed recording, and would show the new one as its source.
     need(!project.moments.some((moment) => moment.recording === id), `"${id}" is the name of a recording that moments refer to; supply this one under another`);
-    project.recordings.push({ ...permitted({ id, artifact, permission, start: startedWith, frames, speech }), version: digest(recording) });
+    project.recordings.push({ ...permitted(documented(recording)), version: digest(recording) });
   });
 }
 
@@ -194,7 +194,8 @@ function withdraw(file, session, name, change) {
   }
 }
 
-export function restrict(file, session, name, span) {
+export function restrict(file, session, name, { from, to }) {
+  const span = { from, to };
   withdraw(file, session, name, (project) => {
     const index = project.recordings.findIndex(({ id }) => id === name);
     need(index >= 0, `there is no recording "${name}"`);
