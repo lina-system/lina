@@ -164,7 +164,8 @@ stay in force. Host listeners, Unix service sockets and external networks remain
 
 A node that runs its checks on the host tries this setup when it starts and in each
 [probe](#proving-a-node). If the setup fails, the node still starts and logs `result checks
-cannot get their private network` with the reason. The probe fails with `check_network`. A node with a
+cannot get their private network` with the reason. The probe fails with `check_network`. The proof of
+each tool does not cover this setup, so the node still offers its tools and takes runs. A node with a
 container image runs its checks in containers and skips this test.
 
 If setup fails during a check, the command runs with socket creation denied. Its verdict retains

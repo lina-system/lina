@@ -10,11 +10,13 @@ use tokio::process::Command;
 
 use super::{UNSEALED, deny, socket_filter};
 
+/// The step AppArmor refuses when it restricts user namespaces: `unshare` itself still succeeds.
+pub(super) const LO_UP: &str = "lo SIOCSIFFLAGS";
 const STEPS: [&str; 8] = [
     "unshare",
     "lo socket",
     "lo SIOCGIFFLAGS",
-    "lo SIOCSIFFLAGS",
+    LO_UP,
     "uid_map",
     "setgroups",
     "gid_map",
@@ -22,8 +24,7 @@ const STEPS: [&str; 8] = [
 ];
 /// The one step after the namespaces are complete.
 const BIND: u8 = 7;
-pub(super) const REFUSED: &str =
-    "the node could not create the check's private user and network namespace";
+const REFUSED: &str = "the node could not create the check's private user and network namespace";
 
 fn write_map(path: &CStr, bytes: &[u8]) -> Result<(), i32> {
     // SAFETY: path is NUL terminated and the returned descriptor is uniquely owned.

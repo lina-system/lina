@@ -347,22 +347,33 @@ fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
 /// Why a check on this machine would not get its private network, tried the way a check does it.
 #[cfg(target_os = "linux")]
 pub async fn network_ready() -> Result<(), String> {
-    const INSTALLED: &str = "/usr/local/bin/lina-node";
     let Err(reason) = network::ready().await else {
         return Ok(());
     };
-    // AppArmor explains only a refused namespace, not a missing Landlock or seccomp.
-    let restricted = reason.contains(network::REFUSED)
-        && fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-            .is_ok_and(|on| on.trim() == "1");
+    let restricted = fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+        .is_ok_and(|on| on.trim() == "1");
     match std::env::current_exe() {
-        Ok(exe) if restricted && exe != Path::new(INSTALLED) => Err(format!(
-            "{reason}. This node runs from {}, and its AppArmor profile covers only {INSTALLED}: \
-             install it there with install-node.sh",
-            exe.display()
-        )),
+        Ok(exe) if restricted => Err(with_advice(reason, &exe)),
         _ => Err(reason),
     }
+}
+
+/// Adds what to do when AppArmor refused the step because of the path in `exe`. No path explains another step.
+#[cfg(target_os = "linux")]
+fn with_advice(reason: String, exe: &Path) -> String {
+    const INSTALLED: &str = "/usr/local/bin/lina-node";
+    let exe = exe.to_string_lossy();
+    if !reason.contains(network::LO_UP) || exe == INSTALLED {
+        return reason;
+    }
+    // The kernel marks a program whose file was replaced or removed while it runs.
+    if let Some(path) = exe.strip_suffix(" (deleted)") {
+        return format!("{reason}. {path} was replaced while this node ran: restart the node");
+    }
+    format!(
+        "{reason}. This node runs from {exe}, and its AppArmor profile covers only {INSTALLED}: \
+         install it there with install-node.sh"
+    )
 }
 
 /// macOS checks get no private network.

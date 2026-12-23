@@ -601,6 +601,25 @@ async fn the_node_reports_a_private_network_exactly_when_a_check_gets_one() {
     }
 }
 
+#[test]
+#[cfg(target_os = "linux")]
+fn the_path_is_blamed_only_for_the_step_apparmor_refuses() {
+    let advice = |step: &str, exe: &str| {
+        let reason = format!("{step} failed (errno 1)");
+        let full = with_advice(reason.clone(), Path::new(exe));
+        full.strip_prefix(&reason).unwrap().to_owned()
+    };
+    let elsewhere = advice("lo SIOCSIFFLAGS", "/home/a/lina-node");
+    assert!(elsewhere.contains("/home/a/lina-node"), "{elsewhere}");
+    assert!(elsewhere.contains("install-node.sh"), "{elsewhere}");
+    let replaced = advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node (deleted)");
+    assert!(replaced.contains("restart"), "{replaced}");
+    assert!(!replaced.contains("install-node.sh"), "{replaced}");
+    // A container's policy refuses `unshare`, wherever the node runs from.
+    assert_eq!(advice("unshare", "/home/a/lina-node"), "");
+    assert_eq!(advice("lo SIOCSIFFLAGS", "/usr/local/bin/lina-node"), "");
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn refuse_unshare() {
     // Apply only to this test thread and its children, including on userns-capable CI.
