@@ -102,8 +102,8 @@ downloads and checks the new release while the server still runs, then:
    `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. A
    whole copy of the old programs, `app/`, `skills/` and `store/` (about 300 MB) goes into `release/` beside it. **If
    the backup or the copy fails, the upgrade stops there**: the old programs and the store are untouched, and a server
-   that was running is started again, also when an earlier run that was killed had stopped it. A store that is not running cannot be backed up, so the command stops
-   before it stops the server.
+   that was running is started again, also when an earlier run that was killed had stopped it. A store that is not
+   running cannot be backed up, so the command stops before it stops the server.
 3. Prints where the backup is and the command that restores it.
 4. Replaces the programs with the new ones, applies the store migrations and starts the server. `env` and your data
    stay as they are.
@@ -113,13 +113,14 @@ puts the old ones back from the backup, then upgrades with a backup of its own. 
 unfinished goes on, and prints the same backup and restore command again.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. One cut short later,
-before its server ever started, is first finished with its own release, then upgraded. A run of the
-command that gets to its end removes the backups of upgrades more than 30 days ago, whether or not it upgraded, as
-`storage backup` does with its own. An upgrade that has not finished keeps them all, because an older one may hold the
-last release that worked. Nothing removes them between runs (#587): to have what you made LINA forget leave them by its
-30-day deadline, run the command again or delete the folder. A backup leaves out large files
+before its server ever started, is first finished with its own release, then upgraded. A backup leaves out large files
 ([docs/core/storage.md](../core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
 `lina-node` on each node afterwards.
+
+A run of the command that gets to its end removes the backups of upgrades more than 30 days ago, whether or not it
+upgraded, as `storage backup` does with its own. An upgrade that has not finished keeps them all, because an older one may
+hold the last release that worked. Nothing removes them between runs (#587): to have what you made LINA forget leave them
+by its 30-day deadline, run the command again or delete the folder.
 
 If the upgrade fails after the backup, or the new release misbehaves, run the printed command:
 
