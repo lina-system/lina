@@ -861,6 +861,43 @@ test.describe("reading up while the thread changes size (lina#745)", () => {
   }
 });
 
+test.describe("a thread that shrinks and grows again before the scroll event (lina#2043)", () => {
+  test.use({ serviceWorkers: "block" });
+  for (const size of [SIZES[1], SIZES[2]]) {
+    test(`${size.name}: the chat stays at its end, and an owner who scrolled up stays where they are`, async ({ page }) => {
+      await page.setViewportSize(size.viewport);
+      await openLayout(page, false);
+      const m = await page.locator(size.viewport.width < 900 ? ".phone-main" : ".agent-talk-turns").evaluate(async (el) => {
+        const frames = async () => { for (let i = 0; i < 4; i += 1) await new Promise((done) => requestAnimationFrame(done)); };
+        const thread = document.querySelector<HTMLElement>("ol.talk")!, tall = thread.getBoundingClientRect().height;
+        const left = () => Math.round(el.scrollHeight - el.scrollTop - el.clientHeight);
+        // Two changes with a layout between them and no frame, so the scroll event comes after both.
+        const shrinkThenGrow = async (less: number) => {
+          const before = el.scrollTop;
+          Object.assign(thread.style, { height: `${tall - less}px`, overflow: "hidden" });
+          await Promise.resolve();
+          const lowered = before - el.scrollTop;
+          thread.style.height = `${tall + 600}px`;
+          await frames();
+          const result = { lowered, left: left(), top: el.scrollTop };
+          thread.style.height = thread.style.overflow = "";
+          await frames();
+          return result;
+        };
+        const part = await shrinkThenGrow(200), whole = await shrinkThenGrow(tall);
+        const place = Math.round(el.scrollTop / 2);
+        el.scrollTo({ top: place, behavior: "instant" });
+        return { part, whole, place, up: await shrinkThenGrow(24) };
+      });
+      expect(m.part.lowered, JSON.stringify(m)).toBeGreaterThan(48);
+      expect(m.whole.lowered, JSON.stringify(m)).toBeGreaterThan(48);
+      expect([m.part.left, m.whole.left], JSON.stringify(m)).toEqual([0, 0]);
+      expect(Math.abs(m.up.top - m.place), JSON.stringify(m)).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId("talk-jump")).toBeVisible();
+    });
+  }
+});
+
 test.describe("phone screen change and arrivals (lina#665)", () => {
   test.use({ serviceWorkers: "block" });
 

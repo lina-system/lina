@@ -327,6 +327,19 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
       lastTop.current = scroller.scrollTop;
     }
   });
+  // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
+  // scrolling up, so the place is read right after each change, while the lowered one is still the end (lina#2043).
+  useLayoutEffect(() => {
+    if (!list.current) return;
+    const observer = new MutationObserver(() => {
+      const scroller = list.current && scrollerOf(list.current);
+      if (!scroller || !seen.current.lines.length || !atEnd.current) return;
+      if (scroller.scrollTop < lastTop.current) moved(scroller);
+      if (atEnd.current && !springing.current && !atBottom(scroller)) pin(scroller);
+    });
+    observer.observe(list.current.closest(".agent-talk") ?? list.current, { subtree: true, childList: true, characterData: true, attributes: true });
+    return () => observer.disconnect();
+  }, []);
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
   if (opened.current === null && lines.length) opened.current = new Set(lines.map((line) => line.key));
