@@ -11,7 +11,9 @@ use reqwest::{Method, StatusCode, redirect};
 use serde_json::{Value, json};
 
 use super::sync::{BadSync, Change, Scope, Took, listed, push, scratch_for};
-use super::{CommitError, ForgeError, Git, ScratchDir, cause, git, git_in, line, trim_lossy};
+use super::{
+    CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_in, line, trim_lossy,
+};
 use crate::goals::forge_outside as kept;
 pub use crate::goals::forge_outside::{EVENT, Requested, State, attempts, requested, rerun};
 use crate::store::{Store, StoreError};
@@ -244,11 +246,11 @@ impl Ci {
             None => {
                 let change = Change {
                     name: name.clone(),
-                    source: Some(commit.clone()),
+                    object: Some(commit.clone()),
                     lease: None,
                 };
-                let (took, pushed) = push(&dir, to, &[change]).await;
-                pushed.map_err(Held::from)?;
+                let (took, pushed) = push(&dir, to, &[change], GIT_LIMIT).await;
+                pushed.map_err(|error| Held(cause(&error)))?;
                 if let Some(Took::Refused(why)) = took.get(&name) {
                     return Err(Held(format!("{name}: {why}")).into());
                 }

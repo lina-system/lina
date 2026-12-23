@@ -1,8 +1,14 @@
 //! The copy of a repository's branches and tags to an outside host (lina#1139).
 
 use super::*;
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::{Uri, header::CONTENT_TYPE};
 use lina_core::forge::sync::Scope;
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::process::Stdio;
 
 struct Hosts {
     root: PathBuf,
@@ -59,6 +65,12 @@ impl Hosts {
         OutsideSync::new(Some(&forge_url(&self.outside)), album, true)
             .unwrap()
             .unwrap()
+    }
+
+    /// Whether `branch` is outside as the Forge has it.
+    fn copied(&self, branch: &str) -> bool {
+        let inside = tip(&self.forge_dir, "album", branch);
+        inside.is_some() && self.at(branch) == inside
     }
 
     fn delete(&self, branch: &str) {
@@ -276,6 +288,168 @@ async fn one_refused_branch_does_not_hold_back_the_others() {
             ),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_branch_the_host_hangs_up_on_holds_back_no_other() {
+    let h = Hosts::setup("sync_hangup").await;
+    for branch in ["guarded", "work"] {
+        push(&h.album, branch, "b.txt", branch);
+    }
+    h.sync().drive(&h.store, &h.forge).await;
+    let hang_up = "grep -q -e refs/heads/guarded -e refs/heads/zbad && kill -9 $PPID\nexit 0";
+    hook(&h.outside, "pre-receive", hang_up);
+    // This one arrives, and only the answer is lost.
+    let lost = "[ \"$1\" = committed ] && grep -q refs/heads/late && kill -9 $PPID\nexit 0";
+    hook(&h.outside, "reference-transaction", lost);
+    for branch in ["guarded", "work"] {
+        h.delete(branch);
+    }
+    for branch in ["late", "one", "two", "zbad"] {
+        push(&h.album, branch, "c.txt", branch);
+    }
+    h.sync().drive(&h.store, &h.forge).await;
+
+    for branch in ["late", "one", "two"] {
+        assert!(h.copied(branch), "{branch}");
+    }
+    assert_eq!((h.at("work"), h.at("zbad")), (None, None));
+    assert!(h.at("guarded").is_some());
+    let why = "git push: failed".to_owned();
+    let refused = ["refs/heads/guarded", "refs/heads/zbad"].map(|n| (n.to_owned(), why.clone()));
+    assert_eq!(h.refused().await, refused);
+    let q = "SELECT commit FROM goals.forge_sync_refs WHERE name = 'refs/heads/late'";
+    let kept = h.store.shared(async |tx| Ok(tx.query_one(q, &[]).await?));
+    assert_eq!(
+        kept.await.unwrap().get::<_, Option<String>>(0),
+        h.at("late")
+    );
+}
+
+#[tokio::test]
+async fn a_branch_the_host_takes_too_long_over_holds_back_no_other() {
+    let h = Hosts::setup("sync_hang").await;
+    h.sync().drive(&h.store, &h.forge).await;
+    // Longer than the limit below, and then refused, so that nothing arrives late.
+    let hang = "grep -q refs/heads/zbad || exit 0\nsleep 60\nexit 1";
+    hook(&h.outside, "pre-receive", hang);
+    for branch in ["one", "zbad"] {
+        push(&h.album, branch, "b.txt", branch);
+    }
+    let mut sync = h.sync().with_push_limit(Duration::from_secs(10));
+    sync.drive(&h.store, &h.forge).await;
+    assert!(h.copied("one"));
+    let why = "git push: timed out".to_owned();
+    assert_eq!(h.refused().await, [("refs/heads/zbad".to_owned(), why)]);
+}
+
+/// Serves the repositories under a folder over git's HTTP protocol. The router's body limit answers 413, as a reverse
+/// proxy in front of a git host does.
+async fn git_over_http(
+    State(root): State<PathBuf>,
+    uri: Uri,
+    body: Bytes,
+) -> impl axum::response::IntoResponse {
+    let (dir, asked) = uri.path()[1..].split_once('/').unwrap();
+    let listing = uri.query().and_then(|q| q.strip_prefix("service="));
+    let service = listing.unwrap_or(asked);
+    let mut serve = Command::new("git");
+    serve
+        .arg(service.strip_prefix("git-").unwrap())
+        .arg("--stateless-rpc");
+    let mut answer = Vec::new();
+    if listing.is_some() {
+        serve.arg("--advertise-refs");
+        let line = format!("# service={service}\n");
+        answer = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+    }
+    let mut child = serve
+        .arg(root.join(dir))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(&body).unwrap();
+    answer.extend(child.wait_with_output().unwrap().stdout);
+    let kind = if listing.is_some() {
+        "advertisement"
+    } else {
+        "result"
+    };
+    (
+        [(CONTENT_TYPE, format!("application/x-{service}-{kind}"))],
+        answer,
+    )
+}
+
+#[tokio::test]
+async fn a_branch_over_the_hosts_http_limit_holds_back_no_other() {
+    let h = Hosts::setup("sync_http").await;
+    let routes = Router::new()
+        .fallback(git_over_http)
+        .layer(DefaultBodyLimit::max(50_000))
+        .with_state(h.outside.clone());
+    let there = h.outside.join("album.git");
+    git(&there, &["config", "http.receivepack", "true"]);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/{{repo}}.git", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    for branch in ["one", "two"] {
+        push(&h.album, branch, "b.txt", branch);
+    }
+    // Text that stays over the limit however well git packs it.
+    let big: String = (0..6000).map(|_| Uuid::new_v4().to_string()).collect();
+    push(&h.album, "zbad", "big.txt", &big);
+    let mut sync = OutsideSync::new(Some(&url), vec!["album".to_owned()], true)
+        .unwrap()
+        .unwrap();
+    sync.drive(&h.store, &h.forge).await;
+    for branch in ["main", "one", "two"] {
+        assert!(h.copied(branch), "{branch}");
+    }
+    let why = "git push: failed".to_owned();
+    assert_eq!(h.refused().await, [("refs/heads/zbad".to_owned(), why)]);
+}
+
+#[tokio::test]
+async fn many_branches_the_host_hangs_up_on_cost_a_bounded_pass_and_later_ones_get_further() {
+    let h = Hosts::setup("sync_many").await;
+    h.sync().drive(&h.store, &h.forge).await;
+    let pushes = h.root.join("pushes");
+    let counted = format!(
+        "echo push >> '{}'\ngrep -q refs/heads/bad && kill -9 $PPID\nexit 0",
+        pushes.display()
+    );
+    hook(&h.outside, "pre-receive", &counted);
+    let mut specs = vec!["HEAD:refs/heads/a".to_owned()];
+    specs.extend((0..14).map(|n| format!("HEAD:refs/heads/bad{n:02}")));
+    let mut args = vec!["push", "--quiet", "origin"];
+    args.extend(specs.iter().map(String::as_str));
+    git(&h.album, &args);
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!(fs::read_to_string(&pushes).unwrap().lines().count(), 12);
+    for _ in 0..3 {
+        h.sync().drive(&h.store, &h.forge).await;
+    }
+    assert!(h.copied("a"));
+}
+
+#[tokio::test]
+async fn a_branch_that_vanishes_during_a_pass_is_not_said_to_hold_other_commits() {
+    let h = Hosts::setup("sync_vanish").await;
+    for branch in ["one", "two"] {
+        push(&h.album, branch, "b.txt", branch);
+    }
+    h.sync().drive(&h.store, &h.forge).await;
+    // Both are listed; somebody deletes them while the host refuses the first push.
+    let vanish = "for b in one two; do env -u GIT_QUARANTINE_PATH git update-ref -d refs/heads/$b; done\nexit 1";
+    hook(&h.outside, "pre-receive", vanish);
+    for branch in ["one", "two"] {
+        h.delete(branch);
+    }
+    h.sync().drive(&h.store, &h.forge).await;
+    assert_eq!((h.at("one"), h.at("two")), (None, None));
+    assert_eq!(h.refused().await, []);
 }
 
 #[tokio::test]

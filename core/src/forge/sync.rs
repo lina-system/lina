@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use url::Url;
 
 use super::ci::Ci;
-use super::{Branches, CommitError, ForgeError, Git, ScratchDir, cause, git, git_out, trim_lossy};
+use super::{
+    Branches, CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_out, trim_lossy,
+};
 use crate::goals::forge_outside::{SyncRef, sync_ref_keep, sync_refs};
 use crate::store::{Store, StoreError};
 
@@ -18,6 +20,10 @@ use crate::store::{Store, StoreError};
 const RETRY: Duration = Duration::from_secs(300);
 /// How many refs one push names, so its command line stays within the system's limit.
 const BATCH: usize = 500;
+/// How many pushes one [`push`] lets end without an answer before it leaves the rest for the next pass. Of a full
+/// batch, the halves down to the push of one ref alone are ten pushes, so every pass finds at least one ref that causes
+/// it.
+const UNANSWERED: usize = 12;
 /// Why a ref is left as it is outside: somebody else's commits are on it, and no push is forced over them.
 const THEIRS: &str = "the outside host holds other commits under this name";
 /// Why a branch the Forge deleted stays outside, though the host might take the deletion.
@@ -135,14 +141,15 @@ pub struct OutsideSync {
     repos: Vec<String>,
     scope: Scope,
     ci: Option<Ci>,
+    push_limit: Duration,
     last: HashMap<String, Last>,
 }
 
 /// One ref of a push.
 pub(super) struct Change {
     pub name: String,
-    /// The local ref or commit it is to name, or `None` to delete it.
-    pub source: Option<String>,
+    /// The full id of the object it is to name, or `None` to delete it.
+    pub object: Option<String>,
     /// The commit a deleted ref must still be at.
     pub lease: Option<String>,
 }
@@ -150,18 +157,20 @@ pub(super) struct Change {
 pub(super) enum Took {
     Made,
     Moved,
-    Refused(&'static str),
+    Refused(String),
 }
 
 /// Pushes each change on its own terms: one that is refused holds back no other. Some hosts refuse a whole push for
-/// one ref in it (a `pre-receive` hook, a file over the size limit), so a push that is refused entirely is halved
-/// until the refs that cause it are alone. What went through before a failure is returned with the failure.
+/// one ref in it (a `pre-receive` hook, a file over the size limit), or hang up, answer an HTTP error or take longer
+/// than `limit` over it. Such a push is halved until the refs that cause it are alone. The last changes go first. What
+/// went through before a failure is returned with the failure.
 pub(super) async fn push(
     dir: &Path,
     to: &str,
     changes: &[Change],
-) -> (HashMap<String, Took>, Result<(), ForgeError>) {
-    let mut took = HashMap::new();
+    limit: Duration,
+) -> (HashMap<String, Took>, Result<(), CommitError>) {
+    let (mut took, mut unanswered) = (HashMap::new(), 0);
     let mut batches: Vec<Vec<&Change>> = changes
         .chunks(BATCH)
         .map(|batch| batch.iter().collect())
@@ -177,20 +186,21 @@ pub(super) async fn push(
         }
         args.extend(["--".to_owned(), to.to_owned()]);
         for change in &batch {
-            let source = change.source.as_deref().unwrap_or_default();
-            args.push(format!("{source}:{}", change.name));
+            let object = change.object.as_deref().unwrap_or_default();
+            args.push(format!("{object}:{}", change.name));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output = match git_out(dir, &args, None, &[]).await {
-            Ok(output) => output,
-            Err(ForgeError::Timeout(_)) if batch.len() > 1 => {
-                let (one, other) = batch.split_at(batch.len() / 2);
-                batches.extend([one.to_vec(), other.to_vec()]);
-                continue;
+        let pushed = tokio::time::timeout(limit, git_out(dir, &args, None, &[])).await;
+        let pushed = pushed.unwrap_or_else(|_| Err(ForgeError::Timeout("push".to_owned())));
+        let (said, failed) = match pushed {
+            Ok(output) => {
+                let failed = (!output.status.success())
+                    .then(|| ForgeError::Git("push".to_owned(), trim_lossy(&output.stderr)));
+                (String::from_utf8_lossy(&output.stdout).into_owned(), failed)
             }
-            Err(error) => return (took, Err(error)),
+            Err(error @ ForgeError::Timeout(_)) => (String::new(), Some(error)),
+            Err(error) => return (took, Err(error.into())),
         };
-        let said = String::from_utf8_lossy(&output.stdout).into_owned();
         // `<flag>\t<from>:<to>\t<summary>`, one line for each ref the outside host answered for.
         let answers: Vec<(&str, &str, &str)> = said
             .lines()
@@ -200,9 +210,38 @@ pub(super) async fn push(
                 Some((flag, refs.rsplit_once(':')?.1, summary))
             })
             .collect();
-        if answers.is_empty() && !output.status.success() {
-            let error = ForgeError::Git("push".to_owned(), trim_lossy(&output.stderr));
-            return (took, Err(error));
+        if let Some(error) = failed.filter(|_| answers.is_empty()) {
+            // Only the answer may be lost. A host that lists nothing either is down, whatever was in the push.
+            let Ok(there) = listed(dir, to).await else {
+                return (took, Err(error.into()));
+            };
+            let alone = batch.len() == 1;
+            let mut left = Vec::new();
+            for change in batch {
+                if there.get(&change.name) == change.object.as_ref() {
+                    // Not `Made`: nobody confirmed that it was this push that made the ref.
+                    took.insert(change.name.clone(), Took::Moved);
+                } else {
+                    left.push(change);
+                }
+            }
+            unanswered += 1;
+            let error = CommitError::from(error);
+            match left[..] {
+                [] => (),
+                [change] if alone => {
+                    took.insert(change.name.clone(), Took::Refused(cause(&error)));
+                }
+                [change] => batches.push(vec![change]),
+                _ => {
+                    let (one, other) = left.split_at(left.len() / 2);
+                    batches.extend([one.to_vec(), other.to_vec()]);
+                }
+            }
+            if unanswered == UNANSWERED && !batches.is_empty() {
+                return (took, Err(error));
+            }
+            continue;
         }
         let declined = |summary: &str| summary.starts_with("[remote rejected]");
         let (none_taken, refused) = (
@@ -221,9 +260,9 @@ pub(super) async fn push(
             }
             let answer = match flag {
                 "*" => Took::Made,
-                "!" if declined(summary) => Took::Refused("the outside host refused it"),
-                "!" if summary.starts_with("[rejected]") => Took::Refused(THEIRS),
-                "!" => Took::Refused("the outside host did not take it"),
+                "!" if declined(summary) => Took::Refused("the outside host refused it".to_owned()),
+                "!" if summary.starts_with("[rejected]") => Took::Refused(THEIRS.to_owned()),
+                "!" => Took::Refused("the outside host did not take it".to_owned()),
                 _ => Took::Moved,
             };
             took.insert(name.to_owned(), answer);
@@ -345,6 +384,7 @@ impl OutsideSync {
                 // No tag goes outside unnamed: a pushed `v*` tag can start a release there.
                 scope: Scope::parse("refs/heads/*").expect("every branch"),
                 ci: None,
+                push_limit: GIT_LIMIT,
                 last: HashMap::new(),
             })),
             _ => Err(HalfSync),
@@ -360,6 +400,12 @@ impl OutsideSync {
     /// Has the outside host check the merge candidates of the repositories `ci` names.
     pub fn with_ci(mut self, ci: Ci) -> Self {
         self.ci = Some(ci);
+        self
+    }
+
+    /// Gives up on one push after `limit` instead of the limit every git command has.
+    pub fn with_push_limit(mut self, limit: Duration) -> Self {
+        self.push_limit = limit;
         self
     }
 
@@ -429,7 +475,7 @@ impl OutsideSync {
                     } else {
                         deletions.push(Change {
                             name,
-                            source: None,
+                            object: None,
                             lease: row.commit,
                         });
                     }
@@ -474,18 +520,18 @@ impl OutsideSync {
                 });
                 keep(store, repo, &place, &mut rows, settled).await?;
             }
-            let (took, pushed) = push(&dir, &to, &deletions).await;
+            let (took, deleted) = push(&dir, &to, &deletions, self.push_limit).await;
             let mut settled = Vec::new();
             for (name, answer) in took {
                 let mut row = rows[&name].clone();
                 match answer {
                     Took::Refused(why) => {
-                        row.refused = Some(why.to_owned());
+                        refused.insert(name.clone(), None);
+                        // Moved or gone since it was listed. The listing of the next try says which.
                         if why == THEIRS {
-                            row.ours = false;
-                        } else {
-                            refused.insert(name.clone(), None);
+                            continue;
                         }
+                        row.refused = Some(why);
                     }
                     Took::Made | Took::Moved => {
                         // The only trace of the commit, so that the branch can be put back.
@@ -499,7 +545,6 @@ impl OutsideSync {
                 settled.push((name, row));
             }
             keep(store, repo, &place, &mut rows, settled).await?;
-            pushed?;
 
             let (mut settled, mut wanted) = (Vec::new(), Vec::new());
             for (source, object) in &inside {
@@ -528,16 +573,20 @@ impl OutsideSync {
                 // The Forge may have moved a ref since it was listed: what was fetched is what is pushed and kept.
                 let held = listed(&dir, ".").await?;
                 wanted.retain(|(source, _)| held.contains_key(source));
+                // The refs refused before go last, so when a pass gives up, the next one gets further.
+                let before =
+                    |name: &String| rows.get(name).is_some_and(|row| row.refused.is_some());
+                wanted.sort_by_key(|(_, name)| !before(name));
                 let changes: Vec<Change> = wanted
                     .iter()
                     .map(|(source, name)| Change {
                         name: name.clone(),
-                        source: Some(source.clone()),
+                        object: Some(held[source].clone()),
                         lease: None,
                     })
                     .collect();
                 // Not forced: a ref the outside host moved by itself is left as it is there, and the pass says so.
-                let (took, pushed) = push(&dir, &to, &changes).await;
+                let (took, pushed) = push(&dir, &to, &changes, self.push_limit).await;
                 let mut settled = Vec::new();
                 for (source, name) in wanted {
                     let Some(answer) = took.get(&name) else {
@@ -554,7 +603,7 @@ impl OutsideSync {
                                 source,
                                 commit: was.and_then(|w| w.commit.clone()),
                                 ours: mine,
-                                refused: Some((*why).to_owned()),
+                                refused: Some(why.clone()),
                             }
                         }
                         Took::Made | Took::Moved => SyncRef {
@@ -569,6 +618,8 @@ impl OutsideSync {
                 keep(store, repo, &place, &mut rows, settled).await?;
                 pushed?;
             }
+            // Only now, so that deletions that fail hold back no branch.
+            deleted?;
         }
         self.last.insert(
             repo.to_owned(),
