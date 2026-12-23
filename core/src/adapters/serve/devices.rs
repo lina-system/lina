@@ -116,7 +116,7 @@ async fn node_invite(
 
 async fn node_update(
     State(app): AppState,
-    _d: Device,
+    device: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
@@ -146,9 +146,11 @@ async fn node_update(
     if !fields.is_empty() {
         return Err(invalid());
     }
+    let by = device.by();
     let updated = app
         .shared(async |tx| {
-            nodes::machine_update(tx, &name, new_name.as_deref(), keeper.as_ref(), os_only).await
+            let new_name = new_name.as_deref();
+            nodes::machine_update(tx, &name, new_name, keeper.as_ref(), os_only, &by).await
         })
         .await?
         .map_err(|error| {
@@ -166,7 +168,7 @@ async fn node_update(
 
 async fn node_remove(
     State(app): AppState,
-    _d: Device,
+    device: Device,
     Path(name): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> JsonRes {
@@ -185,9 +187,10 @@ async fn node_remove(
     if !fields.is_empty() {
         return Err(invalid());
     }
+    let by = device.by();
     let mut reports = app.reports.lock().await;
     let (id, change) = app
-        .shared(async |tx| nodes::remove_with_id(tx, &name, renew).await)
+        .shared(async |tx| nodes::remove_with_id(tx, &name, renew, &by).await)
         .await?
         .ok_or_else(|| Refusal::not_found("node_not_found", "no node has this name"))?;
     reports.forget(id);

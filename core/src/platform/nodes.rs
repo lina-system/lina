@@ -1,11 +1,12 @@
 //! The node registry, part of the shared core platform (ARCHITECTURE.md, core domain rules): hashed invite codes and
-//! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, and the node list. It owns
-//! `public.nodes`, `public.node_asks` and `public.node_probes`, and reaches a domain only through that domain's code.
+//! tokens, polls, reported tools and facts, failing tools, sign-in and restart asks, the node list and the machine
+//! roster. It owns `public.nodes`, `public.node_asks`, `public.node_probes` and `public.machine_roster`, and reaches a domain only through that domain's code.
 //! Which node a run goes to is goals' dispatch (`goals::run_claim`).
 
 pub mod copies;
 pub mod outbound;
 mod probe;
+pub mod roster;
 
 pub use probe::{
     GivenProbe, PROBE_WAIT, ProbeError, ProbeId, ProbeOutcome, ProbeReport, probe, probe_ask,
@@ -51,12 +52,13 @@ const JOIN: &str = "UPDATE public.nodes
     SET join_code_sha256 = NULL, join_until = NULL, token_sha256 = sha256(convert_to($2, 'UTF8')),
         seen_current = false
     WHERE join_code_sha256 = sha256(convert_to($1, 'UTF8')) AND join_until > now() AND removed_at IS NULL
-    RETURNING node_id";
+    RETURNING node_id, name";
 const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() ELSE m.seen_at END,
         seen_current = $3 OR m.seen_current, tools = report.tools
     FROM (SELECT coalesce(jsonb_object_agg(tool, '{}'::jsonb), '{}') AS tools
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
+const NAME: &str = "SELECT name FROM public.nodes WHERE node_id = $1";
 const FACTS: &str = "UPDATE public.nodes SET facts = $2
     WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
@@ -252,7 +254,15 @@ pub fn invite_code() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Replaces a pending code, returns `None` for a joined node, and gives a reused name a new node ID.
+/// Why a name got no invite.
+#[derive(Debug)]
+pub enum NotInvited {
+    Joined,
+    /// The roles given do not stack with the rest of the roster.
+    Roles(Vec<roster::Fault>),
+}
+
+/// The core's own invite, with no roles given: `None` for a joined node.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -260,7 +270,31 @@ pub async fn machine_invite(
     code: &str,
     valid: Duration,
 ) -> Result<Option<MachineId>, StoreError> {
+    let by = json!({"kind": "core"});
+    Ok(machine_invite_as(tx, name, keeper, code, valid, None, &by)
+        .await?
+        .ok())
+}
+
+/// Replaces a pending code, gives a reused name a new node ID, and creates or reuses the name's roster entry. A
+/// refused invite writes nothing.
+pub async fn machine_invite_as(
+    tx: &Transaction<'_>,
+    name: &str,
+    keeper: &AgentId,
+    code: &str,
+    valid: Duration,
+    roles: Option<&[roster::Role]>,
+    by: &Value,
+) -> Result<Result<MachineId, NotInvited>, StoreError> {
     lock(tx).await?;
+    if joined(tx, name).await?.is_some() {
+        return Ok(Err(NotInvited::Joined));
+    }
+    let faults = roster::invited(tx, name, roles, by).await?;
+    if !faults.is_empty() {
+        return Ok(Err(NotInvited::Roles(faults)));
+    }
     let params: [&(dyn ToSql + Sync); 5] = [
         &Uuid::new_v4(),
         &name,
@@ -268,15 +302,9 @@ pub async fn machine_invite(
         &code,
         &valid.as_secs_f64(),
     ];
-    let Some(machine) = tx
-        .query_opt(INVITE, &params)
-        .await?
-        .map(|r| r.get::<_, Uuid>(0))
-    else {
-        return Ok(None);
-    };
+    let machine: Uuid = tx.query_one(INVITE, &params).await?.get(0);
     event(tx, machine).await?;
-    Ok(Some(MachineId(machine)))
+    Ok(Ok(MachineId(machine)))
 }
 
 fn valid_code(code: &str) -> bool {
@@ -299,6 +327,7 @@ pub async fn machine_join(
         return Ok(None);
     };
     let id = row.get(0);
+    roster::joined(tx, row.get(1)).await?;
     event(tx, id).await?;
     Ok(Some(MachineId(id)))
 }
@@ -417,10 +446,12 @@ pub(crate) async fn machine_report(
     first_report: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    let stored = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
     tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
     // A renewed machine can report identical facts. The open join sheet still needs a refresh.
-    if tx.execute(FACTS, &[&machine.0, &facts]).await? > 0 || first_report {
+    if tx.execute(FACTS, &[&machine.0, &stored]).await? > 0 || first_report {
+        let row = tx.query_one(NAME, &[&machine.0]).await?;
+        roster::settled(tx, row.get(0), facts).await?;
         event(tx, machine.0).await?;
     }
     Ok(())
@@ -480,7 +511,7 @@ pub enum UpdateError {
     InvalidName,
     #[error("no agent has this keeper ID")]
     InvalidKeeper,
-    #[error("a node already has this name")]
+    #[error("a node or another machine of the roster already has this name")]
     NameExists,
     #[error("supply a name, keeper, or os_only")]
     Empty,
@@ -492,12 +523,13 @@ pub async fn machine_update(
     new_name: Option<&str>,
     new_keeper: Option<&AgentId>,
     os_only: Option<bool>,
+    by: &Value,
 ) -> Result<Result<NodeDetails, UpdateError>, StoreError> {
     let new_name = new_name.map(str::trim);
     if new_name.is_none() && new_keeper.is_none() && os_only.is_none() {
         return Ok(Err(UpdateError::Empty));
     }
-    if new_name.is_some_and(|s| s.is_empty() || s.chars().count() > 64 || s.contains('\0')) {
+    if new_name.is_some_and(|s| !roster::valid_name(s)) {
         return Ok(Err(UpdateError::InvalidName));
     }
     lock(tx).await?;
@@ -518,9 +550,13 @@ pub async fn machine_update(
     }
     if let Some(next) = new_name
         && next != name
-        && tx.query_opt(active, &[&next]).await?.is_some()
     {
-        return Ok(Err(UpdateError::NameExists));
+        if tx.query_opt(active, &[&next]).await?.is_some()
+            || roster::current(tx).await?.entry(next).is_some()
+        {
+            return Ok(Err(UpdateError::NameExists));
+        }
+        roster::renamed(tx, name, next, by).await?;
     }
     let sql = "UPDATE public.nodes
         SET name = coalesce($2, name),
@@ -546,7 +582,7 @@ pub async fn machine_remove<'a>(
     name: &'a str,
     renew: bool,
 ) -> Result<Option<NodeChange<'a>>, StoreError> {
-    Ok(remove_with_id(tx, name, renew)
+    Ok(remove_with_id(tx, name, renew, &json!({"kind": "cli"}))
         .await?
         .map(|(_, change)| change))
 }
@@ -555,6 +591,7 @@ pub(crate) async fn remove_with_id<'a>(
     tx: &Transaction<'_>,
     name: &'a str,
     renew: bool,
+    by: &Value,
 ) -> Result<Option<(MachineId, NodeChange<'a>)>, StoreError> {
     lock(tx).await?;
     let code = renew.then(invite_code);
@@ -566,6 +603,7 @@ pub(crate) async fn remove_with_id<'a>(
     };
     let id = row.get(0);
     let recovered_runs = goals::runs_recover_revoked(tx, MachineId(id)).await?;
+    roster::left(tx, name, renew, by).await?;
     event(tx, id).await?;
     Ok(Some((
         MachineId(id),

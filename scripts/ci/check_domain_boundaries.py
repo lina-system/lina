@@ -80,7 +80,8 @@ NODE_API = ("goals::contract", "nodes", "wire", "large_files",
 # owns. Only modules that hold their own tables are listed: this is table ownership, not new arrows.
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
-    "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
+    "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes"),
+              ("public", "machine_roster")},
 }
 SRC = "core/src"
 NODE_SRC = "services/node/src"

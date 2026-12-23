@@ -637,9 +637,10 @@ async fn a_dump_restored_into_a_fresh_cluster_gives_lina_app_rights_on_every_sch
 
 /// ARCHITECTURE.md (core domain rules): event streams, the model usage ledger, install settings, push notifications,
 /// the scheduler and the node registry are the shared core platform, not a domain.
-const PLATFORM_TABLES: [&str; 10] = [
+const PLATFORM_TABLES: [&str; 11] = [
     "events",
     "fires",
+    "machine_roster",
     "model_calls",
     "node_asks",
     "node_probes",
@@ -731,6 +732,32 @@ async fn active_node_names_survive_migration_replay_and_dump_restore() {
 }
 
 #[tokio::test]
+async fn an_upgrade_gives_every_active_node_a_roster_entry_from_what_it_reported() {
+    let (store, c) = store_below(&number_of("_machine_roster.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+        INSERT INTO public.nodes (node_id, name, keeper, token_sha256, facts, removed_at) VALUES
+            (gen_random_uuid(), 'linux', 'alpha', 'a', '{\"os\": \"linux\", \"gpus\": []}', NULL),
+            (gen_random_uuid(), 'gpu', 'alpha', 'b', '{\"os\": \"linux\", \"gpus\": [{\"index\": 0, \"memory\": 24564}]}', NULL),
+            (gen_random_uuid(), 'mac', 'alpha', 'c', '{\"os\": \"macos\", \"gpus\": [{\"index\": 0, \"memory\": 65536}]}', NULL),
+            (gen_random_uuid(), 'waiting', 'alpha', NULL, '{}', NULL),
+            (gen_random_uuid(), 'gone', 'alpha', NULL, '{\"os\": \"linux\"}', now())" };
+    let nodes = "SELECT to_jsonb(n) FROM public.nodes n ORDER BY name";
+    let before: Vec<Value> = rows! { c, nodes };
+    store.migrate("lina");
+    eq! { kept_columns(&before, rows! { c, nodes }), before };
+
+    let app = Store::connect(&store.app_dsn("lina"), 1).await.unwrap();
+    let derived = sh! { &app, |tx| lina_core::nodes::roster::current(tx).await };
+    eq! { (derived.rev, derived.reason.as_str()), (1, "Derived on upgrade from what each node had reported") };
+    eq! { serde_json::to_value(&derived.machines).unwrap(), serde_json::json!([
+        {"name": "gpu", "roles": ["gpu_server", "linux_build_server"], "lifecycle": "joined"},
+        {"name": "linux", "roles": ["linux_build_server"], "lifecycle": "joined"},
+        {"name": "mac", "roles": ["mac_build_machine"], "lifecycle": "joined"},
+        {"name": "waiting", "roles": ["linux_build_server"], "roles_assumed": true, "lifecycle": "preparing"},
+    ]) };
+}
+
+#[tokio::test]
 async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_loses_the_dropped_objects()
  {
     let store = support::unmigrated();
@@ -766,15 +793,20 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state (0345 control row) and world.bond_kinds (0358 closed-list reference rows).
+    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows) and
+    // public.machine_roster (0380, one revision with the entry of the node this store holds).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
             && made.get("world.bond_kinds") == Some(&16)
+            && made.get("public.machine_roster") == Some(&1)
             && made.iter().all(|(table, &rows)| {
-                matches!(table.as_str(), "world.engine_state" | "world.bond_kinds") || rows == 0
+                matches!(
+                    table.as_str(),
+                    "world.engine_state" | "world.bond_kinds" | "public.machine_roster"
+                ) || rows == 0
             }),
         "{made:?}"
     };

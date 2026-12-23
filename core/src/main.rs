@@ -1105,7 +1105,8 @@ async fn machine_set(name: &str, flags: &[&str]) -> Result<(), Error> {
     let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
     let updated = store
         .shared(async |tx| {
-            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only).await
+            let by = serde_json::json!({"kind": "cli"});
+            nodes::machine_update(tx, name, new_name, keeper.as_ref(), os_only, &by).await
         })
         .await??;
     println!("{}", serde_json::json!(updated));
