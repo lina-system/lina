@@ -1234,6 +1234,9 @@ async fn start(
             if !super::begin(tx, turn).await? {
                 return Ok(None);
             }
+            if matches!(turn.mode, Mode::Goal { .. }) {
+                super::queued_edit::hand_over_summaries(tx, turn).await?;
+            }
             // Refresh message content under the turn lock so a hold+save racing after
             // dispatch_state() cannot leave RunStarted or transfer_show on stale text.
             let content: String = tx

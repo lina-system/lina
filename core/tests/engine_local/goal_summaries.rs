@@ -1,0 +1,341 @@
+//! A goal wake's digest points to the goal's older turns through the summary tree (lina#1931).
+
+use std::sync::Arc;
+
+use lina_core::goals;
+use lina_core::store::{AgentId, Store};
+use lina_core::talk::{TestServices, Turn, presend, test_engine, test_run_turn};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use super::goal_history::{insert_msg, insert_turn, new_goal_conv};
+use super::magpie::{Magpie, Reply};
+use super::server::GOAL_DRIVER_ON;
+use super::support::{self, Database};
+use super::{StandIn, alpha, answer_frame, col, owner_client, scalar, wait_until};
+
+const HEADING: &str = "Earlier in this goal:\n";
+const NOW: &str = "now()";
+
+struct Goal {
+    stand_in: StandIn,
+    database: Database,
+    owner: Client,
+    store: Store,
+    conv: Uuid,
+    seqs: Vec<i64>,
+}
+
+/// A goal whose conversation has `turns` ended turns: a digest, the person's words and an answer in each.
+async fn goal(name: &str, turns: usize) -> Goal {
+    let stand_in = StandIn::new("engine-goal-summaries", name);
+    stand_in.every(&[
+        answer_frame("a1", Some(1_767_225_600_000), "Checked."),
+        json!({"type": "usage", "model": "test-model", "input": 10, "output": 2, "cache_read": 0,
+            "cache_write": 0, "started_at": 1_767_225_600_000_u64, "duration_ms": 100, "failed": false}),
+    ]);
+    let database = support::database(&format!("goal_sums_{name}"));
+    alpha(&database);
+    let owner = owner_client(&database).await;
+    let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
+    let conv = new_goal_conv(&owner, "alpha").await;
+    store
+        .shared(async |tx| {
+            let agent = AgentId::new("alpha");
+            goals::goal_open(tx, &agent, conv, "Find vendors", "Five.", None, None).await
+        })
+        .await
+        .unwrap();
+    for n in turns_back(turns) {
+        let turn = Some(insert_turn(&owner, conv, "complete").await);
+        for (part, role, speaker, text, native) in [
+            (
+                "d",
+                "user",
+                "gateway",
+                "old digest",
+                json!({"note": {}, "digest": {}}),
+            ),
+            ("u", "user", "owner", "[LINA app] now\n\nask", json!({})),
+            ("a", "assistant", "agent", "answer", json!({})),
+        ] {
+            let (uid, text) = (format!("{part}{n}"), format!("{text} {n}"));
+            insert_msg(
+                &owner, &uid, conv, turn, role, speaker, &text, native, None, None, NOW,
+            )
+            .await;
+        }
+    }
+    let seqs = col(
+        &owner,
+        "SELECT seq FROM talk.turns WHERE conversation_id = $1 ORDER BY seq",
+        &[&conv],
+    )
+    .await;
+    Goal {
+        stand_in,
+        database,
+        owner,
+        store,
+        conv,
+        seqs,
+    }
+}
+
+/// Numbers the turns back from the newest, so goals of different length end in the same rows.
+fn turns_back(turns: usize) -> impl Iterator<Item = usize> {
+    (1..=turns).rev()
+}
+
+impl Goal {
+    /// Stores a summary as the refiner does, over the turns at `from..=to` of `seqs`.
+    async fn summary(&self, depth: i32, from: usize, to: usize, text: &str) -> i64 {
+        let (from, to) = (self.seqs[from], self.seqs[to]);
+        self.store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                let sources = if depth == 0 {
+                    "SELECT revision FROM talk.summary_inputs($1, $2, $3) ORDER BY seq, message_id"
+                } else {
+                    "SELECT summary_id::text || ':' || xmin::text FROM memory.summaries
+                     WHERE conversation_id = $1 AND depth = 0 AND from_turn >= $2 AND to_turn <= $3
+                     ORDER BY from_turn"
+                };
+                let sources: Vec<String> = tx
+                    .query(sources, &[&self.conv, &from, &to])
+                    .await?
+                    .iter()
+                    .map(|r| r.get(0))
+                    .collect();
+                tx.execute(
+                    "SELECT memory.store_summary($1, $2, $3, $4, $5, $6)",
+                    &[&self.conv, &depth, &from, &to, &sources, &text],
+                )
+                .await?;
+                Ok(tx
+                    .query_one(
+                        "SELECT summary_id FROM memory.summaries
+                         WHERE conversation_id = $1 AND depth = $2 AND from_turn = $3",
+                        &[&self.conv, &depth, &from],
+                    )
+                    .await?
+                    .get(0))
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn forget(&self, uid: &str) {
+        let sql = "UPDATE talk.messages SET forgotten_at = now(), content = '' WHERE uid = $1";
+        assert_eq!(self.owner.execute(sql, &[&uid]).await.unwrap(), 1);
+    }
+
+    /// Wakes the goal through the driver: the turn, its digest as the engine was given it, and the sizes in the ledger.
+    async fn wake(&self) -> (Uuid, String, Value) {
+        let magpie = Magpie::answering(|_| Reply::Stream(vec!["Noted.".into()], None));
+        let _core = self.stand_in.core(&self.database, &magpie, GOAL_DRIVER_ON);
+        let newest = self.seqs[self.seqs.len() - 1];
+        let (turn, sizes) = wait_until("the goal wake did not complete", async || {
+            let sql = "SELECT t.turn_id, c.digest FROM talk.turns t JOIN public.model_calls c USING (turn_id)
+                WHERE t.conversation_id = $1 AND t.seq > $2 AND t.state = 'complete' AND c.purpose = 'goal_turn'
+                ORDER BY t.seq, c.call_id LIMIT 1";
+            let row = self.owner.query_opt(sql, &[&self.conv, &newest]).await;
+            row.unwrap().map(|r| (r.get(0), r.get(1)))
+        })
+        .await;
+        let said = self.stand_in.of("say")[0]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        (turn, body(&said).to_owned(), sizes)
+    }
+
+    async fn received(&self, turn: Uuid) -> Vec<i64> {
+        let sql = "SELECT summary_id FROM memory.reads WHERE turn_id = $1 AND via = 'summary' ORDER BY summary_id";
+        col(&self.owner, sql, &[&turn]).await
+    }
+}
+
+fn body(said: &str) -> &str {
+    let (_, wake) = said.split_once("\n\n").unwrap();
+    wake.rsplit_once("\n\nWhy you are woken: ").unwrap().0
+}
+
+fn section(digest: &str) -> &str {
+    let at = digest
+        .find(HEADING)
+        .unwrap_or_else(|| panic!("no section in {digest}"));
+    let end = digest[at..].find("Limits used:").unwrap();
+    &digest[at..at + end]
+}
+
+fn items(section: &str) -> Vec<&str> {
+    section.lines().filter(|l| l.starts_with("- ")).collect()
+}
+
+#[tokio::test]
+async fn a_wake_of_40_turns_reaches_every_older_turn_and_its_receipt_names_the_summaries() {
+    let g = goal("reach", 40).await;
+    g.summary(0, 0, 4, "Leaf under the parent.").await;
+    g.summary(0, 5, 9, "Second leaf under the parent.").await;
+    let parent = g.summary(1, 0, 9, "Compared oak\nand pine.").await;
+    let leaf = g.summary(0, 10, 19, &"Asked for prices. ".repeat(60)).await;
+    let withdrawn = g.summary(0, 20, 24, "Named a private address.").await;
+    g.forget("u18").await;
+    // A summary from before migration 0395, whose inputs still name a digest row.
+    let on_digest = g.summary(0, 25, 27, "Retold a digest.").await;
+    g.owner
+        .execute(
+            "INSERT INTO memory.summary_inputs (summary_id, ordinal, agent_id, holder, source_kind, source_id, revision)
+             SELECT $1, 99, 'alpha', 'owner', 'message', message_id::text, 'old' FROM talk.messages WHERE uid = 'd15'",
+            &[&on_digest],
+        )
+        .await
+        .unwrap();
+    let last = g.summary(0, 28, 33, "Chose two vendors.").await;
+
+    let (turn, digest, sizes) = g.wake().await;
+    let section = section(&digest);
+    let items = items(section);
+    let [first, second, gap, third, rest] = items[..] else {
+        panic!("{section}")
+    };
+    // Turns 1 to 36 of 40 are older than the newest eight entries.
+    assert!(
+        first.starts_with(&format!("- [sum:{parent}] "))
+            && first.ends_with(": Compared oak and pine.")
+    );
+    assert!(
+        second.starts_with(&format!("- [sum:{leaf}] ")) && second.contains("Asked for prices.")
+    );
+    assert!(
+        gap.contains("Not summarised yet: 8 turns") && gap.ends_with("from msg:u20 to msg:u13")
+    );
+    assert!(third.starts_with(&format!("- [sum:{last}] ")));
+    assert!(
+        rest.contains("Not summarised yet: 2 turns") && rest.ends_with("from msg:u6 to msg:u5")
+    );
+    assert!(section.contains("open on a sum: or msg: reference"));
+    for gone in ["private address", "Retold a digest", "under the parent"] {
+        assert!(!digest.contains(gone), "{gone} in {digest}");
+    }
+
+    assert_eq!(sizes["bytes"], digest.len());
+    assert_eq!(
+        sizes["earlier"],
+        json!({"bytes": section.len(), "whole": 5, "lined": 0, "left_out": 0, "cut": 0})
+    );
+    assert_eq!(g.received(turn).await, [parent, leaf, last]);
+    assert!(withdrawn > leaf);
+}
+
+#[tokio::test]
+async fn a_wake_over_unsummarised_turns_makes_no_summary_call() {
+    let g = goal("no_call", 40).await;
+    let (turn, digest, _) = g.wake().await;
+    let section = section(&digest);
+    let [line] = items(section)[..] else {
+        panic!("{section}")
+    };
+    assert!(
+        line.contains("Not summarised yet: 36 turns") && line.ends_with("from msg:u40 to msg:u5")
+    );
+    assert!(g.received(turn).await.is_empty());
+    let calls = "SELECT count(*) FROM public.model_calls WHERE purpose = 'summary'";
+    assert_eq!(scalar::<i64>(&g.owner, calls, &[]).await, 0);
+}
+
+#[tokio::test]
+async fn a_digest_its_other_sections_fill_is_the_one_a_goal_without_older_turns_gets() {
+    let mut digests = Vec::new();
+    for (name, turns) in [("full_long", 40), ("full_short", 4)] {
+        let g = goal(name, turns).await;
+        if turns == 40 {
+            g.summary(0, 0, 9, "Compared oak and pine.").await;
+        }
+        // Items this short leave less room than the smallest entry of the section.
+        g.owner
+            .execute(
+                "INSERT INTO goals.decisions (goal_id, agent, sentence, origin, tier)
+                 SELECT goal_id, 'alpha', 'Buy ' || n, 'agent', 2
+                 FROM goals.goals, generate_series(1, 600) n WHERE conversation_id = $1 ORDER BY n",
+                &[&g.conv],
+            )
+            .await
+            .unwrap();
+        g.owner
+            .execute("UPDATE world.agents SET context_window = 6000", &[])
+            .await
+            .unwrap();
+        let (turn, digest, sizes) = g.wake().await;
+        assert!(sizes["window_cut"].as_u64().unwrap() > 0, "{sizes}");
+        let left_out = if turns == 40 { 2 } else { 0 };
+        assert_eq!(sizes["earlier"]["left_out"], left_out);
+        assert_eq!(sizes["earlier"]["bytes"], 0);
+        assert!(g.received(turn).await.is_empty());
+        digests.push(digest);
+    }
+    assert_eq!(digests[0], digests[1]);
+}
+
+#[tokio::test]
+async fn a_summary_withdrawn_while_the_wake_waits_does_not_reach_the_model() {
+    let g = goal("withdrawn", 40).await;
+    let gone = g.summary(0, 0, 9, "Named a private address.").await;
+    let kept = g.summary(0, 10, 19, "Asked for prices.").await;
+    let turn = insert_turn(&g.owner, g.conv, "queued").await;
+    let waiting = format!(
+        "[LINA goal] 2026-12-21 12:00 UTC\n\nGoal: Find vendors\n- [sum:{gone}] Named a private address.\n\n\
+         Why you are woken: The person sent a message."
+    );
+    insert_msg(
+        &g.owner,
+        "waiting",
+        g.conv,
+        Some(turn),
+        "user",
+        "gateway",
+        &waiting,
+        json!({"note": {}, "digest": {}, "digest_summaries": [gone, kept]}),
+        None,
+        None,
+        NOW,
+    )
+    .await;
+    g.forget("u40").await;
+
+    let services = TestServices::new(
+        g.store.clone(),
+        g.stand_in.home.clone(),
+        Arc::new(presend::Disabled),
+    );
+    let engine = test_engine(g.stand_in.script.clone(), g.stand_in.home.clone());
+    let queued = Turn::test_new(
+        AgentId::new("alpha"),
+        g.conv,
+        turn,
+        "waiting".to_owned(),
+        waiting.clone(),
+        false,
+    )
+    .test_with_goal_digest(waiting);
+    let (frames, _heard) = tokio::sync::mpsc::unbounded_channel();
+    test_run_turn(&services, &engine, queued, frames, std::future::pending()).await;
+
+    let said = g.stand_in.of("say")[0]["text"].as_str().unwrap().to_owned();
+    assert!(!said.contains("private address"), "{said}");
+    assert!(said.contains(&format!("- [sum:{kept}] ")), "{said}");
+    assert!(said.ends_with("Why you are woken: The person sent a message."));
+    assert_eq!(g.received(turn).await, [kept]);
+
+    // Search reads stored digests, so a later withdrawal takes the text out of the one already sent.
+    let stored = "SELECT content FROM talk.messages WHERE uid = 'waiting'";
+    let before: String = scalar(&g.owner, stored, &[]).await;
+    assert!(before.contains("Asked for prices."), "{before}");
+    g.forget("u30").await;
+    let after: String = scalar(&g.owner, stored, &[]).await;
+    assert!(!after.contains("Asked for prices."), "{after}");
+    let marked = format!("- [sum:{kept}] This item was forgotten.\n");
+    assert!(after.contains(&marked), "{after}");
+    assert!(after.contains("- person: ask 1\n"), "{after}");
+}

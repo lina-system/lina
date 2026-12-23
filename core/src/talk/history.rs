@@ -228,7 +228,7 @@ const RECENT_HISTORY: &str = concat!(
         ORDER BY place DESC, message_id DESC, asked_at DESC NULLS LAST
         LIMIT $3
     )
-    SELECT role, content
+    SELECT role, content, place
     FROM recent
     ORDER BY place, message_id, asked_at NULLS FIRST"
 );
@@ -246,7 +246,8 @@ const GOAL_LINES: &str = "SELECT m.message_id, NULL::uuid AS turn_id, m.uid, m.r
         AND m.native -> 'ref' ->> 'kind' = 'item'
     ORDER BY m.message_id";
 const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, pointer, question, state, target, code, data, answers,
-        cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten
+        cause, resets_at, forwarded, input, kind_label, awaiting_reset, reply_to, retry_of, edit_held, edit_version, forgotten,
+        place
     FROM (
         SELECT place, message_id, turn_id, NULL::timestamptz AS asked_at, uid, role, content, ts, pointer, NULL::jsonb AS question,
             CASE WHEN role = 'user' THEN state END AS state, NULL::text AS target, NULL::text AS code,
@@ -813,10 +814,20 @@ async fn draft(
     Ok((!reply.is_empty()).then_some(reply))
 }
 
-/// One entry returned by [`recent_entries`], carrying only the role and content the goal digest renders.
+/// One entry of [`recent_entries`] or [`entries_before`], carrying only what the goal digest renders and the `seq` of the
+/// turn the entry is placed at.
 pub(crate) struct RecentEntry {
     pub(crate) role: String,
     pub(crate) content: String,
+    pub(crate) place: i64,
+}
+
+fn recent_entry(row: &Row) -> RecentEntry {
+    RecentEntry {
+        role: row.get("role"),
+        content: row.get("content"),
+        place: row.get("place"),
+    }
 }
 
 /// The final `limit` entries of `conversation` in the exact order and visibility of [`HISTORY`].
@@ -835,11 +846,8 @@ pub(crate) async fn recent_entries(
     Ok(transaction
         .query(RECENT_HISTORY, &[&agent.as_str(), &session, &limit])
         .await?
-        .into_iter()
-        .map(|row| RecentEntry {
-            role: row.get("role"),
-            content: row.get("content"),
-        })
+        .iter()
+        .map(recent_entry)
         .collect())
 }
 
@@ -895,7 +903,7 @@ pub(crate) async fn entries_before(
     agent: &AgentId,
     session_id: &str,
     before_turn: Uuid,
-) -> Result<Vec<Entry>, StoreError> {
+) -> Result<Vec<RecentEntry>, StoreError> {
     let earlier_turns: std::collections::HashSet<Uuid> = transaction
         .query(
             "SELECT t.turn_id FROM talk.turns AS t
@@ -915,7 +923,7 @@ pub(crate) async fn entries_before(
             r.get::<_, Option<Uuid>>("turn_id")
                 .is_none_or(|tid| earlier_turns.contains(&tid))
         })
-        .map(entry)
+        .map(recent_entry)
         .collect())
 }
 

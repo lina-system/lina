@@ -8,11 +8,13 @@
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use tokio_postgres::error::SqlState;
+use tokio_postgres::types::Json;
 use uuid::Uuid;
 
 use super::input::Input;
 use super::{AGENT, FIRST_LINE, add_user_msg, uid};
 use crate::events;
+use crate::memory::{reads, summaries};
 use crate::model::with_images;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 
@@ -89,8 +91,12 @@ const NEWER_QUEUED_GOAL_DIGEST: &str = "SELECT EXISTS (
 const UPDATE_DIGEST: &str = "UPDATE talk.messages
      SET content = $2,
          content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
-         native = jsonb_set(jsonb_set(native, '{digest}', $3::jsonb), '{digest_refreshed}', 'true'::jsonb)
+         native = native || $3::jsonb || jsonb_build_object('digest_refreshed', true)
      WHERE message_id = $1";
+const TURN_DIGEST: &str = "SELECT m.message_id, m.content, m.native -> 'digest_summaries'
+     FROM talk.messages AS m
+     WHERE m.turn_id = $1 AND m.role = 'user' AND m.native ? 'digest_summaries'
+     ORDER BY m.message_id LIMIT 1";
 const STORED_MESSAGE_TEXT: &str =
     "SELECT content, native -> 'input' FROM talk.messages WHERE agent_id = $1 AND uid = $2";
 const TURN_DISPATCH_STATE: &str =
@@ -692,16 +698,41 @@ async fn refresh_queued_goal_digests(
         let budget = window.saturating_sub(
             system.len() + header.len() + "\n\n\n\nWhy you are woken: ".len() + why.len(),
         );
-        let (new_digest, sizes_json) =
-            crate::goals::session::render_digest(tx, goal, entry.turn_id, budget).await?;
-        let new_content = format!("{header}\n\n{new_digest}\n\nWhy you are woken: {why}");
+        let digest = crate::goals::session::render_digest(tx, goal, entry.turn_id, budget).await?;
+        let new_content = format!("{header}\n\n{}\n\nWhy you are woken: {why}", digest.body);
         tx.execute(
             UPDATE_DIGEST,
-            &[&entry.message_id, &new_content, &sizes_json],
+            &[&entry.message_id, &new_content, &digest.native],
         )
         .await?;
     }
     Ok(())
+}
+
+/// Settles the summaries a goal turn receives as it is dispatched: a digest that waited while one of them was withdrawn
+/// is rendered again, and the turn's receipt names those it goes out with.
+pub(super) async fn hand_over_summaries(
+    tx: &Transaction<'_>,
+    turn: &super::Turn,
+) -> Result<(), StoreError> {
+    let Some(row) = tx.query_opt(TURN_DIGEST, &[&turn.id]).await? else {
+        return Ok(());
+    };
+    let Json(mut carried): Json<Vec<i64>> = row.get(2);
+    if !summaries::all_live(tx, &carried).await?
+        && let Some(goal) = crate::goals::session::of_conversation(tx, turn.conversation).await?
+    {
+        let waiting = QueuedDigest {
+            turn_id: turn.id,
+            message_id: row.get(0),
+            content: row.get(1),
+        };
+        let agent = super::required_agent(tx, &turn.agent).await?;
+        let window = agent.get("context_window");
+        refresh_queued_goal_digests(tx, &goal, &[waiting], turn.conversation, window).await?;
+        Json(carried) = tx.query_one(TURN_DIGEST, &[&turn.id]).await?.get(2);
+    }
+    reads::record_summaries(tx, reads::Target::Turn(turn.id), &carried).await
 }
 
 pub(crate) async fn turn_is_held(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {
