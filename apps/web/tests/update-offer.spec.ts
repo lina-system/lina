@@ -221,6 +221,38 @@ for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/a
   });
 }
 
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+  test(`on a phone ${chat} stays at its end when the offer arrives as the chat gets shorter`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: tall });
+    await page.goto(`${APP}&chats=demo&cards=demo&chat=long${hash}`);
+    await expect(page.locator(".agent-talk-turns .talk-turn").first()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    const main = page.locator(".phone-main"), fromEnd = () => main.evaluate((el) => Math.round(el.scrollHeight - el.clientHeight - el.scrollTop));
+    // Room that goes away below stands for the lines an answer replaces as it starts.
+    await main.evaluate((el) => new Promise<void>((resolve) => {
+      el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(() => resolve())), { once: true });
+      el.querySelector<HTMLElement>(".agent-talk-turns > ol")!.style.marginBottom = "72px";
+      el.scrollTop = el.scrollHeight;
+    }));
+    expect(await fromEnd()).toBe(0);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    // The browser moves the window up with the end, and the offer's room is there before that scroll is heard.
+    const moved = await main.evaluate((el) => new Promise<number>((resolve) => {
+      const before = el.scrollTop;
+      el.addEventListener("scroll", () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(up))), { once: true });
+      el.querySelector<HTMLElement>(".agent-talk-turns > ol")!.style.marginBottom = "";
+      const up = before - el.scrollTop;
+      document.documentElement.style.setProperty("--offer-height", "64px");
+    }));
+    expect(moved).toBeGreaterThan(48);
+    await expect(page.getByTestId("talk-jump")).toHaveCount(0);
+    await expect.poll(fromEnd).toBe(0);
+    // Reading up still lets go of the end.
+    await main.evaluate((el) => { el.scrollTop -= 100; });
+    await expect(page.getByTestId("talk-jump")).toBeVisible();
+  });
+}
+
 for (const [what, refuse] of [
   ["database", () => { IDBFactory.prototype.open = () => { throw new DOMException("refused", "SecurityError"); }; }],
   ["session storage", () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); }; }],
