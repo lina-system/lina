@@ -270,7 +270,7 @@ html:has(.stack), html:has(.stack) body { overflow: hidden; overscroll-behavior:
 :root { --bottom-strip: 44px; --phone-end: calc(var(--bottom-strip) + var(--safe-bottom) + var(--keyboard-inset, 0px)); }
 .stack { --scroll-end: calc(var(--phone-end) + var(--bar-height, 0px) + 16px); }
 /* Without an offer --offer-height is unset, so --offer-end is invalid and every use of it falls back. */
-.stack { --offer-end: calc(var(--offer-bottom) + var(--offer-height) + var(--control-gap)); --list-end: max(var(--scroll-end), var(--offer-end, 0px)); }
+.stack { --offer-end: calc(var(--offer-bottom) + var(--offer-height) + var(--control-gap)); --list-end: max(var(--scroll-end), var(--offer-end, 0px)); --chat-offer-end: calc(var(--offer-height) + 12px + var(--control-gap)); }
 :root:has(.stack .bottombar .freshness[data-quiet]) { --bottom-strip: 0px; }
 .stack .bottombar:has(.freshness[data-quiet]) { display: none; }
 .bottombar { position: fixed; left: 0; right: 0; bottom: var(--keyboard-inset, 0px); display: grid; grid-template-columns: var(--hit) 1fr var(--hit); align-items: center; gap: 8px; height: calc(var(--bottom-strip) + var(--safe-bottom)); padding: 0 calc(8px + var(--safe-right)) var(--safe-bottom) calc(8px + var(--safe-left)); background: var(--bar); backdrop-filter: saturate(180%) blur(20px); -webkit-backdrop-filter: saturate(180%) blur(20px); border-top: var(--line) solid var(--separator); text-align: center; }

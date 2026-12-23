@@ -196,6 +196,31 @@ for (const [list, hash, screen, rows] of [["home", "#/talk", "goal-list", ".goal
   }
 }
 
+/** How far the end of what the chat holds stands above the offer; negative while the offer covers it. */
+const chatClearance = (page: Page) => page.evaluate(() => {
+  const said = document.createRange();
+  said.selectNodeContents(document.querySelector(".agent-talk-turns")!);
+  return document.querySelector(".update-offer")!.getBoundingClientRect().top - said.getBoundingClientRect().bottom;
+});
+
+for (const [chat, hash, tall] of [["an agent's chat with an approval", "#/talk/ag-1", 844], ["a goal's chat", "#/threads/ag-1/G1", 560]] as const) {
+  test(`on a phone the end of ${chat} stays clear of the offer`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: tall });
+    const { deploy } = await serveBuilds(page);
+    await page.goto(`${APP}&chats=demo&cards=demo&chat=long${hash}`);
+    await expect(page.locator(".agent-talk-turns .talk-turn").first()).toBeVisible();
+    const main = page.locator(".phone-main");
+    await main.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+    expect(await main.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+    await offerNewBuild(page, deploy);
+    await expect.poll(() => chatClearance(page)).toBeGreaterThanOrEqual(0);
+    const offer = page.getByTestId("update-offer"), height = (await offer.boundingBox())!.height;
+    await page.addStyleTag({ content: ".update-offer { width: min-content; }" });
+    await expect.poll(async () => (await offer.boundingBox())!.height).toBeGreaterThan(height);
+    await expect.poll(() => chatClearance(page)).toBeGreaterThanOrEqual(0);
+  });
+}
+
 for (const [what, refuse] of [
   ["database", () => { IDBFactory.prototype.open = () => { throw new DOMException("refused", "SecurityError"); }; }],
   ["session storage", () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); }; }],
