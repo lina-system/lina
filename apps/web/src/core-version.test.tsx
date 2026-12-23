@@ -1,5 +1,7 @@
 import { cleanup, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { Store } from "../../client/src/data/store";
+import type { StoredSnapshot } from "../../client/src/data/stored";
 import { sideToUpdate } from "../../client/src/model/core-version";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp } from "./test/helpers";
@@ -28,6 +30,8 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
         const view = await openApp("#/todos", { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000), core }) });
         await waitFor(() => expect(view.store.status("status")).toBe("ok"));
         await waitFor(() => expect([core, view.queryByTestId("version-notice")?.textContent ?? null]).toEqual([core, notice]));
+        // The phone hides its bottom strip while the line is quiet.
+        expect([core, view.getByTestId("freshness").hasAttribute("data-quiet")]).toEqual([core, notice === null]);
         view.unmount();
       }
     }
@@ -57,7 +61,18 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")]).toEqual([null, null]);
   });
 
-  test("a reconnect that finds the version unchanged brings the notice back after a failed read in settings", async () => {
+  test("the kept copy holds no core version, also when a screen shows it", async () => {
+    let saved: StoredSnapshot | null = null;
+    const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: { load: () => null, save: (snapshot) => { saved = snapshot; }, clear: () => {} } });
+    store.want([["status"], ["devices"]]);
+    await waitFor(() => expect([store.status("status"), store.status("devices")]).toEqual(["ok", "ok"]));
+    await store.refresh();
+    await store.caughtUp("s.1.0");
+    const routes = Object.keys(saved!.routes);
+    expect([routes.includes("devices"), routes.includes("status")]).toEqual([true, false]);
+  });
+
+  test("a failed read in settings keeps the notice, and a reconnect that finds the version unchanged clears the failure", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
     let answer: "read" | "failed" | "unchanged" = "read";
     source.read = (async (name, id) => (name !== "status" || answer === "read" ? read(name, id) : answer === "failed" ? { kind: "failed", offline: false, at: 0 } : { kind: "unchanged", at: 0 })) as SyntheticSource["read"];
@@ -66,6 +81,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     answer = "failed";
     await view.store.refresh();
     await waitFor(() => expect(view.getByTestId("read-failed")).toBeTruthy());
+    expect(view.queryByTestId("version-notice")?.textContent).toContain("코어 업데이트 필요");
     answer = "unchanged";
     source.dropStreams();
     await waitFor(() => expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")?.textContent]).toEqual([null, "코어 업데이트 필요"]), { timeout: 4000 });

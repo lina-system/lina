@@ -163,7 +163,7 @@ export function Freshness() {
     else if (!current) line = { text: store.live === "down" || now - since > STALE_AFTER_S ? W.stale : W.fresh(Math.max(0, Math.floor(now - since))), tone: "" };
   }
   const failed = !store.offline && model.errors.length > 0, again = failed && (unread || store.ensuredFailed() || store.status("notices") === "failed");
-  const update = store.status("status") === "ok" ? sideToUpdate(APP_VERSION, store.get("status")?.core_version) : null;
+  const update = sideToUpdate(APP_VERSION, store.get("status")?.core_version);
   return (
     <span class="freshness" data-testid="freshness" data-quiet={line.text || failed || update ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
       <span class={line.tone} data-testid="freshness-line">{line.text}</span>
