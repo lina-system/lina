@@ -553,4 +553,4 @@ mod ledger_proof;
 mod probe;
 
 #[path = "version_window.rs"]
-pub(crate) mod version_window;
+mod version_window;

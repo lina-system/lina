@@ -11,29 +11,11 @@ use tokio::time::timeout;
 use super::{api, gated, listed, press};
 use crate::{
     Harness, JoinedChild, LEASE, ScriptedRunner, TaskOpts, lina_node, node_command, reaches,
+    releases,
 };
 
 const TOO_OLD: &str = "0.0.1-alpha.1";
 const AHEAD: &str = "0.99.0";
-
-/// The release before the one this core is built on.
-pub(crate) fn previous_release() -> String {
-    let version = lina_core::VERSION;
-    if let Some(rest) = version.strip_prefix("0.1.0-alpha.") {
-        let alpha: u32 = rest.split(['.', '+']).next().unwrap().parse().unwrap();
-        return match alpha {
-            0 | 1 => "0.0.1-alpha.1.1".to_owned(),
-            n => format!("0.1.0-alpha.{}", n - 1),
-        };
-    }
-    let mut numbers = version.split(['.', '-', '+']).skip(1);
-    let mut next = || numbers.next().unwrap().parse::<u32>().unwrap();
-    match (next(), next()) {
-        (1, 0) => "0.1.0-alpha.9".to_owned(),
-        (minor, 0) => format!("0.{}.0", minor - 1),
-        (minor, patch) => format!("0.{minor}.{}", patch - 1),
-    }
-}
 
 fn join(h: &Harness, code: &str, home: &Path, build: &str) -> std::process::Command {
     let mut command = node_command(h, &["join", lina_node::base(&h.core), code], home);
@@ -61,7 +43,7 @@ async fn poll(node: &ScriptedRunner, build: Option<&str>, claims: Value) -> (Sta
 #[tokio::test]
 async fn a_node_of_the_previous_release_joins_and_finishes_a_new_run() {
     let (h, _gate) = gated("window_previous", &["--lease", LEASE]).await;
-    let previous = previous_release();
+    let previous = releases::previous();
     assert_ne!(previous, lina_core::VERSION);
     let (_, _, run) = h
         .queue_one(

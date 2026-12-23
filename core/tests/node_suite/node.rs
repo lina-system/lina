@@ -2980,7 +2980,7 @@ async fn runtime652_upgrade_keeps_the_committed_pair_and_drops_revoked_access() 
         1
     );
     // Simulate the previous node release in the database opened by the upgraded core.
-    let node_a = super::button::version_window::previous_release();
+    let node_a = super::releases::previous();
     let node_a = node_a.as_str();
     db.execute("UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('node',$2::text) WHERE run_id=$1",&[&id.0,&node_a]).await.unwrap();
     let saved: Value = db
