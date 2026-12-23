@@ -1,6 +1,6 @@
 # Persona voice check (`lina-core voice check`)
 
-`lina-core voice check [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set). `--briefing` omits the briefing or places it before (default) or after the persona; `--briefing-cap` sets the combined character cap for the person and relationship cards at the default 3:1 split (default `8,000`).
+`lina-core voice check [--briefing none|before|after] [--briefing-cap <chars>] [--transcripts] [--secrets <vault>] [--call-limit <seconds>] --engine <lina-agent-runtime> <set folder> <output folder> [--all-tools on|off]` evaluates an agent's responses against its persona using deterministic checks and a blind second-model judge (`core/tests/fixtures/voice` holds the CI mock set). `--briefing` omits the briefing or places it before (default) or after the persona; `--briefing-cap` sets the combined character cap for the person and relationship cards at the default 3:1 split (default `8,000`).
 
 ## Running it
 
@@ -106,6 +106,7 @@ The record has one entry for each group and state. `below` lists the counts that
 
 - A blind judge with randomized `a`/`b` labels evaluates `rubric` booleans, picks `choice` (`new` or `accepted`), and compares `taste` completeness (`a|b|same`). Re-prompts once on malformed JSON; exits non-zero only if zero situations scored.
 - `<output folder>/<agent id>.json` records only numeric scores, booleans, IDs, and check failure indexes (never prompt or reply text).
+- Results are written after every answer. `unfinished: true` marks a file whose check is still running or ended early. A turn, or a call that scores an answer, that takes longer than `--call-limit` (default 300 seconds) fails its own situation and the check goes on. Each failure's reason goes to standard error, never into the scores.
 - `asked` marks a situation whose answer was a question card. Count these per agent and per model (`agent.model` in its `set.json`), and compare their `score` with that of the answers without a card. The count moves between runs of the same text, and one agent or model can hold most of it, so a total over all agents is not a pass mark for a change of the base text.
 
 **Proposed long-term evaluation.** Start with the written persona and the engine's initial temperament. Compare voices across situations without prescribing lines or reactions. Hold the model fixed when varying experience and the history fixed when comparing models. Include stable histories, changes within one relationship and substantial changes across relationships over years. Look for evidence in later behavior. A stated intention alone cannot prove growth, and distance from the starting persona alone cannot establish failure. Require neither change nor a reset. Check [work quality and permissions](../AGENT-ROLES.md#check-whether-the-arrangement-helps) separately.
