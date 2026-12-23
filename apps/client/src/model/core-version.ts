@@ -1,14 +1,14 @@
 /** The forms a LINA version takes (docs/development/versioning.md): a release, and a build named after the release it carries. */
 const ALPHA = /^0\.1\.0-alpha\.(\d+)(?:\.dev(?:\.\d+)?|\.nightly\.\d{8})?(?:\+[0-9a-z]+)?$/;
-const LATER = /^0\.([1-9]\d*)\.(\d+)(?:-dev(?:\.\d+)?|-nightly\.\d{8}|-rc\.\d+)?(?:\+[0-9a-z]+)?$/;
+const LATER = /^(0(?=\.[1-9])|[1-9]\d*)\.(0|[1-9]\d*)\.(\d+)(?:-dev(?:\.\d+)?|-nightly\.\d{8}|-rc\.\d+)?(?:\+[0-9a-z]+)?$/;
 const FIRST = /^0\.0\.1-alpha\.1(?:\.1)?$/;
 
 /** The release a version belongs to, as numbers in release order; null when it is no LINA version. */
 function releaseOf(version: string): readonly number[] | null {
   const alpha = ALPHA.exec(version), later = LATER.exec(version);
-  if (alpha) return [1, 0, 0, Number(alpha[1])];
-  if (later) return [Number(later[1]), Number(later[2]), 1, 0];
-  return FIRST.test(version) ? [0, 0, 0, 0] : null;
+  if (alpha) return [0, 1, 0, 0, Number(alpha[1])];
+  if (later) return [Number(later[1]), Number(later[2]), Number(later[3]), 1, 0];
+  return FIRST.test(version) ? [0, 0, 0, 0, 0] : null;
 }
 
 /**

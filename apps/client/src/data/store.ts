@@ -11,7 +11,7 @@ export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
 export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
-export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"], ["status"]];
+export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
@@ -158,6 +158,18 @@ export class Store {
       }
       await this.fetchRoutes([...keys.values()]);
     });
+  }
+
+  /**
+   * The version of the core on the other end of a stream that has just opened. It waits for the first paint only and
+   * holds no other read back. A failure keeps what is known: no screen but the settings shows this route.
+   */
+  async readCore(): Promise<void> {
+    await this.painted;
+    const result = await this.source.read("status");
+    if (result.kind !== "data") return;
+    this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok" });
+    this.changed();
   }
 
   caughtUp(cursor: string): Promise<void> {

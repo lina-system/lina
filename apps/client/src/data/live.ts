@@ -144,7 +144,7 @@ export class Live {
       if (runs.size) this.store.runsChanged(runs);
     }
     // The core may have been replaced while the stream was down.
-    if (opened && !fromTail && !this.store.catchingUp) void this.store.invalidate([["status"]]);
+    if (opened) void this.store.readCore();
     if ("resync" in message || fromTail) void this.store.refresh();
     else {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);

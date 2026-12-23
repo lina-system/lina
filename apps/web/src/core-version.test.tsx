@@ -12,9 +12,9 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     const app = "0.1.0-alpha.10";
     for (const core of [app, "0.1.0-alpha.10.dev", "0.1.0-alpha.10.dev.4400+abc1234567", "0.1.0-alpha.10.dev+abc1234567", "0.1.0-alpha.10.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, null]);
     for (const core of ["0.0.1-alpha.1.1", "0.1.0-alpha.2", "0.1.0-alpha.9", "0.1.0-alpha.9.dev.9999+abc1234567", "0.1.0-alpha.9.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
-    for (const core of ["0.1.0-alpha.11", "0.1.0-alpha.11.dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
+    for (const core of ["0.1.0-alpha.11", "0.1.0-alpha.11.dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567", "1.0.0", "2.0.0-rc.1"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
     for (const core of ["0.2.0", "0.2.0-dev", "0.2.0-dev.5000+abc1234567", "0.2.0-nightly.20270301", "0.2.0-rc.1"]) expect([core, sideToUpdate("0.2.0-dev.5100+def1234567", core)]).toEqual([core, null]);
-    expect([sideToUpdate("0.2.0", "0.1.9"), sideToUpdate("0.2.0", "0.2.1"), sideToUpdate("0.10.0", "0.9.0")]).toEqual(["core", "app", "core"]);
+    expect([sideToUpdate("0.2.0", "0.1.9"), sideToUpdate("0.2.0", "0.2.1"), sideToUpdate("0.10.0", "0.9.0"), sideToUpdate("1.0.0", "0.9.3"), sideToUpdate("1.0.0", "1.0.0-rc.1"), sideToUpdate("1.2.0", "1.10.0")]).toEqual(["core", "app", "core", "core", null, "app"]);
   });
 
   test("a version that cannot be read makes no claim", () => {
@@ -36,5 +36,24 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     source.core = APP_VERSION;
     source.dropStreams();
     await waitFor(() => expect(view.queryByTestId("version-notice")).toBeNull(), { timeout: 5000 });
+  });
+
+  test("a version read that never answers holds back no change missed while the stream was down", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+    source.read = ((name, id) => (name === "status" ? new Promise(() => {}) : read(name, id))) as SyntheticSource["read"];
+    const view = await openApp("#/todos", { source });
+    source.dropStreams();
+    await source.addItem({ agent: source.scene.agents.agents[0].id, text: "끊긴 동안 온 일", due: null });
+    await waitFor(() => expect(view.store.listed().some((item) => item.title === "끊긴 동안 온 일")).toBe(true), { timeout: 4000 });
+  });
+
+  test("a version read that fails leaves the screen's own reads without a failure line", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+    let failed = 0;
+    source.read = (async (name, id) => (name === "status" ? (failed += 1, { kind: "failed", offline: false, at: 0 }) : read(name, id))) as SyntheticSource["read"];
+    const view = await openApp("#/todos", { source });
+    await waitFor(() => expect(failed).toBeGreaterThan(0));
+    await view.store.refresh();
+    expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")]).toEqual([null, null]);
   });
 });
