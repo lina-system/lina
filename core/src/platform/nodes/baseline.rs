@@ -221,8 +221,10 @@ pub enum Source<'a> {
     Common,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed<'a> {
+    /// `<id>`, or `<id>:<name>` for an item of an add-on with a name. Exceptions and reports name the item by it.
+    pub id: String,
     pub item: &'static Item,
     pub from: Source<'a>,
     /// The machine's exception that names this item. The item stays, so that the deviation can be shown.
@@ -257,16 +259,31 @@ fn of_add_on(add_on: &AddOn) -> &'static Baseline {
     }
 }
 
-/// Whether an exception's `item` is this one: `<id>`, or `<id>:<name>` for an item of an add-on with a name.
-fn names(item: &str, id: &str, add_on: Option<&str>) -> bool {
-    match add_on {
-        None => item == id,
-        Some(name) => {
-            item.strip_prefix(id)
-                .and_then(|rest| rest.strip_prefix(':'))
-                == Some(name)
-        }
+/// The item's name within its machine. Two add-ons of one kind share their items' ids, so their names tell them apart.
+fn full_id(item: &Item, from: Source<'_>) -> String {
+    match from {
+        Source::AddOn(add_on) => match add_on.name() {
+            Some(name) => format!("{}:{name}", item.id),
+            None => item.id.clone(),
+        },
+        Source::Role(_) | Source::Common => item.id.clone(),
     }
+}
+
+/// For an exception's `item` that means an item of a named add-on but names none of the machine's: the names it could
+/// have. Any other text passes, because an exception may also name something no baseline lists.
+pub(super) fn misnamed(item: &str, add_ons: &[AddOn]) -> Option<Vec<String>> {
+    let id = item.split_once(':').map_or(item, |(id, _)| id);
+    let has = |baseline: &Baseline| baseline.items.iter().any(|item| item.id == id);
+    if !has(&ATTACHABLE_ACCELERATOR) && !has(&EXTRA_SERVICE) {
+        return None;
+    }
+    let valid: Vec<String> = add_ons
+        .iter()
+        .filter(|add_on| has(of_add_on(add_on)))
+        .filter_map(|add_on| Some(format!("{id}:{}", add_on.name()?)))
+        .collect();
+    (!valid.iter().any(|name| name == item)).then_some(valid)
 }
 
 /// The one list of a machine. Of several items with the same `id` the one of the highest role stays, whole, and any
@@ -278,13 +295,14 @@ pub fn merged<'a>(
     add_ons: &'a [AddOn],
     exceptions: &'a [Exception],
 ) -> Vec<Listed<'a>> {
-    let listed = |item: &'static Item, from: Source<'a>| Listed {
-        item,
-        from,
-        excused: exceptions.iter().find(|exception| match from {
-            Source::AddOn(add_on) => names(&exception.item, &item.id, add_on.name()),
-            Source::Role(_) | Source::Common => names(&exception.item, &item.id, None),
-        }),
+    let listed = |item: &'static Item, from: Source<'a>| {
+        let id = full_id(item, from);
+        Listed {
+            excused: exceptions.iter().find(|exception| exception.item == id),
+            id,
+            item,
+            from,
+        }
     };
     let mut list: Vec<Listed<'a>> = Vec::new();
     let mut add = |baseline: &'static Baseline, from: Source<'a>| {
@@ -500,7 +518,7 @@ mod tests {
         let exceptions = [
             "host-toolchains",
             "extra-service-key:radio",
-            // Without a name it would excuse both services.
+            // The roster refuses it. Here it must not excuse both services.
             "extra-service",
         ]
         .map(|item| Exception {
@@ -512,7 +530,7 @@ mod tests {
         let list = merged(&roles, &add_ons, &exceptions);
         let excused: Vec<_> = list
             .iter()
-            .filter_map(|listed| Some((listed.item.id.as_str(), listed.from, listed.excused?)))
+            .filter_map(|listed| Some((listed.id.as_str(), listed.from, listed.excused?)))
             .collect();
         assert_eq!(
             excused,
@@ -523,7 +541,7 @@ mod tests {
                     &exceptions[0]
                 ),
                 (
-                    "extra-service-key",
+                    "extra-service-key:radio",
                     Source::AddOn(&add_ons[1]),
                     &exceptions[1]
                 ),

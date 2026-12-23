@@ -7,7 +7,7 @@ use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::nodes::{Facts, Os};
+use crate::nodes::{Facts, Os, baseline};
 
 /// The path of the offending field and what is wrong with it.
 pub type Fault = (String, String);
@@ -311,6 +311,14 @@ pub(super) fn check(entries: &[Entry]) -> Vec<Fault> {
         }
         for (j, exception) in entry.exceptions.iter().enumerate() {
             faults.filled(at(&format!("exceptions[{j}].item")), &exception.item);
+            if let Some(valid) = baseline::misnamed(&exception.item, &entry.add_ons) {
+                let fault = if valid.is_empty() {
+                    "is an item of an add-on that this machine does not have".to_owned()
+                } else {
+                    format!("must name one add-on: {}", valid.join(", "))
+                };
+                faults.add(at(&format!("exceptions[{j}].item")), fault);
+            }
             faults.filled(at(&format!("exceptions[{j}].reason")), &exception.reason);
             faults.date(at(&format!("exceptions[{j}].date")), &exception.date);
         }
@@ -623,6 +631,41 @@ mod tests {
         ] {
             let path = format!("machines[0].add_ons[1].{field}");
             assert_eq!(paths(with("add_ons", twice)), [path.as_str()]);
+        }
+    }
+
+    #[test]
+    fn an_exception_for_a_named_add_on_says_which_one() {
+        let faults = |add_ons: &[&str], item: &str| {
+            let add_ons: Vec<Value> = add_ons
+                .iter()
+                .map(|name| {
+                    json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": name,
+                           "reservation": {"memory_mib": 1, "cpus": 1}})
+                })
+                .collect();
+            let mut machines = with("add_ons", json!(add_ons));
+            machines[0]["exceptions"] =
+                json!([{"item": item, "reason": "Agreed", "date": "2026-12-01"}]);
+            parse(&machines).err().unwrap_or_default()
+        };
+        let path = "machines[0].exceptions[0].item".to_owned();
+        let choose = "must name one add-on: extra-service-key:bot, extra-service-key:radio";
+        for item in ["extra-service-key", "extra-service-key:tv"] {
+            assert_eq!(
+                faults(&["bot", "radio"], item),
+                [(path.clone(), choose.to_owned())],
+                "{item}"
+            );
+        }
+        let none = "is an item of an add-on that this machine does not have";
+        assert_eq!(
+            faults(&[], "extra-service-key:bot"),
+            [(path, none.to_owned())]
+        );
+        // The last is a service that no baseline lists.
+        for item in ["extra-service-key:radio", "host-toolchains", "thermal-log"] {
+            assert!(faults(&["bot", "radio"], item).is_empty(), "{item}");
         }
     }
 
