@@ -79,6 +79,7 @@ of a shorter comment. The name of a removed recording cannot be given to another
 
 Both are refused while a command writes the correction record, so that it cannot come back. If a command was killed, its
 `.next` file can still hold words from the recording: delete the file that the message names, then restrict or remove again.
+A `resume` whose record was deleted or replaced while it replayed saves nothing and exits 2.
 
 ## Limits
 

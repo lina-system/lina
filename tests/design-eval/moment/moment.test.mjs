@@ -269,29 +269,62 @@ test('restricting a part later hides it from an existing moment and drops the ca
   assert.doesNotMatch(readFileSync(file, 'utf8'), /Then it jumped|did not stay/);
 });
 
-test('a part cannot be withheld behind the back of a hand-over that is still replaying it', () => {
+/** An artifact whose next replay, once armed with commands, runs each of them to its end. */
+function interruptible() {
   const dir = join(mkdtempSync(join(temp, 'shelf-')), 'artifact');
   cpSync(shelf, dir, { recursive: true });
-  const [artifact, armed, answer] = [join(dir, 'artifact.mjs'), join(dir, '..', 'armed.json'), join(dir, '..', 'answer.json')];
-  // Once armed, the next replay runs the waiting command to its end.
+  const [artifact, armed, answers] = [join(dir, 'artifact.mjs'), join(dir, '..', 'armed.json'), join(dir, '..', 'answers.json')];
   writeFileSync(artifact, `import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 if (existsSync(${JSON.stringify(armed)})) {
-  const args = JSON.parse(readFileSync(${JSON.stringify(armed)}, 'utf8'));
+  const commands = JSON.parse(readFileSync(${JSON.stringify(armed)}, 'utf8'));
   rmSync(${JSON.stringify(armed)});
-  const { status, stderr } = spawnSync(process.execPath, args, { encoding: 'utf8' });
-  writeFileSync(${JSON.stringify(answer)}, JSON.stringify({ status, stderr }));
+  const answers = commands.map((args) => spawnSync(process.execPath, args, { encoding: 'utf8' }));
+  writeFileSync(${JSON.stringify(answers)}, JSON.stringify(answers.map(({ status, stderr }) => ({ status, stderr }))));
 }
 ${readFileSync(artifact, 'utf8')}`);
+  return {
+    dir,
+    arm: (...commands) => writeFileSync(armed, JSON.stringify(commands)),
+    answers: () => JSON.parse(readFileSync(answers, 'utf8')),
+  };
+}
+
+test('a part cannot be withheld behind the back of a hand-over that is still replaying it', () => {
+  const { dir, arm, answers } = interruptible();
   const file = decided(inventRecording(dir));
-  writeFileSync(armed, JSON.stringify([join(here, 'cli.mjs'), 'restrict', file, 'plant-shelf', 'Nell Ashby', 'shelf-session', '2500', '4000']));
+  arm([join(here, 'cli.mjs'), 'restrict', file, 'plant-shelf', 'Nell Ashby', 'shelf-session', '2500', '4000']);
 
   const { correction } = handOver(file, nell, 'reed-jumped', dir, request);
-  const { status, stderr } = JSON.parse(readFileSync(answer, 'utf8'));
+  const [{ status, stderr }] = answers();
   assert.equal(status, 2, 'the owner is told that nothing was withheld');
   assert.match(stderr, /another command is writing/);
   restrict(file, nell, 'shelf-session', { from: 2500, to: 4000 });
   assert.equal(existsSync(correction), false);
+});
+
+test('a replay that began before a restriction is not saved in the case that was handed over after it', () => {
+  const { dir, arm, answers } = interruptible();
+  const me = ['plant-shelf', 'Nell Ashby'];
+  // The case is gone, then there is a new one, then the new one has an attempt of its own.
+  for (const steps of [1, 2, 3]) {
+    const file = decided(inventRecording(dir));
+    const { correction } = handOver(file, nell, 'reed-jumped', dir, request);
+    const commands = [
+      [join(here, 'cli.mjs'), 'restrict', file, ...me, 'shelf-session', '3500', '3700'],
+      [join(here, 'cli.mjs'), 'hand-over', file, ...me, 'reed-jumped', dir, join(here, 'jumped.request.json')],
+      [join(here, '..', 'correction', 'cli.mjs'), 'resume', correction, dir],
+    ].slice(0, steps);
+    arm(...commands);
+    assert.throws(() => resume(correction, dir), /deleted or replaced during the replay, so the result was not saved/);
+    assert.deepEqual(answers().map(({ status }) => status), [0, 0, 1].slice(0, steps));
+    assert.equal(existsSync(correction), steps > 1);
+    assert.equal(existsSync(`${correction}.next`), false);
+    if (steps === 1) continue;
+    const { attempts } = readRecord(correction);
+    assert.deepEqual(attempts.map(({ state }) => state), steps === 2 ? [] : ['finished']);
+    for (const { evidence } of attempts) assert.equal(evidence.steps.some(({ t }) => t === 3600), false);
+  }
 });
 
 test('a case that a command is still writing blocks restriction and removal, so it cannot come back afterwards', () => {

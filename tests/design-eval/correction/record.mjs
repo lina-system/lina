@@ -1,5 +1,6 @@
 // The correction record: one JSON file that a fresh process can continue from.
-import { closeSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge, MEASURES } from './judge.mjs';
 
@@ -139,22 +140,29 @@ export const updateRecord = (file, change) => replace(realpathSync(file), () => 
 /**
  * Replays the action on the artifact as it is now and saves the result. A saved report is history:
  * whether the correction is applied comes only from the replay this call runs. A correction that arrives
- * during the replay is kept, and the replay is judged against it.
+ * during the replay is kept, and the replay is judged against it. Another record may have taken this one's place by
+ * then, so the result is saved only where the attempt it belongs to is found.
  */
 export function resume(file, dir) {
+  const id = randomUUID();
+  const isThis = (attempt) => attempt.id === id;
+  const gone = `${file} was deleted or replaced during the replay, so the result was not saved`;
   const started = updateRecord(file, (record) => ({
     ...record,
     attempts: [
       ...record.attempts.map((earlier) => (earlier.state === 'started' ? { ...earlier, state: 'stopped' } : earlier)),
-      { state: 'started', revision: revisionOf(dir) },
+      { id, state: 'started', revision: revisionOf(dir) },
     ],
   }));
   const candidate = capture(dir, started.action);
+  if (!existsSync(file)) throw new Error(gone);
   const { attempts } = updateRecord(file, (record) => {
+    const index = record.attempts.findIndex(isThis);
+    if (index < 0) throw new Error(gone);
     const report = judge(record, { candidate, revision: revisionOf(dir) });
-    const finished = { state: 'finished', revision: candidate.revision, evidence: candidate, report };
-    return { ...record, attempts: record.attempts.with(started.attempts.length - 1, finished) };
+    const finished = { id, state: 'finished', revision: candidate.revision, evidence: candidate, report };
+    return { ...record, attempts: record.attempts.with(index, finished) };
   });
-  const { report } = attempts[started.attempts.length - 1];
+  const { report } = attempts.find(isThis);
   return { ...report, attempts: attempts.map(({ state, revision }) => ({ state, revision })) };
 }
