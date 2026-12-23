@@ -24,8 +24,12 @@ pub const MAX_LABEL_CHARS: usize = 60;
 pub const MAX_LABEL_WORDS: usize = 6;
 
 /// Fixed sentence introducing the frozen taste and whereabouts block. It ranks them: work and protected ground, then
-/// the person's fixed rules, then a grown taste, then the persona the agent started from (lina#96, gate rule 6).
-pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first, then the person's fixed rules; where one differs from the persona above, it has grown past it and holds; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+/// the person's fixed rules, then a grown taste, then the persona the agent started from (lina#96, gate rule 6). A choice
+/// left to the agent follows the person's taste before its own. It starts with [`INTRO_OPENING`].
+pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first, then the person's fixed rules; where one differs from the persona above, it has grown past it and holds; asked for your own opinion, say what you like, but a choice left to you goes by what was asked this time and its purpose, then the person's taste, then these; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+
+/// How every wording of [`FROZEN_INTRO`] has begun, so a block stored under an earlier one is still found.
+const INTRO_OPENING: &str = "Adopted tastes and whereabouts (";
 
 /// Maximum number of adopted tastes summarized in the owner-facing profile line.
 const SUMMARY_MAX_ITEMS: usize = 3;
@@ -721,9 +725,10 @@ pub async fn frozen_block(tx: &Transaction<'_>) -> Result<Option<String>, StoreE
 /// Extracts a previously rendered frozen taste block from a stored system prompt so ordinary
 /// briefing/cache refreshes preserve it unchanged until compaction.
 pub fn extract_frozen_block(stored: &str) -> Option<&str> {
-    let marker = format!("\n\n{FROZEN_INTRO}\n- ");
-    let idx = stored.rfind(&marker)?;
-    Some(&stored[idx + 2..])
+    let idx = stored.rfind(&format!("\n\n{INTRO_OPENING}"))?;
+    let block = &stored[idx + 2..];
+    let (intro, lines) = block.split_once('\n')?;
+    (intro.ends_with("):") && lines.starts_with("- ")).then_some(block)
 }
 
 /// Formats the short owner-facing character-profile summary without IDs, counts, scores, or
@@ -1090,6 +1095,18 @@ mod tests {
             .collect();
         let capped = render_frozen_block(&many).unwrap();
         assert!(capped.chars().count() <= FROZEN_BLOCK_CAP);
+    }
+
+    #[test]
+    fn a_block_stored_under_an_earlier_intro_is_found() {
+        let earlier = "Adopted tastes and whereabouts (work quality and protected ground always come first; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+        for intro in [earlier, FROZEN_INTRO] {
+            let block = format!("{intro}\n- Likes media: quiet jazz.");
+            let stored = format!("You speak for this agent.\n\n{block}");
+            assert_eq!(extract_frozen_block(&stored), Some(block.as_str()));
+        }
+        let none = format!("You speak for this agent.\n\n{FROZEN_INTRO}");
+        assert_eq!(extract_frozen_block(&none), None);
     }
 
     #[test]
