@@ -86,7 +86,7 @@ pub(crate) async fn reclaim(
         )
         .await?
     {
-        if !crate::goals::drive::task_held(tx, crate::goals::TaskId(row.get(0))).await? {
+        if !crate::goals::held_queued(tx, crate::goals::TaskId(row.get(0))).await? {
             return Ok(true);
         }
     }

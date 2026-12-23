@@ -1297,13 +1297,18 @@ export interface components {
                 tasks_verified: number | null;
                 waits: {
                     doer?: string;
-                    /** @enum {string} */
-                    kind: "running" | "queued" | "checks" | "to_start" | "handed" | "owner" | "todo";
+                    /**
+                     * @description `held` is a task the plan keeps from starting, or a removed one that never runs. `skipped` is a task whose condition, or that of a task it depends on, is false.
+                     * @enum {string}
+                     */
+                    kind: "running" | "queued" | "checks" | "to_start" | "held" | "skipped" | "handed" | "owner" | "todo";
                     node?: string;
                     task?: string;
                     todo?: string;
                     /** @description Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset. */
                     until?: number;
+                    /** @description Why a `held` or `skipped` task does not start. */
+                    why?: string;
                 }[];
                 /** @description The run of each task that is running, or else the goal's last run. Every worker is a lina-engine run, told apart by its kit, its model and its node. The model is the one model the run's chat calls name in the usage ledger, summaries left out, and null when they name none or several. The kit is the one the task was handed. */
                 workers: {

@@ -154,8 +154,8 @@ core/src/adapters/serve/work_search.rs read memory.pages
 core/src/adapters/serve/work_search.rs read world.agent_list
 core/src/application/services/mcp.rs write permissions.mcp_results
 core/src/adapters/tools/goal_set.rs read goals.goals 2
-core/src/adapters/tools/goal_set.rs read goals.runs 2
-core/src/adapters/tools/goal_set.rs read goals.tasks 2
+core/src/adapters/tools/goal_set.rs read goals.runs
+core/src/adapters/tools/goal_set.rs read goals.tasks
 core/src/adapters/tools/goal_tell.rs read goals.goals 2
 core/src/adapters/tools/open.rs call memory.line_channel_refs
 core/src/adapters/tools/open.rs call memory.open_channel_message

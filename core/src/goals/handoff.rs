@@ -21,7 +21,7 @@ use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
 
 const TASK: &str = "SELECT kind, repo, base, purpose, done_when, proof, outward, skills,
-        ARRAY(SELECT jsonb_array_elements_text(coalesce(needs->'paths', '[]')))
+        ARRAY(SELECT jsonb_array_elements_text(coalesce(needs->'paths', '[]'))), coalesce(needs->'outputs', '[]')
     FROM goals.tasks WHERE task_id = $1";
 const HELD: &str = "SELECT t.proof, r.result,
         ARRAY(SELECT a.name FROM goals.artifacts a WHERE a.run_id = r.run_id ORDER BY a.name),
@@ -313,6 +313,7 @@ pub struct Handoff {
     outward: Vec<Outward>,
     /// The files and folders a code task's branch may change; any when empty.
     paths: Vec<String>,
+    outputs: Vec<super::Output>,
 }
 
 impl Handoff {
@@ -338,6 +339,7 @@ impl Handoff {
             proof,
             outward,
             paths: row.get(8),
+            outputs: row.get::<_, Json<_>>(9).0,
         })
     }
 
@@ -362,6 +364,9 @@ impl Handoff {
             for (n, proof) in self.proof.iter().enumerate() {
                 let _ = write!(brief, "\n{}. {}", n + 1, proof.line());
             }
+        }
+        if !self.outputs.is_empty() {
+            brief.push_str(&super::steps::outputs_note(&self.outputs));
         }
         if self.outward.is_empty() {
             brief.push_str("\nOutward steps allowed: none");
@@ -745,6 +750,11 @@ mod tests {
             proof: named()[..2].to_vec(),
             outward: vec![Outward::Push, Outward::PullRequest],
             paths: vec!["src/dates/".into(), "docs/dates.md".into()],
+            outputs: vec![crate::goals::Output {
+                name: "approved".into(),
+                kind: crate::goals::OutputType::Boolean,
+                values: Vec::new(),
+            }],
         };
         let brief = handoff.brief();
         let parts = [
@@ -752,6 +762,8 @@ mod tests {
             "What to reach: The parser reads dates",
             "Done when: the date tests in the branch pass",
             "Proof to bring:\n1. test: the parser's tests pass\n2. source: each price with where it was read",
+            "Outputs to record: write outputs.json",
+            "\n- approved: true or false",
             "Outward steps allowed: push, pull_request.",
             "Repository: https://example.com/owner/name.git",
             "Base: dev",
@@ -778,6 +790,7 @@ mod tests {
             proof: Vec::new(),
             outward: Vec::new(),
             paths: Vec::new(),
+            outputs: Vec::new(),
         };
         assert_eq!(
             plain.brief(),

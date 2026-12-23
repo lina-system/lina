@@ -771,7 +771,7 @@ components:
                 type: object
                 additionalProperties: false
                 required: [kind]
-                properties: { kind: { type: string, enum: [running, queued, checks, to_start, handed, owner, todo] }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset." } }
+                properties: { kind: { type: string, enum: [running, queued, checks, to_start, held, skipped, handed, owner, todo], description: "`held` is a task the plan keeps from starting, or a removed one that never runs. `skipped` is a task whose condition, or that of a task it depends on, is false." }, task: { type: string }, todo: { type: string }, node: { type: string }, doer: { type: string }, why: { type: string, description: "Why a `held` or `skipped` task does not start." }, until: { type: integer, description: "Scheduled usage limit reset in Unix seconds while the run waits. A `queued` entry without a `task` is the goal's own session waiting for the reset." } }
             # The history behind the card reads these (lina#59); the card's face shows none of them. The item's own
             # `since` is the time of its last change; this one is when the goal was made.
             since: { type: integer, description: 'When the goal was made, in seconds since the epoch.' }

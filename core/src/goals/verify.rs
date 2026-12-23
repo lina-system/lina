@@ -18,6 +18,7 @@ use crate::goals::kit::{self, Verdict, operations, research};
 use crate::goals::private_kits::{self, PrivateKitVersion};
 use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::run_skills::{Folder, Skills};
+use crate::goals::steps::{self, OUTPUTS_FILE, Recorded};
 use crate::goals::{self, Artifact, Check, End, RunId, node_tools};
 use crate::kits::Proof;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -87,6 +88,7 @@ fn check(
     done_when: &str,
     uploaded: &HashMap<String, i64>,
     evidence: &Evidence,
+    outputs: Option<&Recorded>,
 ) -> Found {
     let rr = match reported(ended, report) {
         Ok(rr) => rr,
@@ -106,6 +108,15 @@ fn check(
         .find(|name| !uploaded.contains_key(*name))
     {
         return Found::Rejected(format!("{ended}: {name} was not uploaded"));
+    }
+    match outputs {
+        Some(Recorded::Invalid(why)) => {
+            return Found::Rejected(format!("{ended}: {OUTPUTS_FILE}: {why}"));
+        }
+        Some(Recorded::Unread(why)) => {
+            return Found::Unverified(format!("{ended}: {OUTPUTS_FILE} was not read: {why}"));
+        }
+        Some(Recorded::Valid(_)) | None => {}
     }
     let condition = check::parse_condition(done_when).ok().flatten();
     if rr.artifacts.is_empty() && matches!(condition, None | Some(Condition::NonemptyFiles(_))) {
@@ -608,6 +619,7 @@ async fn one_opt(
     forge: Option<&Git>,
     at: Option<SystemTime>,
 ) -> Result<(), StoreError> {
+    let outputs = steps::read_outputs(store, home, run, forge).await?;
     let rerunning = store
         .shared(async |tx| {
             goals::lock(tx).await?;
@@ -618,6 +630,9 @@ async fn one_opt(
             let evidence = record::read_opt(tx, run, spec, at).await?;
             if matches!(evidence, Evidence::Pending) {
                 return Ok(None);
+            }
+            if let Some(Recorded::Valid(values)) = &outputs {
+                steps::keep_outputs(tx, run, values).await?;
             }
             let end = End {
                 cause: r.get("cause"),
@@ -651,6 +666,7 @@ async fn one_opt(
                     spec,
                     &uploaded,
                     &evidence,
+                    outputs.as_ref(),
                 )
             };
             // The worker can change a file between upload and observation. A check of a

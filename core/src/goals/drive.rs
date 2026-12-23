@@ -413,14 +413,11 @@ pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause,
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
 const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-      AND t.after <@ ARRAY(SELECT d.n FROM goals.tasks d WHERE d.goal_id = t.goal_id AND d.state = 'done')
-      AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
-          AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
+    WHERE t.goal_id = $1 AND t.state = 'planned' AND goals.step_ready(t.task_id) ORDER BY t.n";
 
 /// Planned tasks whose run was lost and whose next run was held: for the person's words on its vault items
-/// (crate::goals::grounds), or on a to-do in its `held_by` the person reopened or was still answering (its
-/// replacement was refused). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
+/// (crate::goals::grounds), on a to-do in its `held_by` the person reopened or was still answering (its
+/// replacement was refused), or on a step it comes after that changed since (crate::goals::steps). The lost run is `cancelled` when the node went quiet, and `rejected` with cause `lost`
 /// when the node kept polling (`run_take`). Queued again as the lost run would have been, once queue_attempt admits it.
 const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r.brief,
         r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
@@ -430,7 +427,11 @@ const HELD_AGAIN: &str = "SELECT t.task_id, t.brief, coalesce(r.tool, t.tool), r
       AND (EXISTS (SELECT FROM goals.decisions d WHERE d.goal_id = t.goal_id
               AND d.at >= r.state_at AND d.data #>> '{secret_grounds,task}' = t.n::text
               AND d.data #>> '{secret_grounds,verdict}' = 'held')
-        OR t.held_by <> '{}')
+        OR t.held_by <> '{}'
+        OR EXISTS (SELECT FROM unnest(t.after) AS a (n)
+            CROSS JOIN LATERAL goals.step_lineage(goals.step_current(t.goal_id, a.n)) l
+            JOIN goals.tasks d ON d.task_id = l.task_id LEFT JOIN goals.acts x ON x.task_id = d.task_id
+            WHERE greatest(d.state_at, x.state_at) >= r.state_at))
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
@@ -760,7 +761,8 @@ enum Settlement {
 
 /// Settles the outward acts whose outcome is unknown (lina#165). Each is read once with `read`, outside every
 /// transaction, and proof either way sets its row. One the reading leaves unknown stays so and no run does it again:
-/// on the approval floor it opens one to-do for the person, and off the floor the person is asked nothing.
+/// on the approval floor, or when a planned step waits on it, it opens one to-do for the person, and otherwise the person
+/// is asked nothing.
 pub async fn acts_settle(store: &Store, read: impl AsyncFn(&Unknown) -> Seen) {
     for act in shared_or(store, async |tx| acts::unsettled(tx).await).await {
         let lookup = if act.read_due {
@@ -826,7 +828,7 @@ async fn settle_one(store: &Store, act: &acts::Unsettled, lookup: Option<Settlem
             }
         }
     }
-    if act.floor {
+    if act.asks {
         scoped_ok(store, &act.agent, async |tx| {
             let Some(row) = talk::agent(tx, &act.agent).await? else {
                 return Ok(());

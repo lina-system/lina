@@ -14,14 +14,6 @@ use crate::goals::session::Goal;
 use crate::store::Transaction;
 
 const BUDGET: usize = 4_000;
-const LEFT: &str = "SELECT n, 0, 'task ' || n || ' (' || title || ') is still planned'
-    FROM goals.tasks WHERE goal_id = $1 AND state = 'planned'
-    UNION ALL
-    SELECT t.n, r.attempt, 'run ' || r.attempt || ' of task ' || t.n || ' (' || t.title || ') is ' || r.state
-        || ' and has no verdict'
-    FROM goals.runs r JOIN goals.tasks t USING (task_id)
-    WHERE t.goal_id = $1 AND r.state NOT IN ('proven', 'accepted', 'rejected', 'cancelled')
-    ORDER BY 1, 2";
 const NOW: &str = "SELECT area FROM goals.goals WHERE goal_id = $1";
 const VERIFIED_RUN_IN_GOAL_TREE: &str = "WITH RECURSIVE completed(task_id) AS (
         SELECT task_id FROM goals.tasks WHERE goal_id = $1 AND state = 'done'
@@ -59,7 +51,7 @@ fn state_refusal<T>(goal: &Goal) -> Result<T, ToolErr> {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(
         "goal_set",
-        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, returning pause confirmation status; open resumes a stopped goal only on the person's word; done requires at least one proven or accepted run, every task done or dropped and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
+        "Stop, resume or end the goal, or give it a new title. stopped holds it with the reason and cancels its runs on the way, returning pause confirmation status; open resumes a stopped goal only on the person's word; done requires at least one proven or accepted run, every task done, dropped or skipped by its condition, and every run decided. title is the goal's new title, and the earlier title stays. One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area. Before done, write your finish report to the person yourself; done takes your one line on what now stands, and what worked and what failed in how the goal went.",
         obj!({
             "state": {"type": "string", "enum": ["stopped", "open", "done"], "description": "The goal's new state"},
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
@@ -169,8 +161,7 @@ async fn check_end(tx: &Transaction<'_>, goal: &Goal) -> Result<(), ToolErr> {
     if goal.state != "open" {
         return state_refusal(goal);
     }
-    let rows = tx.query(LEFT, &[&goal.id.0]).await?;
-    let left: Vec<String> = rows.iter().map(|r| r.get(2)).collect();
+    let left = goals::unfinished(tx, goal.id).await?;
     let msg = format!(
         "The goal is not done yet: {}. Verify each run that waits for a verdict, and finish or drop each planned task first.",
         left.join("; ")

@@ -178,6 +178,26 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     })
     .await;
     assert_eq!(poll().await["reclaim_check"], true);
+    // A run the claim holds for the person's words on a vault item takes no check's place either.
+    let names = async |secrets: Value| {
+        c.shared(async |tx| {
+            tx.execute(
+                "UPDATE goals.tasks SET secrets=$2 WHERE task_id=$1",
+                &[&task.0, &secrets],
+            )
+            .await?;
+            Ok(())
+        })
+        .await;
+    };
+    names(serde_json::json!([{"item":"mail","field":"password","env":"MAIL_PASSWORD"}])).await;
+    let held = poll().await;
+    assert!(
+        held["prepare"].is_null() && held["reclaim_check"].is_null(),
+        "{held}"
+    );
+    names(serde_json::json!([])).await;
+    assert_eq!(poll().await["reclaim_check"], true);
     c.shared(async |tx| {
         use lina_core::permissions::write_grant::{self, Write};
         let owner = AgentId::new("alpha");

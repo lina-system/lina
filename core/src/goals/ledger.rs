@@ -1811,7 +1811,8 @@ pub async fn compare_for_end(
                         WHERE child.task_id = q.task_id
                           AND child.state = 'done'
                           AND q.evidence_ref = 'goal:' || child.goal_id::text
-                    )) AS linked_goal_done
+                    )) AS linked_goal_done,
+                    goals.step_skipped(q.task_id) IS NOT NULL AS skipped
              FROM goals.goal_requests q
              LEFT JOIN goals.tasks t ON t.task_id = q.task_id
              LEFT JOIN goals.runs r ON r.run_id = q.evidence_run_id
@@ -1850,6 +1851,8 @@ pub async fn compare_for_end(
                 withdrawn.push(req_key);
             }
             RequestStatus::PersonEnded => {}
+            // Its task's condition is false, so there is no result to compare (lina#675).
+            RequestStatus::Planned if row.get("skipped") => {}
             RequestStatus::Satisfied => {
                 let backing_ok = evidence_valid
                     && evidence_ref

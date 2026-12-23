@@ -1316,7 +1316,12 @@ pub(crate) async fn read_task(
         return Ok(None);
     }
     let (mut text, _) = task_item(&rows);
+    let evidence = super::steps::evidence(tx, goal, n).await?;
     for row in rows {
+        let attempt: Option<i32> = row.get(5);
+        if let Some((attempt, started)) = attempt.and_then(|a| evidence.get(&a).map(|e| (a, e))) {
+            let _ = write!(text, "\nRun {attempt} started from: {started}");
+        }
         if let Some(result) = row.get::<_, Option<&str>>(9) {
             let attempt: i32 = row.get(5);
             let _ = write!(text, "\nRun {attempt}:\n{result}");
