@@ -186,6 +186,7 @@ async fn opened(
     };
     let open = Open {
         system_prompt: String::new(),
+        subagent_prompt: None,
         tools: Vec::new(),
         models: vec![model],
         model: MODEL.into(),

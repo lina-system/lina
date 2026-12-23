@@ -2152,7 +2152,7 @@ mod tests {
             "dummy-engine".into(), pid_file.clone().into_os_string(),
         ];
         let open = Open {
-            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            system_prompt: String::new(), subagent_prompt: None, tools: vec![], models: vec![], model: String::new(),
             effort: Effort::None, session: "lock-loss-test".into(), mcp_servers: vec![],
             tool_limit: 60, result_max: 1_000, env: CommandEnv::default(), write: None, round_limit: None,
             subagents: lina_core::talk::subagent::LIMITS, agents: vec![], edit: Default::default(), compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,

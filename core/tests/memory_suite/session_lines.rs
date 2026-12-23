@@ -76,6 +76,7 @@ impl Fx {
         ];
         let open = Open {
             system_prompt: "You are the build helper.".into(),
+            subagent_prompt: None,
             tools: vec![],
             models: vec![],
             model: "example-large".into(),
