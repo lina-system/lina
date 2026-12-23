@@ -1,15 +1,15 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
-import type { SettingsView } from "../../client/src/api/client";
+import type { Settings, SettingsChange, SettingsView } from "../../client/src/api/client";
 import type { Store } from "../../client/src/data/store";
-import { appliedModels, changedValues, ruleLabel } from "../../client/src/model/settings";
+import { appliedModels, changedValues, diffFields, mergePatch, pickModel, ruleLabel, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { currentSettings } from "./data/synthetic-settings";
-import { openApp } from "./test/helpers";
+import { openApp, openGate } from "./test/helpers";
 import { SettingsEdits } from "./ui/settings-edits";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
@@ -174,6 +174,31 @@ describe("a change another window beat to the save", () => {
     await waitFor(() => expect([on(), view.queryByTestId("settings-conflict")]).toEqual(["false", null]));
   });
 
+  test.each([500, 422])("two kept choices, the first refused with %s: both are still offered", async (status) => {
+    const node = (id: string) => ({ devices: { nodes: { [id]: { off: true } } } });
+    let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: {}, b: {} } } } } as unknown as SettingsView, answer = 412;
+    const store = { get: () => view, write: async () => ({ ok: false, status: answer, detail: null }), invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+    const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
+    edits.change("device:a:off", node("a")); edits.change("device:b:off", node("b"));
+    await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
+    answer = status;
+    edits.saveHeld();
+    await waitFor(() => expect(edits.error("device:a:off")).toBeTruthy());
+    await waitFor(() => expect(edits.held?.mine).toHaveLength(2));
+  });
+
+  test("a model choice the other window saved too is settled", async () => {
+    const source = makeSrc(), chosen = pickModel(source.scene.settings.models[0]), view = await open("#/settings/models", source);
+    await view.findByTestId("model-use-embedding");
+    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
+    const [model, effort] = within(view.getByTestId("model-use-L")).getAllByRole("combobox");
+    fireEvent.change(model, { target: { value: chosen } });
+    fireEvent.change(effort, { target: { value: "high" } });
+    await act(async () => { source.settingsPatchedElsewhere({ model_uses: { subagent: { L: { model: chosen, reasoning_effort: "high" } } } }); });
+    await waitFor(() => expect(view.store.get("settings")!.revision.id).toBe(source.scene.settings.history.at(-1)!.rev));
+    await waitFor(() => expect([view.queryByTestId("model-uses-save-mine"), view.queryByTestId("model-uses-use-saved")]).toEqual([null, null]));
+  });
+
   test("taking the saved value writes nothing", async () => {
     const { view, on } = await lose();
     fireEvent.click(view.getByTestId("conflict-drop"));
@@ -197,6 +222,42 @@ test("a change cannot be undone while the history is unread", async () => {
   expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(true);
 });
 
+test("a change cannot be undone while a newer one is missing from the history", async () => {
+  const source = makeSrc(), view = await open("#/settings/history", source), button = () => view.getByTestId("rollback") as HTMLButtonElement;
+  await waitFor(() => expect(button().disabled).toBe(false));
+  failReads(source, "settingsHistory", { kind: "failed", offline: false, at: 1 });
+  await act(async () => { source.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 7 } } } }); });
+  await waitFor(() => expect(view.store.get("settings")!.revision.id).toBe(source.scene.settings.history.at(-1)!.rev));
+  expect(button().disabled).toBe(true);
+  await waitFor(() => expect(view.getByTestId("rollback-row").textContent).toContain(W.readFailed()));
+});
+
+test("a change cannot be undone while another is being saved", async () => {
+  const source = makeSrc(), real = source.patchSettings.bind(source), gate = openGate();
+  vi.spyOn(source, "patchSettings").mockImplementation(async (...args) => { await gate.promise; return real(...args); });
+  const view = await open("#/settings/devices", source);
+  fireEvent.click(view.getByRole("switch", { name: "모래톱 켜기" }));
+  await act(async () => { window.location.hash = "#/settings/history"; });
+  const button = async () => (await view.findByTestId("rollback")) as HTMLButtonElement;
+  await waitFor(() => expect(view.queryAllByTestId("history-row").length).toBeGreaterThan(0));
+  expect((await button()).disabled).toBe(true);
+  await act(async () => { gate.open(); });
+  await waitFor(async () => expect((await button()).disabled).toBe(false));
+});
+
+test("a conflict another window settled while it was shown does not come back", async () => {
+  const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
+  let view = at("r1", {});
+  const store = { get: () => view, write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { view = at("r2", { cap: 3 }); } } as unknown as Store;
+  const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
+  edits.change("device:a:off", { devices: { nodes: { a: { off: true } } } });
+  await waitFor(() => expect(edits.held).not.toBeNull());
+  view = at("r3", { cap: 3, off: true });
+  expect(edits.held).toBeNull();
+  view = at("r4", { cap: 3 });
+  expect(edits.held).toBeNull();
+});
+
 test("a lost change that already equals the saved value does not come back later", async () => {
   const node = (off: boolean) => ({ devices: { nodes: { a: off ? { off: true } : {} } } });
   const at = (id: string, off: boolean) => ({ writable: true, revision: { id }, settings: node(off) }) as unknown as SettingsView;
@@ -217,6 +278,79 @@ test("a lost change that already equals the saved value does not come back later
 test("the notification switch reads as words in the history", () => {
   const { settings } = makeSrc().scene;
   expect(changedValues([{ path: "notifications.enabled", from: null, to: false }], currentSettings(settings), settings.models)).toEqual([{ label: W.bell, from: W.switchOn, to: W.switchOff }]);
+});
+
+test("quiet hours in old history lines read as words", () => {
+  const { settings } = makeSrc().scene;
+  expect(changedValues([{ path: "dnd.enabled", from: false, to: true }], currentSettings(settings), settings.models)).toEqual([{ label: "방해 금지", from: W.switchOff, to: W.switchOn }]);
+});
+
+describe("change lines as the core records them, one per field and without an empty side", () => {
+  const leaves = (value: unknown, path: string[] = []): [string, unknown][] =>
+    value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length ? Object.entries(value).flatMap(([key, each]) => leaves(each, [...path, key])) : [[path.join("."), value]];
+  const recorded = (before: Settings, after: Settings) => {
+    const was = new Map(leaves(before)), is = new Map(leaves(after));
+    return [...new Set([...was.keys(), ...is.keys()])].filter((path) => JSON.stringify(was.get(path)) !== JSON.stringify(is.get(path)))
+      .map((path) => ({ path, ...(was.has(path) ? { from: was.get(path) } : {}), ...(is.has(path) ? { to: is.get(path) } : {}) }) as SettingsChange);
+  };
+  const { settings: scene } = makeSrc().scene, start = currentSettings(scene);
+  const device = { devices: { nodes: { "새노드": { host: "node-a", cap: 3 } } } };
+  const labels = (values: ReturnType<typeof changedValues>) => values.map(({ label }) => label);
+
+  test.each([
+    ["device", device, "새노드"],
+    ["alias", { worker: { models: { aliases: { quick: { provider: "anthropic", id: "model-a" } } } } }, W.alias("quick")],
+    ["runner", { worker: { runners: { extra: { type: "claude", model: "anthropic/model-a", on: true } } } }, "model-a"],
+  ])("an added %s is one line, and its undo removes it", (_, patch, name) => {
+    const after = mergePatch(start, patch), lines = recorded(start, after);
+    expect(labels(changedValues(lines, after, scene.models))).toEqual([W.added(name)]);
+    expect(labels(undoValues(lines, after, scene.models))).toEqual([W.remove(name)]);
+  });
+
+  test("a removed device is one line, and its undo adds it", () => {
+    const after = mergePatch(start, { devices: { nodes: { "모래톱": null } } }), lines = recorded(start, after);
+    expect(labels(changedValues(lines, after, scene.models))).toEqual([W.remove("모래톱")]);
+    expect(labels(undoValues(lines, after, scene.models))).toEqual([W.added("모래톱")]);
+  });
+
+  test("a first value for one field of a kept or since removed device is not an added device", () => {
+    const before = mergePatch(start, device), after = mergePatch(before, { devices: { nodes: { "새노드": { fast: true } } } });
+    for (const now of [after, start]) expect(changedValues(recorded(before, after), now, scene.models)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
+  });
+
+  test("a first value for a device the settings do not list yet is offered as that value", () => {
+    const mine = diffFields(start, mergePatch(start, { devices: { nodes: { "새노드": { off: true } } } }));
+    expect(changedValues(mine, start, scene.models)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
+  });
+});
+
+test("adding a node stays open while the settings cannot be read", async () => {
+  const source = makeSrc();
+  failReads(source, "settings", { kind: "failed", offline: false, at: 1 });
+  const view = await openApp("#/nodes", { source, wide: true });
+  await view.findByTestId("node-join");
+  await waitFor(() => expect(view.store.status("settings")).toBe("failed"));
+  expect((view.getByTestId("node-join") as HTMLButtonElement).disabled).toBe(false);
+});
+
+test.each([
+  ["reasoning_effort", "max", "low", true],
+  ["timezone", "Asia/Seoul", "Europe/Paris", true],
+  ["specialty", "Same", "Same", false],
+] as const)("an agent's %s saved elsewhere is named before mine replaces it, unless it is the same", async (key, mine, theirs, named) => {
+  const source = makeSrc(), app = await openApp("#/talk/ag-1/settings", { source }), save = vi.spyOn(source, "patchAgent");
+  const input = await waitFor(() => { const found = document.querySelector<HTMLInputElement>(`.agent-settings [name=${key}]`); if (!found) throw new Error("no field"); return found; });
+  const form = input.closest("form")!;
+  key === "reasoning_effort" ? fireEvent.change(input, { target: { value: mine } }) : fireEvent.input(input, { target: { value: mine } });
+  await act(async () => { await source.patchAgent("ag-1", { [key]: theirs }); await app.store.invalidate([["agents"]]); });
+  save.mockClear();
+  fireEvent.submit(form);
+  if (named) {
+    await waitFor(() => expect(within(form).getByRole("alert").textContent).toContain(S.conflict));
+    expect(save).not.toHaveBeenCalled();
+    fireEvent.submit(form);
+  }
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith("ag-1", { [key]: mine }));
 });
 
 test("an offline device says that it takes no new work, on the list and on its own page", async () => {

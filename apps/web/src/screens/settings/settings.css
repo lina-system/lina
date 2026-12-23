@@ -158,6 +158,7 @@
 .settings-notice.is-warning > .icon, .settings-notice.is-warning > .lines > .title { color: var(--orange-text); }
 .settings-notice.is-error > .icon, .settings-notice.is-error > .lines > .title { color: var(--red-text); }
 .settings-notice > .lines { flex: 1 1 8em; min-width: 0; }
+.settings-notice > .settings-plain { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .settings-warnings > ul { display: grid; flex: 1 1 8em; gap: var(--control-gap); min-width: 0; }
 .settings-warnings.settings-notice { display: flex; gap: var(--control-gap); margin-bottom: 0; padding: 14px 14px 14px 16px; border-radius: var(--r-box); box-shadow: none; }
 .settings-warnings.settings-notice + .settings-groups { margin-top: 16px; }

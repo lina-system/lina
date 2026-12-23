@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { createPortal } from "preact/compat";
 import { SETTINGS_HISTORY, type SettingsAuditLine } from "../../../../client/src/api/client";
-import { changedValues, historyLine, type ChangedValue } from "../../../../client/src/model/settings";
+import { changedValues, historyLine, undoValues, type ChangedValue } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { dateClock } from "../../../../client/src/time";
 import { SEP, W } from "../../../../client/src/words";
@@ -26,17 +26,16 @@ function HistoryRow({ line }: { line: SettingsAuditLine }) {
   return <li class="row settings-row" data-testid="history-row"><span class="row-body"><span class="settings-lead"><Icon /></span><Lines title={title} /><span class="settings-end"><span>{at}</span><span class="sub">{place}</span></span></span></li>;
 }
 
-function Rollback({ last, read }: { last: SettingsAuditLine | undefined; read: boolean }) {
+function Rollback({ last, failed }: { last: SettingsAuditLine | undefined; failed: boolean }) {
   const { wide, settings, models } = useSettings(), edits = useSettingsEdits(), [asking, setAsking] = useState(false), row = useRef<HTMLLIElement>(null), question = useRef<HTMLDivElement>(null), asked = useRef(asking);
-  // What an undo would put back is unknown until the history is read.
-  const blocked = !read || edits.rollingBack || edits.view?.revision.id === "r0", close = () => setAsking(false);
+  // An undo reverts the newest change, so it waits until that is the one shown here.
+  const blocked = !last || last.rev !== edits.view?.revision.id || edits.busy || edits.rollingBack, close = () => setAsking(false);
   useDismiss(asking, close, { preventDefault: true });
   useLayoutEffect(() => {
     if (asked.current !== asking) (asking ? question : row).current?.querySelector<HTMLElement>("[data-focus]")?.focus();
     asked.current = asking;
   }, [asking]);
-  // Reversed before it is worded: an added entry's label says what an undo does to it.
-  const back = last ? changedValues(last.changes.map(({ path, from, to }) => ({ path, from: to, to: from })), settings, models) : [];
+  const back = last ? undoValues(last.changes, settings, models) : [];
   const body = (
     <div ref={question} class={wide ? "settings-sheet settings-ask" : "row-body settings-ask"} role="alertdialog" aria-modal={wide || undefined} aria-label={W.rollbackQuestion} data-testid="rollback-question">
       {wide ? <DialogHead title={W.rollbackQuestion} onClose={close} /> : null}
@@ -44,7 +43,7 @@ function Rollback({ last, read }: { last: SettingsAuditLine | undefined; read: b
       <ValueChanges values={back} />
       <span class="settings-ask-actions">
         <button type="button" class={wide ? "settings-plain" : "text-button"} onClick={close} data-focus data-testid="rollback-cancel">{W.cancel}</button>
-        <button type="button" class="settings-save is-danger" onClick={() => { close(); void edits.rollback(); }} data-testid="rollback-confirm">{W.undo}</button>
+        <button type="button" class="settings-save is-danger" disabled={blocked} onClick={() => { close(); void edits.rollback(); }} data-testid="rollback-confirm">{W.undo}</button>
       </span>
     </div>
   );
@@ -55,7 +54,7 @@ function Rollback({ last, read }: { last: SettingsAuditLine | undefined; read: b
           {asking ? <Pill text={S.confirming} tone="neutral" /> : <button type="button" class="settings-plain" disabled={blocked} onClick={() => setAsking(true)} data-focus data-testid="rollback">{W.undo}</button>}</>
         : asking ? body : <button type="button" class="row-button settings-danger" disabled={blocked} onClick={() => setAsking(true)} data-focus data-testid="rollback">
           <Lines title={W.rollbackOne} sub={last && [S.latest, historyLine(last, settings, models).sub].join(SEP)} /></button>}
-        <ErrorLine line={edits.error(ROLLBACK_KEY)} />
+        <ErrorLine line={edits.error(ROLLBACK_KEY) ?? (last && failed ? W.readFailed() : undefined)} />
       </li>
       {asking && wide && createPortal(<><div class="settings-scrim" aria-hidden="true" onClick={close} />{body}</>, document.body)}
     </Group>
@@ -67,7 +66,7 @@ export function HistoryPage() {
   const last = lines?.[0];
   return (
     <>
-      {locked ? null : <Rollback last={last} read={lines !== undefined} />}
+      {locked ? null : <Rollback last={last} failed={status !== "ok" && status !== "pending"} />}
       {!lines ? <p class="empty">{status === "pending" ? W.loading : W.readFailed()}</p> : !last ? <p class="empty">{W.empty}</p> : <>
         <Group title={W.changes} testid="settings-history">{lines.map((line) => <HistoryRow key={line.rev} line={line} />)}</Group>
         <section class="settings-group" data-testid="latest-values">

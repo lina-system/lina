@@ -20,12 +20,14 @@ type Edit = { model: string; effort: Choice["reasoning_effort"] | undefined };
 type Draft = { revision: string; edits: Partial<Record<Use, Edit>> };
 const savedIn = (uses: Uses, use: Use) => (use === "goal" ? uses.goal : uses.subagent[use]);
 
+const isSaved = (uses: Uses, use: Use, edit: Edit) => { const saved = savedIn(uses, use); return edit.model === (saved?.model ?? "") && edit.effort === saved?.reasoning_effort; };
+
 /** One write with every use that changed. None while a chosen model has no thinking level yet. */
 function patchFor(uses: Uses, { edits }: Draft): ModelUsesPatch | undefined {
   const patch: ModelUsesPatch = {};
   for (const use of rows) {
-    const edit = edits[use], saved = savedIn(uses, use);
-    if (!edit || (edit.model === (saved?.model ?? "") && edit.effort === saved?.reasoning_effort)) continue;
+    const edit = edits[use];
+    if (!edit || isSaved(uses, use, edit)) continue;
     if (edit.model && !edit.effort) return;
     const choice = edit.model && edit.effort ? { model: edit.model, reasoning_effort: edit.effort } : null;
     if (use === "goal") patch.goal = choice;
@@ -51,6 +53,9 @@ export function ModelUses() {
   const conflict = saving ? saving === "mine" : !!draft && draft.revision !== revision;
   const patch = view && draft && patchFor(view.uses, draft);
   const unchecked = !connected && rows.some((use) => draft?.edits[use]?.model);
+
+  const settled = conflict && !saving && !!view && rows.every((use) => !draft?.edits[use] || isSaved(view.uses, use, draft.edits[use]));
+  useEffect(() => { if (settled) drop(); }, [settled]);
 
   function edit(use: Use, next: Edit) {
     setDraft({ revision: draft?.revision ?? revision ?? "", edits: { ...draft?.edits, [use]: next } });

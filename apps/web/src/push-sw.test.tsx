@@ -86,7 +86,7 @@ describe("push notifications and bell notices", () => {
     for (const [dev, state, line] of [
       [browser({ manager: null }), "unsupported", "이 브라우저는 받을 수 없음"],
       [browser({ permission: null }), "unsupported", "이 브라우저는 받을 수 없음"],
-      [browser({ permission: "denied" }), "blocked", "브라우저에서 알림 차단됨 · 브라우저 설정에서 허용 필요"],
+      [browser({ permission: "denied" }), "blocked", "알림 차단됨 · 기기나 브라우저 설정에서 허용 필요"],
     ] as const) {
       const { view, row, toggle } = await openPush(new SyntheticSource(), dev.host);
       await waitFor(() => expect(row().dataset.state).toBe(state));

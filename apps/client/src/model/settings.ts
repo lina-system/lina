@@ -19,16 +19,17 @@ export function mergePatch<T>(target: T, patch: unknown): T {
   return result as T;
 }
 
-function diffEntries(before: unknown, after: unknown, path = "", wholeAt?: (path: string, from: unknown, to: unknown) => boolean): SettingsChange[] {
-  const whole = wholeAt?.(path, before, after) ?? false;
-  if (!whole && ((isObject(before) && isObject(after)) || (wholeAt && (isObject(before) || isObject(after))))) {
+function diffEntries(before: unknown, after: unknown, path = "", perField = false): SettingsChange[] {
+  const filled = (value: unknown) => perField && isObject(value) && Object.keys(value).length > 0;
+  if ((isObject(before) && isObject(after)) || filled(before) || filled(after)) {
     const a = isObject(before) ? before : {}, b = isObject(after) ? after : {};
-    return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => diffEntries(a[k], b[k], path ? `${path}.${k}` : k, wholeAt));
+    return [...new Set([...Object.keys(a), ...Object.keys(b)])].flatMap((k) => diffEntries(a[k], b[k], path ? `${path}.${k}` : k, perField));
   }
   return JSON.stringify(before) === JSON.stringify(after) ? [] : [{ path, from: before ?? null, to: after ?? null }];
 }
 
 export const diffSettings = (before: unknown, after: unknown, path = ""): SettingsChange[] => diffEntries(before, after, path);
+export const diffFields = (before: unknown, after: unknown): SettingsChange[] => diffEntries(before, after, "", true);
 
 export function runnerTable(settings: Settings): [string, SettingsRunner][] {
   const table = new Map<string, SettingsRunner>([[BUILTIN_RUNNER, { type: BUILTIN_RUNNER }]]);
@@ -271,16 +272,45 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
 }
 
 export function changedValues(changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]): ChangedValue[] {
-  return entriesOf(changes).flatMap((change) => change.path === "worker.routing"
-    ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
-    : [changeValue(change, settings, models)]);
+  return valuesOf(entriesOf(changes, settings), settings, models);
 }
 
-const entriesOf = (changes: readonly SettingsChange[]) =>
-  changes.flatMap((c) => diffEntries(c.from, c.to, c.path, (p, f, t) => isEntry(p.split(".")) && (!isObject(f) || !isObject(t))));
+/** What undoing the latest change does. It is reversed only after its lines are joined: whether an entry was added or removed shows in the settings it led to. */
+export function undoValues(changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]): ChangedValue[] {
+  return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings, models);
+}
+
+const valuesOf = (changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]) =>
+  changes.flatMap((change) => change.path === "worker.routing"
+    ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
+    : [changeValue(change, settings, models)]);
+
+const entryOf = (path: string) => {
+  const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
+  return size && parts.slice(0, size).join(".");
+};
+
+/** The core records one line per field. The lines of one entry become one when together they added or removed all of it. */
+function entriesOf(changes: readonly SettingsChange[], settings: Settings): SettingsChange[] {
+  const lines = changes.flatMap((c) => diffEntries(c.from, c.to, c.path, true)), joined = new Set<string>();
+  return lines.flatMap((line) => {
+    const entry = entryOf(line.path);
+    if (!entry) return [line];
+    const group = lines.filter((each) => entryOf(each.path) === entry);
+    const now = entry.split(".").reduce<unknown>((at, key) => (isObject(at) ? at[key] : undefined), settings);
+    const whole = changes.some((c) => entry === c.path || entry.startsWith(`${c.path}.`));
+    const removed = group.every((each) => each.to === null) && (whole || now === undefined);
+    const added = group.every((each) => each.from === null) && (whole || (now !== undefined && diffEntries(undefined, now, entry, true).every((field) => group.some((each) => each.path === field.path))));
+    // An entry without fields is recorded as a value of its own, which its first field replaces.
+    if (!added && !removed) return line.path === entry && group.length > 1 ? [] : [line];
+    if (joined.has(entry)) return [];
+    joined.add(entry);
+    return [{ path: entry, from: removed ? {} : null, to: removed ? null : {} }];
+  });
+}
 
 export function changesLine(line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): string {
-  const words = entriesOf(line.changes).flatMap((c) => changeWords(c, settings, models));
+  const words = entriesOf(line.changes, settings).flatMap((c) => changeWords(c, settings, models));
   return !words.length ? W.noChange : words.length > 1 ? `${words[0]} ${W.more(words.length - 1)}` : words[0];
 }
 

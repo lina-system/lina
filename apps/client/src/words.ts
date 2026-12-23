@@ -137,7 +137,7 @@ export const W = {
   renameRefused: { empty_title: "목표 이름이 비어 있음", unknown_item: "찾을 수 없는 목표", not_owner_device: "이 기기에서는 바꿀 수 없음" } as Readonly<Record<string, string>>,
   renameFailed: "이름을 바꾸지 못함 · 다시 시도", record: "기록", yesterday: "어제",
   pushRow: "알림 받기", pushAddToHome: "홈 화면에 추가 안 됨", pushUnsupported: "이 브라우저는 받을 수 없음", pushCoreOff: "코어에서 꺼짐",
-  pushBlocked: "브라우저에서 알림 차단됨 · 브라우저 설정에서 허용 필요", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
+  pushBlocked: "알림 차단됨 · 기기나 브라우저 설정에서 허용 필요", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
   notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
   verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
   attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
