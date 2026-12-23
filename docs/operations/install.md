@@ -74,8 +74,9 @@ The store's data is in the Docker volume `lina-server-pgdata`.
 `systemctl --user restart lina-server`. Open `<address>/app/`; the app asks for `LINA_APP_TOKEN` once.
 
 Settings, approvals and other owner-only changes are taken only from your own devices on a Tailscale network
-([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install refuses them until you name your devices. To name your devices, or to give `lina-core serve` any other flag, put the flags on the
-`LINA_SERVE_FLAGS` line of `~/lina-server/env` and restart the service:
+([docs/core/README.md](../core/README.md#owner-client-gate)), so a new install refuses them until you name your devices.
+To name your devices, or to give `lina-core serve` any other flag, put the flags on the `LINA_SERVE_FLAGS` line of
+`~/lina-server/env` and restart the service:
 
 ```sh
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
