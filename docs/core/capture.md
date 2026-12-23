@@ -51,7 +51,7 @@ Only the path into LINA and the destination count. The kind of content, the numb
 
 - **A changed path is a different case.** An album sent through a messenger is a `channels` original. A share sheet that sends to an agent's conversation is question 2. A messenger photo that the owner saves and then attaches in a LINA client is question 2 as well.
 - **"This" screen.** The owner's words are the `talk` original. The device collects the read, so the read is a `capture` original. The turn keeps a reference to it and no copy of its text, so expiry and forgetting reach the read.
-- **Speech addressed to an agent.** Once it is sent into a conversation as a message, it is a `talk` original. Its words were heard, so they stay `external`, and by voice alone nothing lasting changes (#90).
+- **Speech addressed to an agent.** Once it is sent into a conversation as a message, it is a `talk` original, and an open listening session does not keep the same words again. Its words were heard, so they stay `external`, and by voice alone nothing lasting changes (#90).
 - **`screen_capture` parts.** The [input part](talk.md#owner-input) of that name is a picture the owner attaches. It is not a capture source.
 
 ## One reference for every original
@@ -83,6 +83,7 @@ There are three evidence grades: `owner`, `agent` and `external`. Capture adds n
 
 - What was heard, read on a screen or heard from the computer is `external`. That includes the owner's own voice and text the owner typed, because a device cannot prove who produced them.
 - An import is `external` too. Saving something shows that the owner wanted it kept, not that its content is the owner's statement.
+- The grade of typed text and of imports is provisional. #1965 names only what was heard, read on a screen or heard from the computer.
 - "Collected by a device" is provenance, stored with the source. It can only take capabilities away. A captured original never sets a rule, changes an agent, records a lasting correction, orders a forget, or approves an act.
 - A fact from a captured original reaches a briefing only after independent corroboration or the owner's confirmation. One statement seen through several sources is one source ([#1978](https://github.com/lina-system/lina/issues/1978)).
 
@@ -103,7 +104,7 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 
 Masking covers text. Bytes of an imported photo or file are not text, so the writer does not mask them. A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
-No source writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read.
+No ambient source (listening, screen reading, the computer's sound) writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read. A photo or file the owner imports is kept as sent, a screenshot or a voice memo included.
 
 ### Where each step runs
 
@@ -113,9 +114,9 @@ This split is required, not built ([#1971](https://github.com/lina-system/lina/i
 | --- | --- | --- |
 | Transcription, speaker labels, screen text | Locally, on the core or the collecting device | Follows the source's own rules |
 | Summaries, record extraction, owner photos, embeddings | Through the model gateway | Off |
-| Transcription, only while the local speech server is slow or down | An outside service that keeps nothing, with each call logged with its cost (D6, [#1972](https://github.com/lina-system/lina/issues/1972)) | Off |
+| Transcription, only while the local speech server is slow or down | An outside service that keeps nothing, through the model gateway, with each call logged with its cost (D6, [#1972](https://github.com/lina-system/lina/issues/1972)) | Off |
 
-An outside step stays off, even once its route's retention terms are known, until the owner turns it on. This default is provisional.
+An outside step stays off, even once its route's retention terms are known, until the owner turns it on. This default is provisional. For the transcription fallback it is stricter than D6, which allows the fallback without a separate switch: while it is off and the local server is down, nothing is transcribed and coverage says so.
 
 The default applies to capture steps only. It does not change the model calls of conversations or of memory built from other originals.
 
@@ -124,8 +125,8 @@ The default applies to capture steps only. It does not change the model calls of
 - **Never-capture rules and pause come first.** They are checked on the device before content is requested, and again before anything is sent to the core or a model. When it is unknown whether an item may be read, its content is not requested ([#1969](https://github.com/lina-system/lina/issues/1969)).
 - **Typed text is finished text only (D2).** The source keeps what was entered into a field, including a draft that was never sent. It never collects single keystrokes, password fields or payment fields.
 - **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). Whether glasses may ever listen outside such a session is undecided, so no source does.
-- **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session ([#1975](https://github.com/lina-system/lina/issues/1975)).
-- **Another capture tool** is one source. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
+- **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session. Before it ships on by default, its cost is measured and reported to the owner (D5, [#1975](https://github.com/lina-system/lina/issues/1975)).
+- **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 ## Retention
 
@@ -133,11 +134,13 @@ The owner decided on 2026-12-18 (D3) that captured originals are deleted after 3
 
 | What | Kept |
 | --- | --- |
-| Captured text: transcripts, screen text, typed text, sound as text, another tool's records | 30 days from the received time |
+| Captured text: transcripts, screen text, typed text, sound as text, another tool's records | 30 days from the received time (the start is provisional) |
 | A captured original that a typed record points to | While the record exists. When no record points to it and its 30 days are over, the next expiry pass deletes it. |
 | Photos and files the owner sends on purpose, by import or in a conversation | Until the owner deletes them |
 | Text and links the owner imports on purpose, with no conversation (provisional) | Until the owner deletes them |
 | Summaries, lines, typed records and day pages | Expiry never removes them |
+
+Another tool's summaries are originals here, not refined data, because LINA did not make them. That reading of D3 is provisional.
 
 Among originals that expire, only one a typed record points to is kept past 30 days. A summary, a line, a day page or a turn that cites one does not.
 
@@ -161,12 +164,13 @@ Forgetting still works after expiry. The reference outlives the original's conte
 
 | Caller | May call | For |
 | --- | --- | --- |
-| `memory` | `capture` | Reading originals to refine, search and open them. `memory` never reads a `capture` table. |
+| `memory` | `capture` | Reading originals to refine, search and open them. Holding an original while a typed record cites it, and releasing it. `memory` never reads a `capture` table. |
 | `capture` | `memory` | Starting a withdrawal of what was refined from an original |
 | `capture` | `permissions` | Policy, approval and masking, and starting the withdrawal of decisions that cite an original |
 
 No other domain call to or from `capture` is allowed.
 
+- **Holds.** `memory` takes a hold in the transaction that writes the record, and releases it in the one that removes the record's last citation of that original. Expiry skips a held original. Both lock the original's row, so a hold on one that has already expired fails and the record is not written as if it could be opened.
 - **Withdrawal.** `capture` starts it and names the originals. Each affected domain removes its own rows through its own interface, in the same transaction. `capture` deletes nothing in another schema. Bytes in the large-file store, Forge history and backups cannot be erased in that transaction. They are recorded as pending work and retried.
 - **Several domains at once.** The application layer (`core/src/application`) composes them. A turn that needs "this" screen gets the read there, so `talk` does not call `capture`. A withdrawal that also reaches rows of `talk` or `goals` is composed there too.
 - **Cards and questions.** `goals` owns them. `capture` reports its state, and the application layer opens a card through `goals` when the owner has to act.
@@ -174,7 +178,7 @@ No other domain call to or from `capture` is allowed.
 
 ### Edits the boundary check needs
 
-`scripts/ci/check_domain_boundaries.py` skips a domain it does not know. With the current script, a `core/src/capture` module could import any domain, and any module could read a `capture` table, without a finding. These edits belong to [#2039](https://github.com/lina-system/lina/issues/2039) and land before the first capture code ([#1966](https://github.com/lina-system/lina/issues/1966)).
+`scripts/ci/check_domain_boundaries.py` skips the imports of a domain it does not know, and reads of that domain's tables. With the current script, a `core/src/capture` module could import any domain, and any module could read a `capture` table, without a finding. These edits belong to [#2039](https://github.com/lina-system/lina/issues/2039) and land before the first capture code ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 1. Add `"capture"` to `DOMAINS` in `scripts/ci/domain_sql.py`. The check then covers the imports of the module, the SQL that names the `capture` schema, and the functions and views defined in it.
 2. Add `"capture": {"memory", "permissions"}` to `ARROWS` in `scripts/ci/check_domain_boundaries.py`. Without this entry, step 1 stops the script with a `KeyError` as soon as the module imports another domain.
@@ -203,5 +207,9 @@ No other domain call to or from `capture` is allowed.
 ## Undecided
 
 - **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
-- **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then.
-- **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, so a different answer changes that value.
+- **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
+- **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, and text and links come from another source than photos and files, so a different answer changes that one value.
+- **Whether the 30 days start when an original is received or when it was observed.** The table counts from the received time, so a late upload stays longer.
+- **Whether another tool's summaries expire like originals.** The table says they do.
+- **Whether typed text and imports are always `external`.** This page grades them so.
+- **How the architecture names local models.** It sends every model call through one gateway, while transcription, speaker labels and screen text run on local models.
