@@ -60,7 +60,7 @@
 .stack .agent-talk :is(.item-card-title, .prepared-file, .doing-title, .talk-target-name, .talk-waiting strong) { font-weight: var(--w-regular); }
 /* The whole row opens the item. Reserve the bottom of its touch target for the status line. */
 .stack .agent-talk .item-card.is-row button.item-card-title:has(+ .item-card-status) { padding-bottom: calc(var(--lh-meta) + var(--chat-inside)); margin-bottom: calc(-1 * var(--lh-meta)); }
-.stack .agent-talk button.item-card-title:has(+ .item-card-reason) { padding-bottom: calc(var(--hit) - var(--lh-label)); margin-bottom: calc(var(--lh-label) - var(--hit)); }
+.stack .agent-talk :is(button.item-card-title:has(+ .item-card-reason), .item-card:has(> .item-card-reason) button.item-card-title) { padding-bottom: calc(var(--hit) - var(--lh-label)); margin-bottom: calc(var(--lh-label) - var(--hit)); }
 .stack .agent-talk .item-card.is-row > .item-card-prepared:has(.prepared-file) { padding-bottom: 0; }
 .stack .agent-talk .prepared-file { display: block; width: fit-content; max-width: 100%; }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
@@ -112,8 +112,8 @@
 .talk-card > .item-card.is-row > :is(.item-card-prepared, .item-card-spend, .write-error) { padding-inline: calc(var(--inset) + var(--mark-slot) + var(--mark-gap)) var(--inset); }
 .talk-card .item-card-status > .one-line { white-space: normal; overflow-wrap: anywhere; }
 .talk-card .item-card-tiles { padding-bottom: var(--inset); }
-.talk-card .item-card-tiles:has(+ .item-card-reason) { padding-bottom: var(--control-gap); }
-.talk-card > .item-card > .item-card-reason:last-child { margin-bottom: var(--inset); }
+/* A title's touch area reaches down behind the options, so they stand above it. */
+.talk-card .item-card-tiles:has(+ .item-card-reason) { position: relative; z-index: 1; }
 /* Keep the 19px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
 .stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }

@@ -111,6 +111,14 @@ describe("item and goal details, runs, purpose and rename", () => {
     ]);
   });
 
+  test("a goal's open questions show why they are asked (lina#1670)", async () => {
+    const view = await openApp("#/goals/G7", { source: new SyntheticSource({ cards: true }) });
+    await openGoalTab(view, "decisions");
+    const asked = view.source.scene.rows.flatMap((row) => row.kind === "todo" && row.goal_id === "G7" && row.state === "waiting" && row.todo.reason ? [row.todo.reason] : []);
+    expect(asked).not.toEqual([]);
+    expect([...view.container.querySelectorAll(".item-card-reason")].map((line) => line.textContent).sort()).toEqual(asked.sort());
+  });
+
   test("held questions stay out of lists and history until the owner opens the decision and corrects it", async () => {
     const source = new SyntheticSource({ cards: true });
     const goal = source.scene.rows.find((row) => row.id === "G7");

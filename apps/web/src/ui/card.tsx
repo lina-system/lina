@@ -71,7 +71,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
   const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
   // An open question or approval is a card of words and buttons with no mark; every other card is a row behind its mark.
   const asks = card.mark.kind === "question";
-  // Outside the chat, the to-do list and the detail draw the reason themselves.
+  // The to-do list and an item's detail pass `selected` and draw the reason themselves.
   const reason = card.reason && !selected ? <span class="item-card-reason">{card.reason}</span> : null;
   const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (

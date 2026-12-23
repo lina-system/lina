@@ -307,6 +307,9 @@ describe("todos, cards, goals, and agents", () => {
     const named = (items: readonly Item[]) => lapsedInPlace(keptLines({ agent: "ag", messages } as unknown as AgentTalkHistory), (id) => items.find((item) => item.id === id)).flatMap((line) => line.asked ? [line.asked.item] : []);
     expect(named([second])).toEqual([undefined, undefined]);
     expect(named([first, second])).toEqual(["first", "second"]);
+    // The history may lack the first one's card; the second's still may not stand for it.
+    messages.splice(1, 1);
+    expect(named([first, second])).toEqual([undefined, undefined]);
   });
 
   test("agent-opened vs person to-dos: marks, groups, and inline lapsed card placement", () => {
