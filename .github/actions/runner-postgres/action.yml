@@ -13,6 +13,7 @@ runs:
         PGVECTOR_SHA256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
       run: |
         set -euo pipefail
+        source "$GITHUB_WORKSPACE/scripts/ci/browser-apt.sh"
         sudo apt-get update
         sudo apt-get install -y postgresql-server-dev-16
         curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
@@ -22,3 +23,9 @@ runs:
         # No LLVM bitcode (the runner has no matching clang), and no -march=native.
         make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
         sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
+        # Without this file the core's tests start a container instead, and say nothing.
+        SHAREDIR="$(pg_config --sharedir)"
+        test -f "$SHAREDIR/extension/vector.control" || {
+          echo "::error::pgvector is not visible to pg_config (sharedir=$SHAREDIR)"
+          exit 1
+        }
