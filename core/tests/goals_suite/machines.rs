@@ -154,6 +154,85 @@ async fn no_edit_or_undo_leaves_a_joined_node_without_its_entry() {
 }
 
 #[tokio::test]
+async fn an_undo_past_a_node_rename_keeps_the_nodes_new_name() {
+    let db = db_init("machines_renamed", &["alpha"]);
+    let s = store(&db, 2).await;
+    join(&s, "box").await;
+    let core = json!([{"name": "box", "roles": ["main_core"], "lifecycle": "joined"}]);
+    let named = replace(&s, current(&s).await.rev, core, "The server").await;
+    let by = json!({"kind": "cli"});
+    let rename = async |from: &str, to: &str| {
+        sh! { &s, |tx| nodes::machine_update(tx, from, Some(to), None, None, &by).await }.unwrap();
+        current(&s).await
+    };
+    let renamed = rename("box", "shed").await;
+    eq! { renamed.changes, json!([{"path": "box.name", "from": "box", "to": "shed"}]) };
+
+    // The new name is the node's, so the roster alone cannot take it back. The refusal says what does.
+    let refused = edit(&s, renamed.rev, Edit::Undo(None), "Undo").await;
+    ok! { matches!(&refused, Written::Invalid(faults) if faults[0].1.ends_with("rename the node shed to box")), "{refused:?}" };
+    eq! { current(&s).await.rev, renamed.rev };
+
+    let mut both = json!(renamed.machines);
+    both.as_array_mut().unwrap().push(laptop());
+    let added = replace(&s, renamed.rev, both, "My laptop").await;
+    let undone = edit(
+        &s,
+        added.rev,
+        Edit::Undo(Some(named.rev)),
+        "Only the server",
+    )
+    .await;
+    ok! { matches!(&undone, Written::Written(newest) if newest.machines == renamed.machines), "{undone:?}" };
+
+    eq! { rename("shed", "box").await.machines, named.machines };
+}
+
+#[tokio::test]
+async fn an_open_invite_keeps_the_roles_the_person_gave_it() {
+    let db = db_init("machines_invited", &["alpha"]);
+    let s = store(&db, 2).await;
+    let (keeper, by) = (AgentId::new("alpha"), json!({"kind": "cli"}));
+    let roles = [Role::UserComputer];
+    sh! { &s, |tx| nodes::machine_invite_as(tx, "laptop", &keeper, "code", LEASE, Some(&roles), &by).await }
+        .unwrap();
+    let refused = edit(&s, 1, Edit::Replace(&json!([])), "Drop it").await;
+    ok! { matches!(&refused, Written::Invalid(faults) if faults[0].0 == "machines"), "{refused:?}" };
+    let undone = edit(&s, 1, Edit::Undo(None), "Undo").await;
+    ok! { matches!(&undone, Written::Written(_)), "{undone:?}" };
+    sh! { &s, |tx| nodes::machine_join(tx, "code", "token").await }.unwrap();
+    let joined = entry(&s, "laptop").await;
+    eq! { (joined.roles, joined.lifecycle), (roles.to_vec(), Lifecycle::Joined) };
+}
+
+#[tokio::test]
+async fn a_new_token_ends_no_drain_and_a_user_computer_stays_in_use_without_its_node() {
+    let db = db_init("machines_left", &["alpha"]);
+    let s = store(&db, 2).await;
+    for name in ["box", "laptop"] {
+        join(&s, name).await;
+    }
+    let machines = json!([
+        {"name": "box", "roles": ["linux_build_server"], "lifecycle": "draining"},
+        {"name": "laptop", "roles": ["main_core", "user_computer"], "lifecycle": "joined"},
+    ]);
+    let chosen = replace(&s, current(&s).await.rev, machines, "Empty box").await;
+    for name in ["box", "laptop"] {
+        sh! { &s, |tx| nodes::machine_remove(tx, name, true).await }.unwrap();
+        eq! { current(&s).await.machines, chosen.machines, "{name} was renewed" };
+        join(&s, name).await;
+        eq! { current(&s).await.machines, chosen.machines, "{name} joined again" };
+    }
+    sh! { &s, |tx| nodes::machine_remove(tx, "laptop", false).await }.unwrap();
+    eq! { entry(&s, "laptop").await.lifecycle, Lifecycle::Joined };
+    let own = sh! { &s, |tx| nodes::own_hosts(tx).await };
+    ok! { own.contains(&"laptop".to_owned()), "{own:?}" };
+    let rev = current(&s).await.rev;
+    let undone = edit(&s, rev, Edit::Undo(Some(chosen.rev)), "Undo").await;
+    ok! { matches!(&undone, Written::Written(newest) if newest.machines == chosen.machines), "{undone:?}" };
+}
+
+#[tokio::test]
 async fn the_persons_own_machines_are_those_in_use_daily_devices_included() {
     let db = db_init("machines_own", &["alpha"]);
     let s = store(&db, 2).await;
@@ -176,7 +255,7 @@ async fn the_persons_own_machines_are_those_in_use_daily_devices_included() {
 }
 
 #[tokio::test]
-async fn an_invite_whose_roles_do_not_stack_writes_nothing() {
+async fn an_invite_whose_name_or_roles_the_roster_refuses_writes_nothing() {
     let db = db_init("machines_roles", &["alpha"]);
     let s = store(&db, 2).await;
     let core = json!([{"name": "attic", "roles": ["main_core"], "lifecycle": "joined"}]);
@@ -187,6 +266,12 @@ async fn an_invite_whose_roles_do_not_stack_writes_nothing() {
     };
     let refused = invited(&[Role::MainCore]).await;
     ok! { matches!(&refused, Err(NotInvited::Roles(faults)) if faults[0].0 == "machines[1].roles[0]"), "{refused:?}" };
+    eq! { current(&s).await.rev, 1 };
+    let long = "x".repeat(65);
+    for name in [" ", long.as_str()] {
+        let refused = sh! { &s, |tx| nodes::machine_invite_as(tx, name, &AgentId::new("alpha"), "box", LEASE, None, &by).await };
+        ok! { matches!(&refused, Err(NotInvited::Name)), "{refused:?}" };
+    }
     eq! { current(&s).await.rev, 1 };
     eq! { sh! { &s, |tx| nodes::machines(tx).await }.len(), 0 };
 

@@ -246,7 +246,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node that joined since keeps its entry, and a removed one stays retired. */
+        /** @description Only the owner's device can undo. It adds a revision that brings back restore, or the revision before the newest. A node invited or joined since keeps its entry, a removed one stays retired, and a renamed one keeps its new name. When a new name is all there is to undo, it returns 422 invalid_roster and the way to rename the node back. */
         post: operations["undoMachines"];
         delete?: never;
         options?: never;
@@ -2879,6 +2879,7 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            422: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

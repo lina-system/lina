@@ -283,12 +283,13 @@ pub fn invite_code() -> String {
 /// Why a name got no invite.
 #[derive(Debug)]
 pub enum NotInvited {
+    Name,
     Joined,
     /// The roles given do not stack with the rest of the roster.
     Roles(Vec<roster::Fault>),
 }
 
-/// The core's own invite, with no roles given: `None` for a joined node.
+/// The core's own invite, with no roles given: `None` when it was refused.
 pub async fn machine_invite(
     tx: &Transaction<'_>,
     name: &str,
@@ -313,6 +314,10 @@ pub async fn machine_invite_as(
     roles: Option<&[roster::Role]>,
     by: &Value,
 ) -> Result<Result<MachineId, NotInvited>, StoreError> {
+    let name = name.trim();
+    if !roster::valid_name(name) {
+        return Ok(Err(NotInvited::Name));
+    }
     lock(tx).await?;
     if joined(tx, name).await?.is_some() {
         return Ok(Err(NotInvited::Joined));
