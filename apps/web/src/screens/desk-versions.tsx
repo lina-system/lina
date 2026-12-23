@@ -44,9 +44,8 @@ async function readContent(file: Loaded, text: boolean) {
   const content = file.kind === "bytes" ? file.blob : file.url;
   if (content === null) return null;
   try {
-    const loaded = await fetchContent(content);
-    if (!text) return loaded instanceof Response ? await loaded.blob() : loaded;
-    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await loaded.arrayBuffer());
+    if (!text) return await fetchContent(content, async (r) => r instanceof Response ? r.blob() : r);
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await fetchContent(content, (r) => r.arrayBuffer()));
   } catch { return null; }
 }
 
@@ -67,15 +66,26 @@ export type ReadFailure = "failed" | "offline" | "denied";
 export const failureOf = (result: ReadResult<unknown>): ReadFailure => result.kind !== "failed" ? "failed" : result.denied ? "denied" : result.offline ? "offline" : "failed";
 /**
  * A line for what could not be read; reading again helps unless the access was refused. The button stays while it reads,
- * and hands the focus to the version on show when the line goes.
+ * and hands the focus on when it goes: to the line, or without the line to the version on show or the panel.
  */
 export function FailedLine({ failure, what, busy, retry }: { failure: ReadFailure; what?: string; busy: boolean; retry: () => void }) {
-  const line = useRef<HTMLParagraphElement>(null);
+  const line = useRef<HTMLParagraphElement>(null), asked = useRef(false);
   useLayoutEffect(() => {
-    const el = line.current!, panel = el.closest(".desk-versions, .desk-file");
-    return () => { if (el.contains(document.activeElement)) queueMicrotask(() => panel?.querySelector<HTMLElement>(".version-row [aria-pressed=true]")?.focus({ preventScroll: true })); };
+    const el = line.current!, panel = el.closest<HTMLElement>(".desk-versions, .desk-file");
+    return () => {
+      if (!panel || !el.contains(document.activeElement)) return;
+      queueMicrotask(() => {
+        const shown = panel.querySelector<HTMLElement>(".version-row [aria-pressed=true]:not(:disabled)");
+        if (!shown) panel.tabIndex = -1;
+        (shown ?? panel).focus({ preventScroll: true });
+      });
+    };
   }, []);
-  return <p class="version-line" role="status" ref={line}>{busy ? W.loading : failure === "offline" ? W.offline : W.readFailed(what)} {failure !== "denied" && <button type="button" class="text-button" aria-disabled={busy} onClick={() => { if (!busy) retry(); }}>{W.retry}</button>}</p>;
+  useLayoutEffect(() => {
+    if (failure === "denied" && asked.current && document.activeElement === document.body) line.current!.focus({ preventScroll: true });
+    asked.current = busy;
+  }, [failure, busy]);
+  return <p class="version-line" role="status" ref={line} tabIndex={-1}>{busy ? W.loading : failure === "offline" ? W.offline : W.readFailed(what)} {failure !== "denied" && <button type="button" class="text-button" aria-disabled={busy} onClick={() => { if (!busy) retry(); }}>{W.retry}</button>}</p>;
 }
 
 /** The longest history whose steps are each compared for their line counts: one request a step. */
