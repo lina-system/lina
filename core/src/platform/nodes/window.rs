@@ -58,7 +58,7 @@ fn against(core: &str, releases: &[&str], build: Option<&str>) -> Option<Limit> 
         releases.iter().filter(made).count()
     };
     let (here_made, node_made) = (made_by(&here), made_by(&node));
-    if last_release(&node).cmp_precedence(&here).is_gt() {
+    if last_release(&node, releases).cmp_precedence(&here).is_gt() {
         refused(format!(
             "the node ({build}) is ahead of the core ({core}). Upgrade the core first, then the nodes"
         ))
@@ -84,11 +84,18 @@ fn version(own: &str) -> Version {
 
 /// The newest release that `build` itself proves was made: `0.1.0-alpha.3` for `0.1.0-alpha.3.dev.9`, `0.2.0` for
 /// `0.2.1-dev.9` and for `0.3.0-dev.9`, whatever fix releases came between. A node can be newer than this core's list.
-fn last_release(build: &Version) -> Version {
+/// Only a build of `0.1.0` after its alphas does not name one, so it counts as the last alpha of the list.
+fn last_release(build: &Version, releases: &[&str]) -> Version {
     if build.pre.is_empty() {
         return build.clone();
     }
     match (build.major, build.minor, build.patch) {
+        (0, 1, 0) if !build.pre.starts_with("alpha") => releases
+            .iter()
+            .map(|release| version(release))
+            .filter(|release| release.pre.starts_with("alpha") && release.minor == 1)
+            .max()
+            .expect("0.1.0 follows its alphas"),
         (0, 1, 0) => {
             let alpha: Vec<&str> = build.pre.split('.').take(2).collect();
             let pre = Prerelease::new(&alpha.join(".")).expect("a part of a valid pre-release");
@@ -178,6 +185,18 @@ mod tests {
             // A fix release made after this build is not in its list.
             ("0.3.0-dev.5000+abc", "0.2.4", None),
             ("0.3.0", "0.1.0", Some(node)),
+            // A development build or a candidate of 0.1.0 counts as the last alpha.
+            ("0.1.0-dev.5000+a", "0.1.0-dev.5001+b", None),
+            ("0.1.0-dev.5001+b", "0.1.0-dev.5000+a", None),
+            ("0.1.0-rc.1", "0.1.0-rc.2", None),
+            ("0.1.0-rc.2", "0.1.0-rc.1", None),
+            ("0.1.0-dev.5000+a", "0.1.0-rc.1", None),
+            ("0.1.0-rc.1", "0.1.0-dev.5000+a", None),
+            ("0.1.0-alpha.9", "0.1.0-dev.5000+a", None),
+            ("0.1.0-dev.5000+a", "0.1.0-alpha.9", None),
+            ("0.1.0-dev.5000+a", "0.1.0-alpha.8", Some(last)),
+            ("0.1.0-rc.1", "0.1.0", Some(core)),
+            ("0.1.0", "0.1.0-rc.1", Some(last)),
         ] {
             // A core knows the releases made before it.
             let made = |release: &&str| version(release).cmp_precedence(&version(here)).is_le();
