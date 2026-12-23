@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use chrono::{DateTime, Duration, Utc};
 use lina_core::backup::{self, Launch};
 use lina_core::settings;
-use lina_core::store::Store;
+use lina_core::store::{OwnerStore, Store};
 
 use crate::{cli_err, cli_ok, db_init, lina_cli, owner, store, support, tmp_dir};
 
@@ -19,7 +19,7 @@ fn schedule(db: &support::Database, args: &[&str]) -> std::process::Output {
 }
 
 /// A program that records its arguments and does what `then` says, in place of `lina-core`.
-fn program(dir: &Path, then: &str) -> Launch {
+pub(super) fn program(dir: &Path, then: &str) -> Launch {
     let path = dir.join("backup-program");
     fs::write(
         &path,
@@ -39,12 +39,19 @@ fn program(dir: &Path, then: &str) -> Launch {
     }
 }
 
-fn calls(dir: &Path) -> usize {
+/// A good backup, which leaves the withdrawals in the folder.
+const WORKS: &str = "touch \"$3/withdrawals.json\"";
+
+pub(super) fn calls(dir: &Path) -> usize {
     fs::read_to_string(dir.join("calls")).map_or(0, |c| c.lines().count())
 }
 
 async fn notices(s: &Store) -> Vec<(String, String, String)> {
-    sh! { s, |tx| Ok(tx.query("SELECT what, why, state FROM goals.todos WHERE starts_with(once_key, 'backup:') ORDER BY created_at", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+    raised(s, "backup:").await
+}
+
+pub(super) async fn raised(s: &Store, key: &str) -> Vec<(String, String, String)> {
+    sh! { s, |tx| Ok(tx.query("SELECT what, why, state FROM goals.todos WHERE starts_with(once_key, $1) ORDER BY created_at", &[&key]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
 }
 
 struct Set {
@@ -79,7 +86,7 @@ async fn backups_are_off_until_a_target_is_set_and_then_daily_for_30_days() {
     backup::pass(&t.s, &launch, plan.since).await.unwrap();
     eq! { fs::read_to_string(t.dir.join("calls")).unwrap(), format!("storage backup {target} --forge file:///forge/{{repo}}.git --keep 30\n") };
 
-    eq! { cli_ok(&schedule(&t.db, &[target, "--every", "weekly", "--keep", "60"])), format!("backups go to {target} every 7 days and are kept for 60 days\n") };
+    eq! { cli_ok(&schedule(&t.db, &[target, "--every", "weekly", "--keep", "60"])), format!("backups go to {target} every 7 days and are kept for 60 days: the last 30 can be restored, older ones hold the Desk repositories only\n") };
     for wrong in [
         &["relative"][..],
         &[target, "--every", "hourly"],
@@ -111,7 +118,7 @@ async fn a_failing_backup_opens_one_notice_that_a_good_one_closes() {
     eq! { said.len(), 1, "{said:?}" };
     ok! { said[0].0.contains(t.target.to_str().unwrap()) && said[0].1.contains("There is no good backup yet.") && said[0].1.contains("no space left on device") && said[0].2 == "open", "{said:?}" };
 
-    let works = program(&t.dir, "exit 0");
+    let works = program(&t.dir, WORKS);
     backup::pass(&t.s, &works, at(180)).await.unwrap();
     eq! { notices(&t.s).await[0].2, "done" };
     // A new outage is a new notice, and it names the last good backup.
@@ -128,7 +135,7 @@ async fn a_backup_that_never_ended_is_overdue_after_two_intervals_and_opens_one_
     let t = set("schedule_overdue").await;
     cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
     let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
-    let works = program(&t.dir, "exit 0");
+    let works = program(&t.dir, WORKS);
     backup::pass(&t.s, &works, start).await.unwrap();
     // A core that stopped during each later backup left rows with no end, the last one just now.
     let c = owner(&t.db).await;
@@ -145,4 +152,83 @@ async fn a_backup_that_never_ended_is_overdue_after_two_intervals_and_opens_one_
     }
     eq! { calls(&t.dir), 1 };
     ok! { notices(&t.s).await[0].0.starts_with("Backups are overdue") };
+}
+
+#[tokio::test]
+async fn a_target_that_fails_after_another_one_opens_its_own_notice() {
+    let t = set("schedule_two_targets").await;
+    let fails = program(&t.dir, "exit 1");
+    let other = t.dir.join("other");
+    fs::create_dir(&other).unwrap();
+    // Each new target takes the place of the open notice about the one before, also when it had failed already.
+    for (n, target) in [&t.target, &other, &t.target].into_iter().enumerate() {
+        let target = target.to_str().unwrap();
+        cli_ok(&schedule(&t.db, &[target]));
+        let since = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+        backup::pass(
+            &t.s,
+            &fails,
+            since + Duration::hours(2 * i64::try_from(n).unwrap()),
+        )
+        .await
+        .unwrap();
+        let said = notices(&t.s).await;
+        let open: Vec<_> = said.iter().filter(|(.., state)| state == "open").collect();
+        ok! { said.len() == n + 1 && open.len() == 1 && open[0].0.ends_with(target), "{said:?}" };
+    }
+}
+
+#[tokio::test]
+async fn a_good_backup_that_lacks_a_file_opens_one_notice_until_nothing_is_lost() {
+    let t = set("schedule_lost").await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let film = "printf 'lost\\tpointer\\ttalk\\tf11m\\n'";
+    let both = format!("{film}; printf 'lost\\tpointer\\ttalk\\t50n9\\n'");
+    for (day, prints, states) in [
+        (0, film, &["open"][..]),
+        (1, film, &["open"]),
+        (2, &both, &["done", "open"]),
+        (3, "true", &["done", "done"]),
+    ] {
+        let launch = program(&t.dir, &format!("{WORKS}; {prints}"));
+        backup::pass(&t.s, &launch, start + Duration::days(day))
+            .await
+            .unwrap();
+        let said = raised(&t.s, "backup-lost:").await;
+        let is: Vec<_> = said.iter().map(|(.., state)| state.as_str()).collect();
+        eq! { is, states, "day {day}: {said:?}" };
+        ok! { said[0].1.contains("pointer talk f11m") && (day < 2 || !said[1].1.contains("f11m")), "{said:?}" };
+    }
+    eq! { notices(&t.s).await.len(), 0 };
+}
+
+#[tokio::test]
+async fn an_empty_folder_where_the_backups_were_is_not_written_to() {
+    let t = set("schedule_unmounted").await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let works = program(&t.dir, WORKS);
+    backup::pass(&t.s, &works, start).await.unwrap();
+    // The folder the disk was mounted on stays when the disk goes.
+    let kept = t.target.join("withdrawals.json");
+    fs::remove_file(&kept).unwrap();
+    let owner = OwnerStore::connect(t.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    backup::keep_withdrawals(&t.s, &owner, &mut None)
+        .await
+        .unwrap();
+    backup::pass(&t.s, &works, start + Duration::days(1))
+        .await
+        .unwrap();
+    eq! { (calls(&t.dir), kept.exists()), (1, false) };
+    let said = notices(&t.s).await;
+    ok! { said.len() == 1 && said[0].1.contains("is its disk mounted?"), "{said:?}" };
+
+    fs::write(&kept, "").unwrap();
+    backup::pass(&t.s, &works, start + Duration::days(2))
+        .await
+        .unwrap();
+    eq! { (calls(&t.dir), notices(&t.s).await[0].2.as_str()), (2, "done") };
 }

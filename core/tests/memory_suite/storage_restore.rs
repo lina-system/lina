@@ -4,30 +4,33 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::Output;
+use std::process::{Command, Output};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use lina_core::artifacts;
+use lina_core::backup;
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::store::{AgentId, Store};
+use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
 use crate::forget::insert_turn_msg;
 use crate::storage_check::run_in_films;
+use crate::storage_schedule::{calls, program, raised};
 use crate::{
-    cli_err, cli_ok, connect_pg, db_init, git_cfg, lina_cli, open_conv, owner, store, support,
-    tmp_dir,
+    cli_err, cli_ok, connect_pg, db_init, git_cfg, lina_cli, open_conv, owner, read_json, store,
+    support, tmp_dir,
 };
 
 pub(super) const FILM: &[u8] = b"a film too large for git";
 
-fn sha(bytes: &[u8]) -> String {
+pub(super) fn sha(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
         .map(|b| format!("{b:02x}"))
@@ -114,46 +117,48 @@ impl Rig {
     pub fn new_home(&self) -> PathBuf {
         self.dir.join("new-home")
     }
-    pub fn storage(&self, args: &[&str]) -> Output {
-        let home = self.dir.join("home");
-        lina_cli(
-            &[
-                ("LINA_STORE_OWNER_DSN", &self.db.owner_dsn()),
-                ("LINA_STORE_DSN", &self.db.app_dsn()),
-                ("LINA_HOME", home.to_str().unwrap()),
-            ],
-            args,
-        )
+    fn command(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+        command
+            .args(args)
+            .env("LINA_STORE_OWNER_DSN", self.db.owner_dsn())
+            .env("LINA_STORE_DSN", self.db.app_dsn())
+            .env("LINA_HOME", self.dir.join("home"));
+        command
     }
-    pub fn backup(&self) -> Output {
+    pub fn storage(&self, args: &[&str]) -> Output {
+        self.command(args).output().unwrap()
+    }
+    pub fn backup_command(&self) -> Command {
         let forge = format!("file://{}/repos/{{repo}}.git", self.dir.display());
-        self.storage(&[
+        let folder = self.backups();
+        self.command(&[
             "storage",
             "backup",
-            self.backups().to_str().unwrap(),
+            folder.to_str().unwrap(),
             "--forge",
             &forge,
         ])
     }
+    pub fn backup(&self) -> Output {
+        self.backup_command().output().unwrap()
+    }
     pub fn new_forge(&self) -> String {
         format!("file://{}/new-repos/{{repo}}.git", self.dir.display())
     }
-    pub fn restore(&self) -> Output {
+    /// Runs `storage` with `args` as the new server does.
+    fn new_server(&self, args: &[&str]) -> Output {
         lina_cli(
             &[
                 ("LINA_STORE_OWNER_DSN", &self.target.owner_dsn("lina")),
                 ("LINA_STORE_DSN", &self.target.app_dsn("lina")),
                 ("LINA_HOME", self.new_home().to_str().unwrap()),
             ],
-            &[
-                "storage",
-                "restore",
-                self.backups().to_str().unwrap(),
-                &today(),
-                "--forge",
-                &self.new_forge(),
-            ],
+            &[&["storage"], args, &["--forge", &self.new_forge()]].concat(),
         )
+    }
+    pub fn restore(&self) -> Output {
+        self.new_server(&["restore", self.backups().to_str().unwrap(), &today()])
     }
     pub async fn restored(&self) -> Client {
         connect_pg(&self.target.owner_dsn("lina")).await
@@ -179,6 +184,16 @@ pub(super) fn today() -> String {
     DateTime::<Utc>::from(SystemTime::now())
         .date_naive()
         .to_string()
+}
+
+/// The reporting role and the database as [`a_restore_into_a_clean_cluster_brings_the_whole_installation_back`] sets
+/// them up: a group that holds nothing itself, settings, and who may connect.
+async fn access(c: &Client) -> Vec<String> {
+    rows! { c, "SELECT 'member ' || pg_has_role('r2225_report', 'r2225_group', 'MEMBER')
+        UNION ALL SELECT 'connect ' || r || ' ' || has_database_privilege(r, current_database(), 'CONNECT') FROM unnest(ARRAY['r2225_group', 'r2225_report', 'lina_app']) AS r
+        UNION ALL SELECT concat_ws(' ', 'setting', s.setrole::regrole, s.setdatabase <> 0, one) FROM pg_db_role_setting s, unnest(s.setconfig) AS one
+            WHERE s.setrole = 'r2225_report'::regrole OR s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database())
+        ORDER BY 1" }
 }
 
 async fn counts(c: &Client) -> BTreeMap<String, i64> {
@@ -216,7 +231,18 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     ];
     let said = cli_err(&r.storage(&args));
     ok! { said.contains("choose another folder"), "{said}" };
-    fs::remove_dir(&inside).unwrap();
+    fs::remove_dir_all(&inside).unwrap();
+    batch! { r.c, "CREATE ROLE r2225_group; CREATE ROLE r2225_report LOGIN; GRANT r2225_group TO r2225_report;
+        GRANT SELECT ON world.agents TO r2225_report; ALTER ROLE r2225_report SET search_path = talk, \"$user\";
+        ALTER ROLE r2225_report SET role = r2225_group;
+        DO $$ BEGIN
+            EXECUTE format('REVOKE CONNECT ON DATABASE %I FROM PUBLIC', current_database());
+            EXECUTE format('GRANT CONNECT ON DATABASE %I TO lina_app, r2225_report', current_database());
+            EXECUTE format('ALTER DATABASE %I SET work_mem = %L', current_database(), '5MB');
+            EXECUTE format('ALTER ROLE r2225_report IN DATABASE %I SET statement_timeout = %L', current_database(), '7s');
+        END $$" };
+    let accessed = access(&r.c).await;
+    ok! { accessed.len() == 8 && accessed.contains(&"connect r2225_group false".to_owned()), "{accessed:?}" };
     cli_ok(&r.backup());
     let listed = cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]));
     ok! { listed.starts_with(&format!("{}\twhole: ", today())) && listed.lines().count() == 1, "{listed}" };
@@ -225,6 +251,7 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     cli_ok(&r.restore());
     let c = r.restored().await;
     eq! { counts(&c).await, before };
+    eq! { access(&c).await, accessed };
     ok! { before["talk.messages"] == 1 && before["goals.artifacts"] == 1 };
     for repo in ["inbox", "films", "brain"] {
         eq! { head(&r.dir.join("new-repos"), repo), head(&r.dir.join("repos"), repo) };
@@ -276,12 +303,171 @@ async fn a_set_with_a_missing_or_damaged_payload_opens_nothing() {
 }
 
 #[tokio::test]
+async fn a_set_that_is_not_what_its_manifest_says_opens_nothing() {
+    let r = Rig::new("restore_differs").await;
+    cli_ok(&r.backup());
+    let (manifest, list) = (
+        r.set().join("manifest.json"),
+        r.backups().join("withdrawals.json"),
+    );
+    let (whole, kept) = (read_json(&manifest), read_json(&list));
+    let write = |path: &Path, json: &Value| fs::write(path, json.to_string()).unwrap();
+    type Edit = fn(&mut Value);
+    let edits: [(&str, Edit, &str); 8] = [
+        (
+            "a table with another row",
+            |m| {
+                let tables = m["database"]["tables"].as_array_mut().unwrap();
+                let messages = tables.iter_mut().find(|t| t["table"] == "messages");
+                let rows = &mut messages.unwrap()["rows"];
+                *rows = (rows.as_i64().unwrap() + 1).into();
+            },
+            "not the one backed up",
+        ),
+        (
+            "a grant the dump lacks",
+            |m| {
+                let held = m["rights"]["held"].as_array_mut().unwrap();
+                held.push("relation talk.messages nobody SELECT".into());
+            },
+            "not in the restored store: relation talk.messages nobody SELECT",
+        ),
+        (
+            "a grant the manifest lacks",
+            |m| _ = m["rights"]["held"].as_array_mut().unwrap().pop(),
+            "not in the set: ",
+        ),
+        (
+            "another commit",
+            |m| {
+                for repo in m["repositories"].as_array_mut().unwrap() {
+                    repo["refs"]["refs/heads/main"] = "0".repeat(40).into();
+                }
+            },
+            "its refs are not the ones the backup read",
+        ),
+        (
+            "another dump",
+            |m| m["dump"]["sha256"] = "0".repeat(64).into(),
+            "db.dump of the set is damaged",
+        ),
+        (
+            "a path out of its place",
+            |m| m["files"][0]["path"] = "../../../escaped.txt".into(),
+            "would be written outside its place",
+        ),
+        (
+            "a path through a link",
+            |m| {
+                let files = m["files"].as_array_mut().unwrap();
+                let link = serde_json::json!({"path": "out", "mode": 511, "link": "/tmp"});
+                let mut file = files[0].clone();
+                file["path"] = "out/escaped.txt".into();
+                files.extend([link, file]);
+            },
+            "out/escaped.txt would be written outside its place",
+        ),
+        (
+            "a repository out of its place",
+            |m| m["repositories"][0]["name"] = "../escaped".into(),
+            "../escaped would be written outside its place",
+        ),
+    ];
+    for (what, edit, refusal) in edits {
+        let mut other = whole.clone();
+        edit(&mut other);
+        write(&manifest, &other);
+        let said = cli_err(&r.restore());
+        ok! { said.contains(refusal) && !r.opened().await, "{what}: {said}" };
+    }
+    write(&manifest, &whole);
+    let mut other = kept.clone();
+    other["installation"] = Uuid::new_v4().to_string().into();
+    write(&list, &other);
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is another installation's") && !r.opened().await, "{said}" };
+    write(&list, &kept);
+    cli_ok(&r.restore());
+}
+
+#[tokio::test]
+async fn a_restore_cut_at_its_list_runs_again_and_a_finished_one_keeps_its_files() {
+    let r = Rig::new("restore_list").await;
+    cli_ok(&r.backup());
+    let (home, stage) = (r.new_home(), r.new_home().join(".restoring"));
+    fs::create_dir_all(&stage).unwrap();
+    fs::write(stage.join("made.json.partial"), "{\"pat").unwrap();
+    cli_ok(&r.restore());
+
+    // The restore was stopped after it opened the store, and the server has written since.
+    let live = home.join("skills/new.md");
+    fs::write(&live, "written since").unwrap();
+    fs::create_dir(&stage).unwrap();
+    let list =
+        serde_json::json!({"paths": [home.join("skills"), home.join("env")], "opening": true});
+    fs::write(stage.join("made.json"), list.to_string()).unwrap();
+    let c = connect_pg(&r.target.owner_dsn("postgres")).await;
+    batch! { c, "ALTER DATABASE lina RENAME TO elsewhere" };
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is not empty") && live.exists() && home.join("env").exists(), "{said}" };
+}
+
+#[tokio::test]
+async fn a_restored_server_leaves_the_backups_of_the_original_alone() {
+    let r = Rig::new("restore_copy").await;
+    let folder = r.backups();
+    let folder = folder.to_str().unwrap();
+    fs::create_dir(folder).unwrap();
+    r.db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    cli_ok(&r.storage(&["storage", "schedule", folder]));
+    cli_ok(&r.backup());
+    cli_ok(&r.restore());
+
+    let (original, copy) = (
+        store(&r.db, 1).await,
+        Store::connect(&r.target.app_dsn("lina"), 1).await.unwrap(),
+    );
+    let launch = program(&r.dir, "exit 0");
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    backup::pass(&copy, &launch, now).await.unwrap();
+    let said = raised(&copy, "backup:").await;
+    ok! { said.len() == 1 && said[0].1.contains("another copy of this server"), "{said:?}" };
+    eq! { calls(&r.dir), 0 };
+    backup::pass(&original, &launch, now).await.unwrap();
+    eq! { calls(&r.dir), 1 };
+
+    // A backup the person runs gives the folder to the new server.
+    cli_ok(&r.new_server(&["backup", folder]));
+    let later = now + chrono::Duration::days(1);
+    backup::pass(&original, &launch, later).await.unwrap();
+    eq! { calls(&r.dir), 1 };
+    backup::pass(&copy, &launch, later).await.unwrap();
+    eq! { calls(&r.dir), 2 };
+}
+
+#[tokio::test]
 async fn a_reference_the_backup_could_not_find_is_named_and_does_not_hide_a_new_loss() {
     let r = Rig::new("restore_reference").await;
     fs::remove_file(r.dir.join("home/large-files/files").join(sha(FILM))).unwrap();
     let out = r.backup();
     cli_ok(&out);
-    ok! { String::from_utf8_lossy(&out.stderr).contains(&format!("pointer\ttalk\t{}", sha(FILM))), "{out:?}" };
+    eq! { cli_ok(&out), format!("lost\tpointer\ttalk\t{}\n", sha(FILM)) };
+    let listed = cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]));
+    ok! { listed.contains("\twhole but for 1 files that were already lost: "), "{listed}" };
+
+    // The staged upload is gone from the set and from its manifest, as if the backup had not seen the loss.
+    let manifest = r.set().join("manifest.json");
+    let whole = read_json(&manifest);
+    let mut lacks = whole.clone();
+    let files = lacks["files"].as_array_mut().unwrap();
+    files.retain(|f| {
+        f.get("file").is_none() || !f["path"].as_str().unwrap().starts_with("artifacts/")
+    });
+    ok! { files.len() < whole["files"].as_array().unwrap().len() };
+    fs::write(&manifest, lacks.to_string()).unwrap();
+    let said = cli_err(&r.restore());
+    ok! { said.contains("scene.md") && said.contains("names what nothing holds") && !r.opened().await, "{said}" };
+    fs::write(&manifest, whole.to_string()).unwrap();
     let said = cli_ok(&r.restore());
     ok! { said.contains(&format!("already lost before the backup: pointer\ttalk\t{}", sha(FILM))), "{said}" };
 }
@@ -336,6 +522,12 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .await
         .unwrap();
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
+    ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) SELECT 'alpha', $1, 'act:' || act, act FROM unnest(ARRAY['pay', 'post']) AS act", r.conversation };
+    ex! { r.c, "INSERT INTO permissions.desk_grants (agent_id, repo, path, born, can, granted_by) SELECT 'alpha', 'films', path, 'x', 'read', '{}' FROM unnest(ARRAY['cast.md', 'plot.md']) AS path" };
+    ex! { r.c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
+            SELECT gen_random_uuid(), 'alpha', what, '', 'agent', now() FROM unnest(ARRAY['mail', 'notes']) AS what RETURNING todo_id, what)
+        INSERT INTO permissions.mcp_registrations (registration_id, agent_id, route, account, url, oauth)
+            SELECT todo_id, 'alpha', what, 'owner', 'https://' || what || '.example.invalid', '{}' FROM asked" };
     cli_ok(&r.backup());
 
     for (target, reach, order) in [
@@ -368,19 +560,23 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .await
         .unwrap();
     ex! { r.c, "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'phone'" };
+    ex! { r.c, "UPDATE permissions.call_grants SET revoked_at = clock_timestamp() WHERE summary = 'pay'" };
+    ex! { r.c, "UPDATE permissions.desk_grants SET revoked_at = now(), revoked_by = '{}' WHERE path = 'cast.md'" };
+    ex! { r.c, "UPDATE permissions.mcp_registrations SET revoked_at = now() WHERE route = 'mail'" };
     let folder = r.backups();
     cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
 
     // Without the list nobody could know what must not come back.
     let (list, aside) = (folder.join("withdrawals.json"), folder.join("aside"));
     ok! { !fs::read_to_string(&list).unwrap().contains("hide the tea") };
+    eq! { fs::metadata(&list).unwrap().permissions().mode() & 0o777, 0o600 };
     fs::rename(&list, &aside).unwrap();
     let said = cli_err(&r.restore());
     ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
     fs::rename(&aside, &list).unwrap();
 
     let said = cli_ok(&r.restore());
-    ok! { said.contains(" 1 rooms left out, 1 access revoked"), "{said}" };
+    ok! { said.contains(" 1 rooms left out, 4 access revoked"), "{said}" };
     let c = r.restored().await;
     let messages: Vec<String> =
         rows! { c, "SELECT content FROM talk.messages WHERE forgotten_at IS NULL ORDER BY 1" };
@@ -393,6 +589,18 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     eq! { texts, ["Hello from kept."] };
     let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
     eq! { paired, ["tablet"] };
+    let approved: Vec<String> =
+        rows! { c, "SELECT summary FROM permissions.call_grants WHERE revoked_at IS NULL" };
+    let shared: Vec<String> =
+        rows! { c, "SELECT path FROM permissions.desk_grants WHERE revoked_at IS NULL" };
+    eq! { (approved, shared), (vec!["post".to_owned()], vec!["plot.md".to_owned()]) };
+    let servers: Vec<String> =
+        rows! { c, "SELECT route FROM permissions.mcp_registrations WHERE revoked_at IS NULL" };
+    eq! { servers, ["notes"] };
+    // No new message gets the id of one that was lost with the old server.
+    let last = "SELECT last_value FROM pg_sequences WHERE format('%I.%I', schemaname, sequencename)::regclass = pg_get_serial_sequence('talk.messages', 'message_id')::regclass";
+    let (is, was): (i64, i64) = (q1!(c, last), q1!(r.c, last));
+    eq! { is, was };
     let history = |path: &str| {
         let bare = r.dir.join("new-repos/brain.git");
         git_cfg(&bare, &[], &["log", "--all", "--format=%H", "--", path])

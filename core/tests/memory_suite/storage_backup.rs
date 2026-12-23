@@ -79,17 +79,26 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
     let (too_old, month_old, stray) = (ago(61), ago(31), format!("{}.partial", ago(1)));
     for (day, files) in [
         (&too_old, &["album.bundle"][..]),
-        (&month_old, &["db.dump", "brain.bundle", "album.bundle"][..]),
+        (
+            &month_old,
+            &[
+                "db.dump",
+                "brain.bundle",
+                "manifest.json",
+                "files/env",
+                "album.bundle",
+            ][..],
+        ),
         (&stray, &["db.dump"][..]),
     ] {
-        fs::create_dir(backups.join(day)).unwrap();
+        fs::create_dir_all(backups.join(day).join("files")).unwrap();
         for f in files {
             fs::write(backups.join(day).join(f), "old").unwrap();
         }
     }
     cli_ok(&backup(&db, &backups, &forge, &["--keep", "60"]));
     let day = today().to_string();
-    eq! { names(&backups), [month_old.clone(), day.clone()] };
+    eq! { names(&backups), [".backup.lock".to_owned(), month_old.clone(), day.clone()] };
     eq! { names(&backups.join(&month_old)), ["album.bundle"] };
     let day = backups.join(day);
     eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
@@ -139,7 +148,7 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
             && said.lines().count() == 1,
         "{said}"
     );
-    eq! { names(&backups), [format!("{}.partial", today())] };
+    eq! { names(&backups), [".backup.lock".to_owned(), format!("{}.partial", today())] };
 }
 
 /// A `docker` that stands in for `docker exec --env PGPASSWORD <container> pg_dump ...`: it records its arguments and

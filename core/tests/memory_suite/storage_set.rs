@@ -1,0 +1,190 @@
+//! What a backup set holds when something goes wrong around it: a second backup, a stop, a damaged earlier set, a link
+//! to another disk, or a store that changes while the set is taken (lina#2225).
+
+use std::fs;
+use std::io::{BufRead as _, BufReader};
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _, symlink};
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use chrono::{Days, NaiveDate};
+
+use crate::storage_restore::{FILM, Rig, sha, today};
+use crate::{cli_err, cli_ok, read_json};
+
+/// Runs what waits for another process, for a minute at most.
+fn within_a_minute<T: Send + 'static>(wait: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, end) = mpsc::channel();
+    std::thread::spawn(move || done.send(wait()));
+    end.recv_timeout(Duration::from_secs(60)).unwrap()
+}
+
+/// `storage backup` with a `pg_dump` that runs `first` before the real one, once the backup has its snapshot.
+fn backup_with(r: &Rig, first: &str) -> Command {
+    let (bin, path) = (r.dir.join("bin"), std::env::var("PATH").unwrap());
+    fs::create_dir_all(&bin).unwrap();
+    let tool = bin.join("pg_dump");
+    let script = format!("#!/bin/sh\nPATH='{path}'\n{first}\nexec pg_dump \"$@\"\n");
+    fs::write(&tool, script).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
+    let mut command = r.backup_command();
+    command.env("PATH", format!("{}:{path}", bin.display()));
+    command
+}
+
+fn list(r: &Rig) -> String {
+    cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]))
+}
+
+/// Makes the set of today the one of yesterday.
+fn a_day_passes(r: &Rig) -> PathBuf {
+    let day: NaiveDate = today().parse().unwrap();
+    let earlier = r.backups().join((day - Days::new(1)).to_string());
+    fs::rename(r.set(), &earlier).unwrap();
+    earlier
+}
+
+fn film(root: &std::path::Path) -> PathBuf {
+    root.join("large-files/files").join(sha(FILM))
+}
+
+#[tokio::test]
+async fn a_backup_waits_for_the_one_that_is_writing_the_same_folder() {
+    let r = Rig::new("set_two_backups").await;
+    let (held, go) = (r.dir.join("held"), r.dir.join("go"));
+    ok! { Command::new("mkfifo").args([&held, &go]).status().unwrap().success() };
+    let hold = format!(
+        "echo held > '{}'; read -r _ < '{}'",
+        held.display(),
+        go.display()
+    );
+    let mut first = backup_with(&r, &hold).spawn().unwrap();
+    within_a_minute(move || fs::read(held).unwrap());
+
+    let mut second = r.backup_command().stderr(Stdio::piped()).spawn().unwrap();
+    let mut said = BufReader::new(second.stderr.take().unwrap());
+    let (line, _said) = within_a_minute(move || {
+        let mut line = String::new();
+        said.read_line(&mut line).unwrap();
+        (line, said)
+    });
+    within_a_minute(move || fs::write(go, "go\n").unwrap());
+    let (first, second) = (first.wait().unwrap(), second.wait().unwrap());
+    ok! { line.contains("this one starts after it"), "{line}" };
+    ok! { first.success() && second.success() };
+    let listed = list(&r);
+    ok! { listed.starts_with(&format!("{}\twhole: ", today())) && listed.lines().count() == 1, "{listed}" };
+}
+
+#[tokio::test]
+async fn a_stop_while_a_set_is_replaced_leaves_one_to_restore() {
+    let r = Rig::new("set_replaced").await;
+    cli_ok(&r.backup());
+    let beside = |end: &str| r.backups().join(format!("{}.{end}", today()));
+    let taken = || read_json(&r.set().join("manifest.json"))["database"]["taken_at"].clone();
+    // The old set cannot be removed: the new one has its name before anything of the old one goes.
+    let (first, stuck) = (taken(), "files/skills/standup");
+    let mode = |path: PathBuf, mode| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(r.set().join(stuck), 0o555);
+    cli_err(&r.backup());
+    ok! { taken() != first && !beside("partial").exists() };
+    ok! { list(&r).contains(&format!("{}\twhole: ", today())) };
+    mode(beside("replaced").join(stuck), 0o755);
+    fs::remove_dir_all(beside("replaced")).unwrap();
+
+    // The old set has made room and the new one has not taken its name yet.
+    fs::rename(r.set(), beside("replaced")).unwrap();
+    fs::create_dir(beside("partial")).unwrap();
+    let listed = list(&r);
+    ok! { listed.contains(&format!("{}\twhole: ", today())), "{listed}" };
+    cli_ok(&r.restore());
+
+    cli_ok(&r.backup());
+    cli_ok(&r.backup());
+    ok! { r.set().is_dir() && !beside("replaced").exists() && !beside("partial").exists() };
+}
+
+#[tokio::test]
+async fn a_file_that_went_bad_in_an_earlier_set_is_copied_again() {
+    let r = Rig::new("set_bad_copy").await;
+    cli_ok(&r.backup());
+    let earlier = a_day_passes(&r).join("files");
+    let skill = "skills/standup/SKILL.md";
+    fs::write(film(&earlier), vec![b'x'; FILM.len()]).unwrap();
+    fs::write(earlier.join(skill), "STAND UP").unwrap();
+    cli_ok(&r.backup());
+    let files = r.set().join("files");
+    eq! { fs::read(film(&files)).unwrap(), FILM };
+    eq! { fs::read_to_string(files.join(skill)).unwrap(), "stand up" };
+    // A copy that is still good is shared.
+    let inode = |root: &PathBuf| fs::metadata(root.join("env")).unwrap().ino();
+    eq! { inode(&files), inode(&earlier) };
+}
+
+#[tokio::test]
+async fn a_set_with_a_cut_manifest_stops_neither_the_next_backup_nor_the_list() {
+    let r = Rig::new("set_cut_manifest").await;
+    cli_ok(&r.backup());
+    fs::write(a_day_passes(&r).join("manifest.json"), "").unwrap();
+    cli_ok(&r.backup());
+    let listed = list(&r);
+    let lines: Vec<_> = listed.lines().collect();
+    ok! { lines.len() == 2 && lines[0].contains("not restorable: ") && lines[1].contains("\twhole: "), "{listed}" };
+}
+
+#[tokio::test]
+async fn what_a_folder_on_another_disk_holds_is_in_the_set() {
+    let r = Rig::new("set_links").await;
+    let (home, disk) = (r.dir.join("home"), r.dir.join("disk"));
+    fs::create_dir(&disk).unwrap();
+    for (folder, name) in [("skills", "skills"), ("large-files/files", "films")] {
+        fs::rename(home.join(folder), disk.join(name)).unwrap();
+        symlink(disk.join(name), home.join(folder)).unwrap();
+    }
+    fs::create_dir_all(home.join("apps/one")).unwrap();
+    symlink("apps/one", home.join("app")).unwrap();
+    cli_ok(&r.backup());
+    cli_ok(&r.restore());
+    let new = r.new_home();
+    eq! { fs::read_to_string(new.join("skills/daily/SKILL.md")).unwrap(), "stand up" };
+    eq! { fs::read(film(&new)).unwrap(), FILM };
+    ok! { !new.join("skills").is_symlink() && !new.join("large-files/files").is_symlink() };
+    eq! { fs::read_link(new.join("app")).unwrap(), PathBuf::from("apps/one") };
+
+    fs::remove_dir_all(disk.join("skills")).unwrap();
+    let said = cli_err(&r.backup());
+    ok! { said.contains("home/skills leads to "), "{said}" };
+}
+
+#[tokio::test]
+async fn a_withdrawal_made_while_a_backup_runs_is_applied_in_its_restore() {
+    let r = Rig::new("set_withdrawn").await;
+    ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now())" };
+    let unpair = format!(
+        "psql '{}' -qc 'UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL' >&2 || exit 1",
+        r.db.owner_dsn()
+    );
+    cli_ok(&backup_with(&r, &unpair).output().unwrap());
+    cli_ok(&r.restore());
+    let c = r.restored().await;
+    eq! { cnt!(c, "permissions.pairings WHERE removed_at IS NULL"), 0 };
+}
+
+#[tokio::test]
+async fn a_set_is_taken_again_when_a_file_it_names_goes_away_meanwhile() {
+    let r = Rig::new("set_again").await;
+    let (once, live) = (r.dir.join("once"), film(&r.dir.join("home")));
+    let withdraw = format!(
+        "[ -e '{0}' ] || {{ touch '{0}'; rm '{1}'; psql '{2}' -qc 'UPDATE talk.messages SET native = NULL' >&2 || exit 1; }}",
+        once.display(),
+        live.display(),
+        r.db.owner_dsn()
+    );
+    let said = cli_ok(&backup_with(&r, &withdraw).output().unwrap());
+    ok! { once.exists() && said.is_empty(), "{said}" };
+    eq! { read_json(&r.set().join("manifest.json"))["lost_before"], serde_json::json!([]) };
+}

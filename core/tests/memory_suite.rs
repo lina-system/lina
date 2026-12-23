@@ -107,6 +107,8 @@ mod storage_check;
 mod storage_restore;
 #[path = "memory_suite/storage_schedule.rs"]
 mod storage_schedule;
+#[path = "memory_suite/storage_set.rs"]
+mod storage_set;
 #[path = "memory_suite/store.rs"]
 mod store;
 #[path = "memory_suite/summaries.rs"]
