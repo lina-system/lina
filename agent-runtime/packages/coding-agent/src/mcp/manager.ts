@@ -1967,6 +1967,8 @@ export class MCPManager implements MCPManagerApi {
 	#forgetMount(name: string): Promise<void> {
 		this.#mounts.delete(name);
 		this.#lastConnectErrors.delete(name);
+		// A restart that joins the next mount clears nothing itself.
+		this.#lastReconnectFailures.delete(name);
 		return this.#teardownServer(name);
 	}
 

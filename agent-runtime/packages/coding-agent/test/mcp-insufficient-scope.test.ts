@@ -243,6 +243,9 @@ describe("sign-in after a refused connection", () => {
 			}),
 		],
 		["a masked number outside a server fault", 400, "failed for token=req-401-x"],
+		["a masked number in an address", 400, "GET /v1?key=401&x=1 failed"],
+		["a number after a credential", 400, "Bad credential: 401"],
+		["a number after an authorization", 400, "authorization: 401 given"],
 		[
 			"a masked word in a JSON-RPC error",
 			200,
@@ -264,6 +267,8 @@ describe("sign-in after a refused connection", () => {
 		[503, "Invalid credentials: unauthorized"],
 		[400, "GET /v1?token=abc unauthorized"],
 		[400, `token=${"x".repeat(1_400)} unauthorized`],
+		[400, 'Bearer error="unauthorized"'],
+		[400, "{token:abc}unauthorized"],
 	])("reads a sign-in that an answer names behind or beside a mask: case %#", async (status, body) => {
 		const refused = await refusal(refusing(body, status, HINTS));
 		expect(oauthDiscovery.analyzeAuthError(refused)).toMatchObject({ requiresAuth: true, scopes: "mcp:write" });
@@ -374,6 +379,97 @@ describe("sign-in after a refused connection", () => {
 		const interrupted = restart();
 		await manager.disconnectAll();
 		expect(oauthDiscovery.analyzeAuthError((await interrupted) as Error).requiresAuth).toBe(false);
+	});
+
+	it("does not report an earlier server's refusal for a restart that joins a new mount", async () => {
+		let refuse = false;
+		const reached = Promise.withResolvers<void>();
+		const answer = Promise.withResolvers<void>();
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			async fetch(request) {
+				if (request.method !== "POST") return new Response(null, { status: request.method === "GET" ? 405 : 200 });
+				if (new URL(request.url).pathname === "/new") {
+					reached.resolve();
+					await answer.promise;
+					return new Response("disk full", { status: 500 });
+				}
+				if (refuse) return new Response("no", { status: 401 });
+				const { id, method } = (await request.json()) as { id?: number; method: string };
+				if (id === undefined) return new Response(null, { status: 202 });
+				const result =
+					method === "initialize"
+						? { protocolVersion: "2025-03-26", capabilities: {}, serverInfo: { name: "jug", version: "1.0.0" } }
+						: {};
+				return Response.json({ jsonrpc: "2.0", id, result });
+			},
+		});
+		const workDir = TempDir.createSync("@omp-mcp-remount-");
+		const manager = new MCPManager(workDir.path());
+		stop = async () => {
+			answer.resolve();
+			await manager.disconnectAll();
+			await server.stop(true);
+			await workDir.remove();
+		};
+		const at = (path: string): MCPServerConfig => ({
+			type: "http",
+			url: `http://127.0.0.1:${server.port}${path}`,
+			timeout: 5_000,
+		});
+		const failure = (work: Promise<unknown>) =>
+			work.then(
+				() => undefined,
+				(error: Error) => error,
+			);
+		await manager.mountServer("jug", at("/old"));
+		refuse = true;
+		const refused = await failure(manager.restartServer("jug"));
+		expect(oauthDiscovery.analyzeAuthError(refused as Error).requiresAuth).toBe(true);
+		await manager.unmountServer("jug");
+
+		const mounting = failure(manager.mountServer("jug", at("/new")));
+		await reached.promise;
+		const joined = failure(manager.restartServer("jug"));
+		answer.resolve();
+		expect((await mounting)?.message).toContain("disk full");
+		expect(oauthDiscovery.analyzeAuthError((await joined) as Error).requiresAuth).toBe(false);
+	});
+
+	it("masks a secret that the refusal after repeated crashes shows only the end of", async () => {
+		const script = `
+			const lines = require("node:readline").createInterface({ input: process.stdin });
+			lines.on("line", line => {
+				const { id, method } = JSON.parse(line);
+				if (id === undefined) return;
+				if (method === "tools/call") {
+					return process.stderr.write("client_secret=" + "q".repeat(700) + "\\nout of disk\\n", () => process.exit(3));
+				}
+				const result =
+					method === "initialize"
+						? { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "jug", version: "1" } }
+						: {};
+				console.log(JSON.stringify({ jsonrpc: "2.0", id, result }));
+			});`;
+		const config: MCPServerConfig = {
+			type: "stdio",
+			command: process.execPath,
+			args: ["-e", script],
+			timeout: 10_000,
+		};
+		const connection = await mcpClient.connectToServer("jug", config);
+		stop = () => connection.transport.close();
+		const call = () =>
+			mcpClient.callTool(connection, "pour", {}).then(
+				() => "",
+				(error: Error) => error.message,
+			);
+		let said = "";
+		for (let i = 0; i < 6; i++) said = await call();
+		expect(said).toContain("not starting it again");
+		expect(said).toContain("out of disk");
+		expect(said).not.toContain("qqq");
 	});
 
 	it("masks a secret in the registration address of the server's answer", async () => {

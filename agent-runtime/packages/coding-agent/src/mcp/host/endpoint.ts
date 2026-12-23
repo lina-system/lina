@@ -19,7 +19,12 @@
  */
 import { isRecord, logger, stableStringifyJson } from "@lina-agent-runtime/utils";
 import type { ChildSpawn, ManagedChild, ManagedChildState } from "../spawn-child";
-import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
+import {
+	type MCPTransportKind,
+	MCPTransportError,
+	normalizeMCPTransportError,
+	sanitizeDiagnosticText,
+} from "../errors";
 import {
 	hasResourceSubscriptions,
 	isCacheableMethod,
@@ -42,6 +47,7 @@ import {
 	MCP_ROOTS_METHOD,
 	MCP_STALE_OK,
 	MCP_STATUS_METHOD,
+	MCP_STDERR_TAIL_BYTES,
 	type McpEra,
 	type McpServerSpec,
 	type McpUpstreamExit,
@@ -1130,7 +1136,8 @@ export class McpEndpoint implements ModuleUnit {
 		} else {
 			const remaining = this.#refuseUntil - Date.now();
 			if (remaining <= 0) return undefined;
-			const detail = this.#lastFailure.trim().slice(-CRASH_DETAIL_CHARS);
+			// Masked before the cut, which could take the name off a secret.
+			const detail = sanitizeDiagnosticText(this.#lastFailure, MCP_STDERR_TAIL_BYTES).slice(-CRASH_DETAIL_CHARS);
 			message =
 				`MCP server "${this.#name}" failed ${this.#refusedAfter} times within ${CRASH_WINDOW_MS / 1_000} s; ` +
 				`not starting it again for ${Math.ceil(remaining / 1_000)} s${detail ? `. Last output: ${detail}` : ""}`;
