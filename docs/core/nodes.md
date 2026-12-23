@@ -179,7 +179,7 @@ command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: 
 macOS removes that variable when it starts a system program, such as `/bin/sh`, `/usr/bin/env` or `/usr/bin/python3`,
 and everything started from one lacks the library. Name the runtime itself (`node --test`, not `npm test` or a shell
 script), or bind a port listed in `LINA_LOOPBACK_PORTS` with `SO_REUSEADDR` set. Every command gets that list. The node
-does not load the library into a system program or a script run by one, which includes `#!/usr/bin/env node`.
+does not load the library into a system program or a script whose first line names one, which includes `#!/usr/bin/env node`.
 
 Limits:
 
@@ -192,6 +192,7 @@ Limits:
   which the node no longer holds. It can reach any listener that takes one of them later, of any user or of a later check.
 - Host processes can connect to the check's listeners while they are open.
 - A connection to a leased port without a listener gets no answer and times out, where Linux refuses it at once.
+- A script without a `#!` line gets the library, although `/bin/sh` runs it. Give it that line.
 - With System Integrity Protection off, macOS may leave the variable in place. A system program that the command starts
   itself then inherits the library and can abort.
 
