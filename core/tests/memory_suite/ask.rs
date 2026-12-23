@@ -1498,8 +1498,8 @@ async fn ask_names_every_cached_dependency_as_evidence_when_nothing_is_cited() {
         "SELECT d.kind || ':' || CASE d.kind
                     WHEN 'page' THEN (SELECT p.slug FROM memory.pages AS p WHERE p.page_id = d.item_id)
                     WHEN 'msg' THEN (SELECT m.uid FROM talk.messages AS m WHERE m.message_id = d.item_id)
-                    ELSE d.item_id::text END AS ref
-         FROM memory.ask_cache_deps AS d ORDER BY ref COLLATE \"C\""
+                    ELSE d.item_id::text END COLLATE \"C\" AS ref
+         FROM memory.ask_cache_deps AS d ORDER BY ref"
     };
     refs.sort();
     eq!(deps, refs);
