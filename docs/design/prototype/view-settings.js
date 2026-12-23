@@ -54,8 +54,8 @@ const setValue = (text) => `<small class="set-end">${text}</small>`
 const setQuota = (service, text, left) =>
   `<div class="set-row set-quota"><span class="set-lines"><span>${service}</span>${left == null ? '' : `<progress max="100" value="${left}" aria-label="${service} 남은 양"></progress>`}</span>${setValue(text)}</div>`
 const setLead = (key) => `<span class="set-lead">${icon(key)}</span>`
-const setChoice = (title, detail, on, off) =>
-  `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag" ${off ? 'disabled' : ''}><i class="set-radio"></i>${setLines(title, detail)}</button>`
+const setChoice = (title, detail, on) =>
+  `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag"><i class="set-radio"></i>${setLines(title, detail)}</button>`
 const setFacts = (title, facts) =>
   `<section class="set-group"><div class="set-facts"><h3>${title}</h3>${facts.map(([name, value]) => setRow(name, '', setValue(value))).join('')}</div></section>`
 const setPick = (label, options, chosen) =>
@@ -121,7 +121,7 @@ const settingPages = {
     () => toolNames[0],
     () =>
       setColumns(
-        `<section class="set-group"><h3>기본 실행 도구</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 실행 도구">${setChoice('LINA', '', false)}${setChoice(toolNames[0], '남은 양 72%', true)}${setChoice(toolNames[1], '남은 양 40%', false)}${setChoice(toolNames[2], '꺼짐', false, true)}</div>`,
+        `<section class="set-group"><h3>기본 실행 도구</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 실행 도구">${setChoice('LINA', '', false)}${setChoice(toolNames[0], '서비스 가', true)}${setChoice(toolNames[1], '서비스 나', false)}${setChoice(toolNames[2], '서비스 다', false)}</div>`,
         setFacts('지금 설정', [
           ['기본 실행 도구', toolNames[0]],
           ['범위', '새 작업 전체'],

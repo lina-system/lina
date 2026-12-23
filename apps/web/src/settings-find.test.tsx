@@ -734,6 +734,36 @@ describe.each([true, false])("warnings on the settings (wide %s)", (wide) => {
   });
 });
 
+describe.each([true, false])("a tool that is on says nothing of its saved model's account (wide %s)", (wide) => {
+  test.each([
+    ["switched off", null],
+    ["used up", { state: "out_of_quota", left: 0 }],
+    ["without an account", { state: "no_account", left: null }],
+    ["usable", { state: "ok", left: 72 }],
+  ] as const)("%s", async (_, limit) => {
+    const source = makeSrc(), resetAt = Math.floor(Date.now() / 1000) + 5 * 3600, { worker } = currentSettings(source.scene.settings);
+    worker!.runners = { claude: { type: "claude", on: true, model: "anthropic/other" }, codex: { type: "command", argv: ["codex"], on: true, model: "openai/saved" } };
+    worker!.routing = [];
+    source.scene.settings.models.splice(0, Infinity, ...(limit ? [{ provider: "openai", id: "saved", resetAt, accounts: 1, ...limit }] : []));
+    const openAt = async (hash: string) => {
+      const view = await openApp(hash, { source: new SyntheticSource({ scene: source.scene }), wide });
+      await waitFor(() => expect([view.store.status("settings"), view.store.status("settingsModels")]).toEqual(["ok", "ok"]));
+      return view;
+    };
+    const claims = /꺼짐|다 씀|남은 양|계정 없음|확인 못 함|%|후/;
+    const tool = await openAt("#/settings/runner/codex");
+    await tool.findByTestId("runner-access");
+    expect(tool.getByTestId("setting-page").textContent).not.toMatch(claims);
+    expect(tool.getByRole("switch", { name: "Codex " + W.turnOn }).getAttribute("aria-checked")).toBe("true");
+    tool.unmount();
+    const choice = await openAt("#/settings/default-runner"), codex = (await choice.findByRole("radio", { name: /^Codex/ })) as HTMLButtonElement;
+    expect(choice.getByTestId("setting-page").textContent).not.toMatch(claims);
+    expect([codex.textContent, codex.getAttribute("aria-label"), codex.disabled]).toEqual(["CodexChatGPT", "Codex · ChatGPT", false]);
+    fireEvent.click(codex);
+    await waitFor(() => expect(choice.source.settingsWrites).toMatchObject([{ kind: "patch", status: 200 }]));
+  });
+});
+
 describe("what is left of each service", () => {
   const HOUR = 3600, DAY = 24 * HOUR;
   type Limit = [state: SettingsModel["state"], left: number | null, resetIn?: number | null, provider?: string];

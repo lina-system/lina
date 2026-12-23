@@ -159,15 +159,12 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vAcc.synthetic.scene.settings.revisions[5].worker?.runners?.dsh.access).toBe("workspace-write"));
     vAcc.view.unmount();
 
-    const vOff = (await openSet("#/settings/default-runner")).view;
-    await waitFor(() => expect(vOff.getByRole("radio", { name: `dsh · ChatGPT · ${W.switchOff}` })).toBeTruthy());
-    vOff.unmount();
     const sDef = makeSrc();
     sDef.scene.settings.revisions[3].worker!.runners!.dsh.on = false;
     const vDef = await openSet("#/settings/default-runner", { source: sDef });
     expect(titles(vDef.view.getAllByRole("radio"))).toEqual(["LINA", "Claude Code", "Codex"]);
     const pDef = vi.spyOn(sDef, "patchSettings");
-    fireEvent.click(vDef.view.getByRole("radio", { name: `Codex · ChatGPT · ${W.usedUp}` }));
+    fireEvent.click(vDef.view.getByRole("radio", { name: "Codex · ChatGPT" }));
     await waitFor(() => expect(pDef).toHaveBeenCalledWith({ worker: { default_runner: "codex" } }, expect.any(String)));
     vDef.view.unmount();
 

@@ -34,7 +34,6 @@
 .settings-pill.is-waiting { background: color-mix(in srgb, var(--orange) 16%, var(--card-raised)); color: var(--orange-text); }
 .settings-pill.is-failed { background: color-mix(in srgb, var(--red) 12%, var(--card-raised)); color: var(--red-text); }
 .settings-pill.is-neutral { background: var(--fill); color: var(--label); }
-.settings-meta { flex: none; align-self: flex-start; font-size: var(--t-sub); line-height: var(--lh-label); font-weight: var(--w-strong); }
 .settings-end { display: grid; flex: none; justify-items: end; max-width: 50%; font-size: var(--t-sub); line-height: var(--lh-sub); font-variant-numeric: tabular-nums; }
 .settings[data-page="alerts"] .push-row { padding-inline: var(--group-inset); border: 0; border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); }
 .settings[data-page="alerts"] .push-row > :is(.push-switch, .push-line) { padding-inline: 0; border: 0; }

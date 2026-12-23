@@ -4,7 +4,7 @@ import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { W } from "../../../../client/src/words";
 import { ChoiceRow, Group, pageHref, SettingRow, SwitchRow } from "../settings-parts";
 import { ErrorIcon } from "../../ui/icons";
-import { effortLine, PickerBody, useQuota } from "./models";
+import { effortLine, PickerBody } from "./models";
 import { Columns, CopyButton, Facts, Notice } from "./parts";
 import { runnerPatch, useSettings } from "./state";
 
@@ -20,12 +20,11 @@ export function AccessRow({ name, runner, title, to }: { name: string; runner: S
   );
 }
 
-function RunnerFacts({ name, runner }: { name: string; runner: SettingsRunner }) {
-  const { settings } = useSettings(), quota = useQuota()(parseModel(runner.model, settings));
+function RunnerFacts({ name }: { name: string }) {
+  const { settings } = useSettings();
   const rules = rulesOf(settings).flatMap((rule, index) => (rule.runner === name ? [`${index + 1}. ${W.ruleTo(ruleLabel(rule), runnerName(name, settings))}`] : []));
   return <Facts title={S.usedBy} rows={[
     [W.rules, rules.join(", ") || (name === defaultRunner(settings) ? W.ruleTo(W.ruleOther, runnerName(name, settings)) : W.empty)],
-    ...(quota ? [[S.remaining, quota.text, true] as const] : []),
   ]} />;
 }
 
@@ -33,7 +32,7 @@ export function RunnerPage({ name, field }: { name: string; field?: string }) {
   const { edits, settings, locked } = useSettings(), runner = new Map(runnerTable(settings)).get(name);
   if (!runner) return <p class="empty">{W.notFound}</p>;
   const key = (f: string) => `runner:${name}:${f}`;
-  const beside = (main: preact.ComponentChildren, alone = false) => <Columns main={main} aside={alone ? undefined : <RunnerFacts name={name} runner={runner} />} />;
+  const beside = (main: preact.ComponentChildren, alone = false) => <Columns main={main} aside={alone ? undefined : <RunnerFacts name={name} />} />;
   if (!field) {
     const title = runnerName(name, settings), error = edits.error(key("on")), refused = edits.refusedPath(key("on")) === "worker.default_runner" && name === defaultRunner(settings) ? error : undefined;
     return beside(<>

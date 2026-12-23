@@ -136,15 +136,6 @@ export function withEffort(settings: Settings, runner: string, effort: string): 
   return model ? { worker: { runners: { [runner]: { model: modelValue(model, effort) } } } } : {};
 }
 
-export function quotaWord(model: SettingsModel, now: number, until: (seconds: number) => string, stale = false): { text: string; tone: "" | "is-red" | "is-grey" } {
-  if (stale || (model.state !== "out_of_quota" && model.state !== "no_account" && (model.state !== "ok" || model.left === null))) {
-    return { text: model.state === "out_of_quota" && !stale ? W.usedUp : W.quotaUnknown, tone: "is-grey" };
-  }
-  if (model.state === "out_of_quota") return { text: W.usedUp, tone: "is-red" };
-  if (model.state === "no_account") return { text: W.noAccount, tone: "is-grey" };
-  return { text: W.quotaLeft(model.left!, model.resetAt === null ? null : until(model.resetAt - now)), tone: "" };
-}
-
 export interface ServiceQuota { readonly service: string; readonly name: string; readonly limit: SettingsModel | null; readonly several: boolean; readonly noAccount: boolean; }
 /** One line per service. The core reports a limit per model, and models with the same figures may share one, so only different figures count as several. */
 export function serviceQuotas(models: readonly SettingsModel[]): ServiceQuota[] {
