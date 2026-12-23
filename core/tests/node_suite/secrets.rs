@@ -685,9 +685,20 @@ echo "password: $MAIL_PASSWORD"
 "#;
 
 /// What an external agent may see before its run is handed anything: the names kept of the node's environment, its
-/// `HOME`, and those a shell sets by itself.
-const CLEAN: [&str; 10] = [
-    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HOME", "PWD", "OLDPWD", "SHLVL", "_",
+/// `HOME`, those a shell sets by itself, and the one macOS CoreFoundation adds to every process it starts, even from an
+/// empty environment.
+const CLEAN: [&str; 11] = [
+    "PATH",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "HOME",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "_",
+    "__CF_USER_TEXT_ENCODING",
 ];
 
 /// What the node hands every run of an agent on a whole device.

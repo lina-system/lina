@@ -1015,9 +1015,9 @@ async fn observed(
     let tool_version = match given.pinned.as_ref() {
         Some(pin) => pin.tool_version.clone(),
         None if tool.name != ENGINE && mounted => {
-            // In a container slot the run's home is beside its temp folder, and what the check unpacks there is used again.
+            // What the check unpacks into the run's home is used again by the run.
             let home = (tool.kind == Kind::Agent).then(|| match image {
-                Some(_) => temp.with_file_name("home"),
+                Some(_) => slot_home(temp),
                 None => agent_home(temp),
             });
             crate::upkeep::version(tool, program, home.as_deref())
@@ -1116,6 +1116,11 @@ impl Routed {
 /// The private home of an external agent on the machine itself, in the run's own temp folder.
 fn agent_home(run_tmp: &Path) -> PathBuf {
     run_tmp.join("home")
+}
+
+/// The home of a run in a container slot, beside its temp folder.
+fn slot_home(run_tmp: &Path) -> PathBuf {
+    run_tmp.with_file_name("home")
 }
 
 /// Writes the tool's home files into its private `home` (lina#1826), with the run's relay and model put in, so it reads
@@ -1241,7 +1246,7 @@ async fn start(
         let task_work = slot::absolute_mount_path(&folder.work);
         let run_tmp = slot::absolute_mount_path(&run_temp.tmp);
         let allowed_real = allowed.map(allowed_target).transpose()?;
-        let run_home = slot::absolute_mount_path(&run_temp.root).join("home");
+        let run_home = slot_home(&run_tmp);
         fs::create_dir_all(&run_home)?;
         seed_home(&run_home, tool, routed.as_ref())?;
         let (cmd_bin, bin_mount) = slot::container_binary(&binary);
@@ -2499,6 +2504,8 @@ esac
         ] {
             let seen = observed(&given, &folder, tool, &program, &tmp, container).await.unwrap();
             assert_eq!(seen.tool_version.as_deref(), home.to_str());
+            let mode = std::os::unix::fs::PermissionsExt::mode(&fs::metadata(&home).unwrap().permissions());
+            assert_eq!(mode & 0o777, 0o700, "{home:?}");
         }
     }
 

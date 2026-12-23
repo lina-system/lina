@@ -6,6 +6,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Output, Stdio};
 use std::time::{Duration, Instant};
@@ -722,7 +723,9 @@ pub(crate) async fn version(
     }
     let mut cmd = Command::new(binary);
     if let Some(home) = home {
+        // The program runs as this user, so no one else may put files into its home, whatever the node's umask.
         fs::create_dir_all(home)
+            .and_then(|()| fs::set_permissions(home, fs::Permissions::from_mode(0o700)))
             .map_err(|e| Some(fail(FailureKind::NoStart, None, e.to_string())))?;
         if tool.kind == Kind::Agent {
             agent_env(&mut cmd, home);
