@@ -38,7 +38,7 @@ function pictureScreen({ id, at }) {
     file = pictures[at],
     step = (to, k, label) =>
       `<button type="button" data-do="picture:${to}" data-step="${k}" class="pictureStep" aria-label="${label}" ${pictures[to] ? '' : 'disabled'}>${icon(k)}</button>`
-  const lost = `<div class="pictureLost" role="alert"><span class="lostMark">${icon('file')}${icon('lost')}</span><strong>그림을 찾을 수 없음</strong><span>${esc(file.name)}</span><div>${btn('retryPicture', '다시 시도', 'primary')}${at ? btn('picture:' + (at - 1), '이전 그림 보기') : ''}</div></div>`
+  const lost = `<div class="pictureLost" role="alert"><span class="lostMark">${icon('file')}${icon('lost')}</span><strong>그림을 찾을 수 없음</strong><span>${esc(file.name)}</span><div>${btn('retryPicture', icon('retry') + '다시 시도', 'primary')}${at ? btn('picture:' + (at - 1), '이전 그림 보기') : ''}</div></div>`
   const about = `<small>${names[a]} 작업 결과 · ${run} · 그림 ${pictures.length}장</small>`,
     title = `<h1>${esc(file.name)}</h1>`,
     save = (cls, mark = '') => file.src ? `<a class="${cls}" href="${demoAsset(file.src)}" download="${esc(file.name)}">${mark}파일 받기</a>` : ''

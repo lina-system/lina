@@ -16,7 +16,7 @@ import { FILE_WORDS, REPORT_WORD, runWord, SEP, VIEW_WORD, W } from "../../../cl
 import { DeskFileScreen } from "./desk-file";
 import { fetchContent, readFailure, useAddress, type Content } from "./desk-media";
 import { FrameClose, Header } from "./details";
-import { DownloadIcon } from "./desk-icons";
+import { DownloadIcon, RetryIcon } from "./desk-icons";
 import { useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 
@@ -252,7 +252,7 @@ function RunPictures({ run, path, agent, images, head = true }: { run: string; p
       {error ? <div class="picture-lost" role="alert">
         <span class="picture-lost-mark"><FileIcon /><CloseIcon /></span><strong>{error.word}</strong><span class="picture-lost-name">{name}</span>
         <div class="picture-lost-actions">
-          {error.again && <button type="button" class="choice is-filled" onClick={() => setRevision((n) => n + 1)}>{W.retry}</button>}
+          {error.again && <button type="button" class="choice is-filled" onClick={() => setRevision((n) => n + 1)}><RetryIcon />{W.retry}</button>}
           {images[near] && <button type="button" class="text-button" onClick={() => move(near, near < at ? "prev" : "next")}>{near < at ? REPORT_WORD.imageSeePrev : REPORT_WORD.imageSeeNext}</button>}
         </div>
       </div> : content ? <StagePicture content={content} name={name} onBroken={() => setBroken(true)} /> : <p class="picture-wait" role="status">{W.loading}</p>}
