@@ -55,13 +55,17 @@ static CURRENT: LazyLock<String> = LazyLock::new(|| {
 });
 static EARLIER: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT c.message_id, c.ts, to_char(c.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"'),
-            c.native->>'room_id', c.native->>'room_name', c.native->>'native_id', c.native->>'author_id',
-            c.native->>'author_name', coalesce(c.content, ''), c.native->'attachments'
+        // One ordered read per name, so each stops at the limit instead of sorting the whole history.
+        "SELECT e.* FROM unnest($2::text[]) AS own(name) CROSS JOIN LATERAL (
+            SELECT c.message_id, c.ts, to_char(c.ts AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS sent,
+            c.native->>'room_id' AS room, c.native->>'room_name' AS room_name, c.native->>'native_id' AS key,
+            c.native->>'author_id' AS author,
+            c.native->>'author_name' AS author_name, coalesce(c.content, '') AS body, c.native->'attachments' AS files
         FROM ({}) AS c
-        WHERE c.source = $1 AND c.account = ANY ($2) AND c.ts <= $3 AND c.message_id > $4 AND c.message_id <= $5
+        WHERE c.source = $1 AND c.account = own.name AND c.ts <= $3 AND c.message_id > $4 AND c.message_id <= $5
             AND ($6::timestamptz IS NULL OR (c.ts, c.message_id) < ($6, $7::bigint))
-        ORDER BY c.ts DESC, c.message_id DESC LIMIT $8",
+        ORDER BY c.ts DESC, c.message_id DESC LIMIT $8) AS e
+        ORDER BY e.ts DESC, e.message_id DESC LIMIT $8",
         *CURRENT
     )
 });

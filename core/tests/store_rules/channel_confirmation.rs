@@ -144,11 +144,17 @@ async fn the_collectors_original_of_a_channel_message_is_no_second_source() {
         &[],
     )
     .await;
-    for (uid, sources) in [("messages:original", 1), ("messages:ferry", 2)] {
+    for (uid, source, sources) in [
+        ("messages:original", 1i64, 1),
+        ("messages:ferry", 1, 2),
+        // Another room's message with the same text is taken for a copy too.
+        ("messages:original", 4, 1),
+    ] {
+        let text = format!("{uid} {source}");
         let line: i64 = one(
             &a,
-            "SELECT channels.add_line($1,NULL,current_date,$2,1)",
-            &[&page, &uid],
+            "SELECT channels.add_line($1,NULL,current_date,$2,$3)",
+            &[&page, &text, &source],
         )
         .await;
         let kept: i64 = one(
@@ -160,7 +166,7 @@ async fn the_collectors_original_of_a_channel_message_is_no_second_source() {
         run(
             &a,
             "SELECT memory.add_line($1,NULL,current_date,$2,ARRAY[$3::bigint])",
-            &[&page, &uid, &kept],
+            &[&page, &text, &kept],
         )
         .await;
         let counted: i64 = one(
@@ -169,6 +175,6 @@ async fn the_collectors_original_of_a_channel_message_is_no_second_source() {
             &[&line],
         )
         .await;
-        assert_eq!(counted, sources, "{uid}");
+        assert_eq!(counted, sources, "{text}");
     }
 }
