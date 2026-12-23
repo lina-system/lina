@@ -70,7 +70,7 @@ export class Store {
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
-  private noticeRun: NoticeRun | null = null; private noticeMark: NoticeMark | null = null;
+  private noticeRun: NoticeRun | null = null; private readonly noticeMarks: NoticeMark[] = [];
   private readonly olderNotices = new Map<string, Promise<Routes["notices"] | undefined>>();
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
@@ -117,7 +117,7 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), marked = this.noticeMark, result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), marked = this.noticeMarks.length, result = await this.source.read(name, id), before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
@@ -126,9 +126,9 @@ export class Store {
     }
     switch (result.kind) {
       case "data": {
-        // A read that set out before a marking was confirmed can still hold the notices as unread.
-        const late = name === "notices" && this.noticeMark !== null && this.noticeMark !== marked;
-        this.entries.set(key, { data: late ? readThrough(result.data as Routes["notices"], this.noticeMark!) : result.data, receivedAt: result.at, status: "ok" });
+        // A read can still hold as unread what was marked after it set out, so every marking confirmed since then is applied.
+        const data = name === "notices" ? this.noticeMarks.slice(marked).reduce(readThrough, result.data as Routes["notices"]) : result.data;
+        this.entries.set(key, { data, receivedAt: result.at, status: "ok" });
         return true;
       }
       case "unchanged":
@@ -261,7 +261,8 @@ export class Store {
   async markNoticesRead(through: Notice): Promise<WriteResult<NoticeUnread>> {
     const result = await this.source.markNoticesRead(through.id);
     if (!result.ok) return result;
-    const mark = this.noticeMark = { through, unread: result.data.unread };
+    const mark = { through, unread: result.data.unread };
+    this.noticeMarks.push(mark);
     for (const [key, entry] of this.entries) if ((key === "notices" || key.startsWith("notices:")) && entry.data !== undefined) this.entries.set(key, { ...entry, data: readThrough(entry.data as Routes["notices"], mark) });
     this.changed();
     return result;

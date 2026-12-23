@@ -526,6 +526,23 @@ describe("push notifications and bell notices", () => {
     expect([noticeLines(view).length, unreadTab(view).textContent]).toEqual([4, `${W.noticesUnread}1`]);
   });
 
+  test("a list read that was on its way through two markings keeps what the newer one marked", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), marked = vi.spyOn(source, "markNoticesRead"), view = await openApp("#/me", { source });
+    const read = source.read.bind(source), gate = openGate(), answered = openGate(), kinds: string[] = [];
+    act(() => { source.setStreamDown(true); source.dropStreams(); source.noticeArrives(arrival("c4")); });
+    source.read = (async (name, id) => { const result = await read(name, id); if (name === "notices") { kinds.push(result.kind); answered.open(); await gate.promise; } return result; }) as typeof source.read;
+    const late = view.store.invalidate([["notices"]]);
+    await answered.promise;
+    fireEvent.click(within(openProfile(view)).getByTestId("bell"));
+    await act(async () => { await marked.mock.results[0].value; });
+    fireEvent.click(within(view.getAllByTestId("notice")[1]).getByRole("link"));
+    await act(async () => { await marked.mock.results[1].value; gate.open(); await late; });
+    expect([kinds, marked.mock.calls.map(([id]) => id)]).toEqual([["data"], source.scene.notices.slice(1, 3).map((n) => n.id)]);
+    const held = view.store.get("notices")!;
+    expect([held.notices.map((n) => n.read), held.unread]).toEqual([[false, true, true, true], 1]);
+    expect(source.scene.notices.map((n) => n.read)).toEqual([false, true, true, true]);
+  });
+
   test("mark all after a failed older page leaves the failure and its retry, and no word that the tab is empty", async () => {
     const source = longList(), older = olderPages(source);
     older.failing = true;
