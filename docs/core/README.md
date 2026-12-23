@@ -43,4 +43,4 @@ Owner-sensitive writes (settings changes and rollbacks, `PATCH /api/lina/agents/
 
 ## Reference docs
 
-All core, design, API, tool, and operational docs are indexed in [docs/README.md](../README.md).
+All core, design, API, tool, and operational docs are indexed in [docs/README.md](../README.md). The contract for what devices will collect outside a conversation is in [capture.md](capture.md). Nothing of it is built yet.
