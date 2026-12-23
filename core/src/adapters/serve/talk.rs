@@ -202,17 +202,19 @@ fn keep(app: &Arc<App>) {
                 Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
             }
         }
-        match import_earlier(&app).await {
-            Ok(said) => eprint!("{said}"),
-            Err(error) => eprintln!("lina-core: the import of earlier messages failed: {error}"),
+        // An import can outlast the time to the next job, which then leaves it alone.
+        if let Ok(_one) = app.importing.try_lock() {
+            match backfill::import(&app.owner_store).await {
+                Ok(done) if done.wrote > 0 || done.refused > 0 => eprintln!("lina-core: {done}"),
+                Ok(_) => (),
+                Err(error) => eprintln!(
+                    "lina-core: the import of earlier messages failed: {}",
+                    error.cause()
+                ),
+            }
         }
         app.services.refine.notify_one();
     });
-}
-
-async fn import_earlier(app: &App) -> Result<String, backfill::BackfillError> {
-    let mut owner = app.owner_store.client().await?;
-    backfill::import(&mut owner).await
 }
 
 pub(super) async fn background_wakes(app: Arc<App>) {

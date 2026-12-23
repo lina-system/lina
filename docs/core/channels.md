@@ -31,10 +31,10 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 `lina-core keep channels backfill` brings an account's messages from before it was connected (`ts <= read_since`) into its rooms. `lina-core serve` runs the same import in its own process every 5 minutes, with or without `--spool`, after the `keep` pass. It reads the messages that `lina-core keep <spool>` already stored in `talk.messages` and changes none of them. It opens no spool file and calls no messenger.
 
-- **Matching:** a stored message belongs to the connected account with its `platform` and `account` (`imessage` in the collector is the channel `messages`). A message that names another account, or none, stays out, and the command prints how many there are.
-- **Order and progress:** all accounts advance together, newest first, in batches of at most 500. A batch and the place it reached (`channels.backfills`) commit together, so an interrupted run resumes there. A message key a room already holds is not stored again or changed.
+- **Matching:** a stored message belongs to the connected account with its `platform` and `account` (`imessage` in the collector is the channel `messages`). A message that names another account, or none, stays out, and the command prints how many there are. An account stays connected when its channel is switched off in the settings, so its stored messages are still imported.
+- **Order and progress:** all accounts advance together, newest first, in batches of at most 500. A batch and the place it reached (`channels.backfills`) commit together, so an interrupted run resumes there. The server runs one import at a time. A message key a room already holds is not stored again or changed.
 - **Daily allowance:** the import adds no more messages than today's 2,000 extraction calls have left beside the earlier messages already waiting. A message in a room the owner never wrote in costs no call and does not count, so such messages have no daily limit. If the import then finds a message the owner wrote in that room, all its earlier messages wait at once and the import pauses until the refiner has worked them down. The refiner checks the 2,000 before each call, so the day stays within them. It takes earlier messages newest first, and only when no newer input waits.
-- **Forgetting:** a forgotten message, a left-out room and a forgotten page do not return through the import.
+- **Forgetting:** a forgotten message, a left-out room and a forgotten page do not return through the import. Forgetting an imported message removes the channel's copy and what was drawn from it. The collector's original in `talk.messages` stays until those messages move to `channels` (lina#1912).
 
 ## LINA Helper readers on macOS
 

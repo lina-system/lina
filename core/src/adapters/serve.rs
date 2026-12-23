@@ -126,6 +126,8 @@ pub(crate) struct App {
     /// Random id made in memory at each core start so event cursors from before a restart resync.
     events_boot: String,
     hold: Duration,
+    /// Held while an import of earlier channel messages runs.
+    importing: Mutex<()>,
     pub(crate) large_files: LargeFiles,
     lease: Duration,
     activity: Arc<Notify>,
@@ -325,6 +327,7 @@ pub async fn serve_with_routine_clock(
         large_files: core.large_files,
         lease: core.lease,
         activity: Arc::default(),
+        importing: Mutex::default(),
         night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),

@@ -126,3 +126,49 @@ async fn a_channel_confirmation_requires_readable_evidence_on_the_page() {
     let proof = "SELECT confirmed_by, confirmed_by_channel FROM memory.lines WHERE line_id=$1";
     assert_eq!(r2::<Option<i64>, i64>(&a, proof, &[&line]).await, (None, 3));
 }
+
+#[tokio::test]
+async fn the_collectors_original_of_a_channel_message_is_no_second_source() {
+    let (db, o) = open_owner("channel_copy_counts").await;
+    exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
+    exec(
+        &o,
+        "INSERT INTO talk.messages (uid, source, scope, role, content, content_sha256, conversation_id)
+         VALUES ('messages:original', 'messages', 'agents', 'user', 'The ferry will depart at  NINE.', 'y', 'a')",
+    )
+    .await;
+    let a = agent(&db, "alpha").await;
+    let page: String = one(
+        &a,
+        "SELECT memory.page_for('person','ferry','{}',false,true)",
+        &[],
+    )
+    .await;
+    for (uid, sources) in [("messages:original", 1), ("messages:ferry", 2)] {
+        let line: i64 = one(
+            &a,
+            "SELECT channels.add_line($1,NULL,current_date,$2,1)",
+            &[&page, &uid],
+        )
+        .await;
+        let kept: i64 = one(
+            &o,
+            "SELECT message_id FROM talk.messages WHERE uid = $1",
+            &[&uid],
+        )
+        .await;
+        run(
+            &a,
+            "SELECT memory.add_line($1,NULL,current_date,$2,ARRAY[$3::bigint])",
+            &[&page, &uid, &kept],
+        )
+        .await;
+        let counted: i64 = one(
+            &a,
+            "SELECT independent_sources FROM memory.line_trust_evidence(ARRAY[$1::bigint])",
+            &[&line],
+        )
+        .await;
+        assert_eq!(counted, sources, "{uid}");
+    }
+}

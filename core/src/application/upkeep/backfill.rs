@@ -1,13 +1,15 @@
 //! `lina-core keep channels backfill` (lina#1911): brings the collector's stored messages from before an account was
 //! connected into its rooms, newest first, no faster than the extract refiner's daily allowance takes them.
 
-use deadpool_postgres::ClientWrapper;
+use std::fmt;
+
+use tokio_postgres::error::DbError;
 
 use crate::channels::{IntakeError, backfill, intake};
 use crate::goals::{cards, drive};
 use crate::memory::people::{self, PeopleError};
 use crate::memory::{keep, refine::extract};
-use crate::store::{AgentId, StoreError, Transaction};
+use crate::store::{AgentId, OwnerStore, StoreError, Transaction};
 
 #[derive(Debug, thiserror::Error)]
 pub enum BackfillError {
@@ -21,65 +23,66 @@ pub enum BackfillError {
     Store(#[from] StoreError),
 }
 
+impl BackfillError {
+    /// What went wrong, for the log. A database error gives its code and message, never its detail, which can hold a
+    /// row's values.
+    pub fn cause(&self) -> String {
+        std::iter::successors(Some(self as &(dyn std::error::Error + 'static)), |error| {
+            error.source()
+        })
+        .find_map(|error| error.downcast_ref::<DbError>())
+        .map_or_else(
+            || self.to_string(),
+            |db| format!("{}: {}", db.code().code(), db.message()),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Backfilled {
     pub wrote: u64,
     pub refused: usize,
     /// Earlier messages are left and wait for room in the daily allowance.
     pub paused: bool,
-    /// Stored messages of connected channels that name another account, and that name none.
-    pub unclaimed: (i64, i64),
 }
 
-/// Runs the import, proposes the people its senders may be, and says what it did, one line each. The command prints the
-/// lines. The core calls this in its own process: a second process would be whatever program serves the core, which in a
-/// test is the test itself.
-pub async fn import(owner: &mut ClientWrapper) -> Result<String, BackfillError> {
-    let done = run(owner).await?;
-    if done.wrote > 0 {
-        people::propose(owner).await?;
+impl fmt::Display for Backfilled {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rest = if self.paused {
+            "the rest waits for room in the daily allowance"
+        } else {
+            "nothing older is left"
+        };
+        write!(f, "brought in {} earlier messages; {rest}", self.wrote)?;
+        if self.refused > 0 {
+            write!(
+                f,
+                "; {} have no room, id or sender and stay out",
+                self.refused
+            )?;
+        }
+        Ok(())
     }
-    let rest = if done.paused {
-        "the rest waits for room in the daily allowance"
-    } else {
-        "nothing older is left"
-    };
-    let mut said = format!(
-        "lina-core: brought in {} earlier messages; {rest}\n",
-        done.wrote
-    );
-    let (other, none) = done.unclaimed;
-    if other + none > 0 {
-        said.push_str(&format!(
-            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
-             they stay out\n"
-        ));
-    }
-    if done.refused > 0 {
-        said.push_str(&format!(
-            "lina-core: {} earlier messages have no room, id or sender and stay out\n",
-            done.refused
-        ));
-    }
-    Ok(said)
 }
 
-pub async fn run(owner: &mut ClientWrapper) -> Result<Backfilled, BackfillError> {
+/// Imports what today's calls have room for, then proposes the people the senders may be. The core calls this in its own
+/// process: a second process would be whatever program serves the core, which in a test is the test itself. Each batch
+/// takes a connection of its own, so a long import leaves the pool to others in between, and commits with the place it
+/// reached, so an interrupted run goes on from there.
+pub async fn import(owner: &OwnerStore) -> Result<Backfilled, BackfillError> {
     let mut done = Backfilled::default();
-    // Each batch commits with the place it reached, so an interrupted run goes on from there.
     loop {
-        let tx = owner.transaction().await?;
+        let mut client = owner.client().await?;
+        let tx = client.transaction().await?;
         let newest = keep::newest_stored(&tx).await?;
         tx.execute(intake::LOCK, &[]).await?;
         let Some(scan) = backfill::next(&tx, newest).await? else {
-            done.unclaimed = keep::unclaimed(&tx, backfill::connected(&tx).await?).await?;
-            return Ok(done);
+            break;
         };
         let room = room(&tx).await?;
         if room <= 0 {
             done.paused = true;
-            done.unclaimed = keep::unclaimed(&tx, backfill::connected(&tx).await?).await?;
-            return Ok(done);
+            break;
         }
         let take = room.min(backfill::BATCH);
         let batch = keep::earlier(&tx, &scan, take).await?;
@@ -89,6 +92,18 @@ pub async fn run(owner: &mut ClientWrapper) -> Result<Backfilled, BackfillError>
         done.wrote += wrote.messages;
         done.refused += wrote.refused;
     }
+    if done.wrote > 0 {
+        people::propose(&mut *owner.client().await?).await?;
+    }
+    Ok(done)
+}
+
+/// Stored messages of connected channels that name another account, and that name none. Reads every such message, so
+/// only the command asks, and without the import's locks.
+pub async fn unclaimed(owner: &OwnerStore) -> Result<(i64, i64), BackfillError> {
+    let mut client = owner.client().await?;
+    let tx = client.transaction().await?;
+    Ok(keep::unclaimed(&tx, backfill::connected(&tx).await?).await?)
 }
 
 /// How many more earlier messages today's calls can still refine beside those that already wait.
