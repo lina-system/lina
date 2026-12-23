@@ -14,6 +14,27 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("a press on a row further down keeps the list where it was scrolled", async () => {
+  const app = await openApp("#/desk"), row = await app.findByRole("link", { name: "quote.pdf" });
+  const pane = row.closest<HTMLElement>(".list-pane")!;
+  pane.scrollTop = 200;
+  fireEvent.pointerDown(row);
+  fireEvent.focusIn(row);
+  expect(pane.scrollTop).toBe(200);
+});
+
+test("a press keeps the list still after closing a file whose row a folded folder hides", async () => {
+  const app = await openApp("#/desk/studio/notes/mix/take-1.txt");
+  fireEvent.click(await app.findByRole("button", { name: "studio" }));
+  fireEvent.click(await app.findByTestId("frame-close"));
+  await app.findByRole("region", { name: "최근 파일" });
+  const row = app.getByRole("link", { name: "quote.pdf" }), pane = row.closest<HTMLElement>(".list-pane")!;
+  pane.scrollTop = 200;
+  fireEvent.pointerDown(row);
+  fireEvent.focusIn(row);
+  expect(pane.scrollTop).toBe(200);
+});
+
 test("recent files open the same tree entry without preloading other files", async () => {
   const source = new SyntheticSource();
   const read = vi.spyOn(source, "deskFile");
@@ -21,16 +42,16 @@ test("recent files open the same tree entry without preloading other files", asy
   const recent = await app.findByRole("region", { name: "최근 파일" });
   const first = within(recent).getAllByRole("button")[0];
   expect(first.textContent).toContain("take-1.txt");
+  expect(first.textContent).toContain("1.2KB");
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(first);
   const file = await app.findByRole("link", { name: "take-1.txt" });
   expect(file.getAttribute("aria-current")).toBe("page");
-  expect(file.textContent).toContain("1.2 KB");
   await waitFor(() => expect(read).toHaveBeenCalledWith("studio", "notes/mix/take-1.txt"));
 });
 
-test("Desk filters keep only the folders leading to matching files", async () => {
-  const app = await openApp("#/desk");
+test("Desk filters on a phone keep only the folders leading to matching files", async () => {
+  const app = await openApp("#/desk", { wide: false });
   const desk = within(await app.findByTestId("screen-desk"));
   const folder = (name: string) => desk.getByRole("button", { name });
   fireEvent.click(folder("필터"));
@@ -50,6 +71,104 @@ test("Desk filters keep only the folders leading to matching files", async () =>
   expect(desk.queryByRole("button", { name: "mix" })).toBeNull();
 });
 
+test("a filter in a window lists the matching files under the folder each stands in, and clearing it brings the folders back", async () => {
+  const app = await openApp("#/desk");
+  const desk = within(await app.findByTestId("screen-desk"));
+  fireEvent.click(desk.getByRole("button", { name: "필터" }));
+  const choose = (label: string, option: string) => {
+    fireEvent.click(desk.getByRole("combobox", { name: label }));
+    fireEvent.click(desk.getByRole("option", { name: option }));
+  };
+  choose("종류", "TXT");
+  expect(within(desk.getByRole("heading", { name: "studio/notes/mix · TXT 1개" }).closest("section")!).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["#/desk/studio/notes/mix/take-1.txt"]);
+  expect(desk.queryByRole("button", { name: "studio" })).toBeNull();
+  choose("수정자", "Owner");
+  expect(desk.getByText("결과 없음")).toBeTruthy();
+  fireEvent.click(desk.getByRole("button", { name: "필터 지우기" }));
+  expect(desk.getByRole("button", { name: "studio" })).toBeTruthy();
+});
+
+test("a filter tells two goals of one title apart by the folder each has on disk", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  source.read = async (name, id) => {
+    const result = await read(name, id);
+    if (result.kind !== "data" || !("areas" in result.data)) return result;
+    const folder = (path: string, title: string) => ({ kind: "folder" as const, path, changed_at: 1, goal: { id: path, title, started_at: 1, state: "open" as const } });
+    const file = (path: string) => ({ kind: "file" as const, path, size: 1, changed_at: 1 });
+    return { ...result, data: { ...result.data, areas: [], inbox: { ...result.data.inbox, entries: [folder("G1", "보고서"), file("G1/one.pdf"), folder("G2", "보고서"), file("G2/two.pdf"), folder("G3", "계약"), file("G3/three.pdf")] } } };
+  };
+  const app = await openApp("#/desk", { source }), desk = within(await app.findByTestId("screen-desk"));
+  fireEvent.click(desk.getByRole("button", { name: "필터" }));
+  fireEvent.click(desk.getByRole("combobox", { name: "종류" }));
+  fireEvent.click(desk.getByRole("option", { name: "PDF" }));
+  const filesUnder = (name: string) => within(desk.getByRole("heading", { name }).closest("section")!).getAllByRole("link").map((link) => link.getAttribute("aria-label"));
+  expect(filesUnder("인박스/보고서 · G1 · PDF 1개")).toEqual(["one.pdf"]);
+  expect(filesUnder("인박스/보고서 · G2 · PDF 1개")).toEqual(["two.pdf"]);
+  expect(filesUnder("인박스/계약 · PDF 1개")).toEqual(["three.pdf"]);
+});
+
+test("a window's filter menu is worked by keys alone, and Escape closes the menu but not the open file", async () => {
+  const app = await openApp("#/desk/studio/notes/mix/take-1.txt");
+  fireEvent.click(await app.findByRole("button", { name: "필터" }));
+  const type = app.getByRole("combobox", { name: "종류" });
+  type.focus();
+  const press = (key: string) => fireEvent.keyDown(type, { key });
+  const active = () => document.getElementById(type.getAttribute("aria-activedescendant") ?? "")?.textContent;
+  press("ArrowDown");
+  expect([type.getAttribute("aria-expanded"), active()]).toEqual(["true", "전체"]);
+  press("End");
+  const last = active();
+  press("ArrowDown");
+  expect(active()).toBe(last);
+  press("t");
+  expect(active()).toBe("TXT");
+  press("Escape");
+  expect(app.queryByRole("listbox")).toBeNull();
+  expect(type.textContent).toBe("전체");
+  expect(app.getByTestId("screen-file")).toBeTruthy();
+  press("p");
+  press("Enter");
+  expect(type.textContent).toBe("PDF");
+  expect(document.activeElement).toBe(type);
+  press("Enter");
+  expect(app.getByRole("option", { name: "PDF" }).getAttribute("aria-selected")).toBe("true");
+  press("Home");
+  press("Tab");
+  expect(type.textContent).toBe("전체");
+});
+
+test("an open folder shows the way to it, and a step of that way leads back", async () => {
+  const app = await openApp("#/desk");
+  const desk = within(await app.findByTestId("screen-desk"));
+  for (const name of ["studio", "notes", "mix"]) fireEvent.click(desk.getByRole("button", { name }));
+  const trail = within(desk.getByRole("navigation", { name: "파일" }));
+  expect(trail.getByText("mix").getAttribute("aria-current")).toBe("location");
+  fireEvent.click(trail.getByRole("button", { name: "notes" }));
+  expect(trail.getByText("notes").getAttribute("aria-current")).toBe("location");
+  expect(trail.queryByText("mix")).toBeNull();
+  fireEvent.click(trail.getByRole("button", { name: "데스크" }));
+  expect(desk.queryByRole("navigation", { name: "파일" })).toBeNull();
+  expect(desk.getByRole("region", { name: "최근 파일" })).toBeTruthy();
+});
+
+test.each([[412, "같은 이름의 파일 있음"], [403, "이 기기에 변경 권한 없음"], [500, "저장하지 못함 · 다시 시도"], [200, null]])("an upload only ever makes a new inbox file (%i)", async (status, message) => {
+  const source = new SyntheticSource({ deskVersions: true });
+  const save = vi.spyOn(source.deskVersions!, "save").mockResolvedValue(status === 200 ? { ok: true, data: { commit: "new" } } : { ok: false, status } as never);
+  const app = await openApp("#/desk", { source });
+  const file = new File(["text"], "보고서.txt".normalize("NFD")), field = await app.findByLabelText("파일 올리기");
+  const refresh = vi.spyOn(app.store, "invalidate");
+  fireEvent.change(field, { target: { files: [file] } });
+  await waitFor(() => expect(save).toHaveBeenCalledExactlyOnceWith({ repo: "inbox", path: "보고서.txt".normalize("NFC") }, file, { kind: "create" }));
+  if (status === 200) {
+    await waitFor(() => expect(refresh).toHaveBeenCalledExactlyOnceWith([["desk"]]));
+    expect(app.queryByRole("alert")).toBeNull();
+  } else {
+    const alert = await app.findByRole("alert");
+    expect(alert.textContent).toBe(message);
+    expect(refresh).not.toHaveBeenCalled();
+  }
+});
+
 test("sorting file sizes keeps each link in its open folder", async () => {
   const source = new SyntheticSource();
   const read = source.read.bind(source);
@@ -60,8 +179,9 @@ test("sorting file sizes keeps each link in its open folder", async () => {
     return { ...result, data: { ...result.data, inbox: { ...inbox, entries: [...inbox.entries,
       { kind: "file" as const, path: "G1/small.txt", size: 42, changed_at: 1_796_100_000 }] } } };
   };
-  const app = await openApp("#/desk/inbox/G1/changes.md", { source });
+  const app = await openApp("#/desk", { source });
   const desk = within(await app.findByTestId("screen-desk"));
+  fireEvent.click(desk.getAllByRole("button").find((row) => row.classList.contains("desk-row"))!);
   const ordered = () => desk.getAllByRole("link").map((link) => link.getAttribute("href")).filter((url) => url?.startsWith("#/desk/inbox/G1/"));
   const paths = ["#/desk/inbox/G1/changes.md", "#/desk/inbox/G1/small.txt"];
   await waitFor(() => expect(ordered()).toEqual(paths));
@@ -70,7 +190,10 @@ test("sorting file sizes keeps each link in its open folder", async () => {
   expect(ordered()).toEqual([...paths].reverse());
   fireEvent.click(size);
   expect(ordered()).toEqual(paths);
-  expect(desk.getByRole("link", { name: "changes.md" }).getAttribute("aria-current")).toBe("page");
+  fireEvent.click(size);
+  fireEvent.click(desk.getByRole("link", { name: "changes.md" }));
+  await waitFor(() => expect(desk.getByRole("link", { name: "changes.md" }).getAttribute("aria-current")).toBe("page"));
+  expect(ordered()).toEqual([...paths].reverse());
 });
 
 test("CSV preview preserves leading zeroes and quoted commas as cell text", async () => {
@@ -102,6 +225,30 @@ test("desk folder tree shows empty label for empty folders and never renders emp
     expect(scr.querySelector("ul:empty")).toBeNull();
     view.unmount();
   }
+});
+
+test("the list tells loading, a failed read, no connection and an empty Desk apart, and retry reads it again", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+  const empty: DeskTree = { areas: [], inbox: { repo: "inbox", entries: [] } };
+  let answer: Promise<unknown> = new Promise(() => {});
+  source.read = (async (name: string, id?: string) => name === "desk" ? answer : read(name as never, id)) as typeof source.read;
+  const loading = await openApp("#/desk", { source });
+  expect(within(loading.container.querySelector<HTMLElement>(".list-pane")!).getByRole("status").textContent).toBe("불러오는 중");
+  loading.unmount();
+
+  answer = Promise.resolve({ kind: "failed", denied: false, offline: false, at: 1 });
+  const app = await openApp("#/desk", { source });
+  const pane = within(app.container.querySelector<HTMLElement>(".list-pane")!);
+  await pane.findByText(/읽기 실패/);
+  app.store.offline = true;
+  app.store.notify();
+  await pane.findByText(/연결 끊김/);
+  app.store.offline = false;
+  answer = Promise.resolve({ kind: "data", data: empty, at: Date.now() / 1000 });
+  fireEvent.click(pane.getByRole("button", { name: "다시 시도" }));
+  const desk = within(await app.findByTestId("screen-desk"));
+  expect(desk.queryByRole("region", { name: "최근 파일" })).toBeNull();
+  expect(desk.getByRole("heading", { name: "인박스" }).closest("section")!.querySelector(".empty")).not.toBeNull();
 });
 
 test("the file view distinguishes an unsupported format from a large file without a read address", async () => {

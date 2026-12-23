@@ -82,7 +82,7 @@ for (const width of [390, 768, 1440]) {
       ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
-      ["desk", [".desk .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
+      ["desk", [".desk > .desk-recent .section-head", ".desk > :not(.desk-recent) .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
       ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
     ] as const) {
       if (route === "feed") {
@@ -95,7 +95,9 @@ for (const width of [390, 768, 1440]) {
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
         const insideCard = layered && selector !== ".settings-head span";
-        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        // A window's Desk is drawn 20 px in; its table sets labels at 32 px and rows at 40 px.
+        const inset = route !== "desk" || width < 900 ? 16 : selector.includes(".desk-recent .") ? 20 : selector.includes(".desk-tree") ? 40 : 32;
+        const edge = pane.x + columnInset + inset + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
@@ -270,13 +272,17 @@ test("a current timeline has no new-post prompt", async ({ page }) => {
   expect(await page.getByText("새 글", { exact: true }).count()).toBe(0);
 });
 
-test("Desk filter shares the search button shape and height", async ({ page }) => {
+test("Desk filter shares the search button's height on a phone and the search field's middle in a window", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const search = page.locator(".desk-search-form button[type=submit]");
   const filter = page.locator(".desk-filter-toggle");
   await expect(search).toBeVisible();
   await expect(filter).toHaveClass(/\bsettings-save\b/);
-  expect((await filter.boundingBox())!.height).toBe((await search.boundingBox())!.height);
+  const box = (await filter.boundingBox())!;
+  if (page.viewportSize()!.width < 900) return expect(box.height).toBe((await search.boundingBox())!.height);
+  const field = (await page.locator(".desk-search input").boundingBox())!;
+  expect(box.y + box.height / 2).toBeCloseTo(field.y + field.height / 2, 0);
+  expect(box.x).toBeGreaterThan(field.x + field.width);
 });
 
 test("the rail marks Settings and Nodes on its settings button, Me on the person, and keeps the list's fold button out of other tabs", async ({ page }) => {
@@ -313,28 +319,38 @@ test("the + menu stands clear of the rail that clips it and starts a to-do with 
   }
 });
 
-test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
+test("Desk opens with its title, search, recent cards and sortable columns before tools", async ({ page }) => {
+  const phone = page.viewportSize()!.width < 900;
   await gotoSynthetic(page, "#/desk");
   const title = page.getByTestId("screen-title");
   await expect(title).toHaveText("데스크");
-  await expect(title).toHaveCSS("font-size", "23px");
+  await expect(title).toHaveCSS("font-size", phone ? "23px" : "17px");
   await expect(page.locator(".desk-search input")).toBeVisible();
-  await expect(page.locator(".desk-search + .desk-recent .canon-ref").first()).toBeVisible();
+  await expect(page.locator(`.desk-search + .desk-recent ${phone ? ".canon-ref" : ".desk-card"}`).first()).toBeVisible();
   const columns = page.locator(".desk-recent + .desk-scroll .desk-columns");
   await expect(columns.getByRole("button")).toHaveCount(5);
   await expect(columns).toHaveCSS("border-top-width", "1px");
   await expect(page.locator(".desk-scroll + [data-testid=desk-views] .view-list")).toBeVisible();
   await expect(page.locator(".desk .underline-tabs, .desk .group-card")).toHaveCount(0);
-  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter select");
+  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter").getByRole("combobox");
   await toggle.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(selects).toHaveCount(2);
-  const [value] = await selects.first().selectOption({ index: 1 });
+  if (phone) await selects.first().selectOption({ index: 1 });
+  else {
+    await selects.first().press("Enter");
+    await selects.first().press("ArrowDown");
+    await selects.first().press("Enter");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+  const chosen = () => selects.first().evaluate(el => el instanceof HTMLSelectElement ? el.value : el.textContent);
+  const value = await chosen();
+  expect(value).not.toBe(phone ? "" : "전체");
   await toggle.press("Space");
   await expect(selects).toHaveCount(0);
-  await expect(toggle).toContainText("(1)");
+  await expect(toggle).toContainText(phone ? "(1)" : "1");
   await toggle.click();
-  await expect(selects.first()).toHaveValue(value);
+  expect(await chosen()).toBe(value);
 });
 
 test("task grouping uses the Feed switch and keeps keyboard selection", async ({ page }) => {

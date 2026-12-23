@@ -49,7 +49,7 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art)),...files.map(f=>deskArt(f.preview))]`,
     ),
   )
   const paths = run(

@@ -1,5 +1,5 @@
-import { expect, test } from "@playwright/test";
-import { gotoSynthetic } from "./helpers";
+import { expect, test, type Page } from "@playwright/test";
+import { gotoSynthetic, LIST_ROUTES, serveCore, withToken } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -71,16 +71,22 @@ test("quick add, grouping and cards line up, with space for a wrapped goal", asy
 test("Desk only accents filters with applied values", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const toggle = page.locator(".desk-filter-toggle");
-  const search = page.locator(".desk-search-form [type=submit]");
-  const neutral = await search.evaluate(el => getComputedStyle(el).backgroundColor);
-  const ink = await search.evaluate(el => getComputedStyle(el).color);
+  const phone = page.viewportSize()!.width < 900;
+  // A phone's filter matches the search button beside it; a window's is a raised pill of its own.
+  const rest = phone ? page.locator(".desk-search-form [type=submit]") : toggle;
+  const neutral = await rest.evaluate(el => getComputedStyle(el).backgroundColor);
+  const ink = await rest.evaluate(el => getComputedStyle(el).color);
   await expect(toggle).toHaveCSS("background-color", neutral);
   await toggle.click();
   await expect(toggle).toHaveCSS("color", ink);
-  await page.locator(".desk-filter select").first().selectOption({ index: 1 });
+  if (phone) await page.locator(".desk-filter select").first().selectOption({ index: 1 });
+  else {
+    await page.locator(".desk-filter").getByRole("combobox").first().click();
+    await page.locator(".desk-filter").getByRole("option").nth(1).click();
+  }
   await expect(toggle).not.toHaveCSS("color", ink);
   await toggle.click();
-  await expect(toggle).toContainText("(1)");
+  await expect(toggle).toContainText(phone ? "(1)" : "1");
   await expect(toggle).not.toHaveCSS("background-color", neutral);
   await expect(toggle).toHaveCSS("background-color", await page.getByTestId("nav-desk").evaluate(el => {
     const probe = document.createElement("span");
@@ -93,7 +99,7 @@ test("Desk only accents filters with applied values", async ({ page }) => {
 });
 
 test("recent file scrollers show whole cards before scrolling", async ({ page }) => {
-  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk/inbox/quote.pdf"], [1440, "desk/inbox/quote.pdf"]] as const) {
+  for (const [width, route] of [[390, "desk"], [768, "desk"], [1024, "desk"], [1440, "desk"]] as const) {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, `#/${route}`);
     const items = page.locator(".desk-cards").first();
@@ -106,9 +112,68 @@ test("recent file scrollers show whole cards before scrolling", async ({ page })
   }
 });
 
-for (const width of [390, 1440]) test(`narrow Desk at ${width} has one sort line and two aligned file lines`, async ({ page }) => {
+for (const width of [1024, 1440]) test(`an open file at ${width} leaves the Desk a column and fills the rest, its actions on one line and Close last`, async ({ page }) => {
   await page.setViewportSize({ width, height: 844 });
-  await gotoSynthetic(page, width === 390 ? "#/desk" : "#/desk/inbox/quote.pdf");
+  await gotoSynthetic(page, "#/desk/inbox/quote.pdf");
+  const box = async (selector: string) => (await page.locator(selector).first().boundingBox())!;
+  await expect(page.locator(".desk-pdf canvas").first()).toBeVisible();
+  await expect(page.locator(".desk-files [aria-current=page]")).toHaveText("quote.pdf");
+  const column = await box(".list-pane"), file = await box(".desk-file-bar");
+  expect.soft(column.width).toBe(340);
+  expect.soft(file.x).toBeCloseTo(column.x + column.width, 0);
+  expect.soft(file.x + file.width).toBeGreaterThan(width - 16);
+  const actions = await page.locator(".desk-file-bar .file-actions > *").evaluateAll(nodes => nodes.map(el => el.getBoundingClientRect().toJSON()));
+  const close = await box(".desk-file-bar .close-button");
+  expect.soft(new Set(actions.map(each => each.y)).size).toBe(1);
+  expect.soft(Math.max(...actions.map(each => each.right))).toBeLessThanOrEqual(close.x);
+});
+
+/** A window's Desk whose inbox holds these files, newest first, each with three versions; `folder` is the title of the goal folder G1. */
+async function openDeskWith(page: Page, width: number, paths: readonly string[], hash: string, folder = "보고서") {
+  await page.setViewportSize({ width, height: 844 });
+  const by = { kind: "person", name: "Owner" };
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["desk"]],
+    async onApi(route, url) {
+      if (url.pathname === "/api/lina/desk/tree") await route.fulfill({ json: { areas: [], brain: { repo: "brain", entries: [] }, inbox: { repo: "inbox", entries: [
+        { path: "G1", kind: "folder", changed_at: 1, goal: { id: "G1", title: folder, started_at: 1, state: "open" } },
+        ...paths.map((path, i) => ({ path, kind: "file", size: 90, changed_at: 1_796_400_000 - i, changed_by: by })),
+      ] } } });
+      else if (url.pathname === "/api/lina/desk/file") await route.fulfill({ body: "첫 줄\n", headers: { ETag: `"${"a".repeat(40)}"` } });
+      else if (url.pathname === "/api/lina/desk/history") await route.fulfill({ json: { versions: ["c3", "c2", "c1"].map((commit) => ({ commit, at: 60, author: by, message: "" })) } });
+      else return false;
+      return true;
+    },
+  });
+  await withToken(page, "token-a", `/app/${hash}`);
+}
+
+for (const [width, name] of [[1024, "2026년 하반기 고객 만족도 조사 결과 정리 최종본.md"], [1440, `${"가나다라마바사아자차".repeat(12)}.md`]] as const) test(`a long name on the last recent card at ${width} never makes the window scroll sideways`, async ({ page }) => {
+  await openDeskWith(page, width, ["a.md", "b.md", "c.md", name], "#/desk");
+  await expect(page.locator(".desk-card")).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+});
+
+for (const [width, name] of [[1024, "2026년 하반기 고객 만족도 조사 결과 정리.md"], [1440, `${"가나다라마바사아자차".repeat(5)}.md`]] as const) test(`a long name or folder in an open file's bar at ${width} leaves the size on one line and the name readable`, async ({ page }) => {
+  const folder = "분기마다 고객에게 보내는 만족도 조사와 결과 보고서를 한곳에 모아 두는 아주 긴 이름의 목표 ".repeat(3).trim();
+  for (const path of [name, `G1/${name}`, "G1/a.md"]) {
+    await openDeskWith(page, width, [path], `#/desk/inbox/${path.split("/").map(encodeURIComponent).join("/")}`, folder);
+    await expect(page.getByRole("button", { name: "편집", exact: true })).toBeVisible();
+    await expect(page.locator(".version-row button")).toHaveCount(3);
+    const bar = await page.locator(".desk-file-bar").evaluate((el) => {
+      const box = (selector: string) => { const range = document.createRange(); range.selectNodeContents(el.querySelector(selector)!); return range.getBoundingClientRect(); };
+      const line = box(".head-line"), title = box(".detail-title"), lineHeight = (selector: string) => parseFloat(getComputedStyle(el.querySelector(selector)!).lineHeight);
+      return { lines: Math.round(line.height / lineHeight(".head-line")), titleLines: Math.round(title.height / lineHeight(".detail-title")), titleWidth: title.width, apart: title.right <= line.left, clear: line.right <= box(".file-actions").left, over: el.scrollWidth - el.clientWidth };
+    });
+    expect.soft(bar, path).toMatchObject({ lines: 1, apart: true, clear: true, over: 0 });
+    if (path === "G1/a.md") expect.soft(bar.titleLines, path).toBe(1);
+    else expect.soft(bar.titleWidth, path).toBeGreaterThan(120);
+  }
+});
+
+test("narrow Desk has one sort line and two aligned file lines", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/desk");
   await expect(page.locator(".desk-entry").first()).toBeVisible();
   await page.evaluate(() => document.fonts.ready);
   const boxes = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(el => {
@@ -135,11 +200,6 @@ for (const width of [390, 1440]) test(`narrow Desk at ${width} has one sort line
     el.nextElementSibling!.querySelector("h2")!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);
   expect.soft(gap).toBeGreaterThanOrEqual(16);
   await expect.soft(page.getByTestId("view-row").first().locator("svg")).toBeVisible();
-  if (width === 1440) {
-    const filter = page.locator(".desk-filter-toggle"), download = page.locator(".desk-download").first();
-    await expect.soft(download).toHaveCSS("border-radius", await filter.evaluate(el => getComputedStyle(el).borderRadius));
-    expect.soft((await download.boundingBox())!.height).toBe((await filter.boundingBox())!.height);
-  }
 });
 
 test("dark PDF previews use dark paper with light ink", async ({ page }) => {

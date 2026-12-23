@@ -2,7 +2,7 @@ import { fireEvent, render, waitFor } from "@testing-library/preact";
 import { expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
 import { SyntheticSource } from "./data/synthetic-source";
-import { diffRows, fileState, VersionPanel } from "./screens/desk-versions";
+import { diffPairs, diffRows, fileState, VersionPanel } from "./screens/desk-versions";
 
 const address = { repo: "inbox", path: "song & draft.md" };
 const etag = `"${"a".repeat(40)}"`, next = `"${"b".repeat(40)}"`;
@@ -61,8 +61,8 @@ test("history compares an older agent version with the newest edit and restores 
   const source = new HttpSource("web", { fetch: async (url, init) => {
     const { pathname, searchParams } = new URL(String(url), location.href);
     if (pathname.endsWith("/history")) return Response.json({ versions: [
-      { commit: "new", at: 120, author: { kind: "person", name: "Editor" } },
-      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } },
+      { commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" },
+      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" },
     ] });
     if (pathname.endsWith("/diff")) return Response.json({ diff: `${searchParams.get("from")} to ${searchParams.get("to")}` });
     if (pathname.endsWith("/restore") && init) requests.push(init);
@@ -111,9 +111,13 @@ test("only an approved lookup for this file can turn its draft mark into final",
 test("a compare counts the lines added and removed and lists them with their signs", async () => {
   const diff = ["--- a", "+++ b", "@@ -1,2 +1,3 @@", " first", "-second", "+2nd", "\\ No newline at end of file", "@@ -9,1 +10,2 @@", " tail", "+third", ""].join("\n");
   expect(diffRows(diff).map((row) => row.sign + row.text)).toEqual(["first", "-second", "+2nd", "gap", "tail", "+third"]);
+  expect(diffPairs(diffRows(diff)).map((pair) => pair.map((row) => row && [row.sign ? row.sign + row.text : row.text, row.from ?? row.to]))).toEqual([
+    [["first", 1], ["first", 1]], [["-second", 2], ["+2nd", 2]], [["gap", undefined], ["gap", undefined]], [["tail", 9], ["tail", 9]], [null, ["+third", 11]],
+  ]);
+  expect(diffPairs(diffRows("@@ -1,2 +1,2 @@\n-a\n-b\n+c\n+d\n")).map((pair) => pair.map((row) => row?.text))).toEqual([["a", "c"], ["b", "d"]]);
   expect(diffRows("not a diff")).toEqual([{ sign: "", text: "not a diff" }]);
   const source = new HttpSource("web", { fetch: async (url) => new URL(String(url), location.href).pathname.endsWith("/history")
-    ? Response.json({ versions: [{ commit: "new", at: 120, author: { kind: "person", name: "Editor" } }, { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } }] })
+    ? Response.json({ versions: [{ commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" }, { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" }] })
     : Response.json({ diff }) });
   const view = render(<VersionPanel {...address} file={file} etag={etag} source={source} api={source.deskVersions} onChanged={vi.fn()} />);
   fireEvent.click(await view.findByRole("button", button("v1")));
@@ -178,8 +182,8 @@ function historySource(file: (commit: string) => Response, requests: Request[]) 
     const { pathname, searchParams } = new URL(String(url), location.href);
     requests.push(new Request(new URL(String(url), location.href), init));
     if (pathname.endsWith("/history")) return Response.json({ versions: [
-      { commit: "new", at: 120, author: { kind: "person", name: "Editor" } },
-      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" } },
+      { commit: "new", at: 120, author: { kind: "person", name: "Editor" }, message: "Save" },
+      { commit: "old", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" },
     ] });
     if (pathname.endsWith("/file")) return file(searchParams.get("commit") ?? "");
     return saved();

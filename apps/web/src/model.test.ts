@@ -7,7 +7,7 @@ import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "../../client/src/model";
 import { cardOf, resultFile, runLink } from "../../client/src/model/card";
 import { approvalOf } from "./fixtures/approvals";
-import { deskNodes } from "../../client/src/model/desk";
+import { deskNodes, kindLabel } from "../../client/src/model/desk";
 import { foldReason, nowMayShow, sentenceMayShow, unitMayShow, unitOf, withoutRefs } from "../../client/src/model/fold";
 import { buildRecordLists, readingOf, runningAgents, todoList, type AgentGoals } from "../../client/src/model/items";
 import { plainText } from "../../client/src/model/plain";
@@ -247,6 +247,11 @@ describe("plainText, nowMayShow, deskNodes", () => {
     expect(restatesReason(null, "검증 중")).toBe(false);
   });
 
+  test("a file's kind is a short extension of its own name, never a sentence after a dot", () => {
+    const names = ["quote.pdf", "backup.tar.gz", "G1/page.code-workspace", "회의록.최종 수정본 2026년 12월 24일", "회의록.최종본", "v1.2/README", "G1/.gitignore", "notes."];
+    expect(names.map(kindLabel)).toEqual(["PDF", "GZ", "CODE-WORKSPACE", null, null, null, null, null]);
+  });
+
   test("deskNodes names goal folders by title", () => {
     const id = "0f8e2c4a-6b1d-4e3f-9a7c-2d5b8e1f4c60";
     const nodes = deskNodes({
@@ -258,8 +263,8 @@ describe("plainText, nowMayShow, deskNodes", () => {
         { path: "quote.pdf", kind: "file", size: 10, changed_at: 1_796_000_000, changed_by: { kind: "agent", name: "LINA" } },
       ],
     });
-    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["scans", "scans"], ["싱글 발매 준비", id], ["quote.pdf", "quote.pdf"]]);
-    expect(nodes[1].children.map((node) => node.name)).toEqual(["result.md"]);
+    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["싱글 발매 준비", id], ["scans", "scans"], ["quote.pdf", "quote.pdf"]]);
+    expect(nodes[0].children.map((node) => node.name)).toEqual(["result.md"]);
   });
 });
 
