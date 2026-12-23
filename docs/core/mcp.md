@@ -21,7 +21,14 @@ Remove `trust` from existing entries. No value changes access or how the core tr
 
 A lookup grants no permission. The engine asks the core about every call. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
 
-The engine sends a failed call a second time only when the call certainly did not run: it was never sent, or the server refused it because the session is gone. Tools marked `readOnlyHint: true` or `idempotentHint: true` are also repeated once after HTTP 404, 502 or 503. For any other tool these answers leave the outcome open. The engine restores the connection for later calls, and the error tells the agent to check whether the call took effect before trying again.
+The engine repeats a failed call only in these cases, once for each:
+
+- **Not sent.** The engine could not connect, or the session or tool list it needed first was refused with HTTP 404, 502 or 503 or for a lost session.
+- **Lost session.** Over Streamable HTTP, the server answered 404 to a request with a session id. Over HTTP+SSE, it answered 404 and named the lost session.
+- **Marked `readOnlyHint: true` or `idempotentHint: true`.** The server answered 404, 502 or 503, or any error that names a lost session. The hints are the server's own claim.
+- **Refused before running.** The server reported a header mismatch (JSON-RPC `-32020`), or asked for authorization and the engine obtained it.
+
+It never repeats a call after a reset, a closed connection or a timeout, not even a read-only one. If the call may have run after a lost connection, HTTP 404, 408 or 5xx, or an error that names a lost session, the error tells the agent to check its effect before trying again. Later calls use a restored connection.
 
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 
