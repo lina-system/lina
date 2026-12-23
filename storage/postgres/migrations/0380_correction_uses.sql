@@ -429,7 +429,8 @@ BEGIN
     END LOOP;
 END $$;
 
--- The consumer itself lets go of an input, so nothing is captured. Captures already made stay unsettled.
+-- The consumer itself lets go of an input, so nothing is captured. Captures already made stay unsettled. It lets go in
+-- every agent's scope of the holder: another agent may have bound a shared task to a milestone the caller cannot see.
 CREATE FUNCTION memory.undepend(consumer_kind text, consumer_id uuid, field text, input_kind text, input_id uuid,
     selector jsonb)
 RETURNS SETOF uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -441,7 +442,7 @@ BEGIN
     PERFORM memory.lock_graph_scopes('{}', '{}');
     FOR d IN
         SELECT c.* FROM memory.dependencies c
-        WHERE c.agent_id IN ('*', public.lina_current_agent()) AND c.holder = public.lina_current_person()
+        WHERE c.holder = public.lina_current_person()
             AND c.ended_seq IS NULL AND c.consumer_kind = $1 AND c.consumer_id = $2 AND c.field = $3
             AND c.input_kind = $4 AND c.input_id IS NOT DISTINCT FROM $5 AND c.selector IS NOT DISTINCT FROM $6
     LOOP

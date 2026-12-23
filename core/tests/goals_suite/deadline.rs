@@ -1331,6 +1331,40 @@ async fn a_correction_reaches_the_bound_task_and_every_reminder_it_was_given() {
 }
 
 #[tokio::test]
+async fn a_task_rebound_by_another_agent_leaves_the_private_milestone() {
+    let db = db_init("deadline_rebind", &["alpha", "beta"]);
+    let s = store(&db, 4).await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let due = Some(MilestoneDue::Date("2030-01-18".into()));
+    let (private, _) = seed_milestone(&db, &s, "Original", "final_delivery", due).await;
+    let c = owner(&db).await;
+    c.batch_execute("SELECT memory.page_for('project', 'Shared', '{}', false, true)")
+        .await
+        .unwrap();
+    let shared: Uuid = c
+        .query_one(
+            "SELECT memory.milestone_for(page_id, 'Original', 'demo', 1, true)
+             FROM memory.pages WHERE title = 'Shared'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let spec = DeadlineSpec::new(private, TimeDelta::days(1));
+    let task = plan_bound_tasks(&s, goal, &[("Prep final", spec)]).await[0];
+    let day = TimeDelta::days(1);
+    sc!(&s, "beta", |tx| {
+        deadline::bind(tx, task, MilestoneId(shared), day, day, None)
+            .await
+            .map_err(|e| panic!("{e}"))
+    });
+    eq!(
+        corrected(&db, &s, private, "2030-01-24").await,
+        BTreeSet::new()
+    );
+}
+
+#[tokio::test]
 async fn a_correction_during_a_bind_waits_and_captures_the_new_task() {
     let db = db_init("deadline_bind_race", &["alpha"]);
     let s = store(&db, 4).await;
