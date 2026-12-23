@@ -1,0 +1,80 @@
+# Recheck a choice of model or tool
+
+A design trial for lina#1243. When a model or tool changes, it names the recommendations to test again and says whether
+the new results justify another choice. It is no product feature.
+
+**All results here are synthetic.** `alder`, `birch` and `cedar` are invented and no model ran. The grades were written by
+hand to show how a decision is made. They rank no real model.
+
+```sh
+node --test "tests/design-eval/recheck/*.test.mjs"
+cd tests/design-eval/recheck
+node cli.mjs plan birch-2      # which comparisons the change calls for
+node cli.mjs decide birch-2    # what the results allow, and the proposed choices
+```
+
+Both commands print JSON and write nothing. Applying a proposal to `choices.json` is a person's edit. Live routing belongs to
+lina#166.
+
+## Files
+
+| Path | Holds |
+| --- | --- |
+| `set/set.json` | The tasks in the [grader's set format](../../../docs/core/grade.md#the-set). Its checks expect `set/` at `/set`. |
+| `set/cases.json` | For each task: version, allowed kits, needed capabilities, passes, the small trial to run first, and digests of its input and its test. Editing a case without a new version is refused. |
+| `choices.json` | What is available now, the setups (model, kit, representation), and the current, alternative and dismissed setup of each case |
+| `results/<batch>/change.json` | The change that started the recheck |
+| `results/<batch>/<n>.grades.json` | One blind pass, in the format `lina-core goals grade` writes: checks, review, routing, tokens and seconds, each in its own field |
+| `results/<batch>/runs.json` | What the grades lack: the setup, `started_runtime` as lina#652 names it, the case version, and the hash of each delivered file |
+
+The grader takes one run of each maker per task, so the current choice sits in the `reference` place and each candidate gets a
+file of its own. The model that counts is `usage_model` of the last routing attempt, with its version after `@`.
+
+## How it decides
+
+1. **Affected.** A setup is affected when its model or kit changes version or availability, or gains or loses a capability the
+   case needs. If the current choice is affected, every candidate of that case is compared again.
+2. **What counts.** A run counts only with the present versions, input and test. An answer from a fallback model does not count
+   for the model that was asked.
+3. **Dismissed approaches** pass the case's small trial first, then the full comparison.
+4. **Outcome.** A failed run is worth nothing, and a passed one is worth its blind grade. Tokens and seconds are never read.
+
+| Outcome | When |
+| --- | --- |
+| `switch` | The candidate is better in every needed pass, or the current choice cannot run and the candidate passes |
+| `keep` | The candidate is worse, equal or mixed, or a dismissed approach fails its trial again |
+| `unverified` | A capability, a result or enough passes are missing, or two candidates both win. The current choice stays named. |
+
+## Recorded changes
+
+| Batch | Case | Outcome | Because |
+| --- | --- | --- | --- |
+| `birch-2`, a new version | `hours-final` | switch to `birch-script` | Improvement: 4 against 3 in both passes |
+| | `sign-up-note`, `hours-trial` | keep | Inconclusive: equal grades |
+| | `step-free-route` | unverified | `birch` cannot read pictures |
+| `birch-fast`, a faster version | `hours-final` | keep | Regression: it passes the trial, then tells visitors the midday break is open |
+| | `sign-up-note` | keep | Regression: Theo has to sign up after all |
+| | `hours-trial` | keep | Inconclusive: equal grades |
+| | `step-free-route` | unverified | `birch` cannot read pictures |
+| `new-inputs`, new capabilities | `step-free-route` | switch to `alder-table` | The table of doors gives a route without steps. Another model on the same picture fails too. |
+| `alder-gone`, a model withdrawn | `sign-up-note` | switch to `birch-note` | The remaining setup passes |
+| | `hours-final` | unverified | `cedar` answered in place of `birch` |
+| | `hours-trial`, `step-free-route` | unverified | No other setup can run |
+
+## Quick look or deep check
+
+These follow from the synthetic cases above. Check them against real runs before relying on them.
+
+| Situation | Enough | Outcome behind it |
+| --- | --- | --- |
+| Is this possible at all? | One pass of the small trial | `hours-trial`: the one-line draft and the full version both pass, so the quick setup stays. |
+| A short text that a person reads before use | One blind pass that lists each exception as its own item | `sign-up-note`: in `birch-fast` one pass was enough to see that Theo's exception was lost. |
+| Rules with exceptions that people rely on | Checks of the edge cases and two passes | `hours-final`: the `birch` draft passes the trial and fails at Friday 23:30, and `birch-fast` fails at Wednesday 12:45. The trial shows neither. |
+| Every model fails in the same place | Try another representation before another model | `step-free-route`: the picture fails with both models, and the table works with the first. |
+
+## Limits
+
+- Only the checks of `hours-*` and `step-free-route` run again in the tests. The blind grades are written, not measured.
+- The grader has not read this `set.json` or written these grade files.
+- Two passes with the same result can still be luck. The number of passes is set per case and is not a statistical test.
+- The blindness check finds only the names of setups, models and kits in a review.

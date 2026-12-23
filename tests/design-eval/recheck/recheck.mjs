@@ -1,0 +1,179 @@
+// Decides which recommendations a change of models or tools puts in doubt, and what the new evidence allows.
+// Pure functions over plain data: nothing here reads a file, starts a run or calls a model.
+
+const parts = (setup) => (setup.kit ? [setup.model, setup.kit] : [setup.model]);
+const needs = (setup, kase) => [...kase.needs, ...(setup.representation ? kase.representations[setup.representation] : [])];
+const pinned = (name, inventory) => (name ? `${name}@${inventory[name].version}` : null);
+
+/** What keeps a setup from running a case with what is available now. */
+export function missing(setup, kase, inventory) {
+  const gone = parts(setup).filter((name) => !inventory[name].available);
+  if (gone.length) return gone.map((name) => `${name} is unavailable`);
+  const has = new Set(parts(setup).flatMap((name) => inventory[name].capabilities));
+  return needs(setup, kase).filter((need) => !has.has(need)).map((need) => `no ${need}`);
+}
+
+/** How a change reaches a setup on a case. A capability counts only when the case needs it. */
+function touched(setup, kase, before, after) {
+  return parts(setup).flatMap((name) => {
+    const [was, is] = [before[name], after[name]];
+    const why = [];
+    if (was.version !== is.version) why.push(`${name} ${was.version} -> ${is.version}`);
+    if (was.available !== is.available) why.push(`${name} became ${is.available ? 'available' : 'unavailable'}`);
+    for (const need of needs(setup, kase)) {
+      const [had, has] = [was, is].map((item) => item.capabilities.includes(need));
+      if (had !== has) why.push(`${name} ${has ? 'gained' : 'lost'} ${need}`);
+    }
+    return why;
+  });
+}
+
+export function inventoryAfter(inventory, change) {
+  const after = { ...inventory };
+  for (const [name, fields] of Object.entries(change.items)) after[name] = { ...inventory[name], ...fields };
+  return after;
+}
+
+/**
+ * The comparisons a change calls for, and no others. A change to the current choice puts every candidate of its case
+ * back in question. A change to a candidate reruns only that candidate, beside the current choice.
+ */
+export function affected({ choices, setups, cases, inventory }, change) {
+  const after = inventoryAfter(inventory, change);
+  return choices.flatMap((choice) => {
+    const kase = cases[choice.case];
+    const reach = (name) => touched(setups[name], kase, inventory, after);
+    const whyCurrent = reach(choice.current);
+    const against = missing(setups[choice.current], kase, after).length ? null : choice.current;
+    return [...choice.alternatives, ...choice.dismissed].flatMap((setup) => {
+      const why = [...new Set([...whyCurrent, ...reach(setup)])];
+      if (!why.length) return [];
+      const trial = choice.dismissed.includes(setup) ? kase.trial : null;
+      return [{ case: choice.case, setup, against, trial, passes: kase.passes, why, missing: missing(setups[setup], kase, after) }];
+    });
+  });
+}
+
+/** What a run really used. The model is the one the gateway named for the last attempt, not the one asked for. */
+export const used = ({ graded, side }) => ({
+  model: graded.routing.at(-1).usage_model,
+  kit: side.started_runtime.kit,
+  representation: side.representation,
+  input: side.case.input,
+  test: side.case.test,
+});
+
+/** Which of model, kit, representation, input and test differ between two runs. */
+export const differences = (a, b) => Object.keys(used(a)).filter((key) => used(a)[key] !== used(b)[key]);
+
+/** Why a run says nothing about a setup on the case as it is now, or null when it does. */
+function refusal(run, setup, kase, inventory) {
+  const is = used(run);
+  if (is.input !== kase.input) return 'the input changed';
+  if (is.test !== kase.test) return 'the test changed';
+  const model = pinned(setup.model, inventory);
+  if (is.model !== model) return `${is.model} answered, not ${model}`;
+  const kit = pinned(setup.kit, inventory);
+  if (is.kit !== kit) return `it used ${is.kit}, not ${kit}`;
+  if (is.representation !== setup.representation) return `it worked from ${is.representation}, not ${setup.representation}`;
+  return run.graded.verdict === 'scenario_fault' ? 'the check or the review could not run' : null;
+}
+
+/** A failed run is worth nothing however good it reads. Time and tokens are never looked at. */
+const worth = ({ graded }) => (graded.verdict === 'pass' ? graded.review.grade : 0);
+
+/** The runs of `names` on a case, side by side in one blind pass, for each pass where all of them count. */
+function evidence(caseId, names, { setups, cases }, inventory, results) {
+  const counted = [];
+  const ignored = [];
+  for (const pass of results.passes) {
+    const runs = names.map((name) => pass.find((run) => run.graded_case === caseId && run.side.setup === name));
+    if (runs.includes(undefined)) continue;
+    const refused = runs.flatMap((run, i) => {
+      const why = refusal(run, setups[names[i]], cases[caseId], inventory);
+      return why ? [{ run: run.graded.run, why }] : [];
+    });
+    if (refused.length) ignored.push(...refused);
+    else counted.push(runs);
+  }
+  return { counted, ignored };
+}
+
+function judge(entry, data, inventory, results) {
+  const { setup, against } = entry;
+  // With the current choice gone there is nothing left to keep on the strength of a comparison.
+  const stay = against ? 'keep' : 'unverified';
+  const say = (outcome, because, runs = [], ignored = []) => ({
+    setup, outcome, because, evidence: runs.map((run) => run.graded.run), ignored,
+  });
+  if (entry.missing.length) return say('unverified', entry.missing.join(', '));
+
+  let tried = [];
+  if (entry.trial) {
+    const trial = evidence(entry.trial, [setup], data, inventory, results);
+    tried = trial.counted.flat();
+    if (!tried.length) return say('unverified', `dismissed before, and its small trial ${entry.trial} has no result`, [], trial.ignored);
+    if (tried.some((run) => worth(run) === 0)) return say(stay, `the small trial ${entry.trial} failed again`, tried, trial.ignored);
+  }
+
+  const { counted, ignored } = evidence(entry.case, against ? [setup, against] : [setup], data, inventory, results);
+  const runs = [...tried, ...counted.flat()];
+  if (counted.length < entry.passes) {
+    return say('unverified', `${counted.length} of ${entry.passes} needed passes count`, runs, ignored);
+  }
+  if (!against) {
+    return counted.every(([run]) => worth(run) > 0)
+      ? say('switch', 'the current choice cannot run and this one passes', runs, ignored)
+      : say('unverified', 'the current choice cannot run and this one fails', runs, ignored);
+  }
+  const gains = counted.map(([run, current]) => Math.sign(worth(run) - worth(current)));
+  const result = { ...say('keep', 'inconclusive', runs, ignored), changed: differences(counted[0][1], counted[0][0]) };
+  if (gains.every((gain) => gain > 0)) return { ...result, outcome: 'switch', because: 'better in every pass' };
+  if (gains.every((gain) => gain < 0)) return { ...result, because: 'worse in every pass' };
+  if (counted.flat().every((run) => worth(run) === 0)) return { ...result, because: 'inconclusive: both fail' };
+  return result;
+}
+
+/** One decision per affected case: switch, keep or unverified. Only `switch` names a new choice. */
+export function decide(data, change, results) {
+  const inventory = inventoryAfter(data.inventory, change);
+  const byCase = Map.groupBy(affected(data, change), (entry) => entry.case);
+  return [...byCase].map(([id, entries]) => {
+    const { current } = data.choices.find((choice) => choice.case === id);
+    const candidates = entries.map((entry) => judge(entry, data, inventory, results));
+    const decision = (outcome, choice, because, from) => ({
+      case: id, outcome, choice, because, evidence: from.flatMap((candidate) => candidate.evidence), candidates,
+    });
+    const better = candidates.filter((candidate) => candidate.outcome === 'switch');
+    if (better.length === 1) return decision('switch', better[0].setup, better[0].because, better);
+    if (better.length > 1) {
+      return decision('unverified', current, `compare ${better.map((c) => c.setup).join(' and ')} with each other first`, better);
+    }
+    const open = candidates.filter((candidate) => candidate.outcome === 'unverified');
+    const from = open.length ? open : candidates;
+    const because = from.map((candidate) => `${candidate.setup}: ${candidate.because}`).join('; ');
+    return decision(open.length ? 'unverified' : 'keep', current, because, from);
+  });
+}
+
+/** For each counted run that has an earlier run of the same setup and case, what is different this time. */
+export function sinceEarlier(decisions, results, earlier) {
+  const before = earlier.flatMap((batch) => batch.passes.flat());
+  const wanted = new Set(decisions.flatMap((d) => d.candidates.flatMap((c) => c.evidence)));
+  return results.passes.flat().filter((run) => wanted.has(run.graded.run)).flatMap((run) => {
+    const old = before.findLast((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup);
+    return old ? [{ run: run.graded.run, earlier: old.graded.run, changed: differences(old, run) }] : [];
+  });
+}
+
+/** The choices with the decisions applied, as a proposal. Earlier evidence stays, and a replaced choice stays a candidate. */
+export function propose(choices, decisions, batch) {
+  return choices.map((choice) => {
+    const decision = decisions.find((one) => one.case === choice.case);
+    if (!decision) return choice;
+    const next = { ...choice, evidence: [...choice.evidence, batch] };
+    if (decision.outcome !== 'switch') return next;
+    const others = (names) => names.filter((name) => name !== decision.choice);
+    return { ...next, current: decision.choice, alternatives: [...others(choice.alternatives), choice.current], dismissed: others(choice.dismissed) };
+  });
+}

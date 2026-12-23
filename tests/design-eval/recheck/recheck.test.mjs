@@ -1,0 +1,238 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { readChange, readData, readResults } from './files.mjs';
+import { affected, decide, propose, sinceEarlier } from './recheck.mjs';
+
+const root = import.meta.dirname;
+const BATCHES = ['birch-2', 'birch-fast', 'new-inputs', 'alder-gone'];
+
+/** Fresh copies each time, so a test can spoil them. */
+function load(batch) {
+  const data = readData(root);
+  return { data, change: readChange(root, batch), results: readResults(root, batch, data) };
+}
+const run = ({ results }, pass, kase, setup) => results.passes[pass - 1].find((one) => one.graded_case === kase && one.side.setup === setup);
+const decided = ({ data, change, results }, kase) => decide(data, change, results).find((one) => one.case === kase);
+const fail = ({ graded }) => { graded.verdict = 'product_failure'; };
+
+test('the recorded result of each case check is what the delivered file gives when the check runs again', () => {
+  const data = readData(root);
+  const checks = { 'hours-trial': ['hours.mjs', 'trial'], 'hours-final': ['hours.mjs', 'final'], 'step-free-route': ['route.mjs'] };
+  const outcomes = new Set();
+  for (const batch of ['base', ...BATCHES]) {
+    for (const { graded_case: kase, graded, side } of readResults(root, batch, data).passes.flat()) {
+      if (!checks[kase]) continue;
+      const [script, ...args] = checks[kase];
+      const { status } = spawnSync(process.execPath, [join(root, 'set/checks', script), ...args, join(root, 'results/artifacts', side.artifacts[0].path)]);
+      const { outcome } = graded.checks.find(({ check }) => check === "the repository's own checks pass");
+      assert.equal(status === 0 ? 'pass' : 'fail', outcome, graded.run);
+      outcomes.add(`${kase} ${outcome}`);
+    }
+  }
+  assert.ok(outcomes.has('hours-final fail') && outcomes.has('step-free-route fail'), 'a check that never fails shows nothing');
+});
+
+test('a change names the cases it reaches and no others', () => {
+  const plan = (batch) => {
+    const { data, change } = load(batch);
+    return affected(data, change).map((one) => [one.case, one.setup, one.against, one.missing.length === 0]);
+  };
+  assert.deepEqual(plan('birch-2'), [
+    ['sign-up-note', 'birch-note', 'alder-note', true],
+    ['hours-trial', 'alder-script', 'birch-script', true],
+    ['hours-final', 'birch-script', 'alder-script', true],
+    ['step-free-route', 'birch-picture', 'alder-picture', false],
+  ]);
+  assert.deepEqual(plan('new-inputs'), [
+    ['step-free-route', 'birch-picture', 'alder-picture', true],
+    ['step-free-route', 'alder-table', 'alder-picture', true],
+  ]);
+
+  const { data } = load('birch-2');
+  const cases = (items) => [...new Set(affected(data, { items }).map((one) => one.case))];
+  assert.deepEqual(cases({ 'script-kit': { version: '2' } }), ['hours-trial', 'hours-final', 'step-free-route']);
+  assert.deepEqual(cases({ 'synthetic/birch': { capabilities: ['text', 'speech'] } }), []);
+});
+
+test('an improvement switches, and says that only the model differs', () => {
+  const recheck = load('birch-2');
+  const { outcome, choice, evidence, candidates } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, choice, candidates[0].changed], ['switch', 'birch-script', ['model']]);
+  assert.ok(evidence.includes(run(recheck, 2, 'hours-final', 'birch-script').graded.run));
+});
+
+test('a quick draft that passes the trial and loses a constraint cannot win the final review', () => {
+  const recheck = load('birch-fast');
+  assert.equal(run(recheck, 1, 'hours-trial', 'birch-script').graded.verdict, 'pass');
+  for (const pass of [1, 2]) {
+    const { graded } = run(recheck, pass, 'hours-final', 'birch-script');
+    graded.review.grade = 4;
+    graded.tokens = 1;
+    graded.seconds = 0.1;
+  }
+  const { outcome, choice, because } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, choice], ['keep', 'alder-script']);
+  assert.match(because, /worse in every pass/);
+});
+
+test('an inconclusive comparison keeps the current choice', () => {
+  const equal = decided(load('birch-2'), 'sign-up-note');
+  assert.deepEqual([equal.outcome, equal.choice], ['keep', 'alder-note']);
+  assert.match(equal.because, /inconclusive/);
+
+  const mixed = load('birch-2');
+  run(mixed, 2, 'hours-final', 'birch-script').graded.review.grade = 3;
+  assert.deepEqual([decided(mixed, 'hours-final').outcome, decided(mixed, 'hours-final').choice], ['keep', 'alder-script']);
+});
+
+test('one good pass is not enough where the case asks for two', () => {
+  const recheck = load('birch-2');
+  recheck.results.passes.pop();
+  const { outcome, choice, because } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, choice], ['unverified', 'alder-script']);
+  assert.match(because, /1 of 2/);
+});
+
+test('a better representation wins where another model does not', () => {
+  const { outcome, choice, candidates } = decided(load('new-inputs'), 'step-free-route');
+  assert.deepEqual([outcome, choice], ['switch', 'alder-table']);
+  assert.deepEqual(candidates.map((one) => [one.setup, one.outcome, one.changed]), [
+    ['birch-picture', 'keep', ['model']],
+    ['alder-table', 'switch', ['representation']],
+  ]);
+});
+
+test('two better candidates are compared with each other before either is chosen', () => {
+  const recheck = load('new-inputs');
+  const { graded } = run(recheck, 1, 'step-free-route', 'birch-picture');
+  Object.assign(graded, { verdict: 'pass' });
+  const { outcome, choice, because } = decided(recheck, 'step-free-route');
+  assert.deepEqual([outcome, choice], ['unverified', 'alder-picture']);
+  assert.match(because, /birch-picture and alder-table/);
+});
+
+test('a missing capability leaves its case unverified, whatever results are there', () => {
+  const recheck = load('new-inputs');
+  recheck.change.items['synthetic/birch'] = { version: '2' };
+  recheck.change.items['script-kit'] = {};
+  Object.assign(run(recheck, 1, 'step-free-route', 'birch-picture').graded, { verdict: 'pass' });
+  const { outcome, choice, because } = decided(recheck, 'step-free-route');
+  assert.deepEqual([outcome, choice, because], ['unverified', 'alder-picture', 'birch-picture: no image-input']);
+});
+
+test('when the current choice is gone, only a candidate that passes itself replaces it', () => {
+  const recheck = load('alder-gone');
+  assert.deepEqual([decided(recheck, 'sign-up-note').outcome, decided(recheck, 'sign-up-note').choice], ['switch', 'birch-note']);
+  fail(run(recheck, 1, 'sign-up-note', 'birch-note'));
+  assert.equal(decided(recheck, 'sign-up-note').outcome, 'unverified');
+});
+
+test('a result from a fallback model is no evidence for the model that was asked', () => {
+  const recheck = load('alder-gone');
+  recheck.data.cases['hours-final'].passes = 1;
+  const { outcome, candidates } = decided(recheck, 'hours-final');
+  assert.equal(outcome, 'unverified');
+  assert.deepEqual(candidates[0].ignored.map((one) => one.why), ['synthetic/cedar@1 answered, not synthetic/birch@1']);
+
+  run(recheck, 1, 'hours-final', 'birch-script').graded.routing.at(-1).usage_model = 'synthetic/birch@1';
+  assert.equal(decided(recheck, 'hours-final').outcome, 'switch');
+});
+
+test('a dismissed approach gets its small trial again, and the trial decides if the full review counts', () => {
+  const { data, change } = load('birch-2');
+  assert.equal(affected(data, change).find((one) => one.case === 'hours-final').trial, 'hours-trial');
+
+  const untried = load('birch-2');
+  untried.results.passes[0] = untried.results.passes[0].filter((one) => one.graded_case !== 'hours-trial');
+  assert.equal(decided(untried, 'hours-final').outcome, 'unverified');
+  assert.match(decided(untried, 'hours-final').because, /small trial hours-trial has no result/);
+
+  const failed = load('birch-2');
+  fail(run(failed, 1, 'hours-trial', 'birch-script'));
+  assert.equal(decided(failed, 'hours-final').outcome, 'keep');
+  assert.match(decided(failed, 'hours-final').because, /failed again/);
+});
+
+test('a changed model, a changed input and a changed test are told apart', () => {
+  const recheck = load('birch-2');
+  const earlier = [readResults(root, 'base', recheck.data)];
+  const since = () => sinceEarlier(decide(recheck.data, recheck.change, recheck.results), recheck.results, earlier)
+    .find((one) => one.run === run(recheck, 1, 'sign-up-note', 'birch-note').graded.run).changed;
+  assert.deepEqual(since(), ['model']);
+
+  // A new version of the case: both sides ran on it, so the comparison counts, and the earlier runs differ in input.
+  recheck.data.cases['sign-up-note'].input = 'v2';
+  for (const setup of ['alder-note', 'birch-note']) run(recheck, 1, 'sign-up-note', setup).side.case.input = 'v2';
+  assert.deepEqual(since(), ['model', 'input']);
+
+  for (const part of ['input', 'test']) {
+    const mixed = load('birch-2');
+    run(mixed, 1, 'hours-final', 'birch-script').side.case[part] = 'older';
+    const { outcome, candidates } = decided(mixed, 'hours-final');
+    assert.equal(outcome, 'unverified');
+    assert.deepEqual(candidates[0].ignored.map((one) => one.why), [`the ${part} changed`]);
+  }
+});
+
+test('a result made with an older version is not evidence for the new one', () => {
+  const recheck = load('birch-2');
+  recheck.results.passes = readResults(root, 'base', recheck.data).passes;
+  assert.ok(decide(recheck.data, recheck.change, recheck.results).every((one) => one.outcome === 'unverified'));
+});
+
+test('time and tokens are recorded and change no decision', () => {
+  for (const batch of BATCHES) {
+    const recheck = load(batch);
+    const before = decide(recheck.data, recheck.change, recheck.results);
+    for (const { graded } of recheck.results.passes.flat()) Object.assign(graded, { tokens: 1e9 - graded.tokens, seconds: 1e6 - graded.seconds });
+    assert.deepEqual(decide(recheck.data, recheck.change, recheck.results), before);
+  }
+});
+
+test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {
+  const { data, change, results } = load('birch-2');
+  const before = structuredClone(data.choices);
+  const next = propose(data.choices, decide(data, change, results), 'birch-2').find((one) => one.case === 'hours-final');
+  assert.deepEqual(next, { case: 'hours-final', current: 'birch-script', alternatives: ['alder-script'], dismissed: [], evidence: ['base', 'birch-2'] });
+  assert.deepEqual(data.choices, before);
+});
+
+test('records that contradict themselves are refused', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'recheck-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const refused = (file, edit, why) => {
+    const copy = join(dir, 'copy');
+    cpSync(root, copy, { recursive: true });
+    const text = readFileSync(join(copy, file), 'utf8');
+    writeFileSync(join(copy, file), edit(text));
+    assert.throws(() => readResults(copy, 'birch-fast', readData(copy)), why);
+    rmSync(copy, { recursive: true });
+  };
+  refused('results/birch-fast/1.grades.json', (text) => text.replaceAll('"product_failure"', '"pass"'), /says pass with a failed check/);
+  refused('results/birch-fast/1.grades.json', (text) => text.replace('The midday break', 'synthetic/birch: the midday break'), /not blind/);
+  refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
+  refused('set/materials/opening-hours.json', (text) => text.replace('12:30', '12:00'), /raise its version/);
+  refused('set/checks/hours.mjs', (text) => text.replace("['wed', '12:45', false], ", ''), /raise its version/);
+});
+
+test('planning and deciding write nothing, start nothing and reach no network', () => {
+  const trap = `data:text/javascript,${encodeURIComponent(
+    "import net from 'node:net'; net.Socket.prototype.connect = () => { process.stderr.write('NETWORK'); process.exit(97); };")}`;
+  const caged = (...args) => spawnSync(process.execPath, ['--permission', `--allow-fs-read=${root}`, '--import', trap, ...args], { encoding: 'utf8', env: {} });
+  // The cage itself must hold, or a clean run below would mean nothing.
+  assert.equal(caged('-e', "fetch('http://127.0.0.1:8099')").status, 97);
+  assert.match(caged('-e', `require('fs').writeFileSync(${JSON.stringify(join(root, 'x'))}, '')`).stderr, /ERR_ACCESS_DENIED/);
+  assert.match(caged('-e', "require('child_process').spawnSync('true')").stderr, /ERR_ACCESS_DENIED/);
+
+  for (const batch of BATCHES) {
+    for (const command of ['plan', 'decide']) {
+      const { status, stderr, stdout } = caged(join(root, 'cli.mjs'), command, batch);
+      assert.equal(status, 0, stderr);
+      JSON.parse(stdout);
+    }
+  }
+});
