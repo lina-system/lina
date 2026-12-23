@@ -11,11 +11,15 @@ use super::acts::{
     ActLookup, Begun, NewAct, Standing, Unknown, act_begin, act_begin_checked, asked_again,
     prior_receipts,
 };
+use super::todo::revise_with_outgoing;
 use super::{
-    Claim, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, drive, run_refused, todo_approval,
-    todo_open,
+    Claim, Content, Decision, GoalId, NewTodo, OpenedBy, Origin, Reopened, Revision, RunId, TaskId,
+    TodoId, decision_add, drive, exec_hit, lock, query_col, run_refused, todo_approval, todo_open,
+    todo_reopen,
 };
+use crate::permissions::ask::grant;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
+use crate::permissions::decision;
 use crate::permissions::outward::{self, Card, Kind};
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
@@ -26,6 +30,46 @@ const OPEN: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND stat
 const CLOSED: &str = "SELECT w.what, w.approval #>> '{data,digest}', g.agent, g.conversation_id
     FROM goals.todos w JOIN goals.goals g USING (goal_id)
     WHERE w.once_key = $1 AND w.created_at = $2 AND w.state = 'done'";
+const NEWEST: &str =
+    "SELECT w.todo_id, w.state = 'open', w.what, w.why, w.material, w.options, w.approval,
+        w.goal_id, g.agent, g.conversation_id
+    FROM goals.todos w JOIN goals.goals g USING (goal_id)
+    WHERE w.once_key = $1 ORDER BY w.state = 'open' DESC, w.created_at DESC LIMIT 1";
+
+/// How many grounds of the work of run `$run` of goal `$goal` were withdrawn: those the run had read, and those the
+/// goal's own session had read, which all its runs work from. The number only grows.
+macro_rules! withdrawn {
+    ($goal:literal, $run:literal) => {
+        concat!(
+            "(SELECT count(*) FROM goals.withdrawn_grounds n WHERE n.goal_id = ",
+            $goal,
+            " AND (n.run_id IS NULL OR n.run_id = ",
+            $run,
+            "))"
+        )
+    };
+}
+const WITHDRAWN: &str = concat!("SELECT ", withdrawn!("$1", "$2"));
+/// The newest attempt of each act that started with fewer withdrawn grounds on its card than there are now, and that
+/// is not on the goal's record as such. A failed one is left out: it asks again, on a card that says so itself.
+const WITHDRAWN_AFTER_START: &str = concat!(
+    "SELECT t.goal_id, t.n, a.act_id, a.attempt, a.kind
+    FROM (SELECT DISTINCT goal_id FROM goals.withdrawn_grounds) touched
+    JOIN goals.tasks t USING (goal_id)
+    JOIN goals.acts a USING (task_id)
+    JOIN goals.act_attempts h ON h.act_id = a.act_id AND h.attempt = a.attempt
+    JOIN LATERAL (SELECT w.approval FROM goals.todos w
+        WHERE w.task_id = a.task_id AND starts_with(w.once_key, 'outward:' || a.run_id || ':')
+            AND split_part(w.once_key, ':', 4) = a.key
+        ORDER BY w.created_at DESC LIMIT 1) card ON true
+    WHERE h.withdrawn_at IS NULL AND a.state <> 'failed'
+        AND ",
+    withdrawn!("t.goal_id", "a.run_id"),
+    " > coalesce((card.approval #>> '{data,withdrawn}')::bigint, 0)
+    ORDER BY a.created_at, a.act_id"
+);
+const RECORD_WITHDRAWN: &str = "UPDATE goals.act_attempts SET withdrawn_at = now()
+    WHERE act_id = $1 AND attempt = $2 AND withdrawn_at IS NULL";
 
 /// An outward act a run declares. Its kind is one of Permissions' list, so a kind off the list never reaches the
 /// record or a card: the caller refuses it.
@@ -227,6 +271,104 @@ async fn ask(
     Ok(standing)
 }
 
+/// Gives the act's newest card back to the person when something its work rested on was withdrawn since the card was
+/// written, or the decision it names was: an approval given on it is revoked, and the card says so and is open.
+/// `None` when nothing was withdrawn, or when no approval of the card is left to hold. Runs under the goals lock.
+pub(super) async fn hold(
+    tx: &Transaction<'_>,
+    once_key: &str,
+) -> Result<Option<TodoId>, StoreError> {
+    let Some((run, _)) = outward::asked_under(once_key) else {
+        return Ok(None);
+    };
+    let Some(row) = tx.query_opt(NEWEST, &[&once_key]).await? else {
+        return Ok(None);
+    };
+    let (todo, open) = (TodoId(row.get(0)), row.get::<_, bool>(1));
+    let (mut approval, goal): (Value, Uuid) = (row.get(6), row.get(7));
+    let (agent, conversation) = (AgentId::new(row.get::<_, String>(8)), row.get::<_, Uuid>(9));
+    let count: i64 = query_col(tx, WITHDRAWN, &[&goal, &run]).await?;
+    store::within(tx, &agent, async || {
+        let decision_withdrawn = match approval.pointer("/decision/id").and_then(Value::as_i64) {
+            Some(id) => !decision::standing_exists(tx, id).await?,
+            None => false,
+        };
+        if count <= outward::withdrawn_on(&approval) && !decision_withdrawn {
+            return Ok(None);
+        }
+        if !open {
+            if !grant::unspent(tx, conversation, once_key).await? {
+                return Ok(None);
+            }
+            assert_eq!(
+                todo_reopen(tx, todo).await?,
+                Reopened::Open,
+                "under the lock the newest card of an act reopens while its approval is unspent"
+            );
+        }
+        let mut why: String = row.get(3);
+        if !why.contains(outward::WITHDRAWN) {
+            why = format!("{why} {}", outward::WITHDRAWN);
+        }
+        let options: Vec<String> = row.get(5);
+        let revision = Revision {
+            what: row.get(2),
+            why: &why,
+            recommend: "",
+            material: row.get(4),
+            options: &options,
+        };
+        // The person is asked again, so the card's notification goes out again too.
+        revise_with_outgoing(tx, todo, revision, true, false).await?;
+        // A card that still named the withdrawn decision could never be approved.
+        if decision_withdrawn {
+            let kind = approval["code"].as_str().unwrap_or_default().to_owned();
+            let standing = decision::applicable(tx, &agent, Some(conversation), &kind).await?;
+            if let Some(fields) = approval.as_object_mut() {
+                fields.remove("decision");
+                fields.extend(standing.map(|decision| ("decision".to_owned(), decision)));
+            }
+        }
+        todo_approval(tx, todo, &outward::with_withdrawn(approval, count)).await?;
+        Ok(Some(todo))
+    })
+    .await
+}
+
+/// Records on its goal each act that had already started when a ground of its work was withdrawn: the act is neither
+/// taken back nor done again. Once for each attempt, and it names no source.
+pub async fn outward_withdrawn(store: &Store) {
+    let recorded = store.shared(async |tx| {
+        if tx.query(WITHDRAWN_AFTER_START, &[]).await?.is_empty() {
+            return Ok(());
+        }
+        lock(tx).await?;
+        for row in tx.query(WITHDRAWN_AFTER_START, &[]).await? {
+            let (act, attempt): (Uuid, i32) = (row.get(2), row.get(3));
+            if !exec_hit(tx, RECORD_WITHDRAWN, &[&act, &attempt]).await? {
+                continue;
+            }
+            let (n, kind): (i32, &str) = (row.get(1), row.get(4));
+            let sentence = format!(
+                "Something this work rested on was withdrawn after task {n} had started an act ({kind}). \
+                 The act is not taken back and not done again."
+            );
+            let decision = Decision {
+                content: Content::Sentence(&sentence),
+                origin: Origin::Default,
+                tier: None,
+                todo: None,
+                message: None,
+                why: None,
+                turn: None,
+            };
+            decision_add(tx, GoalId(row.get(0)), decision).await?;
+        }
+        Ok(())
+    });
+    drive::or_report(recorded.await);
+}
+
 async fn decide(
     tx: &Transaction<'_>,
     card: &Card,
@@ -235,13 +377,18 @@ async fn decide(
     again: bool,
     receipts: &[super::acts::PriorReceipt],
 ) -> Result<Standing, StoreError> {
-    if let Some(floor) = card.spend(tx, holder.conversation).await? {
-        return Ok(Standing::Go { floor });
-    }
+    // An open card is left as the person sees it: its approve finds out what was withdrawn since (todo_answer), so
+    // nobody approves words that changed under their hand.
     if let Some(open) = tx.query_opt(OPEN, &[&card.once]).await? {
         return Ok(Standing::Wait {
             todo: TodoId(open.get(0)),
         });
+    }
+    if let Some(todo) = hold(tx, &card.once).await? {
+        return Ok(Standing::Wait { todo });
+    }
+    if let Some(floor) = card.spend(tx, holder.conversation).await? {
+        return Ok(Standing::Go { floor });
     }
     let options = [APPROVE.to_owned(), REJECT.to_owned()];
     // What the act would send, masked, for the card's detail.
@@ -259,11 +406,15 @@ async fn decide(
         }
     }
     // A new attempt the person asked for while the earlier one's outcome was unknown is not a first attempt.
-    let why = if again {
+    let mut why = if again {
         format!("{} {}", outward::WHY, outward::MAY_BE_TWICE)
     } else {
         outward::WHY.to_owned()
     };
+    let withdrawn: i64 = query_col(tx, WITHDRAWN, &[&holder.goal.0, &run.0]).await?;
+    if withdrawn > 0 {
+        why = format!("{why} {}", outward::WITHDRAWN);
+    }
     let new = NewTodo {
         goal: Some(holder.goal),
         task: Some(holder.task),
@@ -282,7 +433,10 @@ async fn decide(
         .await?
         .expect("under the lock no card of this act is open");
     let mut approval = card.approval(run.0, holder.n);
-    if let Some(decision) = crate::permissions::decision::applicable(
+    if withdrawn > 0 {
+        approval = outward::with_withdrawn(approval, withdrawn);
+    }
+    if let Some(decision) = decision::applicable(
         tx,
         &holder.agent,
         Some(holder.conversation),

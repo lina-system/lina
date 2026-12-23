@@ -158,7 +158,8 @@ const STATE: &str = "WITH card AS MATERIALIZED (
         is_approval OR coalesce(once_key LIKE 'question:%:approval:%', false),
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
-             ELSE true END
+             ELSE true END,
+        once_key
     FROM card";
 /// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
 const UNDEFAULT: &str =
@@ -1073,7 +1074,7 @@ pub async fn todo_revise(
     revise_with_outgoing(tx, todo, revision, false, false).await
 }
 
-async fn revise_with_outgoing(
+pub(super) async fn revise_with_outgoing(
     tx: &Transaction<'_>,
     todo: TodoId,
     revision: Revision<'_>,
@@ -1288,6 +1289,16 @@ pub async fn todo_answer(
     {
         return Ok(Answered::Refused(
             "The approval request has expired.".into(),
+        ));
+    }
+    // What the act rested on may be gone since the card was written. The card says so now, and this approve is of the
+    // words before it.
+    if let Answer::Option(crate::permissions::ask::todo::APPROVE) = answer
+        && let Some(once_key) = row.get::<_, Option<&str>>(8)
+        && super::outward::hold(tx, once_key).await?.is_some()
+    {
+        return Ok(Answered::Refused(
+            crate::permissions::outward::WITHDRAWN.into(),
         ));
     }
     // An approval card ends only on its own approve or reject (lina#772): typed words are neither.

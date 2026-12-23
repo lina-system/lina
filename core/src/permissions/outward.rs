@@ -91,6 +91,9 @@ pub const WHY: &str = "The run waits for this answer before it acts.";
 /// What the card of a new attempt says when the person asked for it while the earlier attempt's outcome was unknown.
 pub const MAY_BE_TWICE: &str = "An earlier attempt of this act may have gone out: nobody knows how it ended, and the \
     person asked to do it again. If it did go out, approving this sends it a second time.";
+/// What a card says when something its work rested on was withdrawn. It never says what was withdrawn or by whom.
+pub const WITHDRAWN: &str =
+    "Something this work rested on was withdrawn. Check that this should still go out.";
 const PREFIX: &str = "outward:";
 
 impl Card {
@@ -135,6 +138,24 @@ impl Card {
         let spent = grant::take(tx, conversation, &self.once, &summary, None).await?;
         Ok(spent.then(|| floor::ground(self.kind.code).is_some()))
     }
+}
+
+/// How many withdrawn grounds the card of `approval` was written with: none unless [`with_withdrawn`] says so.
+pub fn withdrawn_on(approval: &Value) -> i64 {
+    approval
+        .pointer("/data/withdrawn")
+        .and_then(Value::as_i64)
+        .unwrap_or(0)
+}
+
+/// `approval` as a card written with `count` withdrawn grounds carries it. Its revision changes too, so an answer that
+/// names the revision of the card as it was before finds another one.
+pub fn with_withdrawn(mut approval: Value, count: i64) -> Value {
+    let code = approval["code"].as_str().unwrap_or_default();
+    let revision = content_version(code, &json!([approval["revision"], count]));
+    approval["revision"] = json!(revision);
+    approval["data"]["withdrawn"] = json!(count);
+    approval
 }
 
 /// The act's content with each string masked as a stored record is, keys included, so the card shows no secret the
