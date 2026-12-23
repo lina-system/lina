@@ -37,6 +37,7 @@ use crate::permissions::keep::{
 };
 use crate::permissions::policy::{self, AllowRule, BlockRule, Roots, Rule, command, write};
 use crate::permissions::redact;
+use crate::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
@@ -1279,7 +1280,13 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            for (key, what) in std::iter::once(&exact).chain(&acts) {
+            // A yes to a question carries no passkey, so one given before the check was on lets no act run (lina#84).
+            let acts: &[(String, String)] = if settings::passkey_approvals(tx).await? {
+                &[]
+            } else {
+                &acts
+            };
+            for (key, what) in std::iter::once(&exact).chain(acts) {
                 tx.batch_execute("SAVEPOINT stage_approved").await?;
                 if let Some(answer_id) =
                     crate::talk::approval::take_with_answer(tx, self.conversation, key, what, None)

@@ -17,6 +17,10 @@ const SENDERS: [&str; 8] = [
     "mail", "mailx", "sendmail", "curl", "wget", "ssh", "scp", "gh",
 ];
 
+/// Turns on the check that an approval needs a passkey.
+const PASSKEY_ON: &str = r#"INSERT INTO public.settings (rev, by, base, settings)
+    VALUES (1, '{"kind": "cli", "principal": "owner", "device": "local"}', 0, '{"approvals": {"passkey": true}}')"#;
+
 struct Fakes {
     dir: PathBuf,
 }
@@ -262,12 +266,32 @@ async fn a_yes_to_a_question_grants_its_act_once_and_nothing_else() {
 async fn a_yes_grants_no_act_while_an_approval_needs_a_passkey() {
     let open = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
     let (db, m, core, _fakes) = guarded("act_grant_passkey", replies(open, "true")).await;
-    let on = r#"INSERT INTO public.settings (rev, by, base, settings)
-        VALUES (1, '{"kind": "cli", "principal": "owner", "device": "local"}', 0, '{"approvals": {"passkey": true}}')"#;
-    db_batch(&db, on).await;
+    db_batch(&db, PASSKEY_ON).await;
     let asked = on_person(&core).await;
     ans_ok(&core, vs(&asked[0], "id"), json!({"option": "Yes, run it"})).await;
     assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    assert_eq!(db_cnt(&db, "permissions.call_grants").await, 0);
+    assert_eq!(result(&m, "call_act"), CARD_FULL);
+    let cards = on_person(&core).await;
+    assert!(
+        cards.len() == 1 && vs(&cards[0], "title") == "world/other-writable permissions",
+        "{cards:?}"
+    );
+}
+
+#[tokio::test]
+async fn an_earlier_yes_lets_no_act_run_once_an_approval_needs_a_passkey() {
+    let open = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
+    let script = rs! {
+        question(open), says("I asked."), says("Noted."), bash("call_act", open), says("Waiting.")
+    };
+    let (db, m, core) = start_agents("act_grant_before_passkey", &["alpha"], script);
+    say_ok(&core, "Do it.").await;
+    say_ok(&core, "Yes, run it").await;
+    let unused = "permissions.call_grants WHERE used_at IS NULL";
+    assert_eq!(db_cnt(&db, unused).await, 1, "the yes granted the act");
+    db_batch(&db, PASSKEY_ON).await;
+    say_ok(&core, "Go on.").await;
     assert_eq!(result(&m, "call_act"), CARD_FULL);
     let cards = on_person(&core).await;
     assert!(
