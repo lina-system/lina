@@ -928,6 +928,7 @@ button:is(.set-row, .node-row):hover {
 }
 .device-limits button {
   flex: none;
+  min-width: var(--touch-min);
   min-height: var(--touch-min);
   color: var(--toast-action);
   font-weight: 600;

@@ -684,6 +684,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .pair-checks > li { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); min-height: var(--touch-min); border-bottom: var(--line) solid var(--separator); }
 .pair-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--control-gap); }
 .pair-actions > .settings-plain, .device-limits > .toast-undo { min-height: var(--touch-min); }
+.device-limits > .toast-undo { flex: none; min-width: var(--touch-min); }
 /* This notice stays until it is read, so it sits above the message field and the phone bar rather than on them. */
 :has(.talk-controls) > .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
 .stack:has(.talk-controls) ~ .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }

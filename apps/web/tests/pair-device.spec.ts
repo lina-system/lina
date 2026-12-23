@@ -153,7 +153,8 @@ test("a device that may not write is told what it can do, clear of the bar and t
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(view.width);
   const close = told.getByRole("button", { name: "확인" }), touch = phoneViewport(second.page) ? 44 : 24;
-  expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(touch);
+  const target = (await close.boundingBox())!;
+  expect(Math.min(target.width, target.height)).toBeGreaterThanOrEqual(touch);
   if (phoneViewport(second.page)) await expect.poll(() => gapUnder(told, second.page.locator(".app-sidebar[data-mode=bar] .destinations"))).toBeGreaterThanOrEqual(0);
   await second.page.evaluate(() => { location.hash = "#/talk/ag-1"; });
   await expect.poll(() => gapUnder(told, second.page.locator(".agent-talk-form"))).toBeGreaterThanOrEqual(0);
