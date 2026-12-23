@@ -67,7 +67,7 @@ export function HistoryPage() {
   return (
     <>
       {locked ? null : <Rollback last={last} />}
-      {status !== "ok" && status !== "pending" ? <Notice tone="error" title={W.readFailed()} action={W.retry} onAction={() => void store.invalidate([["settingsHistory", SETTINGS_HISTORY.all]])} testid="history-failed" /> : null}
+      {status !== "ok" && status !== "pending" ? <Notice tone="error" announced title={W.readFailed()} action={W.retry} onAction={() => void store.invalidate([["settingsHistory", SETTINGS_HISTORY.all]])} testid="history-failed" /> : null}
       {!lines ? status === "pending" ? <p class="empty">{W.loading}</p> : null : !last ? <p class="empty">{W.empty}</p> : <>
         <Group title={W.changes} testid="settings-history">{lines.map((line) => <HistoryRow key={line.rev} line={line} />)}</Group>
         <section class="settings-group" data-testid="latest-values">
