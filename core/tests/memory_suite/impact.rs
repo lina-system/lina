@@ -463,6 +463,43 @@ async fn a_forgotten_page_takes_its_descriptions_along() {
 }
 
 #[tokio::test]
+async fn a_page_that_stopped_being_a_project_waits_for_an_open_description() {
+    let db = db_init("impact_retyped", &["a"]);
+    let c = owner(&db).await;
+    let other = owner(&db).await;
+    let s = store(&db, 1).await;
+    let page = milestones::project(&c, false).await;
+    let waiting = Uuid::new_v4();
+    let pid: i32 = q1!(other, "SELECT pg_backend_pid()");
+    batch!(c, "BEGIN");
+    ex!(
+        c,
+        "SELECT memory.depend('task', $1, 'due', 'milestone', NULL,
+             jsonb_build_object('page_id', $2::bigint, 'deliverable', 'Secret', 'kind', 'other'))",
+        waiting,
+        page
+    );
+    ex!(
+        other,
+        "UPDATE memory.pages SET type = 'concept' WHERE page_id = $1",
+        page
+    );
+    tokio::join!(
+        async {
+            milestones::locking::wait_for_lock(&c, pid).await;
+            batch!(c, "COMMIT");
+        },
+        async {
+            ex!(other, "DELETE FROM memory.pages WHERE page_id = $1", page);
+        }
+    );
+    assert_eq!(cnt!(c, "memory.dependencies WHERE selector IS NOT NULL"), 0);
+    let open = sh!(&s, |tx| impact::unsettled(tx).await);
+    let open: BTreeSet<_> = open.into_iter().map(|(who, ..)| who).collect();
+    assert_eq!(open, BTreeSet::from([task(waiting)]));
+}
+
+#[tokio::test]
 async fn the_shared_scope_is_locked_before_an_agent_that_sorts_first() {
     let db = db_init("impact_lock_order", &["a"]);
     let c = owner(&db).await;

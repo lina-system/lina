@@ -255,11 +255,7 @@ DECLARE
     described jsonb[];
     this_seq bigint;
 BEGIN
-    -- Only a project page can gain a description while this waits for the scope.
-    IF OLD.type <> 'project' AND NOT EXISTS (SELECT FROM memory.dependencies d
-            WHERE d.selector IS NOT NULL AND (d.selector->>'page_id')::bigint = OLD.page_id) THEN
-        RETURN NULL;
-    END IF;
+    -- For every type of page: it may have been a project page when a transaction that is still open described it.
     PERFORM memory.lock_graph_scopes(ARRAY[OLD.agent_id], ARRAY[OLD.holder]);
     SELECT array_agg(DISTINCT d.selector) INTO described FROM memory.dependencies d
         WHERE d.selector IS NOT NULL AND (d.selector->>'page_id')::bigint = OLD.page_id
