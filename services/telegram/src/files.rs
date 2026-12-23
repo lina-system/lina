@@ -80,7 +80,7 @@ impl Spool {
         })
     }
 
-    // The bridge works one message at a time, so a blocking write to the local disk stalls nothing else.
+    // Each bot works one message at a time on a task of its own, so a blocking write to the local disk stalls no other.
     fn write(&mut self, chunk: &[u8]) -> Result<(), Error> {
         self.size += chunk.len() as u64;
         if self.size > LARGEST {
@@ -175,7 +175,7 @@ impl Client {
                 Err(e) => Some((Err(e), reader)),
             }
         });
-        let to = transfer_address(&self.config.core, &upload.url)
+        let to = transfer_address(&self.core, &upload.url)
             .map_err(|_| Error::Store("gave an upload address that is not a URL".to_owned()))?;
         let mut put = self
             .http

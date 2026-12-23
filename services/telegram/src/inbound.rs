@@ -8,6 +8,7 @@ use crate::files::Spool;
 
 #[derive(Deserialize)]
 struct Message {
+    message_id: i64,
     chat: Chat,
     text: Option<String>,
     caption: Option<String>,
@@ -40,6 +41,7 @@ struct Document {
 }
 
 pub(crate) struct Inbound {
+    pub(crate) message: i64,
     pub(crate) chat: i64,
     pub(crate) words: Option<String>,
     pub(crate) forwarded: Option<Origin>,
@@ -111,6 +113,7 @@ enum Shape {
 impl Inbound {
     pub(crate) fn from_message(message: &Value) -> Option<Self> {
         let Message {
+            message_id,
             chat,
             text,
             caption,
@@ -138,6 +141,7 @@ impl Inbound {
         });
         let words = text.or(caption);
         (words.is_some() || attachment.is_some()).then_some(Self {
+            message: message_id,
             chat: chat.id,
             words,
             forwarded: forward_origin.as_ref().map(Origin::of),

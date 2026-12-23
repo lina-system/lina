@@ -6,11 +6,21 @@ pub(crate) enum Error {
     Usage,
     #[error("{0} must be set")]
     Unset(&'static str),
+    /// Never names the variable: a token put there by mistake would be printed.
+    #[error("the variable --bot names for {0} must hold its bot token, <bot id>:<secret>")]
+    NoToken(String),
+    #[error("each --bot needs its own agent and its own bot")]
+    SharedBot,
     /// Bot API URLs carry the bot token, so `without_url()` strips it before logging.
     #[error("{0}")]
     Http(reqwest::Error),
     #[error("the Bot API refused {method}: {description}")]
     Refused {
+        method: &'static str,
+        description: String,
+    },
+    #[error("the Bot API failed on {method}: {description}")]
+    Failed {
         method: &'static str,
         description: String,
     },
@@ -26,6 +36,10 @@ pub(crate) enum Error {
     Store(String),
     #[error("the core refused the message: {0}")]
     Core(String),
+    #[error("the core's answer broke off")]
+    CutOff,
+    #[error("the core has your message, but its turn ended without an answer")]
+    Unanswered,
     #[error("receipts file: {0}")]
     Receipts(#[from] std::io::Error),
 }
@@ -33,5 +47,14 @@ pub(crate) enum Error {
 impl Error {
     pub(crate) fn http(error: reqwest::Error) -> Self {
         Self::Http(error.without_url())
+    }
+
+    /// The call certainly had no effect, so making it again repeats nothing.
+    pub(crate) fn had_no_effect(&self) -> bool {
+        match self {
+            Self::Http(error) => error.is_connect(),
+            Self::Refused { .. } => true,
+            _ => false,
+        }
     }
 }

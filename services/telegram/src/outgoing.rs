@@ -4,10 +4,12 @@ use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::client::{Client, refusal, split};
+use crate::client::{Client, refusal};
+use crate::delivery::Delivery;
 use crate::error::Error;
+use crate::receipts::replace;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct CursorPos {
@@ -21,7 +23,19 @@ struct CursorPos {
 /// already-delivered notifications are not replayed; initialized to `now` only on first start.
 pub(crate) struct ReleasedCursor {
     path: PathBuf,
+    kept: Kept,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Kept {
+    #[serde(flatten)]
     pos: CursorPos,
+    /// The notification at `pos` while its message is on its way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sending: Option<Delivery>,
+    /// The notifications that may or may not have reached the chat.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unknown: Vec<CursorPos>,
 }
 
 impl ReleasedCursor {
@@ -35,10 +49,10 @@ impl ReleasedCursor {
         let path = Self::path_for(receipts_path);
         match fs::read(&path) {
             Ok(bytes) => {
-                if let Ok(pos) = serde_json::from_slice::<CursorPos>(&bytes)
-                    && !pos.after.is_empty()
+                if let Ok(kept) = serde_json::from_slice::<Kept>(&bytes)
+                    && !kept.pos.after.is_empty()
                 {
-                    return Ok(Self { path, pos });
+                    return Ok(Self { path, kept });
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
@@ -46,10 +60,14 @@ impl ReleasedCursor {
         }
         let cursor = Self {
             path,
-            pos: CursorPos {
-                after: DateTime::<chrono::Utc>::from(SystemTime::now())
-                    .to_rfc3339_opts(SecondsFormat::Micros, true),
-                after_id: None,
+            kept: Kept {
+                pos: CursorPos {
+                    after: DateTime::<chrono::Utc>::from(SystemTime::now())
+                        .to_rfc3339_opts(SecondsFormat::Micros, true),
+                    after_id: None,
+                },
+                sending: None,
+                unknown: Vec::new(),
             },
         };
         cursor.save()?;
@@ -57,14 +75,28 @@ impl ReleasedCursor {
     }
 
     fn save(&self) -> Result<(), Error> {
-        let tmp = self.path.with_extension("tmp");
-        fs::write(&tmp, serde_json::to_vec(&self.pos).unwrap_or_default())?;
-        fs::rename(&tmp, &self.path)?;
+        replace(
+            &self.path,
+            &serde_json::to_vec(&self.kept).unwrap_or_default(),
+        )?;
         Ok(())
     }
 
-    fn advance(&mut self, after: String, after_id: Option<String>) -> Result<(), Error> {
-        self.pos = CursorPos { after, after_id };
+    fn advance(&mut self, pos: CursorPos) -> Result<(), Error> {
+        self.kept.pos = pos;
+        self.save()
+    }
+
+    fn sending(&mut self, delivery: &Delivery) -> Result<(), Error> {
+        self.kept.sending = Some(delivery.clone());
+        self.save()
+    }
+
+    fn sent(&mut self, delivery: &Delivery) -> Result<(), Error> {
+        self.kept.sending = None;
+        if delivery.is_uncertain() {
+            self.kept.unknown.push(self.kept.pos.clone());
+        }
         self.save()
     }
 }
@@ -174,16 +206,15 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
 impl Client {
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
     /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
-    /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
-    pub(crate) async fn deliver_released(
-        &self,
-        cursor: &mut ReleasedCursor,
-    ) -> Result<usize, Error> {
+    /// The cursor moves past a notification in the same write that says its message is on its way, so a restart goes on
+    /// with that message and never starts it over.
+    pub(crate) async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<(), Error> {
+        self.deliver_notification(cursor).await?;
         let mut req = self.core_get("outgoing/released").query(&[
-            ("agent", self.config.agent.as_str()),
-            ("after", cursor.pos.after.as_str()),
+            ("agent", self.agent.as_str()),
+            ("after", cursor.kept.pos.after.as_str()),
         ]);
-        if let Some(id) = cursor.pos.after_id.as_deref() {
+        if let Some(id) = cursor.kept.pos.after_id.as_deref() {
             req = req.query(&[("after_id", id)]);
         }
         let resp = req.send().await.map_err(Error::http)?;
@@ -192,32 +223,38 @@ impl Client {
         }
         let payload: Value = resp.json().await.map_err(Error::http)?;
         let Some(rows) = payload["released"].as_array() else {
-            return Ok(0);
+            return Ok(());
         };
-        let mut delivered = 0;
         for item in build_outgoing_deliveries(rows) {
-            if !item.text.is_empty() {
-                for part in split(&item.text) {
-                    let mut msg = json!({"chat_id": self.config.owner, "text": part});
-                    if item.silent {
-                        msg["disable_notification"] = json!(true);
-                    }
-                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
-                        .await?;
+            if item.text.is_empty() {
+                if let Some(pos) = item.cursor {
+                    cursor.advance(pos)?;
                 }
-                delivered += 1;
+                continue;
             }
             if let Some(pos) = item.cursor {
-                cursor.advance(pos.after, pos.after_id)?;
+                cursor.kept.pos = pos;
             }
+            cursor.kept.sending = Some(Delivery::new(self.owner, &[item.text], item.silent));
+            self.deliver_notification(cursor).await?;
         }
-        Ok(delivered)
+        Ok(())
+    }
+
+    async fn deliver_notification(&self, cursor: &mut ReleasedCursor) -> Result<(), Error> {
+        let Some(mut delivery) = cursor.kept.sending.clone() else {
+            return Ok(());
+        };
+        self.send(&mut delivery, |now| cursor.sending(now)).await?;
+        cursor.sent(&delivery)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::env;
+
+    use serde_json::json;
 
     use super::*;
 
@@ -230,16 +267,16 @@ mod tests {
         let _ = fs::remove_file(&cursor_file);
 
         let mut c1 = ReleasedCursor::load_or_init(&receipts).unwrap();
-        c1.advance(
-            "2026-12-14T10:00:00.123456Z".to_owned(),
-            Some("11111111-1111-1111-1111-111111111111".to_owned()),
-        )
+        c1.advance(CursorPos {
+            after: "2026-12-14T10:00:00.123456Z".to_owned(),
+            after_id: Some("11111111-1111-1111-1111-111111111111".to_owned()),
+        })
         .unwrap();
 
         let c2 = ReleasedCursor::load_or_init(&receipts).unwrap();
-        assert_eq!(c2.pos.after, "2026-12-14T10:00:00.123456Z");
+        assert_eq!(c2.kept.pos.after, "2026-12-14T10:00:00.123456Z");
         assert_eq!(
-            c2.pos.after_id.as_deref(),
+            c2.kept.pos.after_id.as_deref(),
             Some("11111111-1111-1111-1111-111111111111")
         );
 
