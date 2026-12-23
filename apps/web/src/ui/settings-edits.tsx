@@ -130,6 +130,8 @@ export class SettingsEdits {
     await this.dropQueued();
     // Shown only once the saved copy is read again: saving it earlier would lose to the same revision a second time.
     this.lost = lost;
+    // Nothing differs any more: kept, it would come back with the next change made elsewhere.
+    if (!this.held) this.lost = null;
     this.actions.note(W.settingsStale);
   }
   private notify(): void { this.version += 1; this.onChange(); }

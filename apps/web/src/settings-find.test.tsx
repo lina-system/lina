@@ -1,6 +1,8 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
+import type { SettingsView } from "../../client/src/api/client";
+import type { Store } from "../../client/src/data/store";
 import { appliedModels, changedValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
@@ -8,6 +10,7 @@ import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { currentSettings } from "./data/synthetic-settings";
 import { openApp } from "./test/helpers";
+import { SettingsEdits } from "./ui/settings-edits";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
 
@@ -178,6 +181,23 @@ test("a change cannot be undone while the history is unread", async () => {
   const view = await open("#/settings/history", source);
   await within(view.getByTestId("setting-page")).findByText(/읽기 실패/);
   expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(true);
+});
+
+test("a lost change that already equals the saved value does not come back later", async () => {
+  const node = (off: boolean) => ({ devices: { nodes: { a: off ? { off: true } : {} } } });
+  const at = (id: string, off: boolean) => ({ writable: true, revision: { id }, settings: node(off) }) as unknown as SettingsView;
+  let view = at("r1", false);
+  const store = {
+    get: () => view,
+    write: async () => ({ ok: false, status: 412, detail: null }),
+    invalidate: async () => { view = at("r2", true); },
+  } as unknown as Store;
+  const note = vi.fn(), edits = new SettingsEdits(store, { note }, () => {});
+  edits.change("device:a:off", node(true));
+  await waitFor(() => expect(note).toHaveBeenCalledOnce());
+  expect(edits.held).toBeNull();
+  view = at("r3", false);
+  expect(edits.held).toBeNull();
 });
 
 test("the notification switch reads as words in the history", () => {

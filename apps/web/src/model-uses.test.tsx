@@ -93,7 +93,7 @@ test("a failed gateway read with cached models does not claim a connection", asy
   expect(model("goal").disabled).toBe(true);
 });
 
-test("validation keeps the draft and a stale write reloads without resubmitting", async () => {
+test("validation and a lost save keep the draft, and mine is saved again only when chosen", async () => {
   const { app, store, source, write, form, model, effort, save } = await openUses("stale");
   const before = store.get("settings")?.revision.id;
   const selected = pickModel(source.scene.settings.models[0]);
@@ -107,6 +107,23 @@ test("validation keeps the draft and a stale write reloads without resubmitting"
   save();
   await waitFor(() => expect(app.getByTestId("toast").textContent).toBe(W.settingsStale));
   expect(store.get("settings")?.revision.id).not.toBe(before);
-  expect(model("L").value).toBe("");
+  await waitFor(() => expect(form.getByTestId("model-uses-save-mine")).toBeTruthy());
+  expect([model("L").value, effort("L").value]).toEqual([selected, "low"]);
   expect(write).toHaveBeenCalledTimes(2);
+  const latest = store.get("settings")?.revision.id;
+  fireEvent.click(form.getByTestId("model-uses-save-mine"));
+  await waitFor(() => expect(form.queryByTestId("model-uses-save-mine")).toBeNull());
+  expect(write).toHaveBeenLastCalledWith({ subagent: { L: { model: selected, reasoning_effort: "low" } } }, latest);
+  expect([model("L").value, effort("L").value]).toEqual([selected, "low"]);
+});
+
+test("taking the saved choice after a lost save writes nothing", async () => {
+  const { source, write, form, model, effort, save } = await openUses("stale");
+  fireEvent.change(model("L"), { target: { value: pickModel(source.scene.settings.models[0]) } });
+  fireEvent.change(effort("L"), { target: { value: "high" } });
+  save();
+  fireEvent.click(await form.findByTestId("model-uses-use-saved"));
+  await waitFor(() => expect(form.queryByTestId("model-uses-use-saved")).toBeNull());
+  expect(model("L").value).toBe("");
+  expect(write).toHaveBeenCalledTimes(1);
 });

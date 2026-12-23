@@ -38,7 +38,7 @@ export function ModelUses() {
   const { store, wide } = useApp(), actions = useActions();
   const settings = store.get("settings"), view = store.get("modelUses"), models = store.get("settingsModels");
   const [draft, setDraft] = useState<Draft>();
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState<false | "draft" | "mine">(false);
   const [error, setError] = useState<string>();
   useEffect(() => { store.ensure([["modelUses"]]); }, [store]);
 
@@ -46,8 +46,9 @@ export function ModelUses() {
   const connected = gateway === "ok" && models?.errors.length === 0, gatewayWord = connected ? W.connected : gateway === "pending" ? W.connecting : W.readFailed();
   const groups = modelGroups(models?.models ?? []);
   const revision = settings?.revision.id;
-  const locked = !settings?.writable || !view?.writable || store.status("settings") !== "ok" || status !== "ok" || saving;
-  const conflict = !!draft && draft.revision !== revision;
+  const locked = !settings?.writable || !view?.writable || store.status("settings") !== "ok" || status !== "ok" || !!saving;
+  // A save moves the revision itself before its draft goes: while it runs, the state it began in stands.
+  const conflict = saving ? saving === "mine" : !!draft && draft.revision !== revision;
   const patch = view && draft && patchFor(view.uses, draft);
   const unchecked = !connected && rows.some((use) => draft?.edits[use]?.model);
 
@@ -62,13 +63,17 @@ export function ModelUses() {
   }
 
   async function save() {
-    if (locked || conflict || !draft || !patch) return;
-    setSaving(true);
-    const result = await store.write((source) => source.patchModelUses(patch, draft.revision), { refresh: false });
-    if (result.ok || result.status === 412) {
+    if (locked || !revision || !patch) return;
+    setSaving(conflict ? "mine" : "draft");
+    const result = await store.write((source) => source.patchModelUses(patch, revision), { refresh: false });
+    if (result.ok) {
       await store.invalidate(SETTINGS_REVISED);
       drop();
-      if (!result.ok) actions.note(W.settingsStale);
+    } else if (result.status === 412) {
+      // The draft keeps the revision it started from, so the refreshed one shows it as a conflict.
+      await store.invalidate(SETTINGS_REVISED);
+      setError(undefined);
+      actions.note(W.settingsStale);
     } else setError(settingsError(result));
     setSaving(false);
   }
@@ -97,7 +102,7 @@ export function ModelUses() {
             {EFFORTS.map((value) => <option key={value} value={value}>{effortWord(value)}</option>)}
           </select></label>
         </div>
-        <ErrorLine line={edited && conflict && !saving ? [M.conflict, saved?.model ?? inherit, saved && effortWord(saved.reasoning_effort)].filter(Boolean).join(SEP) : undefined} />
+        <ErrorLine line={edited && conflict ? [M.conflict, saved?.model ?? inherit, saved && effortWord(saved.reasoning_effort)].filter(Boolean).join(SEP) : undefined} />
       </li>
     );
   }
@@ -108,8 +113,8 @@ export function ModelUses() {
         {view && rows.map((use) => row(view.uses, use))}
         {view && <li>
           <div class="model-use-actions">
-            <button type="button" class="settings-save" disabled={locked || conflict || !patch || unchecked} onClick={save}>{W.save}</button>
-            {draft && <button type="button" class="text-button" disabled={saving} onClick={drop}>{W.undo}</button>}
+            <button type="button" class="settings-save" disabled={locked || !patch || unchecked} onClick={save} data-testid={conflict ? "model-uses-save-mine" : undefined}>{conflict ? S.keepMine : W.save}</button>
+            {draft && <button type="button" class="text-button" disabled={!!saving} onClick={drop} data-testid={conflict ? "model-uses-use-saved" : undefined}>{conflict ? S.useSaved : W.undo}</button>}
           </div>
           <ErrorLine line={error} />
         </li>}
