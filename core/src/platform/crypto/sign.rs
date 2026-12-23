@@ -4,7 +4,9 @@ use aws_lc_rs::signature::{
     ED25519, Ed25519KeyPair, ML_DSA_65, ML_DSA_65_SIGNING, ParsedPublicKey, PqdsaKeyPair,
     PqdsaVerifier,
 };
-use serde::{Deserialize, Serialize};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{IntoDeserializer as _, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::domain::Domain;
 use crate::goals::run_skills::{decode, encode};
@@ -17,14 +19,48 @@ pub enum Algorithm {
     MlDsa65,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Signature {
     pub alg: Algorithm,
     pub key_id: String,
     /// Padded base64 in JSON.
-    #[serde(serialize_with = "encode", deserialize_with = "decode")]
+    #[serde(serialize_with = "encode")]
     pub bytes: Vec<u8>,
+}
+
+/// A derived reader also takes the fields as a list and `alg` as an object. Other readers of the same file would not.
+impl<'de> Deserialize<'de> for Signature {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            #[serde(deserialize_with = "name")]
+            alg: Algorithm,
+            key_id: String,
+            #[serde(deserialize_with = "decode")]
+            bytes: Vec<u8>,
+        }
+
+        fn name<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Algorithm, D::Error> {
+            Algorithm::deserialize(String::deserialize(deserializer)?.into_deserializer())
+        }
+
+        struct Object;
+        impl<'de> Visitor<'de> for Object {
+            type Value = Signature;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a signature object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Signature, A::Error> {
+                let Fields { alg, key_id, bytes } =
+                    Fields::deserialize(MapAccessDeserializer::new(map))?;
+                Ok(Signature { alg, key_id, bytes })
+            }
+        }
+        deserializer.deserialize_map(Object)
+    }
 }
 
 /// The Ed25519 half, then the ML-DSA-65 half.
@@ -247,6 +283,8 @@ mod tests {
             empty.0[half].bytes.clear();
             let mut renamed = good.clone();
             renamed.0[half].key_id = "c".to_owned();
+            let mut relabelled = good.clone();
+            relabelled.0[half].alg = good.0[1 - half].alg;
             let mut mixed = good.clone();
             mixed.0[half] = foreign.0[half].clone();
             let mut twice = good.clone();
@@ -255,6 +293,7 @@ mod tests {
                 (changed, "changed bytes"),
                 (empty, "no bytes"),
                 (renamed, "another key id"),
+                (relabelled, "another algorithm"),
                 (mixed, "another key"),
                 (twice, "one half twice"),
             ] {
@@ -301,6 +340,14 @@ mod tests {
             (
                 edit(&|v| v[1]["alg"] = json!("ml-dsa-44")),
                 "an unknown algorithm",
+            ),
+            (
+                edit(&|v| v[0]["alg"] = json!({"ed25519": null})),
+                "an algorithm as an object",
+            ),
+            (
+                edit(&|v| v[0] = json!([v[0]["alg"], v[0]["key_id"], v[0]["bytes"]])),
+                "an entry as a list",
             ),
             (edit(&|v| v[0]["note"] = json!("")), "an unknown field"),
             (
