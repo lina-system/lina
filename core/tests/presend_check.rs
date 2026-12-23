@@ -1,7 +1,8 @@
 //! Invariant tests for #1953: replies needing a pre-send check stream nothing to clients,
 //! in-progress history, notices, or receipts before the check passes; retries relaunch from clean
 //! session history; stop, interrupt, and restart match a failed check; unavailable checks follow
-//! the consumer's safe path; and unchecked turns stream unchanged.
+//! the consumer's safe path; and unchecked turns stream unchanged. The scripted engine also forces a turn whose calls hold
+//! every store connection.
 
 #[allow(dead_code, reason = "standalone test uses a subset of support helpers")]
 mod support;
@@ -120,6 +121,14 @@ for step in steps:
                 open(os.path.join(plan_dir, "hold-seen"), "w").write("ok")
             if frame.get("type") == "tool_result":
                 open(os.path.join(plan_dir, f"tool-{frame['id']}.json"), "w").write(json.dumps(frame))
+                break
+    elif step["type"] == "wait_masked":
+        while True:
+            raw = sys.stdin.readline()
+            if not raw:
+                sys.exit(0)
+            if json.loads(raw).get("type") == "masked":
+                open(os.path.join(plan_dir, "masked"), "w").write("ok")
                 break
     elif step["type"] == "wait_verdict":
         while True:
@@ -2466,4 +2475,100 @@ async fn forget_during_presend_commit_serializes_with_held_tool_result() {
         leaked_lines, 0,
         "forgotten held search result committed to talk.session_lines"
     );
+}
+
+#[tokio::test]
+async fn a_turn_whose_calls_hold_every_store_connection_stores_its_usage_and_ends() {
+    let db = support::database("turn_pool");
+    let own = owner(&db).await;
+    let locker = owner(&db).await;
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    let turn = seed_turn(&own).await;
+    own.batch_execute(
+        "CREATE FUNCTION talk.hold_new_call() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN
+             PERFORM pg_advisory_xact_lock_shared(177306);
+             RETURN NEW;
+         END $$;
+         CREATE TRIGGER hold_new_call BEFORE INSERT ON talk.tool_calls
+             FOR EACH ROW EXECUTE FUNCTION talk.hold_new_call();",
+    )
+    .await
+    .unwrap();
+    locker
+        .batch_execute("SELECT pg_advisory_lock(177306);")
+        .await
+        .unwrap();
+
+    let eng = ScriptedEngine::new(
+        "turn_pool",
+        json!([[
+            {"type": "line", "line": user_line("u1", "search both")},
+            {"type": "tool_call", "id": "s1", "call": "s1", "tool": "search", "arguments": {"query": "amber"}},
+            {"type": "tool_call", "id": "s2", "call": "s2", "tool": "search", "arguments": {"query": "cobalt"}},
+            {"type": "wait_file", "file": "held"},
+            {"type": "usage", "model": "test-model", "input": 100, "output": 10, "cache_read": 0, "cache_write": 0,
+             "started_at": 1_767_225_600_000_u64, "duration_ms": 20, "failed": false},
+            {"type": "mask", "id": "m1", "texts": ["notes"]},
+            {"type": "wait_masked"},
+            {"type": "wait_tool_result"},
+            {"type": "wait_tool_result"},
+            {"type": "line", "line": assistant_line("a1", 100, "Found nothing.")},
+            {"type": "settled", "says": 1, "outcome": "completed"}
+        ]]),
+    );
+    let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+    let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let t = clone_turn(&turn);
+    let s = svc.clone();
+    let task = tokio::spawn(async move {
+        talk::test_run_turn(&s, &engine, t, tx, std::future::pending()).await;
+    });
+
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let held: i64 = own
+            .query_one(
+                "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+                 WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        if held == 2 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the calls do not hold both connections"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    eng.touch("held");
+    // The core answers the mask once it has passed on the usage sent before it, which the turn's loop then stores.
+    eng.wait_for("masked").await;
+    let recorded = async || -> i64 {
+        own.query_one(
+            "SELECT count(*) FROM public.model_calls WHERE turn_id = $1",
+            &[&turn.id],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    };
+    assert_eq!(recorded().await, 0, "the usage has a connection to itself");
+    locker
+        .batch_execute("SELECT pg_advisory_unlock(177306);")
+        .await
+        .unwrap();
+    tokio::time::timeout(WAIT, task)
+        .await
+        .expect("the turn ends once its calls go on")
+        .unwrap();
+
+    assert!(eng.path("tool-s1.json").exists() && eng.path("tool-s2.json").exists());
+    assert_eq!(recorded().await, 1);
+    assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
 }
