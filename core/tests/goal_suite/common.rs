@@ -571,16 +571,7 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
-    talk_with(req_api(reqwest::Method::POST, url), parts).await
-}
-/// Writes in `agent`'s chat from the owner's registered device.
-pub async fn owner_talk(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
-    let url = format!("{}/{agent}/talk", core.agents);
-    let q = req_api(reqwest::Method::POST, url).header("x-forwarded-for", OWNER_ADDRESS);
-    talk_with(q, json!([{"type": "text", "text": msg}])).await
-}
-async fn talk_with(q: reqwest::RequestBuilder, parts: Value) -> Vec<(String, Value)> {
-    let r = send(q.json(&json!({"parts": parts}))).await;
+    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
@@ -592,6 +583,20 @@ async fn talk_with(q: reqwest::RequestBuilder, parts: Value) -> Vec<(String, Val
         ))
     };
     body.split("\n\n").filter_map(ev).collect()
+}
+/// Writes in `agent`'s chat, from the device whose address is `from`, a message that intake routes to a goal. Its stream
+/// ends once the goal's session has the message, without a turn of its own.
+pub async fn talk_routed(core: &Core, agent: &str, msg: &str, from: Option<&str>) {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let mut q = req_api(reqwest::Method::POST, url)
+        .json(&json!({"parts": [{"type": "text", "text": msg}]}));
+    if let Some(from) = from {
+        q = q.header("x-forwarded-for", from);
+    }
+    let r = send(q).await;
+    assert_eq!(r.status(), StatusCode::OK);
+    let body = r.text().await.unwrap();
+    assert!(body.contains(r#""delivery":"routed""#), "{body}");
 }
 pub async fn talk(core: &Core, msg: &str) -> Vec<(String, Value)> {
     talk_agent(core, "alpha", msg).await
