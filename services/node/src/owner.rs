@@ -47,6 +47,8 @@ const RESERVED_LABELS: [&str; 5] = [
     NODE_LABEL,
     CLAIM_GEN_LABEL,
 ];
+/// Container runtimes a run may create objects in.
+pub const OCI_RUNTIMES: [&str; 2] = ["docker", "podman"];
 const OCI_BINARIES: [&str; 4] = ["docker", "podman", "docker-compose", "podman-compose"];
 
 #[derive(Debug, thiserror::Error)]
@@ -70,7 +72,7 @@ pub enum OwnerError {
     },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObjectKind {
     Container,
@@ -240,6 +242,10 @@ pub struct LedgerEntry {
     pub cleanup_error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub process: Option<ProcessIdentity>,
+    /// Path or `PATH` name of the container runtime that holds the object, or that mounted a warm
+    /// layer's folder. Absent for other kinds and in entries older than lina#2344.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug)]
@@ -265,7 +271,18 @@ impl Ledger {
         id: impl Into<String>,
         owner: &Owner,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(kind, id, owner, 0, None)
+        self.record_full(kind, id, owner, 0, None, None)
+    }
+
+    /// Appends an entry that only `runtime` can check and remove, and fsyncs before returning.
+    pub fn record_in_runtime(
+        &self,
+        kind: ObjectKind,
+        id: impl Into<String>,
+        owner: &Owner,
+        runtime: &Path,
+    ) -> Result<LedgerEntry, OwnerError> {
+        self.record_full(kind, id, owner, 0, None, Some(runtime))
     }
 
     /// Appends a sized resource entry and fsyncs both the ledger file and its parent directory.
@@ -276,7 +293,7 @@ impl Ledger {
         owner: &Owner,
         bytes: u64,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(kind, id, owner, bytes, None)
+        self.record_full(kind, id, owner, bytes, None, None)
     }
 
     /// Appends a native child process identity entry and fsyncs before returning.
@@ -286,7 +303,7 @@ impl Ledger {
         owner: &Owner,
         process: ProcessIdentity,
     ) -> Result<LedgerEntry, OwnerError> {
-        self.record_full(ObjectKind::Process, id, owner, 0, Some(process))
+        self.record_full(ObjectKind::Process, id, owner, 0, Some(process), None)
     }
 
     fn record_full(
@@ -296,6 +313,7 @@ impl Ledger {
         owner: &Owner,
         bytes: u64,
         process: Option<ProcessIdentity>,
+        runtime: Option<&Path>,
     ) -> Result<LedgerEntry, OwnerError> {
         let entry = LedgerEntry {
             kind,
@@ -309,6 +327,7 @@ impl Ledger {
             reclaimed_bytes: 0,
             cleanup_error: None,
             process,
+            runtime: runtime.map(Path::to_path_buf),
         };
         self.append_synced(&entry)?;
         Ok(entry)
@@ -706,7 +725,7 @@ impl ObjectSpec {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Runtime {
     pub binary: PathBuf,
 }
@@ -813,7 +832,7 @@ impl Runtime {
             argv = pin_container_argv(argv, &image_id);
         }
 
-        let entry = ledger.record(kind, id.clone(), owner)?;
+        let entry = ledger.record_in_runtime(kind, id.clone(), owner, &self.binary)?;
         crash_seam(kind.crash_stage());
         after_ledger(&entry)?;
 
@@ -939,6 +958,10 @@ struct LedgerRequest {
     token: String,
     kind: ObjectKind,
     id: String,
+    /// One of [`OCI_RUNTIMES`]. The sweep runs what the ledger names, outside the run's confinement,
+    /// so a run may name a runtime but never a path.
+    #[serde(default)]
+    runtime: String,
     #[serde(default)]
     required_volumes: Vec<String>,
     #[serde(default)]
@@ -1145,6 +1168,12 @@ async fn handle_ledger_conn(
                             req.kind
                         )),
                     }
+                } else if !OCI_RUNTIMES.contains(&req.runtime.as_str()) {
+                    LedgerResponse {
+                        ok: false,
+                        unlabelled: false,
+                        error: Some(format!("unknown container runtime {:?}", req.runtime)),
+                    }
                 } else {
                     let missing_vol = {
                         let vols = owned_volumes
@@ -1167,7 +1196,12 @@ async fn handle_ledger_conn(
                         let kind = req.kind;
                         let id = req.id;
                         let recorded = tokio::task::spawn_blocking(move || {
-                            Ledger::in_folder(&node_folder).record(kind, id, &owner)
+                            Ledger::in_folder(&node_folder).record_in_runtime(
+                                kind,
+                                id,
+                                &owner,
+                                Path::new(&req.runtime),
+                            )
                         })
                         .await;
                         match recorded {
@@ -1268,6 +1302,7 @@ fn send_ledger_ipc(endpoint: &str, req: &LedgerRequest) -> Result<(), OwnerError
 fn record_via_ipc(
     endpoint: &str,
     token: &str,
+    runtime: &Path,
     kind: ObjectKind,
     id: &str,
     required_volumes: &[String],
@@ -1276,6 +1311,11 @@ fn record_via_ipc(
         token: token.to_owned(),
         kind,
         id: id.to_owned(),
+        runtime: runtime
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned(),
         required_volumes: required_volumes.to_vec(),
         confirm_volume: false,
     };
@@ -1287,6 +1327,7 @@ fn confirm_volume_via_ipc(endpoint: &str, token: &str, id: &str) -> Result<(), O
         token: token.to_owned(),
         kind: ObjectKind::Volume,
         id: id.to_owned(),
+        runtime: String::new(),
         required_volumes: Vec::new(),
         confirm_volume: true,
     };
@@ -1541,6 +1582,7 @@ pub fn exec_oci_wrap(
     record_via_ipc(
         ledger_endpoint,
         ledger_token,
+        real_bin,
         kind,
         &id,
         &mounts.named_volumes,
@@ -2645,6 +2687,7 @@ mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-unowned",
                 &["scratch".to_owned()],
@@ -2664,7 +2707,14 @@ mod tests {
         let ep = endpoint.clone();
         let tok = token.clone();
         tokio::task::spawn_blocking(move || {
-            record_via_ipc(&ep, &tok, ObjectKind::Volume, "scratch", &[])
+            record_via_ipc(
+                &ep,
+                &tok,
+                Path::new("docker"),
+                ObjectKind::Volume,
+                "scratch",
+                &[],
+            )
         })
         .await
         .unwrap()
@@ -2677,6 +2727,7 @@ mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-unconfirmed",
                 &["scratch".to_owned()],
@@ -2702,6 +2753,7 @@ mod tests {
             record_via_ipc(
                 &ep,
                 &tok,
+                Path::new("docker"),
                 ObjectKind::Container,
                 "c-owned",
                 &["scratch".to_owned()],
