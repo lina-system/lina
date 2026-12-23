@@ -278,6 +278,43 @@ async fn the_import_adds_no_more_than_the_days_calls_have_left() {
 }
 
 #[tokio::test]
+async fn all_accounts_import_their_newest_messages_first_within_the_days_calls() {
+    let db = support::database("backfill_accounts");
+    // The account connected first has the older message of each pair.
+    let messages: Vec<Value> = (0..6)
+        .map(|n| {
+            let (channel, room) = if n % 2 == 0 {
+                ("kakao", "k")
+            } else {
+                ("slack", "s")
+            };
+            collected(channel, Some(OWN), room, &format!("{room}-{n}"), "mira", n)
+        })
+        .collect();
+    keep(&db, &spool("backfill_accounts", &messages));
+    connect(&db, "backfill_accounts_kakao", "kakao", "k", OWN);
+    connect(&db, "backfill_accounts_slack", "slack", "s", OWN);
+    let c = owner(&db).await;
+    batch!(
+        c,
+        "INSERT INTO memory.extraction_call_events (at) SELECT now() FROM generate_series(1, 1997)"
+    );
+    let said = backfill(&db);
+    ok! { said.contains("brought in 3 earlier messages; the rest waits"), "{said}" };
+    eq! { imported(&c).await, ["s-5", "k-4", "s-3"] };
+    // An account that has started and one that is behind go on in the same order.
+    batch!(
+        c,
+        "UPDATE channels.messages SET history_read = true WHERE NOT live;
+        DELETE FROM memory.extraction_call_events"
+    );
+    let said = backfill(&db);
+    ok! { said.contains("brought in 3 earlier messages; nothing older is left"), "{said}" };
+    eq! { imported(&c).await, ["s-5", "k-4", "s-3", "k-2", "s-1", "k-0"] };
+    ok! { backfill(&db).contains("brought in 0 earlier messages; nothing older is left") };
+}
+
+#[tokio::test]
 async fn a_room_the_owner_turns_out_to_have_written_in_pauses_the_import_and_waits_behind_live_messages()
  {
     let db = db_init("backfill_flip", &["a"]);
