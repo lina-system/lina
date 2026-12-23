@@ -38,7 +38,9 @@ export function formatCellNotice(cell: KernelCell, nextGeneration: number): stri
 	const lines = [`[${cell.id} ${ended}; ${kernel}]`];
 	if (cell.fresh) lines.unshift(`[${kernel} is new: nothing from an earlier generation is defined]`);
 	if (cell.reason !== undefined) {
-		lines.push(`[${kernel} ended with all its objects: ${cell.reason}. The next cell starts generation ${nextGeneration}]`);
+		lines.push(
+			`[${kernel} ended with all its objects: ${cell.reason}. The next cell starts generation ${nextGeneration}]`,
+		);
 	}
 	return lines.join("\n");
 }

@@ -579,7 +579,9 @@ export function sessionCommandEnv(session: ToolSession): Record<string, string> 
 }
 
 /** `sanitize`, then the host's values masked; `sanitize` itself when the host gave none to mask. */
-export function maskingHostValues(sanitize: ((text: string) => string) | undefined): ((text: string) => string) | undefined {
+export function maskingHostValues(
+	sanitize: ((text: string) => string) | undefined,
+): ((text: string) => string) | undefined {
 	const { values, mask } = hostCommandValues;
 	if (values.length === 0) return sanitize;
 	return text => values.reduce((masked, value) => masked.replaceAll(value, mask), sanitize?.(text) ?? text);

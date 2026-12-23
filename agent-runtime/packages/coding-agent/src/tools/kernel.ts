@@ -1,4 +1,9 @@
-import type { AgentTool, AgentToolContext, AgentToolResult, AgentToolUpdateCallback } from "@lina-agent-runtime/agent-core";
+import type {
+	AgentTool,
+	AgentToolContext,
+	AgentToolResult,
+	AgentToolUpdateCallback,
+} from "@lina-agent-runtime/agent-core";
 import { type } from "@lina-agent-runtime/schema";
 import { prompt } from "@lina-agent-runtime/utils";
 import { raceJobSettlement } from "../async";
@@ -26,12 +31,7 @@ import {
 } from "./output-meta";
 import { formatOutputNotice, type OutputMeta } from "./output-meta-format";
 import { owningSessionId } from "./session-id";
-import {
-	cfgKernelCpuSeconds,
-	cfgKernelDetachAfterMs,
-	cfgKernelMemoryMb,
-	cfgToolsMaxTimeout,
-} from "./settings";
+import { cfgKernelCpuSeconds, cfgKernelDetachAfterMs, cfgKernelMemoryMb, cfgToolsMaxTimeout } from "./settings";
 import { enforceInlineByteCap, OutputSink, outputSpill, saveOutputArtifact } from "./streaming-output";
 import { ToolAbortError, ToolError } from "./tool-errors";
 import { clampTimeout, TOOL_TIMEOUTS } from "./tool-timeouts";
@@ -63,7 +63,8 @@ function leftOff(session: ToolSession): { generations: Partial<Record<KernelLang
 	const generations: Partial<Record<KernelLanguage, number>> = {};
 	let cells = 0;
 	for (const entry of session.sessionManager?.getBranch() ?? []) {
-		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "kernel") continue;
+		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "kernel")
+			continue;
 		const details = entry.message.details as KernelToolDetails | undefined;
 		if (!details?.generations) continue;
 		Object.assign(generations, details.generations);
@@ -143,7 +144,10 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 			case "restart": {
 				const language = this.#language(input.language);
 				const generation = await this.#kernels.restart(language);
-				return this.#answer([`[${language} is at generation ${generation}: the next cell starts it, with nothing defined]`], []);
+				return this.#answer(
+					[`[${language} is at generation ${generation}: the next cell starts it, with nothing defined]`],
+					[],
+				);
 			}
 			case "status":
 				return this.#status();
@@ -159,7 +163,9 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 		const cell = this.#kernels.cells.find(known => known.id === id);
 		if (cell) return cell;
 		throw new ToolError(
-			id === undefined ? "Name the `cell` by its id." : `No cell ${id} in this process of the session. \`status\` lists the cells.`,
+			id === undefined
+				? "Name the `cell` by its id."
+				: `No cell ${id} in this process of the session. \`status\` lists the cells.`,
 		);
 	}
 
@@ -176,7 +182,13 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 		});
 		const timeout = clampTimeout("kernel", input.timeout, cfgToolsMaxTimeout.get(settings));
 		// The place in line is taken before the first await, so cells of one message keep their order.
-		const cell = this.#kernels.submit(language, input.code, timeout * 1000, sink, earlierCalls(ctx, signal, OBSERVED_BY.exec));
+		const cell = this.#kernels.submit(
+			language,
+			input.code,
+			timeout * 1000,
+			sink,
+			earlierCalls(ctx, signal, OBSERVED_BY.exec),
+		);
 		const waited = await this.#settlement([cell], signal, ctx);
 		if (waited === "aborted") {
 			await this.#kernels.cancel(cell);
@@ -288,7 +300,8 @@ export class KernelTool implements AgentTool<typeof kernelSchema, KernelToolDeta
 	#status(): AgentToolResult<KernelToolDetails> {
 		const kernels = this.#kernels;
 		const lines = (["python", "javascript"] as const).map(
-			language => `${language}: generation ${kernels.generation(language)}, ${kernels.running(language) ? "running" : "not started"}`,
+			language =>
+				`${language}: generation ${kernels.generation(language)}, ${kernels.running(language) ? "running" : "not started"}`,
 		);
 		for (const cell of kernels.cells) {
 			lines.push(`${cell.id}: ${cell.execution}, ${cell.delivery}, ${cell.language} generation ${cell.generation}`);
