@@ -699,15 +699,33 @@ async fn reopen(
         .shared(async |tx| {
             // Reopening takes the answer back, and with it an approval that was not used yet.
             let told = goals::todo_went(tx, TodoId(id)).await?;
-            if told.as_ref().is_some_and(is_approval) && device.is_none() {
+            let act = match &told {
+                Some(told) => {
+                    let key = told.once_key.as_deref().and_then(Key::parse);
+                    crate::store::within(tx, &told.keeper, async || {
+                        chat::tool_calls::named_act(tx, key.as_ref()).await
+                    })
+                    .await?
+                }
+                None => None,
+            };
+            if (act.is_some() || told.as_ref().is_some_and(is_approval)) && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
-                    "Only an owner device can reopen an approval request.",
+                    "Only an owner device can reopen an approval request or a question that lets an act run.",
                 )));
             }
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
-                Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
+                Reopened::Open => {
+                    if let (Some(told), Some((conversation, act))) = (&told, &act) {
+                        crate::store::within(tx, &told.keeper, async || {
+                            grant::act_reopened(tx, *conversation, act).await
+                        })
+                        .await?;
+                    }
+                    Ok(load_item(tx, id, app.hold).await?)
+                }
                 Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
                     Err(Refusal::conflict(
                         "goal_not_reopenable",
@@ -1223,18 +1241,8 @@ async fn answer_todo(
                     }
                 }
                 let native = Some(reply);
-                let act = match &key {
-                    Some(Key::Question {
-                        kind: crate::permissions::ask::todo::Kind::Clarify,
-                        conversation,
-                        content_version,
-                        secret: None,
-                    }) => chat::tool_calls::act_json(tx, *conversation, content_version)
-                        .await?
-                        .and_then(|v| serde_json::from_value(v).ok()),
-                    _ => None,
-                };
-                grant::grant_act(tx, keeper, key.as_ref(), &told.answer, act, device.is_some()).await?;
+                let act = chat::tool_calls::named_act(tx, key.as_ref()).await?;
+                grant::grant_act(tx, keeper, &told.answer, act, device.is_some()).await?;
                 let Some(row) = &row else { continue };
                 let conversation = match &key {
                     Some(Key::Question { conversation, .. }) => *conversation,

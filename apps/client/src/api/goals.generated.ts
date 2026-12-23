@@ -374,7 +374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Opens an ended to-do again and takes its answer back. Reopening an approval card also takes back an approval that was not used yet, so only an owner device may do it (403 not_owner_device). */
+        /** @description Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device). */
         post: operations["reopenItem"];
         delete?: never;
         options?: never;

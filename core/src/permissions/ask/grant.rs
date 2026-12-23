@@ -391,22 +391,30 @@ pub async fn interrupted(
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
-    key: Option<&Key>,
     answer: &str,
-    act: Option<Act>,
+    act: Option<(Uuid, Act)>,
     owner_device: bool,
 ) -> Result<(), StoreError> {
     if owner_device
-        && let Some(Key::Question {
-            kind: Kind::Clarify,
-            conversation,
-            secret: None,
-            ..
-        }) = key
-        && let Some(act) = act
+        && let Some((conversation, act)) = act
         && act.approves(answer)
     {
-        grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
+        grant(tx, agent, conversation, &act.key, &act.what, None).await?;
     }
+    Ok(())
+}
+
+/// Takes back what a yes granted, when its question is asked again before the act ran.
+pub(crate) async fn act_reopened(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    act: &Act,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+         WHERE conversation_id=$1 AND content_version=$2 AND used_at IS NULL AND revoked_at IS NULL",
+        &[&conversation, &act.key],
+    )
+    .await?;
     Ok(())
 }

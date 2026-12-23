@@ -121,7 +121,7 @@ paths:
   /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
-      description: 'Opens an ended to-do again and takes its answer back. Reopening an approval card also takes back an approval that was not used yet, so only an owner device may do it (403 not_owner_device).'
+      description: 'Opens an ended to-do again and takes its answer back. Reopening an approval card, or a question that names an act, also takes back a yes that was not used yet, so only an owner device may do it (403 not_owner_device).'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/undo:
