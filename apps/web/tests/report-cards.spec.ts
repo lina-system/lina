@@ -12,7 +12,8 @@ import { serveCore, withToken } from "./helpers";
  * takes any number at once: `together` is the most requests that waited at the same time. A step ends after QUIET_MS
  * without a request, long enough for the second round of reads that follows the first; `settledMs` leaves that wait out.
  * A plain reconnect missed no event. The core asks for a resync only when it cannot replay what was missed: after a
- * restart, for a cursor it does not know or past 500 events (docs/core/events.md).
+ * restart, for a cursor it does not know or past 500 events (docs/core/events.md). `openedMs` runs inside the page, from
+ * the click or the start of a direct link to the report's first line in the window; a phone's report is still sliding in.
  * LINA_REPORT_CARDS=1 runs it, after `npm run build`.
  */
 test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
@@ -64,17 +65,25 @@ async function conversation(page: Page, cards: number) {
   return { begin, step, drop: (thenResync: boolean) => { resync = thenResync; return socket!.close(); }, sockets: () => opened, newest: idOf(cards - 1) };
 }
 
-/** Page time, from the start of the navigation, when a message with words first stood in the window. */
-async function watchFirstMessage(page: Page): Promise<void> {
+/** Page times, from the start of the navigation: the last click, and when a message and a report with words first stood in the window. */
+interface Times { clicked?: number; firstMessage?: number; reportShown?: number; }
+async function watchTimes(page: Page): Promise<void> {
   await page.addInitScript(() => {
-    const seen = () => {
-      const shown = [...document.querySelectorAll<HTMLElement>("[data-testid=talk-reply]")].some((el) => { const box = el.getBoundingClientRect(); return el.innerText.trim() && box.bottom > 0 && box.top < innerHeight; });
-      if (shown) (window as unknown as { firstMessage: number }).firstMessage = performance.now(); else requestAnimationFrame(seen);
+    const times = window as unknown as Times;
+    addEventListener("click", (event) => { times.clicked = event.timeStamp; }, true);
+    const watch = (key: "firstMessage" | "reportShown", selector: string) => {
+      const seen = () => {
+        const shown = [...document.querySelectorAll<HTMLElement>(selector)].some((el) => { const box = el.getBoundingClientRect(); return el.innerText.trim() && box.bottom > 0 && box.top < innerHeight && box.right > 0 && box.left < innerWidth; });
+        if (shown) times[key] = performance.now(); else requestAnimationFrame(seen);
+      };
+      requestAnimationFrame(seen);
     };
-    requestAnimationFrame(seen);
+    watch("firstMessage", "[data-testid=talk-reply]");
+    watch("reportShown", "[data-testid=report] [data-testid=report-lead]");
   });
 }
-const firstMessage = async (page: Page) => Math.round(await (await page.waitForFunction(() => (window as unknown as { firstMessage?: number }).firstMessage, null, { timeout: 60_000 })).jsonValue() as number);
+const firstMessage = async (page: Page) => Math.round(await (await page.waitForFunction(() => (window as unknown as Times).firstMessage, null, { timeout: 60_000 })).jsonValue() as number);
+const reportOpened = async (page: Page) => Math.round(await (await page.waitForFunction(() => { const { clicked = 0, reportShown } = window as unknown as Times; return reportShown && reportShown - clicked; }, null, { timeout: 60_000 })).jsonValue() as number);
 
 for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
   test(`${cards} report cards at ${width} px`, async ({ browser }, info) => {
@@ -86,10 +95,10 @@ for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
         const context = await browser.newContext({ baseURL: info.project.use.baseURL, locale: "ko-KR", serviceWorkers: "block", viewport: { width, height: width < 900 ? 844 : 800 } });
         const page = await context.newPage(), core = await conversation(page, cards);
         await withToken(page, "kept");
-        await watchFirstMessage(page);
-        return { context, page, core, report: page.getByTestId("report").getByTestId("report-lead") };
+        await watchTimes(page);
+        return { context, page, core };
       };
-      const { context, page, core, report } = await visit();
+      const { context, page, core } = await visit();
 
       let from = core.begin();
       await page.goto("/app/#/talk/ag-1");
@@ -106,20 +115,17 @@ for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
 
       from = core.begin();
       await page.reload();
-      const again = await firstMessage(page), clicked = Date.now();
+      const again = await firstMessage(page);
       await page.locator(`[data-testid=report-card][data-report="${core.newest}"]`).click();
-      await expect(report).toBeVisible();
-      const openedMs = Date.now() - clicked;
-      record("reload, then open the newest report at once", { firstMessageMs: again, openedMs, ...(await core.step(from)) });
+      record("reload, then open the newest report at once", { firstMessageMs: again, openedMs: await reportOpened(page), ...(await core.step(from)) });
 
-      const direct = async (step: string, { page, core, report }: Pick<Awaited<ReturnType<typeof visit>>, "page" | "core" | "report">) => {
+      const direct = async (step: string, { page, core }: Pick<Awaited<ReturnType<typeof visit>>, "page" | "core">) => {
         const from = core.begin();
         await page.goto(`/app/#/reports/${core.newest}`);
-        await expect(report).toBeVisible();
-        record(step, { openedMs: Math.round(await page.evaluate(() => performance.now())), ...(await core.step(from, core.newest)) });
+        record(step, { openedMs: await reportOpened(page), ...(await core.step(from, core.newest)) });
       };
       await page.goto("about:blank");
-      await direct("direct link after a visit", { page, core, report });
+      await direct("direct link after a visit that opened this report", { page, core });
       await context.close();
       const fresh = await visit();
       await direct("direct link, first visit", fresh);
