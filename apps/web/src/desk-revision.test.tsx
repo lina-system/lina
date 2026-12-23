@@ -1,5 +1,8 @@
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { Store } from "../../client/src/data/store";
+import type { DeskTree } from "../../client/src/api/client";
+import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
 import { href, parse } from "./router";
 import { openApp, openGoalTab } from "./test/helpers";
@@ -62,4 +65,42 @@ test("a result card names its version and a newer one, and opens the version its
   const saved = await source.deskVersions!.save({ repo: "inbox", path: "G1/changes.md" }, new Blob(["# 변경 목록\n\n- 검색 속도 개선\n"]), { kind: "edit", etag: (await commits(source, { repo: "inbox", path: "G1/changes.md" }))[0] });
   expect(saved.ok).toBe(true);
   expect((await commits(source, { repo: "inbox", path: "G1/changes.md" }))).toHaveLength(3);
+});
+
+test("a version the reader may no longer open shows no content and never the current file", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), [, , first] = await commits(source), refused = vi.spyOn(Store.prototype, "credentialRefused");
+  const reads = vi.spyOn(source, "deskFile").mockResolvedValue({ ok: false, status: 403 });
+  const app = await openApp(address(first), { source });
+  await waitFor(() => expect(refused).toHaveBeenCalled());
+  await waitFor(() => expect(app.container.textContent).not.toContain("불러오는 중"));
+  expect(app.container.textContent).not.toMatch(/vocal|LINA/);
+  expect(reads.mock.calls).toEqual([[take.repo, take.path, first]]);
+  refused.mockRestore();
+});
+
+test("a result card in chat names its version and a newer one, and opens the version its run delivered", async () => {
+  const source = new SyntheticSource({ deskVersions: true, cards: true }), file = { repo: "inbox", path: "G9/changes.md" };
+  const versions = new SyntheticVersions({ "inbox/G9/changes.md": ["delivered text", "newer text"] }, () => Math.floor(Date.now() / 1000));
+  const task = source.scene.rows.find((row) => row.id === "k-204");
+  if (task?.kind !== "task") throw new Error("the fixture task is missing");
+  task.task.runs[0].artifacts = ["changes.md"];
+  const { run } = task.task.runs[0], delivered = versions.first(file.repo, file.path)!.commit, read = source.read.bind(source);
+  Object.assign(source, { deskVersions: versions });
+  source.read = (async (name, id) => {
+    const answer = await read(name, id);
+    if (name !== "desk" || answer.kind !== "data") return answer;
+    const tree = structuredClone(answer.data) as DeskTree;
+    tree.inbox.entries.push({ ...tree.inbox.entries.find((entry) => entry.kind === "file")!, path: file.path });
+    return { ...answer, data: tree };
+  }) as SyntheticSource["read"];
+  source.deskLookup = async (repo, path) => ({ kind: "data", at: 1, data: { repo, path, goals: ["G9"], tasks: [task.id], runs: [run], artifacts: [{ repo, path, goal: "G9", task: task.id, run, kind: "final", commit: delivered }] } });
+  source.runFile = async () => { const blob = new Blob(["delivered text"], { type: "text/markdown" }); return { ok: true, kind: "bytes", size: blob.size, blob }; };
+  const app = await openApp("#/talk/ag-1", { source, wide: false });
+  const card = () => app.container.querySelector<HTMLButtonElement>("[data-testid=item-card][data-item=G9] .item-card-file")!;
+  await waitFor(() => expect(card().textContent).toMatch(/changes\.md.*v1.*새 버전 있음/));
+  fireEvent.click(card());
+  const opened = within(await app.findByTestId("screen-file"));
+  expect((await opened.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
+  await opened.findByText("delivered text");
+  expect(opened.queryByText("newer text")).toBeNull();
 });
