@@ -166,6 +166,9 @@ struct TypedTextTracker {
         let open = keys > 0 ? max(marked.count, content.composition == .unknown ? 1 : 0) : 0
         let removed = max(0, old.count - shared.prefix - shared.suffix - open)
         let inserted = max(0, new.count - shared.prefix - shared.suffix - open)
+        // Arrow keys can lead to another document. However many there were, they vouch for no text that
+        // has nothing in common with this one.
+        if removed > 0, !new.isEmpty, shared.prefix + shared.suffix == 0 { return false }
         return removed + inserted <= keys || (removed == 0 && keys > 0 && inserted <= keys + 1)
     }
 

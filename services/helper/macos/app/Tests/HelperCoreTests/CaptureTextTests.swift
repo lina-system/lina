@@ -549,6 +549,142 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testLeavingByAShortcutOrClickDoesNotVouchForTextThatIsBeingErased() throws {
+        let shortcut: (CaptureRig) -> Void = { $0.tap.post(.keyDown, flags: .maskCommand); $0.settle() }
+        let click: (CaptureRig) -> Void = { $0.tap.post(.leftMouseDown); $0.settle() }
+        let key: (CaptureRig) -> Void = { $0.tap.post(.keyDown); $0.settle() }
+        let returnKey: (CaptureRig) -> Void = { $0.tap.post(.keyDown, isReturn: true); $0.settle() }
+        typealias Case = (name: String, erase: (CaptureRig, FakeField) -> Void)
+        let cases: [Case] = [
+            ("select by shortcut, Delete", { rig, _ in shortcut(rig); key(rig) }),
+            ("select by click, Delete", { rig, _ in click(rig); key(rig) }),
+            ("cut, Return", { rig, _ in shortcut(rig); returnKey(rig) }),
+            ("cut, Return, a tick", { rig, _ in shortcut(rig); returnKey(rig); rig.advance(0.6) }),
+            ("Delete, text of the app", { rig, field in key(rig); rig.set(field, "hunter2 and a completion") }),
+            ("cut, Return, text of the app", { rig, field in
+                shortcut(rig); returnKey(rig)
+                rig.set(field, "hunter2 and a completion")
+            }),
+        ]
+        let leaves: [(name: String, press: (CaptureRig) -> Void)] = [
+            ("shortcut", shortcut), ("click", click), ("shortcuts in a row", { shortcut($0); shortcut($0); click($0); shortcut($0) }),
+        ]
+        for item in cases {
+            for leave in leaves {
+                let field = FakeField(1), name = "\(item.name), left by \(leave.name)"
+                let rig = try CaptureRig(home: makeTempDir(), field: field)
+                rig.type("hunter2", in: field)
+                item.erase(rig, field)
+                leave.press(rig)
+                // The app has not deleted it yet.
+                rig.switchTo(browser)
+                XCTAssertEqual(rig.texts, [], name)
+                XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]), name)
+            }
+        }
+    }
+
+    func testAnOrdinaryTextLeftByAShortcutOrClickIsRecordedWhole() throws {
+        for clicks in [false, true] {
+            for times in 1...3 {
+                let field = FakeField(1), name = "click: \(clicks), \(times) times"
+                let rig = try CaptureRig(home: makeTempDir(), field: field)
+                rig.type("on my wa", in: field)
+                // The last letter shows, but its notification has not come.
+                rig.tap.post(.keyDown); rig.settle()
+                field.state.withLock { $0.content?.value = "on my way" }
+                for _ in 0..<times {
+                    if clicks { rig.tap.post(.leftMouseDown) } else { rig.tap.post(.keyDown, flags: .maskCommand) }
+                    rig.settle()
+                }
+                rig.switchTo(browser)
+                XCTAssertEqual(rig.texts, ["on my way"], name)
+                XCTAssertEqual(rig.service.status()["dropped"], .object([:]), name)
+            }
+        }
+    }
+
+    func testALetterAfterAClickStaysInDoubtThroughAShortcutAndANewTitle() throws {
+        for shortcuts in 1...3 {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Alice") }
+            rig.tap.post(.leftMouseDown); rig.settle()
+            // The empty field already belongs to the group, whose title comes later.
+            rig.type("s", in: field)
+            for _ in 0..<shortcuts { rig.tap.post(.keyDown, flags: .maskCommand); rig.settle() }
+            rig.rename(field, "Alice, Bob")
+            rig.type("ecret plan", in: field)
+            rig.advance(2)
+            XCTAssertEqual(rig.texts, ["ecret plan"], "\(shortcuts)")
+            XCTAssertEqual(typedTitles(rig), [.known("Alice, Bob")], "\(shortcuts)")
+        }
+
+        // The title of the click is still to come after another one has ended the burst.
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Alice") }
+        rig.tap.post(.leftMouseDown); rig.settle()
+        rig.type("s", in: field)
+        rig.rename(field, "Bob")
+        rig.type("ecret", in: field)
+        rig.rename(field, "Bob, Carol")
+        rig.type(" plan", in: field)
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, [" plan"])
+        XCTAssertEqual(typedTitles(rig), [.known("Bob, Carol")])
+    }
+
+    func testAPauseDoesNotEndTheBurstRightAfterAShortcutOrClick() throws {
+        for (erases, texts) in [(true, []), (false, ["hunter2"])] {
+            for wait in [1.7, 1.95] {
+                for clicks in [false, true] {
+                    let field = FakeField(1), name = "erased: \(erases), \(wait) s, click: \(clicks)"
+                    let rig = try CaptureRig(home: makeTempDir(), field: field)
+                    rig.type("hunter2", in: field)
+                    rig.elapse(wait)
+                    if clicks { rig.tap.post(.leftMouseDown) } else { rig.tap.post(.keyDown, flags: .maskCommand) }
+                    rig.settle()
+                    // The pause is over before the app shows a cut.
+                    rig.advance(2.01 - wait)
+                    if erases { rig.set(field, "") }
+                    rig.advance(0.5)
+                    XCTAssertEqual(rig.texts, texts, name)
+                    XCTAssertEqual(rig.service.status()["dropped"], .object([:]), name)
+                }
+            }
+        }
+    }
+
+    func testArrowKeysDoNotVouchForTheTextOfAnotherDocument() throws {
+        for order in ["title first", "text first", "together"] {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "Alice") }
+            rig.type("ok", in: field)
+            for _ in 0..<5 { rig.tap.post(.keyDown); rig.settle() }
+            if order == "title first" { rig.rename(field, "Alice, Bob"); rig.change(.focus) }
+            if order == "text first" { rig.set(field, "yo") }
+            rig.elapse(0.1)
+            rig.rename(field, "Alice, Bob")
+            rig.set(field, "yo")
+            rig.type(" secret", in: field)
+            rig.advance(2)
+            XCTAssertEqual(rig.texts, [" secret"], order)
+            XCTAssertEqual(typedTitles(rig), [.known("Alice, Bob")], order)
+            XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]), order)
+        }
+        // Letters corrected between two looks are an edit, also when the title says "Edited" with them.
+        for title in ["notes.txt", "notes.txt - Edited"] {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field)
+            rig.type("teh", in: field)
+            for _ in 0..<4 { rig.tap.post(.keyDown); rig.settle() }
+            rig.rename(field, title)
+            rig.set(field, "the")
+            rig.type(" plan", in: field)
+            rig.advance(2)
+            XCTAssertEqual(rig.texts, ["the plan"], title)
+        }
+    }
+
     func testAnExcludedTitleDropsTheBurstThatWentOnUnderIt() throws {
         let field = FakeField(1)
         let rig = try CaptureRig(home: makeTempDir(), field: field) {

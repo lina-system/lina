@@ -70,8 +70,9 @@ public final class CaptureService: @unchecked Sendable {
         /// Input besides the pending keys that may still change or empty the field.
         enum Doubt: Equatable {
             case none
-            /// A shortcut or click. Until the next letter, no change of the field was typed.
-            case other(Date)
+            /// A shortcut or click. Until the next letter, no change of the field was typed. `isBehind` when
+            /// input before it was still in doubt, which one more shortcut or click does not settle.
+            case other(Date, isBehind: Bool)
             /// The same with a letter after it. The letter was typed, but nobody knows into what.
             case typedAfter(Date)
             /// Keys that were given up before the field had answered them.
@@ -79,7 +80,7 @@ public final class CaptureService: @unchecked Sendable {
             var since: Date? {
                 switch self {
                 case .none: return nil
-                case .other(let at), .typedAfter(let at), .skipped(let at): return at
+                case .other(let at, _), .typedAfter(let at), .skipped(let at): return at
                 }
             }
         }
@@ -113,10 +114,23 @@ public final class CaptureService: @unchecked Sendable {
         var isUnsettled: Bool {
             doubt != .none || keys.count > (returned ? 1 : 0)
         }
-        /// The doubt that remains when the pending keys are given up now.
-        func doubtWithoutKeys(_ now: Date) -> Doubt {
-            if case .other = doubt { return doubt }
-            return isUnsettled ? .skipped(keys.last?.at ?? doubt.since ?? now) : .none
+        /// Whether input may be erasing the text although it still shows. Only a shortcut or click with
+        /// nothing in doubt before it and nothing after it is trusted, because leaving by one looks the same.
+        var mayBeErasing: Bool {
+            switch doubt {
+            case .none: return false
+            case .other(_, let isBehind): return isBehind || !keys.isEmpty
+            case .typedAfter, .skipped: return true
+            }
+        }
+        /// The doubt that remains when the pending keys are given up now. It is never a weaker one.
+        var doubtWithoutKeys: Doubt {
+            guard isUnsettled, let since = [doubt.since, keys.last?.at].compactMap({ $0 }).max() else { return .none }
+            switch doubt {
+            case .other: return .other(since, isBehind: mayBeErasing)
+            case .typedAfter: return .typedAfter(since)
+            case .none, .skipped: return .skipped(since)
+            }
         }
         func isRecent(_ half: Date, _ now: Date) -> Bool { now.timeIntervalSince(half) < CaptureService.burstPause }
         /// Notes one half of a move. The text is whole again if the other half is not recent.
@@ -407,10 +421,13 @@ public final class CaptureService: @unchecked Sendable {
     /// Whether a new title over the same text ends the burst. It may not cut a number in two, which the
     /// mask could not recognize then, nor cut again and again. With input in doubt the burst is dropped
     /// and not cut, so neither counts then. A letter typed since a shortcut or click may belong to
-    /// either document, whatever the title says.
+    /// either document, whatever the title says and whatever shortcut or click came after it.
     private func splits(_ title: CaptureTitle, _ current: Live, _ content: FieldContent) -> Bool {
         guard title != current.title else { return false }
-        if case .typedAfter = current.doubt { return true }
+        switch current.doubt {
+        case .typedAfter, .other(_, isBehind: true): return true
+        default: break
+        }
         return title.isAnotherDocument(after: current.shown, text: content.value)
             && (current.doubt != .none || (!current.tracker.endsInNumber
                 && environment.now().timeIntervalSince(lastSplit) >= Self.burstPause))
@@ -450,7 +467,7 @@ public final class CaptureService: @unchecked Sendable {
                     endBurst(readAgain: false, isMixed: moved && !first && !current.isWhole)
                     dropLive()
                     attachField()
-                    live?.doubt = current.doubtWithoutKeys(now)
+                    live?.doubt = current.doubtWithoutKeys
                     return false
                 }
             }
@@ -481,7 +498,7 @@ public final class CaptureService: @unchecked Sendable {
             } else if change.keys == nil, change.committed {
                 // The app wrote this, so these keys vouch for nothing that follows either. What they
                 // do may still be to come.
-                current.doubt = current.doubtWithoutKeys(now)
+                current.doubt = current.doubtWithoutKeys
                 current.keys = []
             }
             live = current
@@ -518,6 +535,8 @@ public final class CaptureService: @unchecked Sendable {
         // report composition be trusted to hold finished text.
         if !leaving {
             if current.composition != .none || !readAgain { return }
+            // A cut late in the pause may not show yet. The next tick looks again.
+            if let since = current.doubt.since, environment.now().timeIntervalSince(since) < Self.tickInterval { return }
             // The text has stood for a whole pause since the last key.
             if current.keys.isEmpty { live?.doubt = .none }
         }
@@ -529,11 +548,7 @@ public final class CaptureService: @unchecked Sendable {
     /// two documents (`isMixed`) is dropped as well. Only typed text that had been seen is counted.
     private func endBurst(readAgain: Bool, isMixed: Bool = false) {
         guard var current = live, current.isOpen else { return }
-        // Input in doubt may be erasing the text although it still shows. Only a shortcut or click with
-        // nothing after it is trusted, because leaving by one looks the same.
-        var mayBeErasing = current.doubt != .none
-        if case .other = current.doubt, current.keys.isEmpty { mayBeErasing = false }
-        if isMixed || mayBeErasing || (!readAgain && (current.composition == .unknown || current.isUnsettled)) {
+        if isMixed || current.mayBeErasing || (!readAgain && (current.composition == .unknown || current.isUnsettled)) {
             if current.burst != nil { count("text_unverified") }
             return
         }
@@ -559,9 +574,11 @@ public final class CaptureService: @unchecked Sendable {
         case .otherInput(let field):
             guard live?.source.id == field else { return }
             // Settle the keys before it: the last letter before a switch by shortcut was still typed.
-            // The doubt stands for a key without an answer as well.
-            if live?.keys.isEmpty == false, syncField() { live?.keys = [] }
-            live?.doubt = .other(at)
+            // The doubt stands for a key without an answer as well, and keeps what was in doubt before.
+            let isRead = live?.keys.isEmpty == false && syncField()
+            let isBehind = live?.mayBeErasing == true
+            if isRead { live?.keys = [] }
+            live?.doubt = .other(at, isBehind: isBehind)
         case .click(let point, let window):
             // Around a lease that came and went, it may be LINA's own click.
             guard state(of: .clicks) == .on, environment.leases() == leases, let app = desk.app(at: point, window: window),
@@ -583,7 +600,7 @@ public final class CaptureService: @unchecked Sendable {
         if isOther || current.returned { syncField() } else { followTitle() }
         guard live?.source.id == field else { return }
         // The letter is typed, but the shortcut or click may still show, and use up this key.
-        if case .other(let since) = live?.doubt { live?.doubt = .typedAfter(since) }
+        if case .other(let since, _) = live?.doubt { live?.doubt = .typedAfter(since) }
         live?.press(isReturn: false, at: at)
     }
 
@@ -612,6 +629,7 @@ public final class CaptureService: @unchecked Sendable {
         if current.returned, current.isUnsettled, current.tracker.hasText {
             // A field that empties after this Return was sent or erased, and no time tells which.
             if current.doubt == .none { current.doubt = .skipped(before) }
+            if case .other(let at, _) = current.doubt { current.doubt = .other(at, isBehind: current.mayBeErasing) }
             current.keys.removeAll { $0.at <= before }
         } else {
             current.keys.removeAll { $0.at <= before }
