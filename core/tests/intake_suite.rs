@@ -1549,6 +1549,169 @@ async fn intake_pinned_task_claims_immediately_on_only_node_with_required_tool()
 }
 
 #[tokio::test]
+async fn intake_pin_to_a_node_without_new_work_holds_only_a_started_run() {
+    let db = support::database(&support::store_name());
+    let store = setup_agents(&db, &["alpha"]).await;
+
+    let node_small = uuid::Uuid::new_v4();
+    let node_large = uuid::Uuid::new_v4();
+    store
+        .shared(async |tx| {
+            tx.execute(
+                "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts, tools)
+                 VALUES ($1, 'slot-small', 'alpha', 'tok-small', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}, \"claude\": {}}'::jsonb),
+                        ($2, 'slot-large', 'alpha', 'tok-large', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb, '{\"codex\": {}, \"claude\": {}}'::jsonb)",
+                &[&node_small, &node_large],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let mut config = IntakeConfig::default();
+    config
+        .accept_mode
+        .insert("outside".into(), AcceptMode::Auto);
+    config.outside_rules.push(OutsideRule {
+        name: "tool-ci".into(),
+        version: "v1".into(),
+        channel: Some("ci".into()),
+        sender: Some("ci@example.com".into()),
+        contains: Some("rust".into()),
+        route: Route::NewGoal,
+        strength: GroundStrength::Explicit,
+        kind: Some("code".into()),
+        size: Some(WorkSize::M),
+        enabled: true,
+    });
+
+    let req = IntakeRequest {
+        request_key: "intake-behind-1".into(),
+        agent: "alpha".into(),
+        source: Source::Outside,
+        sender: "ci@example.com".into(),
+        text: String::new(),
+        outside: Some(OutsideNotice {
+            who: "ci@example.com".into(),
+            when: "2026-12-15T00:00:00Z".into(),
+            what: "Fix rust build requiring claude".into(),
+            source_id: "ci-behind-1".into(),
+            channel: Some("ci".into()),
+            thread_key: Some("thread-behind-1".into()),
+            is_bot: false,
+        }),
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    let dec = intake::receive(&store, &req, &config).await.unwrap();
+    assert_eq!(dec.route, Route::NewGoal);
+    assert_eq!(dec.placement.as_deref(), Some("slot:slot-small"));
+    let goal_id = GoalId(dec.target_id.expect("new goal should have target_id"));
+
+    let (task_id, run_id) = store
+        .shared(async |tx| {
+            let added = goals::plan_change(
+                tx,
+                goal_id,
+                &[NewTask {
+                    title: "Run claude audit".into(),
+                    purpose: "Inspect rust build with claude".into(),
+                    done_when: "Audit finishes".into(),
+                    kind: TaskKind::Code {
+                        repo: "lina".into(),
+                        base: None,
+                    },
+                    brief: "Run the rust audit with claude.".into(),
+                    skills: Vec::new(),
+                    tool: Some("claude".into()),
+                    after: Vec::new(),
+                    needs: TaskNeeds::default(),
+                    secrets: Vec::new(),
+                    proof: Vec::new(),
+                    outward: Vec::new(),
+                }],
+                &[],
+            )
+            .await?;
+            let task_id = added[0];
+            let run_id = goals::run_queue(
+                tx,
+                task_id,
+                NewRun {
+                    brief: "Run the rust audit with claude.",
+                    started_by: StartedBy::Plan,
+                    tool: Some("claude"),
+                },
+            )
+            .await?
+            .expect("planned task should queue a run");
+            Ok((task_id, run_id))
+        })
+        .await
+        .unwrap();
+
+    let run_pin: Option<uuid::Uuid> = store
+        .shared(async |tx| {
+            Ok(tx
+                .query_one("SELECT pin FROM goals.runs WHERE run_id = $1", &[&run_id.0])
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+    assert_eq!(run_pin, Some(node_small));
+
+    // An upgrade of the core leaves the preferred node one release behind.
+    let lease = Duration::from_secs(600);
+    let item = store
+        .shared(async |tx| {
+            let behind = "UPDATE public.nodes SET facts = facts || '{\"no_new_work\": true}' WHERE node_id = $1";
+            assert_eq!(tx.execute(behind, &[&node_small]).await?, 1);
+            goals::item(tx, task_id.0, lease).await
+        })
+        .await
+        .unwrap()
+        .expect("task item should exist");
+    assert_eq!(
+        serde_json::to_value(&item).unwrap()["task"]["runs"][0]["no_node"],
+        serde_json::json!(false),
+        "the current node can take the run"
+    );
+
+    let tools = ["claude".to_owned()];
+    store
+        .shared(async |tx| {
+            tx.batch_execute("SAVEPOINT queued").await?;
+            let claimed =
+                goals::run_claim(tx, MachineId(node_large), &tools, &[], lease).await?;
+            assert_eq!(
+                claimed.map(|c| c.run),
+                Some(run_id),
+                "the current node must claim without waiting for the pin hold"
+            );
+            tx.batch_execute("ROLLBACK TO queued").await?;
+
+            // Started on the version of the claiming node, so only the pin can keep the run from it.
+            let started = "UPDATE goals.runs SET started_runtime = jsonb_build_object('node', $2::text) WHERE run_id = $1";
+            assert_eq!(tx.execute(started, &[&run_id.0, &lina_core::VERSION]).await?, 1);
+            let held = goals::run_claim(tx, MachineId(node_large), &tools, &[], lease).await?;
+            assert!(held.is_none(), "a started run must keep its pin");
+            let unpinned = "UPDATE goals.runs SET pin = NULL WHERE run_id = $1";
+            assert_eq!(tx.execute(unpinned, &[&run_id.0]).await?, 1);
+            let claimed =
+                goals::run_claim(tx, MachineId(node_large), &tools, &[], lease).await?;
+            assert_eq!(claimed.map(|c| c.run), Some(run_id));
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn intake_pinned_task_claims_immediately_on_only_node_with_required_os() {
     let db = support::database(&support::store_name());
     let store = setup_agents(&db, &["alpha"]).await;
