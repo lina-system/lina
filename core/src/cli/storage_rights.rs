@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 
+use super::storage_tool::{ident, literal};
 use crate::Error;
 
 #[derive(Debug, PartialEq, Deserialize, Serialize)]
@@ -23,11 +24,32 @@ pub struct Rights {
     pub roles: Vec<Role>,
     /// One line for each owner, grant and rule, as [`HELD`] words it.
     pub held: Vec<String>,
+    owner: String,
+    grants: Vec<Grant>,
+    settings: Vec<Setting>,
+}
+
+/// One grant on the database itself, which its dump does not restore under another name.
+#[derive(Deserialize, Serialize)]
+struct Grant {
+    /// `None` for everybody.
+    to: Option<String>,
+    privilege: String,
+    grantable: bool,
+}
+
+/// A default setting of a role, of the database or of a role in the database.
+#[derive(Deserialize, Serialize)]
+struct Setting {
+    role: Option<String>,
+    in_database: bool,
+    name: String,
+    value: String,
 }
 
 /// Objects, their owner and grants, with the built-in grants of an object that names none spelled out. What an
 /// extension brings is the extension's own.
-const OBJECTS: &str = "WITH objects AS (
+const OBJECTS: &str = "WITH RECURSIVE objects AS (
         SELECT 'schema ' || quote_ident(n.nspname) AS name, n.nspowner AS owner, coalesce(n.nspacl, acldefault('n', n.nspowner)) AS acl,
             'pg_namespace'::regclass AS class, n.oid FROM pg_namespace n WHERE n.nspname <> 'information_schema' AND n.nspname !~ '^pg_'
         UNION ALL
@@ -46,11 +68,17 @@ const OBJECTS: &str = "WITH objects AS (
         UNION ALL
         SELECT 'default ' || coalesce(n.nspname, '-') || ' ' || d.defaclobjtype::text, d.defaclrole, d.defaclacl, 'pg_default_acl'::regclass, d.oid
             FROM pg_default_acl d LEFT JOIN pg_namespace n ON n.oid = d.defaclnamespace
+        UNION ALL
+        SELECT 'database', d.datdba, coalesce(d.datacl, acldefault('d', d.datdba)), 'pg_database'::regclass, d.oid
+            FROM pg_database d WHERE d.datname = current_database()
     ), own AS (
         SELECT * FROM objects o WHERE NOT EXISTS (SELECT FROM pg_depend e
             WHERE e.classid = o.class AND e.objid = o.oid AND e.deptype = 'e')
     ), grants AS (
         SELECT o.name, g.grantee, g.privilege_type, g.is_grantable FROM own o, LATERAL aclexplode(o.acl) AS g
+    ), named AS (
+        SELECT owner AS oid FROM own UNION SELECT grantee FROM grants
+        UNION SELECT m.roleid FROM pg_auth_members m JOIN named n ON n.oid = m.member
     )";
 const HELD: &str = "SELECT name || ' owner ' || owner::regrole AS line FROM own
     UNION SELECT name || ' ' || CASE grantee WHEN 0 THEN 'PUBLIC' ELSE grantee::regrole::text END || ' ' || privilege_type
@@ -62,8 +90,24 @@ const HELD: &str = "SELECT name || ' owner ' || owner::regrole AS line FROM own
     ORDER BY 1";
 const ROLES: &str = "SELECT r.rolname::text, r.rolsuper, r.rolcreatedb, r.rolcreaterole, r.rolcanlogin, r.rolreplication, r.rolbypassrls,
         ARRAY(SELECT g.rolname::text FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid WHERE m.member = r.oid ORDER BY 1)
-    FROM pg_roles r WHERE r.oid IN (SELECT owner FROM own UNION SELECT grantee FROM grants) AND r.rolname !~ '^pg_'
+    FROM pg_roles r WHERE r.oid IN (SELECT oid FROM named) AND r.rolname !~ '^pg_'
     ORDER BY 1";
+/// The settings that hold a list of names, which PostgreSQL stores quoted already.
+const LISTS: [&str; 4] = [
+    "local_preload_libraries",
+    "search_path",
+    "session_preload_libraries",
+    "temp_tablespaces",
+];
+const OWNER: &str =
+    "SELECT pg_get_userbyid(datdba)::text FROM pg_database WHERE datname = current_database()";
+const GRANTS: &str = "SELECT CASE grantee WHEN 0 THEN NULL ELSE pg_get_userbyid(grantee)::text END, privilege_type, is_grantable
+    FROM grants WHERE name = 'database' ORDER BY 1, 2";
+const SETTINGS: &str = "SELECT r.rolname::text, s.setdatabase <> 0, split_part(c, '=', 1), substr(c, strpos(c, '=') + 1)
+    FROM pg_db_role_setting s LEFT JOIN pg_roles r ON r.oid = s.setrole, LATERAL unnest(s.setconfig) AS c
+    WHERE (s.setdatabase = 0 OR s.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()))
+        AND (s.setrole = 0 OR s.setrole IN (SELECT oid FROM named))
+    ORDER BY 1, 2, 3";
 const ROLE: &str =
     "SELECT rolsuper, rolcanlogin, rolbypassrls, rolcreaterole FROM pg_roles WHERE rolname = $1";
 
@@ -71,6 +115,8 @@ const ROLE: &str =
 pub async fn read(client: &impl GenericClient) -> Result<Rights, Error> {
     let held = client.query(&format!("{OBJECTS} {HELD}"), &[]).await?;
     let roles = client.query(&format!("{OBJECTS} {ROLES}"), &[]).await?;
+    let grants = client.query(&format!("{OBJECTS} {GRANTS}"), &[]).await?;
+    let settings = client.query(&format!("{OBJECTS} {SETTINGS}"), &[]).await?;
     Ok(Rights {
         roles: roles
             .iter()
@@ -86,11 +132,25 @@ pub async fn read(client: &impl GenericClient) -> Result<Rights, Error> {
             })
             .collect(),
         held: held.iter().map(|r| r.get(0)).collect(),
+        owner: client.query_one(OWNER, &[]).await?.get(0),
+        grants: grants
+            .iter()
+            .map(|r| Grant {
+                to: r.get(0),
+                privilege: r.get(1),
+                grantable: r.get(2),
+            })
+            .collect(),
+        settings: settings
+            .iter()
+            .map(|r| Setting {
+                role: r.get(0),
+                in_database: r.get(1),
+                name: r.get(2),
+                value: r.get(3),
+            })
+            .collect(),
     })
-}
-
-fn ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
 }
 
 /// Makes the roles this cluster lacks before the dump that names them is restored. `login` is the role that gets a
@@ -130,7 +190,7 @@ pub async fn ensure(
             sql += power;
         }
         if role.name == login.0 {
-            sql += &format!(" PASSWORD '{}'", login.1.replace('\'', "''"));
+            sql += &format!(" PASSWORD {}", literal(login.1));
         }
         client.batch_execute(&sql).await?;
     }
@@ -139,6 +199,52 @@ pub async fn ensure(
             let sql = format!("GRANT {} TO {}", ident(group), ident(&role.name));
             client.batch_execute(&sql).await?;
         }
+    }
+    Ok(())
+}
+
+/// Gives `database` the owner, the grants and the settings of the one in the set, and the roles their settings.
+pub async fn apply(
+    client: &impl GenericClient,
+    database: &str,
+    rights: &Rights,
+) -> Result<(), Error> {
+    let (database, owner) = (ident(database), ident(&rights.owner));
+    let mut sql = format!(
+        "ALTER DATABASE {database} OWNER TO {owner}; REVOKE ALL ON DATABASE {database} FROM PUBLIC, {owner};"
+    );
+    for grant in &rights.grants {
+        let to = grant.to.as_deref().map_or("PUBLIC".to_owned(), ident);
+        let option = if grant.grantable {
+            " WITH GRANT OPTION"
+        } else {
+            ""
+        };
+        sql += &format!(
+            "GRANT {} ON DATABASE {database} TO {to}{option};",
+            grant.privilege
+        );
+    }
+    client.batch_execute(&sql).await?;
+    for setting in &rights.settings {
+        let of = match (&setting.role, setting.in_database) {
+            (Some(role), true) => format!("ROLE {} IN DATABASE {database}", ident(role)),
+            (Some(role), false) => format!("ROLE {}", ident(role)),
+            (None, true) => format!("DATABASE {database}"),
+            (None, false) => "ROLE ALL".to_owned(),
+        };
+        let name = setting.name.split('.').map(ident).collect::<Vec<_>>();
+        let (name, value) = (name.join("."), literal(&setting.value));
+        let sql = if LISTS.contains(&setting.name.as_str()) {
+            // A literal would become one name. `FROM CURRENT` takes the list as it is.
+            format!(
+                "BEGIN; SELECT set_config({}, {value}, true); ALTER {of} SET {name} FROM CURRENT; COMMIT;",
+                literal(&setting.name)
+            )
+        } else {
+            format!("ALTER {of} SET {name} TO {value}")
+        };
+        client.batch_execute(&sql).await?;
     }
     Ok(())
 }

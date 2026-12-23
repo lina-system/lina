@@ -4,12 +4,14 @@
 //! folders nothing reads. Only once the contents are checked and the withdrawals made since are applied do they get
 //! their names, the database last, so no reader can open a restore that stopped half way. The next run starts it over.
 
-use std::fs;
+use std::fs::{self, File};
+use std::io::{self, Write as _};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use deadpool_postgres::ClientWrapper;
+use lina_core::backup::REPLACED;
 use lina_core::forge::{self, Git};
 use lina_core::large_files::Address;
 use lina_core::memory::pages;
@@ -21,7 +23,9 @@ use tokio_postgres::{Client, Config, IsolationLevel};
 
 use super::storage_check::{Places, inspect};
 use super::storage_set::{self, Manifest, Repository, payload};
-use super::storage_tool::{failed, finish, git, postgres, remove, run_postgres};
+use super::storage_tool::{
+    absent_is_removed, failed, finish, git, ident, literal, postgres, remove, run_postgres,
+};
 use super::{data_report, storage_rights};
 use crate::{
     DEFAULT_LARGE_FILES_REGION, Error, MIGRATIONS, home, large_files, migrate_run, owner_config,
@@ -32,10 +36,16 @@ use crate::{
 const STAGE: &str = ".restoring";
 /// Everything this restore makes outside the database, written before it makes any of it.
 const MADE: &str = "made.json";
+/// The list until all of it is written.
+const MADE_PARTIAL: &str = "made.json.partial";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Made {
     paths: Vec<PathBuf>,
+    /// Set just before the database gets its name. From then on a missing staging database means that the restore was
+    /// finished, and that `paths` are the files of a store in use.
+    #[serde(default)]
+    opening: bool,
 }
 
 struct Restore<'a> {
@@ -68,7 +78,11 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (folder, forge) = (Path::new(folder), forge.ok_or(Error::Usage)?);
-    let set = folder.join(day);
+    let mut set = folder.join(day);
+    let replaced = set.with_extension(REPLACED);
+    if !set.exists() && replaced.is_dir() {
+        set = replaced;
+    }
     let manifest = storage_set::read(&set)?.ok_or_else(|| {
         refused(&format!(
             "{} is not a whole backup set: see `lina-core storage list {}`",
@@ -98,14 +112,6 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
 
 fn refused(why: &str) -> Error {
     Error::Storage(format!("{why}. Nothing was restored"))
-}
-
-fn ident(name: &str) -> String {
-    format!("\"{}\"", name.replace('"', "\"\""))
-}
-
-fn literal(text: &str) -> String {
-    format!("'{}'", text.replace('\'', "''"))
 }
 
 /// `dsn` with another database: the last one named wins in both forms.
@@ -213,7 +219,8 @@ impl Restore<'_> {
         self.check_store(&server).await?;
         self.clear(&server).await?;
         self.check_folders()?;
-        self.write_made()?;
+        let mut made = self.to_make()?;
+        self.write_made(&made)?;
 
         self.restore_database(&server).await?;
         self.restore_repositories().await?;
@@ -227,7 +234,7 @@ impl Restore<'_> {
         );
         self.reconcile(&files).await?;
         self.check_references(&files).await?;
-        self.publish(&server, &files).await
+        self.publish(&server, &files, &mut made).await
     }
 
     async fn exists(&self, server: &Client, database: &str) -> Result<bool, Error> {
@@ -277,7 +284,7 @@ impl Restore<'_> {
     async fn clear(&self, server: &Client) -> Result<(), Error> {
         let list = self.stage().join(MADE);
         let text = match fs::read_to_string(&list) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Without the list nothing says that a restore made it.
                 return if self.exists(server, &self.staging).await? {
                     Err(refused(&format!(
@@ -286,19 +293,39 @@ impl Restore<'_> {
                         self.staging
                     )))
                 } else {
-                    Ok(())
+                    // Nothing else is made before the list has its name.
+                    absent_is_removed(fs::remove_file(self.stage().join(MADE_PARTIAL)))?;
+                    match fs::remove_dir(self.stage()) {
+                        Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(()),
+                        removed => Ok(absent_is_removed(removed)?),
+                    }
                 };
             }
             other => other?,
         };
         let made: Made = serde_json::from_str(&text)
             .map_err(|e| Error::Storage(format!("{}: {e}", list.display())))?;
+        if made.opening && !self.exists(server, &self.staging).await? {
+            // The folder check speaks for the files.
+            return self.clear_stage();
+        }
         println!("starting over a restore that stopped half way");
         let staging = ident(&self.staging);
         let drop = format!("DROP DATABASE IF EXISTS {staging} WITH (FORCE)");
         server.batch_execute(&drop).await?;
         for path in &made.paths {
             remove(path)?;
+        }
+        self.clear_stage()
+    }
+
+    /// The list goes last: without it the next run would not know the rest as a restore's.
+    fn clear_stage(&self) -> Result<(), Error> {
+        for entry in fs::read_dir(self.stage())? {
+            let path = entry?.path();
+            if !path.ends_with(MADE) {
+                remove(&path)?;
+            }
         }
         Ok(remove(&self.stage())?)
     }
@@ -328,7 +355,7 @@ impl Restore<'_> {
             .filter(|p| p.components().count() == 1)
     }
 
-    fn write_made(&self) -> Result<(), Error> {
+    fn to_make(&self) -> Result<Made, Error> {
         let mut made = Made::default();
         for repo in &self.manifest.repositories {
             for url in [self.forge, &self.staged_forge()] {
@@ -340,10 +367,18 @@ impl Restore<'_> {
         }
         made.paths
             .extend(self.tops().map(|top| self.home.join(top)));
-        let json = serde_json::to_vec_pretty(&made).map_err(std::io::Error::other)?;
+        Ok(made)
+    }
+
+    fn write_made(&self, made: &Made) -> Result<(), Error> {
+        let json = serde_json::to_vec_pretty(made).map_err(io::Error::other)?;
+        let partial = self.stage().join(MADE_PARTIAL);
         fs::create_dir_all(self.stage())?;
         fs::set_permissions(self.stage(), fs::Permissions::from_mode(0o700))?;
-        Ok(fs::write(self.stage().join(MADE), json)?)
+        let mut file = File::create(&partial)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        Ok(fs::rename(partial, self.stage().join(MADE))?)
     }
 
     async fn restore_database(&self, server: &Client) -> Result<(), Error> {
@@ -363,6 +398,7 @@ impl Restore<'_> {
         cmd.stdin(fs::File::open(self.set.join("db.dump"))?)
             .stdout(Stdio::null());
         run_postgres(cmd, "pg_restore", self.container, "restore there").await?;
+        storage_rights::apply(server, &self.staging, &self.manifest.rights).await?;
 
         let (mut client, _) = pg_connect(self.at(&self.staging)).await?;
         let tx = client
@@ -471,6 +507,9 @@ impl Restore<'_> {
         let (client, task) = pg_connect(self.at(&self.staging)).await?;
         let mut client = ClientWrapper::new(client, task);
         migrate_run(&mut client).await?;
+        // Its scheduled backups must not replace the ones of the server it was copied from.
+        let sql = "UPDATE public.installation SET copy_id = gen_random_uuid()";
+        client.execute(sql, &[]).await?;
         let Some(withdrawals) = &self.withdrawals else {
             return Ok(());
         };
@@ -534,7 +573,7 @@ impl Restore<'_> {
     }
 
     /// Gives everything its name, the database last: until then nothing can open the store.
-    async fn publish(&self, server: &Client, files: &Path) -> Result<(), Error> {
+    async fn publish(&self, server: &Client, files: &Path, made: &mut Made) -> Result<(), Error> {
         for repo in &self.manifest.repositories {
             let from = self.folder_of(&self.staged_forge(), &repo.name)?;
             fs::rename(from, self.folder_of(self.forge, &repo.name)?)?;
@@ -549,6 +588,8 @@ impl Restore<'_> {
         server.batch_execute(&empty).await?;
         let sql = "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1";
         server.query(sql, &[&self.staging]).await?;
+        made.opening = true;
+        self.write_made(made)?;
         let open = format!("ALTER DATABASE {staging} RENAME TO {name}");
         if let Err(error) = server.batch_execute(&open).await {
             if error.code() == Some(&SqlState::OBJECT_IN_USE) {
@@ -559,7 +600,7 @@ impl Restore<'_> {
             }
             return Err(error.into());
         }
-        remove(&self.stage())?;
+        self.clear_stage()?;
         println!(
             "restored: {} of {} into the store {} and {}",
             self.set.display(),
