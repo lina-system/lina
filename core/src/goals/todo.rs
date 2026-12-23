@@ -1291,7 +1291,7 @@ pub async fn todo_answer(
             "The approval request has expired.".into(),
         ));
     }
-    // What the act rested on may be gone since the card was written. The card says so now, and this approve is of the
+    // What the work had read may be gone since the card was written. The card says so now, and this approve is of the
     // words before it.
     if let Answer::Option(crate::permissions::ask::todo::APPROVE) = answer
         && let Some(once_key) = row.get::<_, Option<&str>>(8)

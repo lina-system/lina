@@ -91,9 +91,9 @@ pub const WHY: &str = "The run waits for this answer before it acts.";
 /// What the card of a new attempt says when the person asked for it while the earlier attempt's outcome was unknown.
 pub const MAY_BE_TWICE: &str = "An earlier attempt of this act may have gone out: nobody knows how it ended, and the \
     person asked to do it again. If it did go out, approving this sends it a second time.";
-/// What a card says when something its work rested on was withdrawn. It never says what was withdrawn or by whom.
+/// What a card says when something its work had read was withdrawn. It never says what was withdrawn or by whom.
 pub const WITHDRAWN: &str =
-    "Something this work rested on was withdrawn. Check that this should still go out.";
+    "Something this work had read was withdrawn. Check that this should still go out.";
 const PREFIX: &str = "outward:";
 
 impl Card {

@@ -19,7 +19,6 @@ use super::{
 };
 use crate::permissions::ask::grant;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
-use crate::permissions::decision;
 use crate::permissions::outward::{self, Card, Kind};
 use crate::store::{self, AgentId, Store, StoreError, Transaction};
 
@@ -271,9 +270,9 @@ async fn ask(
     Ok(standing)
 }
 
-/// Gives the act's newest card back to the person when something its work rested on was withdrawn since the card was
-/// written, or the decision it names was: an approval given on it is revoked, and the card says so and is open.
-/// `None` when nothing was withdrawn, or when no approval of the card is left to hold. Runs under the goals lock.
+/// Gives the act's newest card back to the person when something its work had read was withdrawn since the card was
+/// written: an approval given on it is revoked, and the card says so and is open. `None` when nothing was withdrawn, or
+/// when no approval of the card is left to hold. Runs under the goals lock.
 pub(super) async fn hold(
     tx: &Transaction<'_>,
     once_key: &str,
@@ -285,17 +284,13 @@ pub(super) async fn hold(
         return Ok(None);
     };
     let (todo, open) = (TodoId(row.get(0)), row.get::<_, bool>(1));
-    let (mut approval, goal): (Value, Uuid) = (row.get(6), row.get(7));
+    let (approval, goal): (Value, Uuid) = (row.get(6), row.get(7));
     let (agent, conversation) = (AgentId::new(row.get::<_, String>(8)), row.get::<_, Uuid>(9));
     let count: i64 = query_col(tx, WITHDRAWN, &[&goal, &run]).await?;
+    if count <= outward::withdrawn_on(&approval) {
+        return Ok(None);
+    }
     store::within(tx, &agent, async || {
-        let decision_withdrawn = match approval.pointer("/decision/id").and_then(Value::as_i64) {
-            Some(id) => !decision::standing_exists(tx, id).await?,
-            None => false,
-        };
-        if count <= outward::withdrawn_on(&approval) && !decision_withdrawn {
-            return Ok(None);
-        }
         if !open {
             if !grant::unspent(tx, conversation, once_key).await? {
                 return Ok(None);
@@ -320,15 +315,6 @@ pub(super) async fn hold(
         };
         // A card that comes back is told of again. The person is looking at an open one: they just answered it.
         revise_with_outgoing(tx, todo, revision, !open, false).await?;
-        // A card that still named the withdrawn decision could never be approved.
-        if decision_withdrawn {
-            let kind = approval["code"].as_str().unwrap_or_default().to_owned();
-            let standing = decision::applicable(tx, &agent, Some(conversation), &kind).await?;
-            if let Some(fields) = approval.as_object_mut() {
-                fields.remove("decision");
-                fields.extend(standing.map(|decision| ("decision".to_owned(), decision)));
-            }
-        }
         todo_approval(tx, todo, &outward::with_withdrawn(approval, count)).await?;
         Ok(Some(todo))
     })
@@ -350,7 +336,7 @@ pub async fn outward_withdrawn(store: &Store) {
             }
             let (n, kind): (i32, &str) = (row.get(1), row.get(4));
             let sentence = format!(
-                "Something this work rested on was withdrawn after task {n} had started an act ({kind}). \
+                "Something this work had read was withdrawn after task {n} had started an act ({kind}). \
                  The act is not taken back and not done again."
             );
             let decision = Decision {
@@ -436,7 +422,7 @@ async fn decide(
     if withdrawn > 0 {
         approval = outward::with_withdrawn(approval, withdrawn);
     }
-    if let Some(decision) = decision::applicable(
+    if let Some(decision) = crate::permissions::decision::applicable(
         tx,
         &holder.agent,
         Some(holder.conversation),
