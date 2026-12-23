@@ -257,7 +257,7 @@ impl Render for Thread {
                             .mx_auto()
                             .when(!following, |controls| {
                                 // Stands above the composer, over the end of the thread.
-                                controls.child(div().absolute().top(px(-8.)).right_0().child(self.latest_button(cx)))
+                                controls.child(div().absolute().top_0().right_0().child(self.latest_button(cx)))
                             })
                             .child(self.composer(narrow, window, cx)),
                     ),
