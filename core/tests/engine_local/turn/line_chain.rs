@@ -47,6 +47,17 @@ async fn turn(
     calls.iter().map(|c| parsed(stand_in, c.0)).collect()
 }
 
+/// The calls that open each of `lines`, with ids of their own per `round`.
+fn opens(round: &str, lines: &[String]) -> Vec<(&'static str, &'static str, Value)> {
+    lines
+        .iter()
+        .map(|line| {
+            let id: &str = format!("{round}-{line}").leak();
+            (id, "open", json!({"ref": line}))
+        })
+        .collect()
+}
+
 /// The facts of a line that no later correction may change.
 fn own(opened: &Value) -> Value {
     json!([
@@ -120,13 +131,8 @@ async fn every_older_line_leads_to_the_value_that_holds_today() {
     let kept = alpha(WEDNESDAY, &[("keep-wed", "remember", change)]).await;
     let wednesday = kept[0]["kept"].as_str().unwrap().to_owned();
 
-    let opens = |round: &str| {
-        [&monday, &tuesday, &wednesday].map(|line| {
-            let id: &str = format!("{round}-{line}").leak();
-            (id, "open", json!({"ref": line}))
-        })
-    };
-    let settled = alpha("When is it?", &opens("third")).await;
+    let all = [monday.clone(), tuesday.clone(), wednesday.clone()];
+    let settled = alpha("When is it?", &opens("third", &all)).await;
     for (old, before, next) in [(0, &first, &tuesday), (1, &second, &wednesday)] {
         assert_eq!(own(&settled[old]), own(before));
         assert_eq!(settled[old]["state"], "replaced");
@@ -142,9 +148,11 @@ async fn every_older_line_leads_to_the_value_that_holds_today() {
     let mut c = c;
     c.core.terminate();
     c.core = c.stand_in.core_default(&c.database, &c.magpie);
-    let again = turn(&c.core, &c.stand_in, "alpha", "And now?", &opens("restart")).await;
+    let calls = opens("restart", &all);
+    let again = turn(&c.core, &c.stand_in, "alpha", "And now?", &calls).await;
     assert_eq!(again, settled);
-    let fresh = turn(&c.core, &c.stand_in, "beta", "When is it?", &opens("fresh")).await;
+    let calls = opens("fresh", &all);
+    let fresh = turn(&c.core, &c.stand_in, "beta", "When is it?", &calls).await;
     for (seen, mut known) in fresh.into_iter().zip(settled.clone()) {
         known["sources"] = json!([]);
         assert_eq!(seen, known);
@@ -152,6 +160,10 @@ async fn every_older_line_leads_to_the_value_that_holds_today() {
 
     // The quoted value belongs to Wednesday's line: forgetting Tuesday's leaves it, forgetting its own takes it.
     keep_result(&c, "kept-mon", &settled[0]).await;
+    // A result stored before `current` existed quotes the immediate replacement.
+    let mut earlier = once[0].clone();
+    earlier.as_object_mut().unwrap().remove("current");
+    keep_result(&c, "kept-earlier", &earlier).await;
     let forget = async |line: &str, id: &str, then: &str| {
         let asked = format!("Forget {line}.");
         let calls = [(id, "forget", json!({"refs": [line]}))];
@@ -164,6 +176,9 @@ async fn every_older_line_leads_to_the_value_that_holds_today() {
     };
     let broken = forget(&tuesday, "forget-tue", "mon-no-tue").await;
     assert_eq!(kept_result(&c, "kept-mon").await["now"], WEDNESDAY);
+    let scrubbed = kept_result(&c, "kept-earlier").await;
+    assert!(!scrubbed.to_string().contains("Tuesday"), "{scrubbed}");
+    assert_eq!(scrubbed["text"], MONDAY);
     assert_eq!(
         (&broken["state"], &broken["current"]),
         (&json!("replaced"), &Value::Null)
@@ -178,6 +193,8 @@ async fn every_older_line_leads_to_the_value_that_holds_today() {
 #[tokio::test]
 async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
     let c = TurnCtx::new("line_chain_ends").await;
+    c.database
+        .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     c.owner.batch_execute(PAGE).await.unwrap();
     c.stand_in.next(&[answer_frame("hello", None, "Noted.")]);
     c.post("Keep the notes.").await;
@@ -329,6 +346,7 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
             .await
             .remove(0)
     };
+    let mut seen = Vec::new();
     for (id, line, last, words) in [
         (
             "ended",
@@ -357,6 +375,7 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
         ),
     ] {
         let mut opened = open(id, line).await;
+        seen.push((line, opened.clone()));
         assert_eq!(opened["state"], "replaced", "{opened}");
         assert!(opened.get("now").is_none(), "{id}: {opened}");
         assert_eq!(
@@ -419,4 +438,23 @@ async fn a_chain_that_ends_in_no_standing_value_revives_none_and_quotes_none() {
         (&old["current"], &old["last_state"]),
         (&Value::Null, &json!("contested"))
     );
+    seen.extend([(before_notice, old), (notice, retold)]);
+
+    // The same after a restart, and for another agent in a conversation of its own.
+    let mut c = c;
+    c.core.terminate();
+    c.core = c.stand_in.core_default(&c.database, &c.magpie);
+    for (agent, round) in [("alpha", "restart"), ("beta", "fresh")] {
+        // The private line is beta's own, and beta may not read the message and passages alpha's notice cites.
+        if agent == "beta" {
+            seen.retain(|(line, _)| ![known, notice].contains(line));
+        }
+        let (lines, before): (Vec<String>, Vec<Value>) = seen
+            .iter()
+            .map(|(line, opened)| (refer(*line), opened.clone()))
+            .unzip();
+        let calls = opens(round, &lines);
+        let after = turn(&c.core, &c.stand_in, agent, "Look it up.", &calls).await;
+        assert_eq!(after, before, "{round}");
+    }
 }
