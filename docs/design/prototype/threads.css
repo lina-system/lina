@@ -201,8 +201,7 @@ body:has(#goal-board) .workspace > header {
   text-align: center;
   font-variant-numeric: tabular-nums;
 }
-:is(.g-strip, .g-who):is(.active, .active *) small,
-.active small {
+:is(.g-cell, .g-chat).active small {
   background: var(--accent-fill);
   color: var(--on-accent);
 }
@@ -308,7 +307,7 @@ body:has(#goal-board) .workspace > header {
   content: '';
   position: absolute;
   top: 34px;
-  bottom: 0;
+  bottom: 2px;
   left: 19px;
   border-left: var(--border);
 }
@@ -403,8 +402,10 @@ body:has(#goal-board) .workspace > header {
   border-left: var(--border);
   border-bottom: var(--border);
 }
+/* The line is translucent, so its pieces meet end to end and never overlap. */
 .g-item:not(:last-child):after {
-  height: calc(100% + 4px);
+  top: 50%;
+  height: calc(50% - 2px);
   border-left: var(--border);
 }
 .g-item:hover {

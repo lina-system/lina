@@ -57,7 +57,7 @@
 .app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
 
-.goal-list { --fold-width: 28px; --face: 24px; --trunk: 19px; --words: 58px; --row-start: 52px; display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.goal-list { --fold-width: 28px; --face: 24px; --trunk: 19px; --trunk-end: 2px; --words: 58px; --row-start: 52px; display: flex; flex-direction: column; min-width: 0; background: var(--bg); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .split > .goal-list { overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame); border-top-right-radius: 0; border-bottom-right-radius: 0; }
 .goal-list :is(a, button) { color: inherit; border-radius: var(--r-row); }
 .goal-list button { display: inline-flex; align-items: center; justify-content: center; flex: none; min-width: 30px; min-height: 34px; color: var(--label-2); }
@@ -122,13 +122,13 @@
 .goal-agent .talk-preview-line { position: relative; grid-column: 2; margin-left: -8px; }
 .goal-agent .talk-unseen { position: absolute; top: calc(var(--lh-sub) / 2); left: calc(var(--trunk) - var(--words)); transform: translate(-50%, -50%); }
 .goal-agent [aria-current] .talk-preview { color: inherit; }
-/* One line runs down from the agent's arrow and turns into each of its goals. */
-.goal-agent:has([aria-expanded=true]):has(+ .goal-branch > *)::after { content: ""; position: absolute; top: 32px; bottom: 0; left: var(--trunk); border-left: var(--line) solid var(--flat-rule); pointer-events: none; }
+/* One line runs down from the agent's arrow and turns into each of its goals. It is translucent, so its pieces meet end to end and never overlap. */
+.goal-agent:has([aria-expanded=true]):has(+ .goal-branch > *)::after { content: ""; position: absolute; top: 32px; bottom: var(--trunk-end); left: var(--trunk); border-left: var(--line) solid var(--flat-rule); pointer-events: none; }
 .goal-branch { padding-top: 2px; }
 .goal-row { position: relative; margin-bottom: 2px; transition: background-color var(--motion); }
 .goal-row::before, .goal-row:not(:last-child)::after { content: ""; position: absolute; top: -4px; left: var(--trunk); border-left: var(--line) solid var(--flat-rule); pointer-events: none; }
 .goal-row::before { width: 20px; height: 24px; border-bottom: var(--line) solid var(--flat-rule); }
-.goal-row:not(:last-child)::after { height: calc(100% + 4px); }
+.goal-row:not(:last-child)::after { top: 20px; height: calc(100% - 22px); }
 .goal-row a { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; align-content: center; flex: 1; min-width: 0; gap: var(--gap); min-height: 40px; padding: 9px 8px 9px var(--row-start); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
 .goal-row .state-pill { margin-block: -1px; }
 .split .goal-row:is(:hover, :focus-within, :has(> button[aria-pressed=true])) a { padding-right: 42px; }
@@ -181,7 +181,7 @@
 .thread-context > .talk-card { margin: 0; padding: 0; gap: var(--control-gap); list-style: none; }
 .thread-context .item-card-mark { width: var(--mark-slot); height: var(--mark-slot); }
 
-.stack .goal-list { --fold-width: var(--touch-min); --trunk: 22px; --words: 69px; --row-start: 53px; width: 100%; min-height: 100%; }
+.stack .goal-list { --fold-width: var(--touch-min); --trunk: 22px; --trunk-end: 0px; --words: 69px; --row-start: 53px; width: 100%; min-height: 100%; }
 .stack .goals-body { overflow: visible; padding: 8px var(--inset) 0; }
 .stack .goal-list button, .stack .goal-agent a { min-height: var(--touch-min); min-width: var(--touch-min); }
 .stack .goal-filters { gap: 6px; margin-bottom: var(--list-start); padding-top: 0; }
