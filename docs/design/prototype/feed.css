@@ -16,6 +16,16 @@
   width: 36px;
   height: 36px;
 }
+/* An agent is a rounded square, a person a circle. */
+.stream .face {
+  border-radius: var(--r-block);
+}
+:is(.story, .reader .reason) .face {
+  border-radius: var(--r-row);
+}
+.stream .mine .face {
+  border-radius: var(--r-round);
+}
 .stream .strand:has(+ .strand):after {
   left: 18px;
   top: 40px;
@@ -267,7 +277,6 @@
 }
 .memoField textarea {
   flex: 1;
-  max-width: 440px;
   min-height: 80px;
   padding: 12px 14px;
   border-color: var(--field-line);
@@ -289,6 +298,12 @@
   color: var(--on-accent);
 }
 
+@media (min-width: 901px) {
+  .reader h2 {
+    font-size: 28px;
+    line-height: 38px;
+  }
+}
 @media (max-width: 900px) {
   .stream {
     padding-top: 0;
