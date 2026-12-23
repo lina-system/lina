@@ -337,6 +337,10 @@ impl Host<'_> {
         };
         if let Err(error) = self
             .scoped(async |tx| {
+                // Before the check's row, as every writer that takes this lock does, so no two wait for each other.
+                if worked {
+                    tx.execute(crate::events::LOCK, &[]).await?;
+                }
                 checks::record(tx, self.agent, server, &check).await?;
                 if worked {
                     mcp::read_worked(tx, &self.home, self.agent, server, access).await?;

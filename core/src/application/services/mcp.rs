@@ -48,7 +48,8 @@ async fn source(tx: &Transaction<'_>, agent: &str, route: &str) -> Result<Source
 
 /// Starts the goal steps that wait for this connection, after `agent` read through it. The read counts only while the
 /// server is on the agent's list with the entry the turn was given, so one that ends after the connection was removed or
-/// changed starts nothing. The caller holds the sign-in.
+/// changed starts nothing. The caller holds the sign-in and the events lock, so a removal or a stopped goal is either seen
+/// here or comes after the step has started.
 pub(crate) async fn read_worked(
     tx: &Transaction<'_>,
     home: &Path,
@@ -56,8 +57,6 @@ pub(crate) async fn read_worked(
     route: &str,
     given: &Access,
 ) -> Result<(), StoreError> {
-    // Taken before the checks: a removal or a stopped goal is either seen here or comes after the step has started.
-    tx.execute(crate::events::LOCK, &[]).await?;
     let entry = match source(tx, agent.as_str(), route).await? {
         Source::Chat(_, entry) => entry,
         Source::File => match GrantStore::new(home.to_owned()).manual_file() {
