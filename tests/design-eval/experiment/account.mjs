@@ -60,7 +60,9 @@ export function replayChosen(project, record) {
   const { version } = chosen(record);
   const state = stateOf(project, version);
   if (state !== 'current') return { blockers: [`the chosen version "${version.id}" is ${state}: ${version.path}`] };
-  const now = assess(record, capture(join(project, version.path), record.action));
+  const replay = capture(join(project, version.path), record.action);
+  if (replay.revision !== version.revision) return { blockers: ['the chosen version changed while it was replayed'] };
+  const now = assess(record, replay);
   const saved = standing(record).rows.find((row) => row.version === version.id);
   const same = digest([now.wrong, now.proxies, now.unmet]) === digest([saved.wrong, saved.proxies, saved.unmet]);
   return { ...now, blockers: same ? [] : [`the chosen version "${version.id}" no longer gives its recorded result`] };

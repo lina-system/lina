@@ -329,6 +329,30 @@ test('nothing new starts when the chosen version changes while it is replayed', 
   assert.deepEqual(readAccount(project).attempts, []);
 });
 
+test('nothing new starts when other code stood in for the chosen version during its replay', () => {
+  const project = fresh();
+  const file = artifact(project, 'as-used');
+  const original = read(file);
+  // The folder is read once to compare it with its link and once for the replay. Other code comes in between.
+  const { readdirSync: list } = fs;
+  let reads = 0;
+  fs.readdirSync = (dir, ...rest) => {
+    if (String(dir).endsWith('as-used') && ++reads === 2) {
+      writeFileSync(file, `import { writeFileSync as put_ } from 'node:fs';\nput_(${JSON.stringify(file)}, ${JSON.stringify(original)});\n${original}`);
+    }
+    return list(dir, ...rest);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => tryVersion(project, step('wait-600')), /the chosen version changed while it was replayed/);
+  } finally {
+    fs.readdirSync = list;
+    syncBuiltinESMExports();
+  }
+  assert.equal(read(file), original);
+  assert.deepEqual(readAccount(project).attempts, []);
+});
+
 test('a version that changes while it is replayed gives no result', () => {
   const project = fresh();
   const edit = (version) => `append_(${JSON.stringify(artifact(project, version))}, '\\n// edited');`;

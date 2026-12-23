@@ -57,7 +57,8 @@ An entry in `attempts` adds the plan, the `inputs` hash, the `reference` version
   shown and do not block.
 - A plateau closes its premise to more tries until the premise is tested. A dropped premise and an exact version that
   was already tried stay closed.
-- A new attempt stops one that is still running. A version that changes during its replay stops its own attempt.
+- A new attempt stops one that is still running. A version whose folder differs before or after any of its replays
+  stops its own attempt.
 - A stopped attempt uses budget and is never a result. Ending the work never makes it reached.
 - After the outcome is reached, another try needs a person to say that more work still helps. Words from before it
   was reached, or from before the latest correction, do not count.
