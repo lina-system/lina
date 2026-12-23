@@ -151,13 +151,16 @@ Code and tables keep their own spacing.
 - A goal's thread uses the same column, spacing and composer. Its header holds the goal's title over one small line: the
   faces and number of those who take part, the goal's state and when it started (`2명 참여 · 진행 중 · 2일 전 시작`; the state
   and the start alone on a phone). On a wide window a pencil renames the goal, and the menu beside it leads to the
-  goal's progress and results and to its agent's ordinary chat. A phone keeps those two ways as icons in the header.
+  goal's progress and results and to its agent's ordinary chat; following either closes it. A phone keeps those two ways
+  as icons in the header.
 - The pencil or a press on the title turns the header into the goal's name field, beside the way back. A check saves and
   a cross cancels (`저장`, `취소`), as Enter and Escape do, and leaving the field saves a changed name. A refusal shows
   under the header.
 - After the latest answer stands one card of rows ruled apart, each opening its detail: how far the goal is (`진행 2/3`
-  with its ring, or its state while no count exists) and what it does now, what waits on the owner in it, its follow-ups,
-  and the goals linked to it. Its reports and files come after the card.
+  with its ring, or its state while no count exists) and what it does now, what waits on the owner in it, the follow-ups
+  on it, its steps and its to-dos, and the goals linked to it. Its reports and files come after the card.
+- An approval's row has a lock and reads `승인 필요`; a question's reads `답을 기다리는 질문`. In dark the ring takes the ink of
+  the marks beside it, because the agents' colours are too faint on the dark tint.
 
 ## Rendering
 

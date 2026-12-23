@@ -6,12 +6,13 @@ import { Glass } from "../kit/glass";
 import { goalCounts } from "../../../client/src/model/card";
 import type { GoalStep } from "../../../client/src/model/goal-plan";
 import { itemOpen, latestRun, readingOf } from "../../../client/src/model/items";
+import { todoTitle } from "../../../client/src/model/todos";
 import { clockAt, dateClock, duration } from "../../../client/src/time";
 import { href, linkClick, type Route } from "../router";
 import { CardMark, useCards } from "../ui/card";
-import { ActivityIcon, ChevronIcon, DoneIcon } from "../ui/icons";
+import { ActivityIcon, ChevronIcon, DoneIcon, LockIcon } from "../ui/icons";
 import { AgentMark, ErrorLine, PersonMark, useApp, useDismiss } from "../ui/parts";
-import { AUTOMATION, READING_WORD, SEP, STATE_WORD, stateLabel, THREAD_WORD as T, W } from "../../../client/src/words";
+import { AUTOMATION, READING_WORD, SEP, STATE_WORD, stateLabel, STOP_WAIT, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
 import { useGoalSteps } from "./goal-plan";
@@ -25,16 +26,16 @@ const ASKS = `${DISC}M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.4-3 4M12 17.2v.1`, CLOCK = `
 const UNDERWAY = "M21 12a9 9 0 1 1-6.2-8.6", PENCIL = "M4 20l1-4.5L16.5 4a2.1 2.1 0 0 1 3 3L8 18.5zM14.5 6l3 3", MORE = "M6 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M13 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0M20 12a1 1 0 1 1-2 0 1 1 0 0 1 2 0";
 type Address = Extract<Route, { name: "thread" }>;
 export function ThreadHead({ route: { id, agent } }: { route: Address }) {
-  const { model, store, wide, now } = useApp(), item = store.item(id) ?? model.items.get(id), rename = useRef<() => void>(null);
+  const { model, store, wide, now } = useApp(), item = store.item(id) ?? model.items.get(id), rename = useRef<() => void>(null), pencil = useRef<HTMLButtonElement>(null);
   if (item?.kind !== "goal" || item.agent !== agent) return <h1>{W.goals}</h1>;
   const ordinary = `${model.names.get(agent) ?? agent} ${T.ordinary}`, stands = [goalProgress(item), duration(now - item.goal.since)];
   // The title, which a press renames, over who talks here, the goal's state and its start. The ways to its progress and
   // results and to its agent's ordinary chat stand in the menu, and on a phone in the header itself.
   return <div class="thread-head">
-    <div class="thread-title"><h1><GoalTitle key={id} item={item} shown={item.title} bar opener={rename} /></h1>
+    <div class="thread-title"><h1><GoalTitle key={id} item={item} shown={item.title} bar opener={rename} returnTo={pencil} /></h1>
       <small>{wide && <span class="thread-people"><PersonMark /><AgentMark id={agent} /></span>}<span class="one-line">{(wide ? [T.people(2), ...stands] : stands).join(SEP)}</span></small></div>
     {wide ? <>
-      <button type="button" class="tool" aria-label={T.rename} title={T.rename} onClick={() => rename.current?.()} data-testid="thread-rename"><TalkSvg d={PENCIL} /></button>
+      <button type="button" class="tool" ref={pencil} aria-label={T.rename} title={T.rename} onClick={() => rename.current?.()} data-testid="thread-rename"><TalkSvg d={PENCIL} /></button>
       <ThreadMenu id={id} agent={agent} ordinary={ordinary} />
     </> : <>
       <a class="tool" href={href({ name: "goal", id })} onClick={linkClick} aria-label={T.results} title={T.results} data-testid="thread-detail"><ActivityIcon /></a>
@@ -45,12 +46,15 @@ export function ThreadHead({ route: { id, agent } }: { route: Address }) {
 
 function ThreadMenu({ id, agent, ordinary }: { id: string; agent: string; ordinary: string }) {
   const [open, setOpen] = useState(false), menu = useRef<HTMLDivElement>(null), opener = useRef<HTMLButtonElement>(null);
-  useDismiss(open, () => { if (menu.current?.contains(document.activeElement)) opener.current?.focus(); setOpen(false); }, { ref: menu });
-  return <div class="thread-menu" ref={menu}>
+  const close = () => { if (menu.current?.contains(document.activeElement)) opener.current?.focus(); setOpen(false); };
+  // The header stays beside the detail a link opens, so following one closes the menu, as tabbing out of it does.
+  const go = (event: MouseEvent) => { linkClick(event); close(); };
+  useDismiss(open, close, { ref: menu });
+  return <div class="thread-menu" ref={menu} onFocusOut={(event) => { const to = event.relatedTarget as Node | null; if (to && !event.currentTarget.contains(to)) setOpen(false); }}>
     <button type="button" class="tool" ref={opener} aria-label={T.menu} title={T.menu} aria-expanded={open} onClick={() => setOpen(!open)} data-testid="thread-menu"><TalkSvg d={MORE} /></button>
     {open && <div class="popover">
-      <a href={href({ name: "goal", id })} onClick={linkClick} data-testid="thread-detail"><ActivityIcon />{T.results}</a>
-      <a href={href({ name: "talk", id: agent })} onClick={linkClick}><AgentMark id={agent} />{ordinary}</a>
+      <a href={href({ name: "goal", id })} onClick={go} data-testid="thread-detail"><ActivityIcon />{T.results}</a>
+      <a href={href({ name: "talk", id: agent })} onClick={go}><AgentMark id={agent} />{ordinary}</a>
     </div>}
   </div>;
 }
@@ -109,25 +113,27 @@ function nextLine(goal: GoalItem, steps: readonly GoalStep[], names: ReadonlyMap
 }
 
 /**
- * The follow-ups the agent keeps for this goal (lina#2215): one still waiting says why and when it looks again, one that
- * ended as unattainable says so with its evidence and what could be done instead. Until they are read, a row says that.
+ * The follow-ups the agent keeps for this goal, its steps and its to-dos (lina#2215): while the goal is open, one still
+ * waiting says why and when it looks again; one that ended as unattainable says so with its evidence and what could be
+ * done instead, also once the goal has ended. A list that could not be read says that.
  */
-function GoalChecks({ goal: { id, agent } }: { goal: GoalItem }) {
-  const { store } = useApp(), status = store.status("automations", agent);
-  const checks = (store.get("automations", agent)?.automations ?? []).filter((each) => each.kind === "follow_up" && each.target_kind === "goal" && each.target_id === id);
+function GoalChecks({ goal }: { goal: GoalItem }) {
+  const { store } = useApp(), { id, agent } = goal, { records } = useGoalSteps(goal), status = store.status("automations", agent);
+  const own = new Set([`goal:${id}`, ...[...records, ...store.listed()].filter((item) => item.goal_id === id).map((item) => `${item.kind}:${item.id}`)]);
+  const checks = (store.get("automations", agent)?.automations ?? []).filter((each) => each.kind === "follow_up" && own.has(`${each.target_kind}:${each.target_id}`));
   return <>
     {checks.map((check) => {
       const lost = check.end_reason === "unattainable";
-      if (!lost && check.state !== "waiting") return null;
+      if (!lost && !(check.state === "waiting" && itemOpen(goal))) return null;
       const line = lost ? [T.unattainable, check.end_evidence, check.end_alternatives?.length && T.alternatives(check.end_alternatives)]
         : [check.external_wait_reason ?? AUTOMATION.waiting, check.next_run !== null && `${AUTOMATION.next} ${dateClock(check.next_run)}`];
       return <ThreadRow key={check.id} to={{ name: "talk", id: agent, side: { kind: "automation", id: check.id } }} testid="thread-check" tone={lost ? "lost" : undefined}
         mark={<TalkSvg d={lost ? BARRED : CLOCK} />} title={check.name} line={line.filter(Boolean).join(SEP)} />;
     })}
-    {status !== "ok" && <li class="flat-row" role="status" data-testid="thread-checks-unread">
+    {status !== "ok" && status !== "pending" && <li class="flat-row" role="status" data-testid="thread-checks-unread">
       <span class="thread-mark"><TalkSvg d={CLOCK} /></span>
-      <span class="flat-row-text"><strong>{AUTOMATION.follow_up}</strong><small>{status === "pending" ? W.loading : W.readFailed()}</small></span>
-      {status !== "pending" && <button type="button" class="text-button" onClick={() => void store.invalidate([["automations", agent]])}>{W.retry}</button>}
+      <span class="flat-row-text"><strong>{AUTOMATION.follow_up}</strong><small>{W.readFailed()}</small></span>
+      <button type="button" class="text-button" onClick={() => void store.invalidate([["automations", agent]])}>{W.retry}</button>
     </li>}
   </>;
 }
@@ -150,11 +156,11 @@ function ThreadContext({ goal }: { goal: GoalItem }) {
       <ThreadRow to={{ name: "goal", id: goal.id }} testid="thread-progress" mark={<GoalMark goal={goal} />}
         title={counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]} line={(planned && unread) || nextLine(goal, counted || !goal.line ? steps : [], model.names, now)} />
       {todos.map((todo) => {
-        const asks = cardFor(todo).mark.kind === "question";
-        return <ThreadRow key={todo.id} to={{ name: "item", id: todo.id }} tone={asks ? "asks" : undefined} mark={asks ? <TalkSvg d={ASKS} /> : <DoneIcon />}
-          title={todo.title} line={asks ? [W.todos, T.asked].join(SEP) : W.todos} />;
+        const approval = Boolean(todo.todo.approval), asks = approval || cardFor(todo).mark.kind === "question";
+        return <ThreadRow key={todo.id} to={{ name: "item", id: todo.id }} tone={asks ? "asks" : undefined} mark={approval ? <LockIcon /> : asks ? <TalkSvg d={ASKS} /> : <DoneIcon />}
+          title={todoTitle(todo, goal.title)} line={asks ? [W.todos, approval ? STOP_WAIT.feedback : T.asked].join(SEP) : W.todos} />;
       })}
-      {itemOpen(goal) && <GoalChecks goal={goal} />}
+      <GoalChecks goal={goal} />
       {linked.map(({ item, word }) => <ThreadRow key={item.id} to={{ name: "thread", id: item.id, agent: item.agent }} testid="thread-linked" mark={<GoalMark goal={item} />}
         title={item.title} line={[word, goalProgress(item)].join(SEP)} />)}
     </ul>

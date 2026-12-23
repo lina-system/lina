@@ -3,8 +3,9 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
 import { type GoalSend, type Sent, type ThreadLine, withGoalSends, withTurns } from "./screens/talk";
 import { NO_ATTACHED } from "./screens/talk-attach";
+import { approvalOf } from "./fixtures/approvals";
 import { navigate } from "./router";
-import type { RouteName, Routes } from "../../client/src/api/client";
+import type { RouteName, Routes, TodoItem } from "../../client/src/api/client";
 import type { AgentTalkResult, ReadResult } from "../../client/src/data/source";
 import { openApp, openGate, typeText } from "./test/helpers";
 
@@ -539,6 +540,22 @@ test("a goal with no plan keeps one row with its state and no count, and a linke
     return html;
   };
   expect(await drawn(["unreadable"])).toBe(await drawn([]));
+});
+
+test("a goal's to-do rows say an approval in the core's words and never call it a question, and a coded question shows no code", async () => {
+  const row = async (edit: (todo: TodoItem) => void) => {
+    const source = new SyntheticSource({ now: 1_800_000_000 }), todo = source.scene.rows.find((each) => each.id === "T2");
+    if (todo?.kind !== "todo") throw new Error("missing to-do");
+    edit(todo);
+    const view = await openApp("#/threads/ag-1/G1", { source });
+    const link = (await view.findByTestId("thread-progress")).closest("ul")!.querySelector('a[href="#/items/T2"]')!;
+    const text = [link.querySelector("strong")!.textContent, link.querySelector("small")!.textContent];
+    cleanup();
+    return text;
+  };
+  const approval = approvalOf("secret-share");
+  expect(await row((todo) => Object.assign(todo.todo, { options: ["approve", "reject"], recommend: "", approval }))).toEqual([approval.words.text, "할 일 · 승인 필요"]);
+  expect(await row((todo) => Object.assign(todo, { title: "stuck", line: "" }))).toEqual(["릴리스 노트 정리 · 문제 생김", "할 일 · 답을 기다리는 질문"]);
 });
 
 describe("an ordinary chat turn around a message to a goal", () => {

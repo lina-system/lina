@@ -257,6 +257,11 @@ test("a goal thread's header names who talks, the goal's state and its start und
     await page.keyboard.press("Escape");
     await expect(ordinary).toHaveCount(0);
     await expect(menu).toBeFocused();
+    // Tabbing out of it closes it too.
+    await menu.click();
+    await ordinary.focus();
+    await page.keyboard.press("Tab");
+    await expect(menu).toHaveAttribute("aria-expanded", "false");
   }
   // What the goal is doing stands after the latest answer, above the composer, which names where the message goes.
   const context = thread.locator(".thread-context");
@@ -274,6 +279,7 @@ test("a goal thread's header names who talks, the goal's state and its start und
   await expect(form.getByRole("button", { name: "저장" })).toBeDisabled();
   await name.press("Escape");
   await expect(title).toBeVisible();
+  await expect(phone ? title : head.getByTestId("thread-rename")).toBeFocused();
   await title.click();
   await name.fill("바뀌지 않을 이름");
   await form.getByRole("button", { name: "취소" }).click();
@@ -290,8 +296,11 @@ test("a goal thread's header names who talks, the goal's state and its start und
   await head.getByRole("link", { name: "진행 상황과 결과물" }).click();
   await expect(page).toHaveURL(/#\/goals\/G1$/);
   await expect(page.getByTestId("screen-goal")).toBeVisible();
+  // The header stays beside the detail on a wide window, with its menu closed by the press on the link.
+  if (!phone) await expect(menu).toHaveAttribute("aria-expanded", "false");
   await page.goBack();
   await expect(thread.getByTestId("talk-reply")).toBeVisible();
+  await expect(ordinary).toHaveCount(phone ? 1 : 0);
 });
 
 const NEXT = "항목별 설명 쓰기", LAST = "깨지는 변경 확인", UNREADABLE = "unreadable";
@@ -384,22 +393,27 @@ test("a goal's own follow-ups tell a delay from an outcome out of reach, follow 
   const followUp = (id: string, name: string, more: Partial<Automation>): Automation =>
     ({ id, name, kind: "follow_up", target_kind: "goal", target_id: "G1", state: "waiting", when: "", revision: 1, fires: [], next_run: Math.floor(Date.parse("2027-01-05T09:00:00+09:00") / 1000), ...more });
   const delayed = followUp("f1", "인쇄소 견적", { external_wait_reason: "인쇄소 답이 늦어짐" });
-  checks.automations = [delayed, followUp("f2", "다른 목표의 확인", { target_id: "G4" }), followUp("f3", "끝난 확인", { state: "fired", next_run: null })];
+  const own = [followUp("f4", "단계의 확인", { target_kind: "task", target_id: "k-201", external_wait_reason: "검토자 답을 기다림" }), followUp("f5", "질문의 확인", { target_kind: "todo", target_id: "T2" })];
+  checks.automations = [delayed, ...own, followUp("f6", "다른 할 일의 확인", { target_kind: "todo", target_id: "T3" }), followUp("f2", "다른 목표의 확인", { target_id: "G4" }), followUp("f3", "끝난 확인", { state: "fired", next_run: null })];
   let give = () => {};
   checks.held = new Promise<void>((resolve) => (give = resolve));
   await page.goto("/app/#/threads/ag-1/G1");
   const unread = page.getByTestId("thread-checks-unread"), rows = page.getByTestId("thread-check"), routine = { source: "goals", kind: "routine", id: "f1" };
-  await expect(unread).toHaveText("후속 확인불러오는 중");
-  give();
-  await expect(rows).toHaveCount(1);
+  // While the list is being read no row stands for it, so a goal without follow-ups does not move.
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await expect(unread).toHaveCount(0);
-  await expect(rows.locator("strong")).toHaveText("인쇄소 견적");
-  await expect(rows.locator("small")).toHaveText(/^인쇄소 답이 늦어짐 · 다음 실행 1월 5일 \d\d:00$/);
-  await expect(page.locator(".thread-context")).not.toContainText("다른 목표의 확인");
+  await expect(page.locator(".thread-context")).not.toContainText("불러오는 중");
+  give();
+  // The goal's own follow-ups and those of its steps and to-dos.
+  await expect(rows.locator("strong")).toHaveText(["인쇄소 견적", "단계의 확인", "질문의 확인"]);
+  await expect(unread).toHaveCount(0);
+  await expect(rows.locator("small").first()).toHaveText(/^인쇄소 답이 늦어짐 · 다음 실행 1월 5일 \d\d:00$/);
+  await expect(rows.locator("small").nth(1)).toHaveText(/^검토자 답을 기다림 · 다음 실행 1월 5일 \d\d:00$/);
+  await expect(page.locator(".thread-context")).not.toContainText(/다른 목표의 확인|다른 할 일의 확인/);
 
   checks.automations = [followUp("f1", "인쇄소 견적", { state: "ended", next_run: null, end_reason: "unattainable", end_evidence: "인쇄소가 주문을 취소함", end_alternatives: ["전자 문서로 배포"] })];
   await change(() => {}, routine);
-  await expect(rows.locator("small")).toHaveText("달성 불가 · 인쇄소가 주문을 취소함 · 대안: 전자 문서로 배포");
+  await expect(rows.locator("small")).toHaveText(["달성 불가 · 인쇄소가 주문을 취소함 · 대안: 전자 문서로 배포"]);
 
   checks.status = 500;
   await change(() => {}, routine);
@@ -409,6 +423,12 @@ test("a goal's own follow-ups tell a delay from an outcome out of reach, follow 
   await unread.getByRole("button", { name: "다시 시도" }).click();
   await expect(unread).toHaveCount(0);
   await expect(rows.locator("small")).toContainText("인쇄소 답이 늦어짐");
+
+  // A goal that ended still says why an outcome was out of reach, and waits for nothing.
+  checks.automations = [delayed, followUp("f7", "인쇄 주문", { state: "ended", next_run: null, end_reason: "unattainable", end_evidence: "인쇄소가 주문을 취소함" })];
+  await change((source) => { rowOf(source, "goal", "G1").state = "done"; }, { source: "goals", kind: "task", id: "G1" });
+  await change(() => {}, routine);
+  await expect(rows).toHaveText(["인쇄 주문달성 불가 · 인쇄소가 주문을 취소함"]);
 });
 
 for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
