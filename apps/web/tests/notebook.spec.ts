@@ -95,5 +95,11 @@ test("the activity and the notes fit a panel 320 px wide", async ({ page }) => {
     expect(await shown.evaluate((el) => el.scrollWidth - el.clientWidth), route).toBe(0);
     // A goal's title gives way to its time by design; everything else is drawn whole.
     expect(await findClippedText(shown, ".activity-target > .title"), route).toEqual([]);
+    if (route !== "activity") continue;
+    const title = shown.locator(".activity-target > .title").first();
+    await expect(title).toHaveCSS("text-overflow", "ellipsis");
+    const { width, hidden } = await title.evaluate((el) => ({ width: el.clientWidth, hidden: el.scrollHeight - el.clientHeight }));
+    expect(width).toBeGreaterThan(40);
+    expect(hidden).toBeLessThanOrEqual(1);
   }
 });
