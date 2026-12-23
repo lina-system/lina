@@ -37,7 +37,6 @@ const KEEP_FAILED: &str =
     VALUES ($1, $2, $3, $4, $5, $6, 'failed', $7, $8, $9)";
 
 pub use crate::wire::frame::SourceKind as Kind;
-pub use entries::{NoPassage, passage_in_entry};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

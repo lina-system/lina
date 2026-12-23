@@ -158,9 +158,7 @@ const READS: &str =
         entries_total, source_id IS NOT NULL) FROM memory.source_reads ORDER BY read_id";
 
 #[tokio::test]
-async fn a_feed_gives_dates_to_entries_and_a_quote_is_found_in_its_own_entry() {
-    use lina_core::memory::{NoPassage, passage_in_entry};
-
+async fn a_feed_gives_dates_to_entries_and_each_is_a_range_of_its_source() {
     let c = TurnCtx::new("source_feed").await;
     let head = "# 소식\n\nShowing 2 of 3 entries.\n\n";
     let dated = "## Dated\nPublished: 2026-06-01T23:30:00-08:00\n\n> It uses sk-invented0123456789abcdef. The release is out.";
@@ -232,41 +230,81 @@ async fn a_feed_gives_dates_to_entries_and_a_quote_is_found_in_its_own_entry() {
         ])]
     );
 
-    let said = "The release is out.";
-    let cited = store
-        .scoped(&AgentId::new("alpha"), async |tx| {
-            let source: i64 = tx.query_one("SELECT source_id FROM memory.sources", &[]).await?.get(0);
-            let mut cited = Vec::new();
-            for n in [0, 1] {
-                let (start, end) = passage_in_entry(tx, source, n, said).await?.unwrap();
-                let add = "SELECT memory.add_span($1, $2, $3)";
-                let span: i64 = tx.query_one(add, &[&source, &start, &end]).await?.get(0);
-                let sql = "SELECT r.text, substr(s.body, e.start_char + 1, e.end_char - e.start_char)
-                    FROM memory.read_span($1) r, memory.source_entries e JOIN memory.sources s USING (source_id)
-                    WHERE e.n = $2";
-                let row = tx.query_one(sql, &[&span, &n]).await?;
-                assert_eq!(row.get::<_, &str>(0), said);
-                cited.push((start, row.get::<_, String>(1)));
-            }
-            for (n, quote, refused) in [
-                (0, "The release is late.", NoPassage::NoMatch),
-                (0, " ", NoPassage::NoMatch),
-                (1, "e", NoPassage::Ambiguous),
-                (1, "It uses", NoPassage::NoMatch),
-                (2, said, NoPassage::NoEntry),
-            ] {
-                assert_eq!(passage_in_entry(tx, source, n, quote).await?, Err(refused), "{quote}");
-            }
-            Ok(cited)
-        })
-        .await
-        .unwrap();
-    let [(one, first), (two, second)] = cited.as_slice() else {
-        panic!("two entries");
-    };
-    assert!(one < two);
-    assert!(first.starts_with("## Dated\n") && !first.contains("sk-invented"));
-    assert_eq!(second, edited);
+    let shown = rows(
+        &store,
+        "SELECT to_jsonb(substr(s.body, e.start_char + 1, e.end_char - e.start_char))
+            FROM memory.source_entries e JOIN memory.sources s USING (source_id) ORDER BY e.n",
+    )
+    .await;
+    let first = shown[0].as_str().unwrap();
+    assert!(first.starts_with("## Dated\n") && first.ends_with("The release is out."));
+    assert!(!first.contains("sk-invented"));
+    assert_eq!(shown[1], json!(edited));
+}
+
+#[tokio::test]
+async fn a_date_the_store_cannot_hold_costs_neither_the_entry_nor_the_read() {
+    let c = TurnCtx::new("source_odd_dates").await;
+    let dates = [
+        ("2026-06-01T00:00:00+23:00", Some("2026-06-01")),
+        ("+99999-06-01", None),
+        ("15 Jun 99999 12:00:00 GMT", None),
+        ("-999-01-01", None),
+        ("Mon, 15 Jun 2026 09:00:00 KST", Some("2026-06-15")),
+    ];
+    let (mut text, mut entries) = (String::new(), Vec::new());
+    for (n, (date, _)) in dates.iter().enumerate() {
+        let start = text.chars().count();
+        text += &format!("## Item {n}\nPublished: {date}");
+        entries.push(json!({"key": n.to_string(), "title": format!("Item {n}"), "published": date, "updated": date,
+            "start": start, "end": text.chars().count()}));
+        text += "\n\n---\n\n";
+    }
+    let mut frames = web_read(json!({
+        "type":"read", "kind":"web_page", "source":"https://example.test/old", "text": text,
+        "feed":{"total": dates.len(), "entries": entries}
+    }));
+    frames.insert(2, json!({"type":"read", "tool":"read", "call":"f", "kind":"web_page", "source":"https://example.test/page",
+        "text":"---\npublished: \"-999-01-01\"\n---\n\nA page."}));
+    c.stand_in.next(&frames);
+    c.post("Read the news.").await;
+    c.settled(1).await;
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let kept = "SELECT jsonb_build_array(published_on, published_at, updated_at) FROM memory.source_entries ORDER BY n";
+    let expected = dates.map(|(_, day)| json!([day, null, null]));
+    assert_eq!(rows(&store, kept).await, expected);
+    let pages =
+        "SELECT jsonb_build_array(origin, published_on) FROM memory.sources ORDER BY origin";
+    assert_eq!(
+        rows(&store, pages).await,
+        [
+            json!(["https://example.test/old", null]),
+            json!(["https://example.test/page", null])
+        ]
+    );
+    assert_eq!(rows(&store, READS).await.len(), 2);
+    let marked = "SELECT to_jsonb(outside_tool) FROM talk.turns";
+    assert_eq!(rows(&store, marked).await, [json!("read")]);
+}
+
+#[tokio::test]
+async fn an_entrys_title_keeps_nothing_its_text_hides() {
+    let c = TurnCtx::new("source_title_mask").await;
+    let title = "-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ";
+    let text = format!("## {title}\n\n> aW52ZW50ZWQ= -----END PRIVATE KEY-----");
+    c.stand_in.next(&web_read(json!({
+        "type":"read", "kind":"web_page", "source":"https://example.test/old", "text": text,
+        "feed":{"total":1, "entries":[{"key":"urn:1", "title":title, "start":0, "end":text.chars().count()}]}
+    })));
+    c.post("Read the news.").await;
+    c.settled(1).await;
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let kept = "SELECT jsonb_build_array(e.title, s.body) FROM memory.source_entries e JOIN memory.sources s USING (source_id)";
+    let kept = rows(&store, kept).await;
+    assert_eq!(kept.len(), 1);
+    assert!(!kept[0].to_string().contains("aW52ZW50ZWQ"), "{kept:?}");
 }
 
 #[tokio::test]

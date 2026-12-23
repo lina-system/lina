@@ -43,4 +43,3 @@ pub mod terms;
 pub mod trust;
 
 pub use channel_notice::channel_notices;
-pub use sources::{NoPassage, passage_in_entry};

@@ -855,11 +855,13 @@ impl Reader {
 			Kind::Feed => {
 				let Some(rendered) = feed::render(&text, &page_url, strategy::FEED_ITEMS) else {
 					let mut notes = notes;
-					notes.push(
-						"The address answered with a feed that is not readable RSS or Atom; add :raw to \
-						 see its source"
-							.to_owned(),
-					);
+					let why = if response.truncated {
+						"The feed is larger than the size limit and was cut, so its entries cannot be \
+						 read"
+					} else {
+						"The address answered with a feed that is not readable RSS or Atom"
+					};
+					notes.push(format!("{why}; add :raw to see its source"));
 					return Step::Done(Output::Failed {
 						status,
 						url,
@@ -2144,6 +2146,20 @@ mod tests {
 			panic!("an empty feed");
 		};
 		assert_eq!(page.feed, Some(feed::Feed::default()));
+	}
+
+	#[test]
+	fn a_feed_cut_at_the_size_limit_says_it_was_cut() {
+		let serve = |_: &Request| Response {
+			truncated: true,
+			..response(200, "application/rss+xml", "<rss><channel><item>")
+		};
+		let run = pump(Options::default(), "https://x.test/feed", serve, no_browser);
+		let Output::Failed { verdict, notes, .. } = run.output else {
+			panic!("a cut feed");
+		};
+		assert_eq!(verdict, "unreadable-feed");
+		assert!(notes.iter().any(|note| note.contains("cut")), "{notes:?}");
 	}
 
 	#[test]

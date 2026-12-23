@@ -1,7 +1,7 @@
 -- What a web read gives beside its text (lina#816). memory.source_entries holds the entries of a feed an agent read:
 -- each is a range of the source that shows it, with the identifier, address and dates the feed states. A feed is many
--- announcements, so its source has no publication date of its own. memory.source_reads holds how each address the
--- read tool was given answered, so a failed read is told apart from a page that says nothing. memory.sources gets the
+-- announcements, so its source has no publication date of its own. memory.source_reads holds how each address
+-- the engine reported a page, a feed or a failure for answered, so a failed read is told apart from a page that says nothing. memory.sources gets the
 -- address a page was at after redirects. lina_app writes these rows and never changes one; they go with their source
 -- or their message.
 -- Rollback: DROP TRIGGER forget_source_reads ON talk.messages; DROP FUNCTION memory.forget_source_reads();
@@ -25,7 +25,7 @@ CREATE TABLE memory.source_entries (
     revision text NOT NULL CHECK (revision ~ '^[0-9a-f]{64}$'),
     title text NOT NULL,
     link text,
-    -- The day the feed names, as written there. NULL: it names none, whatever updated_at says.
+    -- The day the feed names, as written there. NULL: it names none that can be read, whatever updated_at says.
     published_on date,
     published_at timestamptz,
     updated_at timestamptz,

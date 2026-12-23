@@ -644,7 +644,14 @@ impl Read {
                 Some((apart, ranges)) if apart == whole => {
                     for (entry, (start, end)) in feed.entries.iter_mut().zip(ranges) {
                         (entry.start, entry.end) = (start, end);
+                        let shown = whole.chars().skip(start as usize);
+                        let shown: String = shown.take((end - start) as usize).collect();
                         entry.title = mask(&entry.title);
+                        // A secret that begins in the title and ends below it is masked only in the entry's text.
+                        if !shown.contains(&entry.title) {
+                            let line = shown.lines().next().unwrap_or_default();
+                            entry.title = line.trim_start_matches("## ").to_owned();
+                        }
                         entry.key = entry.key.as_deref().map(&mask);
                         entry.link = entry.link.as_deref().map(&mask);
                     }

@@ -88,8 +88,8 @@ fn stamp_day(stamp: &str) -> Option<NaiveDate> {
 }
 
 pub(super) fn iso(s: &str) -> Option<NaiveDate> {
-    // PostgreSQL has no year zero. Reject it before it can abort the source insert.
-    if s.starts_with("0000") {
+    // PostgreSQL has no year zero, and chrono reads signed and longer years it refuses. One would abort the source insert.
+    if s.starts_with("0000") || s.len() != 10 || !s.starts_with(|c: char| c.is_ascii_digit()) {
         return None;
     }
     NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()

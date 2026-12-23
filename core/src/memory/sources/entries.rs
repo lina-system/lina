@@ -82,7 +82,10 @@ fn revision(entry: &FeedEntry, passage: &str) -> String {
     ])
 }
 
-/// The calendar day a feed's date names where it was written and, when it names a time too, that instant.
+/// PostgreSQL refuses an offset of 16 hours or more.
+const OFFSETS: i32 = 16 * 3600;
+
+/// The calendar day a feed's date names where it was written and, when it names a time and its zone too, that instant.
 fn moment(stamp: &str) -> (Option<NaiveDate>, Option<String>) {
     // Feeds get the weekday wrong, and the date is right without it.
     let unnamed = stamp.split_once(", ").map_or(stamp, |(_, rest)| rest);
@@ -91,49 +94,30 @@ fn moment(stamp: &str) -> (Option<NaiveDate>, Option<String>) {
         .or_else(|_| DateTime::parse_from_rfc2822(unnamed));
     match time {
         Ok(time) => match dates::iso(&time.format("%Y-%m-%d").to_string()) {
-            Some(day) => (Some(day), Some(time.to_rfc3339())),
+            Some(day) => {
+                let known = time.offset().local_minus_utc().abs() < OFFSETS;
+                (Some(day), known.then(|| time.to_rfc3339()))
+            }
             None => (None, None),
         },
-        Err(_) => (dates::iso(stamp), None),
+        Err(_) => (written_day(stamp, unnamed), None),
     }
 }
 
-/// Why a quote names no passage of an entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NoPassage {
-    /// The calling agent holds no such live entry.
-    NoEntry,
-    /// The entry does not say it.
-    NoMatch,
-    /// The entry says it more than once.
-    Ambiguous,
-}
-
-/// The characters of `source_id` where its entry `n` says `quote` exactly, as `memory.add_span` takes them. Only that
-/// entry is searched: another one may say the same.
-pub async fn passage_in_entry(
-    tx: &Transaction<'_>,
-    source_id: i64,
-    n: i32,
-    quote: &str,
-) -> Result<Result<(i32, i32), NoPassage>, StoreError> {
-    let sql = "SELECT e.start_char, substr(s.body, e.start_char + 1, e.end_char - e.start_char)
-        FROM memory.source_entries AS e JOIN memory.sources AS s USING (source_id)
-        WHERE e.source_id = $1 AND e.n = $2 AND s.agent_id = public.lina_current_agent()
-            AND memory.source_is_live(s.source_id)";
-    let Some(row) = tx.query_opt(sql, &[&source_id, &n]).await? else {
-        return Ok(Err(NoPassage::NoEntry));
-    };
-    let (start, said): (i32, String) = (row.get(0), row.get(1));
-    let quote = quote.trim();
-    let Some(at) = said.find(quote).filter(|_| !quote.is_empty()) else {
-        return Ok(Err(NoPassage::NoMatch));
-    };
-    if said.rfind(quote) != Some(at) {
-        return Ok(Err(NoPassage::Ambiguous));
+/// The day of a date whose time or zone is unreadable: `2026-06-15 12:00`, `2026.06.15` or `15 Jun 2026 09:00 KST`.
+fn written_day(stamp: &str, unnamed: &str) -> Option<NaiveDate> {
+    let words: Vec<&str> = unnamed.split_whitespace().take(3).collect();
+    if let [day, month, year] = words[..]
+        && year.len() == 4
+        && let Ok(day) = NaiveDate::parse_from_str(&format!("{day} {month} {year}"), "%d %b %Y")
+    {
+        return dates::iso(&day.to_string());
     }
-    let from = start + said[..at].chars().count() as i32;
-    Ok(Ok((from, from + quote.chars().count() as i32)))
+    let (day, rest) = stamp.split_at_checked(10)?;
+    if rest.starts_with(|c: char| c.is_ascii_digit()) {
+        return None;
+    }
+    dates::iso(&day.replace(['.', '/'], "-"))
 }
 
 #[cfg(test)]
@@ -165,6 +149,15 @@ mod tests {
                 some("2026-12-18", Some("2026-12-18T09:30:00+00:00")),
             ),
             ("2026-12-18", some("2026-12-18", None)),
+            ("2026-06-15 12:00:00", some("2026-06-15", None)),
+            ("2026-06-15T12:00:00", some("2026-06-15", None)),
+            ("Mon, 15 Jun 2026 09:00:00 KST", some("2026-06-15", None)),
+            ("2026.06.15", some("2026-06-15", None)),
+            ("2026-06-01T00:00:00+23:00", some("2026-06-01", None)),
+            ("15/06/2026", (None, None)),
+            ("+99999-06-01", (None, None)),
+            ("15 Jun 99999 12:00:00 GMT", (None, None)),
+            ("-999-01-01", (None, None)),
             ("yesterday", (None, None)),
             ("0000-01-01T00:00:00Z", (None, None)),
         ] {
