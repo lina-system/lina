@@ -69,14 +69,15 @@ const WITHDRAWN: &str = "SELECT calls.question ->> 'what'
                 AND later.seq < mine.seq AND later.state <> 'interrupted')
     ORDER BY stopped.seq, calls.asked_at, calls.call_id";
 
-const KEEPING_STAGED: &str = "SELECT FROM talk.tool_calls
-    WHERE turn_id = $1 AND state = 'staged' AND tool_name = ANY($2) LIMIT 1";
+const KEEPING_OPEN: &str = "SELECT WHERE talk.calls_open($1) OR EXISTS (SELECT FROM talk.tool_calls
+    WHERE turn_id = $1 AND state = 'staged' AND tool_name = ANY($2))";
 
-/// Takes the forget lock when ending `turn` can still store the result of a call that keeps something: the store takes it
-/// at that insert, when this transaction may already hold rows or the events lock that a running forget waits for.
+/// Takes the forget lock when `turn` still holds a call that keeps something without a result: the store takes it when
+/// that result is stored or the turn ends, when this transaction may already hold rows or the events lock that a running
+/// forget waits for.
 pub(crate) async fn lock_forgets(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
     if tx
-        .query_opt(KEEPING_STAGED, &[&turn, &&KEEPING_TOOLS[..]])
+        .query_opt(KEEPING_OPEN, &[&turn, &&KEEPING_TOOLS[..]])
         .await?
         .is_some()
     {

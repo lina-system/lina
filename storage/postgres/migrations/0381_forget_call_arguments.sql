@@ -1,13 +1,14 @@
 -- A remember or rule call carries the person's words in its arguments. A forget empties the arguments of the calls that
 -- can hold the forgotten words, rewrites their results and the saved session lines of both, in the same transaction and
--- in every conversation that holds the call.
--- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; DROP TRIGGER line_sources_keep_gone ON
---     memory.line_sources; DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[],
---     text[], bigint[]) and restore it from 0380_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_late_call(),
---     talk.forget_rule_calls(uuid), talk.empty_call_lines(uuid), talk.empty_call(bigint, text), talk.calls_of(text[]),
---     talk.keeping_calls(uuid[]), talk.emptied_result(text, text, text[]), talk.calling_message(bigint),
---     talk.kept_refs(text), talk.call_result(text), memory.messages_under_lines(bigint[]), talk.keep_gone_source(),
---     talk.keeping_tools(); DROP TABLE talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
+-- in every conversation that holds the call. A call that still runs is left alone and emptied when it ends.
+-- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; DROP TRIGGER forget_ended_calls ON talk.turns; DROP
+--     TRIGGER line_sources_keep_gone ON memory.line_sources; restore talk.forget_quoted_results from
+--     0380_forget_expand_ask_results.sql; DROP FUNCTION talk.forget_late_call(), talk.forget_ended_calls(),
+--     talk.forget_due_calls(uuid), talk.calls_open(uuid), talk.forget_rule_calls(uuid), talk.empty_call_lines(uuid),
+--     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
+--     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
+--     talk.call_result(text), memory.messages_under_lines(bigint[]), talk.keep_gone_source(), talk.keeping_tools();
+--     DROP TABLE talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
 CREATE FUNCTION talk.keeping_tools() RETURNS text[]
@@ -100,11 +101,17 @@ CREATE FUNCTION talk.keeping_calls(turns uuid[])
 $$;
 REVOKE ALL ON FUNCTION talk.keeping_calls(uuid[]) FROM PUBLIC;
 
+-- PROVISIONAL: a text shorter than this is never compared, because a short one equals many unrelated values.
+CREATE FUNCTION talk.shortest_copy() RETURNS integer
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$ SELECT 12 $$;
+REVOKE ALL ON FUNCTION talk.shortest_copy() FROM PUBLIC;
+
 -- The calls that can hold the words of the forgotten refs and whose result names no kept line. No result says which
 -- message such a call was made from, so a call about something else in that turn is found too:
 -- calls of a turn with a forgotten message of the person's; remember calls of a turn with a message that a forgotten
 -- line rested on; calls of the same conversation with exactly the text of the call that kept a forgotten line; and the
--- calls that made or changed a forgotten rule. Another way to find a call belongs here.
+-- calls that made or changed a forgotten rule. Another way to find a call belongs here. A call without a result counts
+-- only once its turn has ended: until then it runs, and talk.forget_due_calls empties it when it ends.
 CREATE FUNCTION talk.calls_of(gone text[]) RETURNS TABLE (made bigint, call_id text, result bigint)
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     WITH gone_ids AS (
@@ -123,24 +130,31 @@ CREATE FUNCTION talk.calls_of(gone text[]) RETURNS TABLE (made bigint, call_id t
         WHERE said.role = 'user' AND said.speaker = 'owner' AND said.turn_id IS NOT NULL
         GROUP BY said.turn_id
     )
-    SELECT k.made, k.call_id, k.result
-    FROM turns CROSS JOIN LATERAL talk.keeping_calls(ARRAY[turns.turn_id]) AS k
-    WHERE talk.call_result(k.content) ->> 'kept' IS NULL AND (turns.itself OR k.tool = 'remember')
-    UNION
-    SELECT k.made, k.call_id, k.result
-    FROM talk.messages AS r
-    JOIN talk.turns AS t ON t.turn_id = r.turn_id
-    JOIN talk.turns AS other ON other.conversation_id = t.conversation_id
-    CROSS JOIN LATERAL talk.keeping_calls(ARRAY[r.turn_id]) AS keeping
-    CROSS JOIN LATERAL talk.keeping_calls(ARRAY[other.turn_id]) AS k
-    WHERE r.role = 'tool' AND r.tool_name = 'remember' AND talk.call_result(r.content) ->> 'kept' = ANY(gone)
-        AND keeping.result = r.message_id AND talk.call_result(k.content) ->> 'kept' IS NULL
-        AND btrim(k.args ->> 'text') = btrim(keeping.args ->> 'text')
-    UNION
-    SELECT k.made, k.call_id, k.result
-    FROM talk.messages AS r CROSS JOIN LATERAL talk.keeping_calls(ARRAY[r.turn_id]) AS k
-    WHERE r.role = 'tool' AND r.tool_name = 'rule' AND k.result = r.message_id
-        AND 'rule:' || (talk.call_result(r.content) ->> 'id') = ANY(gone);
+    , found AS (
+        SELECT k.*
+        FROM turns CROSS JOIN LATERAL talk.keeping_calls(ARRAY[turns.turn_id]) AS k
+        WHERE talk.call_result(k.content) ->> 'kept' IS NULL AND (turns.itself OR k.tool = 'remember')
+        UNION
+        SELECT k.*
+        FROM talk.messages AS r
+        JOIN talk.turns AS t ON t.turn_id = r.turn_id
+        JOIN talk.turns AS other ON other.conversation_id = t.conversation_id
+        CROSS JOIN LATERAL talk.keeping_calls(ARRAY[r.turn_id]) AS keeping
+        CROSS JOIN LATERAL talk.keeping_calls(ARRAY[other.turn_id]) AS k
+        WHERE r.role = 'tool' AND r.tool_name = 'remember' AND talk.call_result(r.content) ->> 'kept' = ANY(gone)
+            AND keeping.result = r.message_id AND talk.call_result(k.content) ->> 'kept' IS NULL
+            AND btrim(k.args ->> 'text', E' \t\r\n') = btrim(keeping.args ->> 'text', E' \t\r\n')
+            AND length(btrim(k.args ->> 'text', E' \t\r\n')) >= talk.shortest_copy()
+        UNION
+        SELECT k.*
+        FROM talk.messages AS r CROSS JOIN LATERAL talk.keeping_calls(ARRAY[r.turn_id]) AS k
+        WHERE r.role = 'tool' AND r.tool_name = 'rule' AND k.result = r.message_id
+            AND 'rule:' || (talk.call_result(r.content) ->> 'id') = ANY(gone)
+    )
+    SELECT found.made, found.call_id, found.result
+    FROM found JOIN talk.turns AS t ON t.turn_id = found.turn_id
+    WHERE found.result IS NOT NULL
+        OR (t.state NOT IN ('queued', 'running') AND found.args IS DISTINCT FROM '{}'::jsonb);
 $$;
 REVOKE ALL ON FUNCTION talk.calls_of(text[]) FROM PUBLIC;
 
@@ -234,17 +248,15 @@ END $$;
 REVOKE ALL ON FUNCTION talk.empty_call_lines(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION talk.empty_call_lines(uuid) TO lina_app;
 
--- From 0380, with the calls of talk.keeping_tools(). p_call_results are results of such calls to rewrite whatever they name.
-DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], text[]);
-CREATE FUNCTION talk.forget_quoted_results(
+-- From 0380, with the calls of talk.keeping_tools().
+CREATE OR REPLACE FUNCTION talk.forget_quoted_results(
     p_line_ids bigint[],
     p_span_ids bigint[],
     p_page_slugs text[],
     p_cleared_pages text[],
     p_touched_pages text[] DEFAULT '{}',
     p_gone_entries text[] DEFAULT '{}',
-    p_gone_refs text[] DEFAULT '{}',
-    p_call_results bigint[] DEFAULT '{}'
+    p_gone_refs text[] DEFAULT '{}'
 ) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -256,7 +268,7 @@ DECLARE
     touched_pages text[];
     gone_entries text[];
     gone_refs text[];
-    call_results bigint[] := p_call_results;
+    call_results bigint[] := '{}';
     found_call record;
     found_turn record;
     gone_sums text[] := '{}';
@@ -320,7 +332,7 @@ BEGIN
     INSERT INTO talk.gone_lines (line_id)
     SELECT DISTINCT substr(ref, 6)::bigint FROM unnest(gone_lines || gone_refs) AS ref WHERE starts_with(ref, 'line:')
     ON CONFLICT DO NOTHING;
-    IF cardinality(needles) = 0 AND cardinality(call_results) = 0 THEN
+    IF cardinality(needles) = 0 THEN
         RETURN;
     END IF;
 
@@ -331,7 +343,7 @@ BEGIN
             call_results := array_append(call_results, found_call.result);
             CONTINUE;
         END IF;
-        -- A call without a result: it still runs, or its turn ended before one was stored.
+        -- Its turn ended before a result was stored.
         PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
         PERFORM talk.empty_call(found_call.made, found_call.call_id);
         SELECT t.turn_id, t.conversation_id::text AS conv, t.seq INTO found_turn
@@ -758,7 +770,7 @@ BEGIN
                 slice_end = EXCLUDED.slice_end;
     END LOOP;
 END $$;
-REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], text[], bigint[]) FROM PUBLIC;
+REVOKE ALL ON FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], text[]) FROM PUBLIC;
 
 -- The calls that made or changed a rule, once the core has forgotten the rule.
 CREATE FUNCTION talk.forget_rule_calls(rule uuid) RETURNS void
@@ -769,42 +781,69 @@ $$;
 REVOKE ALL ON FUNCTION talk.forget_rule_calls(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION talk.forget_rule_calls(uuid) TO lina_app;
 
--- A forget can commit after a call ran and before its result is stored, so it finds no result to rewrite. The lock makes
--- the insert wait for a forget that is still running. A transaction that already holds what a forget needs (the events
--- lock, session lines) takes this lock before those: talk::tool_calls::lock_forgets.
+-- Empties what was forgotten under the calls of a turn while they ran. Only ids say what is due, so a restart between the
+-- forget and the end of a call loses nothing. The lock makes this wait for a forget that is still running. A transaction
+-- that already holds what a forget needs (the events lock, session lines) takes it before those:
+-- talk::tool_calls::lock_forgets.
+CREATE FUNCTION talk.forget_due_calls(turn uuid) RETURNS void
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    gone text[];
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+    gone := ARRAY(
+        SELECT 'msg:' || m.uid FROM talk.messages AS m
+        WHERE m.turn_id = turn AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NOT NULL
+        UNION
+        SELECT 'line:' || s.line_id
+        FROM talk.messages AS m
+        JOIN talk.gone_line_sources AS s USING (message_id)
+        JOIN talk.gone_lines USING (line_id)
+        WHERE m.turn_id = turn AND m.role = 'user' AND m.speaker = 'owner'
+        UNION
+        SELECT ref
+        FROM talk.keeping_calls(ARRAY[turn]) AS k
+        CROSS JOIN LATERAL unnest(talk.kept_refs(k.content)) AS ref
+        JOIN talk.gone_lines AS g ON g.line_id = substr(ref, 6)::bigint
+        WHERE k.tool = 'remember'
+    );
+    IF cardinality(gone) > 0 THEN
+        PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[], p_gone_refs => gone);
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION talk.forget_due_calls(uuid) FROM PUBLIC;
+
+-- Whether the turn holds a call without a result.
+CREATE FUNCTION talk.calls_open(turn uuid) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT 1 FROM talk.keeping_calls(ARRAY[turn]) AS k WHERE k.result IS NULL);
+$$;
+REVOKE ALL ON FUNCTION talk.calls_open(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION talk.calls_open(uuid) TO lina_app;
+
+-- A call ends when its result is stored, or with its turn when no result comes.
 CREATE FUNCTION talk.forget_late_call() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    gone bigint[] := '{}';
 BEGIN
-    IF NEW.tool_name IS NULL OR NEW.tool_name <> ALL (talk.keeping_tools()) THEN
-        RETURN NULL;
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
-    IF NEW.tool_name = 'remember' THEN
-        gone := ARRAY(
-            SELECT g.line_id FROM unnest(talk.kept_refs(NEW.content)) AS ref
-            JOIN talk.gone_lines AS g ON g.line_id = substr(ref, 6)::bigint
-        );
-    END IF;
-    IF cardinality(gone) > 0 THEN
-        -- By its line, so an earlier try with the same text is found with it.
-        PERFORM talk.forget_quoted_results(gone, '{}'::bigint[], '{}'::text[], '{}'::text[]);
-    ELSIF EXISTS (
-        SELECT 1
-        FROM talk.keeping_calls(ARRAY[NEW.turn_id]) AS k
-        JOIN talk.messages AS said ON said.turn_id = k.turn_id AND said.role = 'user' AND said.speaker = 'owner'
-        WHERE k.result = NEW.message_id AND talk.call_result(k.content) ->> 'kept' IS NULL
-            AND (said.forgotten_at IS NOT NULL OR (k.tool = 'remember' AND EXISTS (
-                SELECT 1 FROM talk.gone_line_sources AS s JOIN talk.gone_lines USING (line_id)
-                WHERE s.message_id = said.message_id
-            )))
-    ) THEN
-        PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
-            p_call_results => ARRAY[NEW.message_id]);
+    IF NEW.tool_name = ANY (talk.keeping_tools()) THEN
+        PERFORM talk.forget_due_calls(NEW.turn_id);
     END IF;
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION talk.forget_late_call() FROM PUBLIC;
 CREATE TRIGGER messages_forget_late_call AFTER INSERT ON talk.messages
     FOR EACH ROW WHEN (NEW.role = 'tool') EXECUTE FUNCTION talk.forget_late_call();
+
+CREATE FUNCTION talk.forget_ended_calls() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF talk.calls_open(NEW.turn_id) THEN
+        PERFORM talk.forget_due_calls(NEW.turn_id);
+    END IF;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION talk.forget_ended_calls() FROM PUBLIC;
+-- Its name sorts before routine_settle and routine_dispatch, which take the events lock.
+CREATE TRIGGER forget_ended_calls AFTER UPDATE OF state ON talk.turns
+    FOR EACH ROW WHEN (OLD.state IN ('queued', 'running') AND NEW.state NOT IN ('queued', 'running'))
+    EXECUTE FUNCTION talk.forget_ended_calls();

@@ -428,16 +428,22 @@ async fn a_call_that_kept_a_line_from_an_older_message_stays_when_a_newer_one_is
 
 #[tokio::test]
 async fn forgetting_a_line_empties_its_call_whose_result_was_never_recorded() {
-    forget_after_a_crash("line", LINE, "Rowan keeps jade lanterns in the loft.").await;
+    forget_after_a_crash("line", LINE, "Rowan keeps jade lanterns in the loft.", false).await;
 }
 
 #[tokio::test]
 async fn forgetting_a_message_empties_its_call_whose_result_was_never_recorded() {
-    forget_after_a_crash("said", MESSAGE, "Jade ones hang").await;
+    forget_after_a_crash("said", MESSAGE, "Jade ones hang", false).await;
+}
+
+/// The forget leaves a call that runs, and the core ends before the call does. The next core ends the call.
+#[tokio::test]
+async fn a_call_forgotten_while_it_ran_is_emptied_after_a_restart() {
+    forget_after_a_crash("ran", MESSAGE, "Jade ones hang", true).await;
 }
 
 /// The call kept its line and the core ended before the result came.
-async fn forget_after_a_crash(name: &str, forget: &str, words: &str) {
+async fn forget_after_a_crash(name: &str, forget: &str, words: &str, while_running: bool) {
     let (db, _, core) = start_alpha(
         &format!("talk_forget_args_unknown_{name}"),
         rs! { says("Hello.") },
@@ -464,11 +470,18 @@ async fn forget_after_a_crash(name: &str, forget: &str, words: &str) {
     )
     .await
     .unwrap();
+    if while_running {
+        forget_as(&own, "alpha", forget, words).await;
+        let calls: String = db_one(&db, "SELECT tool_calls::text FROM talk.messages WHERE uid = 'agent:made'").await;
+        has! { &calls; "jade lanterns" };
+    }
     // The core that starts recovers the turn.
     let (m, core) = run(&db, rs! { says("Still here.") });
-    let result: String = db_one(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
-    has! { &result; "outcome_unknown" };
-    forget_as(&own, "alpha", forget, words).await;
+    if !while_running {
+        let result: String = db_one(&db, "SELECT content FROM talk.messages WHERE role = 'tool'").await;
+        has! { &result; "outcome_unknown" };
+        forget_as(&own, "alpha", forget, words).await;
+    }
     own.batch_execute("UPDATE talk.conversations SET stale = true")
         .await
         .unwrap();
