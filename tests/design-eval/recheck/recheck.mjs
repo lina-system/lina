@@ -63,14 +63,20 @@ function answered({ routing = [] }) {
 /** What a run really used. */
 export const used = ({ graded, side }) => ({
   model: answered(graded),
-  kit: side.started_runtime.kit,
   representation: side.representation,
   input: side.case.input,
   test: side.case.test,
+  ...Object.fromEntries(Object.entries(side.started_runtime).map(([field, value]) => [`started_runtime.${field}`, value])),
 });
 
-/** Which of model, kit, representation, input and test differ between two runs. */
-export const differences = (a, b) => Object.keys(used(a)).filter((key) => used(a)[key] !== used(b)[key]);
+/** Which of model, representation, input, test and the fields of started_runtime differ. A field left out equals null. */
+export function differences(a, b) {
+  const [one, two] = [used(a), used(b)];
+  return Object.keys({ ...one, ...two }).filter((key) => (one[key] ?? null) !== (two[key] ?? null));
+}
+
+/** The kit belongs to the compared setup, and `setup` is a hash that also covers the kit and the branch. Neither is a tool version. */
+const isTool = (key) => key.startsWith('started_runtime.') && !['started_runtime.kit', 'started_runtime.setup'].includes(key);
 
 /** Why a run says nothing about a setup on the case as it is now, or null when it does. */
 function refusal(run, setup, kase, inventory) {
@@ -80,7 +86,8 @@ function refusal(run, setup, kase, inventory) {
   const model = pinned(setup.model, inventory);
   if (is.model !== model) return `${is.model ?? 'no recorded model'} answered, not ${model}`;
   const kit = pinned(setup.kit, inventory);
-  if (is.kit !== kit) return `it used ${is.kit}, not ${kit}`;
+  const { kit: ran } = run.side.started_runtime;
+  if (ran !== kit) return `it used ${ran}, not ${kit}`;
   if (is.representation !== setup.representation) return `it worked from ${is.representation}, not ${setup.representation}`;
   return run.graded.verdict === 'scenario_fault' ? 'the check or the review could not run' : null;
 }
@@ -132,8 +139,11 @@ function judge(entry, data, inventory, results) {
       ? say('switch', 'the current choice cannot run and this one passes', runs, ignored)
       : say('unverified', 'the current choice cannot run and this one fails', runs, ignored);
   }
+  const changed = [...new Set(counted.flatMap(([run, current]) => differences(current, run)))];
+  const tools = changed.filter(isTool);
+  if (tools.length) return { ...say('unverified', `the tools differ too: ${tools.join(', ')}`, runs, ignored), changed };
   const gains = counted.map(([run, current]) => Math.sign(worth(run) - worth(current)));
-  const result = { ...say('keep', 'inconclusive', runs, ignored), changed: differences(counted[0][1], counted[0][0]) };
+  const result = { ...say('keep', 'inconclusive', runs, ignored), changed };
   if (gains.every((gain) => gain > 0)) return { ...result, outcome: 'switch', because: 'better in every pass' };
   if (gains.every((gain) => gain < 0)) return { ...result, because: 'worse in every pass' };
   if (counted.flat().every((run) => worth(run) === 0)) return { ...result, because: 'inconclusive: both fail' };

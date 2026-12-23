@@ -65,6 +65,24 @@ test('an improvement switches, and says that only the model differs', () => {
   assert.ok(evidence.includes(run(recheck, 2, 'hours-final', 'birch-script').graded.run));
 });
 
+test('a run on other tools is not presented as a difference between models', () => {
+  const others = { node: '9.9.9', engine: '9', protocol: 9, checkout: 'other', image: 'other', tool_version: '9' };
+  for (const [field, value] of Object.entries(others)) {
+    const recheck = load('birch-2');
+    // Only the second pass, so a difference in any pass has to show.
+    run(recheck, 2, 'hours-final', 'birch-script').side.started_runtime[field] = value;
+    const { outcome, choice, because, candidates } = decided(recheck, 'hours-final');
+    assert.deepEqual([outcome, choice, candidates[0].changed], ['unverified', 'alder-script', ['model', `started_runtime.${field}`]]);
+    assert.match(because, new RegExp(`tools differ too: started_runtime.${field}`));
+  }
+
+  // The setup hash covers the branch too: it is shown and does not decide. A field left out equals null.
+  const recheck = load('birch-2');
+  Object.assign(run(recheck, 1, 'hours-final', 'birch-script').side.started_runtime, { setup: 'other', image: null });
+  const { outcome, candidates } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, candidates[0].changed], ['switch', ['model', 'started_runtime.setup']]);
+});
+
 test('a quick draft that passes the trial and loses a constraint cannot win the final review', () => {
   const recheck = load('birch-fast');
   assert.equal(run(recheck, 1, 'hours-trial', 'birch-script').graded.verdict, 'pass');
