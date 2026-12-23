@@ -127,7 +127,7 @@ The daily sweep protects reachable Forge pointers, pending runs, and message poi
 
 ## Large inputs for node work
 
-This section is the target design. The size limit, chunked transfer, input cache and measurements are tracked in [#2128](https://github.com/lina-system/lina/issues/2128). Today one file is limited to 5 GiB. [Where a step runs](machines.md#where-a-step-runs) decides which machine does the work.
+This section is the target design, except [Until originals move](#until-originals-move), which applies until then. The size limit, chunked transfer, input cache and measurements are tracked in [#2128](https://github.com/lina-system/lina/issues/2128). Today one file is limited to 5 GiB. [Where a step runs](machines.md#where-a-step-runs) decides which machine does the work.
 
 ### Read path and input cache
 

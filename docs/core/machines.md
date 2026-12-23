@@ -62,7 +62,7 @@ Precedence, highest first: **main core**, **user computer**, **GPU server**, **L
 
 Where two roles' items conflict, the higher role wins. A user computer cannot take a build or GPU server role. Only when the owner's sole computer also hosts the main core may the colocated node use spare core capacity for builds while the owner is away.
 
-A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. The node does not read recording activity yet ([#2324](https://github.com/lina-system/lina/issues/2324)). This applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
+A person who is recording is not away. They can record for minutes without touching the keyboard, so neither a quiet keyboard nor a charging battery shows that the person left. An active recording keeps new builds off the machine, and missing or unclear evidence counts as present. The node does not read recording activity yet ([#2324](https://github.com/lina-system/lina/issues/2324)). The recording rule applies only to the sole computer that hosts the core. Any other user computer takes no queued work at any time.
 
 A laptop that holds the main core and the user computer roles runs the core and serves its person. Its build runs come from the node colocated with the server, only from what the core leaves, and only while the person is away.
 
@@ -73,17 +73,17 @@ The boundary is who starts the work and who owns its stop, retry and cleanup, no
 | Order | The step | Where it runs |
 | ---: | --- | --- |
 | 1 | Has an outside effect: a payment, a send, a publication or a production change | Draft anywhere. Execute only after confirmation on an authenticated owner device. Never retry automatically. |
-| 2 | Needs the owner's apps, accounts or screen | The owner's computer directly, or the helper within its grant. The helper yields on owner input. It never runs arbitrary commands or hands over browser profiles. |
+| 2 | Needs the owner's apps, accounts or screen | The owner's computer directly, or the helper within its grant. The helper yields on owner input. It never runs arbitrary commands or hands over browser profiles. A run that was granted a site account goes to an approved host instead ([signed-in runs](browser.md#signed-in-runs-accounts-leases-and-runtime)). |
 | 3 | Is short work the owner is doing now | The owner's computer |
 | 4 | Reads large inputs | A node, when the inputs are in the canonical store. When they exist only on the owner's computer, the [interim rule](storage.md#until-originals-move) applies. |
-| 5 | Is independent work that LINA owns end to end | A container of the matching kind on a node |
+| 5 | Is independent work that LINA owns end to end | A node of the matching kind, in a container or in the Mac isolation described [below](#fixed-host-disposable-work) |
 | 6 | Fits no owned card, or would miss its deadline | A rented GPU, only with the export, the spending and the teardown approved |
 
 A shortage of nodes never changes the role of an owner's computer.
 
 These checks accept the boundary. Each needs its own test where the behavior is built.
 
-- With a full queue, an idle user computer takes nothing.
+- With a full queue, an idle user computer that does not host the core takes nothing.
 - Owner input during screen assistance stops the assistance.
 - The [large input checks](storage.md#acceptance-checks) pass.
 
