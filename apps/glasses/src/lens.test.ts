@@ -253,6 +253,81 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
   });
 });
 
+describe("moving through the lens (lina#82)", () => {
+  const PRESS = { sysEvent: {} }, DOUBLE = { sysEvent: { eventType: 3 } };
+  const swipe = (eventType: 1 | 2) => ({ textEvent: { containerID: 1, containerName: "talk", eventType } });
+  const said = ["하나", "둘", "셋"].map((content, at) => ({ id: `m${at}`, role: "assistant" as const, content, timestamp: at }));
+  const upTo = (count: number) => said.slice(0, count).map((message) => message.content).join("\n\n");
+
+  async function open(options: string[] = []) {
+    const sent: string[] = [];
+    const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: "waiting", on_person: true, todo: { options } };
+    const card = { id: "card-q1", role: "assistant", content: "", timestamp: 3, ref: { kind: "item", id: "q1" } };
+    const source = {
+      read: async (name: string) => (name === "settings" ? { kind: "unchanged", at: 0 } : data(name === "agents" ? AGENTS : { items: options.length ? [question] : [] })),
+      agentTalkHistory: async () => data({ ...HISTORY, messages: options.length ? [...said, card] : said }),
+      answer: async (_id: string, body: { option: string }) => (sent.push(body.option), { ok: true }),
+      changes: () => ({ close() {} }),
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const pages: { text: string; options: readonly string[] }[] = [];
+    const keep: LensBridge["rebuildPageContainer"] = async (page) => (pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] }), true);
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (await keep(page), 0),
+      rebuildPageContainer: keep,
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    await settle();
+    const after = async (event: unknown) => {
+      touch(event);
+      await settle();
+      return pages.at(-1)!;
+    };
+    return { sent, after };
+  }
+
+  test("a double press goes one message back and from the first to the newest, and a press goes one forward", async () => {
+    const { after } = await open();
+    expect((await after(DOUBLE)).text).toBe(upTo(2));
+    expect((await after(DOUBLE)).text).toBe(upTo(1));
+    expect((await after(PRESS)).text).toBe(upTo(2));
+    expect((await after(DOUBLE)).text).toBe(upTo(1));
+    expect((await after(DOUBLE)).text).toBe(upTo(3));
+  });
+
+  test("a swipe the glasses report over text still moves one message", async () => {
+    const { after } = await open();
+    expect((await after(swipe(1))).text).toBe(upTo(2));
+    expect((await after(swipe(2))).text).toBe(upTo(3));
+  });
+
+  test("while a question waits, a double press goes back through the messages and a press returns to the options", async () => {
+    const { after } = await open(["화요일", "목요일"]);
+    expect((await after(DOUBLE)).text).toBe(`${upTo(3)}\n\n언제가 좋아요?`);
+    expect((await after(DOUBLE)).text).toBe(upTo(3));
+    expect((await after(PRESS)).options).toHaveLength(2);
+  });
+
+  test("every option can be sent with the highlight left on the first row, and the row pressed is the option sent", async () => {
+    const days = ["화요일", "목요일", "금요일"];
+    for (const [turns, day] of days.entries()) {
+      const { sent, after } = await open(days);
+      for (let turn = 0; turn < turns; turn += 1) {
+        await after(DOUBLE);
+        expect((await after(PRESS)).options[0]).toBe(days[turn + 1]);
+      }
+      await after({ listEvent: { containerID: 2, containerName: "options" } });
+      expect(sent).toEqual([day]);
+    }
+    const { sent, after } = await open(days);
+    await after(DOUBLE);
+    const { options } = await after(PRESS);
+    await after({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 2 } });
+    expect(sent).toEqual([options[2]]);
+  });
+});
+
 describe("the glasses client's source", () => {
   test("a tap on an option goes out as the glasses client", async () => {
     const answers: { path: string; client: string | null; body: unknown }[] = [];

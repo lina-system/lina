@@ -12,16 +12,18 @@ export interface LensBridge {
   onEvenHubEvent(callback: (event: EvenHubEvent) => void): () => void;
 }
 export interface Page { readonly text: string; readonly options: readonly string[] | null; }
-export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; }
+export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; /** The option drawn on the list's first row. */ readonly first?: number; }
 
 const WIDTH = 576, HEIGHT = 288, TEXT_HEIGHT = 144, ROWS = Math.floor(HEIGHT / ROW_HEIGHT), QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
+
+const turned = <T,>(list: readonly T[], first = 0): readonly T[] => [...list.slice(first), ...list.slice(0, first)];
 
 export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
   const head = status ? `${status}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   const { lines, question } = conversation;
-  if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: question.labels.map(optionLabel) };
+  if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: turned(question.labels, view.first).map(optionLabel) };
   if (!lines.length) return { text: status || W.empty, options: null };
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
@@ -76,7 +78,7 @@ export class Lens {
     const conversation = conversationOf(history, items.items), unsure = this.unsure;
     this.unsure = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
-    this.set({ conversation, status: unsure && conversation.question?.id === unsure.id ? unsure.status : null, ...(asked ? { options: true } : {}) });
+    this.set({ conversation, status: unsure && conversation.question?.id === unsure.id ? unsure.status : null, ...(asked ? { options: true, first: 0 } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
@@ -104,14 +106,17 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, question.options[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
     const end = Math.min(this.view.end ?? last, last);
     if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) this.set({ end: Math.max(0, end - 1) });
-    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT) this.set({ end: end + 1 >= last ? null : end + 1 });
-    else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null });
+    // The maker's documents disagree on whether text reports a swipe, so a double press and a press reach all a swipe does (lina#82).
+    else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ end: end > 0 ? end - 1 : null });
+    // The list's highlight moves by swipe alone and cannot be set: each return puts the next option on the first row.
+    else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null, first: ((this.view.first ?? 0) + 1) % question.options.length });
+    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) this.set({ end: end + 1 >= last ? null : end + 1 });
   }
 
   private async answer(id: string, option: string | undefined): Promise<void> {
