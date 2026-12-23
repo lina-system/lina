@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "preact/hooks";
 import type { RouteName } from "../../../../client/src/api/client";
 import { connectionWord, devicesOf } from "../../../../client/src/model/settings";
-import { findPlaces, settingPlaces } from "../../../../client/src/model/settings-places";
+import { findPlaces, settingPlaces, type SettingPlace } from "../../../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { usageWords as U } from "../../../../client/src/usage-words";
 import { SEP, W } from "../../../../client/src/words";
@@ -18,7 +18,10 @@ const READS: readonly (readonly [RouteName, string])[] = [["agents", W.agents], 
 const MENU: readonly { title: string; pages: readonly MenuPage[] }[] = INDEX.map(({ title, pages }) => ({ title, pages: pages.flatMap((page): MenuPage[] => (page === "devices" ? [page, "nodes"] : [page])) }));
 const ROLE_ICON = { work: LaptopIcon, files: DriveIcon, person: NodeIcon } as const;
 
-function Results({ query }: { query: string }) {
+const rowOf = (place: SettingPlace) => [...place.path, place.title].join("/");
+const rowAt = (link: Element) => link.closest<HTMLElement>("li")?.dataset.row ?? null;
+
+function Results({ query, opened }: { query: string; opened: string | null }) {
   const { settings, store } = useSettings(), scenarios = useService(store.source.readScenarios);
   useEffect(() => { store.ensure([["connections"], ["devices"]]); }, [store]);
   if (store.denied) return <p class="settings-none" role="alert" data-testid="settings-denied">{W.agentDenied}</p>;
@@ -29,12 +32,13 @@ function Results({ query }: { query: string }) {
   }), query);
   const unread = READS.map(([name, word]) => ({ name, word, status: store.status(name) })).filter(({ status }) => status !== "ok");
   const failed = unread.filter(({ status }) => status !== "pending"), here = window.location.hash;
+  const open = found.filter((place) => href(place.to) === here), current = open.find((place) => rowOf(place) === opened) ?? open[0];
   return (
     <div data-testid="settings-results">
       {found.length > 0 && <ul class="settings-found" aria-label={S.results}>
         {found.map((place) => {
           const to = href(place.to), where = [place.path.join(S.pathMark), place.scope].filter(Boolean).join(SEP);
-          return <li key={`${place.path.join("/")}/${place.title}`} data-testid="settings-result"><Link href={to} class="settings-item" current={here === to} label={[place.title, where].join(SEP)}>
+          return <li key={rowOf(place)} data-row={rowOf(place)} data-testid="settings-result"><Link href={to} class="settings-item" current={place === current} label={[place.title, where].join(SEP)}>
             <span class="lines"><span class="title wrap-line">{place.title}</span><span class="sub wrap-line">{where}</span></span>
           </Link></li>;
         })}
@@ -88,7 +92,7 @@ export function SettingsMenu({ page, device = null, children }: { page: string; 
   useLayoutEffect(() => {
     const own = menu.current;
     const links = [...(own?.querySelectorAll<HTMLAnchorElement>("a.settings-item") ?? [])];
-    if (find.focus) links.find((link) => link.getAttribute("href") === find.opened)?.focus({ preventScroll: true });
+    if (find.focus) links.find((link) => link.getAttribute("href") === find.opened && rowAt(link) === find.row)?.focus({ preventScroll: true });
     find.focus = false;
   }, []);
   useLayoutEffect(() => { menu.current?.querySelector("[aria-current=page]")?.scrollIntoView?.({ block: "nearest" }); }, [page, device]);
@@ -106,7 +110,7 @@ export function SettingsMenu({ page, device = null, children }: { page: string; 
   };
   const onClickCapture = (event: MouseEvent) => {
     const link = (event.target as Element).closest("a.settings-item");
-    if (link) Object.assign(find, { opened: link.getAttribute("href"), focus: true });
+    if (link) Object.assign(find, { opened: link.getAttribute("href"), row: rowAt(link), focus: true });
   };
   return (
     <nav ref={menu} class={wide ? "settings-menu" : "settings-menu is-phone settings"} aria-label={S.menu} data-testid="settings-menu" onKeyDown={onKeyDown} onClickCapture={onClickCapture}>
@@ -115,7 +119,7 @@ export function SettingsMenu({ page, device = null, children }: { page: string; 
         <input ref={field} type="search" value={find.query} placeholder={S.search} aria-label={S.search} autoComplete="off" spellcheck={false} onInput={(event) => search(event.currentTarget.value)} data-testid="settings-search" />
         {asked && <button type="button" class="text-button" aria-label={W.searchClear} onClick={clear} data-testid="settings-search-clear">{W.delete}</button>}
       </div>
-      {asked ? <Results query={find.query} /> : children ?? <Categories page={page} device={device} />}
+      {asked ? <Results query={find.query} opened={find.row} /> : children ?? <Categories page={page} device={device} />}
     </nav>
   );
 }

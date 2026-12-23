@@ -71,6 +71,20 @@ describe("finding a setting", () => {
     expect([field(view).value, document.activeElement?.getAttribute("href")]).toEqual(["커넥터", chosen]);
   });
 
+  test.each([true, false])("of two results with one address only the opened one is marked and focused again (wide %s)", async (wide) => {
+    const view = await open("#/settings", makeSrc(), wide);
+    search(view, W.models);
+    const twins = () => links(view).filter((link) => link.getAttribute("href") === "#/settings/models");
+    expect(twins()).toHaveLength(2);
+    const chosen = twins()[1].textContent;
+    fireEvent.click(twins()[1]);
+    await waitFor(() => expect(view.getByTestId("setting-page").dataset.page).toBe("models"));
+    if (wide) expect(twins().map((link) => link.getAttribute("aria-current"))).toEqual([null, "page"]);
+    if (wide) return;
+    await act(async () => { window.history.back(); });
+    await waitFor(() => expect(document.activeElement?.textContent).toBe(chosen));
+  });
+
   test("Escape clears the search alone, and the open page's item is current again", async () => {
     const view = await open("#/settings/models");
     search(view, "알림");
