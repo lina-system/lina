@@ -493,7 +493,7 @@ async fn busy_target_queues_next_turn_and_only_reply_to_target_question_joins_ru
         .get(0);
     assert_eq!(running_msgs, 0);
 
-    // 2. Store-only send_from has no live run to steer, so even reply_to durably queues the next
+    // 2. Store-only send_from has no way to steer the running turn, so even reply_to durably queues the next
     //    turn instead of inserting an unread row into running_turn_id as delivered_mid_run.
     let mut reply = agent_req("reply-store-only", "beta", "alpha", "Friday works");
     reply.reply_to = Some(beta_question.decision_id);

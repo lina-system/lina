@@ -193,7 +193,7 @@ In docs, OpenAPI descriptions and comments, `channel` names only an outside mess
 - **Any other use** must match a listed form (`CHANNEL_FORMS`), such as `channel message`, `Slack channel` or `public channels`. The domain's own files (`CHANNEL_HOMES`: a path containing `channel`, and `core/src/memory/readers`) may also use the bare word.
 - **Exceptions** (`CHANNEL_EXCEPTIONS`) are path prefixes with a reason: the forked `agent-runtime/`, a test about CSS colours, and the `recall` skill. Migrations up to `0379` never change once applied. The changelog, release notes, the architecture and the manifesto are left out like for the old names.
 
-Name the thing itself ("messenger bridges", "the stop sender"), or say `outside channel`. Add a form only when it always means a messenger. Names in code, code spans and string literals are not read, so `mpsc::channel()` passes but a comment about `the event channel` written without code marks fails.
+Name the thing itself ("messenger bridges", "the stop sender"), or say `outside channel`. Add a form only when it always means a messenger. Names in code, code spans, code fences and string literals are not read, so `mpsc::channel()` passes but a comment about `the event channel` written without code marks fails.
 
 It misses a misuse worded like a listed form, a bare `channel` about something else in the domain's own files, file types without a comment pattern in `COMMENTS`, and other languages, including Korean docs.
 

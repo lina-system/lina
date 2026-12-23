@@ -13,8 +13,8 @@ The word "channel" is held the same way: in docs, API descriptions and comments 
 the `channels` domain. The check reads words, not meaning. A known misuse (CHANNEL_MISUSE) fails everywhere it reads;
 any other use must match a form of CHANNEL_FORMS, or be in a file of the domain itself (CHANNEL_HOMES) or a listed
 exception (CHANNEL_EXCEPTIONS). So it cannot see a misuse in a listed form ("a channel message" about a queue), a bare
-"channel" about something else in one of the domain's files, a name in code or a code span, or text in a string
-literal. Comments are found with one regular expression per language, not a parser.
+"channel" about something else in one of the domain's files, a name in code, a code span or a code fence, or text in
+a string literal. Comments are found with one regular expression per language, not a parser.
 """
 
 from __future__ import annotations
@@ -140,13 +140,19 @@ COMMENTS = {
 }
 API = "contracts/openapi/"
 # A description in an API file: quoted, inside a flow mapping, or the rest of the line and the deeper lines under it.
+# A mapping or a list there is the schema of a property with that name, not text.
 API_TEXT = re.compile(
-    r"""(?P<indent>^[ \t]*(?:-[ ]+)?)?\b(?:description|summary|title):[ \t]*"""
-    r"""(?P<text>'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|(?(indent)[^\n]*(?:\n(?:(?P=indent)[ \t]+[^\n]*|[ \t]*(?=\n)))*|[^,}\n]*))""",
+    r"""(?:(?P<indent>^[ \t]*)(?P<dash>-[ ])?)?\b(?:description|summary|title):[ \t]*(?![ \t{\[]|\n[ \t]*[\w$"'-]+:\s)"""
+    r"""(?P<text>'(?:[^']|'')*'|"(?:\\.|[^"\\])*"|"""
+    r"""(?(indent)[^\n]*(?:\n(?:(?P=indent)(?(dash)[ ]{2})[ \t]+[^\n]*|[ \t]*(?=\n)))*|[^,}\n]*))""",
     re.M,
 )
 # The marks at the start of a comment's lines. They become spaces, so a phrase that wraps still reads as one.
 LEADER = re.compile(r"(?m)^[ \t]*(?://[/!]?|/\*+!?|\*+(?!/)|#+|--|>)")
+
+# Code in prose: a fence to its closing marks or the end, then a span inside one paragraph, and the target of a link.
+FENCE = re.compile(r"^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?P<marks>`{3,}(?=[^`\n]*$)|~{3,})[^\n]*(?:\n.*?^[ \t]*(?P=marks)[`~]*[ \t]*$|.*\Z)", re.M | re.S)
+SPAN = re.compile(r"(?<!`)(?P<marks>`+)(?!`)(?:(?!\n[ \t]*\n).)+?(?<!`)(?P=marks)(?!`)|(?<=\])\([^()\s]*\)", re.S)
 
 STORE_USE = "the store name is the one in the third column of " + MAP
 
@@ -279,7 +285,8 @@ def channel_misuses(path: str, text: str) -> list[tuple[int, str]]:
     for offset, part in prose(path, text):
         # Same length, so an offset still finds its line.
         part = LEADER.sub(lambda m: " " * len(m.group()), part)
-        part = re.sub(r"(`+)[^`]+\1|(?<=\])\([^()\s]*\)", lambda m: re.sub(r"[^\n]", "`", m.group()), part)
+        for code in (FENCE, SPAN):
+            part = code.sub(lambda m: re.sub(r"[^\n]", "\0", m.group()), part)
         misuses = [m.span() for m in CHANNEL_MISUSE.finditer(part)]
         forms = [m.span() for m in CHANNEL_FORMS.finditer(part)]
         for word in CHANNEL_WORD.finditer(part):
