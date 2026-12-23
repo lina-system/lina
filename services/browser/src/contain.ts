@@ -293,29 +293,27 @@ export async function collect(page: Page, secrets: Secrets): Promise<Sensitive> 
     const sensitive = docs.map((doc) => [...doc.fields.values()].filter(isSensitive));
     const typed = sensitive.flat().flatMap((field) => [field.value, field.shown]);
     const all = secrets.withTyped([...typed, ...sensitive.flatMap((fields) => joinedParts(fields.map((field) => field.value)))]);
-    const repeats = (node: DomNode, styleOnly: boolean) =>
-      node.attributes?.some((part, i, parts) => i % 2 === 1 && STYLE_ONLY.has(parts[i - 1]!) === styleOnly && all.carries(part)) ?? false;
     for (const { session, nodes, fields, place } of docs) {
       if (place === null) continue;
       const texts = nodes.filter((node) => node.nodeType === TEXT_NODE);
       // Joined in document order, so a value a page split over adjacent text nodes is found too.
-      const found = all.find(texts.map((node) => node.nodeValue).join(""));
-      const split = new Set<DomNode>();
-      let start = 0;
-      for (const node of texts) {
-        const end = start + node.nodeValue.length;
-        if (found.some(([from, to]) => from < end && to > start)) split.add(node);
-        start = end;
-      }
-      const shows = nodes.filter((node) => {
+      const split = all.within(texts.map((node) => node.nodeValue), "");
+      const shows = new Set([...[...fields].filter(([, field]) => isSensitive(field)).map(([node]) => node), ...texts.filter((_, i) => split.has(i))]);
+      const parts = nodes.flatMap((node) => {
         const field = fields.get(node);
-        if (field && (isSensitive(field) || all.carries(field.value) || all.carries(field.shown))) return true;
-        if (node.nodeType === TEXT_NODE) return split.has(node) || all.carries(node.nodeValue);
-        return repeats(node, false);
+        const values = node.nodeType === TEXT_NODE ? [node.nodeValue] : field ? [field.value, field.shown] : [];
+        const attributes = (node.attributes ?? []).flatMap((text, i, list) => (i % 2 === 1 ? [{ node, text, styleOnly: STYLE_ONLY.has(list[i - 1]!) }] : []));
+        return [...values.map((text) => ({ node, text, styleOnly: false })), ...attributes];
       });
       // Styles can draw an attribute in a box of its own, away from the element, and a variable of `style` in one of any
       // element inside. A short value is often part of a class or a width, so those attributes paint such boxes only.
-      const inStyles = nodes.filter((node) => repeats(node, true)).flatMap((node) => [...walk(node, false)]);
+      const inStyles = new Set<DomNode>();
+      // One search for all of them. The character between them is no separator, letter or digit, so each stands alone.
+      for (const i of all.within(parts.map((part) => part.text), "\0")) {
+        const { node, styleOnly } = parts[i]!;
+        if (!styleOnly) shows.add(node);
+        else if (!inStyles.has(node)) for (const inside of walk(node, false)) inStyles.add(inside);
+      }
       const drawn = [...new Set([...shows, ...[...shows, ...inStyles].flatMap((node) => node.pseudoElements ?? [])])];
       const areas = await Promise.all(drawn.map((node) => areasOf(session, node, place)));
       drawn.forEach((node, i) => add(node, areas[i]!));

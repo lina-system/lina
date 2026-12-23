@@ -11,6 +11,7 @@ import { type Browser, type Page, chromium } from "playwright-core";
 import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
+import { Secrets } from "../src/secrets.ts";
 
 const CARD = "4242424242424242";
 const PASSWORD = "correct-horse-battery";
@@ -52,9 +53,10 @@ const PAGES: Record<string, string> = {
     <select aria-label="Bank account" ${field([40, 100, 200, 30])}><option value="a1">DE89370400440532013000</option></select>
     <button aria-label="Pay with ${CARD}" ${field([40, 160, 200, 30])}></button>
     <p ${red([40, 200, 250, 30])}>${CARD}</p><p ${red([40, 260, 400, 30])}>DE89 3704 0044 0532 0130 00</p>${plain(ORDINARY)}`,
+  "/many": `${STYLE}${Array.from({ length: 1000 }, (_, i) => `<input name="otp${i}" value="${4000 + i}">`).join("")}`,
   "/copies": `${STYLE}<style>[data-c]::after{content:attr(data-c);position:absolute;left:0;top:100px;font:20px monospace;color:rgb(${RED})}</style>
     <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}><input type="password" value="my  s3cret! pass" ${field([40, 80, 200, 30])}>
-    <div data-c="${CARD}" ${at([40, 120, 10, 10])}></div>
+    <div data-c="${CARD}" ${at([40, 120, 10, 10])}></div><p ${red([40, 160, 400, 30])}>4242 4242 4242 424212/30</p>
     <style>#n${CARD}::after{content:attr(id)}.v::before{content:var(--n)}#n${CARD}::after,.v::before{position:absolute;left:600px;font:20px monospace;color:rgb(${RED})}</style>
     <div id="n${CARD}"></div><div style="--n:'${CARD}'"><p class="v"></p></div>
     <svg ${at([40, 260, 400, 200])}><text id="t" x="0" y="30" font-size="20" fill="rgb(${RED})">${CARD}</text><use href="#t" y="100"/></svg>
@@ -267,6 +269,33 @@ describe("a screenshot of a page with sensitive fields", () => {
     assert.deepEqual(sensitive.filter((name) => !named(name)), []);
     const ordinary = ["address1", "line2", "shipping1", "accountHolder", "discountCode", "company", "phone2"];
     assert.deepEqual(ordinary.filter(named), []);
+  });
+
+  it("finds a long number in groups next to other digits, and a short one only on its own", () => {
+    const mask = (typed: string, text: string) => new Secrets().withTyped([typed]).mask(text);
+    assert.equal(mask("4242 4242 4242 4242", `Pay ${CARD}12/30`), "Pay [secret]12/30");
+    assert.equal(mask(CARD, "Pay 4242 4242 4242 424212/30"), "Pay [secret]12/30");
+    assert.equal(mask("100", "1100 100 1000"), "1100 [secret] 1000");
+    assert.equal(mask("1234567", "91234567"), "91234567");
+  });
+
+  it("withholds the image of a page with more values or text than it can search, and drops such a text whole", async () => {
+    await withRun("/many", async (run) => {
+      await assert.rejects(run.call({ action: "screenshot", save: "many.png" }), /^Error: screenshot withheld, unreadable: /);
+      assert.equal(await exists("many.png"), false);
+      await run.call({ action: "open", url: `${base}/short` });
+      assert.equal((await shoot(run)).count(FIELD), 0);
+    });
+    assert.throws(() => new Secrets().withTyped(["x".repeat(20_001)]), /too many values/);
+    const long = " ".repeat(4e7);
+    const typed = () => new Secrets().withTyped([CARD]);
+    assert.throws(() => typed().within([long, CARD], ""), /too much text/);
+    // Compared as a boolean: a failure would print the text.
+    assert.ok(typed().mask(long + CARD) === "[secret]");
+    // Many small searches use up the same allowance as a large one.
+    const used = typed();
+    for (let i = 0; i < 40; i++) used.mask(long.slice(0, 1e6));
+    assert.equal(used.mask("Cancel order 42"), "[secret]");
   });
 
   // Playwright's own capture waits for every frame, so a busy frame fails the call there.

@@ -22,20 +22,89 @@ function forms(value: string): string[] {
 const MIN_TYPED = 3;
 
 /** What a page puts between groups of one value: spaces, dots and every kind of dash. */
-const SEPARATOR = "[\\s.\\p{Pd}\\u2212]";
+const SEPARATOR = /[\s.\p{Pd}\u2212]/gu;
 
 const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Finds a value typed into a field where the page repeats it. Letters and digits also match in groups (`4242 4242`),
- * except in a short value, which counts only as a whole word. In any other value, white space matches any white space,
- * because accessible names collapse it. */
-function typedPattern(value: string): string | null {
-  const compact = value.replace(new RegExp(SEPARATOR, "gu"), "");
-  if (compact.length < MIN_TYPED) return null;
-  const short = compact.length < 8;
-  const body = !short && /^[a-z0-9]+$/i.test(compact) ? [...compact].join(`${SEPARATOR}*`) : value.split(/\s+/).map(escaped).join("\\s+");
-  const edge = /^\d+$/.test(compact) ? "\\d" : short ? "[\\p{L}\\p{N}]" : null;
-  return edge === null ? body : `(?<!${edge})${body}(?!${edge})`;
+const GROUPED = /^[a-z0-9]+$/i;
+
+/** A page decides how much there is to search and what for, and the search holds up the whole host. So the typed values
+ * may have this many characters together, and a search with them may take this many steps, one for each value at each
+ * character of the text. */
+const MAX_TYPED = 20_000;
+const MAX_STEPS = 1e8;
+/** What starting one search costs, in characters of text, and what preparing a text costs, in values. */
+const START = 32;
+const PREPARE = 8;
+
+/** For each UTF-16 unit: its lower case, 0 for a separator that is no white space, and 1 for white space. */
+const FOLDED = Uint16Array.from({ length: 0x10000 }, (_, unit) => {
+  const char = String.fromCharCode(unit);
+  if (/\s/.test(char)) return 1;
+  if (char.replace(SEPARATOR, "") === "") return 0;
+  const lower = char.toLowerCase();
+  return lower.length === 1 ? lower.charCodeAt(0) : unit;
+});
+
+/** A text as typed values are looked for in it, and where each unit of it was. Without `separators` they are left out;
+ * with them a run of white space is one space, because accessible names collapse it. */
+interface View {
+  units: Uint16Array;
+  at: Uint32Array;
+}
+
+function viewOf(text: string, separators: boolean): View {
+  const units = new Uint16Array(text.length);
+  const at = new Uint32Array(text.length);
+  let length = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    const folded = FOLDED[unit]!;
+    if (folded <= 1 && unit > 1) {
+      if (!separators || (folded === 1 && length > 0 && units[length - 1] === 32)) continue;
+      units[length] = folded === 1 ? 32 : unit;
+    } else units[length] = folded;
+    at[length++] = i;
+  }
+  return { units: units.subarray(0, length), at: at.subarray(0, length) };
+}
+
+/** A value typed into a field, to be found where the page repeats it in any case. Letters and digits also match in
+ * groups (`4242 4242`), except in a short value, which counts only as a whole word or number. */
+interface Typed {
+  units: Uint16Array;
+  /** For each unit, how many units before it and with it are also the start of the value. */
+  borders: Uint32Array;
+  grouped: boolean;
+  /** What may not stand next to a short value. */
+  edge: RegExp | null;
+}
+
+function typedOf(value: string, grouped: boolean, edge: RegExp | null): Typed {
+  const { units } = viewOf(value, !grouped);
+  const borders = new Uint32Array(units.length);
+  for (let i = 1, n = 0; i < units.length; i++) {
+    while (n > 0 && units[i] !== units[n]) n = borders[n - 1]!;
+    if (units[i] === units[n]) n++;
+    borders[i] = n;
+  }
+  return { units, borders, grouped, edge };
+}
+
+/** Marks where the text holds the value. Knuth-Morris-Pratt, because its time does not depend on the value: a page can
+ * repeat the start of a long value everywhere. */
+function mark(text: string, { units: seen, at }: View, { units, borders, edge }: Typed, held: Uint8Array): void {
+  let marked = 0;
+  for (let i = 0, n = 0; i < seen.length; i++) {
+    while (n > 0 && seen[i] !== units[n]) n = borders[n - 1]!;
+    if (seen[i] === units[n]) n++;
+    if (n < units.length) continue;
+    n = borders[n - 1]!;
+    const [start, end] = [at[i - units.length + 1]!, at[i]! + 1];
+    if (edge && (edge.test(text.charAt(start - 1)) || edge.test(text.charAt(end)))) continue;
+    held.fill(1, Math.max(start, marked), end);
+    marked = end;
+  }
 }
 
 /** A form can split one value over boxes: a card number over four, a one-time code over one for each digit. */
@@ -63,6 +132,9 @@ export function joinedParts(values: string[]): string[] {
 export class Secrets {
   /** Every form of every value, longest first, so a longer form is masked before a form inside it. */
   #patterns: { form: string; pattern: RegExp }[] = [];
+  #typed: Typed[] = [];
+  /** How many steps the searches may still take. */
+  #steps = Infinity;
 
   get size(): number {
     return this.#patterns.length;
@@ -80,28 +152,67 @@ export class Secrets {
     this.#patterns.sort((a, b) => b.form.length - a.form.length);
   }
 
-  /** These secrets and the values typed into the sensitive fields of one page. */
+  /** These secrets and the values typed into the sensitive fields of one page, for a bounded amount of searching. Fails
+   * when the values are too many. */
   withTyped(values: Iterable<string>): Secrets {
     const all = new Secrets();
-    all.#patterns = [...this.#patterns];
-    for (const value of values) {
-      const typed = typedPattern(value.trim());
-      if (typed === null) continue;
-      all.#patterns.push({ form: value, pattern: new RegExp(typed, "giu") });
-      if (value.trim().length >= 8) all.add(value.trim());
+    all.#patterns = this.#patterns;
+    all.#steps = MAX_STEPS;
+    let length = 0;
+    for (const value of new Set(Array.from(values, (v) => v.trim()))) {
+      length += value.length;
+      if (length > MAX_TYPED) throw new Error("the page holds too many values to search for");
+      const compact = value.replace(SEPARATOR, "");
+      if (compact.length < MIN_TYPED) continue;
+      if (value.length < 8) all.#typed.push(typedOf(value, false, /^\d+$/.test(compact) ? /\d/ : /[\p{L}\p{N}]/u));
+      else if (compact.length >= 8 && GROUPED.test(compact)) all.#typed.push(typedOf(value, true, null));
+      else all.#typed.push(...forms(value).map((form) => typedOf(form, false, null)));
     }
-    all.#patterns.sort((a, b) => b.form.length - a.form.length);
     return all;
   }
 
-  /** Where the text holds a secret, as start and end offsets. */
-  find(text: string): [number, number][] {
-    return this.#patterns.flatMap(({ pattern }) => [...text.matchAll(pattern)].map((m): [number, number] => [m.index, m.index + m[0].length]));
+  /** Marks the characters of the text that belong to a secret. Null when that is too much to search. */
+  #held(text: string): Uint8Array | null {
+    const typed = this.#typed.length;
+    this.#steps -= (text.length + START) * (this.#patterns.length + (typed && typed + PREPARE));
+    if (this.#steps < 0) return null;
+    const held = new Uint8Array(text.length);
+    for (const { pattern } of this.#patterns) for (const m of text.matchAll(pattern)) held.fill(1, m.index, m.index + m[0].length);
+    for (const grouped of [true, false]) {
+      const values = this.#typed.filter((t) => t.grouped === grouped);
+      if (values.length === 0) continue;
+      const view = viewOf(text, !grouped);
+      for (const value of values) mark(text, view, value, held);
+    }
+    return held;
   }
 
+  /** Which of the texts, put together with `glue` between them, hold a secret or a piece of one. Fails when that is too
+   * much to search. */
+  within(texts: string[], glue: string): Set<number> {
+    const held = this.#held(texts.join(glue));
+    if (!held) throw new Error("the page holds too much text to search");
+    const found = new Set<number>();
+    let start = 0;
+    texts.forEach((text, i) => {
+      if (held.subarray(start, start + text.length).includes(1)) found.add(i);
+      start += text.length + glue.length;
+    });
+    return found;
+  }
+
+  /** The text without its secrets, or nothing of a text that is too much to search. */
   mask(text: string): string {
-    for (const { pattern } of this.#patterns) text = text.replace(pattern, MASK);
-    return text;
+    const held = this.#held(text);
+    if (!held) return MASK;
+    let masked = "";
+    let from = 0;
+    for (let start = held.indexOf(1); start >= 0; start = held.indexOf(1, from)) {
+      masked += text.slice(from, start) + MASK;
+      const end = held.indexOf(0, start);
+      from = end < 0 ? text.length : end;
+    }
+    return masked + text.slice(from);
   }
 
   maskDeep(value: unknown): unknown {
@@ -112,10 +223,8 @@ export class Secrets {
   }
 
   carries(text: string): boolean {
-    return this.#patterns.some(({ pattern }) => {
-      pattern.lastIndex = 0;
-      return pattern.test(text);
-    });
+    const held = this.#held(text);
+    return held === null || held.includes(1);
   }
 
   /** Whether a URL carries a secret, as written or percent-decoded. */
