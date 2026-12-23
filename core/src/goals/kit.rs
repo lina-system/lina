@@ -56,7 +56,7 @@ fn agents(pages: &[&str]) -> Result<Vec<Agent>, AgentError> {
             return Err(AgentError::Twice(name));
         }
         agents.push(Agent {
-            prompt: format!("{}\n\n{AGENT_RULES}", body(page).trim()),
+            prompt: format!("{}\n\n{AGENT_RULES}", page_body(page).trim()),
             name,
             description: front.description,
             route: None,
