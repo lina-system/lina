@@ -1,0 +1,43 @@
+.side-activity { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--inset); padding: var(--inset); word-break: keep-all; overflow-wrap: anywhere; }
+.activity-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
+.side-activity .activity-head > .mark { flex: none; width: 28px; height: 28px; }
+.activity-head h3 { flex: 1; min-width: 0; margin: 0; font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.activity-scope { display: flex; flex: none; gap: 2px; padding: 2px; border-radius: var(--r-block); background: var(--tab-track); }
+.activity-scope button { min-height: var(--hit, 28px); padding: 0 var(--gap); border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.activity-scope button[aria-pressed="true"] { background: var(--tab-current); box-shadow: var(--shadow-raise); color: var(--label); }
+.side-activity > .side-turn { padding: 0; }
+.activity-state { color: var(--label-2); }
+.activity-goals, .activity-records { border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); }
+.activity-goals { overflow: hidden; list-style: none; }
+.activity-goals li + li { border-top: var(--line) solid var(--separator); }
+.activity-goal { display: flex; align-items: flex-start; gap: var(--gap); width: 100%; padding: 14px var(--inset); text-align: left; }
+.activity-goal:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+.side-activity .activity-goal > .mark { flex: none; width: 36px; height: 36px; font-size: var(--t-body); line-height: var(--lh-body); }
+.activity-text { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; gap: 4px; min-width: 0; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.activity-who { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.activity-who strong { font-weight: var(--w-strong); }
+.activity-target { display: flex; align-items: flex-start; gap: 6px; color: var(--accent); }
+.activity-target > .icon { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.activity-target > .title { min-width: 0; }
+.activity-when { flex: none; color: var(--label-2); }
+.activity-when::before { content: "·"; margin-right: 6px; }
+.activity-latest { padding: 8px var(--gap); border: var(--line) solid var(--separator); border-radius: var(--r-block); background: var(--bg-2); }
+.activity-records { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--inset); padding: 18px var(--inset) 20px; }
+.activity-records h4 { margin: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.activity-records > p { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
+.activity-records > .text-button { justify-self: start; }
+.activity-records ol { margin: 0; padding: 0; list-style: none; }
+.activity-records li { position: relative; display: grid; grid-template-columns: 40px 20px minmax(0, 1fr); gap: var(--gap); padding-bottom: 20px; }
+.activity-records li:last-child { padding-bottom: 0; }
+.activity-records li:not(:last-child)::before { content: ""; position: absolute; top: 20px; bottom: 0; left: calc(49px + var(--gap)); width: 2px; background: var(--separator); }
+.activity-records li.is-done::before { background: var(--accent-fill); }
+.activity-clock { padding-top: 2px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.activity-mark { display: grid; box-sizing: border-box; place-items: center; width: 20px; height: 20px; border: 2px solid var(--field-line); border-radius: var(--r-round); background: var(--card-raised); }
+.is-done > .activity-mark { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.activity-mark > .icon { width: 12px; height: 12px; stroke-width: 3; }
+.is-active > .activity-mark { border-color: var(--accent-fill); }
+.is-active > .activity-mark::after { content: ""; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent-fill); }
+.activity-record { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 3px; min-width: 0; text-align: left; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-label); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+.activity-record strong { color: var(--label); font-size: var(--t-body); letter-spacing: var(--ls-body); font-weight: var(--w-strong); }
+.is-pending .activity-record strong { color: var(--label-2); }
+@media (hover: hover) { .activity-goal:hover { background: var(--hover); } .activity-record:hover strong { color: var(--accent); } }

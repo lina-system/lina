@@ -462,7 +462,15 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
     agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
+    activity: ["Pesk의 활동", "이번 주", "전체", "이번 주 기록", "Pesk 목표를 진행 중"],
     routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
+  };
+  // The activity's records read as a day, a state and the item's own words; its goals as the agent, a state and a time.
+  const RECORD = /^\d{1,2}월 \d{1,2}일 · (?:진행 중|예정|대기|결정 필요|결정 대기|문제 생김|중단됨|완료)(?: · (.+))?$/;
+  const activityLine = (line: string) => {
+    const record = RECORD.exec(line);
+    if (record) return record[1] === undefined || data.has(record[1]);
+    return /^(?:어제 |\d{1,2}월 \d{1,2}일 )?\d{2}:\d{2}$/.test(line) || (line.startsWith("Pesk 목표 · ") && STATE.test(line.slice("Pesk 목표 · ".length)));
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);
   const head = await visibleLines(page.locator(phone ? ".navbar" : ".toolbar"));
@@ -482,7 +490,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const seen = { list, search, head, agent, routines, activity, item: await visibleLines(sideId(page, "side-head")) };
   for (const [surface, words] of Object.entries(seen)) {
     const labels = new Set([...LABELS, ...(surfaceLabels[surface] ?? [])]);
-    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
+    expect(words.filter((l) => !labels.has(l) && !data.has(l) && !STATE.test(l) && !(surface === "activity" && activityLine(l)) && !/^(\p{L}|\d+)$/u.test(l)), surface).toEqual([]);
   }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
   await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
