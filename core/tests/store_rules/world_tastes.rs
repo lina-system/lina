@@ -1996,16 +1996,51 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     assert!(compacted.contains("- Likes media: quiet jazz."));
     assert!(compacted.contains("- Dislikes method: loud alerts."));
 
-    // Goal session and worker receive no tastes (and workers receive no persona).
+    // A goal session reads the agent's own tastes from real episodes. A taste that needed a World episode and another
+    // agent's taste stay out. Workers receive no tastes (and no persona).
+    seed_agent(&owner, "beta", "Beta.").await;
+    for (agent, label, origin) in [
+        ("alpha", "paper lanterns", OriginKind::World),
+        ("beta", "tidy ledgers", OriginKind::Real),
+    ] {
+        store
+            .scoped(&AgentId::new(agent), async |tx| {
+                for day in ["2026-12-07", "2026-12-08", "2026-12-09"] {
+                    let mut input = taste_ev(
+                        TasteKind::Topic,
+                        label,
+                        Valence::Like,
+                        Valence::Like,
+                        &format!("conv:{agent}:{day}"),
+                        day,
+                        SourceKind::AgentReaction,
+                        &format!("msg:{agent}:{day}"),
+                    );
+                    input.origin_kind = origin;
+                    tastes::record_evidence(tx, &input).await?;
+                }
+                let adopted = tastes::list_for_agent(tx).await?;
+                assert!(
+                    adopted
+                        .iter()
+                        .any(|t| t.label == label && t.status == TasteStatus::Adopted)
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
     let goal_sys = store
         .scoped(&alpha, async |tx| {
             talk::test_goal_system_prompt(tx, &alpha).await
         })
         .await
         .unwrap();
-    assert!(!goal_sys.contains(FROZEN_INTRO));
-    assert!(!goal_sys.contains("quiet jazz"));
-    assert!(!goal_sys.contains("loud alerts"));
+    assert!(goal_sys.contains(FROZEN_INTRO));
+    assert!(goal_sys.contains("- Likes media: quiet jazz."));
+    assert!(goal_sys.contains("- Dislikes method: loud alerts."));
+    assert!(!goal_sys.contains("paper lanterns"));
+    assert!(!goal_sys.contains("tidy ledgers"));
     let (worker_brief, worker_sys, worker_payload) =
         goals::test_render_worker("Check the report.", &["research".to_owned()]);
     for text in [worker_brief, worker_sys, worker_payload] {
@@ -2023,7 +2058,7 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
         .unwrap();
     assert_eq!(
         summary,
-        "Tends to favor quiet jazz, and tends to shy away from loud alerts."
+        "Tends to favor paper lanterns and quiet jazz, and tends to shy away from loud alerts."
     );
     assert!(!summary.contains(&first_taste.to_string()));
     assert!(!summary.contains(secret_persona));

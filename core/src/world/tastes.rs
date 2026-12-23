@@ -635,6 +635,11 @@ pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteReco
     Ok(rows.into_iter().map(decode_record).collect())
 }
 
+/// The block of a goal session: the agent's own adopted tastes that rest on real episodes alone.
+pub(crate) async fn goal_block(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    Ok(render_frozen_block(&work_tie_break_tastes(tx).await?))
+}
+
 /// Internal inspection read showing the record, source/revision evidence, and event history.
 pub async fn inspect_internal(
     tx: &Transaction<'_>,
