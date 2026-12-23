@@ -29,6 +29,9 @@ export interface Shot {
   legend: LegendEntry[];
   /** How many areas of the image are painted over. */
   painted: number;
+  /** What the image was masked with, for other text that goes with it. Null when a frame could not be read, because
+   * what that frame holds is unknown. */
+  secrets: Secrets | null;
   /** Where the PNG was saved, relative to the staging folder. */
   saved?: string;
 }
@@ -67,7 +70,7 @@ const WITHHELD = {
   mask_failed: "its sensitive fields could not be painted over",
 };
 
-type Capture = { png: Buffer; legend: LegendEntry[]; painted: number } | { withheld: keyof typeof WITHHELD };
+type Capture = Pick<Shot, "png" | "legend" | "painted" | "secrets"> | { withheld: keyof typeof WITHHELD };
 
 /** The top left of the image, in CSS pixels of the page. Playwright widens an element's box to whole pixels. */
 function originOf(options: ShotOptions, scroll: Sensitive["scroll"], element: Box | null): { x: number; y: number } {
@@ -95,6 +98,7 @@ async function capture(page: Page, options: ShotOptions): Promise<Capture> {
   if (!after) return { withheld: "unreadable" };
   if (after.signature !== before.signature) return { withheld: "page_changed" };
 
+  const secrets = sensitive.unreadFrame ? null : sensitive.secrets;
   const size = pngSize(raw);
   const origin = originOf(options, sensitive.scroll, box);
   const areas = sensitive.boxes
@@ -103,9 +107,9 @@ async function capture(page: Page, options: ShotOptions): Promise<Capture> {
       return { x, y, width: Math.ceil(b.x - origin.x + b.width) - x, height: Math.ceil(b.y - origin.y + b.height) - y };
     })
     .filter((a) => a.x < size.width && a.y < size.height && a.x + a.width > 0 && a.y + a.height > 0);
-  if (areas.length === 0 && legend.length === 0) return { png: raw, legend, painted: 0 };
+  if (areas.length === 0 && legend.length === 0) return { png: raw, legend, painted: 0, secrets };
   const png = await draw(options.browser, raw, areas, legend).catch(() => null);
-  return png ? { png, legend, painted: areas.length } : { withheld: "mask_failed" };
+  return png ? { png, legend, painted: areas.length, secrets } : { withheld: "mask_failed" };
 }
 
 export async function screenshot(page: Page, options: ShotOptions): Promise<Shot> {

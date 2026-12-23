@@ -157,7 +157,8 @@ describe("a screenshot of a page with sensitive fields", () => {
       annotated.filled(ORDINARY, PLAIN, "the ordinary region");
       const legend = annotated.result.value as { legend: { ref: string; name: string }[] };
       assert.ok(legend.legend.some((l) => l.name === "Password"));
-      assert.ok(annotated.count([255, 255, 255], [PW[0], PW[1], 40, 14]) > 0, "the ref is not drawn over the painted field");
+      // Font smoothing can leave no pure white pixel in the text, but the field under it is all black.
+      assert.ok(annotated.count(BLACK, [PW[0], PW[1], 40, 14]) < 40 * 14, "the ref is not drawn over the painted field");
     });
   });
 
@@ -213,6 +214,36 @@ describe("a screenshot of a page with sensitive fields", () => {
       assert.equal(shot.count([200, 0, 0]), 0, "the printed card number shows");
       assert.equal(shot.count(FIELD), 0);
       shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("repeats no typed value from a dialog that shows around the capture, returned or withheld", async () => {
+    await withRun("/form", async (run, page) => {
+      await page.fill("#cc", CARD);
+      const real = page.screenshot.bind(page);
+      const say = () => page.evaluate(() => alert("Card 4242 4242 4242 4242 was declined"));
+      page.screenshot = async (options) => {
+        await say();
+        return real(options);
+      };
+      const { result } = await shoot(run);
+      assert.match(result.text, /dialog: alert "Card \[secret\] was declined" was dismissed$/);
+      noCard(run, result);
+
+      page.screenshot = async (options) => {
+        await say();
+        await page.locator("#cc").evaluate((el) => el.remove());
+        return real(options);
+      };
+      await assert.rejects(run.call({ action: "screenshot" }), /withheld, page_changed: .*\ndialog: alert was dismissed$/);
+      noCard(run, result);
+
+      // The screenshot of one tab does not read the fields of another.
+      await run.call({ action: "open", url: `${base}/in` });
+      await say();
+      const other = await shoot(run);
+      assert.match(other.result.text, /\ndialog: alert was dismissed$/);
+      noCard(run, other.result);
     });
   });
 
@@ -328,6 +359,7 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
     await withRun("/form", async (run, page) => {
       await run.call({ action: "hand_off", reason: "a code on the phone" });
+      await page.evaluate((typed) => alert(typed), PASSWORD);
       await refused(run, page, /the person holds tab t1/);
     });
   });
