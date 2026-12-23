@@ -133,10 +133,14 @@ const SCOPE: &str = "refs/heads/main,refs/tags/v*:refs/lina/tags/v*";
 impl Ready {
     /// An approved branch of two commits whose one required check no node can run.
     async fn setup(name: &str) -> Self {
+        Self::setup_with(name, POLICY).await
+    }
+
+    async fn setup_with(name: &str, policy: &str) -> Self {
         let mut c = Ctx::setup(name).await;
         let outside = c.forge_dir.parent().unwrap().join("outside");
         bare(&outside, "album", "sha1");
-        let first = c.push_branch("origin/main", "main", "forge-checks.json", POLICY);
+        let first = c.push_branch("origin/main", "main", "forge-checks.json", policy);
         git(
             &c.work,
             &["tag", "--annotate", "v1", "--message", "First", &first],
@@ -349,6 +353,22 @@ async fn a_candidate_that_is_not_outside_as_it_should_be_starts_no_check() {
         [("attached".to_owned(), Some(900), None)]
     );
     assert_eq!(r.provider.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn a_candidate_no_outside_result_would_count_for_stays_inside() {
+    let policy = r#"{"checks":[{"name":"build","platform":"macos","command":"make"}]}"#;
+    let r = Ready::setup_with("ci_no_app", policy).await;
+    // Its node has been away for longer than an offer counts.
+    let q = "INSERT INTO goals.forge_offers (node_id, platform, seen_at) VALUES ($1, 'macos', now() - interval '6 minutes')";
+    r.c.shared(async |tx| Ok(tx.execute(q, &[&r.c.machine.0]).await?))
+        .await;
+    r.pass().await;
+    assert_eq!(r.candidate(), None);
+    assert!(r.provider.asked().is_empty());
+    let (state, _, why) = r.attempts().await.remove(0);
+    assert_eq!(state, "recorded");
+    assert!(why.unwrap().contains("no waiting check names a github_app"));
 }
 
 #[tokio::test]

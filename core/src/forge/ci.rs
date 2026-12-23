@@ -10,6 +10,7 @@ use std::time::Duration;
 use reqwest::{Method, StatusCode, redirect};
 use serde_json::{Value, json};
 
+use super::pulls::settled_outside;
 use super::sync::{BadSync, Change, Scope, Took, listed, push, scratch_for};
 use super::{
     CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_in, line, trim_lossy,
@@ -187,6 +188,21 @@ impl Ci {
             .await
             .map_err(|error| Held::from(ForgeError::Io(error)))?;
         let from = forge.url(&request.repo);
+        let dir = scratch_for(&scratch.0, &request.base_tip)
+            .await
+            .map_err(Held::from)?;
+        let (tip, head) = (request.base_tip.as_str(), request.head.as_str());
+        let fetch = ["fetch", "--quiet", "--no-tags", "--", &from, tip, head];
+        git(&dir, &fetch).await.map_err(Held::from)?;
+        // What is published cannot be taken back, so nothing goes out for a check that no outside result settles.
+        let settled = settled_outside(&dir, tip).await.map_err(Held::from)?;
+        let waiting = store
+            .shared(async |tx| kept::waiting_checks(tx, request).await)
+            .await?;
+        if !waiting.iter().any(|name| settled.contains(name)) {
+            let why = "no waiting check names a github_app, so no outside result would count";
+            return Err(Held(why.to_owned()).into());
+        }
         let inside = listed(&scratch.0, &from).await.map_err(Held::from)?;
         let outside = listed(&scratch.0, to).await.map_err(Held::from)?;
         // The checks read the tags a release left, so they never run without one the Forge has.
@@ -198,12 +214,6 @@ impl Ci {
                 return Err(Held(format!("{name} is not outside yet")).into());
             }
         }
-        let dir = scratch_for(&scratch.0, &request.base_tip)
-            .await
-            .map_err(Held::from)?;
-        let (tip, head) = (request.base_tip.as_str(), request.head.as_str());
-        let fetch = ["fetch", "--quiet", "--no-tags", "--", &from, tip, head];
-        git(&dir, &fetch).await.map_err(Held::from)?;
         let merge = [
             "merge-tree",
             "--write-tree",

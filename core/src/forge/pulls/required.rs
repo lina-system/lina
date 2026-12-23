@@ -1,7 +1,10 @@
-use super::{Git, RunId, Store, Unsettled, Work, git, line};
+use super::{ForgeError, Git, RunId, Store, Unsettled, Work, git, line};
 use crate::forge::git_in;
 use serde::Deserialize;
 use std::collections::HashSet;
+use std::path::Path;
+
+const PATH: &str = "forge-checks.json";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -18,6 +21,18 @@ struct Check {
     #[serde(default)]
     fast: bool,
     github_app: Option<String>,
+}
+
+/// The checks of the target's policy at `tip` that an outside result can settle, by name.
+pub(in crate::forge) async fn settled_outside(
+    dir: &Path,
+    tip: &str,
+) -> Result<Vec<String>, ForgeError> {
+    let bytes = git(dir, &["cat-file", "blob", &format!("{tip}:{PATH}")]).await?;
+    // A policy that cannot be read fails its candidate, so none of its checks waits.
+    let checks = serde_json::from_slice::<Policy>(&bytes).map_or_else(|_| Vec::new(), |p| p.checks);
+    let named = checks.into_iter().filter(|c| c.github_app.is_some());
+    Ok(named.map(|c| c.name).collect())
 }
 
 pub(super) struct Target<'a> {
@@ -59,8 +74,7 @@ impl Target<'_> {
         }
         if previous != self.tip
             && (super::commit_at(&work.dir, previous).await.is_none()
-                || line(&work.dir, &["ls-tree", previous, "--", "forge-checks.json"]).await?
-                    != policy)
+                || line(&work.dir, &["ls-tree", previous, "--", PATH]).await? != policy)
         {
             return Ok(false);
         }
@@ -141,18 +155,17 @@ impl Target<'_> {
         work: &Work,
     ) -> Result<ResultSet, Unsettled> {
         // A branch cannot opt out of tests or choose the command run on its own behalf.
-        let path = "forge-checks.json";
-        let listed = line(&work.dir, &["ls-tree", self.tip, "--", path]).await?;
+        let listed = line(&work.dir, &["ls-tree", self.tip, "--", PATH]).await?;
         if listed.is_empty() {
             return Ok(ResultSet::Green);
         }
         let bytes = git(
             &work.dir,
-            &["cat-file", "blob", &format!("{}:{path}", self.tip)],
+            &["cat-file", "blob", &format!("{}:{PATH}", self.tip)],
         )
         .await?;
         let Ok(policy) = serde_json::from_slice::<Policy>(&bytes) else {
-            return Ok(ResultSet::Failed(format!("invalid {path}")));
+            return Ok(ResultSet::Failed(format!("invalid {PATH}")));
         };
         let mut names = HashSet::new();
         if policy.checks.is_empty()
@@ -164,7 +177,7 @@ impl Target<'_> {
                     || matches!(c.name.as_str(), "pushed" | "changes" | "merges")
             })
         {
-            return Ok(ResultSet::Failed(format!("invalid or empty {path}")));
+            return Ok(ResultSet::Failed(format!("invalid or empty {PATH}")));
         }
         // Only a run on the install's own Forge can supply bytes to a node.
         // An outside repository never gains that privilege through its policy.

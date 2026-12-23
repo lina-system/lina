@@ -202,6 +202,22 @@ fn wanted() -> String {
     )
 }
 
+/// The checks of the request's candidate that still wait, by name.
+pub(crate) async fn waiting_checks(
+    tx: &Transaction<'_>,
+    request: &Requested,
+) -> Result<Vec<String>, StoreError> {
+    let q = format!(
+        "SELECT j.name FROM goals.forge_jobs j JOIN goals.runs r ON r.run_id = j.run_id
+         WHERE j.run_id = $1 AND j.tip = $2 AND j.head = $3 AND {}",
+        waits()
+    );
+    let rows = tx
+        .query(&q, &[&request.run.0, &request.base_tip, &request.head])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// The first branch for a tree has the name the required checks already look for (`forge::pulls::required`). Another
 /// candidate or attempt with the same tree gets a number, because a published branch is never moved.
 const RECORD: &str = "INSERT INTO goals.forge_ci_requests
