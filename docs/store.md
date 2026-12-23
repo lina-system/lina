@@ -20,6 +20,8 @@ One schema per domain of [ARCHITECTURE.md](ARCHITECTURE.md), plus `public` for s
 
 The `report` tool saves inline Markdown images such as `![Sales](charts/sales.png)` with the version in `goals.report_images`. The file must pass the same working folder check as `@file:`. A report can have up to 16 PNG, JPEG, GIF or WebP pictures totaling 20 MiB. Each file must match its extension and decode within 8192 pixels per side and a 64 MiB allocation limit. The stored body uses `images/0`, `images/1` and so on. `GET /api/lina/reports/{id}/images/{position}?version=1` reads through `goals.report_items` with the same access as the report. Omit `version` for the latest version.
 
+The tool refuses a report that shows more than 8,000 characters. The count is the Markdown outside `lina:fold` blocks, so detail moved into a fold does not count. Before an agent writes a report in Korean it calls `report_guide`, which answers LINA's rules for a report document and the pinned Korean Protocol they build on ([report-document](../toolbox/skills/report-document/SKILL.md)). No other text follows those rules. [Maintaining the report rules](../toolbox/skills/report-document/references/maintaining.md) covers the source, the trial and the rollback.
+
 - [`storage/postgres/renames.tsv`](../storage/postgres/renames.tsv) maps every object name before migration `0206` to its current name (tables, views, sequences, functions, domain types, indexes). `data report --before` reads it to match old reports against renamed tables.
 
 ## Goal digest sizes

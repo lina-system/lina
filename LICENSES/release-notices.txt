@@ -15,6 +15,7 @@ agent-runtime/packages/coding-agent/src/markit/NOTICE lina-server lina-agent-run
 toolbox/NOTICES.md lina-server
 LICENSES/Paperthin-MIT.txt lina-server
 LICENSES/pstack-MIT.txt lina-server
+LICENSES/Korean-Protocol-MIT.txt lina-server
 LICENSES/prompt-kit-MIT.txt lina-server
 LICENSES/ai-elements-NOTICE.txt lina-server
 LICENSES/use-stick-to-bottom-MIT.txt lina-server
