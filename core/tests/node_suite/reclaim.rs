@@ -1919,18 +1919,58 @@ fn sweep_keeps_entries_whose_runtime_cannot_be_asked_or_told() {
     assert!(left().is_empty());
 }
 
-/// Docker is installed but not running, and the node uses Podman (lina#2344).
+/// A run of an earlier node made the same name in both runtimes, and the node now uses only Podman (lina#2344).
 #[test]
-fn an_old_entry_the_used_runtime_holds_does_not_wait_for_a_stopped_one() {
+fn an_old_entry_held_by_two_runtimes_is_removed_from_both() {
+    let scratch = Scratch::new("reclaim_two_copies");
+    let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
+    let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
+    let node_dir = scratch.0.join("node");
+    fs::create_dir_all(&node_dir).unwrap();
+    let runtimes = OciRuntimes {
+        in_use: vec![Runtime::new(scratch.0.join("podman"))],
+        other: vec![Runtime::new(scratch.0.join("docker"))],
+    };
+    let node_id = node_id_for_folder(&node_dir);
+    let ledger = Ledger::in_folder(&node_dir);
+    let now = unix_now();
+    let run = Uuid::new_v4();
+    let owner = Owner::new(run, Some(Uuid::new_v4()), now + 3600)
+        .unwrap()
+        .with_node(node_id.clone())
+        .with_claim_generation(1);
+    ledger.record(ObjectKind::Volume, "twin", &owner).unwrap();
+    for state in [&docker_state, &podman_state] {
+        fs::write(
+            state.join("twin.volume"),
+            format!("twin\t{run}\t{}\t{node_id}\t1\n", owner.expires),
+        )
+        .unwrap();
+    }
+
+    let report =
+        sweep_once_with_assignments(&node_dir, &runtimes, &|_, _| false, &OsProcessTable, now);
+    assert_eq!(report.removed_volumes, ["twin", "twin"], "{report:?}");
+    assert!(!docker_state.join("twin.volume").exists());
+    assert!(!podman_state.join("twin.volume").exists());
+    assert!(ledger.read_all().unwrap().is_empty());
+}
+
+/// Docker is installed but not running, and Podman holds the object (lina#2344).
+#[test]
+fn an_old_entry_one_runtime_holds_does_not_wait_for_a_stopped_one() {
     let scratch = Scratch::new("reclaim_stopped_runtime");
     let docker_state = install_runtime(&scratch.0, &scratch.0, "docker");
     let podman_state = install_runtime(&scratch.0, &scratch.0, "podman");
     fs::write(docker_state.join("down"), "").unwrap();
     let node_dir = scratch.0.join("node");
     fs::create_dir_all(&node_dir).unwrap();
+    // A host-mode node uses every installed runtime.
     let runtimes = OciRuntimes {
-        in_use: vec![Runtime::new(scratch.0.join("podman"))],
-        other: vec![Runtime::new(scratch.0.join("docker"))],
+        in_use: ["docker", "podman"]
+            .map(|name| Runtime::new(scratch.0.join(name)))
+            .into(),
+        other: Vec::new(),
     };
     let node_id = node_id_for_folder(&node_dir);
     let ledger = Ledger::in_folder(&node_dir);

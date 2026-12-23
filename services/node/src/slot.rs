@@ -1758,9 +1758,9 @@ fn inspect_ownership(
 }
 
 /// Finds the runtimes that hold the object of an entry that names none. The owner labels decide,
-/// because another runtime can have someone else's object under the same name. A runtime in use that
-/// holds the object settles it, so one that is installed but not running blocks nothing. Otherwise
-/// this fails when any installed runtime cannot answer: the object may be in that one.
+/// because another runtime can have someone else's object under the same name. A runtime that
+/// cannot answer blocks nothing once another one holds the object. When none does, this fails: the
+/// object may be in the one that cannot answer.
 fn runtimes_holding(
     runtimes: &OciRuntimes,
     entry: &LedgerEntry,
@@ -1774,18 +1774,18 @@ fn runtimes_holding(
     }
     let owner = (node_id, entry.owner.run, entry.owner.claim_generation);
     let mut holders = Vec::new();
-    for group in [&runtimes.in_use, &runtimes.other] {
-        for runtime in group {
-            match inspect_ownership(runtime, entry.kind, &entry.id, owner)? {
-                Ownership::Owned => holders.push(runtime.clone()),
-                Ownership::Missing | Ownership::Foreign => {}
-            }
-        }
-        if !holders.is_empty() {
-            break;
+    let mut unanswered = None;
+    for runtime in runtimes.in_use.iter().chain(&runtimes.other) {
+        match inspect_ownership(runtime, entry.kind, &entry.id, owner) {
+            Ok(Ownership::Owned) => holders.push(runtime.clone()),
+            Ok(Ownership::Missing | Ownership::Foreign) => {}
+            Err(err) => unanswered = Some(err),
         }
     }
-    Ok(holders)
+    match unanswered {
+        Some(err) if holders.is_empty() => Err(err),
+        _ => Ok(holders),
+    }
 }
 
 fn remove_image_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {
