@@ -503,7 +503,7 @@ describe("service worker & PWA manifest", () => {
     "Set API_TOKEN=abcd1234efgh", "Set TOKEN=abcd", "Key sk-proj-AbCdEfGhIjKlMn is set", "Key Zx9Qw8Er7Ty6Ui5Op is set", "Token AbCdEfGh-IjKlMnOp is set",
     "Fixed foldReason in talk", "The max_retries value is wrong", "Renamed SettingsEditsForStore",
     "Git push origin main", "Docker compose up", "Npm run build failed", "Sudo reboot the server", "Cargo test failed", "Brew upgrade is done",
-    "TOKEN: abcd", "Password = hunter", "The api key: abcd", "Key sk-proj-abc is set", "Server at 2001:db8:0:0:0:0:0:1 is down",
+    "TOKEN: abcd", "Password = hunter", "The api key: abcd", "Passcode: abcd", "Client secret: abcd", "Key sk-proj-abc is set", "Server at 2001:db8:0:0:0:0:0:1 is down",
   ])("an English notification does not show %j", async (text) => {
     expect(await inEnglish(text)).toEqual([["LINA", "Needs decision"]]);
   });
@@ -512,7 +512,7 @@ describe("service worker & PWA manifest", () => {
     "Is the GitHub sign-in on iPhone and macOS ready?", "Update iPadOS, watchOS and iCloud tonight", "Post it on YouTube and LinkedIn, or teach JavaScript",
     "Meet at 10:30 or 14:00?", "The vote was 3:1 on 2026-12-24", "Ask @mira about the B2B-and-B2C-marketing plan", "A well-thought-out, state-of-the-art follow-up",
     "Book the cargo ship and buy yarn", "Make a test plan, then go for a run", "Note: 12 people said yes (4 did not)", "Move the Winston-Salem-based team to Q3?",
-    "Ask about Docker and Git", "Rm 12 is free", "Choose a new password", "The secret of good bread", "Key: bring the spare one",
+    "Ask about Docker and Git", "Yarn update: the blue wool is here", "Brew test on Friday", "Bun run this Saturday?", "Rm 12 is free", "Choose a new password", "The secret of good bread", "Key: bring the spare one",
   ])("an English notification shows %j", async (text) => {
     expect(await inEnglish(text)).toEqual([[text, `Needs decision\nRecommended · ${text}\n${text}`]]);
   });

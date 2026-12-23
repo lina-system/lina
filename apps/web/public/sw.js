@@ -47,7 +47,7 @@ const LATIN_RULES = [
   // A title starts with a capital, and Git and Docker with one are names too.
   /\b(?:git|docker|rm|[Ss]udo|[Nn]p[mx]|[Pp]npm|[Kk]ubectl|[Ss]sh|[Ss]cp|[Rr]sync|[Ww]get|[Cc]hmod|[Cc]hown|[Mm]kdir|[Rr]mdir|[Gg]rep|[Ss]ystemctl|[Jj]ournalctl|[Ll]aunchctl|[Pp]sql|[Aa]pt-get|[Pp]ytest|[Vv]itest)\b/,
   /\b(?:Git (?:add|checkout|clone|commit|fetch|merge|pull|push|rebase|reset|revert|stash)|Docker (?:build|compose|exec|pull|push|run))\b/,
-  /\b(?:[Cc]argo (?:build|test|run|check|clippy|fmt)|(?:[Yy]arn|[Bb]un|[Bb]rew|[Pp]ip3?|[Aa]pt) (?:add|install|uninstall|remove|update|upgrade|run|test|build))\b/,
+  /\b(?:[Cc]argo (?:build|test|run|check|clippy|fmt)|(?:yarn|bun|brew|pip3?|apt) (?:add|install|uninstall|remove|update|upgrade|run|test|build)|(?:Yarn|Bun|Brew|Pip3?|Apt) (?:add|install|uninstall|upgrade))\b/,
 ];
 
 function readable(text, language) {
