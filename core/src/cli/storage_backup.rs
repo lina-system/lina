@@ -2,7 +2,6 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::SystemTime;
@@ -35,9 +34,11 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let folder = Path::new(folder);
     let partial = folder.join(format!("{today}.partial"));
     absent_is_removed(fs::remove_dir_all(&partial))?;
+    // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
+    // others. The umask is the process's own, and this command is all it runs.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     fs::create_dir_all(folder)?;
-    // The dump holds the whole store without its row security. The rename keeps the mode.
-    fs::DirBuilder::new().mode(0o700).create(&partial)?;
+    fs::create_dir(&partial)?;
 
     // Dump DB before bundling repos so bundles contain every commit named by dumped rows.
     dump(&config, container, &partial.join("db.dump")).await?;

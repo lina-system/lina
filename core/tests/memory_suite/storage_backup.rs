@@ -142,34 +142,65 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
     eq! { names(&backups), [format!("{}.partial", today())] };
 }
 
+/// Every file and folder of a backup, as seen each time it starts `pg_dump` or `git` and once it is complete.
 #[tokio::test]
-async fn a_backup_is_open_to_its_owner_only_while_it_is_written_and_after() {
+async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
     let db = support::database("storage_backup_private");
-    let (forge, backups) = (
+    let (forge, backups, bin) = (
         tmp_dir("storage_backup_private_forge"),
         tmp_dir("storage_backup_private_folder"),
+        tmp_dir("storage_backup_private_bin"),
     );
-    let run = || {
-        Command::new("sh")
-            .args(["-c", "umask 022; exec \"$@\"", "sh"])
-            .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "backup"])
-            .arg(&backups)
-            .arg("--forge")
-            .arg(format!("file://{}/{{repo}}.git", forge.display()))
-            .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
-            .output()
-            .unwrap()
-    };
-    let mode = |folder: String| {
-        let found = fs::metadata(backups.join(folder)).unwrap();
-        found.permissions().mode() & 0o777
-    };
-    // Without the inbox repository it stops after the dump.
-    cli_err(&run());
-    eq! { mode(format!("{}.partial", today())), 0o700 };
     repo(&forge, "inbox");
-    cli_ok(&run());
-    eq! { mode(today().to_string()), 0o700 };
+    fs::set_permissions(&backups, fs::Permissions::from_mode(0o777)).unwrap();
+    let path = std::env::var("PATH").unwrap();
+    let seen = bin.join("seen");
+    let list = format!(
+        "find '{}' -mindepth 1 ! -type l -printf '%m %P\\n' >> '{}'",
+        backups.display(),
+        seen.display()
+    );
+    for tool in ["pg_dump", "git"] {
+        let script = format!("#!/bin/sh\n{list}\nPATH='{path}' exec {tool} \"$@\"\n");
+        fs::write(bin.join(tool), script).unwrap();
+        fs::set_permissions(bin.join(tool), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let out = Command::new("sh")
+        .args(["-c", "umask 000; exec \"$@\"", "sh"])
+        .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "backup"])
+        .arg(&backups)
+        .arg("--forge")
+        .arg(format!("file://{}/{{repo}}.git", forge.display()))
+        .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
+        .env("PATH", format!("{}:{path}", bin.display()))
+        .output()
+        .unwrap();
+    cli_ok(&out);
+    assert!(
+        Command::new("sh")
+            .args(["-c", &list])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let seen = fs::read_to_string(seen).unwrap();
+    let day = today().to_string();
+    for part in [
+        format!("{day}.partial/db.dump"),
+        format!("{day}.partial/clone/HEAD"),
+        format!("{day}/db.dump"),
+        format!("{day}/inbox.bundle"),
+    ] {
+        assert!(seen.lines().any(|l| l.ends_with(&part)), "{part}: {seen}");
+    }
+    let open: Vec<&str> = seen
+        .lines()
+        .filter(|l| {
+            let mode = l.split(' ').next().unwrap();
+            u32::from_str_radix(mode, 8).unwrap() & 0o077 != 0
+        })
+        .collect();
+    eq! { open, Vec::<&str>::new() };
 }
 
 /// A `docker` that stands in for `docker exec --env PGPASSWORD <container> pg_dump ...`: it records its arguments and
