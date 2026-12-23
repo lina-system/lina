@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use super::{
     App, AppState, JsonRes, Refusal, Res,
-    gate::{Asker, Device},
+    gate::{Asker, Device, refusal},
     json_trimmed, parse_uuid, query, tagged, talk,
 };
 use crate::{
@@ -188,11 +188,11 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
 }
 
 /// Says on each to-do which answers `device`, the owner's device that asks if it is one, may give (lina#1770).
-fn accepts(app: &App, device: Option<&Device>, items: &mut [Item]) {
+fn accepts(device: Option<&Device>, items: &mut [Item]) {
     for item in items {
         let Some(card) = item.card() else { continue };
         item.set_accepts(if card.open {
-            app.owner.refusal(card.gate, device).map(|r| r.code)
+            refusal(card.gate, device).map(|r| r.code)
         } else {
             Some(NOT_OPEN)
         });
@@ -210,7 +210,7 @@ async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
     } else {
         None
     };
-    accepts(app, device.as_ref(), items);
+    accepts(device.as_ref(), items);
 }
 
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
@@ -576,7 +576,7 @@ async fn budget(
             Ok(Ok(load_item(tx, todo.0, app.hold).await?))
         })
         .await??;
-    accepts(&app, Some(&device), std::slice::from_mut(&mut card));
+    accepts(Some(&device), std::slice::from_mut(&mut card));
     Ok(Json(card))
 }
 
@@ -640,7 +640,7 @@ async fn answer(
         .shared(async |tx| goals::item(tx, id, app.hold).await)
         .await?;
     let card = found.as_ref().and_then(Item::card);
-    if let Some(refusal) = card.and_then(|c| app.owner.refusal(c.gate, device.as_ref())) {
+    if let Some(refusal) = card.and_then(|c| refusal(c.gate, device.as_ref())) {
         return Err(refusal);
     }
     let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
@@ -666,7 +666,7 @@ async fn answer(
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
         .await??;
-    accepts(&app, device.as_ref(), &mut items);
+    accepts(device.as_ref(), &mut items);
     Ok(Json(json!({"items": items})))
 }
 
@@ -1325,7 +1325,7 @@ async fn answer_todo(
         talk::push_quiet(app, &mut waiting, turn);
     }
     installed?;
-    accepts(app, device.as_ref(), &mut items);
+    accepts(device.as_ref(), &mut items);
     Ok(Json(json!({"items": items})))
 }
 

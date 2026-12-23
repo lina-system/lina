@@ -15,7 +15,7 @@ use uuid::Uuid;
 use crate::deadline::assert_item_schema;
 use crate::events::{next_json, ws_from};
 use crate::magpie::Magpie;
-use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::spend::propose;
 use crate::{api_json, db_init, new_todo, open_goal, open_todo, start_gated, store};
 
@@ -153,8 +153,10 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
     }
 
     for card in gated {
-        let (status, refused) = answer(&core, card, OTHER_ADDRESS, "reject").await;
-        eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
+        for option in ["approve", "reject"] {
+            let (status, refused) = answer(&core, card, OTHER_ADDRESS, option).await;
+            eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
+        }
         eq! { &accepts(&core, card, OWNER_ADDRESS).await, all_of(card), "a refused answer ends nothing" };
     }
     for (card, from, option) in [
@@ -168,11 +170,11 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     }
 
-    // With no owner devices set nobody may approve spending or a connection, and an approval stays anyone's.
+    // With no owner devices set no device answers a gated card.
     drop(core);
-    let plain = Core::start(&db, &m);
+    let plain = Core::start_with_args(&db, &m, NO_OWNER);
     eq! { accepts(&plain, gated[1], OWNER_ADDRESS).await, none };
-    eq! { accepts(&plain, gated[2], OTHER_ADDRESS).await, every };
+    eq! { accepts(&plain, gated[2], OWNER_ADDRESS).await, none };
 }
 
 #[tokio::test]

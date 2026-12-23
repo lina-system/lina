@@ -65,26 +65,24 @@ impl Owner {
     pub(super) fn admits(&self, login: &str, device: &str) -> bool {
         self.anybody() && login == self.login && self.devices.iter().any(|name| name == device)
     }
+}
 
-    /// Why a card behind `gate` takes no answer from `device`, the owner's device that asks if it is one. Item reads
-    /// and the answer route both ask here. With no owner devices set an approval stays anyone's, and spending and
-    /// connections are nobody's.
-    pub(super) fn refusal(&self, gate: AnswerGate, device: Option<&Device>) -> Option<Refusal> {
-        let request = match gate {
-            AnswerGate::Anyone => return None,
-            AnswerGate::Approval if !self.anybody() => return None,
-            AnswerGate::Approval => "an approval",
-            AnswerGate::Connection => "a connection",
-            AnswerGate::Spending => "a spending",
-        };
-        device.is_none().then(|| {
-            Refusal::new(
-                StatusCode::FORBIDDEN,
-                NOT_OWNER_DEVICE,
-                format!("Only an owner device can answer {request} request."),
-            )
-        })
-    }
+/// Why a card behind `gate` takes no answer from `device`, the owner's device that asks if it is one. Item reads and
+/// the answer route both ask here. With no owner devices set no device is the owner's, so only ordinary cards are answered.
+pub(super) fn refusal(gate: AnswerGate, device: Option<&Device>) -> Option<Refusal> {
+    let request = match gate {
+        AnswerGate::Anyone => return None,
+        AnswerGate::Approval => "an approval",
+        AnswerGate::Connection => "a connection",
+        AnswerGate::Spending => "a spending",
+    };
+    device.is_none().then(|| {
+        Refusal::new(
+            StatusCode::FORBIDDEN,
+            NOT_OWNER_DEVICE,
+            format!("Only an owner device can answer {request} request."),
+        )
+    })
 }
 
 pub(crate) struct Device {
