@@ -16,10 +16,10 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -413,29 +413,23 @@ impl Ledger {
         Ok(entries)
     }
 
-    /// Locks `dir`, a canonical path, for removal. `None` when it is gone or a live owner recorded it
-    /// as its temp folder. Never waits: a process that outlived its run may hold the folder for good.
+    /// Claims `dir`, a canonical path, for removal. `None` when a live owner recorded it as its temp folder.
     ///
     /// The entry is written before the folder and `owner.json` after it, so the ledger names the live
     /// owner even while `owner.json` is still missing. A run that records `dir` after this read waits
-    /// for the lock in `prepare_run_temp` and then creates the folder anew.
-    pub fn lock_dead_temp_dir(
+    /// for the claim in `prepare_run_temp` and then creates the folder anew.
+    pub fn claim_dead_temp_dir(
         &self,
         dir: &Path,
         is_live: impl Fn(&Owner) -> bool,
-    ) -> io::Result<Option<File>> {
-        let lock = lock_dir(dir, false);
-        match &lock {
-            Ok(None) => return Ok(None),
-            Err(err) if err.kind() != io::ErrorKind::WouldBlock => return lock,
-            _ => {}
-        }
+    ) -> io::Result<Option<FolderClaim>> {
+        let claim = FolderClaim::take(dir);
         let live = self.read_all()?.iter().any(|entry| {
             entry.kind == ObjectKind::TempDir
                 && is_live(&entry.owner)
                 && fs::canonicalize(&entry.id).is_ok_and(|path| path == dir)
         });
-        if live { Ok(None) } else { lock }
+        Ok((!live).then_some(claim))
     }
 
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
@@ -482,25 +476,32 @@ fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> 
     Err(err)
 }
 
-/// Locks the folder at `dir` until the file is dropped. `None` when it is gone or was replaced meanwhile. Without
-/// `wait`, a folder that is locked already is a `WouldBlock` error.
-fn lock_dir(dir: &Path, wait: bool) -> io::Result<Option<File>> {
-    let lock = || -> io::Result<Option<File>> {
-        let file = File::open(dir)?;
-        if wait {
-            file.lock()?;
-        } else if !crate::try_lock(&file)? {
-            return Err(io::Error::new(
-                io::ErrorKind::WouldBlock,
-                "a process still holds this folder",
-            ));
-        }
-        let (held, now) = (file.metadata()?, fs::metadata(dir)?);
-        Ok(((held.dev(), held.ino()) == (now.dev(), now.ino())).then_some(file))
-    };
-    match lock() {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        locked => locked,
+/// The run folders this process is creating or removing. A second node process on the same node folder would take these
+/// runs for ended ones anyway, and a lock on the run folder itself could be held by a process that outlived its run.
+static CLAIMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static RELEASED: Condvar = Condvar::new();
+
+/// The only right to create or remove one run folder, until it is dropped.
+pub struct FolderClaim(PathBuf);
+
+impl FolderClaim {
+    fn take(dir: &Path) -> Self {
+        let claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut claimed = RELEASED
+            .wait_while(claimed, |claimed| claimed.iter().any(|path| path == dir))
+            .unwrap_or_else(PoisonError::into_inner);
+        claimed.push(dir.to_owned());
+        Self(dir.to_owned())
+    }
+}
+
+impl Drop for FolderClaim {
+    fn drop(&mut self) {
+        CLAIMED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|path| *path != self.0);
+        RELEASED.notify_all();
     }
 }
 
@@ -569,18 +570,14 @@ pub fn prepare_run_temp_with_hook(
     crash_seam(ObjectKind::TempDir.crash_stage());
     after_ledger(&entry)?;
 
-    // A sweep may be removing an ended generation's folder at this path. Hold the folder until it is
+    // A sweep may be removing an ended generation's folder at this path. Claim the folder until it is
     // complete; the sweep then finds the entry recorded above.
-    let _lock = loop {
-        let locked = fs::create_dir_all(&root).and_then(|()| lock_dir(&root, true));
-        if let Some(lock) = locked.map_err(|source| OwnerError::Create {
-            kind: ObjectKind::TempDir,
-            id: id.clone(),
-            source,
-        })? {
-            break lock;
-        }
-    };
+    let _claim = FolderClaim::take(&root);
+    fs::create_dir_all(&root).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source,
+    })?;
     let payload = serde_json::to_vec_pretty(owner).map_err(|e| OwnerError::Create {
         kind: ObjectKind::TempDir,
         id: id.clone(),
@@ -2282,7 +2279,6 @@ fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::Cell;
-    use std::fs::TryLockError;
     use std::sync::mpsc;
 
     use super::*;
@@ -2311,9 +2307,7 @@ pub(crate) mod tests {
                 let waiting = Cell::new(None);
                 sweep(&node, &|r, claim_generation| {
                     if checks.replace(checks.get() + 1) == at {
-                        let held = File::open(&root).is_ok_and(|dir| {
-                            matches!(dir.try_lock(), Err(TryLockError::WouldBlock))
-                        });
+                        let held = CLAIMED.lock().unwrap().contains(&root);
                         let (recorded, wait) = mpsc::channel();
                         let (node, next) = (node.clone(), owner(2));
                         let start = scope.spawn(move || {
@@ -2351,18 +2345,15 @@ pub(crate) mod tests {
         }
     }
 
-    /// Sweeps two ended runs while a process holds the folder of one, and again once it lets go.
-    /// `sweep` returns the errors it reports.
-    pub(crate) fn sweep_around_a_held_folder(
+    /// Sweeps an ended run while a process that outlived it holds a lock on its folder. `sweep` returns the errors it
+    /// reports.
+    pub(crate) fn sweep_a_folder_a_process_locks(
         node: &Path,
         sweep: impl Fn(&Path) -> Vec<String> + Sync,
     ) {
-        let ended = || {
-            let owner = Owner::new(Uuid::new_v4(), None, unix_now() + 3600).unwrap();
-            prepare_run_temp(node, &owner).unwrap().root
-        };
-        let (held, free) = (ended(), ended());
-        let lock = File::open(&held).unwrap();
+        let owner = Owner::new(Uuid::new_v4(), None, unix_now() + 3600).unwrap();
+        let root = prepare_run_temp(node, &owner).unwrap().root;
+        let lock = File::open(&root).unwrap();
         lock.lock().unwrap();
         let errors = std::thread::scope(|scope| {
             let (done, swept) = mpsc::channel();
@@ -2370,18 +2361,15 @@ pub(crate) mod tests {
             scope.spawn(move || {
                 let _ = done.send(sweep(node));
             });
-            let errors = swept.recv_timeout(std::time::Duration::from_secs(20));
+            let errors = swept.recv_timeout(Duration::from_secs(20));
             drop(lock);
             errors
         })
-        .expect("the sweep waited for a folder that a process holds");
-        assert!(held.exists() && !free.exists());
-        assert!(
-            errors.len() == 1 && errors[0].contains("holds this folder"),
-            "{errors:?}"
-        );
-        assert_eq!(sweep(node), Vec::<String>::new());
-        assert!(!held.exists());
+        .expect("the sweep waited for a folder that a process locks");
+        assert_eq!(errors, Vec::<String>::new());
+        assert!(!root.exists());
+        // An entry that stays would keep the ended run's place on the node.
+        assert!(Ledger::in_folder(node).read_all().unwrap().is_empty());
     }
 
     #[test]

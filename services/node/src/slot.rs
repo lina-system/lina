@@ -1255,7 +1255,7 @@ where
             }
         };
         // Ask the ledger now, not when the sweep began: a run may have created this folder since.
-        let _lock = match ledger.lock_dead_temp_dir(&safe_dir, |owner| {
+        let _claim = match ledger.claim_dead_temp_dir(&safe_dir, |owner| {
             !should_reclaim_assignment(
                 owner.run,
                 owner.claim_generation,
@@ -1264,7 +1264,7 @@ where
                 now,
             )
         }) {
-            Ok(Some(lock)) => lock,
+            Ok(Some(claim)) => claim,
             Ok(None) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 continue;
@@ -2683,9 +2683,9 @@ esac
     }
 
     #[test]
-    fn sweep_once_leaves_a_held_run_dir_for_the_next_sweep() {
+    fn sweep_once_removes_a_run_dir_that_a_process_locks() {
         let temp = TestDir::new("slot_sweep_held");
-        crate::owner::tests::sweep_around_a_held_folder(temp.path(), |node| {
+        crate::owner::tests::sweep_a_folder_a_process_locks(temp.path(), |node| {
             sweep_once_with_assignments(
                 node,
                 None,
