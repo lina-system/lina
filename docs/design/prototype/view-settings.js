@@ -54,6 +54,7 @@ const setFacts = (title, facts) =>
 const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
 const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
+const setOffline = (m) => (m.on ? '' : setGroup('', [setRow(m.name + ' 연결 끊김', '새 작업을 받지 못함')]))
 const setCrumbs = (above, title) =>
   mobile.matches
     ? ''
@@ -147,7 +148,7 @@ const settingPages = {
       setGroup(
         '일하는 컴퓨터',
         machines.map((m, i) => setLink('nodes/' + i, m.name, m.line)),
-      ),
+      ) + machines.map(setOffline).join(''),
   ],
   history: [
     '기록',
@@ -360,5 +361,5 @@ function nodePage(m) {
     setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
     setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
   ])
-  return setPage(m.name, setColumns(own + tools, node), { device: machines.indexOf(m) })
+  return setPage(m.name, setColumns(own + tools, setOffline(m) + node), { device: machines.indexOf(m) })
 }
