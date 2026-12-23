@@ -138,7 +138,7 @@ async fn a_live_operations_run_healthy_after_its_change_is_proven_and_names_what
 mod live {
     use std::fs;
     use std::path::PathBuf;
-    use std::process::{Child, Command};
+    use std::process::{Child, Command, Stdio};
     use std::sync::{Arc, Mutex};
     use std::thread;
 
@@ -152,9 +152,11 @@ mod live {
 
     /// Serves the release its folder names, and answers 503 for the release `broken`. Each start adds that release to
     /// `starts`, and `web.pid`, renamed into place so it is never read half written, names the process once it listens.
+    /// It ends with its standard input, so it does not outlive a test process that was killed.
     const SERVICE: &str = r#"
 import { appendFileSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+process.stdin.on('end', () => process.exit()).resume();
 const release = readFileSync('release', 'utf8').trim();
 rmSync('web.sock', { force: true });
 createServer((_, answer) => {
@@ -167,7 +169,8 @@ createServer((_, answer) => {
 });
 "#;
 
-    /// Reads the service's health into the file it is given, and restarts the service and waits for the new process.
+    /// Reads the service's health into the file it is given, and restarts the service, waits for the new process and
+    /// records the restart. A restart that brings no new process ends the step.
     const HELPERS: &str = r#"
 health() {
   code=$(cd "$SITE" && curl -s --noproxy '*' -o /dev/null -w '%{http_code}' --unix-socket web.sock http://web/health)
@@ -178,7 +181,9 @@ health() {
 restart() {
   old=$(cat "$SITE/web.pid"); kill "$old"
   n=0; while [ "$(cat "$SITE/web.pid")" = "$old" ] && [ $n -lt 300 ]; do sleep 0.1; n=$((n+1)); done
-  printf 'Restarted web: this run, for its task: %s\n' "$1" >> change.md
+  [ "$(cat "$SITE/web.pid")" != "$old" ] || { echo 'web did not come back'; exit 1; }
+  printf 'Restarted web: this run, for its task: %s; at %s; waited 0 s, no work was running\n' \
+    "$1" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> change.md
 }
 "#;
 
@@ -199,6 +204,7 @@ restart() {
                 Command::new("node")
                     .arg("service.mjs")
                     .current_dir(&site)
+                    .stdin(Stdio::piped())
                     .spawn()
                     .unwrap()
             };
@@ -425,9 +431,9 @@ restart() {
         assert_eq!(web.starts(), ["v1", "broken", "v1"]);
         let change = upload(&h, run, "change.md").await;
         for part in [
-            "Restarted web: this run, for its task: move to the new release",
+            "Restarted web: this run, for its task: move to the new release; at 20",
             "HTTP 503",
-            "Restarted web: this run, for its task: roll back",
+            "Restarted web: this run, for its task: roll back; at 20",
         ] {
             assert!(change.contains(part), "{part} is missing from: {change}");
         }
@@ -446,6 +452,23 @@ restart() {
             ["v1", "broken", "v1"],
             "the first run's write is not the next run's"
         );
+        let given = asks(&h);
+        assert_eq!(given.len(), 5);
+        let site = web.site();
+        for (n, ask) in given.iter().enumerate() {
+            let allowed = if n < 3 {
+                site.to_str().unwrap()
+            } else {
+                "none"
+            };
+            let system = texts(&ask.body, &["system", "developer"]).join("\n");
+            assert!(
+                system.contains(&format!(
+                    "The path the person allowed this run to write: {allowed}\n"
+                )),
+                "request {n}: {system}"
+            );
+        }
         assert_eq!(
             fs::read_to_string(web.site().join("release")).unwrap(),
             "v1\n"
