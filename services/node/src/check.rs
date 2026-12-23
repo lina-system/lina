@@ -344,6 +344,33 @@ fn work_dir(work: &Path) -> Result<OwnedFd, &'static str> {
         .map_err(|_| "the work folder could not be opened")
 }
 
+/// Why a check on this machine would not get its private network, tried the way a check does it.
+#[cfg(target_os = "linux")]
+pub async fn network_ready() -> Result<(), String> {
+    const INSTALLED: &str = "/usr/local/bin/lina-node";
+    let Err(reason) = network::ready().await else {
+        return Ok(());
+    };
+    // AppArmor explains only a refused namespace, not a missing Landlock or seccomp.
+    let restricted = reason.contains(network::REFUSED)
+        && fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+            .is_ok_and(|on| on.trim() == "1");
+    match std::env::current_exe() {
+        Ok(exe) if restricted && exe != Path::new(INSTALLED) => Err(format!(
+            "{reason}. This node runs from {}, and its AppArmor profile covers only {INSTALLED}: \
+             install it there with install-node.sh",
+            exe.display()
+        )),
+        _ => Err(reason),
+    }
+}
+
+/// macOS checks get no private network.
+#[cfg(target_os = "macos")]
+pub async fn network_ready() -> Result<(), String> {
+    Ok(())
+}
+
 /// A temp folder only one command check can use, removed when the check ends.
 struct Temp(PathBuf);
 
@@ -955,4 +982,4 @@ async fn get(url: &str) -> Result<(u16, String), &'static str> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

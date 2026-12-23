@@ -4,10 +4,11 @@
 use std::ffi::CStr;
 use std::io::{self, PipeReader, Read};
 use std::os::fd::{FromRawFd, OwnedFd};
+use std::process::Stdio;
 
 use tokio::process::Command;
 
-use super::{deny, socket_filter};
+use super::{UNSEALED, deny, socket_filter};
 
 const STEPS: [&str; 8] = [
     "unshare",
@@ -19,6 +20,10 @@ const STEPS: [&str; 8] = [
     "gid_map",
     "Landlock bind",
 ];
+/// The one step after the namespaces are complete.
+const BIND: u8 = 7;
+pub(super) const REFUSED: &str =
+    "the node could not create the check's private user and network namespace";
 
 fn write_map(path: &CStr, bytes: &[u8]) -> Result<(), i32> {
     // SAFETY: path is NUL terminated and the returned descriptor is uniquely owned.
@@ -117,9 +122,9 @@ fn private(cmd: &mut Command) -> io::Result<PipeReader> {
         cmd.pre_exec(move || {
             let result = setup(uid.as_bytes(), gid.as_bytes()).and_then(|()| {
                 bind.as_ref()
-                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EOPNOTSUPP)))?
+                    .map_err(|e| (BIND, e.raw_os_error().unwrap_or(libc::EOPNOTSUPP)))?
                     .restrict()
-                    .map_err(|e| (7, e.raw_os_error().unwrap_or(libc::EIO)))
+                    .map_err(|e| (BIND, e.raw_os_error().unwrap_or(libc::EIO)))
             });
             if let Err((step, error)) = result {
                 // A partial user namespace may lack ID maps. Never exec there:
@@ -144,11 +149,41 @@ pub(super) fn failure(mut reader: PipeReader) -> io::Result<Option<String>> {
         5 => {
             let [step, a, b, c, d] = msg;
             let error = i32::from_ne_bytes([a, b, c, d]);
+            let what = if step == BIND {
+                String::new()
+            } else {
+                format!("{REFUSED}: ")
+            };
             Ok(Some(format!(
-                "sockets denied: {} failed (errno {error})",
+                "sockets denied: {what}{} failed (errno {error})",
                 STEPS[usize::from(step)]
             )))
         }
         _ => Err(io::Error::from_raw_os_error(libc::EIO)),
+    }
+}
+
+/// Starts a command that does nothing in the private network a check gets.
+pub(super) async fn ready() -> Result<(), String> {
+    let mut cmd = Command::new("/bin/sh");
+    cmd.args(["-c", ":"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let report = prepare(&mut cmd, Mode::Private).map_err(|e| format!("{UNSEALED}: {e}"))?;
+    let ran = cmd.status().await;
+    // Close the parent's end of the pipe, or reading a report that never comes would not end.
+    drop(cmd);
+    if let Some(report) = report
+        && let Some(reason) = failure(report).map_err(|e| format!("{UNSEALED}: {e}"))?
+    {
+        return Err(reason);
+    }
+    match ran {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("{UNSEALED}: {status}")),
+        Err(e) => Err(format!("{UNSEALED}: {e}")),
     }
 }

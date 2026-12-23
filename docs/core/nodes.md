@@ -153,6 +153,8 @@ allows `userns` for the installed executable. It leaves the system restriction i
 grants no host network capability. Copies in a home directory do not match. Reinstall after
 changing the restriction. To remove the profile and executable, stop the node and run
 `./install-node.sh uninstall` from the same release as administrator. The node folder is kept.
+To move a node that runs from another path, follow
+[Move a node onto the installed layout](../operations/install.md#move-a-node-onto-the-installed-layout).
 
 Each command, including each `then` step, gets a fresh user and network namespace with only
 loopback. Use TCP on `127.0.0.1` or `::1` and request port zero for a kernel-assigned listener.
@@ -160,10 +162,17 @@ Landlock ABI 4 or newer is required for this bind rule. The child maps only the 
 IDs, drops capabilities before exec and cannot create another user namespace. File restrictions
 stay in force. Host listeners, Unix service sockets and external networks remain unavailable.
 
-If setup fails, the command runs with socket creation denied. Its verdict retains the exit
-or output check and names the failed step and errno. For `unshare` check container policy.
+A node that runs its checks on the host tries this setup when it starts and in each
+[probe](#proving-a-node). If the setup fails, the node still starts and logs `result checks
+cannot get their private network` with the reason. The probe fails with `check_network`. A node with a
+container image runs its checks in containers and skips this test.
+
+If setup fails during a check, the command runs with socket creation denied. Its verdict retains
+the exit or output check, says that the node could not create the private user and network
+namespace, and names the failed step and errno. For `unshare` check container policy.
 For `lo SIOCSIFFLAGS` check the running executable path and AppArmor audit log. If the node
-cannot enforce the sandbox, it does not start the command.
+cannot enforce the sandbox, it does not start the command. A later `did not start on the core`
+in the same verdict is a separate failure of the check the core reruns on its own machine.
 
 ## Joining and polling
 
@@ -255,7 +264,7 @@ A probe shows that one joined node can take work, use its working folder and rep
 
 1. The core opens one probe for the node and pins the tools the node last reported as working. Asking again while a probe is open waits for the same probe.
 2. On its next poll the node receives `probe` with the probe ID and the pinned tools. The core gives each probe once and to that node only. The probe takes no slot and does not touch runs.
-3. The node checks the version of each pinned tool. Then it writes a file under `probes/<probe>/` in its folder, reads the file back and removes the folder. It reports `passed`, a `reason` code when the probe failed and `elapsed_ms` to `POST /api/lina/node/probes/{probe}/end`.
+3. The node checks the version of each pinned tool. Then it writes a file under `probes/<probe>/` in its folder, reads the file back and removes the folder. A Linux node that checks results on the host then tries their [private network](#linux-command-checks-and-private-loopback). It reports `passed`, a `reason` code when the probe failed and `elapsed_ms` to `POST /api/lina/node/probes/{probe}/end`.
 4. A pass sets the node's `provenAt` in `GET /nodes`. A failed or timed-out probe sets `provenAt` to null. Neither changes the node's runs or token.
 
 The command waits 90 seconds and the route waits one lease. Both return JSON with `result` set to `passed` (with `elapsed_ms` and `proven_at` in Unix seconds), `failed` (with `reason` and `elapsed_ms`) or `timed_out`. The command exits with an error unless the probe passed. A report after the deadline gets `409 stale_probe` and does not count. A probe nobody waits for still ends at its deadline: from then on `GET /nodes` shows `provenAt` as null, and the node's next poll records the probe as timed out.
@@ -265,6 +274,7 @@ The command waits 90 seconds and the route waits one lease. Both return JSON wit
 | `missing:<tool>` | The node does not have a pinned tool configured. |
 | `version:<tool>` | The tool's version command failed. |
 | `scratch_write`, `scratch_read`, `scratch_cleanup` | The node could not write the file, read the same bytes back, or remove the folder. |
+| `check_network` | The node cannot give result checks their private user and network namespace, so they run with sockets denied. The node's log names the failed step. See [Linux command checks](#linux-command-checks-and-private-loopback). |
 | `timeout` | The node's checks did not finish within 30 seconds. |
 
 The route returns `403 not_owner_device` for other devices, `404 node_not_found` for an unknown or removed node and `409 node_not_joined` for a node that has not joined.

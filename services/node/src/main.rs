@@ -645,8 +645,9 @@ impl Runner {
             })
             .collect();
         let (folder, core, probe) = (self.folder.clone(), Arc::clone(&self.core), given.probe);
+        let host_checks = self.container.is_none();
         tokio::spawn(async move {
-            let report = probe::run(&folder, probe, &pinned).await;
+            let report = probe::run(&folder, probe, &pinned, host_checks).await;
             for attempt in 1..=PROBE_ATTEMPTS {
                 match core.probe_end(probe, &report).await {
                     Ok(()) => return,
@@ -1698,6 +1699,12 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
     }
     let names: Vec<&str> = tools.iter().map(|k| k.tool.name).collect();
     eprintln!("lina-node: tools on PATH: {}", names.join(" "));
+    // A container node runs its checks in containers, which bring their own network.
+    if container.is_none()
+        && let Err(why) = check::network_ready().await
+    {
+        eprintln!("lina-node: result checks cannot get their private network: {why}");
+    }
     let folder_path = folder.canonicalize()?;
     let exits = {
         let root = folder_path.clone();

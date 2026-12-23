@@ -1275,7 +1275,7 @@ export interface components {
             result: "passed";
         } | {
             elapsed_ms: number;
-            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup or timeout. */
+            /** @description missing:<tool>, version:<tool>, scratch_write, scratch_read, scratch_cleanup, check_network or timeout. */
             reason: string;
             /** @enum {string} */
             result: "failed";

@@ -1,6 +1,7 @@
 //! A node's probe end to end (lina#1032): the owner asks, the named node takes the pinned check on its poll, and its
 //! report dates or clears the node's proof without touching its runs, its token or the goals.
 
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use reqwest::{Method, StatusCode};
@@ -8,6 +9,19 @@ use serde_json::{Value, json};
 
 use super::{api, gated, listed};
 use crate::{Harness, LEASE, ScriptedRunner, TaskOpts, eventually, nodes, run_lease, spawn_joined};
+
+/// Whether this host gives a result check its private network, asked of the system and not of the node. CI requires it:
+/// its profile covers the node's path, not `unshare`.
+fn private_network() -> bool {
+    if !cfg!(target_os = "linux") || std::env::var("LINA_REQUIRE_NETNS").as_deref() == Ok("1") {
+        return true;
+    }
+    let unshare = Command::new("unshare")
+        .args(["--user", "--map-root-user", "--net", "true"])
+        .output()
+        .unwrap();
+    unshare.status.success() && lina_core::wire::landlock::net_available()
+}
 
 /// Goals, to-dos and runs: a probe must add none of them.
 async fn cards(h: &Harness) -> (i64, i64, i64) {
@@ -69,13 +83,29 @@ async fn a_probe_runs_on_the_named_node_dates_its_proof_and_leaves_no_files_or_c
     assert!(listed(&h, "box").await.unwrap()["provenAt"].is_null());
     let before = cards(&h).await;
 
-    let line = h.db.lina_core(&["node", "probe", "box"]);
-    let passed: Value = serde_json::from_str(line.trim()).unwrap();
-    assert_eq!(passed["result"], "passed", "{passed}");
-    assert!(passed["elapsed_ms"].is_u64(), "{passed}");
+    // This node checks on the host, so one without the private network cannot be proven (lina#2153).
+    let allowed = private_network();
+    let out = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["node", "probe", "box"])
+        .env("LINA_STORE_OWNER_DSN", h.db.owner_dsn())
+        .env("LINA_STORE_DSN", h.db.app_dsn())
+        .output()
+        .unwrap();
+    let outcome: Value = serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+        panic!("{e}: {}", String::from_utf8_lossy(&out.stderr));
+    });
+    assert!(outcome["elapsed_ms"].is_u64(), "{outcome}");
     let proven = listed(&h, "box").await.unwrap()["provenAt"].clone();
-    assert!(proven.is_i64(), "{proven}");
-    assert_eq!(proven, passed["proven_at"]);
+    let state = if allowed { "passed" } else { "failed" };
+    assert_eq!(outcome["result"], state, "{outcome}");
+    assert_eq!(out.status.success(), allowed, "{outcome}");
+    if allowed {
+        assert!(proven.is_i64(), "{proven}");
+        assert_eq!(proven, outcome["proven_at"]);
+    } else {
+        assert_eq!(outcome["reason"], "check_network", "{outcome}");
+        assert!(proven.is_null(), "{proven}");
+    }
 
     assert!(!home.join(".lina-node/probes").exists());
     assert_eq!(cards(&h).await, before);
@@ -95,7 +125,7 @@ async fn a_probe_runs_on_the_named_node_dates_its_proof_and_leaves_no_files_or_c
     } else {
         vec!["claude".to_owned()]
     };
-    assert_eq!(probes, vec![("passed".to_owned(), expected)]);
+    assert_eq!(probes, vec![(state.to_owned(), expected)]);
 }
 
 #[tokio::test]

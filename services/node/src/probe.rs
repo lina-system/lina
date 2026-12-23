@@ -1,5 +1,5 @@
-//! The probe: the owner's check that this node can run a pinned set of tools and use its folder, with no
-//! model and no conversation.
+//! The probe: the owner's check that this node can run a pinned set of tools, use its folder and give a result
+//! check its private network, with no model and no conversation.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -11,17 +11,33 @@ use tokio::time::timeout;
 use uuid::Uuid;
 
 use crate::protocol::ProbeReport;
-use crate::upkeep;
+use crate::{check, upkeep};
 
 const LIMIT: Duration = Duration::from_secs(30);
 /// Not `tasks/`: secrets.rs and the disk sweep read every folder there.
 const SCRATCH: &str = "probes";
 
-/// Reason codes are fixed ASCII (`^[a-z0-9_:.-]{1,64}$`); the first failure wins, tools before scratch steps.
-pub async fn run(folder: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> ProbeReport {
+/// Reason codes are fixed ASCII (`^[a-z0-9_:.-]{1,64}$`); the first failure wins: tools, scratch steps, network.
+/// `host_checks`: result checks run on this machine, not in a container, so they need its private network.
+pub async fn run(
+    folder: &Path,
+    probe: Uuid,
+    pinned: &[(String, Option<PathBuf>)],
+    host_checks: bool,
+) -> ProbeReport {
     let started = Instant::now();
     let dir = folder.join(SCRATCH).join(probe.to_string());
-    let reason = match timeout(LIMIT, check(&dir, probe, pinned)).await {
+    let steps = async {
+        if let Some(reason) = tools_and_folder(&dir, probe, pinned).await {
+            return Some(reason);
+        }
+        if host_checks && let Err(why) = check::network_ready().await {
+            eprintln!("lina-node: probe {probe}: {why}");
+            return Some("check_network".to_owned());
+        }
+        None
+    };
+    let reason = match timeout(LIMIT, steps).await {
         Ok(reason) => reason,
         Err(_) => {
             // The cut-off step may have left the scratch folder behind.
@@ -36,7 +52,11 @@ pub async fn run(folder: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)
     }
 }
 
-async fn check(dir: &Path, probe: Uuid, pinned: &[(String, Option<PathBuf>)]) -> Option<String> {
+async fn tools_and_folder(
+    dir: &Path,
+    probe: Uuid,
+    pinned: &[(String, Option<PathBuf>)],
+) -> Option<String> {
     for (name, binary) in pinned {
         let Some(binary) = binary else {
             return Some(format!("missing:{name}"));
@@ -108,6 +128,7 @@ mod tests {
             node.path(),
             Uuid::new_v4(),
             &pinned(&[("claude", Some(WORKS))]),
+            false,
         )
         .await;
         assert!(report.passed, "{:?}", report.reason);
@@ -119,7 +140,7 @@ mod tests {
     async fn a_probe_pinning_a_tool_the_node_lacks_fails_as_missing_and_leaves_nothing() {
         let node = TempDir::new("probe-missing");
         let tools = pinned(&[("claude", Some(WORKS)), ("codex", None)]);
-        let report = run(node.path(), Uuid::new_v4(), &tools).await;
+        let report = run(node.path(), Uuid::new_v4(), &tools, false).await;
         assert!(!report.passed);
         assert_eq!(report.reason.as_deref(), Some("missing:codex"));
         assert!(!node.path().join("probes").exists());
@@ -132,6 +153,7 @@ mod tests {
             node.path(),
             Uuid::new_v4(),
             &pinned(&[("codex", Some(FAILS))]),
+            false,
         )
         .await;
         assert!(!report.passed);
@@ -146,10 +168,24 @@ mod tests {
             node.path(),
             Uuid::new_v4(),
             &pinned(&[("shell", Some("/bin/sh"))]),
+            false,
         )
         .await;
         assert!(report.passed, "{:?}", report.reason);
         assert_eq!(report.reason, None);
         assert!(!node.path().join("probes").exists());
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn only_a_node_that_checks_on_the_host_fails_when_namespaces_are_refused() {
+        crate::check::tests::refuse_unshare();
+        let node = TempDir::new("probe-namespace");
+        let tools = pinned(&[("claude", Some(WORKS))]);
+        let host = run(node.path(), Uuid::new_v4(), &tools, true).await;
+        assert_eq!(host.reason.as_deref(), Some("check_network"));
+        assert!(!host.passed);
+        let container = run(node.path(), Uuid::new_v4(), &tools, false).await;
+        assert!(container.passed, "{:?}", container.reason);
     }
 }
