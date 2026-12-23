@@ -426,10 +426,10 @@ impl OAuthRelay {
         })?;
 
         let previous = self
-            .store
-            .get_by_key(&key)
-            .map_err(|_| invalid())?
-            .map_or(0, |r| r.generation);
+            .proxy
+            .generation(grant_id, &key)
+            .await
+            .map_err(|_| invalid())?;
         let ttl_secs = DEFAULT_FLOW_TTL_SECS;
         let deadline = Instant::now() + Duration::from_secs(ttl_secs);
         let expires_at = now_epoch_secs().saturating_add(i64::try_from(ttl_secs).unwrap_or(600));
@@ -683,19 +683,17 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        match self.store.get_by_key(&exchange.key) {
-            Ok(Some(existing))
-                if existing.grant_id == exchange.grant_id
-                    && existing.generation == exchange.previous =>
-            {
-                masker.register(&existing.tokens.access_token);
-                masker.register_opt(existing.tokens.refresh_token.as_deref());
-            }
-            Ok(None) if exchange.previous == 0 => {}
-            _ => {
-                self.mark_failed(flow_id, "Account changed.");
-                return Err(RelayError::conflict("account_conflict", "Account changed."));
-            }
+        let Ok((_turn, existing, replaced)) = self
+            .proxy
+            .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
+            .await
+        else {
+            self.mark_failed(flow_id, "Account changed.");
+            return Err(RelayError::conflict("account_conflict", "Account changed."));
+        };
+        if let Some(existing) = &existing {
+            masker.register(&existing.tokens.access_token);
+            masker.register_opt(existing.tokens.refresh_token.as_deref());
         }
         let validated = check_oauth_endpoint(
             &exchange.upstream_url,
@@ -789,7 +787,7 @@ impl OAuthRelay {
         masker.register(&access_token);
         masker.register_opt(refresh_token.as_deref());
 
-        let next_gen = exchange.previous + 1;
+        let next_gen = replaced + 1;
         let record = GrantRecord {
             grant_id: exchange.grant_id,
             key: exchange.key,
@@ -806,7 +804,7 @@ impl OAuthRelay {
             active: true,
         };
 
-        if let Err(err) = self.proxy.publish(record, exchange.previous).await {
+        if let Err(err) = self.proxy.publish(record, replaced).await {
             let msg =
                 self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {err}"));
             self.mark_failed(flow_id, &msg);
