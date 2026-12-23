@@ -413,7 +413,7 @@ async fn run_tx(
         &[],
     )
     .await?;
-    lock_lines(tx, refs).await?;
+    lock_targets(tx, refs).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -547,9 +547,9 @@ async fn run_tx(
     })
 }
 
-/// Lock every line these targets can remove. Removing a claim's evidence locks its scope, and a
-/// correction that waits for that scope may already hold one of the later lines.
-async fn lock_lines(tx: &Transaction<'_>, refs: &[TargetRef]) -> Result<(), StoreError> {
+/// Take every lock these targets need before the first delete. Removing a claim's evidence locks its
+/// scope, and a correction that waits for that scope may already hold one of the later lines.
+async fn lock_targets(tx: &Transaction<'_>, refs: &[TargetRef]) -> Result<(), StoreError> {
     let (mut lines, mut uids, mut sources, mut spans, mut pages, mut channels) =
         (vec![], vec![], vec![], vec![], vec![], vec![]);
     for target in refs {
@@ -565,7 +565,7 @@ async fn lock_lines(tx: &Transaction<'_>, refs: &[TargetRef]) -> Result<(), Stor
     }
     let messages = records::lock_for_forget(tx, &uids).await?;
     tx.execute(
-        "SELECT memory.lock_forget_lines($1,$2,$3,$4,$5,$6)",
+        "SELECT memory.lock_forget($1,$2,$3,$4,$5,$6)",
         &[&lines, &messages, &sources, &spans, &pages, &channels],
     )
     .await?;

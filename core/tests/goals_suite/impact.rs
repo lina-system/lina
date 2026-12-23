@@ -2,7 +2,9 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::TimeDelta;
-use lina_core::goals::deadline::{self, Deadline, DeadlineSpec};
+use lina_core::goals::deadline::{
+    self, Deadline, DeadlineError, DeadlineSpec, EditOrigin, MoveOutcome, TaskDue,
+};
 use lina_core::goals::{self, TaskId};
 use lina_core::memory::impact::{self, Root, Scope};
 use lina_core::memory::milestones::{self, Change, Correction, Due, MilestoneId};
@@ -125,7 +127,7 @@ async fn a_correction_captures_its_own_task_and_reminder_and_no_neighbour() {
 
     // Once those are applied, the walk from the new claim still finds the same two.
     for consumer in &expected {
-        sc!(&s, AGENT, |tx| impact::settle(tx, SCOPE, *consumer).await);
+        sc!(&s, AGENT, |tx| impact::settle(tx, *consumer).await);
     }
     assert_eq!(captured(&s, &change).await, expected);
 
@@ -175,22 +177,16 @@ async fn a_plan_that_binds_two_scopes_waits_for_the_first_before_it_holds_the_se
     let scope = "SELECT FROM memory.graph_scopes WHERE agent_id=$1 FOR UPDATE NOWAIT";
     o.batch_execute("BEGIN").await.unwrap();
     o.execute(scope, &[&"*"]).await.unwrap();
-    let (planned, free) = tokio::join!(
-        plan_bound_tasks(
-            &s,
-            goal,
-            &[
-                ("Private", spec(private)),
-                ("Shared", spec(MilestoneId(shared)))
-            ]
-        ),
-        async {
-            waited_on(&o).await;
-            let free = o.execute(scope, &[&AGENT]).await;
-            o.batch_execute("ROLLBACK").await.unwrap();
-            free
-        }
-    );
+    let bound = [
+        ("Private", spec(private)),
+        ("Shared", spec(MilestoneId(shared))),
+    ];
+    let (planned, free) = tokio::join!(plan_bound_tasks(&s, goal, &bound), async {
+        waited_on(&o).await;
+        let free = o.execute(scope, &[&AGENT]).await;
+        o.batch_execute("ROLLBACK").await.unwrap();
+        free
+    });
     assert_eq!((planned.len(), free.unwrap()), (2, 1));
 }
 
@@ -212,6 +208,60 @@ async fn waited_on(o: &Client) {
     })
     .await
     .expect("another transaction must wait for this one");
+}
+
+#[tokio::test]
+async fn a_reminder_that_a_moved_deadline_creates_is_captured_by_the_next_correction() {
+    let db = db_init("impact_new_reminder", &[AGENT]);
+    let s = store(&db, 4).await;
+    let o = owner(&db).await;
+    let goal = open_goal(&s, AGENT, "Album", None).await;
+    let (milestone, _) = seed_milestone(&db, &s, "Original", "demo", None).await;
+    let task = plan(&s, goal, &[new_task("Prepare", &[])]).await[0];
+    assert!(bind(&s, task, milestone).await.reminder.is_none());
+
+    let due = TaskDue::Date {
+        date: "2030-01-21".parse().unwrap(),
+        zone: "Asia/Seoul".into(),
+    };
+    let now = instant("2030-01-01T00:00:00Z");
+    let moved = sc!(&s, AGENT, |tx| Ok(deadline::move_due_at(
+        tx,
+        task,
+        due,
+        1,
+        EditOrigin::Person,
+        now
+    )
+    .await
+    .unwrap()));
+    let MoveOutcome::Moved(moved) = moved else {
+        panic!("expected a moved deadline");
+    };
+    let change = move_to(&s, milestone, evidence(&o).await, "2030-01-23").await;
+    assert_eq!(captured(&s, &change).await, uses(&moved, task));
+}
+
+#[tokio::test]
+async fn a_binding_to_a_milestone_that_is_not_visible_is_an_error() {
+    let db = db_init("impact_hidden_milestone", &[AGENT]);
+    let s = store(&db, 4).await;
+    let goal = open_goal(&s, AGENT, "Album", None).await;
+    let task = plan(&s, goal, &[new_task("Prepare", &[])]).await[0];
+    let bound = sc!(&s, AGENT, |tx| Ok(deadline::bind_at(
+        tx,
+        task,
+        MilestoneId(uuid::Uuid::new_v4()),
+        TimeDelta::days(2),
+        TimeDelta::days(1),
+        None,
+        instant("2030-01-01T00:00:00Z"),
+    )
+    .await));
+    assert!(
+        matches!(bound, Err(DeadlineError::MilestoneNotVisible(id)) if id == task),
+        "{bound:?}"
+    );
 }
 
 #[tokio::test]

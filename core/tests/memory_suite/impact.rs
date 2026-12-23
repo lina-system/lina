@@ -1,14 +1,17 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Instant;
 
+use crate::forget::{insert_turn_msg, repository};
 use crate::milestones::{MAKE, WRITE, line, project};
-use crate::{db_init, forget::insert_turn_msg, open_conv, owner, store};
+use crate::{cli_ok, db_init, lina_cli, open_conv, owner, store, tmp_dir};
 use futures_util::future::join_all;
+use lina_core::forge::{Author, BRAIN, Change, Forge};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::impact::{self, Input, Root, Scope as ImpactScope};
 use lina_core::memory::keep::channels;
-use lina_core::memory::milestones::MilestoneId;
+use lina_core::memory::milestones::{self, MilestoneId};
 use lina_core::memory::ontology::{Comparison, Consumer};
+use lina_core::memory::pages;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use tokio_postgres::{Client, error::SqlState};
@@ -79,6 +82,27 @@ async fn blocked(c: &Client, pid: i32) {
     })
     .await
     .expect("the backend must wait for a lock");
+}
+
+/// Waits until `n` backends of this database wait for a lock.
+async fn waiting(c: &Client, n: i64) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            // A transaction keeps the first list of backends it read.
+            ex!(c, "SELECT pg_stat_clear_snapshot()");
+            let waits: i64 = q1!(
+                c,
+                "SELECT count(*) FROM pg_stat_activity
+                 WHERE datname=current_database() AND cardinality(pg_blocking_pids(pid)) > 0"
+            );
+            if waits >= n {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("the backends must wait for a lock");
 }
 
 async fn captured(c: &Client, seq: i64) -> Vec<(String, Uuid)> {
@@ -166,13 +190,23 @@ async fn each_change_writes_one_numbered_event_and_a_failure_or_replay_takes_non
 
 #[tokio::test]
 async fn corrections_racing_a_forget_of_the_same_evidence_never_deadlock_or_skip_a_number() {
-    let db = db_init("impact_race", &["a"]);
+    let db = db_init("impact_race", &["a", "b"]);
     let c = owner(&db).await;
     let s = store(&db, 4).await;
     let conv = open_conv(&c, "a", "app").await;
     let page = project(&c, false).await;
     let writers = join_all((0..2).map(|_| owner(&db))).await;
+    for client in writers.iter().chain([&c]) {
+        batch!(client, "SET lina.agent_id='b'");
+    }
+    let private = project(&c, true).await;
     for round in 0..20 {
+        // The later rounds forget a message of agent a that lines of agent b cite.
+        let (scope, page) = if round < 10 {
+            ("*", page)
+        } else {
+            ("b", private)
+        };
         let (_, message, _) = insert_turn_msg(
             &c,
             conv,
@@ -183,14 +217,20 @@ async fn corrections_racing_a_forget_of_the_same_evidence_never_deadlock_or_skip
             "Delivery moved.",
         )
         .await;
+        ex!(
+            c,
+            "UPDATE talk.messages SET scope='agents' WHERE message_id=$1",
+            message
+        );
         let mut held = Vec::new();
         for part in ["first", "second"] {
-            let cited = line(&c, "*").await;
+            let cited = line(&c, scope).await;
             ex!(
                 c,
-                "INSERT INTO memory.line_sources(line_id,message_id) VALUES ($1,$2)",
+                "INSERT INTO memory.line_sources(line_id,message_id,agent_id) VALUES ($1,$2,$3)",
                 cited,
-                message
+                message,
+                scope
             );
             let id: Uuid = q1!(c, MAKE, page, &format!("{part} {round}"), "demo");
             correct(&c, id, "2026-03-06", cited, "start").await;
@@ -209,18 +249,32 @@ async fn corrections_racing_a_forget_of_the_same_evidence_never_deadlock_or_skip
         .await;
         let agent = AgentId::new("a");
         let targets = [target];
-        let (forgotten, corrections) = tokio::join!(
+        // Every other round holds the scopes until all three wait, the forget first.
+        let forced = round % 2 == 0;
+        if forced {
+            batch!(c, "BEGIN; SELECT 1 FROM memory.graph_scopes FOR UPDATE");
+        }
+        let (forgotten, corrections, ()) = tokio::join!(
             forget::run(&s, None, &agent, turn, &targets, Scope::Item),
             join_all(
                 writers
                     .iter()
                     .zip(&held)
                     .map(async |(writer, (id, cited))| {
+                        if forced {
+                            waiting(&c, 1).await;
+                        }
                         writer
                             .query_one(SEQ, &[id, &"2026-03-09", cited, &"again"])
                             .await
                     })
-            )
+            ),
+            async {
+                if forced {
+                    waiting(&c, 3).await;
+                    batch!(c, "COMMIT");
+                }
+            }
         );
         assert_eq!(forgotten.unwrap().forgotten.len(), 1, "round {round}");
         for error in corrections.into_iter().filter_map(Result::err) {
@@ -307,7 +361,7 @@ async fn forgetting_a_claim_captures_the_consumers_bound_by_its_description() {
         let (seq, claim) = correct(&c, id, "2026-12-20", evidence, "start").await;
         let both = [task(work), reminder(alert)];
         for consumer in both {
-            sc!(&s, "a", |tx| impact::settle(tx, SHARED, consumer).await);
+            sc!(&s, "a", |tx| impact::settle(tx, consumer).await);
         }
         // Settled captures are gone. The description still matches the current claim.
         assert_eq!(
@@ -430,6 +484,225 @@ async fn leaving_a_room_out_never_deadlocks_with_a_correction_that_cites_one_of_
 }
 
 #[tokio::test]
+async fn indexing_never_deadlocks_with_a_correction_that_cites_a_line_of_a_removed_page() {
+    let db = db_init("impact_index", &["a"]);
+    let c = owner(&db).await;
+    let writer = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forge = repository(&tmp_dir("impact-index"));
+    let names = ["one", "two"];
+    let files = names.map(|name| {
+        let body = format!("Notes.\n---\n## Timeline\n- Delivery {name}\n");
+        (format!("{name}.md"), body.into_bytes())
+    });
+    let commit = async |change: Change<'_>| {
+        forge
+            .commit(BRAIN, change, &Author::core(), "Notes")
+            .await
+            .unwrap()
+    };
+    commit(Change::Write(&files)).await;
+    commit(Change::Write(&[("kept.md".into(), b"Kept.\n".to_vec())])).await;
+    pages::sync(&s, &forge).await.unwrap();
+    let page = project(&c, false).await;
+    let mut held = Vec::new();
+    for name in names {
+        let cited: i64 = q1!(
+            c,
+            "SELECT line_id FROM memory.lines WHERE page_slug=$1",
+            name
+        );
+        let id: Uuid = q1!(c, MAKE, page, name, "demo");
+        held.push((id, cited));
+    }
+    correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
+    commit(Change::RemoveExact(&files)).await;
+
+    let pid = s
+        .shared(async |tx| {
+            let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
+            Ok(row.get::<_, i32>(0))
+        })
+        .await
+        .unwrap();
+    let index = async { pages::sync(&s, &forge).await.unwrap() };
+    let corrected = correct_during(&c, &writer, index, pid, held[1].0, held[1].1).await;
+    // The line it cites left with its page.
+    assert_eq!(
+        corrected.unwrap_err().code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert_eq!(cnt!(c, "memory.claims"), 0);
+    assert_numbered(&c).await;
+}
+
+#[tokio::test]
+async fn splitting_a_person_never_deadlocks_with_a_delete_of_its_page() {
+    let db = db_init("impact_split", &["a"]);
+    let c = owner(&db).await;
+    let deleter = owner(&db).await;
+    batch!(
+        c,
+        "INSERT INTO memory.people(name) VALUES ('Rin');
+         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','rin'),('chat','rin');
+         INSERT INTO memory.person_links(account_id,person_id)
+             SELECT account_id,person_id FROM memory.channel_accounts, memory.people WHERE people.name='Rin';
+         INSERT INTO memory.channel_rooms(account_id,key)
+             SELECT account_id,'inbox' FROM memory.channel_accounts WHERE channel='mail';
+         INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+             SELECT room_id,a.channel,a.account_id,now(),'Delivery',true
+             FROM memory.channel_rooms, memory.channel_accounts a;
+         INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
+             SELECT 'rin','*','person','Rin','','roster:'||person_id FROM memory.people WHERE name='Rin'"
+    );
+    let page = project(&c, false).await;
+    let cross = line(&c, "*").await;
+    ex!(
+        c,
+        "INSERT INTO memory.line_channel_sources(line_id,message_id)
+         SELECT $1,message_id FROM memory.channel_messages",
+        cross
+    );
+    let on_page: i64 = q1!(
+        c,
+        "INSERT INTO memory.lines(agent_id,page_slug,at,grade,text,who)
+         VALUES ('*','rin','2026-01-01','owner','Delivery','person:owner') RETURNING line_id"
+    );
+    for (name, cited) in [("Cross", cross), ("Page", on_page)] {
+        let id: Uuid = q1!(c, MAKE, page, name, "demo");
+        correct(&c, id, "2026-03-06", cited, "start").await;
+    }
+
+    let dsn = db.owner_dsn();
+    batch!(c, "BEGIN; SELECT 1 FROM memory.graph_scopes FOR UPDATE");
+    let split = tokio::task::spawn_blocking(move || {
+        lina_cli(
+            &[("LINA_STORE_OWNER_DSN", &dsn)],
+            &["roster", "split", "mail", "rin"],
+        )
+    });
+    let (split, deleted, ()) = tokio::join!(
+        split,
+        async {
+            waiting(&c, 1).await;
+            deleter
+                .execute("DELETE FROM memory.pages WHERE slug='rin'", &[])
+                .await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    cli_ok(&split.unwrap());
+    assert_eq!(deleted.unwrap(), 1);
+    assert_eq!(cnt!(c, "memory.people WHERE name='Rin'"), 0);
+    assert_eq!(cnt!(c, "memory.claims"), 0);
+    assert_numbered(&c).await;
+}
+
+#[tokio::test]
+async fn a_page_delete_waits_for_a_worker_that_then_reads_the_milestone() {
+    let db = db_init("impact_page_worker", &["a"]);
+    let c = owner(&db).await;
+    let deleter = owner(&db).await;
+    let s = store(&db, 1).await;
+    let pid: i32 = q1!(deleter, "SELECT pg_backend_pid()");
+    let page = project(&c, false).await;
+    let id: Uuid = q1!(c, MAKE, page, "Original", "demo");
+    correct(&c, id, "2026-03-06", line(&c, "*").await, "start").await;
+    let work = Uuid::new_v4();
+    depend(&s, task(work), Input::Milestone(MilestoneId(id))).await;
+
+    let held = tokio::sync::Notify::new();
+    let worker = async {
+        sc!(&s, "a", |tx| {
+            impact::lock_bindings(tx, &[work], &[]).await?;
+            held.notify_one();
+            blocked(&c, pid).await;
+            milestones::current(tx, MilestoneId(id)).await
+        })
+    };
+    let (read, deleted) = tokio::join!(worker, async {
+        held.notified().await;
+        deleter
+            .execute("DELETE FROM memory.pages WHERE page_id=$1", &[&page])
+            .await
+    });
+    assert!(read.is_some());
+    assert_eq!(deleted.unwrap(), 1);
+    assert_eq!(fenced(&s, "a", &[task(work)]).await, [task(work)].into());
+}
+
+#[tokio::test]
+async fn a_shared_worker_binds_and_settles_private_uses_and_a_rebind_leaves_nothing_fenced() {
+    let db = db_init("impact_shared_worker", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let open: Uuid = q1!(c, MAKE, project(&c, false).await, "Open", "demo");
+    batch!(c, "SET lina.agent_id='a'");
+    let private: Uuid = q1!(c, MAKE, project(&c, true).await, "Private", "demo");
+    let evidence = line(&c, "a").await;
+    let (work, alert) = (Uuid::new_v4(), Uuid::new_v4());
+    let both = [task(work), reminder(alert)];
+    let bound = s
+        .shared(async |tx| {
+            let on = Input::Milestone(MilestoneId(private));
+            let first = impact::depend(tx, both[0], &on).await?;
+            Ok((
+                first,
+                impact::depend(tx, both[1], &Input::Task(work)).await?,
+            ))
+        })
+        .await
+        .unwrap();
+    assert!(matches!(bound, (Some(_), Some(_))), "{bound:?}");
+
+    correct(&c, private, "2026-03-06", evidence, "start").await;
+    assert_eq!(fenced(&s, "a", &both).await, both.into());
+    for consumer in both {
+        let settled = s
+            .shared(async |tx| impact::settle(tx, consumer).await)
+            .await;
+        assert_eq!(settled.unwrap(), 1);
+    }
+    assert_eq!(fenced(&s, "a", &both).await, BTreeSet::new());
+
+    // The capture stays in the old milestone's scope when the task moves to one in another scope.
+    correct(&c, private, "2026-03-07", evidence, "moved").await;
+    let settled = sc!(&s, "a", |tx| {
+        impact::undepend(tx, both[1], Root::Task(work)).await?;
+        impact::undepend(tx, both[0], Root::Milestone(private)).await?;
+        impact::depend(tx, both[0], &Input::Milestone(MilestoneId(open))).await?;
+        impact::depend(tx, both[1], &Input::Task(work)).await?;
+        Ok(impact::settle(tx, both[0]).await? + impact::settle(tx, both[1]).await?)
+    });
+    assert_eq!(settled, 2);
+    assert_eq!(fenced(&s, "a", &both).await, BTreeSet::new());
+}
+
+#[tokio::test]
+async fn a_description_that_could_never_match_is_refused() {
+    let db = db_init("impact_description", &["a"]);
+    let c = owner(&db).await;
+    let page = project(&c, false).await;
+    let app = crate::connect_pg(&db.app_dsn()).await;
+    batch!(app, "SET lina.agent_id='a'");
+    let bind = "SELECT memory.depend('task',gen_random_uuid(),'milestone',NULL,$1)";
+    let good = json!({"page_id": page, "deliverable": "Remix", "kind": "demo"});
+    let dep: Option<Uuid> = q1!(app, bind, good);
+    assert!(dep.is_some());
+    for bad in [
+        json!({"page_id": page.to_string(), "deliverable": "Remix", "kind": "demo"}),
+        json!({"page_id": page, "deliverable": "Remix", "kind": "demo", "occurrence": 1}),
+        json!({"page_id": page, "deliverable": "Remix"}),
+    ] {
+        let refused = app.query_one(bind, &[&bad]).await.unwrap_err();
+        assert_eq!(refused.code(), Some(&SqlState::CHECK_VIOLATION), "{bad}");
+    }
+}
+
+#[tokio::test]
 async fn a_capture_of_zero_is_complete_and_a_missing_one_is_unavailable() {
     let db = db_init("impact_zero", &["a"]);
     let c = owner(&db).await;
@@ -510,7 +783,7 @@ async fn a_removed_binding_and_its_unsettled_capture_come_back_with_the_current_
     let both = Some(uses(&[(task(work), &[first, second])]));
     assert_eq!(found(&s, seq, Root::Claim(claim)).await, both);
 
-    let settled = sc!(&s, "a", |tx| impact::settle(tx, SHARED, task(work)).await);
+    let settled = sc!(&s, "a", |tx| impact::settle(tx, task(work)).await);
     assert_eq!(settled, 2);
     assert_eq!(
         found(&s, seq, Root::Claim(claim)).await,

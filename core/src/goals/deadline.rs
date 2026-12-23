@@ -275,6 +275,8 @@ pub enum DeadlineError {
     TaskNotFound(TaskId),
     #[error("task {0:?} has no bound deadline")]
     DeadlineNotFound(TaskId),
+    #[error("task {0:?} cannot follow its milestone: it is absent or not visible here")]
+    MilestoneNotVisible(TaskId),
     #[error("unknown time zone {0:?}")]
     UnknownZone(String),
     #[error("deadline list length {got} does not match added tasks {expected}")]
@@ -563,7 +565,7 @@ async fn register_uses(
     replaced: Option<MilestoneId>,
     milestone: MilestoneId,
     follow_up: Option<Uuid>,
-) -> Result<(), StoreError> {
+) -> Result<(), DeadlineError> {
     let consumer = Consumer::Task(task.0.as_u128());
     let reminder = follow_up.map(|id| Consumer::Reminder(id.as_u128()));
     if let Some(old) = replaced {
@@ -572,11 +574,24 @@ async fn register_uses(
         }
         impact::undepend(tx, consumer, Root::Milestone(old.0)).await?;
     }
-    impact::depend(tx, consumer, &Input::Milestone(milestone)).await?;
+    register(tx, task, consumer, Input::Milestone(milestone)).await?;
     if let Some(reminder) = reminder {
-        impact::depend(tx, reminder, &Input::Task(task.0)).await?;
+        register(tx, task, reminder, Input::Task(task.0)).await?;
     }
     Ok(())
+}
+
+/// A use that cannot be recorded would never be corrected, so it is an error.
+async fn register(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    consumer: Consumer,
+    input: Input,
+) -> Result<(), DeadlineError> {
+    impact::depend(tx, consumer, &input)
+        .await?
+        .map(drop)
+        .ok_or(DeadlineError::MilestoneNotVisible(task))
 }
 
 /// Bind `task` to `milestone` using the milestone's current claim at the current clock time.
@@ -773,7 +788,7 @@ pub async fn move_due_at(
         (None, Some((at, zone))) if at > now => {
             let (id, rev) = create_follow_up(tx, &meta, task, at, &zone, &prompt, now).await?;
             let reminder = Consumer::Reminder(id.as_u128());
-            impact::depend(tx, reminder, &Input::Task(task.0)).await?;
+            register(tx, task, reminder, Input::Task(task.0)).await?;
             (Some(id), Some(rev))
         }
         (Some(fid), _) => {

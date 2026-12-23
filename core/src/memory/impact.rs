@@ -141,9 +141,7 @@ pub async fn undepend(
     let (kind, id) = consumer_key(consumer);
     let (input_kind, input_id) = input.key();
     tx.execute(
-        "SELECT memory.undepend(dep_id) FROM memory.dependencies
-         WHERE consumer_kind = $1 AND consumer_id = $2 AND input_kind = $3 AND input_id = $4
-             AND ended_seq IS NULL",
+        "SELECT memory.undepend($1,$2,$3,$4)",
         &[&kind, &id, &input_kind, &input_id],
     )
     .await?;
@@ -170,18 +168,12 @@ pub async fn fenced(
         .collect())
 }
 
-/// Mark this consumer's captures as applied. Only the worker that applied or kept its value calls this.
-pub async fn settle(
-    tx: &Transaction<'_>,
-    scope: Scope<'_>,
-    consumer: Consumer,
-) -> Result<i64, StoreError> {
+/// Mark this consumer's captures as applied, in every scope that holds one. Only the worker that applied
+/// or kept its value calls this, after [`lock_bindings`] for the task.
+pub async fn settle(tx: &Transaction<'_>, consumer: Consumer) -> Result<i64, StoreError> {
     let (kind, id) = consumer_key(consumer);
     Ok(tx
-        .query_one(
-            "SELECT memory.settle_captures($1,$2,$3,$4)",
-            &[&scope.agent_id, &scope.holder, &kind, &id],
-        )
+        .query_one("SELECT memory.settle_captures($1,$2)", &[&kind, &id])
         .await?
         .get(0))
 }

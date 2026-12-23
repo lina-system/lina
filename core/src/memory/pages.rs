@@ -185,6 +185,9 @@ async fn index(store: &Store, forge: &Git, head: &str) -> Result<(), IndexError>
             };
             let versions = history::split(tx, &mut files).await?;
             let pages = page::pages(files);
+            let refined: Vec<i64> = versions.iter().map(|version| version.page).collect();
+            tx.execute("SELECT memory.lock_index($1)", &[&refined])
+                .await?;
             tx.execute("SELECT memory.index($1, $2)", &[&head, &Json(&pages)])
                 .await?;
             history::apply(tx, versions).await?;
