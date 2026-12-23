@@ -17,6 +17,15 @@ async fn refresh(State(c): State<Arc<Calls>>) -> axum::response::Response {
     }
 }
 
+/// Down for the first refresh, back for the second, and refusing the third.
+async fn recovering(State(c): State<Arc<Calls>>) -> axum::response::Response {
+    match c.refresh.fetch_add(1, SeqCst) {
+        0 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        1 => Json(json!({"access_token":"renewed-value","expires_in":3600})).into_response(),
+        _ => StatusCode::UNAUTHORIZED.into_response(),
+    }
+}
+
 async fn list(
     State(c): State<Arc<Calls>>,
     headers: HeaderMap,
@@ -58,6 +67,7 @@ impl Provider {
         let calls = Arc::new(Calls::default());
         let mock = Router::new()
             .route("/token", post(refresh))
+            .route("/recovering", post(recovering))
             .route("/mcp", post(list))
             .with_state(calls.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -154,6 +164,51 @@ async fn renew_before_reading_and_preserve_the_provider_outcome() {
         assert_eq!(saved.generation, generation);
         assert!(saved.tokens == p.record.tokens);
     }
+    assert_eq!(p.calls.refresh.load(SeqCst), 3);
+    fs::remove_dir_all(p.home).unwrap();
+}
+
+#[tokio::test]
+async fn an_unreachable_provider_keeps_the_grant_and_a_refusal_ends_it() {
+    let mut p = Provider::start().await;
+    let code = async |route: &proxy::ProxyRouteGrant| {
+        let reply = read(route, 1).send().await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        reply.json::<Value>().await.unwrap()["error"]["code"].as_i64()
+    };
+    p.record.tokens.expires_at = Some(0);
+
+    // Nothing listens on this port any more, so the request never reaches a provider.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = closed.local_addr().unwrap();
+    drop(closed);
+    let provider = p
+        .record
+        .token_endpoint
+        .replace(format!("http://{address}/token"));
+    p.rt.store.commit(&p.record).unwrap();
+    let route = p.route().await;
+    for _ in 0..2 {
+        assert_eq!(code(&route).await, Some(-32002));
+    }
+
+    // The same session reads again once the provider is back, without a new sign-in.
+    p.record.token_endpoint = provider.map(|url| url.replace("/token", "/recovering"));
+    p.record.generation = 2;
+    p.rt.proxy.publish(p.record.clone(), 1).await.unwrap();
+    let route = p.route().await;
+    assert_eq!(code(&route).await, Some(-32002));
+    assert_eq!(code(&route).await, None);
+    assert_eq!(p.calls.refresh.load(SeqCst), 2);
+
+    p.record.generation = 4;
+    p.rt.proxy.publish(p.record.clone(), 3).await.unwrap();
+    let route = p.route().await;
+    assert_eq!(code(&route).await, Some(-32001));
+    assert_eq!(
+        read(&route, 1).send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(p.calls.refresh.load(SeqCst), 3);
     fs::remove_dir_all(p.home).unwrap();
 }
