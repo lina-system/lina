@@ -90,7 +90,18 @@ impl Target<'_> {
             &["rev-parse", &format!("{}^{{tree}}", work.head)],
         )
         .await?;
-        let revision = if head_tree == self.tree {
+        let asked = if self.candidate {
+            store
+                .shared(async |tx| {
+                    crate::forge::ci::requested(tx, self.run, self.tip, &work.head).await
+                })
+                .await?
+        } else {
+            None
+        };
+        let revision = if let Some(commit) = asked.and_then(|asked| asked.commit) {
+            commit
+        } else if head_tree == self.tree {
             work.head.clone()
         } else {
             format!("lina-checks-{}", self.tree)

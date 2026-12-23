@@ -1,13 +1,24 @@
-//! The copy of chosen repositories' branches to an outside Git host (lina#649). It is off unless `serve` names both the
-//! address and the repositories. No outside branch is imported into the Forge.
+//! The copy of chosen repositories' branches and tags to an outside Git host (lina#649, lina#1139). It is off unless
+//! `serve` names both the address and the repositories. No outside branch is imported into the Forge.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-use super::{CommitError, ForgeError, Git, ScratchDir, cause, git};
+use url::Url;
 
-/// How long a repository whose copy failed is left alone, so an outside host that refuses is not asked on every pass.
+use super::ci::Ci;
+use super::{Branches, CommitError, ForgeError, Git, ScratchDir, cause, git, git_out, trim_lossy};
+use crate::goals::forge_outside::{SyncRef, sync_ref_keep, sync_refs};
+use crate::store::{Store, StoreError};
+
+/// How long a repository whose copy failed, or a ref the outside host refused, is left alone, so an outside host that
+/// refuses is not asked on every pass.
 const RETRY: Duration = Duration::from_secs(300);
+/// How many refs one push names, so its command line stays within the system's limit.
+const BATCH: usize = 500;
+/// Why a ref is left as it is outside: somebody else's commits are on it, and no push is forced over them.
+const THEIRS: &str = "the outside host holds other commits under this name";
 
 #[derive(Debug, thiserror::Error)]
 #[error(
@@ -15,16 +26,280 @@ const RETRY: Duration = Duration::from_secs(300);
 )]
 pub struct HalfSync;
 
-/// What the last pass did with a repository: the branch tips it copied, or when and why it failed.
+#[derive(Debug, thiserror::Error)]
+pub enum BadSync {
+    #[error("--forge-sync-refs and --forge-ci need --forge-sync")]
+    NoSync,
+    #[error(
+        "--forge-sync-refs takes refs/heads/ and refs/tags/ names with at most one *, each as <ref>, <ref>:<outside ref> or ^<ref> to leave it out, and at least one that is copied: {0}"
+    )]
+    Refs(String),
+    #[error("--forge-ci needs --forge-sync-refs, so that no internal branch goes outside unnamed")]
+    NoRefs,
+    #[error(
+        "--forge-ci takes <repo>=<workflow file> for repositories of --forge-sync-repos on github.com: {0}"
+    )]
+    Ci(String),
+}
+
+/// Refs by full name, each with the object it names: the tag object for an annotated tag.
+pub(super) type Refs = BTreeMap<String, String>;
+
+struct Rule {
+    from: String,
+    /// The name outside, or `None` for a rule that leaves refs out.
+    to: Option<String>,
+}
+
+impl Rule {
+    fn parse(text: &str) -> Option<Self> {
+        let (from, to) = match text.strip_prefix('^') {
+            Some(from) => (from, None),
+            None => {
+                let (from, to) = text.split_once(':').unwrap_or((text, text));
+                (from, Some(to))
+            }
+        };
+        let stars = |name: &str| name.matches('*').count();
+        let named = |name: &str| {
+            !name.ends_with('/')
+                && !name.contains(|c: char| c == ':' || c == '^' || c.is_whitespace())
+        };
+        let valid = (from.starts_with("refs/heads/") || from.starts_with("refs/tags/"))
+            && named(from)
+            && stars(from) <= 1
+            && to.is_none_or(|to| to.starts_with("refs/") && named(to) && stars(to) == stars(from));
+        valid.then(|| Self {
+            from: from.to_owned(),
+            to: to.map(str::to_owned),
+        })
+    }
+
+    /// What the rule's `*` stands for in `name`, empty for a rule without one, or `None` when it does not fit.
+    fn fits<'a>(&self, name: &'a str) -> Option<&'a str> {
+        match self.from.split_once('*') {
+            Some((before, after)) => name.strip_prefix(before)?.strip_suffix(after),
+            None => (self.from == name).then_some(""),
+        }
+    }
+}
+
+/// Which refs of the Forge go outside and what they are called there.
+pub struct Scope(Vec<Rule>);
+
+impl Scope {
+    pub fn parse(text: &str) -> Result<Self, BadSync> {
+        let rules: Option<Vec<_>> = text
+            .split(',')
+            .map(|rule| Rule::parse(rule.trim()))
+            .collect();
+        rules
+            .filter(|rules| rules.iter().any(|rule| rule.to.is_some()))
+            .map(Self)
+            .ok_or_else(|| BadSync::Refs(text.to_owned()))
+    }
+
+    /// The outside name of the Forge's ref `name`, or `None` when it stays inside. The first rule that fits names it.
+    pub(super) fn outside(&self, name: &str) -> Option<String> {
+        if self
+            .0
+            .iter()
+            .any(|r| r.to.is_none() && r.fits(name).is_some())
+        {
+            return None;
+        }
+        self.0
+            .iter()
+            .find_map(|rule| Some(rule.to.as_ref()?.replacen('*', rule.fits(name)?, 1)))
+    }
+}
+
+/// What the last pass did with a repository.
 enum Last {
-    Sent(Vec<(String, String)>),
+    Copied {
+        /// The Forge's refs as they were.
+        inside: Refs,
+        /// The outside refs that were refused, each with the object it was to name, or `None` for a deletion.
+        refused: HashMap<String, Option<String>>,
+        at: Instant,
+    },
     Failed(Instant, String),
 }
 
 pub struct OutsideSync {
     url: String,
     repos: Vec<String>,
+    scope: Scope,
+    ci: Option<Ci>,
     last: HashMap<String, Last>,
+}
+
+/// One ref of a push.
+pub(super) struct Change {
+    pub name: String,
+    /// The local ref or commit it is to name, or `None` to delete it.
+    pub source: Option<String>,
+    /// The commit a deleted ref must still be at.
+    pub lease: Option<String>,
+}
+
+pub(super) enum Took {
+    Made,
+    Moved,
+    Refused(&'static str),
+}
+
+/// Pushes each change on its own terms: one that is refused holds back no other. Some hosts refuse a whole push for
+/// one ref in it (a `pre-receive` hook, a file over the size limit), so a push that is refused entirely is halved
+/// until the refs that cause it are alone. What went through before a failure is returned with the failure.
+pub(super) async fn push(
+    dir: &Path,
+    to: &str,
+    changes: &[Change],
+) -> (HashMap<String, Took>, Result<(), ForgeError>) {
+    let mut took = HashMap::new();
+    let mut batches: Vec<Vec<&Change>> = changes
+        .chunks(BATCH)
+        .map(|batch| batch.iter().collect())
+        .collect();
+    while let Some(batch) = batches.pop() {
+        let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
+        // A `push.followTags` of the machine's own settings would publish tags nobody named.
+        args.push("--no-follow-tags".to_owned());
+        for change in &batch {
+            if let Some(at) = &change.lease {
+                args.push(format!("--force-with-lease={}:{at}", change.name));
+            }
+        }
+        args.extend(["--".to_owned(), to.to_owned()]);
+        for change in &batch {
+            let source = change.source.as_deref().unwrap_or_default();
+            args.push(format!("{source}:{}", change.name));
+        }
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let output = match git_out(dir, &args, None, &[]).await {
+            Ok(output) => output,
+            Err(ForgeError::Timeout(_)) if batch.len() > 1 => {
+                let (one, other) = batch.split_at(batch.len() / 2);
+                batches.extend([one.to_vec(), other.to_vec()]);
+                continue;
+            }
+            Err(error) => return (took, Err(error)),
+        };
+        let said = String::from_utf8_lossy(&output.stdout).into_owned();
+        // `<flag>\t<from>:<to>\t<summary>`, one line for each ref the outside host answered for.
+        let answers: Vec<(&str, &str, &str)> = said
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.splitn(3, '\t');
+                let (flag, refs, summary) = (fields.next()?, fields.next()?, fields.next()?);
+                Some((flag, refs.rsplit_once(':')?.1, summary))
+            })
+            .collect();
+        if answers.is_empty() && !output.status.success() {
+            let error = ForgeError::Git("push".to_owned(), trim_lossy(&output.stderr));
+            return (took, Err(error));
+        }
+        let declined = |summary: &str| summary.starts_with("[remote rejected]");
+        let (none_taken, refused) = (
+            answers.iter().all(|(flag, ..)| *flag == "!"),
+            answers
+                .iter()
+                .filter(|(.., summary)| declined(summary))
+                .count(),
+        );
+        let halve = none_taken && refused > 1;
+        let mut again = Vec::new();
+        for (flag, name, summary) in answers {
+            if halve && declined(summary) {
+                again.extend(batch.iter().find(|change| change.name == name).copied());
+                continue;
+            }
+            let answer = match flag {
+                "*" => Took::Made,
+                "!" if declined(summary) => Took::Refused("the outside host refused it"),
+                "!" if summary.starts_with("[rejected]") => Took::Refused(THEIRS),
+                "!" => Took::Refused("the outside host did not take it"),
+                _ => Took::Moved,
+            };
+            took.insert(name.to_owned(), answer);
+        }
+        if !again.is_empty() {
+            let (one, other) = again.split_at(again.len() / 2);
+            batches.extend([one.to_vec(), other.to_vec()]);
+        }
+    }
+    (took, Ok(()))
+}
+
+/// Every ref `url` lists, an annotated tag by its tag object.
+pub(super) async fn listed(dir: &Path, url: &str) -> Result<Refs, ForgeError> {
+    let listed = git(dir, &["ls-remote", "--refs", "--", url]).await?;
+    Ok(String::from_utf8_lossy(&listed)
+        .lines()
+        .filter_map(|line| line.split_once('\t'))
+        .map(|(object, name)| (name.to_owned(), object.to_owned()))
+        .collect())
+}
+
+/// An empty repository in `dir` that names its objects as `object` is named.
+pub(super) async fn scratch_for(
+    dir: &Path,
+    object: &str,
+) -> Result<std::path::PathBuf, ForgeError> {
+    let like = Branches {
+        default: None,
+        tips: vec![(String::new(), object.to_owned())],
+    };
+    like.scratch_repository(dir).await
+}
+
+/// The outside address without its sign-in, to name the place in the store.
+fn place(address: &str) -> String {
+    match Url::parse(address) {
+        Ok(mut url) if url.has_host() => {
+            // Neither fails on an address with a host.
+            let _ = url.set_username("");
+            let _ = url.set_password(None);
+            url.set_query(None);
+            url.into()
+        }
+        _ => address.to_owned(),
+    }
+}
+
+/// Keeps what became of each ref, and says a refusal once for as long as it stays the same.
+async fn keep(
+    store: &Store,
+    repo: &str,
+    place: &str,
+    rows: &mut HashMap<String, SyncRef>,
+    now: Vec<(String, SyncRef)>,
+) -> Result<(), StoreError> {
+    let changed: Vec<_> = now
+        .into_iter()
+        .filter(|(name, kept)| rows.get(name) != Some(kept))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    store
+        .shared(async |tx| {
+            for (name, kept) in &changed {
+                sync_ref_keep(tx, place, name, kept).await?;
+            }
+            Ok(())
+        })
+        .await?;
+    for (name, kept) in changed {
+        if let Some(why) = &kept.refused
+            && rows.get(&name).and_then(|was| was.refused.as_ref()) != Some(why)
+        {
+            eprintln!("lina-core: copying {repo} to the outside host: {name}: {why}");
+        }
+        rows.insert(name, kept);
+    }
+    Ok(())
 }
 
 impl OutsideSync {
@@ -63,44 +338,270 @@ impl OutsideSync {
             Some(url) if forge && !repos.is_empty() && url.contains("{repo}") => Ok(Some(Self {
                 url: url.to_owned(),
                 repos,
+                scope: Scope::parse("refs/heads/*,refs/tags/*").expect("the whole repository"),
+                ci: None,
                 last: HashMap::new(),
             })),
             _ => Err(HalfSync),
         }
     }
 
-    /// Copies the branches of each named repository that moved since its last copy.
-    pub async fn drive(&mut self, forge: &Git) {
+    /// Copies only the refs `scope` names, instead of every branch and tag.
+    pub fn with_refs(mut self, scope: Scope) -> Self {
+        self.scope = scope;
+        self
+    }
+
+    /// Has the outside host check the merge candidates of the repositories `ci` names.
+    pub fn with_ci(mut self, ci: Ci) -> Self {
+        self.ci = Some(ci);
+        self
+    }
+
+    /// Copies the refs of each named repository that moved since its last copy, then asks for the checks its merge
+    /// candidates wait for.
+    pub async fn drive(&mut self, store: &Store, forge: &Git) {
         for repo in self.repos.clone() {
-            if matches!(self.last.get(&repo), Some(Last::Failed(at, _)) if at.elapsed() < RETRY) {
-                continue;
-            }
-            if let Err(error) = self.copy(forge, &repo).await {
+            let resting =
+                matches!(self.last.get(&repo), Some(Last::Failed(at, _)) if at.elapsed() < RETRY);
+            if !resting && let Err(error) = self.copy(store, forge, &repo).await {
                 // The core's own words: what git printed can name the outside address with its sign-in.
-                let said = cause(&CommitError::Forge(error));
+                let said = cause(&error);
                 if !matches!(self.last.get(&repo), Some(Last::Failed(_, was)) if *was == said) {
                     eprintln!("lina-core: copying {repo} to the outside host: {said}");
                 }
-                self.last.insert(repo, Last::Failed(Instant::now(), said));
+                self.last
+                    .insert(repo.clone(), Last::Failed(Instant::now(), said));
+            }
+            if let Some(ci) = &self.ci {
+                let to = self.url.replace("{repo}", &repo);
+                if let Err(error) = ci.drive(store, forge, &repo, &to, &self.scope).await {
+                    crate::store::report(&error);
+                }
             }
         }
     }
 
-    async fn copy(&mut self, forge: &Git, repo: &str) -> Result<(), ForgeError> {
-        let listed = forge.branches(repo).await?;
-        if matches!(self.last.get(repo), Some(Last::Sent(sent)) if *sent == listed.tips) {
-            return Ok(());
+    async fn copy(&mut self, store: &Store, forge: &Git, repo: &str) -> Result<(), CommitError> {
+        let scratch = ScratchDir::new(&forge.scratch)
+            .await
+            .map_err(ForgeError::Io)?;
+        let from = forge.url(repo);
+        let inside = listed(&scratch.0, &from).await?;
+        // A refused ref waits out `RETRY` unless the Forge moves it; the others go on meanwhile.
+        let (mut resting, mut at) = (HashMap::new(), Instant::now());
+        if let Some(Last::Copied {
+            inside: was,
+            refused,
+            at: tried,
+        }) = self.last.get(repo)
+        {
+            let due = !refused.is_empty() && tried.elapsed() >= RETRY;
+            if *was == inside && !due {
+                return Ok(());
+            }
+            if !due && !refused.is_empty() {
+                (resting, at) = (refused.clone(), *tried);
+            }
         }
-        if !listed.tips.is_empty() {
-            let scratch = ScratchDir::new(&forge.scratch).await?;
-            let dir = listed.scratch_repository(&scratch.0).await?;
-            let (from, to) = (forge.url(repo), self.url.replace("{repo}", repo));
-            let all = "refs/heads/*:refs/heads/*";
-            git(&dir, &["fetch", "--quiet", "--no-tags", "--", &from, all]).await?;
-            // Not forced: a branch the outside host moved by itself is left as it is there, and the pass says so.
-            git(&dir, &["push", "--quiet", "--", &to, all]).await?;
+        let mut refused = HashMap::new();
+        if let Some(object) = inside.values().next() {
+            let to = self.url.replace("{repo}", repo);
+            let place = place(&to);
+            let rows = store.shared(async |tx| sync_refs(tx, &place).await).await?;
+            let mut rows: HashMap<_, _> = rows.into_iter().collect();
+            let outside = listed(&scratch.0, &to).await?;
+            let dir = scratch_for(&scratch.0, object).await?;
+
+            // Deletions go first: a branch `a` in the way of a new `a/b` is gone before that one is pushed.
+            let gone = self.gone(&inside, &rows);
+            let (mut settled, mut deletions) = (Vec::new(), Vec::new());
+            for (name, row) in gone {
+                let there = outside.get(&name);
+                if there.is_some() && there == row.commit.as_ref() {
+                    if resting.get(&name) == Some(&None) {
+                        refused.insert(name, None);
+                    } else {
+                        deletions.push(Change {
+                            name,
+                            source: None,
+                            lease: row.commit,
+                        });
+                    }
+                    continue;
+                }
+                // Moved by somebody else, so no longer this copy's to delete, or gone already.
+                let row = SyncRef {
+                    commit: None,
+                    ours: false,
+                    refused: there.map(|_| THEIRS.to_owned()),
+                    ..row
+                };
+                settled.push((name, row));
+            }
+            keep(store, repo, &place, &mut rows, settled).await?;
+            let (took, pushed) = push(&dir, &to, &deletions).await;
+            let mut settled = Vec::new();
+            for (name, answer) in took {
+                let mut row = rows[&name].clone();
+                match answer {
+                    Took::Refused(why) => {
+                        row.refused = Some(why.to_owned());
+                        if why == THEIRS {
+                            row.ours = false;
+                        } else {
+                            refused.insert(name.clone(), None);
+                        }
+                    }
+                    Took::Made | Took::Moved => {
+                        (row.commit, row.ours, row.refused) = (None, false, None);
+                    }
+                }
+                settled.push((name, row));
+            }
+            keep(store, repo, &place, &mut rows, settled).await?;
+            pushed?;
+
+            let (mut settled, mut wanted) = (Vec::new(), Vec::new());
+            for (source, object) in &inside {
+                let Some(name) = self.scope.outside(source) else {
+                    continue;
+                };
+                if outside.get(&name) == Some(object) {
+                    if let Some(row) = rows.get(&name).filter(|row| row.refused.is_some()) {
+                        let row = SyncRef {
+                            refused: None,
+                            ..row.clone()
+                        };
+                        settled.push((name, row));
+                    }
+                } else if resting.get(&name) == Some(&Some(object.clone())) {
+                    refused.insert(name, Some(object.clone()));
+                } else {
+                    wanted.push((source.clone(), name));
+                }
+            }
+            keep(store, repo, &place, &mut rows, settled).await?;
+            if !wanted.is_empty() {
+                let all = ["refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*"];
+                let fetch = ["fetch", "--quiet", "--no-tags", "--", &from, all[0], all[1]];
+                git(&dir, &fetch).await?;
+                // The Forge may have moved a ref since it was listed: what was fetched is what is pushed and kept.
+                let held = listed(&dir, ".").await?;
+                wanted.retain(|(source, _)| held.contains_key(source));
+                let changes: Vec<Change> = wanted
+                    .iter()
+                    .map(|(source, name)| Change {
+                        name: name.clone(),
+                        source: Some(source.clone()),
+                        lease: None,
+                    })
+                    .collect();
+                // Not forced: a ref the outside host moved by itself is left as it is there, and the pass says so.
+                let (took, pushed) = push(&dir, &to, &changes).await;
+                let mut settled = Vec::new();
+                for (source, name) in wanted {
+                    let Some(answer) = took.get(&name) else {
+                        continue;
+                    };
+                    let was = rows.get(&name);
+                    let object = &held[&source];
+                    let mine =
+                        was.is_some_and(|w| w.ours && w.commit.as_ref() == outside.get(&name));
+                    let row = match answer {
+                        Took::Refused(why) => {
+                            refused.insert(name.clone(), inside.get(&source).cloned());
+                            SyncRef {
+                                source,
+                                commit: was.and_then(|w| w.commit.clone()),
+                                ours: mine,
+                                refused: Some((*why).to_owned()),
+                            }
+                        }
+                        Took::Made | Took::Moved => SyncRef {
+                            source,
+                            commit: Some(object.clone()),
+                            ours: mine || matches!(answer, Took::Made),
+                            refused: None,
+                        },
+                    };
+                    settled.push((name, row));
+                }
+                keep(store, repo, &place, &mut rows, settled).await?;
+                pushed?;
+            }
         }
-        self.last.insert(repo.to_owned(), Last::Sent(listed.tips));
+        self.last.insert(
+            repo.to_owned(),
+            Last::Copied {
+                inside,
+                refused,
+                at,
+            },
+        );
         Ok(())
+    }
+
+    /// The outside branches this copy made whose branch the Forge deleted. A Forge without any branch lost its
+    /// repository rather than each branch of it, and the outside copy may be the only one left, so nothing is deleted
+    /// then. A tag, and a branch the scope no longer names, stay outside.
+    fn gone(&self, inside: &Refs, rows: &HashMap<String, SyncRef>) -> Vec<(String, SyncRef)> {
+        if !inside.keys().any(|name| name.starts_with("refs/heads/")) {
+            return Vec::new();
+        }
+        rows.iter()
+            .filter(|(name, row)| {
+                row.ours
+                    && row.source.starts_with("refs/heads/")
+                    && !inside.contains_key(&row.source)
+                    && self.scope.outside(&row.source).as_ref() == Some(*name)
+            })
+            .map(|(name, row)| (name.clone(), row.clone()))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scope_names_what_goes_outside_and_refuses_what_it_cannot_read() {
+        let scope =
+            Scope::parse("refs/heads/*, ^refs/heads/lina/*, refs/tags/v*:refs/lina/tags/v*")
+                .unwrap();
+        let outside = |name: &str| scope.outside(name);
+        assert_eq!(
+            outside("refs/heads/main").as_deref(),
+            Some("refs/heads/main")
+        );
+        assert_eq!(outside("refs/heads/lina/7"), None);
+        assert_eq!(
+            outside("refs/tags/v1").as_deref(),
+            Some("refs/lina/tags/v1")
+        );
+        assert_eq!(outside("refs/tags/draft"), None);
+        for bad in [
+            "",
+            "main",
+            "refs/heads/",
+            "refs/heads/*/*",
+            "refs/heads/*:refs/heads/one",
+            "refs/notes/*",
+            "^refs/heads/lina/*",
+            "+refs/heads/main",
+            "refs/heads/main,,refs/heads/next",
+        ] {
+            assert!(Scope::parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_kept_place_names_no_sign_in() {
+        let kept = place("https://someone:synthetic-sign-in@git.example.com/album.git");
+        assert_eq!(kept, "https://git.example.com/album.git");
+        for plain in ["git@github.com:example/album.git", "/srv/outside/album.git"] {
+            assert_eq!(place(plain), plain);
+        }
     }
 }

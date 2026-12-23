@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
+use std::process::{Output, Stdio};
 use std::time::Duration;
 
 use serde_json::json;
@@ -24,6 +24,7 @@ use crate::large_files::{Pointer, Sha256};
 use crate::store::{self, AgentId, Store, StoreError};
 use crate::talk::{self, Notice};
 
+pub mod ci;
 pub mod jobs;
 pub mod pulls;
 pub mod sync;
@@ -1121,6 +1122,21 @@ async fn git_in(
     input: Option<&[u8]>,
     envs: &[(&str, &OsStr)],
 ) -> Result<Vec<u8>, ForgeError> {
+    let output = git_out(dir, args, input, envs).await?;
+    if !output.status.success() {
+        let said = trim_lossy(&output.stderr);
+        return Err(ForgeError::Git(args[0].to_owned(), said));
+    }
+    Ok(output.stdout)
+}
+
+/// [`git_in`] for a command whose output counts even when it fails.
+async fn git_out(
+    dir: &Path,
+    args: &[&str],
+    input: Option<&[u8]>,
+    envs: &[(&str, &OsStr)],
+) -> Result<Output, ForgeError> {
     let name = args[0].to_owned();
     let mut cmd = Command::new("git");
     cmd.current_dir(dir).args(args);
@@ -1155,13 +1171,13 @@ async fn git_in(
     let work = async { tokio::join!(write, child.wait_with_output()) };
     let (written, output) = tokio::time::timeout(GIT_LIMIT, work)
         .await
-        .map_err(|_| ForgeError::Timeout(name.clone()))?;
+        .map_err(|_| ForgeError::Timeout(name))?;
     let output = output?;
-    if !output.status.success() {
-        return Err(ForgeError::Git(name, trim_lossy(&output.stderr)));
+    // A command that failed may have stopped reading, and its own words say why.
+    if output.status.success() {
+        written?;
     }
-    written?;
-    Ok(output.stdout)
+    Ok(output)
 }
 
 fn names(listed: &[u8], lowered: &str) -> (Vec<Hit>, HashMap<String, String>) {

@@ -117,7 +117,7 @@ The `main` merge queue verifies every merge commit before it lands on `main`, so
 - **Pull request and `merge_group`** run the affected required and [advisory checks](#advisory-checks) above. In `merge_group`, `scripts/ci/queue_tested.py` skips jobs already passed on an identical pull-request tree.
 - **Push to `main`** skips the merge-queue tests. `Engine contract` verifies both parts skipped. The Linux engine targets warm caches when the `engine` lane changes. `Test image cache (x64)` saves the Postgres image.
 - Only nightly and manual runs upload `lina-darwin-arm64`. Extract `lina-darwin-arm64.tar.gz` from the download and unpack it with `tar -xzf lina-darwin-arm64.tar.gz`. The archive preserves executable permissions. Run `./lina-node --version` and `./lina-agent-runtime --version` to check the pair before use.
-- **`workflow_dispatch`:** runs every suite in full.
+- **`workflow_dispatch`:** runs every suite in full. The core starts one on a `lina-checks-` branch for a [Forge merge candidate](../core/storage.md#current-storage-layout). `Lint` and `CI script tests` then read the release tags from `refs/lina/tags/` when they are there.
 - **Nightly (`schedule`):** see [Nightly run](#nightly-run).
 
 ### Nightly run

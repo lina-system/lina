@@ -447,7 +447,10 @@ pub async fn serve_with_routine_clock(
         eprintln!("lina-core: the goal driver is off; no goal is driven");
     }
     if app.services.forge.is_some() {
-        tokio::spawn(desk::committing(Arc::clone(&app), forge_sync));
+        tokio::spawn(desk::committing(Arc::clone(&app)));
+        if let Some(sync) = forge_sync {
+            tokio::spawn(desk::copying(Arc::clone(&app), sync));
+        }
         tokio::spawn(desk::indexing(Arc::clone(&app)));
     }
     tokio::spawn(preview::sweeping(Arc::clone(&app)));
