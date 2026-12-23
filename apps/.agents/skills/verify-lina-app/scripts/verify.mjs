@@ -2273,7 +2273,7 @@ const drivers = {
           oneLine: status.offsetHeight === parseFloat(style(status).lineHeight), faces: status.querySelectorAll(".mark").length,
         };
       });
-      check(look.padding === "8px 16px" && look.tall >= (phone ? 48 : 52) && look.gap === "12px" && look.start === 48 && look.title === `${labelSize} 400` && look.status === (phone ? "13px" : "12px") && (phone ? look.under && look.oneLine && look.faces === 0 : look.beside && look.faces === 1), "the card reads " + JSON.stringify(look));
+      check(look.padding === "8px 16px" && look.tall >= (phone ? 48 : 54) && look.gap === "12px" && look.start === 48 && look.title === `${labelSize} 400` && look.status === (phone ? "13px" : "12px") && (phone ? look.under && look.oneLine && look.faces === 0 : look.beside && look.faces === 1), "the card reads " + JSON.stringify(look));
       return JSON.stringify(look);
     });
     await step("read the marks: checkbox, rings, done check, none on a question; no chevron, count or time on a face", async () => {
