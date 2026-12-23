@@ -1,4 +1,11 @@
-let selection = ''
+Object.assign(paths, {
+  write: 'M12 4H4v16h16v-8M9 15l.7-3.2L18.5 3 21 5.5l-8.8 8.8z',
+  photo: 'M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01',
+})
+let selection = '',
+  feedView = 'timeline',
+  written = { text: '', photo: '' }
+const ownPosts = []
 // The newest article already on screen at the previous visit.
 const lastSeen = 2
 const memoDrafts = new Map()
@@ -33,17 +40,29 @@ function reader(a, original = false) {
   ${original ? `<small>${a.url}</small>` : `${bar(`feed/${a.id}`)}`}
   ${photo(a)}<div class="bodycopy">${paragraphs}</div>${original ? '' : `<div class="actions"><a href="#original/${a.id}" target="_blank">원문 열기 ↗</a></div><small>${a.url}</small>`}</article>`
 }
-function feed(id) {
-  const list = articles.filter((a) => !a.hidden),
-    a = list.find((x) => x.id === (id ?? 0)) || list[0]
-  if (mobile.matches && id != null) return reader(a)
-  const date = (day) => (day === '오늘' ? '12월 15일' : '12월 14일')
+const date = (day) => (day === '오늘' ? '12월 15일' : '12월 14일')
+function feedPost(a, time, body) {
+  return `<article class="post"><div class="strand ${a == null ? 'mine' : ''}">${portrait(a ?? 5)}<div>${author(a, time)}${body}</div></div></article>`
+}
+function sharedArticle(x, open) {
+  const card = `${photo(x)}<strong>${x.title}</strong><small>${x.source} · ${date(x.day)} · ${x.time}</small>`
+  return feedPost(x.a, x.time, `<p>${x.why}</p>${btn('article:' + x.id, card, 'shared ' + (open ? 'active' : ''))}`)
+}
+// The agents' posts and the articles they share take turns, each newest first.
+function feedTimeline(list, open) {
+  const own = ownPosts.map((p) =>
+    feedPost(null, p.time, (p.text ? `<p>${esc(p.text)}</p>` : '') + (p.photo ? `<img src="${p.photo}" alt="사진">` : '')),
+  )
+  const shared = events.toReversed().flatMap((e, i) => [feedPost(e.a, e.time, `<p>${e.text}</p>`), sharedArticle(list[i], open === list[i])])
+  return `<div class="digest stream">${[...own, ...shared].join('')}</div>`
+}
+function feedArticles(list, a) {
   const story = (x) =>
     (x.id === lastSeen ? '<div class="since">지난번 이후</div>' : '') +
     btn(
       'article:' + x.id,
       `<strong>${x.title}</strong><p>${x.body.split('\n')[0]}</p><span class="sourceLine">${x.source} · ${date(x.day)}${x.read ? ` · ${x.read} 읽음` : ''}${portrait(x.a)}</span>`,
-      'story ' + (!mobile.matches && a === x ? 'active' : ''),
+      'story ' + (a === x ? 'active' : ''),
     )
   const days = ['오늘', '어제'].map((day) => {
     const items = list.filter((x) => x.day === day),
@@ -52,10 +71,46 @@ function feed(id) {
     if (mobile.matches || day === '오늘') return `<section class="day"><div class="dayHead">${title}</div>${rows}</section>`
     return `<details class="day" data-day="${day}" ${openDays.has(day) || items.includes(a) ? 'open' : ''}><summary>${title}<small>${items.length}</small><span><b class="unfold">펼치기</b><b class="fold">접기</b>${icon('next')}</span></summary>${rows}</details>`
   })
-  return `<div class="daily"><div class="digest">${days.join('')}</div>${!mobile.matches ? reader(a) : ''}</div>`
+  return `<div class="digest">${days.join('')}</div>`
+}
+function feed(id) {
+  const list = articles.filter((a) => !a.hidden),
+    a = list.find((x) => x.id === id)
+  if (mobile.matches && a) return reader(a)
+  const tab = (view, name) => `<button type="button" data-feed="${view}" aria-pressed="${feedView === view}">${name}</button>`
+  return `${a ? '' : `<button type="button" class="feedAction" data-feed="write">${icon('write')}글쓰기</button>`}
+  <div class="daily ${a ? '' : 'solo'}"><div class="feedPane"><div class="feedTabs" role="group" aria-label="피드 보기">${tab('timeline', '타임라인')}${tab('articles', '아티클')}</div>
+  ${feedView === 'timeline' ? feedTimeline(list, a) : feedArticles(list, a)}</div>${a ? reader(a) : ''}</div>`
+}
+const nothingWritten = () => !written.text.trim() && !written.photo
+// Compose belongs to Feed, so the menu keeps Feed selected.
+function compose() {
+  page = 'feed'
+  return `<button class="feedAction primary" form="post" ${nothingWritten() ? 'disabled' : ''}>게시</button>
+  <form id="post"><div class="writer">${portrait(5)}<strong>${profileName}</strong><small>피드에 게시</small></div>
+  <textarea aria-label="글쓰기" placeholder="내용을 입력하세요" rows="4">${esc(written.text)}</textarea>
+  <label class="addPhoto">${icon('photo')}사진<input type="file" accept="image/*"></label>
+  ${written.photo ? `<div class="writtenPhoto"><img src="${written.photo}" alt="사진"><button type="button" class="square" data-feed="unphoto" aria-label="사진 빼기">${icon('close')}</button></div>` : ''}</form>`
 }
 // Runs before the shared click handler, which then focuses the field this opens.
 document.addEventListener('click', ({ target }) => {
+  const act = target.closest('[data-feed]')?.dataset.feed
+  if (act === 'write') {
+    go('compose')
+    // On a phone the focus would raise the keyboard during the page push.
+    if (!mobile.matches) host.querySelector('#post textarea').focus()
+    return
+  }
+  if (act === 'unphoto') {
+    written.photo = ''
+    return refresh()
+  }
+  if (act) {
+    feedView = act
+    refresh()
+    host.querySelector(mobile.matches ? 'main' : '.digest').scrollTop = 0
+    return host.querySelector(`[data-feed="${act}"]`).focus({ preventScroll: true })
+  }
   const opened = target.closest('[data-do^="note:"]')
   if (opened) {
     const a = articles[opened.dataset.do.split(':')[1]]
@@ -76,6 +131,22 @@ document.addEventListener('click', ({ target }) => {
 })
 document.addEventListener('input', ({ target }) => {
   if (target.dataset.memoText) memoDrafts.set(+target.dataset.memoText, target.value)
+  if (target.matches('#post textarea')) {
+    written.text = target.value
+    host.querySelector('[form="post"]').disabled = nothingWritten()
+  }
+})
+document.addEventListener('change', ({ target }) => {
+  if (!target.matches('#post [type="file"]') || !target.files[0]) return
+  written.photo = URL.createObjectURL(target.files[0])
+  refresh()
+})
+document.addEventListener('submit', ({ target }) => {
+  if (target.id !== 'post' || nothingWritten()) return
+  ownPosts.unshift({ text: written.text.trim(), photo: written.photo, time: new Date().toTimeString().slice(0, 5) })
+  written = { text: '', photo: '' }
+  feedView = 'timeline'
+  go('feed', { scroll: { '.digest': [0, 0], main: [0, 0] } })
 })
 document.addEventListener(
   'toggle',

@@ -188,6 +188,7 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await button(page, "메뉴").tap();
   await expect(page).toHaveURL(origin + "#menu");
   await button(page, "피드").tap();
+  await button(page, "아티클").tap();
   await page.locator("#app .story").first().tap();
   await button(page, "공유").tap();
   await expect(page).toHaveURL(origin + "#feed/0/share");
@@ -239,7 +240,7 @@ test("small screens keep a single menu, readable dates and the active goal while
   await expect(page).toHaveURL(origin + "#home");
   await button(page, "메뉴").tap();
   await button(page, "피드").tap();
-  await page.locator("#app .story").first().tap();
+  await page.locator("#app .shared").first().tap();
   await expect(page).toHaveURL(origin + "#feed/0");
   await expect.poll(() => page.locator("#app .hero").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
   await button(page, "뒤로").tap();
@@ -260,4 +261,39 @@ test("small screens keep a single menu, readable dates and the active goal while
       )
       .toBe(true);
   }
+});
+
+test("Feed opens on its timeline, keeps the chosen list beside an article and publishes a post", async ({ page }) => {
+  const wide = (page.viewportSize()?.width ?? 0) > 900;
+  await page.goto(origin + "#feed");
+  // The desktop menu has a 타임라인 of its own.
+  await expect(page.locator("#app").getByRole("button", { name: "타임라인", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("#app .reader")).toHaveCount(0);
+  await expect(page.locator("#app .shared")).toHaveCount(6);
+  const card = (await page.locator("#app .shared").first().boundingBox())!, photo = (await page.locator("#app .shared .hero").boundingBox())!;
+  expect(photo.x - card.x).toBeCloseTo(13, 0);
+  expect(card.width - photo.width).toBeCloseTo(26, 0);
+  await button(page, "아티클").click();
+  await expect(page.locator("#app .shared")).toHaveCount(0);
+  const row = page.locator("#app .story").nth(1);
+  expect((await row.locator("strong").boundingBox())!.x).toBe((await row.boundingBox())!.x);
+  await page.locator("#app .story").nth(1).click();
+  await expect(page).toHaveURL(origin + "#feed/1");
+  await expect(page.locator("#app .reader")).toBeVisible();
+  await expect(page.locator("#app .story.active")).toHaveCount(wide ? 1 : 0);
+  await button(page, "뒤로").click();
+  await expect(page).toHaveURL(origin + "#feed");
+  await expect(button(page, "아티클")).toHaveAttribute("aria-pressed", "true");
+  const write = button(page, "글쓰기"), head = (await page.locator("#app header").boundingBox())!, at = (await write.boundingBox())!;
+  expect(at.y).toBeGreaterThanOrEqual(head.y);
+  expect(at.y + at.height).toBeLessThanOrEqual(head.y + head.height);
+  await write.click();
+  await expect(page).toHaveURL(origin + "#compose");
+  const send = button(page, "게시");
+  await expect(send).toBeDisabled();
+  await page.getByRole("textbox", { name: "글쓰기" }).fill("창가의 기타");
+  await send.click();
+  await expect(page).toHaveURL(origin + "#feed");
+  await expect(page.locator("#app .post").first()).toContainText("창가의 기타");
+  await expect(page.locator("#app .shared")).toHaveCount(6);
 });

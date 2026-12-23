@@ -11,6 +11,8 @@ const views = {
     'goal-menu': 'goal/1',
     'goal-solo': 'desk',
     feed: 'feed/0',
+    'feed-timeline': 'feed',
+    'feed-compose': 'compose',
     'feed-share': 'feed/0',
     settings: 'settings',
     'settings-models': 'settings/models',

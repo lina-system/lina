@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','compose','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -74,8 +74,10 @@ for (const phone of [false, true]) {
     if (path.startsWith('world')) assert(!/<img/.test(html), path)
     if (path.startsWith('desk') || path.startsWith('talk')) assert(!/studio\.jpg/.test(html), path)
     if (path.startsWith('feed') || path.startsWith('original')) {
-      const expected = ['original/0', 'feed/0', 'feed/0/share'].includes(path) || (!phone && path === 'feed')
-      assert.equal((html.match(/<img\b/g) || []).length, Number(expected), path)
+      // The shared article's card in the timeline has the photo, and so does the article itself.
+      const card = path === 'feed' || (!phone && /^feed\/\d+$/.test(path))
+      const own = ['original/0', 'feed/0', 'feed/0/share'].includes(path)
+      assert.equal((html.match(/<img\b/g) || []).length, Number(card) + Number(own), path)
     }
     if (path.startsWith('feed') || path.startsWith('original'))
       assert(
@@ -177,12 +179,26 @@ for (const phone of [false, true]) {
   assert.deepEqual(up('goal/1'), phone ? ['home'] : [])
   assert.deepEqual(up('menu'), phone ? ['home'] : [])
   assert.deepEqual(up('feed/0/share'), [...(phone ? ['home', 'menu'] : []), 'feed', 'feed/0'])
+  assert.deepEqual(up('compose'), [...(phone ? ['home', 'menu'] : []), 'feed'])
   const same = (a, b) => run(`parentOf(parse('${a}'))===parentOf(parse('${b}'))`)
   assert(same('talk/0', 'talk/3') && same('talk/0', 'goal/1') && same('desk/0', 'desk/2') && same('todo', 'feed'))
   assert(!same('desk', 'desk/0') && !same('feed/0', 'feed/0/comments'))
   if (phone) assert(!same('talk/0', 'todo'))
   // A desktop opens on a conversation, not on Desk.
   if (!phone) assert.equal(run(`parse('').route`), 'talk/0')
+  // Feed opens on the timeline with the shared articles in it. An article opens beside the chosen list on a desktop.
+  const feedPage = (path, view) => run(`feedView='${view}';current=parse('${path}');screen(current)`)
+  const opened = phone ? 0 : 1
+  assert.match(feedPage('feed', 'timeline'), /data-feed="write"[^]*data-feed="timeline" aria-pressed="true">타임라인<[^]*data-feed="articles" aria-pressed="false">아티클</)
+  for (const [view, row] of [['timeline', 'shared'], ['articles', 'story']]) {
+    const rows = (html, state) => (html.match(new RegExp(`class="${row} ${state}"`, 'g')) || []).length
+    const list = feedPage('feed', view), article = feedPage('feed/1', view)
+    assert.deepEqual([rows(list, ''), rows(list, 'active')], [6, 0], view)
+    assert.deepEqual([rows(article, ''), rows(article, 'active')], [5 * opened, opened], view + ' beside an article')
+    assert.equal((list.match(/class="reader"/g) || []).length, 0)
+  }
+  run("feedView='timeline'")
+  assert.match(run("current=parse('compose');screen(current)"), /<h1[^>]*>글쓰기<\/h1>[^]*form="post" disabled>게시</)
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
