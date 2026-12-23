@@ -264,11 +264,12 @@ test("the file view distinguishes an unsupported format from a large file withou
   expect(unknown.queryByRole("button", { name: "다시 시도" })).toBeNull();
 });
 
-test.each([404, 410, 403, 503, 0])("the file view distinguishes missing content from read errors (%i)", async (status) => {
+test.each([404, 410, 403, 503, 0])("the file view tells missing content, no connection and other read errors apart, and only a refusal offers no retry (%i)", async (status) => {
   const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
   source.runFile = async () => ({ ok: false, status });
   const view = await openApp("#/runs/demo/missing.pdf", { source });
-  await view.findByText(status === 404 || status === 410 ? "찾을 수 없음" : "읽기 실패");
+  const line = await view.findByText(status === 404 || status === 410 ? /찾을 수 없음/ : status === 0 ? /연결 끊김/ : /읽기 실패/);
+  expect(within(line).queryAllByRole("button", { name: "다시 시도" })).toHaveLength(status === 403 ? 0 : 1);
 });
 
 test("an external Desk download saves the fetched bytes under the original name", async () => {
@@ -414,4 +415,18 @@ test("OfficePreview strips docx altChunk/javascript links and escapes HTML in xl
   await waitFor(() => expect(xCont.querySelector("td")).not.toBeNull());
   expect(xCont.querySelector("td")!.textContent).toBe('<img src=x onerror="parent.pwned=1">');
   expect(xCont.querySelector("img")).toBeNull();
+});
+
+test("a file whose address cannot be fetched says so as a lost connection only while the device is offline", async () => {
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+  source.deskFile = async () => ({ ok: true, kind: "large", size: 4, url: "/large" });
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("network")));
+  const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+  const offline = await openApp("#/desk/inbox/notes.txt", { source });
+  await offline.findByText(/연결 끊김/);
+  offline.unmount();
+  online.mockReturnValue(true);
+  const refused = await openApp("#/desk/inbox/notes.txt", { source });
+  await refused.findByText(/읽기 실패/);
+  online.mockRestore();
 });
