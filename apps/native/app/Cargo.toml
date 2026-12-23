@@ -43,4 +43,5 @@ gpui = { workspace = true, features = ["test-support"] }
 
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 lina-native-fake-core.workspace = true
+tempfile = "3.24.0"
 tokio = { workspace = true, features = ["time"] }

@@ -42,6 +42,8 @@ impl LiveSource {
 impl ConversationSource for LiveSource {
     fn notice(&self) -> Option<SharedString> {
         let text = self.session.read(|state| match state.connection() {
+            // The cache is on screen before the core has taken the token.
+            Connection::Connecting if !state.agents().is_empty() => Some("최신 내용을 불러오는 중입니다."),
             Connection::Connecting => Some("LINA에 연결하는 중입니다."),
             Connection::Offline => Some("LINA에 연결할 수 없습니다. 보이는 내용이 최신이 아닐 수 있습니다."),
             Connection::Refused => Some("이 기기의 연결이 해제되었습니다. 다시 연결해 주세요."),

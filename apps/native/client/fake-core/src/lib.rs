@@ -75,6 +75,7 @@ struct Core {
     signal: watch::Sender<Signal>,
     reads_held: watch::Sender<bool>,
     sends_held: watch::Sender<bool>,
+    tickets_held: watch::Sender<bool>,
     /// How many messages reached the core.
     sends: watch::Sender<u32>,
     opened: mpsc::UnboundedSender<Option<String>>,
@@ -101,6 +102,7 @@ impl FakeCore {
             signal: watch::Sender::default(),
             reads_held: watch::Sender::default(),
             sends_held: watch::Sender::default(),
+            tickets_held: watch::Sender::default(),
             sends: watch::Sender::default(),
             opened: sender,
         });
@@ -188,6 +190,11 @@ impl FakeCore {
     /// While set, no read is answered. The events socket goes on.
     pub fn hold_reads(&self, hold: bool) {
         self.core.reads_held.send_replace(hold);
+    }
+
+    /// While set, no request for a ticket is answered, so nothing connects and no token is judged.
+    pub fn hold_tickets(&self, hold: bool) {
+        self.core.tickets_held.send_replace(hold);
     }
 
     /// Cuts every socket. `change` runs first, so nothing can connect in between.
@@ -288,6 +295,10 @@ async fn gate(
     request: Request,
     next: Next,
 ) -> Response {
+    if request.uri().path() == "/events/ticket" {
+        let mut held = core.tickets_held.subscribe();
+        held.wait_for(|held| !held).await.unwrap();
+    }
     let admitted = {
         let mut records = core.records();
         let path = request.uri().path().to_owned();

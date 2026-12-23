@@ -2970,6 +2970,7 @@ dependencies = [
  "lina-native-fake-core",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "unicode-segmentation",
 ]

@@ -5,12 +5,16 @@
 use std::time::Duration;
 
 use futures::{StreamExt, stream::LocalBoxStream};
-use lina_native_fake_core::{FakeCore, QUICK};
+use lina_native_client::{AgentId, Cache, ConversationKey, Session};
+use lina_native_fake_core::{FakeCore, QUICK, settled};
 use lina_ui::{
     live::LiveSource,
     source::{ConversationId, ConversationSource, NotSent, Taken},
 };
-use tokio::{runtime::Runtime, time::timeout};
+use tokio::{
+    runtime::{Handle, Runtime},
+    time::timeout,
+};
 
 /// A circuit breaker for a signal that never comes, not a wait.
 const LIMIT: Duration = Duration::from_secs(20);
@@ -175,6 +179,53 @@ fn a_reopened_conversation_from_before_a_resync_has_the_notice_too() {
         })
         .await;
     });
+}
+
+#[test]
+fn a_saved_conversation_is_shown_with_a_notice_before_the_token_is_checked() {
+    let runtime = Runtime::new().unwrap();
+    let core = runtime.block_on(FakeCore::start());
+    let folder = tempfile::tempdir().unwrap();
+    let file = |name: &str| folder.path().join(name);
+    let cache = |name: &str| Some(Cache::new(file(name), &core.server));
+    runtime.block_on(async {
+        let session = Session::start(&Handle::current(), core.api(), cache("first.json"), QUICK);
+        session.open_conversation(ConversationKey::Agent(AgentId::new("alpha")));
+        settled(&session).await;
+        session.close().await;
+    });
+    std::fs::copy(file("first.json"), file("second.json")).unwrap();
+    let notice = |source: &LiveSource| source.notice().map(|notice| notice.to_string());
+    let fetching = Some("최신 내용을 불러오는 중입니다.".to_owned());
+
+    core.hold_tickets(true);
+    let empty = LiveSource::start(core.api(), None, QUICK).unwrap();
+    assert_eq!(notice(&empty).as_deref(), Some("LINA에 연결하는 중입니다."));
+    let mut source = LiveSource::start(core.api(), cache("first.json"), QUICK).unwrap();
+    source.open(&alpha());
+    assert_eq!(
+        (texts(&source), notice(&source)),
+        (vec!["hello".into()], fetching.clone())
+    );
+    core.write("alpha", "m2", "news");
+    let mut changes = source.changes();
+    core.hold_tickets(false);
+    runtime.block_on(until(&source, &mut changes, "the latest content", |source| {
+        source.notice().is_none() && texts(source) == ["hello", "news"]
+    }));
+    drop((changes, source, empty));
+
+    core.hold_tickets(true);
+    let mut source = LiveSource::start(core.api(), cache("second.json"), QUICK).unwrap();
+    source.open(&alpha());
+    assert_eq!((texts(&source), notice(&source)), (vec!["hello".into()], fetching));
+    core.revoke();
+    let mut changes = source.changes();
+    core.hold_tickets(false);
+    runtime.block_on(until(&source, &mut changes, "the refusal", |source| {
+        source.conversations().is_empty() && source.messages(&alpha()).is_none()
+    }));
+    assert!(notice(&source).is_some_and(|notice| notice.contains("해제")));
 }
 
 #[test]
