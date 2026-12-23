@@ -752,3 +752,46 @@ test("the synthetic chat's report link opened twice shows one report", async ({ 
   await expect(byId(page, "report")).toHaveCount(1);
   expect(await history(page)).toEqual(once);
 });
+
+test("a modal keeps the keyboard inside it and gives it back to its opener", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await gotoSynthetic(page, "#/me");
+  await byId(page, "person").click();
+  const menu = byId(page, "profile-menu");
+  await expect(menu).toBeVisible();
+  const controls = await menu.locator("button:not(:disabled), a[href]").count();
+  expect(controls).toBeGreaterThan(2);
+  for (const key of ["Tab", "Shift+Tab"]) {
+    const reached = new Set<string>();
+    for (let i = 0; i < controls * 2 + 4; i += 1) {
+      await page.keyboard.press(key);
+      // The browser may stop at the document itself between the last control and the first. Nothing behind the modal takes the focus.
+      const at = await page.evaluate(() => { const el = document.activeElement!; return el === document.body ? "page" : `${el.closest("dialog") ? "in" : "out"}: ${el.getAttribute("data-testid") ?? el.textContent}`; });
+      expect(at, key).not.toMatch(/^out/);
+      reached.add(at);
+    }
+    expect([...reached].filter((at) => at.startsWith("in")).length, `${key} goes round the modal`).toBeGreaterThan(2);
+  }
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(byId(page, "person")).toBeFocused();
+});
+
+for (const width of [1280, 390, 320]) {
+  test(`${width}: a long agent name leaves the message's time and reply button in view`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await openCore(page, "#/talk/ag-1", {
+      mutate: (_source, bodies) => { const body = bodies.get(routePath("agents")) as { agents: { name: string }[] }; body.agents.forEach((agent, i) => { agent.name = `${LONG_NAME}${i + 1}`; }); },
+    });
+    const by = page.locator(".talk-by").last();
+    await expect(by).toBeVisible();
+    await settledAnimations(page);
+    const row = (await by.boundingBox())!;
+    expect(row.x + row.width).toBeLessThanOrEqual(width);
+    for (const part of [by.locator(".talk-time"), by.locator(".talk-reply-button")]) {
+      const box = (await part.boundingBox())!;
+      expect(box.width).toBeGreaterThan(0);
+      expect(box.x + box.width).toBeLessThanOrEqual(row.x + row.width + 0.5);
+    }
+  });
+}
