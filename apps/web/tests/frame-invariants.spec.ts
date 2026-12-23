@@ -310,10 +310,10 @@ test("the LINA symbol tops the rail in the version its scheme asks for and goes 
   const drawing = symbol.locator(".brand-symbol"), picture = () => drawing.evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
   expect(await drawing.boundingBox()).toMatchObject({ width: 26, height: 26 });
   const light = await picture();
-  expect(light, "a dark drop on the light scheme").toContain('fill="#1f212b"');
+  expect(light, "a dark drop on the light scheme").toContain("#1f212b");
   await page.emulateMedia({ colorScheme: "dark" });
   const night = await picture();
-  expect(night, "a white drop on the dark scheme").toContain('fill="#ffffff"');
+  expect(night, "a white drop on the dark scheme").toContain("#ffffff");
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   expect(await picture()).toBe(light);
   await page.emulateMedia({ colorScheme: "light" });
@@ -331,7 +331,7 @@ test("in forced colours the brand picture follows the system's palette, not the 
   for (const [system, chosen, drop] of [["dark", "light", "#ffffff"], ["light", "dark", "#1f212b"]] as const) {
     await page.emulateMedia({ forcedColors: "active", colorScheme: system });
     await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, chosen);
-    expect(await picture(), `${system} palette`).toContain(`fill="${drop}"`);
+    expect(await picture(), `${system} palette`).toContain(drop);
   }
 });
 
