@@ -162,9 +162,26 @@ test.each([[3, ["추가 2줄 · 삭제 1줄", "추가 2줄 · 삭제 1줄", unde
     return Response.json({ diff: "@@ -1,2 +1,3 @@\n-old\n+new\n+more\n" });
   } });
   const app = await openApp("#/desk/inbox/G1/changes.md", { source: Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile }) });
+  const steps = counts.length ? ["c2 c3", "c1 c2"] : [];
   const history = (await app.findByRole("heading", { name: new RegExp(`^판 기록\\s*${length}$`) })).closest("section")!;
   const read = () => [...history.querySelectorAll("li")].map((row) => row.querySelector(".version-counts .visually-hidden")?.textContent);
   if (counts.length) await waitFor(() => expect(read()).toEqual(counts));
-  else expect(read()).toEqual(versions.map(() => undefined));
-  expect(asked).toEqual(counts.length ? ["c2 c3", "c1 c2"] : []);
+  // The compare asks after every step would have, so once it is drawn the list of requests is complete.
+  fireEvent.click(app.getByRole("button", { name: "v1" }));
+  await app.findByTestId("version-diff");
+  expect(asked).toEqual([...steps, `c1 c${length}`]);
+  expect(read()).toEqual(counts.length ? counts : versions.map(() => undefined));
+});
+
+test("a window's history names a version by its run's title, without the run's id", async () => {
+  const messages = ["Save G1/changes.md", "월간 보고서 (run 2) (run 3f2b8c1e-7a44-4d0b-9c55-0a1b2c3d4e5f)", "처음 만듦"];
+  const http = new HttpSource("web", { fetch: async (url) => {
+    const { pathname } = new URL(String(url), location.href);
+    if (pathname.endsWith("/history")) return Response.json({ versions: messages.map((message, i) => ({ commit: `c${i}`, at: 600 - i, author: { kind: "agent", name: "Writer" }, message })) });
+    if (pathname.endsWith("/file")) return new Response("Verse", { headers: { ETag: `"${"a".repeat(40)}"` } });
+    return Response.json({ diff: "" });
+  } });
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source: Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile }) });
+  const history = (await app.findByRole("heading", { name: /^판 기록\s*3$/ })).closest("section")!;
+  expect([...history.querySelectorAll("li")].map((row) => row.querySelector("strong")?.textContent)).toEqual([undefined, "월간 보고서 (run 2)", "처음 만듦"]);
 });

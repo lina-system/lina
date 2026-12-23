@@ -50,6 +50,9 @@ export function DeskVersions(props: FileProps) {
   return frame ? <>{frame.bar(actions)}{frame.body(frame.preview)}</> : actions;
 }
 
+/** The first line of a version's message. The core ends a run's title with the run's id, which says nothing to a reader. */
+const changeLine = (message: string) => message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
+
 /** The longest history whose steps are each compared for their line counts: one request a step. */
 const COUNTED = 10;
 
@@ -181,7 +184,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     {count > 0 && <section class="version-history">
       <h2 class="desk-body-head">{DESK_WORD.history}<span class="desk-count">{count}</span></h2>
       <ol>{listed.map((v, index) => {
-        const n = count - index, message = v.message.split("\n")[0], step = changes.get(v.commit);
+        const n = count - index, message = changeLine(v.message), step = changes.get(v.commit);
         const title = [!message.endsWith(path) && !message.startsWith(`Restore ${path} to `) && message, index > 0 && v === shown && DESK_WORD.comparing].filter(Boolean).join(SEP);
         return <li key={v.commit} data-current={index ? undefined : ""}>
           <b>{REPORT_WORD.version(n)}</b>

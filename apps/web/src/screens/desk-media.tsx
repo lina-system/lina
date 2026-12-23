@@ -2,6 +2,8 @@ import { createContext } from "preact";
 import { useContext, useEffect, useRef, useState } from "preact/hooks";
 import { readJsonError } from "../../../client/src/data/http-source";
 import { W } from "../../../client/src/words";
+import { CloseIcon, FileIcon } from "../ui/icons";
+import { RetryIcon } from "./desk-icons";
 
 export type Content = Blob | string;
 export const RetryPreview = createContext<(() => void) | null>(null);
@@ -19,13 +21,18 @@ export function readFailure(error: unknown): "missing" | "failed" | Forbidden {
   return error.status === 404 || error.status === 410 ? "missing" : "failed";
 }
 
+/** What the Desk could not read. A window draws it as a card; a phone keeps the line and hides the marks. */
+export function DeskFailure({ message, retry }: { message: string; retry?: () => void }) {
+  return <p class="empty desk-failure" role="status"><span class="desk-failure-mark" aria-hidden="true"><FileIcon /><CloseIcon /></span>{message} {retry && <button type="button" class="text-button" onClick={retry}><RetryIcon />{W.retry}</button>}</p>;
+}
+
 export function PreviewStatus({ state }: { state: PreviewState }) {
   const reload = useContext(RetryPreview);
   if (state === "drawn") return null;
   if (state === "loading") return <p class="empty">{W.loading}</p>;
-  if (state === "refused" || state === "forbidden") return <p class="empty">{state === "refused" ? W.fileRefused : W.readFailed()}</p>;
-  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed() }[state];
-  return <p class="empty">{message} {reload && <button type="button" class="text-button" onClick={reload}>{W.retry}</button>}</p>;
+  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed(), refused: W.fileRefused, forbidden: W.readFailed() }[state];
+  if (!reload) return <p class="empty">{message}</p>;
+  return <DeskFailure message={message} retry={state === "refused" || state === "forbidden" ? undefined : reload} />;
 }
 
 export function fetchContent(content: Content): Promise<Blob | Response> {
