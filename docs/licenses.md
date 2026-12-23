@@ -23,9 +23,10 @@ an exclusion with a reason. Moving or renaming a covered file does not change it
 pull request. Outside code is not accepted in covered files ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 
 The list also covers two files outside those folders: `core/src/application/inner_deriver.rs` (Moirai) and
-`core/src/talk/bond_guard.rs` (Cradle). It leaves out the SQL functions of the two engines in
-`storage/postgres/migrations/`, among them those for world events, bonds, friendships, tastes, inner notes, findings
-and learning reviews. They stay under `LICENSE`.
+`core/src/talk/bond_guard.rs` (Cradle). It names no migration. The SQL of the two engines published in
+`storage/postgres/migrations/` so far stays under `LICENSE`, also where it repeats text of a covered file: among it the
+SQL for world events, bonds, friendships, tastes, inner notes, findings and learning reviews. That does not change the
+terms of the covered file, and covered code moved into SQL later stays covered.
 
 Versions published before these terms keep the terms they were published with. Part of the covered code is in them.
 
