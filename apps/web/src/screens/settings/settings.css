@@ -138,6 +138,7 @@
 .settings-empty-icon.is-error > .icon { width: 18px; height: 18px; }
 .settings-failure, .settings-room { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; padding: 18px var(--group-inset); }
 .settings-failure > .lines, .settings-room > .lines { flex: 1 1 12em; }
+.settings-room + .settings-columns { margin-top: var(--heading-before); }
 .settings-failure > .settings-plain { gap: 6px; }
 .settings-room-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--r-block); background: var(--label); color: var(--bg); }
 

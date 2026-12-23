@@ -68,7 +68,20 @@ export function devicesOf(settings: Settings, machines: NodesView | undefined): 
 }
 
 export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" : row.connected ? W.connected : W.offline);
-export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.filter((r) => r.state === "failing").map((r) => W.toolFailed(r.name, r.failure ? W.failureWord[r.failure.kind] : W.toolState.failing))].filter(Boolean).join(SEP);
+const toolProof = (tool: MachineTool) => W.toolFailed(tool.name, tool.failure ? W.failureWord[tool.failure.kind] : W.toolState[tool.state]);
+export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...row.tools.filter((r) => r.state === "failing").map(toolProof)].filter(Boolean).join(SEP);
+const contactAge = (seenAt: number, now: number) => ago(Math.max(0, now - seenAt));
+export const lastSeen = (node: RecordNode, now: number) => (node.seenAt === null ? null : SETTINGS_WORD.lastSeen(contactAge(node.seenAt, now)));
+export const nodeStatus = (row: DeviceRow | undefined, node: RecordNode, now: number) => [(row && nodeLine(row)) || W.nodeWaiting, lastSeen(node, now)].filter(Boolean).join(SEP);
+/** A node's facts arrive together in its first report. */
+export const hasFacts = (node: RecordNode) => node.os !== null;
+/** When a node that is not connected now was last measured. The core keeps its contact time and its capacity report as one record. */
+export const lastValue = (row: DeviceRow | undefined, node: RecordNode, now: number) => (row?.connected || !hasFacts(node) ? null : node.seenAt === null ? SETTINGS_WORD.lastValueUndated : SETTINGS_WORD.lastValue(contactAge(node.seenAt, now)));
+export const toolAccess = (node: RecordNode) => (node.tools.length ? node.tools.map(toolProof).join(SEP) : W.toolMissing);
+export const gib = (mib: number) => Number((mib / 1024).toFixed(1));
+// The core's WORKSPACE_MIB: a node with less free space gets no work. A failed measurement arrives as zero.
+const WORKSPACE_MIB = 16 * 1024;
+export const lacksSpace = (live: NonNullable<RecordNode["live"]>) => live.disk_mib !== undefined && live.disk_mib < WORKSPACE_MIB;
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 

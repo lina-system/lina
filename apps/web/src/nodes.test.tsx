@@ -127,6 +127,73 @@ async function openNode(name: string, source = new SyntheticSource({ now: Math.f
 const sheetOf = (view: Awaited<ReturnType<typeof openNode>>["view"]) => view.getByTestId("node-action-sheet");
 const typeName = (view: Awaited<ReturnType<typeof openNode>>["view"], name: string) => typeText(within(sheetOf(view)).getByLabelText(W.nodeName) as HTMLInputElement, name);
 
+describe("a node's state and measured facts", () => {
+  type Node = SyntheticSource["scene"]["devices"]["nodes"][number];
+  async function openWith(name: string, change: (node: Node) => void = () => undefined) {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    change(source.scene.devices.nodes.find((n) => n.name === name)!);
+    return (await openNode(name, source)).view;
+  }
+  type View = Awaited<ReturnType<typeof openWith>>;
+  const rowsOf = (view: View, group: string) => Object.fromEntries(within(view.getByTestId(group)).getAllByTestId("row").map((row) => {
+    const [title, ...rest] = Array.from(row.querySelectorAll(".title, .sub, .settings-value, .settings-pill"), (part) => part.textContent);
+    return [title, rest.join(" | ")];
+  }));
+  const live = (disk_mib?: number): NonNullable<Node["live"]> => ({ avail_memory_mib: 4096, avail_cpus: 2, free_gpus: [], pressure: "ok", build_runs: 0, unrealized_memory_mib: 0, disk_mib });
+
+  test("a connected node shows its connection, failing tool and last contact in one line, and each measured value with its state", async () => {
+    const view = await openWith("솔방울", (node) => Object.assign(node, { os: "macos", arch: "aarch64", osOnly: true, live: live(40 * 1024) }));
+    expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 탐색 로그인 필요 · 마지막 확인 방금");
+    expect(rowsOf(view, "node-facts")).toEqual({ 운영체제: "macOS", 아키텍처: "aarch64", "할당 방식": "확인 안 됨", "작업 조건": "macOS 작업만", "여유 공간": "40 GB | 사용 가능" });
+    expect(rowsOf(view, "node-permissions")).toEqual({ "화면 기록": "확인 안 됨", "화면 제어": "확인 안 됨", 브라우저: "확인 안 됨", "도구 접근": "글결 정상 · 탐색 로그인 필요" });
+    expect(view.getByTestId("device-page").textContent).not.toContain("마지막 값");
+  });
+
+  test.each([["no capacity report", undefined], ["a capacity report without free space", live()]])("%s reads as not measured, never as usable space", async (_, report) => {
+    const view = await openWith("모래톱", (node) => { node.live = report; });
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe("측정 안 됨");
+    expect(view.getByTestId("device-room").textContent?.includes("남은 자원 측정 안 됨")).toBe(report === undefined);
+  });
+
+  // Under 16 GiB the core gives a node no work, and a failed measurement arrives as zero.
+  test.each([[0, "디스크 공간 확인 필요"], [5 * 1024, "5 GB | 디스크 공간 확인 필요"], [16 * 1024, "16 GB | 사용 가능"]])("%i MiB of free space reads %s, and the node's own state agrees", async (disk, words) => {
+    const view = await openWith("모래톱", (node) => { node.live = live(disk); });
+    expect(rowsOf(view, "node-facts")["여유 공간"]).toBe(words);
+    expect(view.getByTestId("device-room").querySelector(".settings-pill")?.textContent).toBe(words.split(" | ").at(-1));
+  });
+
+  test("a node that never reported has nothing checked", async () => {
+    const view = await openWith("모래톱", (node) => { delete node.live; Object.assign(node, { joined: false, reported: false, seenAt: null, os: null, arch: null, tools: [] }); });
+    expect(view.getByTestId("node-status").textContent).toBe(W.nodeWaiting);
+    expect([...new Set(Object.values(rowsOf(view, "node-permissions")))]).toEqual(["확인 안 됨"]);
+    expect(rowsOf(view, "node-facts")).toEqual({ 운영체제: "확인 안 됨", 아키텍처: "확인 안 됨", "할당 방식": "확인 안 됨", "작업 조건": "확인 안 됨", "여유 공간": "측정 안 됨" });
+  });
+
+  test("a disconnected node keeps its last values with their time and calls none of them usable now", async () => {
+    const view = await openWith("물레방아", (node) => { node.live = live(40 * 1024); });
+    expect(view.getByTestId("node-status").textContent).toBe("연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전");
+    expect(view.getByTestId("device-room").textContent).toContain("메모리 4 GB · 프로세서 2개 · GPU 0개");
+    expect(view.getByTestId("node-facts").querySelector(".settings-head")?.textContent).toBe("측정값마지막 값 3시간 전");
+    expect(rowsOf(view, "node-facts")).toMatchObject({ 운영체제: "리눅스", "여유 공간": "40 GB" });
+    expect(rowsOf(view, "node-permissions")["도구 접근"]).toBe("글결 시간 초과 · 탐색 정상 · 마지막 값 3시간 전");
+    expect(view.getByTestId("device-page").textContent).not.toContain("사용 가능");
+  });
+
+  test("last values the core can no longer date say so", async () => {
+    const view = await openWith("물레방아", (node) => { node.seenAt = null; });
+    expect(view.getByTestId("node-facts").querySelector(".settings-head")?.textContent).toBe("측정값마지막 값 · 시각 알 수 없음");
+  });
+
+  test.each([true, false])("Back from a node returns to the node list (wide: %s)", async (wide) => {
+    const view = await openApp("#/nodes", { wide });
+    fireEvent.click((await view.findAllByTestId("node-row"))[2].querySelector("a")!);
+    await view.findByTestId("node-status");
+    fireEvent.click(view.getByTestId("back"));
+    await waitFor(() => expect(window.location.hash).toBe("#/nodes"));
+    expect(await view.findByTestId("screen-nodes")).toBeTruthy();
+  });
+});
+
 describe("change a node from its page", () => {
   test("a new name is saved trimmed and the page moves to the new name's address", async () => {
     const { view, source } = await openNode("솔방울");

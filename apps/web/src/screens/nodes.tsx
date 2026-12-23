@@ -4,7 +4,7 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, gib, hasReport, joinCommand, lacksSpace, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
@@ -94,8 +94,8 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
   );
 }
 
-export const roomState = (live: NonNullable<RecordNode["live"]>) => live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure];
-export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
+export const roomState = (live: NonNullable<RecordNode["live"]>) => lacksSpace(live) ? W.nodeDisk : W.nodePressure[live.pressure];
+export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(gib(live.avail_memory_mib)), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
 
 function NodeHealth({ row, live }: { row: DeviceRow; live?: RecordNode["live"] }) {
   const failing = row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
