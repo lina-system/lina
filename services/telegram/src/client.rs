@@ -216,6 +216,7 @@ impl Client {
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let (mut unread, mut said) = (Vec::new(), Vec::new());
         let mut writing = Message::default();
+        let mut failed = None;
         loop {
             let chunk = tokio::select! {
                 chunk = body.next() => chunk,
@@ -235,7 +236,8 @@ impl Client {
                         let message = data["message_id"].as_str().unwrap_or_default();
                         return self.answered_before(agent, message, failures).await;
                     }
-                    // The core completes its own messages only when the turn ends, but starts one only after the last.
+                    // The core completes its own messages only when the turn ends, but starts one only after the last. One
+                    // it broke off to start over for a correction looks the same and goes out as far as it came.
                     "message.started" => {
                         let whole = std::mem::take(&mut writing);
                         self.say(reply, &mut said, whole, save).await?;
@@ -249,10 +251,14 @@ impl Client {
                         let whole = Message::new(&data["message_id"], &data["content"]);
                         self.say(reply, &mut said, whole, save).await?;
                     }
-                    "error" => said.push(Message::new(&Value::Null, &data["message"])),
+                    "error" => {
+                        let cause = data["cause"].as_str().unwrap_or_default();
+                        failed = Some(Error::Failure(cause.to_owned()));
+                    }
                     "done" => {
-                        // A stopped or failed answer keeps what it had said.
+                        // A stopped or failed answer keeps what it had said, and why it failed comes after that.
                         note(&mut said, writing);
+                        said.extend(failed.as_ref().map(Message::from));
                         return Ok(said);
                     }
                     _ => {}

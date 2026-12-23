@@ -50,8 +50,23 @@ pub(crate) enum Error {
     CutOff,
     #[error("the core has your message, but its turn ended without an answer")]
     Unanswered,
+    /// The `cause` of the core's `error` event.
+    #[error("the core could not finish the answer: {}", in_words(.0))]
+    Failure(String),
     #[error("receipts file: {0}")]
     Receipts(#[from] std::io::Error),
+}
+
+fn in_words(cause: &str) -> &str {
+    match cause {
+        "refused" => "the model refused the request",
+        "unreachable" => "the model could not be reached",
+        "limit" => "the usage limit is reached",
+        "ended_early" => "the model stopped in the middle",
+        "repeated" => "the same call kept repeating",
+        "store" => "the conversation could not be saved",
+        other => other,
+    }
 }
 
 impl Error {

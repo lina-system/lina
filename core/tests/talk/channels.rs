@@ -1696,6 +1696,33 @@ async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
 }
 
 #[tokio::test]
+async fn telegram_a_failed_answer_keeps_its_words_and_says_why_it_failed() {
+    let (release, gate) = mpsc::channel();
+    let (db, _m, core) = start_alpha(
+        "telegram_failed_answer",
+        rs! { Reply::Gated(vec!["The hall is free".into()], gate) },
+    );
+    // The turn fails when the core stores its answer.
+    db_batch(
+        &db,
+        "CREATE FUNCTION memory.refuse() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN RAISE EXCEPTION 'no replies today'; END $$;
+         CREATE TRIGGER refuse BEFORE INSERT ON talk.messages FOR EACH ROW WHEN (NEW.role = 'assistant')
+            EXECUTE FUNCTION memory.refuse();",
+    )
+    .await;
+    let (url, bot) = start_bot().await;
+    let _cl = start_previewing(&url, &core, &scratch("telegram_failed_answer"));
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    shows(&bot, "The hall is free \u{2026}").await;
+    release.send(()).unwrap();
+    confirmed(&bot, 0, 1).await;
+    let why = "the core could not finish the answer: the conversation could not be saved";
+    let chat = ["The hall is free", why];
+    assert_eq!(bot.lock().unwrap().sent, chat.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
 async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
     let (release, gate) = mpsc::channel();
     let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
