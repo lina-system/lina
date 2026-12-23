@@ -25,6 +25,12 @@ async fn channel_search_is_quoted_apart_links_on_confirm_and_drops_on_split() {
     let db = alpha_db("talk_channel_search");
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     db.lina_core(&["keep", "channels", EXPORT]);
+    // The refiner is done with this backlog, so the requests below come from the new messages alone.
+    owner(&db)
+        .await
+        .execute("UPDATE channels.messages SET history_read = true", &[])
+        .await
+        .unwrap();
 
     let talk_msgs: i64 = q1(&db, "SELECT count(*) FROM talk.messages", &[]).await;
     assert_eq!(talk_msgs, 0);

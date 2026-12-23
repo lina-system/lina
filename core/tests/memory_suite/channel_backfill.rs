@@ -4,11 +4,15 @@ use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::Duration;
 
+use lina_core::large_files::LargeFiles;
 use lina_core::memory::{Extract, Refiner};
-use lina_core::store::{AgentId, Store};
+use lina_core::serve;
+use lina_core::store::{AgentId, OwnerStore, Store};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::net::TcpListener;
 use tokio_postgres::Client;
 
 use crate::magpie::{Magpie, Reply, Request};
@@ -172,6 +176,58 @@ async fn a_killed_import_resumes_newest_first_without_a_duplicate_and_leaves_the
     keep(&db, &spool);
     backfill(&db);
     eq! { imported(&c).await, [newest_first, vec!["late".to_owned()]].concat() };
+}
+
+/// The program that serves the core here is this test, so an import started as a second process would never happen.
+#[tokio::test]
+async fn a_served_core_without_a_spool_runs_the_import_itself() {
+    let db = support::database("backfill_served");
+    let messages: Vec<Value> = (0..3)
+        .map(|n| collected("kakao", Some(OWN), "r", &format!("m-{n}"), "mira", n))
+        .collect();
+    keep(&db, &spool("backfill_served", &messages));
+    connect(&db, "backfill_served_live", "kakao", "r", "mira");
+    let c = owner(&db).await;
+    batch!(
+        c,
+        "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'keep'"
+    );
+    let model = Magpie::start(vec![]);
+    let home = tmp_dir("backfill_served_home");
+    let core = serve::Core {
+        app: None,
+        cors: None,
+        engine: home.join("no-engine"),
+        engine_limit: serve::DEFAULT_ENGINE_LIMIT,
+        forge: None,
+        forge_sync: None,
+        goal_driver: false,
+        hold: Duration::from_secs(1800),
+        large_files: LargeFiles::built_in(home.join("large-files")),
+        home,
+        lease: Duration::from_secs(90),
+        model: lina_core::model::Magpie::new(&model.base_url(), "synthetic-magpie-key").unwrap(),
+        owner: serve::Owner::local(),
+        owner_store: OwnerStore::connect(db.owner_dsn().parse().unwrap(), 2)
+            .await
+            .unwrap(),
+        secrets: None,
+        spool: None,
+        stall: lina_core::goals::STALL,
+        store: store(&db, 8).await,
+        preview_life: Duration::from_secs(1800),
+        ticket_life: Duration::from_secs(30),
+        tool_limit: Duration::from_secs(60),
+        token: "synthetic-app-token".into(),
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    tokio::spawn(serve::serve(listener, core));
+    wait_for(
+        &c,
+        "SELECT count(*) = 3 FROM channels.messages WHERE NOT live",
+    )
+    .await;
+    eq! { imported(&c).await, ["m-2", "m-1", "m-0"] };
 }
 
 #[tokio::test]

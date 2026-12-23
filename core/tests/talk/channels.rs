@@ -33,6 +33,12 @@ async fn channels_backlog_and_extract() {
     const NOTICE: &str = "The lift is serviced on Thursday afternoon.";
     let db = alpha_db("talk_channel_extract");
     db.lina_core(&["keep", "channels", EXPORT]);
+    // The refiner is done with this backlog, so the requests below come from the new messages alone.
+    owner(&db)
+        .await
+        .execute("UPDATE channels.messages SET history_read = true", &[])
+        .await
+        .unwrap();
     let m = Magpie::answering(|req| {
         let Some(s) = req.body["messages"][0]["content"].as_str() else {
             return says("Noted.");

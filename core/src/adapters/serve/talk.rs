@@ -2,7 +2,6 @@
 
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, VecDeque};
-use std::ffi::OsStr;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -28,6 +27,7 @@ use crate::talk::frames::Frame;
 use crate::talk::queued_edit::{self, DispatchState};
 use crate::talk::steer::{Candidate, Stops};
 use crate::talk::{self, Admission, Opener, Said, Turn};
+use crate::upkeep::backfill;
 
 /// Room for the `input::MAX_CHARS` characters of the text, names and targets of a message with every character escaped
 /// as a surrogate pair, 12 bytes each; the route adds `input::MAX_BYTES` for the images and files.
@@ -187,28 +187,32 @@ fn keep(app: &Arc<App>) {
     let app = Arc::clone(app);
     tokio::spawn(async move {
         if let Some(spool) = &app.spool {
-            run_keep(&[spool.as_os_str()]).await;
+            let ended = match std::env::current_exe() {
+                Ok(core) => Command::new(core).arg("keep").arg(spool).output().await,
+                Err(error) => Err(error),
+            };
+            match ended {
+                Ok(output) => {
+                    eprint!("{}", String::from_utf8_lossy(&output.stdout));
+                    eprint!("{}", String::from_utf8_lossy(&output.stderr));
+                    if !output.status.success() {
+                        eprintln!("lina-core: the keep job ended with {}", output.status);
+                    }
+                }
+                Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
+            }
         }
-        run_keep(&["channels".as_ref(), "backfill".as_ref()]).await;
+        match import_earlier(&app).await {
+            Ok(said) => eprint!("{said}"),
+            Err(error) => eprintln!("lina-core: the import of earlier messages failed: {error}"),
+        }
         app.services.refine.notify_one();
     });
 }
 
-async fn run_keep(args: &[&OsStr]) {
-    let ended = match std::env::current_exe() {
-        Ok(core) => Command::new(core).arg("keep").args(args).output().await,
-        Err(error) => Err(error),
-    };
-    match ended {
-        Ok(output) => {
-            eprint!("{}", String::from_utf8_lossy(&output.stdout));
-            eprint!("{}", String::from_utf8_lossy(&output.stderr));
-            if !output.status.success() {
-                eprintln!("lina-core: the keep job ended with {}", output.status);
-            }
-        }
-        Err(error) => eprintln!("lina-core: the keep job did not start: {error}"),
-    }
+async fn import_earlier(app: &App) -> Result<String, backfill::BackfillError> {
+    let mut owner = app.owner_store.client().await?;
+    backfill::import(&mut owner).await
 }
 
 pub(super) async fn background_wakes(app: Arc<App>) {

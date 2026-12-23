@@ -5,6 +5,7 @@ use deadpool_postgres::ClientWrapper;
 
 use crate::channels::{IntakeError, backfill, intake};
 use crate::goals::{cards, drive};
+use crate::memory::people::{self, PeopleError};
 use crate::memory::{keep, refine::extract};
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -12,6 +13,8 @@ use crate::store::{AgentId, StoreError, Transaction};
 pub enum BackfillError {
     #[error(transparent)]
     Intake(#[from] IntakeError),
+    #[error(transparent)]
+    People(#[from] PeopleError),
     #[error(transparent)]
     Postgres(#[from] tokio_postgres::Error),
     #[error(transparent)]
@@ -26,6 +29,39 @@ pub struct Backfilled {
     pub paused: bool,
     /// Stored messages of connected channels that name another account, and that name none.
     pub unclaimed: (i64, i64),
+}
+
+/// Runs the import, proposes the people its senders may be, and says what it did, one line each. The command prints the
+/// lines. The core calls this in its own process: a second process would be whatever program serves the core, which in a
+/// test is the test itself.
+pub async fn import(owner: &mut ClientWrapper) -> Result<String, BackfillError> {
+    let done = run(owner).await?;
+    if done.wrote > 0 {
+        people::propose(owner).await?;
+    }
+    let rest = if done.paused {
+        "the rest waits for room in the daily allowance"
+    } else {
+        "nothing older is left"
+    };
+    let mut said = format!(
+        "lina-core: brought in {} earlier messages; {rest}\n",
+        done.wrote
+    );
+    let (other, none) = done.unclaimed;
+    if other + none > 0 {
+        said.push_str(&format!(
+            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
+             they stay out\n"
+        ));
+    }
+    if done.refused > 0 {
+        said.push_str(&format!(
+            "lina-core: {} earlier messages have no room, id or sender and stay out\n",
+            done.refused
+        ));
+    }
+    Ok(said)
 }
 
 pub async fn run(owner: &mut ClientWrapper) -> Result<Backfilled, BackfillError> {

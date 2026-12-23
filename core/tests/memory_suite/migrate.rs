@@ -78,7 +78,8 @@ fn moved(table: &str) -> String {
     .to_owned()
 }
 
-/// What must be gone after migrations 0204 to 0206 and is still there.
+/// What must be gone after migrations 0204 to 0206 and the move of the channel records and is still there. A function that
+/// a later migration restates from an old version would still name a moved object in its body.
 async fn left(c: &Client) -> Vec<String> {
     let dropped: Vec<String> = DROPPED.iter().map(|t| (*t).to_owned()).collect();
     rows! { c, "SELECT 'schema ' || nspname FROM pg_namespace WHERE nspname IN ('ctx', 'ltm', 'brain', 'channel', 'reports', 'roster', 'vec', 'work')
@@ -87,6 +88,9 @@ async fn left(c: &Client) -> Vec<String> {
             WHERE n.nspname || '.' || c.relname = ANY ($1)
         UNION ALL SELECT 'column memory.pages.' || attname FROM pg_attribute WHERE attrelid = 'memory.pages'::regclass AND attname = 'root_id' AND NOT attisdropped
         UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE proname ~ 'rule_offer'
+        UNION ALL SELECT 'relation memory.' || relname FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname ~ '^channel_'
+        UNION ALL SELECT 'function ' || oid::regprocedure FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname ~ '^(channel_|add_channel_line$)'
+        UNION ALL SELECT 'body of ' || oid::regprocedure FROM pg_proc WHERE prosrc ~ 'memory\\.(channel_|add_channel_line\\M)'
         ORDER BY 1", dropped }
 }
 
@@ -559,7 +563,7 @@ async fn a_store_migrated_from_empty_has_the_domain_schemas_and_none_of_the_drop
     eq! { left(&c).await, Vec::<String>::new() };
     let schemas: Vec<String> = rows! { c, "SELECT DISTINCT n.nspname::text FROM pg_class AS c JOIN pg_namespace AS n ON n.oid = c.relnamespace
     WHERE c.relkind = 'r' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND n.nspname NOT LIKE 'pg\\_%' ORDER BY 1" };
-    eq! { schemas, ["goals", "learning", "memory", "permissions", "public", "talk", "world"] };
+    eq! { schemas, ["channels", "goals", "learning", "memory", "permissions", "public", "talk", "world"] };
 }
 
 #[tokio::test]
@@ -2326,9 +2330,7 @@ async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
     let now = c.query_one(points, &[]).await.unwrap();
     eq! { (now.get::<_, i64>(0), now.get::<_, i64>(1)), refs };
     eq! { rule_count(CHANNEL_TABLES.map(|(_, new)| new)).await, ruled };
-    let left: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname LIKE 'channel\\_%'
-    UNION ALL SELECT proname::text FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname LIKE 'channel\\_%'" };
-    eq! { left, Vec::<String>::new() };
+    eq! { left(&c).await, Vec::<String>::new() };
     let open: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'channels'::regnamespace
     AND relkind = 'r' AND has_table_privilege('lina_app', oid, 'SELECT, INSERT, UPDATE, DELETE')" };
     eq! { open, Vec::<String>::new() };
