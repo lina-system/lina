@@ -203,7 +203,7 @@ fn open_sql() -> &'static str {
         format!(
             "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
         (NOT n.reported AND n.seen_at IS NULL OR n.seen_at IS NOT NULL AND n.seen_at < now() - make_interval(secs => $2)) AS node_quiet,
-        floor(extract(epoch FROM now() - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
+        floor(extract(epoch FROM now() - coalesce(CASE WHEN n.reported THEN n.seen_at END, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief,
         r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
@@ -358,12 +358,14 @@ const RECOVERED: &str = "SELECT successor.run_id
           AND d.data->>'kind' IN ('node_quiet', 'node_revoked')
           AND d.data @> jsonb_build_object('choice', 'requeue',
               'node_id', prior.node_id, 'task_id', prior.task_id, 'run_id', prior.run_id, 'next_run_id', successor.run_id))";
+/// `quiet_seconds` counts from a contact only when this core heard it. The stored one can be the first of an earlier
+/// core, long before the last, so without a report it counts from the end of the lease.
 const QUIET: &str = "SELECT r.run_id, r.task_id, r.brief, t.tool, r.claim, t.goal_id, r.node_id,
-        floor(extract(epoch FROM $1::timestamptz - coalesce(n.seen_at, r.lease_until)))::bigint AS quiet_seconds,
+        floor(extract(epoch FROM $1::timestamptz - coalesce(CASE WHEN n.reported THEN n.seen_at END, r.lease_until)))::bigint AS quiet_seconds,
         t.brief AS task_brief,
         r.kit_origin, r.private_kit_id, r.private_kit_version, r.private_kit_hash
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
-        JOIN unnest($3::uuid[], $4::timestamptz[]) AS n(node_id, seen_at) ON n.node_id = r.node_id
+        JOIN unnest($3::uuid[], $4::timestamptz[], $5::boolean[]) AS n(node_id, seen_at, reported) ON n.node_id = r.node_id
     WHERE r.state = 'running' AND g.state = 'open' AND t.state = 'planned' AND t.doer IS NULL
       AND r.lease_until < $1 - make_interval(secs => $2)
       AND coalesce(n.seen_at, r.lease_until) < $1 - make_interval(secs => $2)
@@ -1695,7 +1697,16 @@ pub(crate) async fn recover_with_contacts(
     lock(tx).await?;
     let times = nodes::last_polls(tx, contacts).await?;
     for row in tx
-        .query(QUIET, &[&now, &hold.as_secs_f64(), &times.ids, &times.seen])
+        .query(
+            QUIET,
+            &[
+                &now,
+                &hold.as_secs_f64(),
+                &times.ids,
+                &times.seen,
+                &times.reported,
+            ],
+        )
         .await?
     {
         recover_quiet(tx, &row).await?;

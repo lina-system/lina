@@ -20,6 +20,7 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::goals;
 use crate::goals::drive;
+use crate::nodes;
 use crate::scheduler::{self, Automation, Job, Move, RoutineId, tick};
 use crate::store::{AgentId, StoreError};
 use crate::talk::failure::{Cause, Failure};
@@ -295,6 +296,13 @@ pub(super) async fn goals(app: Arc<App>) {
             for id in revoked {
                 reports.forget(id);
             }
+            // Its own transaction: a failure here undoes no recovery of a run.
+            drive::shared_or(store, async |tx| {
+                let silence = app.lease + app.hold;
+                nodes::record_quiet_with_contacts(tx, SystemTime::now(), silence, Some(&contacts))
+                    .await
+            })
+            .await;
             drop(reports);
             drive::shared_or(store, async |tx| {
                 goals::runs_stall(tx, SystemTime::now(), app.stall).await
