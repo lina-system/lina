@@ -359,11 +359,12 @@ fn read_marks(
 }
 
 /// Whether tildes inside a line start code, not a drawn-out "안녕!~~~". They end their line or name a language, and the
-/// next equal run has no word before it on its own line. Or that run is on the same line, with no space just inside
-/// ("~~~코드~~~").
+/// next equal run has nothing but a quote mark before it on its own line. Or that run is on the same line, with no space
+/// just inside ("~~~코드~~~").
 fn opens_a_tilde_span(after: &Peekable<Chars<'_>>, run: usize) -> bool {
     let line = || after.clone().take_while(|c| *c != '\n');
-    let block = line().all(char::is_whitespace) || names_a_language(line());
+    let block = line().all(char::is_whitespace)
+        || names_a_language(line().skip_while(|c| c.is_whitespace()));
     let mut chars = after.clone();
     if !block && chars.peek().is_none_or(|c| c.is_whitespace()) {
         return false;
@@ -380,7 +381,7 @@ fn opens_a_tilde_span(after: &Peekable<Chars<'_>>, run: usize) -> bool {
             }
             word = false;
         }
-        word |= c.is_alphanumeric();
+        word |= !c.is_whitespace() && c != '>';
         last = c;
     }
     false
@@ -1021,6 +1022,9 @@ mod tests {
             format!("~~~\n~~~text\n{said}\n~~~"),
             format!("예시: ~~~{said}~~~"),
             format!("예시:~~~\n{said}\n~~~"),
+            format!("예시: ~~~ text\n{said}\n~~~"),
+            format!("- ~~~ python\n  {said}\n  ~~~"),
+            format!("  ~~~ text\n  {said}\n  ~~~"),
         ] {
             let text = format!("이건 예시야.\n{example}\n고마워.");
             assert!(validate_owner_correction(&text, &term).is_err(), "{text}");
@@ -1069,6 +1073,8 @@ mod tests {
             ("ㅎㅎ ~~~ ", " 내일 봐요 ~~~"),
             ("안녕하세요 ~~~\n", "\n감사합니다 ~~~"),
             ("네!~~~ ", " 부탁해요!~~~"),
+            ("안녕하세요!~~~\n", "\n😊~~~"),
+            ("안녕하세요!~~~\n", "\n!!~~~"),
         ] {
             let text = format!("{open}{said}{close}");
             assert!(validate_owner_correction(&text, &term).is_ok(), "{text}");

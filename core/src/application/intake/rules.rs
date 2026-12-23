@@ -745,7 +745,7 @@ fn asks_for_a_korean_reminder(text: &str) -> bool {
     if let Some(item) = request.strip_prefix("할일:") {
         return !question
             && item.ends_with('기')
-            && !item.contains(['.', '!'])
+            && !item.contains(['.', '!', ','])
             && !["줘", "주고", "주세요", "줄래"]
                 .iter()
                 .any(|asks| item.contains(*asks));
@@ -774,7 +774,9 @@ fn asks_for_a_korean_reminder(text: &str) -> bool {
     if let Some(words) = asked("나한테 상기시켜") {
         return names_an_action(&words)
             || matches!(words.as_slice(), [before @ .., action]
-                if action.ends_with("라고") && is_the_owners_object(before))
+                if action.ends_with("라고")
+                    && !["언제", "어디", "누구", "무엇", "뭐"].iter().any(|asks| action.starts_with(asks))
+                    && is_the_owners_object(before))
             || words.iter().all(|w| is_a_time(w) || is_the_owner(w));
     }
     STEMS
@@ -783,26 +785,29 @@ fn asks_for_a_korean_reminder(text: &str) -> bool {
         .any(|words| names_an_action(&words))
 }
 
-/// Whether the words before an action are times and the owner, then the bare words of its object. Only the last of those
-/// may carry 을 or 를. An object word that addresses someone, or ends like a particle, a form of address, a verb or a
-/// question word, sends the message to the agent, also when it is a noun such as 휴가: the agent can still answer it.
+/// Whether the words before an action are times and the owner, then at most two bare words for its object. A longer text
+/// may hold a second request ("이 메일 답장 써 우유 사는 거"). Only the last of those words may carry 을 or 를. An object word
+/// that addresses someone, or ends like a particle, a form of address, a verb or a question word, sends the message to
+/// the agent, also when it is a noun such as 휴가: the agent can still answer it.
 fn is_the_owners_object(words: &[&str]) -> bool {
     const ADDRESSES: &str = "한테 한텐 에게 에겐 께 더러";
-    const ENDINGS: &str = "은 는 이 가 을 를 에 엔 에선 에서 게 로 론 다 도 만 와 과 랑 나 든 부터 까지 조차 마저 처럼 \
+    const ENDINGS: &str = "은 는 이 가 을 를 에 엔 에선 에서 게 로 론 다 도 만 와 과 랑 나 든 까 부터 까지 조차 마저 처럼 \
         들 모두 여러분 씨 님 야 아 고 며 면 면서 해 해서 줘 요 줄래 라 봐 데 언제 어디 누구 무슨 뭐 왜 몇";
-    let mut object = words
+    // A lone 이 here is "this"; after another word it may be a particle.
+    let start = words
         .iter()
-        .enumerate()
-        // A lone 이 here is "this"; after another word it may be a particle.
-        .skip_while(|(_, w)| is_a_time(w) || is_the_owner(w) || **w == "이");
-    object.all(|(n, word)| {
+        .take_while(|w| is_a_time(w) || is_the_owner(w) || **w == "이")
+        .count();
+    let object = &words[start..];
+    let is_bare = |(n, word): (usize, &&str)| {
         let bare = word
             .strip_suffix(['을', '를'])
-            .filter(|_| n + 1 == words.len())
+            .filter(|_| n + 1 == object.len())
             .unwrap_or(word);
         !ADDRESSES.split(' ').any(|address| bare.contains(address))
             && !ENDINGS.split(' ').any(|end| bare.ends_with(end))
-    })
+    };
+    object.len() <= 2 && object.iter().enumerate().all(is_bare)
 }
 
 fn is_the_owner(word: &str) -> bool {
@@ -1591,6 +1596,17 @@ mod tests {
             "할일: 다 끝냈어. 고마워!",
             "할일: 우유 사기. 그리고 이 문서 번역해 줘.",
             "할일: 이 문서 번역해 주고 우유 사기",
+            "할일: 이 문서 번역 부탁해, 우유 사기",
+            "할일: 뭐 남았는지 궁금해, 우유 사기",
+            "오늘 비 올까 우산 챙기는 거 잊지 않게 알려 줘.",
+            "서울 기온 어때 우산 챙기는 거 잊지 않게 알려 줘.",
+            "이 메일 번역할 수 있어 우유 사는 거 잊지 않게 알려 줘.",
+            "이 메일 번역 부탁 우유 사는 거 할일로 추가해 줘.",
+            "이 메일 답장 써 우유 사는 거 잊지 않게 알려 줘.",
+            "회의 취소시켜 우유 사는 거 잊지 않게 알려 줘.",
+            "팀 채널 자료 내는 거 잊지 않게 알려 줘.",
+            "회의 언제라고 나한테 상기시켜 줘.",
+            "뭐라고 나한테 상기시켜 줄래?",
         ] {
             assert_eq!(route(Source::Owner, text), None, "{text}");
         }
