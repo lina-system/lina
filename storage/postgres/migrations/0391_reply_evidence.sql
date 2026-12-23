@@ -17,7 +17,7 @@
 --     goals.todo_replies(uuid); delete the `reply` rows; restore goals.todo_evidence_shown(uuid), the primary key, the
 --     kind check and both NOT NULL as in 0282; DROP FUNCTION
 --     memory.thread_replies(text, text, text, bigint), memory.channel_thread(bigint), memory.channel_message_shown(bigint);
---     DROP INDEX memory.channel_rooms_key.
+--     DROP INDEX memory.channel_rooms_key, goals.todo_evidence_settles; drop the constraint todo_evidence_reply_check.
 
 ALTER TABLE goals.todo_evidence
     DROP CONSTRAINT todo_evidence_pkey,
@@ -125,7 +125,7 @@ GRANT EXECUTE ON FUNCTION goals.todo_replies(uuid) TO lina_app;
 
 -- With the owner's rights: the one who files a request reads no channel message and writes no evidence. A message that
 -- changed first loses the links that no longer hold, its own and, when it is a request, those of its replies; a link
--- that is being deleted is passed over, as in memory.thread_replies.
+-- or a linked message that another transaction holds is left as it is, since that one may still roll back.
 CREATE FUNCTION goals.attach_replies() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -148,6 +148,7 @@ BEGIN
         DELETE FROM goals.todo_evidence AS e USING (
             SELECT l.todo_id, l.source
             FROM goals.todo_evidence AS l
+            JOIN memory.channel_messages AS m ON m.message_id = l.source
             WHERE l.kind = 'reply' AND (l.source = stored OR l.todo_id = ANY (asked))
                 AND memory.channel_thread(l.source) = in_thread
                 AND NOT EXISTS (
@@ -156,6 +157,7 @@ BEGIN
                     WHERE d.target_id = l.todo_id AND d.thread_key = in_thread AND d.source = 'outside'
                         AND d.route = 'owner_todo' AND r.reply = l.source)
             FOR UPDATE OF l SKIP LOCKED
+            FOR KEY SHARE OF m SKIP LOCKED
         ) AS stale
         WHERE e.todo_id = stale.todo_id AND e.source = stale.source AND e.kind = 'reply';
         INSERT INTO public.events (source, kind, id)

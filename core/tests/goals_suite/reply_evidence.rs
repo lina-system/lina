@@ -58,9 +58,22 @@ impl Mail {
 
     /// Hands in one mail of `thread`, sent at `minute`, and says how many rows it wrote.
     async fn mail(&self, thread: &str, id: &str, sender: &str, minute: u32, text: &str) -> u64 {
+        self.mail_with(thread, id, sender, minute, text, json!([]))
+            .await
+    }
+
+    async fn mail_with(
+        &self,
+        thread: &str,
+        id: &str,
+        sender: &str,
+        minute: u32,
+        text: &str,
+        attachments: Value,
+    ) -> u64 {
         let message = json!({
             "channel": "mail", "account": PERSON, "room": thread, "id": id, "sender": sender,
-            "ts": format!("2099-01-01T09:{minute:02}:00Z"), "text": text,
+            "ts": format!("2099-01-01T09:{minute:02}:00Z"), "text": text, "attachments": attachments,
         });
         let pass = json!({
             "status": "ok", "channel": "mail", "machine": "mac-a", "at": "2026-12-20T09:00:00Z", "messages": [message],
@@ -257,6 +270,41 @@ async fn a_stored_message_delivered_with_a_change_is_matched_again() {
     m.mail("thread-a", "ask", OTHER, 0, ASK).await;
     eq! { m.replies(todo).await, vec![], "the request is from someone else" };
     eq! { m.replies(other).await, vec![link], "another thread" };
+}
+
+#[tokio::test]
+async fn a_message_delivered_with_another_time_or_attachment_is_matched_again() {
+    let m = Mail::new("reply_time_changed").await;
+    m.mail("thread-a", "ask", VENDOR, 5, ASK).await;
+    let todo = m.file("thread-a", "ask", VENDOR).await;
+    let link = from_vendor("Here it is.");
+    m.mail("thread-a", "reply", VENDOR, 6, &link.2).await;
+    eq! { m.replies(todo).await, vec![link.clone()] };
+    m.mail("thread-a", "reply", VENDOR, 4, &link.2).await;
+    eq! { m.replies(todo).await, vec![], "it was sent before the request" };
+    m.mail("thread-a", "reply", VENDOR, 6, &link.2).await;
+    eq! { m.replies(todo).await, vec![link.clone()], "it was sent after the request" };
+
+    m.mail("thread-a", "file", VENDOR, 7, "").await;
+    eq! { m.replies(todo).await, vec![link.clone()], "nothing in it" };
+    let file = json!([{"name": "list.pdf", "kind": "pdf"}]);
+    m.mail_with("thread-a", "file", VENDOR, 7, "", file).await;
+    eq! { m.replies(todo).await, vec![from_vendor("list.pdf"), link], "its attachment came later" };
+}
+
+#[tokio::test]
+async fn a_link_stays_when_the_delete_that_held_its_message_is_rolled_back() {
+    let m = Mail::new("reply_held").await;
+    let todo = m.asked("thread-a").await;
+    m.mail("thread-a", "reply", VENDOR, 2, "Here it is.").await;
+    let mut other = owner(&m.db).await;
+    let deleting = other.transaction().await.unwrap();
+    let hold = "SELECT FROM memory.channel_messages WHERE key = 'reply' FOR UPDATE";
+    eq! { deleting.query(hold, &[]).await.unwrap().len(), 1 };
+    let ask = format!("{ASK} today");
+    m.mail("thread-a", "ask", VENDOR, 0, &ask).await;
+    deleting.rollback().await.unwrap();
+    eq! { m.replies(todo).await, vec![from_vendor("Here it is.")] };
 }
 
 #[tokio::test]
