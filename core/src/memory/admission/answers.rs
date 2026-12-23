@@ -143,7 +143,7 @@ const PLACES: &[&str] = &[
     "미국",
 ];
 const SCHOOLS_AND_JOBS: &[&str] = &["학교", "대학교", "대학원", "회사", "직장", "교회"];
-// 만 (only) and 도 (also, even) are left out of every list: adding or dropping them would change the fact.
+// 만 (only) and 도 (also, even) are left out of every list. A question may ask with 도, but no memory may add it.
 const SUBJECT: &[&str] = &["", "이", "가", "은", "는"];
 const OBJECT: &[&str] = &["", "을", "를", "은", "는"];
 const PLACE: &[&str] = &["", "에"];
@@ -392,19 +392,23 @@ fn restates_korean(text: &str, question: &str, affirmed: bool) -> bool {
     let said = &text[person.end()..];
     KOREAN_FACTS.iter().any(|fact| {
         let verbs = if affirmed { fact.yes } else { fact.no };
-        fact.noun(&question, fact.asked)
-            .is_some_and(|noun| fact.noun(said, verbs) == Some(noun))
+        // The question as it stands comes first: 제주도 ends in 도 itself.
+        fact.noun(&question, fact.asked, "")
+            .or_else(|| fact.noun(&question, fact.asked, "도"))
+            .is_some_and(|noun| fact.noun(said, verbs, "") == Some(noun))
     })
 }
 
 impl KoreanFact {
-    /// The listed noun that `clause` is about, when it is only that noun and one of `verbs`.
-    fn noun(&self, clause: &str, verbs: &[&str]) -> Option<&'static str> {
+    /// The listed noun that `clause` is about, when it is only that noun, its particle with `also` after it, and one of
+    /// `verbs`.
+    fn noun(&self, clause: &str, verbs: &[&str], also: &str) -> Option<&'static str> {
         verbs.iter().find_map(|verb| {
             let object = clause.strip_suffix(verb)?.trim_end();
             self.nouns.iter().copied().find(|noun| {
                 object
                     .strip_prefix(noun)
+                    .and_then(|rest| rest.strip_suffix(also))
                     .is_some_and(|particle| self.particles.contains(&particle))
             })
         })
@@ -477,6 +481,13 @@ mod tests {
                 "Rowan works at a bakery.",
             ),
             ("담배 피우셨어요?", "네.", "주인은 담배를 피웠다."),
+            (
+                "고양이도 키우세요?",
+                "아니요.",
+                "주인은 고양이를 키우지 않는다.",
+            ),
+            ("부산에도 사세요?", "네.", "주인은 부산에 산다."),
+            ("제주도 사세요?", "네.", "주인은 제주도에 산다."),
             ("회사 다니세요?", "네.", "주인은 회사에 다닌다."),
             ("Do you have a car?", "Yes, I have.", "Rowan has a car."),
             ("Did you smoke?", "Yes, I did.", "Rowan smoked."),
