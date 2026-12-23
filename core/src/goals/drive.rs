@@ -685,7 +685,12 @@ async fn went_on(
         return Ok(Some(turn.await?));
     }
     if let Some(goal) = goal {
-        return tell_open(tx, goal, &row, &words).await;
+        return match session::of_goal(tx, goal).await? {
+            Some(g) if g.state == "open" => {
+                Ok(Some(session::admit_wake(tx, &g, &row, &words).await?))
+            }
+            _ => Ok(None),
+        };
     }
     let chat = talk::app_conversation(tx, &told.keeper, &row).await?;
     Ok(Some(
@@ -702,21 +707,9 @@ async fn went_on(
     ))
 }
 
-/// A turn of the goal's session that says `words`, while the goal is open.
-async fn tell_open(
-    tx: &Transaction<'_>,
-    goal: GoalId,
-    row: &Row,
-    words: &str,
-) -> Result<Option<Turn>, StoreError> {
-    match session::of_goal(tx, goal).await? {
-        Some(g) if g.state == "open" => Ok(Some(session::admit_wake(tx, &g, row, words).await?)),
-        _ => Ok(None),
-    }
-}
-
 /// The turn that tells the session of `goal`, which works on the recommendation of `todo`, that the person put the
-/// question on hold or lifted the hold (lina#607).
+/// question on hold or lifted the hold (lina#607). It is a turn of the goal's present agent: the goal may have changed
+/// hands since the question's keeper asked.
 pub(crate) async fn hold_told(
     tx: &Transaction<'_>,
     todo: TodoId,
@@ -726,7 +719,10 @@ pub(crate) async fn hold_told(
     let Some(told) = goals::todo_went(tx, todo).await? else {
         return Ok(None);
     };
-    let Some(row) = talk::agent(tx, &told.keeper).await? else {
+    let Some(goal) = session::of_goal(tx, goal)
+        .await?
+        .filter(|g| g.state == "open")
+    else {
         return Ok(None);
     };
     let words = if hold {
@@ -742,7 +738,13 @@ pub(crate) async fn hold_told(
             told.what
         )
     };
-    tell_open(tx, goal, &row, &words).await
+    store::within(tx, &goal.agent, async || {
+        let Some(row) = talk::agent(tx, &goal.agent).await? else {
+            return Ok(None);
+        };
+        Ok(Some(session::admit_wake(tx, &goal, &row, &words).await?))
+    })
+    .await
 }
 
 async fn enter_due_checks(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {

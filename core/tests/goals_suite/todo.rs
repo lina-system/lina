@@ -8,7 +8,7 @@ use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
-    plan, start_gated, store,
+    owner, plan, start_gated, store,
 };
 
 async fn detail(s: &Store, id: Uuid) -> Vec<String> {
@@ -568,6 +568,8 @@ async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itsel
         Some(&format!("question:{conversation}:approval:0b")),
     )
     .await;
+    let free_key = format!("question:{}:clarify:0c", Uuid::new_v4());
+    let free = wood(&s, None, "Which finish?", Some(&free_key)).await;
     let plain = open_key(&s, "Buy stamps", None, None).await;
     let judged = wood(&s, None, "Pay the deposit?", None).await;
     let judge = "UPDATE goals.todos SET judgement = true, recommend = '' WHERE todo_id = $1";
@@ -595,4 +597,59 @@ async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itsel
     let (st, item) = post_hold(&core, ask.0, owner, json!({"hold": true})).await;
     eq! { (st, &item["todo"]["on_hold"]), (200, &json!(true)), "{item}" };
     eq! { events_after(&s, before).await, vec![("goals".to_owned(), "todo".to_owned(), ask.0.to_string())] };
+
+    for from in [Some(OTHER_ADDRESS), None] {
+        let (st, body) = post_hold(&core, ask.0, from, json!({"hold": false})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    // A core with no owner set has no owner device, so nobody sets or lifts a hold there.
+    drop(core);
+    let core = Core::start(&db, &magpie);
+    for (todo, hold) in [(ask, false), (free, true)] {
+        let (st, body) = post_hold(&core, todo.0, owner, json!({"hold": hold})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    let sql = "SELECT array_agg(on_hold_since IS NOT NULL ORDER BY what) FROM goals.todos WHERE todo_id = ANY($1)";
+    let on_hold: Vec<bool> = q1! { &s, sql, vec![ask.0, free.0] };
+    eq! { on_hold, [false, true] };
+}
+
+#[tokio::test]
+async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
+    let db = db_init("hold_handed_over", &["alpha", "beta"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let todo = wood(&s, Some(goal), "Which wood?", None).await;
+    sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak").await };
+    // What an accepted hand-over writes on the goal. The question stays with the agent that asked it.
+    let opened = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'beta', 'goal', 'You are a LINA agent.') RETURNING conversation_id";
+    let conversation: Uuid = sc! { &s, "beta", |tx| Ok(tx.query_one(opened, &[]).await?.get(0)) };
+    let handed = "UPDATE goals.goals SET agent = 'beta', conversation_id = $2 WHERE goal_id = $1";
+    let writer = owner(&db).await;
+    let moved = writer.execute(handed, &[&goal.0, &conversation]).await;
+    eq! { moved.unwrap(), 1 };
+
+    let (core, _) = start_gated(&db, &magpie, "hold-handed-over");
+    let told =
+        "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND strpos(content, $2) > 0";
+    for (hold, words) in [
+        (
+            true,
+            "Why you are woken: The person put \"Which wood?\" on hold.",
+        ),
+        (
+            false,
+            "Why you are woken: The person lifted the hold on \"Which wood?\"",
+        ),
+    ] {
+        let body = json!({"hold": hold});
+        let (st, item) = post_hold(&core, todo.0, Some(OWNER_ADDRESS), body).await;
+        eq! { st, 200, "{item}" };
+        eq! { item["todo"]["on_hold"] == true, hold, "{item}" };
+        let place = conversation.to_string();
+        let turns: i64 =
+            sc! { &s, "beta", |tx| Ok(tx.query_one(told, &[&place, &words]).await?.get(0)) };
+        eq! { turns, 1, "the new agent's session was not told: {words}" };
+    }
 }
