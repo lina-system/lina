@@ -10,7 +10,8 @@ use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use lina_core::goals::contract::check::{
-    Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition, summarize,
+    Condition, Observation, Reading, Request, Submission, fingerprint, get_public, parse_condition,
+    summarize,
 };
 use lina_core::wire::pump::WORKER_PATH;
 use rustix::fs::{Access, AtFlags, Mode, OFlags, accessat, open, openat};
@@ -41,7 +42,8 @@ const READ_FLAGS: OFlags = OFlags::RDONLY
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const COMMAND_LIMIT: Duration = Duration::from_secs(120);
-const GET_LIMIT: Duration = Duration::from_secs(10);
+/// Only a test build reads a page from its own machine.
+const LOOPBACK: bool = cfg!(any(test, feature = "test-tools"));
 #[cfg(target_os = "linux")]
 const UNSEALED: &str = "the node could not seal the command off from the rest of the machine";
 
@@ -318,7 +320,7 @@ async fn observe(
                     None => Reading::Missing,
                 })
         }
-        Condition::Url { url, .. } => get(url).await.map(|(status, body)| {
+        Condition::Url { url, .. } => get_public(url, LOOPBACK).await.map(|(status, body)| {
             summarize(
                 condition,
                 &Observation::Get {
@@ -921,37 +923,6 @@ fn file(work: &Path, path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
         return Ok(Some(bytes));
     }
     Err("the file path is empty")
-}
-
-async fn get(url: &str) -> Result<(u16, String), &'static str> {
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(GET_LIMIT)
-        .build()
-        .map_err(|_| "the HTTP client could not start")?;
-    let mut response = client.get(url).send().await.map_err(|error| {
-        if error.is_timeout() {
-            "the GET request timed out"
-        } else {
-            "the GET address could not be reached"
-        }
-    })?;
-    let mut body = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|_| "the response body could not be read")?
-    {
-        if chunk.len() > OUTPUT_LIMIT - body.len() {
-            return Err("the response body exceeded 64 KiB");
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok((
-        response.status().as_u16(),
-        String::from_utf8_lossy(&body).into_owned(),
-    ))
 }
 
 #[cfg(test)]

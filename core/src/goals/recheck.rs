@@ -14,7 +14,7 @@ use reqwest::header::{CACHE_CONTROL, PRAGMA};
 use reqwest::redirect::Policy;
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
-use tokio::time::{Instant, timeout_at};
+use tokio::time::{Instant, timeout, timeout_at};
 use tokio_postgres::types::Json;
 use url::{Host, Url};
 use uuid::Uuid;
@@ -313,40 +313,42 @@ pub fn summarize_get(target: &Target, status: u16, body: &str) -> Reading {
     )
 }
 
-async fn validate_public_url(raw: &str) -> Result<(Url, String, Vec<SocketAddr>), &'static str> {
-    let url = Url::parse(raw).map_err(|_| "the delivery check address is invalid")?;
+async fn validate_public_url(
+    raw: &str,
+    loopback: bool,
+) -> Result<(Url, String, Vec<SocketAddr>), &'static str> {
+    let url = Url::parse(raw).map_err(|_| "the check address is invalid")?;
     if !matches!(url.scheme(), "http" | "https") {
-        return Err("the delivery check address must use http or https");
+        return Err("the check address must use http or https");
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err("the delivery check address must not embed credentials");
+        return Err("the check address must not embed credentials");
     }
-    let host = url.host().ok_or("the delivery check address has no host")?;
-    if private_host(&host) {
-        return Err(
-            "the delivery check address is private or local and cannot be read by the core",
-        );
+    let host = url.host().ok_or("the check address has no host")?;
+    let own = loopback && matches!(host, Host::Ipv4(ip) if ip.is_loopback());
+    if private_host(&host) && !own {
+        return Err("the check address is private or local and cannot be read");
     }
     let host_str = url
         .host_str()
-        .ok_or("the delivery check address has no host")?
+        .ok_or("the check address has no host")?
         .to_owned();
     let addrs = match host {
         Host::Ipv4(_) | Host::Ipv6(_) => Vec::new(),
         Host::Domain(domain) => {
             let port = url
                 .port_or_known_default()
-                .ok_or("the delivery check address has no port")?;
+                .ok_or("the check address has no port")?;
             let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain, port))
                 .await
-                .map_err(|_| "the delivery check host could not be resolved")?
+                .map_err(|_| "the check host could not be resolved")?
                 .collect();
             if resolved.is_empty() {
-                return Err("the delivery check host resolved to no addresses");
+                return Err("the check host resolved to no addresses");
             }
             if resolved.iter().any(|addr| private_ip(addr.ip())) {
                 return Err(
-                    "the delivery check address resolved to a private or local host and cannot be read by the core",
+                    "the check address resolved to a private or local host and cannot be read",
                 );
             }
             resolved
@@ -386,8 +388,27 @@ async fn fetch_get(client: &reqwest::Client, url: Url) -> Result<(u16, String), 
     ))
 }
 
-/// Performs a live, read-only, SSRF-checked HTTP GET against `target.url` (no proxy, no redirects,
-/// no cached response, 10s timeout, 64 KiB cap). Never sends credentials or leaks raw bodies.
+/// Performs a live, read-only HTTP GET of a public address (no proxy, no redirects, no cached response, 10s timeout,
+/// 64 KiB cap). The connection goes to the addresses that were checked, so a second DNS answer cannot move it.
+/// `loopback` lets a test build read a server the test started.
+pub async fn get_public(raw: &str, loopback: bool) -> Result<(u16, String), &'static str> {
+    let (url, host, addrs) = timeout(GET_TIMEOUT, validate_public_url(raw, loopback))
+        .await
+        .map_err(|_| "the GET request timed out")??;
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .timeout(GET_TIMEOUT);
+    if !addrs.is_empty() {
+        builder = builder.resolve_to_addrs(&host, &addrs);
+    }
+    let client = builder
+        .build()
+        .map_err(|_| "the HTTP client could not start")?;
+    fetch_get(&client, url).await
+}
+
+/// Reads `target.url` with [`get_public`]. Never sends credentials or leaks raw bodies.
 pub async fn read_http(target: &Target) -> ReadResult {
     let observed_at = unix_now();
     if target.run.is_none() {
@@ -398,22 +419,7 @@ pub async fn read_http(target: &Target) -> ReadResult {
             observed_at,
         };
     }
-    let result = async {
-        let (url, host, addrs) = validate_public_url(&target.url).await?;
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .timeout(GET_TIMEOUT);
-        if !addrs.is_empty() {
-            builder = builder.resolve_to_addrs(&host, &addrs);
-        }
-        let client = builder
-            .build()
-            .map_err(|_| "the HTTP client could not start")?;
-        fetch_get(&client, url).await
-    }
-    .await;
-    let reading = match result {
+    let reading = match get_public(&target.url, false).await {
         Ok((status, body)) => summarize_get(target, status, &body),
         Err(reason) => Reading::Unavailable {
             reason: reason.into(),
@@ -811,6 +817,21 @@ mod tests {
             assert!(!reason.contains("127.0.0.1"), "{reason}");
             assert!(!reason.contains("169.254.169.254"), "{reason}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_test_build_reads_its_own_loopback_server_and_no_other_private_address() {
+        for bad in [
+            "http://169.254.169.254/latest/meta-data/",
+            "http://10.0.0.1/",
+            "http://localhost/",
+            "http://[::ffff:10.0.0.1]/",
+        ] {
+            let refused = get_public(bad, true).await.unwrap_err();
+            assert!(refused.contains("private or local"), "{bad}: {refused}");
+        }
+        let own = get_public("http://127.0.0.1:0/", true).await.unwrap_err();
+        assert_eq!(own, "the GET address could not be reached");
     }
 
     #[tokio::test]

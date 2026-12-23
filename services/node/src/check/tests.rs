@@ -265,6 +265,25 @@ async fn an_unreachable_url_returns_a_reason_without_the_address() {
 }
 
 #[tokio::test]
+async fn a_page_served_inside_the_nodes_network_is_not_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/hidden", axum::routing::get(|| async { "inside" }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    // A test build may read 127.0.0.1, so the page is asked for by a name that resolves to it.
+    let spec = json!({"url": {
+        "url": format!("http://localhost:{port}/hidden"), "status": 200, "body": "inside"
+    }});
+    let reading = check(Path::new("."), spec).await;
+    server.abort();
+    assert!(
+        matches!(&reading, Reading::Unavailable { reason }
+        if reason.contains("private or local") && !reason.contains("localhost")),
+        "{reading:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_command_reads_neither_the_node_folder_nor_other_processes() {
     let node = TempDir::new("check-sealed");
     let work = node.path().join("tasks/task/work");
