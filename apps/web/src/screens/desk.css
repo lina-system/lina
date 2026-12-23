@@ -240,6 +240,13 @@
 .desk-file-body > * { margin: 0; }
 .desk-body-head { display: flex; gap: 8px; }
 .is-framed .desk-preview > .empty { padding-inline: 0; }
+.desk-failure-mark, .desk-failure > .text-button > .icon { display: none; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure { display: grid; justify-items: center; gap: 16px; box-sizing: border-box; width: min(100% - 2 * var(--gap), 420px); margin: 96px auto 0; padding: 32px 28px 24px; border: var(--line) solid var(--edge); border-radius: var(--r-menu); background: var(--raised); box-shadow: var(--card-shadow); color: var(--label); font-size: var(--t-title); line-height: var(--lh-title); font-weight: var(--w-title); text-align: center; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .desk-failure-mark { position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: var(--r-card); background: var(--danger-soft); color: var(--red-text); }
+.desk-failure-mark > .icon:first-child { width: 28px; height: 28px; stroke-width: 2.3; }
+.desk-failure-mark > .icon + .icon { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; width: 22px; height: 22px; padding: 4px; border: 2px solid var(--raised); border-radius: var(--r-round); background: var(--red-text); color: var(--raised); stroke-width: 1.4; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .text-button { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control); padding: 0 16px; border-radius: var(--r-block); background: var(--accent-fill); color: var(--on-accent); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .text-button > .icon { display: block; width: 16px; height: 16px; }
 .is-framed .file-actions > :is(button, a, label), .desk-file.is-framed .file-actions > .desk-download { min-height: var(--control); padding: 0 16px; border: var(--line) solid var(--edge); border-radius: var(--r-block); background: var(--raised); }
 .is-framed .file-actions { gap: 8px; }
 .desk-file-bar > .file-actions { gap: 12px; }

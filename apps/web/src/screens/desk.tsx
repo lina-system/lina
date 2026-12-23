@@ -12,6 +12,7 @@ import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../../../client/src/words";
 import { DeskSelect } from "./desk-filter";
+import { DeskFailure } from "./desk-media";
 import { DownIcon, FileTextIcon, OpenFolderIcon, SortIcon, StarIcon, UpIcon, UploadIcon } from "./desk-icons";
 import { DeskSearch } from "./desk-search";
 import "./desk.css";
@@ -157,8 +158,10 @@ export function DeskScreen() {
   }, [tree, selected]);
   if (!tree) {
     const status = store.status("desk");
-    if (status !== "failed" && status !== "missing") return <p class="empty" role="status">{W.loading}</p>;
-    return <p class="empty" role="status">{store.offline ? W.offline : W.readFailed()} <button type="button" class="text-button" onClick={() => void store.invalidate([["desk"]])}>{W.retry}</button></p>;
+    const line = status !== "failed" && status !== "missing" ? <p class="empty" role="status">{W.loading}</p>
+      : <DeskFailure message={store.offline ? W.offline : W.readFailed()} retry={() => void store.invalidate([["desk"]])} />;
+    // A window keeps the Desk's own frame, so nothing moves when the files arrive.
+    return wide ? <div class="list desk">{line}</div> : line;
   }
   const toggle: Toggle = (key, steps) => {
     const closing = open.has(key), at = trail.findIndex((step) => step.key === key);

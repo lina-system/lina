@@ -82,7 +82,7 @@ for (const width of [390, 768, 1440]) {
       ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
-      ["desk", [".desk .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
+      ["desk", [".desk > .desk-recent .section-head", ".desk > :not(.desk-recent) .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
       ["feed", [".feed-tools button:first-child", ".feed-scroll .empty"]],
     ] as const) {
       if (route === "feed") {
@@ -95,7 +95,9 @@ for (const width of [390, 768, 1440]) {
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
         const insideCard = layered && selector !== ".settings-head span";
-        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        // A window's Desk is drawn 20 px in; its table sets labels at 32 px and rows at 40 px.
+        const inset = route !== "desk" || width < 900 ? 16 : selector.includes(".desk-recent .") ? 20 : selector.includes(".desk-tree") ? 40 : 32;
+        const edge = pane.x + columnInset + inset + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
