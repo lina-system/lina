@@ -59,6 +59,40 @@ final class ConnectionTests: XCTestCase {
         }
     }
 
+    func testActionSeesThatItsClientIsGone() throws {
+        let (open, openPeer) = try makeSocketPair()
+        defer { close(open); close(openPeer) }
+        XCTAssertFalse(Transport.isClosed(open))
+        shutdown(openPeer, SHUT_WR)
+        XCTAssertFalse(Transport.isClosed(open), "a client that finished writing still waits for its answer")
+
+        let home = try makeTempDir(create: false).path
+        let config = Configuration(environment: ["LINA_HELPER_HOME": home, "LINA_HELPER_DEV": "1",
+                                                  "LINA_HELPER_POLICY": home + "/missing.json"])
+        let started = DispatchSemaphore(value: 0), closed = DispatchSemaphore(value: 0), handled = DispatchSemaphore(value: 0)
+        let seen = Locked<[Bool]>([])
+        let dispatcher = ActionDispatcher(actions: ["status": Action { context in
+            seen.withLock { $0.append(context.abandoned()) }
+            started.signal()
+            _ = closed.wait(timeout: .now() + 5)
+            seen.withLock { $0.append(context.abandoned()) }
+            return [:]
+        }])
+        let server = HelperServer(configuration: config, dispatcher: dispatcher, audit: try AuditLog(directory: config.auditDirectory),
+                                  own: .init(valid: true, team: nil)) { _ in makePeer() }
+        let (clientFD, serverFD) = try makeSocketPair()
+        DispatchQueue.global().async {
+            defer { close(serverFD); handled.signal() }
+            server.handle(serverFD)
+        }
+        try Transport.write(JSONEncoder().encode(Request(action: "status")) + Data([10]), to: clientFD)
+        XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        close(clientFD)
+        closed.signal()
+        XCTAssertEqual(handled.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(seen.withLock { $0 }, [false, true])
+    }
+
     func testDeniedPeerWithoutInput() throws {
         try connection(authorized: false) { fd, directory in
             let response = try JSONDecoder().decode(Response.self, from: Transport.readLine(fd))

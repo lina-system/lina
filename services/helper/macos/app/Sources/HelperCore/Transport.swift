@@ -49,6 +49,12 @@ public enum Transport {
         }
     }
 
+    /// Asks for POLLOUT alone: with POLLIN a client that only finished writing reads as closed too.
+    static func isClosed(_ fd: Int32) -> Bool {
+        var item = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+        return poll(&item, 1, 0) > 0 && item.revents & Int16(POLLHUP | POLLNVAL) != 0
+    }
+
     public static func readLine(_ fd: Int32, timeout: TimeInterval = ioTimeout, maximumBytes: Int = LineFrame.limit) throws -> Data {
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         var frame = LineFrame(maximumBytes: maximumBytes)
