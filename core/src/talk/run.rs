@@ -140,6 +140,7 @@ type PendingAnswer = (
 );
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+const UNVERIFIED: &str = "Could not verify memory freshness; try again.";
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -2537,6 +2538,7 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
+                                host.refuse_call(&call, BlockRule::InterruptedReport, &text).await;
                                 self.push_answer(&mut answers, &mut length, async move {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
@@ -3083,18 +3085,23 @@ impl<'a> Conversing<'a, '_> {
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
+                let refused = host
+                    .refuse_call(&call, BlockRule::MemoryUnverified, UNVERIFIED)
+                    .await;
                 let answer = Answer::Result {
                     hold: true,
                     hard_hold: true,
                     gate: false,
                     id: call.id,
-                    text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
+                    text: refused.to_string(),
                     is_error: true,
                     note,
                 };
                 return (answer, Ok(None), Ok(None), Ok(false), None);
             };
-            let (mut text, mut is_error) = host.tool_call(&call).await;
+            // Each attempt below runs on this one verdict.
+            let admitted = host.admit(&call).await;
+            let (mut text, mut is_error) = host.run(&call, &admitted).await;
             let heard = hear(services, turn, tz).await;
             let mut last_digests = None;
             let mut last_stale_world = Ok(false);
@@ -3109,8 +3116,7 @@ impl<'a> Conversing<'a, '_> {
                         hard_hold: true,
                         gate: false,
                         id: call.id,
-                        text: r#"{"error":"Could not verify memory freshness; try again."}"#
-                            .to_owned(),
+                        text: json!({"error": UNVERIFIED}).to_string(),
                         is_error: true,
                         note,
                     };
@@ -3142,7 +3148,7 @@ impl<'a> Conversing<'a, '_> {
                 // Unmark hits from the discarded attempt so the retry can return surviving hits.
                 pending.rollback();
                 before = after;
-                (text, is_error) = host.tool_call(&call).await;
+                (text, is_error) = host.run(&call, &admitted).await;
             }
             let answer = Answer::Result {
                 hold: true,

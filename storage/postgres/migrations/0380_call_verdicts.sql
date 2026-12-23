@@ -10,8 +10,9 @@ ALTER TABLE permissions.decisions
             'blocked', 'guarded')
     );
 
-CREATE INDEX decisions_call ON permissions.decisions ((evidence ->> 'turn'), (evidence ->> 'call'))
-    WHERE evidence ? 'call';
+-- Under row-level security only a leakproof condition searches an index, which one on the JSON is not. So a chat's
+-- verdicts are found by the column.
+CREATE INDEX decisions_call ON permissions.decisions (conversation_id) WHERE evidence ? 'call';
 CREATE INDEX decisions_guarded ON permissions.decisions ((evidence -> 'allowed')) WHERE kind = 'guarded';
 
 CREATE OR REPLACE VIEW permissions.standing_decisions WITH (security_invoker = true) AS

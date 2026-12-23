@@ -739,7 +739,7 @@ async fn shown(
         messages = entries(transaction, agent, Some(&session)).await?;
         reply = draft(transaction, &session, &messages, streamed).await?;
     }
-    with_tools(transaction, agent, &session, tools, &mut messages).await?;
+    with_tools(transaction, agent, conversation, tools, &mut messages).await?;
     with_outcomes(
         transaction,
         agent,
@@ -1008,7 +1008,7 @@ async fn with_goal_lines(
 async fn with_tools(
     transaction: &Transaction<'_>,
     agent: &AgentId,
-    session: &str,
+    conversation: Uuid,
     tools: &Tools,
     messages: &mut [Entry],
 ) -> Result<(), StoreError> {
@@ -1019,7 +1019,7 @@ async fn with_tools(
         .collect();
     let mut made: Vec<(i64, Uuid, f64, Used)> = Vec::new();
     for row in transaction
-        .query(USED, &[&agent.as_str(), &session])
+        .query(USED, &[&agent.as_str(), &conversation.to_string()])
         .await?
     {
         let (message_id, turn_id, at): (i64, Uuid, f64) =
@@ -1065,9 +1065,11 @@ async fn with_tools(
     }
     let mut turns: Vec<Uuid> = made.iter().map(|(_, turn, ..)| *turn).collect();
     turns.dedup();
-    let mut verdicts = decision::of_turns(transaction, agent, &turns).await?;
+    let mut verdicts = decision::of_turns(transaction, agent, conversation, &turns).await?;
     for (message_id, turn_id, _, mut used) in made {
-        used.decision = verdicts.remove(&(turn_id, used.call_id.clone()));
+        used.decision = verdicts
+            .get_mut(&(turn_id, used.call_id.clone()))
+            .and_then(VecDeque::pop_front);
         let said = |m: &Entry| m.role == "assistant" && m.turn_id == Some(turn_id);
         let at = messages
             .iter()
