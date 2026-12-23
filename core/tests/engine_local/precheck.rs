@@ -619,6 +619,8 @@ async fn routine_set_refuses_an_unknown_state_or_a_blank_name_and_changes_nothin
     ];
     let mut calls = vec![set("create", named("watch"))];
     calls.extend(refused.iter().map(|(id, args)| set(id, args.clone())));
+    // Each turn replies: the core runs a turn once more for a message no reply followed (lina#599).
+    calls.push(answer_frame("tried", None, "Done."));
     let words = format!("await:{}", Value::Array(calls));
     let say = async |words: String| {
         client()
@@ -655,7 +657,8 @@ async fn routine_set_refuses_an_unknown_state_or_a_blank_name_and_changes_nothin
         set("pause", json!({"name":"watch", "state":"off"})),
         set("reword", json!({"name":"watch", "prompt":"Check again."})),
     ] {
-        say(format!("await:{}", json!([call]))).await;
+        let reply = answer_frame(call["id"].as_str().unwrap(), None, "Done.");
+        say(format!("await:{}", json!([call, reply]))).await;
     }
     assert_eq!(engine.answer("reword")["is_error"], false);
     assert_eq!(stored().await, "watch|off|Check again.");
