@@ -140,6 +140,9 @@ jobs:
       - name: Product module graph is acyclic and respected
         run: python3 scripts/ci/check_module_graph.py
 
+      - name: Machine baselines give a reason, a check and a start order
+        run: python3 scripts/ci/check_role_baselines.py
+
       - name: Architecture sections and detailed docs stay linked
         run: python3 scripts/ci/check_arch_doc_links.py
 
