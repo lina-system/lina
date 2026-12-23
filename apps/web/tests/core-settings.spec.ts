@@ -1,29 +1,35 @@
 import { expect, test } from "@playwright/test";
 import { coreEnv, coreShot, findClippedText, runSql, withToken } from "./helpers";
-import type { DndState, DndStatus, ModelUsesView, Routes } from "../../client/src/api/client";
+import type { ModelUsesView, Routes, SettingsView } from "../../client/src/api/client";
 
 const { token, store } = coreEnv();
 const api = "/api/lina/settings";
-const dnd = `${api}/dnd`;
 const owner = { "X-Forwarded-For": "100.64.0.1" };
 test.use({ serviceWorkers: "block", extraHTTPHeaders: owner });
 test.skip(!token || !store || process.env.LINA_DISPOSABLE_SETTINGS !== "1", "Requires a disposable core and owner device");
 
-test("shared quiet hours, timed changes, retry and settings after reopening", async ({ page, request }, info) => {
+test("the shared notification switch, a refused save and settings after reopening", async ({ page, request }, info) => {
   const headers = { ...owner, "X-Lina-Token": token! };
   async function read<T>(path: string): Promise<T> {
     const response = await request.get(path, { headers });
     expect(response.status()).toBe(200);
     return response.json();
   }
-  const state = () => read<DndStatus>(dnd);
-  const set = async (data: DndState) => expect((await request.put(dnd, { headers, data })).status()).toBe(200);
-  const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle"), hours = page.getByTestId("settings-dnd");
-  const start = hours.getByLabel("시작"), end = hours.getByLabel("종료");
-  const save = hours.getByRole("button", { name: "저장" });
+  const enabled = async () => (await read<SettingsView>(api)).settings.notifications?.enabled ?? true;
+  const set = async (value: boolean) => {
+    const current = await request.get(api, { headers });
+    const written = await request.patch(api, { headers: { ...headers, "If-Match": current.headers().etag! }, data: { notifications: { enabled: value } } });
+    expect(written.status()).toBe(200);
+  };
+  const person = page.getByTestId("person"), toggle = page.getByTestId("notification-switch");
+  const openMenu = async () => {
+    await page.goto("/app/#/me");
+    await person.click();
+    await page.getByTestId("profile-menu").waitFor();
+  };
   const capture = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    for (const target of await page.locator("[data-testid=dnd-toggle], .dnd-hours input, .model-use-fields select").all()) {
+    for (const target of await page.locator("[data-testid=notification-switch], .model-use-fields select").all()) {
       const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-block").trim(), height: el.getBoundingClientRect().height }));
       expect(style.radius).toBe(style.token);
       expect(style.height).toBeGreaterThanOrEqual(44);
@@ -31,90 +37,31 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
     await coreShot(page, info, `${info.project.name}-${name}.png`);
   };
   const section = (name: string) => page.goto(`/app/#/settings/${name}`);
-  const alerts = async () => { await page.getByTestId("profile-settings").click(); await page.getByTestId("index-alerts").getByRole("link").click(); };
-  await set({ enabled: false, zone: "UTC" });
+  await set(true);
   await withToken(page, token, "/app/#/talk");
-  await page.getByTestId("nav-settings").click();
-  await person.click();
-  await page.getByTestId("profile-menu").waitFor();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await capture("off");
-  await set({ enabled: true, until: new Date(Date.now() + 3500).toISOString(), zone: "UTC" });
+  await openMenu();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(toggle).toHaveAttribute("aria-checked", "false", { timeout: 8000 });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect((await state()).enabled).toBe(true);
   await capture("on");
   await toggle.click();
+  await expect.poll(enabled).toBe(false);
   await expect(toggle).toHaveAttribute("aria-checked", "false");
-  const until = new Date(Date.now() + 3600000);
-  await set({ enabled: true, until: until.toISOString(), zone: "UTC" });
-  await expect(toggle).toContainText(`${await page.evaluate((iso) => new Date(iso).toTimeString().slice(0, 5), until.toISOString())}까지`);
-  await capture("timed");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  expect((await state()).until).toBeUndefined();
-  const time = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString().slice(11, 16);
-  const schedule = { daily_start: time(-1), daily_end: time(1), zone: "UTC" };
-  await set(schedule);
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  const released = await state();
-  expect(released).toMatchObject({ ...schedule, active: false, override_until_next_window: expect.any(String) });
-  await alerts();
-  await expect(start).toHaveValue(schedule.daily_start);
-  const earlier = time(-2);
-  await start.fill(earlier);
-  await start.fill(schedule.daily_start);
-  await save.click();
-  await expect(hours.getByRole("button", { name: "시간 삭제" })).toBeVisible();
-  expect(await state()).toMatchObject(released);
-  await page.goto("/app/#/talk");
-  await page.getByTestId("nav-settings").click();
-  await person.click();
-  await page.getByTestId("profile-menu").waitFor();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect((await state()).override_until_next_window).toBeUndefined();
-  await set({ ...schedule, override_until_next_window: new Date(Date.now() - 3600000).toISOString() });
-  const resumed = await state();
-  expect(resumed).toMatchObject({ ...schedule, enabled: false, active: true });
-  expect(resumed.override_until_next_window).toBeUndefined();
-  await alerts();
-  await expect(start).toHaveValue(schedule.daily_start);
-  await start.fill(earlier);
-  const release = { ...schedule, enabled: false, override_until_next_window: released.override_until_next_window };
-  await set(release);
-  await save.click();
-  await expect.poll(state).toMatchObject({ ...release, daily_start: earlier, active: false });
-  await hours.getByRole("button", { name: "시간 삭제" }).click();
-  await expect(start).toHaveValue("");
-  const cleared = await state();
-  expect(cleared.daily_start).toBeUndefined();
-  expect(cleared.override_until_next_window).toBeUndefined();
-  await expect(hours.getByRole("switch")).toHaveCount(0);
-  await start.fill("22:15");
-  await end.fill("07:10");
-  await page.route("**/api/lina/settings/dnd", async (route) => {
-    if (route.request().method() !== "PUT") return route.continue();
-    await route.continue({ postData: JSON.stringify({ daily_start: "22:15" }) });
-  });
-  const failed = page.waitForResponse((r) => r.url().endsWith(dnd) && r.request().method() === "PUT");
-  await save.click();
-  expect((await failed).status()).toBe(422);
-  await expect(hours.locator(".write-error")).toBeVisible();
-  await expect(start).toHaveValue("22:15");
-  expect((await state()).daily_start).toBeUndefined();
-  await page.unroute("**/api/lina/settings/dnd");
-  await save.click();
-  await expect(save).toBeDisabled();
-  await expect.poll(state).toMatchObject({ daily_start: "22:15", daily_end: "07:10", zone: "UTC" });
+  await capture("off");
   await page.reload();
-  await expect(start).toHaveValue("22:15");
-  await expect(end).toHaveValue("07:10");
+  await openMenu();
+  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await set(true);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  await page.route("**/api/lina/settings", async (route) => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    await route.continue({ postData: JSON.stringify({ notifications: { enabled: "off" } }) });
+  });
+  const failed = page.waitForResponse((r) => r.url().endsWith(api) && r.request().method() === "PATCH");
+  await toggle.click();
+  expect((await failed).status()).toBe(422);
+  await expect(toggle.getByRole("alert")).toBeVisible();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(await enabled()).toBe(true);
+  await page.unroute("**/api/lina/settings");
   await section("models");
   await expect(page.getByTestId("model-gateway")).toContainText("연결됨");
   await expect(page.getByTestId("model-use-embedding").locator("select,button")).toHaveCount(0);
@@ -142,7 +89,7 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   await expect(model).toHaveValue(selected);
   await capture("models");
   await section("alerts");
-  await expect(start).toHaveValue("22:15");
+  await expect(page.getByTestId("push-row")).toBeVisible();
   await capture("settings");
   await section("usage");
   const usage = await read<Routes["agentUsage"]>(usagePath);
@@ -161,13 +108,10 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
     await expect(page.getByTestId("usage-total").locator(".usage-period").nth(column)).toContainText(usage.total[period].toLocaleString("ko-KR"));
   }
   await capture("usage");
-  for (const [name, id] of [["usage", "settings-usage"], ["connections", "settings-connections"], ["models", "model-use-goal"], ["models", "model-use-embedding"], ["alerts", "settings-dnd"]] as const) {
+  for (const [name, id] of [["usage", "settings-usage"], ["connections", "settings-connections"], ["models", "model-use-goal"], ["models", "model-use-embedding"]] as const) {
     await section(name);
     await expect(page.getByTestId(id)).toBeVisible();
     if (name === "connections") await expect(page.getByTestId("connection")).toHaveCount(connections.connections.length);
     expect(await findClippedText(page.getByTestId(id)), id).toEqual([]);
   }
-  await hours.getByRole("button", { name: "시간 삭제" }).click();
-  await expect(start).toHaveValue("");
-  expect((await state()).daily_start).toBeUndefined();
 });

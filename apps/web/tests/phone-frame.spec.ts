@@ -404,7 +404,7 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gotoSynthetic(page, "#/me");
   await gap(".navbar", ".person-face", 12);
   await gap(".person-face", ".me-controls > .person-face + *", 0);
-  await gap(".me-controls > .person-face + *", ".me-controls .underline-tabs", 12);
+  await gap(".person-face", ".me-controls .underline-tabs", 12);
   await gap(".me-controls", ".settings-group", 12);
   await gotoSynthetic(page, "#/me?page=profile");
   await gap(".phone-page .navbar", ".profile-top", 12);

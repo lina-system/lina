@@ -22,7 +22,6 @@ export const TargetIcon = () => <Icon><path d="M21 12a9 9 0 1 1-9-9M16 12a4 4 0 
 export const PeopleIcon = () => <Icon><path d="M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1" /></Icon>;
 export const CloseIcon = () => <Icon><path d="M6 6l12 12M6 18 18 6" /></Icon>;
 export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)" d="M9.5 16.5H7a4.5 4.5 0 0 1 0-9h2.5M14.5 7.5H17a4.5 4.5 0 0 1 0 9h-2.5M8.5 12h7" /></Icon>;
-export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;
 export const ActivityIcon = () => <Icon size={19}><path d="M3 12h4l3-7 4 14 3-7h4" /></Icon>;
 export const PanelIcon = () => <Icon size={20}><rect x="3.5" y="5" width="17" height="14" rx="3" /><path d="M14.5 5v14" /></Icon>;
 export const SearchIcon = () => <Icon><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></Icon>;

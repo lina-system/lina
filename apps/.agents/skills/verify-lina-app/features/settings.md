@@ -1,6 +1,6 @@
-# Settings and quiet hours
+# Settings and notifications
 
-The `나` tab and the owner's profile menu both offer the shared do-not-disturb switch, the light or dark choice and `설정`. Settings lists eight pages in three groups. Each row shows its page's current value.
+The `나` tab and the owner's profile menu both offer the light or dark choice and `설정`; the menu also holds the notification switch. Settings lists eight pages in three groups. Each row shows its page's current value.
 
 ## Platforms
 
@@ -10,13 +10,13 @@ The `나` tab and the owner's profile menu both offer the shared do-not-disturb 
 
 ## Intended behavior
 
-`홈` has no do-not-disturb switch. On a wide window the profile menu opens with keyboard focus on `방해 금지`. On a phone the profile opens as a page. The switch is on while quiet and shows `HH:MM까지` for a timed period. Switching it changes the state without opening another dialog. The owner's button carries a small mark only while quiet, and its name then ends with `방해 금지 켜짐`. `화면 모드` offers `라이트` and `다크`. Until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint.
+`홈` and `나` have no notification switch. On a wide window the profile menu opens with keyboard focus on `모든 기기 알림`. On a phone the profile opens as a page. The switch is the person's one setting for every device, shows `켜짐` or `꺼짐` and changes without opening another dialog. A refused save shows its reason and the confirmed state. `화면 모드` offers `라이트` and `다크`. Until one is chosen the app follows the system, and a choice is kept on this device and applied before the first paint.
 
-Settings opens one page at a time in the main column. At both widths, Back before the title returns to the parent page. `알림` holds the push switch and the hours. The push switch is always drawn. Where it cannot be turned on it is disabled, with the reason in one short line. The hours editor saves a pair of times or clears both. On `모델` the goal and subagent rows allow an owner device to choose a model and effort, and one `저장` under them sends every change. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status. On `기록`, `한 단계 되돌리기` asks in its own row. `취소` or Escape leaves the settings as they are. On `고급` each assignment rule has `삭제`, every rule but the first has `위로`, and a new rule is added on the same page.
+Settings opens one page at a time in the main column. At both widths, Back before the title returns to the parent page. `알림` holds the push switch of this device. The push switch is always drawn. Where it cannot be turned on it is disabled, with the reason in one short line. On `모델` the goal and subagent rows allow an owner device to choose a model and effort, and one `저장` under them sends every change. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status. On `기록`, `한 단계 되돌리기` asks in its own row. `취소` or Escape leaves the settings as they are. On `고급` each assignment rule has `삭제`, every rule but the first has `위로`, and a new rule is added on the same page.
 
 ## Sub-features
 
-- `quiet` checks the switch in the profile menu, the mark on the owner's button and the daily hours.
+- `notifications` checks the switch in the profile menu.
 - `scheme` checks the light and dark choice in the profile menu.
 - `models` checks the gateway, choices and read-only embedding name.
 - `thinking` checks that the runner keeps its model when thinking is set to none or maximum.
@@ -24,21 +24,20 @@ Settings opens one page at a time in the main column. At both widths, Back befor
 
 ## How to get to it (user POV)
 
-Choose `나` on the wide rail or the phone's floating tab bar, then `설정`. The owner's button on `나` also opens a profile menu with `알림`, `방해 금지`, `화면 모드` and `설정`.
+Choose `나` on the wide rail or the phone's floating tab bar, then `설정`. The owner's button on `나` also opens a profile menu with `알림`, `모든 기기 알림`, `화면 모드` and `설정`.
 
 ## Driving it with verify.mjs
 
 Preconditions: disposable synthetic instance, full app.
 
-- **Quiet.** Run `drive settings`. Check that `홈` has no do-not-disturb control. Choose `나`, check that the switch appears and open the owner's profile. On wide screens the switch has keyboard focus. Use it twice. Check its state after each use, the mark on the owner's button while it is on, and that no second dialog opens.
+- **Notifications.** Run `drive settings`. Check that `홈` has no notification switch. Choose `나` and open the owner's profile. On wide screens the switch has keyboard focus. Use it twice. Check its state and its word after each use, and that no second dialog opens.
 - **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
-- **Hours.** Follow the profile's `설정` row, open `알림`, enter `22:15` and `07:10` and save. Confirm the values remain and `시간 삭제` appears. Use Back before the title to return to `설정` and check that the `알림` row shows `22:15~07:10`.
-- **Models and usage.** Open `모델`, `사용량` and `연결` in turn, using Back to return to `설정` between pages. Check the goal choices, read-only embedding name, totals and connections at both widths.
+- **Models and usage.** Follow the profile's `설정` row. Open `모델`, `사용량` and `연결` in turn, using Back to return to `설정` between pages. Check the goal choices, read-only embedding name, totals and connections at both widths.
 - **Thinking.** Open `#/settings/runner/claude/effort`. Choose `없음`, then `최대`. Check each choice stays selected. Use Back before the title to return to the runner and check that it shows `model-a` and `최대`.
 
 ## Gotchas
 
-Only the disposable core test `tests/core-settings.spec.ts` exercises persistence across reload, a timed change from another client and a refused write. The synthetic page resets when reloaded. Never run writes on personal settings.
+Only the disposable core test `tests/core-settings.spec.ts` exercises persistence across reload, a change from another client and a refused write. The synthetic page resets when reloaded. Never run writes on personal settings.
 
 ## Not goals
 

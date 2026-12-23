@@ -17,7 +17,6 @@ import { usageWords as U } from "../../../client/src/usage-words";
 import { APP_VERSION } from "../version";
 import { KIND_TITLE, SEP, W } from "../../../client/src/words";
 import { AgentSettingsScreen } from "./agent-settings";
-import { DndHours } from "./dnd";
 import { ModelUses } from "./model-uses";
 import { NodeActions } from "./nodes";
 import { OAuthForm } from "./oauth";
@@ -69,10 +68,10 @@ const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", 
 
 function useSummary(): Partial<Record<Page, string>> {
   const { edits, settings, models, store } = useSettings(), push = useContext(PushCtx);
-  const dnd = store.get("dnd"), total = store.get("agentUsage")?.total, agents = store.get("agents")?.agents, last = store.get("settingsHistory", SETTINGS_HISTORY.recent)?.revisions[0];
+  const total = store.get("agentUsage")?.total, agents = store.get("agents")?.agents, last = store.get("settingsHistory", SETTINGS_HISTORY.recent)?.revisions[0];
   const connections = store.status("connections") === "ok" ? store.get("connections")?.connections : undefined;
   const common: Partial<Record<Page, string>> = {
-    alerts: [push && push.state !== "loading" && `${W.pushRow} ${push.state === "on" ? W.switchOn : W.switchOff}`, dnd && (dnd.daily_start ? `${W.dnd} ${dnd.daily_start}~${dnd.daily_end}` : W.dndNoHours)].filter(Boolean).join(SEP),
+    alerts: push && push.state !== "loading" ? `${W.pushRow} ${push.state === "on" ? W.switchOn : W.switchOff}` : undefined,
     agents: agents && some(agents.map((a) => a.name)),
     usage: total && [`${U.today} ${total.today.toLocaleString("ko-KR")}`, `${U.month} ${total.month.toLocaleString("ko-KR")}`].join(SEP),
     connections: connections && some(connections.map((c) => c.name)),
@@ -399,7 +398,7 @@ const Pending = () => <p class="empty">{useApp().store.status("settings") === "p
 function SettingPageBody({ page }: { page: string }) {
   const { edits, settings, store, locked } = useSettings(), [kind, name, field] = pageParts(page);
   switch (kind) {
-    case "alerts": return <><section class="settings-group"><PushRow /></section><DndHours /></>;
+    case "alerts": return <section class="settings-group"><PushRow /></section>;
     case "agents": return <AgentsPage />;
     case "agent": return name ? <AgentSettingsScreen key={name} agent={name} /> : null;
     case "models": return <ModelsPage />;

@@ -22,7 +22,7 @@ async function openSet(hash: string, opts: { wide?: boolean; source?: SyntheticS
   const synthetic = opts.source ?? makeSrc();
   const view = render(<App store={new Store(synthetic)} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=device-page] .rows")).not.toBeNull());
+  await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page] .rows, [data-testid=setting-page] form, [data-testid=push-row], [data-testid=device-page] .rows")).not.toBeNull());
   return { view, synthetic };
 }
 
@@ -308,7 +308,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "models", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
         const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
-        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form")).not.toBeNull());
+        await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form, .push-row")).not.toBeNull());
         expect(scopes.map((s) => s.dataset.page)).toContain(page);
         expect(scopes.flatMap((s) => [...s.querySelectorAll<HTMLButtonElement | HTMLInputElement>("button, input, select, textarea")]).filter((c) => !c.disabled)).toEqual([]);
         expect([view.queryByTestId("rule-form"), view.queryByTestId("rollback")]).toEqual([null, null]);
