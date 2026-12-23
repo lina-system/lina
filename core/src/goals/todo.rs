@@ -157,7 +157,7 @@ const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END,
         on_hold_since = CASE WHEN $4 = '' THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
-    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD')";
+    WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD'), on_hold_since IS NOT NULL";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
     WHERE keeper = $1 AND what = $3 AND once_key IS NULL AND opened_by = 'agent' AND approval IS NULL
@@ -1189,7 +1189,8 @@ async fn revise_with_outgoing(
             purpose,
             attention,
             due_at,
-            requeue,
+            // The person said to wait (lina#607), so asking again adds no notification. One not sent yet stays.
+            requeue: requeue && !row.get::<_, bool>(3),
             promote_blocking,
         },
         outgoing::now_utc(),

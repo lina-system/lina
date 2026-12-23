@@ -2599,12 +2599,18 @@ async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_o
     );
     let board = ask("Which wood for the shelf?", json!({"same_as": first.0}));
     let changed = ask("Which wood?", json!({"options": ["Oak", "Walnut"]}));
+    let lid_changed = ask(
+        "Which wood for the lid?",
+        json!({"task": 2, "options": ["Oak", "Pine", "Ash"]}),
+    );
     let replies = vec![
         ("goal", call("call-lid", "todo_open", lid)),
         says("Waiting."),
         ("goal", call("call-shelf", "todo_open", board)),
         says("Waiting."),
         ("goal", call("call-changed", "todo_open", changed)),
+        says("Waiting."),
+        ("goal", call("call-lid-changed", "todo_open", lid_changed)),
         says("Waiting."),
     ];
     let m = Magpie::keyed(session, replies);
@@ -2614,6 +2620,7 @@ async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_o
         (goal, "call-lid"),
         (shelf, "call-shelf"),
         (goal, "call-changed"),
+        (goal, "call-lid-changed"),
     ] {
         post_goal(&c, of, "What do you need from me?").await;
         let out = tool_result(asked(&m, "goal").last().unwrap(), id);
@@ -2623,11 +2630,12 @@ async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_o
         );
         cards.push(TodoId(out["todo"].as_str().unwrap().parse().unwrap()));
     }
-    let [lid, board, again] = cards[..] else {
+    let [lid, board, again, lid_again] = cards[..] else {
         panic!()
     };
-    assert!(again == first && lid != first && board != first);
-    // The person has not seen the new cards, so each notifies them once. The card asked again adds nothing.
+    assert!(again == first && lid_again == lid && lid != first && board != first);
+    // The person has not seen the new cards, so each notifies them once, also the one asked again before its
+    // notification went out. The first card asked again adds nothing.
     let mut new_cards = vec![lid.0.to_string(), board.0.to_string()];
     new_cards.sort();
     assert_eq!(

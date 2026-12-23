@@ -340,10 +340,6 @@ async fn open(
         out["go_on_with"] = json!(recommend);
     }
     if on_hold {
-        if again {
-            // A card notifies the person once, when it opens.
-            crate::outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
-        }
         out["on_hold"] = json!(ON_HOLD);
     }
     Ok(out)
