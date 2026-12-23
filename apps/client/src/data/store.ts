@@ -141,9 +141,29 @@ export class Store {
   setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }
 
+  /**
+   * Brings an item no screen shows up to date after `lists` were read. The core marks an item seen when it is read by
+   * id (lina#177), so its row is taken from those lists, which hold the same data, and it is read only when none does.
+   */
+  private async loadBehind(id: string, lists: Want): Promise<boolean> {
+    const read = lists.map(([n, of]) => this.entries.get(this.key(n, of))).filter((e) => e?.status === "ok");
+    for (const list of read) {
+      const row = (list!.data as Routes["items"]).items.find((each) => each.id === id);
+      if (!row) continue;
+      const key = this.key("item", id), before = this.entries.get(key);
+      this.entries.set(key, { data: row, receivedAt: list!.receivedAt, status: "ok" });
+      return before?.data !== row;
+    }
+    return this.load("item", id);
+  }
+  private isBehind = (route: Want[number]) => route[0] === "item" && !hasRoute(this.wanted, route);
+
   private async fetchRoutes(routes: Want, notifyWhenUnchanged = true, keepAfter = false): Promise<boolean> {
     if (!routes.length) return false;
-    const changed = (await Promise.all(routes.map(([n, id]) => this.load(n, id)))).some(Boolean);
+    const lists = routes.filter(([n]) => n === "items"), behind = lists.length ? routes.filter(this.isBehind) : [];
+    const read = await Promise.all(routes.filter((r) => !behind.includes(r)).map(([n, id]) => this.load(n, id)));
+    if (behind.length) read.push(...(await Promise.all(behind.map(([, id]) => this.loadBehind(id!, lists)))));
+    const changed = read.some(Boolean);
     if (changed) this.changed(); else if (notifyWhenUnchanged) this.notify();
     if (keepAfter) this.keep();
     return changed;
@@ -202,7 +222,7 @@ export class Store {
     if (later.length) await this.afterPaint();
     this.firstPaint();
     const reread = distinct([...this.wanted, ...this.ensured]).filter((r) => !isPending(r) && !hasRoute(SLOW_ROUTES, r) && !hasRoute(withLists, r));
-    const secondWave = await Promise.all([...later, ...reread].map(([n, id]) => this.load(n, id)));
+    const secondWave = await Promise.all([...later, ...reread].map((r) => (this.isBehind(r) ? this.loadBehind(r[1]!, this.lists()) : this.load(r[0], r[1]))));
     this.refreshes += 1;
     if (secondWave.some(Boolean)) this.changed(); else if (!listed) this.notify();
     this.keep();

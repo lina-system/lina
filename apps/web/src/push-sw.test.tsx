@@ -317,6 +317,26 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(read).toHaveBeenCalledWith("item", "T2"));
   });
 
+  test("an item asked again behind another screen is not read by id, which would mark it seen, until it is opened (lina#177)", async () => {
+    class Asking extends SyntheticSource {
+      askAgain(id: string, title: string) { this.scene.rows.find((row) => row.id === id)!.title = title; this.changed({ source: "goals", kind: "todo", id }); }
+    }
+    const source = new Asking(), view = await open(source, browser().host, "#/items/T2");
+    await waitFor(() => expect(view.store.status("item", "T2")).toBe("ok"));
+    await go("#/todos");
+    // A card outside the lists asks the store to keep its item, which every refresh then brings up to date.
+    view.store.ensure([["item", "T2"]]);
+    await waitFor(() => expect(source.stream.at(-1)?.open).toBe(true));
+    const read = vi.spyOn(source, "read");
+    act(() => source.askAgain("T2", "다시 묻는 말"));
+    await waitFor(() => expect(view.store.get("item", "T2")?.title).toBe("다시 묻는 말"));
+    await act(async () => { await view.store.refresh(); });
+    expect(read).toHaveBeenCalledWith("items", undefined);
+    expect(read).not.toHaveBeenCalledWith("item", "T2");
+    await go("#/items/T2");
+    await waitFor(() => expect(read).toHaveBeenCalledWith("item", "T2"));
+  });
+
   test("a report that fails to load is marked seen only once it is shown (lina#177)", async () => {
     const source = new SyntheticSource({ reports: true }), read = source.read.bind(source);
     let failing = true;
