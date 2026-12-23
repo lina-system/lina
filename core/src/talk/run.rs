@@ -59,7 +59,7 @@ pub struct Engine {
     pub home: PathBuf,
 }
 
-const SETUP: &str =
+const SETUP: &str = concat!(
     "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
         conversations.system_prompt, zone.name,
         to_char(now() AT TIME ZONE zone.name, 'YYYY-MM-DD'), (SELECT name FROM world.person),
@@ -72,8 +72,11 @@ const SETUP: &str =
         WHERE m.uid = $2 AND m.speaker = 'owner' AND part->>'type' = 'text')
     FROM talk.turns JOIN talk.conversations USING (conversation_id)
         JOIN world.agents ON agents.agent_id = turns.agent_id
-        CROSS JOIN LATERAL (SELECT coalesce((SELECT person.timezone FROM world.person), agents.timezone)) AS zone(name)
-    WHERE turns.turn_id = $1";
+        CROSS JOIN LATERAL (SELECT ",
+    crate::world::turn_zone!(),
+    ") AS zone(name)
+    WHERE turns.turn_id = $1"
+);
 const OPENING: &str = "SELECT message_id, content, native->'parts', native->'digest' FROM talk.messages WHERE turn_id = $1 AND role = 'user' ORDER BY message_id";
 const SEQ: &str = "SELECT seq FROM talk.turns WHERE turn_id = $1";
 /// The first call of a turn that read outside text marks it (lina#575).
