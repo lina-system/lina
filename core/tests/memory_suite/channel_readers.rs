@@ -10,6 +10,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{DateTime, Utc};
 use lina_core::memory::keep::channels::{ChannelAttachment, ChannelMessage, ingest};
+use lina_core::memory::keep::passes;
 use lina_core::memory::readers::{self, Endpoints, NODE, ReaderState};
 use lina_core::permissions::secrets::{Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
@@ -643,6 +644,70 @@ async fn mail_reader_uses_only_its_read_calls_skips_shared_mailboxes_and_keeps_a
     eq! { r3[0].error_code, Some("sign_in_refused") };
     let held: bool = q1! { c, "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = 'mail' AND node = $1", NODE };
     assert!(held);
+}
+
+/// A refused sign-in alerts only where the account refused it and had taken it before (lina#1589).
+#[tokio::test]
+async fn only_a_sign_in_the_account_stopped_taking_is_an_alert() {
+    let db = support::database("channel_reader_sign_in_alert");
+    crate::helpers::set_agents(&db, &["alpha"]);
+    let s = store(&db, 2).await;
+    let os = owner_store_for(&db).await;
+    let c = owner(&db).await;
+    let settings =
+        json!({"channels": {"mail": true}, "channel_readers": {"mail": {"item": "Mail Reader"}}});
+    assert!(matches!(
+        apply_settings(&s, settings).await,
+        SettingsWrite::Written { .. }
+    ));
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let vault = vault_with(&[("Mail Reader", "credential", "mail-oauth-token-12345")]).await;
+    let empty = vault_with(&[]).await;
+    let mock = MailMock {
+        calls: Arc::default(),
+        revoked: Arc::new(Mutex::new(true)),
+    };
+    let endpoints = Endpoints {
+        mail: start_mock(mock.clone(), handle_mail).await,
+        ..Endpoints::default()
+    };
+    let mut state = ReaderState::default();
+    let mut now = ts("2026-12-01T10:00:00Z");
+    let mut pass = async |vault: Option<&Vault>| {
+        now += chrono::Duration::minutes(10);
+        let report = readers::run_once(&s, &os, vault, &endpoints, &mut state, now).await;
+        lina_core::memory::channel_notices(&s, now).await;
+        report[0].error_code
+    };
+    let told = async || -> (i64, Vec<String>) {
+        let notices = q1! { c, "SELECT count(*) FROM talk.notices WHERE kind = 'channel_failing' AND data -> 'held' = 'true'" };
+        (
+            notices,
+            rows! { c, "SELECT title FROM public.outgoing WHERE kind = 'risk'" },
+        )
+    };
+    let lift = async || passes::lift(&c, "mail", NODE).await.unwrap();
+
+    // It never worked, so nothing shows that a working sign-in stopped.
+    eq! { pass(Some(&vault)).await, Some("sign_in_refused") };
+    eq! { told().await, (1, vec![]) };
+    lift().await;
+    *mock.revoked.lock().unwrap() = false;
+    eq! { pass(Some(&vault)).await, None };
+
+    // With no credential to send, no account was asked. The channel is held all the same.
+    for (n, without) in [None, Some(&empty)].into_iter().enumerate() {
+        eq! { pass(without).await, Some("credential_missing") };
+        eq! { told().await, (2 + i64::try_from(n).unwrap(), vec![]) };
+        lift().await;
+        eq! { pass(Some(&vault)).await, None };
+    }
+
+    *mock.revoked.lock().unwrap() = true;
+    eq! { pass(Some(&vault)).await, Some("sign_in_refused") };
+    let (notices, alerts) = told().await;
+    eq! { notices, 4 };
+    eq! { alerts, ["mail on core refused the reader: sign in refused. Reading stops until you lift the hold."] };
 }
 
 #[derive(Clone)]

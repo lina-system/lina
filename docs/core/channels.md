@@ -4,7 +4,7 @@
 
 The `channels` domain covers outside messenger accounts, rooms, messages, and delivery. Its module lives in `core/src/channels`. The `channels` schema and [channels.yaml](../../contracts/openapi/channels.yaml) are empty. [platform.yaml](../../contracts/openapi/platform.yaml) still defines the intake and coverage routes.
 
-Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` uses `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, and `memory.channel_notices_due(now)` for intake and notices.
+Read-only external message ingestion and owner-confirmed identity linking live in the `memory` schema (`channel_accounts`, `channel_rooms`, `channel_messages`, `channel_passes`, `channel_silences`, `people`, `person_links`, `link_proposals`, `link_answers`, `people_joined`). Only the database owner connection (`LINA_STORE_OWNER_DSN`) writes these tables. `lina_app` uses `memory.channel_extract_next(text)`, `memory.add_channel_line(...)`, `memory.channel_notices_due(now)` and `memory.channel_refusals()` for intake and notices.
 
 ## Spool ingest (`lina-core keep <spool>`)
 
@@ -17,8 +17,14 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 - `lina-core keep channels <export file>`: atomically imports JSON-line messages (`channel`, `account`, `room`, `room_name?`, `id`, `sender`, `sender_name?`, `sender_phone?`, `sender_mail?`, `ts`, `text`, `attachments?`), masks strings via `permissions::redact::file_content`, sets `read_since` on owner accounts (`live = ts > read_since`), skips `left_out` rooms, and writes identity-linking candidates to `memory.link_proposals`.
 - `lina-core keep channels leave-out <channel> <account> <room>`: excludes a room permanently and cascades to delete its stored messages and derived Brain lines.
-- `lina-core keep channels pass|failed <channel> <node> <at> <messages|code>` and `held|lift <channel> <node>`: records poll health. Refusal codes (`sign_in_refused`, `grant_refused`, `challenge`, `signed_out`, `rate_limited`) set `held_at` and emit `channel_failing` or `channel_silent` notices when `channels.<name>` is enabled.
+- `lina-core keep channels pass|failed <channel> <node> <at> <messages|code>` and `held|lift <channel> <node>`: records poll health. Refusal codes (`sign_in_refused`, `grant_refused`, `challenge`, `signed_out`, `rate_limited`) and `credential_missing` set `held_at` and emit `channel_failing` or `channel_silent` notices when `channels.<name>` is enabled. See [refused sign-ins](#refused-sign-ins) for the ones that also alert.
 - `POST /api/lina/channels/intake` (owner device, `X-Lina-Token`): HTTP intake used by LINA Helper on the owner's Mac. Stores new messages idempotently through the same owner-store batch path as `lina-core keep channels` (deduplicating identical messages handed in from multiple Macs by `(room_id, key)`), updates identity-linking proposals, and records every pass in `memory.channel_passes` -- including empty (`0`-message) passes and failed passes (`key_mismatch`, `grant_refused`, `store_missing`, `store_unreadable`).
+
+## Refused sign-ins
+
+When an account refuses the sign-in (`sign_in_refused`, `signed_out`) and the channel had a good pass on that node before, its notice also gets one [`risk` alert](goals.md#outgoing-notifications-and-pacing), written with it. The last good pass names the failure: lifting the hold and being refused again adds a notice and no second alert. The alert closes at the next good pass after the failure. Lifting the hold alone does not close it.
+
+The core's readers record `credential_missing` when secrets are off, or the vault item or its field is missing or unusable. No account refused anything then, so the channel is held and there is no alert. The other refusal codes stay ordinary notices too.
 
 ## LINA Helper readers on macOS
 
@@ -51,7 +57,7 @@ Each reader runs only when both switched on in `settings.channels.<name>` (`true
 
 ### Read-only call sets and pass reporting
 
-Each reader has its own module, allows only HTTP `GET`, skips `left_out` rooms, and makes at most 50 calls per pass. Calendar uses a sync token. Message readers resume from stored messages and reader state. Non-secret pagination and room-traversal continuation state is carried across passes (`channel-readers-state.json` under the core home) so hitting the per-pass call cap never skips older mail or Slack pages or starves later rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted.
+Each reader has its own module, allows only HTTP `GET`, skips `left_out` rooms, and makes at most 50 calls per pass. Calendar uses a sync token. Message readers resume from stored messages and reader state. Non-secret pagination and room-traversal continuation state is carried across passes (`channel-readers-state.json` under the core home) so hitting the per-pass call cap never skips older mail or Slack pages or starves later rooms. Passes are recorded in `memory.channel_passes` under node `core`. A revoked grant (`401`, `403`, `429`, or Slack auth/scope errors) records a refusal code (`sign_in_refused`, `grant_refused`, `rate_limited`), sets `held_at`, and stops further passes until lifted. So does a credential the vault does not hold (`credential_missing`).
 
 - **Discord (`readers/discord.rs`):** bot token (`Authorization: Bot`), server text and announcement channels only (no direct messages), rooms owned by `channel_readers.discord.account`. Allowed calls: `GET /users/@me/guilds`, `GET /guilds/{guild_id}/channels`, `GET /channels/{channel_id}/messages`.
 - **Mail (`readers/mail.rs`):** account read-only OAuth token (`Authorization: Bearer`), inbox and sent with `nextPageToken` pagination, skipping `shared_mailboxes`, keeping attachments as `{name, kind}` only. Allowed calls: `GET /gmail/v1/users/me/profile`, `GET /gmail/v1/users/me/messages`, `GET /gmail/v1/users/me/messages/{id}`.

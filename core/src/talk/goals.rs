@@ -24,7 +24,8 @@ pub(crate) use super::{
     Carried, Kind, Mode, NoticeOwed, Opener, Reference, Said, Turn, agent, app_conversation,
     carried, insert_carried, insert_message, insert_note, last_limited, last_past_limits,
     notice_say, notices_owed, owner_words, pending_owner_references, queue, queue_turn,
-    queue_turn_with_model, required_agent, set_prompt_rules, stalls_quoted, uid, words,
+    queue_turn_with_model, refusals_over, required_agent, set_prompt_rules, stalls_quoted, uid,
+    words,
 };
 
 const CREATE_GOAL_CONVERSATION: &str = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt, prompt_rules) VALUES ($1, $2, 'goal', $3, $4)";

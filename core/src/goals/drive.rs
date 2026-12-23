@@ -863,6 +863,7 @@ pub(crate) async fn pass(
     show_held(store, now).await;
     went.extend(enter_due_checks(store, now).await);
     crate::memory::channel_notice::channel_notices(store, now).await;
+    shared_or(store, async |tx| talk::refusals_over(tx).await).await;
     super::proposals::open_pending_logged(store).await;
     let selected = store
         .shared(async |tx| {

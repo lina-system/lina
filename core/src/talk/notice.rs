@@ -1,9 +1,11 @@
 //! Notices: one-line agent notifications to the person (never a to-do or card, never touching a goal).
 
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
+use crate::memory::channel_notice::{failed_sources, failing_sentence, refused_sign_in};
 use crate::outgoing::{self, NewOutgoing, NewRisk, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::derived_id;
@@ -67,6 +69,10 @@ const READ_THROUGH: &str = "UPDATE talk.notices AS notice SET read_at = now()
       AND notice.at <= (SELECT cursor.at FROM talk.notices AS cursor WHERE cursor.notice_id = $1)
     RETURNING notice.notice_id::text";
 const KNOWN: &str = "SELECT FROM talk.notices WHERE notice_id = $1";
+/// The notices of refused channels whose alert is still open.
+const REFUSALS_ALERTING: &str = "SELECT n.notice_id, n.data ->> 'channel', n.data ->> 'machine'
+    FROM talk.notices n JOIN public.outgoing o ON o.item_kind = 'notice' AND o.item_id = n.notice_id::text
+    WHERE n.kind = 'channel_failing' AND o.kind = 'risk' AND o.resolved_at IS NULL";
 const DESK_SAVED: &str = "UPDATE talk.notices SET read_at = now()
     WHERE kind = 'desk_failing' AND data ->> 'run' = $1 AND read_at IS NULL RETURNING notice_id";
 
@@ -186,6 +192,11 @@ pub async fn notice_add_with_id(
     .await;
     if let Err(OutgoingError::Store(err)) = out {
         return Err(err);
+    }
+    if let Notice::ChannelFailing(data) = notice
+        && refused_sign_in(data)
+    {
+        refusal_alert(transaction, agent, id, data).await?;
     }
     Ok(id)
 }
@@ -319,6 +330,65 @@ pub async fn notice_over(tx: &Transaction<'_>, notice: NoticeId) -> Result<(), S
     lock_exec_event(tx, READ, &[&notice.0], notice.0).await?;
     outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
     Ok(())
+}
+
+/// Alerts to an account that refused a sign-in where one had worked. The last good pass names the failure, so a hold
+/// that is lifted and refused again alerts no second time.
+async fn refusal_alert(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    notice: NoticeId,
+    data: &Value,
+) -> Result<(), StoreError> {
+    let (channel, node) = (&data["channel"], &data["machine"]);
+    let sources = failed_sources(tx).await?;
+    let source = sources
+        .iter()
+        .find(|source| *channel == source.channel && *node == source.node);
+    let Some((source, good_at)) = source.and_then(|s| Some((s, s.good_at?))) else {
+        return Ok(());
+    };
+    let earlier = refusals_alerting(tx).await?;
+    let at = DateTime::<Utc>::from(good_at).timestamp_micros();
+    let key = format!("account_refused:{}:{}:{at}", source.channel, source.node);
+    if notice_alert(tx, agent, notice, &key, &failing_sentence(data, "")).await? {
+        // The account worked between the two failures, though nothing looked at that time.
+        for (notice, channel, node) in earlier {
+            if channel == source.channel && node == source.node {
+                notice_over(tx, notice).await?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Closes the alert of each account that works again. Lifting a hold alone is no recovery.
+pub async fn refusals_over(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let open = refusals_alerting(tx).await?;
+    if open.is_empty() {
+        return Ok(());
+    }
+    let sources = failed_sources(tx).await?;
+    for (notice, channel, node) in open {
+        if sources
+            .iter()
+            .any(|s| s.recovered && s.channel == channel && s.node == node)
+        {
+            notice_over(tx, notice).await?;
+        }
+    }
+    Ok(())
+}
+
+/// Each refused channel whose alert is still open, as its notice, channel and node.
+async fn refusals_alerting(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(NoticeId, String, String)>, StoreError> {
+    let rows = tx.query(REFUSALS_ALERTING, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| (NoticeId(row.get(0)), row.get(1), row.get(2)))
+        .collect())
 }
 
 /// Claims owed notices without an event (`''` and `NULL` read identically); skips goals with queued/running turns.

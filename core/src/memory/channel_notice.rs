@@ -1,10 +1,12 @@
 //! Channel source notices (lina#1876): failing pass and day-long silence.
 
+use std::time::SystemTime;
+
 use chrono::{DateTime, Utc};
 use serde_json::Value;
 
 use crate::goals::cards;
-use crate::store::{self, Store};
+use crate::store::{self, Store, StoreError, Transaction};
 use crate::talk::tool_notice::{affix, day_of, field};
 use crate::talk::{self, Notice};
 use crate::voice::checks::{Language, language};
@@ -14,6 +16,9 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
     Reply with that sentence alone. Say that reading stops until the person lifts the hold when a line says so.";
 
 const DUE: &str = "SELECT kind, data FROM memory.channel_notices_due($1::text::timestamptz)";
+const FAILED: &str = "SELECT channel, node, good_at, recovered FROM memory.channel_refusals()";
+/// The refusals that say an account's sign-in stopped working. A grant, a challenge and a limit say something else.
+const SIGN_IN: &[&str] = &["sign_in_refused", "signed_out"];
 
 /// Writes due channel notices for the person's LINA agent (no-op if unset so nothing is marked told).
 pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
@@ -41,6 +46,34 @@ async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreErro
             Ok(())
         })
         .await
+}
+
+/// A channel source that failed at least once.
+pub(crate) struct FailedSource {
+    pub channel: String,
+    pub node: String,
+    /// Its last good pass, `None` if it never worked.
+    pub good_at: Option<SystemTime>,
+    /// A good pass came after the last failed one.
+    pub recovered: bool,
+}
+
+pub(crate) async fn failed_sources(tx: &Transaction<'_>) -> Result<Vec<FailedSource>, StoreError> {
+    let rows = tx.query(FAILED, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|row| FailedSource {
+            channel: row.get(0),
+            node: row.get(1),
+            good_at: row.get(2),
+            recovered: row.get(3),
+        })
+        .collect())
+}
+
+/// Whether the data of a `channel_failing` notice says that the account refused the sign-in.
+pub(crate) fn refused_sign_in(data: &Value) -> bool {
+    held(data) && SIGN_IN.contains(&field(data, "code"))
 }
 
 fn code_words(data: &Value) -> String {
