@@ -102,9 +102,10 @@ downloads and checks the new release while the server still runs, then:
    `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. A
    whole copy of the old programs, `app/`, `skills/` and `store/` (about 300 MB) goes into `release/` beside it. **If
    the backup or the copy fails, the upgrade stops there**: the old programs and the store are untouched, and a server
-   that was running is started again, also when an earlier run that was killed had stopped it. Only a run killed
-   between replacing the programs and migrating the store leaves it stopped until the upgrade is run again, because the
-   new programs do not fit the old store. A store that is not
+   that was running is started again, also when an earlier run that was killed had stopped it. Only a run
+   that is killed or fails after it began to replace the programs, and before the new release is ready to start, leaves
+   it stopped until the upgrade is run again. If you start and later stop the server yourself after a run was killed, the
+   next run that fails can start it once more. A store that is not
    running cannot be backed up, so the command stops before it stops the server.
 3. Prints where the backup is and the command that restores it.
 4. Replaces the programs with the new ones, applies the store migrations and starts the server. `env` and your data

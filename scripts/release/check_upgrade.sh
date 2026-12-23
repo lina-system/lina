@@ -421,6 +421,7 @@ db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 old "after the restore the finished run printed"
 install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after that restore failed"
 [[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
+[[ ! -e $root/backups/.was-running ]] || fail "an upgrade that finished would start a server that is stopped later"
 grep -q "^Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished" "$tmp/once-more.out" || fail "an upgrade that removes an older backup does not say so before"
 touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"

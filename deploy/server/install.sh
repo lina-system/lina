@@ -220,7 +220,7 @@ way_back() {
         echo "That is the last release whose set-up finished. The one after it, with what was written since: bash $restore"
     fi
     if [[ -n $(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30) ]]; then
-        echo "Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished. Those named above stay at least until the next run."
+        echo "Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished."
     fi
 }
 
