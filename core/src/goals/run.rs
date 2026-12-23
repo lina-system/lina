@@ -1219,11 +1219,16 @@ async fn candidates(
     Ok((candidates, placement))
 }
 
-/// Whether no node is given the task's queued run now. The run can have waited long: for a node, a usage limit or a
+/// Whether the node is not given the task's queued run now. The run can have waited long: for a node, a usage limit or a
 /// drained one. What it needs may be gone.
-pub(crate) async fn held_queued(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
+pub(crate) async fn held_queued(
+    tx: &Transaction<'_>,
+    task: TaskId,
+    machine: MachineId,
+) -> Result<bool, StoreError> {
     Ok(super::drive::task_held(tx, task).await?
         || super::steps::run_held(tx, task).await?
+        || super::access::run_held(tx, task, machine).await?
         || !super::grounds::clear(tx, task, true).await?)
 }
 
@@ -1249,7 +1254,7 @@ pub(crate) async fn claim_queued(
             continue;
         }
         let task = TaskId(candidate.get(1));
-        if held_queued(tx, task).await? {
+        if held_queued(tx, task, machine).await? {
             continue;
         }
         let selected;

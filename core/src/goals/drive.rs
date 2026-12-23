@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Utc};
@@ -399,9 +400,16 @@ const TASK_HELD: &str = "SELECT h.state, h.ended_by, h.answer_source, h.state_at
     FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
     WHERE t.task_id = $1";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
-/// A queued run the plan holds back takes no place, or three of them would keep the goal's independent steps from starting.
-const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1
-    AND (r.state = 'running' OR r.state = 'queued' AND NOT EXISTS (SELECT FROM goals.run_blocks(t.task_id)))";
+/// A queued run that the plan or lost access holds back takes no place, or three of them would keep the goal's
+/// independent steps from starting.
+static LIVE: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1
+        AND (r.state = 'running' OR r.state = 'queued' AND NOT EXISTS (SELECT FROM goals.run_blocks(t.task_id))
+            AND NOT EXISTS (SELECT FROM {} AND s.task_id = t.task_id))",
+        super::access::held()
+    )
+});
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
 pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at,
@@ -414,8 +422,14 @@ pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause,
       AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
           AND NOT goals.went_ahead(w.todo_id)) ORDER BY t.n";
 
-const READY: &str = "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
-    WHERE t.goal_id = $1 AND t.state = 'planned' AND goals.step_ready(t.task_id) ORDER BY t.n";
+static READY: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT t.task_id, t.brief, t.tool FROM goals.tasks t
+        WHERE t.goal_id = $1 AND t.state = 'planned' AND goals.step_ready(t.task_id)
+          AND NOT EXISTS (SELECT FROM {} AND s.task_id = t.task_id) ORDER BY t.n",
+        super::access::held()
+    )
+});
 
 /// Planned tasks whose run was lost and whose next run was held: for the person's words on its vault items
 /// (crate::goals::grounds), on a to-do in its `held_by` the person reopened or was still answering (its
@@ -592,7 +606,7 @@ fn follow_base<'a>(task_brief: &'a str, run_brief: &'a str) -> &'a str {
 }
 
 pub(crate) async fn live(tx: &Transaction<'_>, goal: GoalId) -> Result<i64, StoreError> {
-    Ok(tx.query_one(LIVE, &[&goal.0]).await?.get(0))
+    Ok(tx.query_one(&*LIVE, &[&goal.0]).await?.get(0))
 }
 
 /// The person's time zone from their LINA agent (read under its RLS scope), or UTC.
@@ -1178,7 +1192,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
             .await?,
         );
     }
-    for r in tx.query(READY, &[&goal.id.0]).await? {
+    for r in tx.query(&*READY, &[&goal.id.0]).await? {
         had_task_work = true;
         if live >= ceiling {
             break;
@@ -1200,7 +1214,7 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
         );
     }
     if no_wake_shell {
-        if live == 0 {
+        if live == 0 && !super::access::waits_for_person(tx, goal.id).await? {
             settle_no_wake_shell(tx, goal.id).await?;
         }
         return Ok(Driven::None);
@@ -1208,9 +1222,17 @@ async fn drive(tx: &Transaction<'_>, goal: &Goal, home: &Path) -> Result<Driven,
     let stand = goals::stand(tx, goal.id)
         .await?
         .ok_or(StoreError::MissingGoalReading(goal.id.0))?;
+    if matches!(stand.reading, Reading::Running | Reading::Stuck)
+        && super::access::waits_for_person(tx, goal.id).await?
+    {
+        return Ok(Driven::None);
+    }
     match stand.reading {
         Reading::Running if !pending && goals::goal_wake(tx, goal.id).await? => {
-            let turn = session::admit_wake(tx, goal, &row, &stand.detail.join("; ")).await?;
+            let mut detail = stand.detail;
+            let waiting = super::access::waiting(tx, &[goal.id.0]).await?;
+            waiting.tell(goal.id.0, &mut detail);
+            let turn = session::admit_wake(tx, goal, &row, &detail.join("; ")).await?;
             tx.execute(WAKE_TURN, &[&goal.id.0, &turn.id]).await?;
             Ok(Driven::Turn(turn))
         }

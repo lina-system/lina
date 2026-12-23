@@ -1,5 +1,6 @@
 //! A goal as a multi-step run (lina#675): what holds, skips and starts a step, at the store.
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use lina_core::goals::{
@@ -10,6 +11,7 @@ use lina_core::goals::{
 use lina_core::nodes::{self, MachineId};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 use crate::support::Database;
 use crate::{db_init, new_task, open_goal, plan, store};
@@ -54,12 +56,47 @@ impl Steps {
     }
 
     async fn queue(&self, task: TaskId, started_by: StartedBy) -> Option<RunId> {
+        self.queue_on("codex", task, started_by).await
+    }
+
+    async fn queue_on(&self, tool: &str, task: TaskId, started_by: StartedBy) -> Option<RunId> {
         let new = NewRun {
             brief: "go",
             started_by,
-            tool: Some("codex"),
+            tool: Some(tool),
         };
         sh! { &self.s, |tx| goals::run_queue(tx, task, new).await }
+    }
+
+    /// Ends a claimed run on a cause the core knows as lost access.
+    async fn lose_access(&self, run: &Claimed, cause: &str) {
+        let end = End {
+            cause,
+            exit_code: Some(1),
+            result: None,
+            head: None,
+        };
+        sh! { &self.s, |tx| {
+            ok! { goals::run_end(tx, run.run, run.claim, end).await? };
+            ok! { goals::run_check(tx, run.run, Check::Unverified(cause)).await? };
+            Ok(())
+        } };
+    }
+
+    async fn card(&self) -> Value {
+        let card = sh! { &self.s, |tx| goals::item(tx, self.goal.0, LEASE).await }.unwrap();
+        serde_json::to_value(card).unwrap()
+    }
+
+    /// The steps the goal's card names as held, with the reason, by title.
+    async fn card_held(&self) -> BTreeMap<String, String> {
+        let card = self.card().await;
+        let waits = card["goal"]["waits"].as_array().unwrap().iter();
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        waits
+            .filter(|w| w["kind"] == "held")
+            .map(|w| (text(&w["task"]), text(&w["why"])))
+            .collect()
     }
 
     async fn claim(&self, run: RunId) -> Claimed {
@@ -599,6 +636,158 @@ async fn a_retry_someone_asked_for_is_given_out_whatever_its_inputs_become_while
     eq! { g.waits("held").await, [] };
     g.claim(retried).await;
     eq! { g.inputs(retried).await, [("notes.md".to_owned(), 2, second)] };
+}
+
+#[tokio::test]
+async fn lost_access_holds_the_queued_runs_that_need_it_until_the_failed_step_ends_another_way() {
+    // No owner request is linked to this goal, so before the rule such a failure held none of its steps.
+    let g = Steps::new("steps_access").await;
+    let code = |title: &str| NewTask {
+        kind: goals::TaskKind::Code {
+            repo: "https://git.example.com/shop.git".into(),
+            base: None,
+        },
+        ..new_task(title, &[])
+    };
+    let tasks = [
+        new_task("Same tool", &[]),
+        new_task("Same item", &[]),
+        code("Same repository"),
+        new_task("Independent", &[]),
+        code("Sign in"),
+        code("Open"),
+        new_task("Start", &[]),
+        new_task("Asked for", &[]),
+    ];
+    let steps = plan(&g.s, g.goal, &tasks).await;
+    let failing = &steps[4..7];
+    let causes = [
+        "authentication",
+        "permission denied",
+        "executable not found",
+    ];
+    let lines = [
+        "The worker needs authentication. Sign in before trying again.",
+        "The worker did not have the required permission.",
+        "The worker could not find a required program.",
+    ];
+    let needs = [
+        ("Same tool", "the tool codex", [true, false, true]),
+        // It names no tool and never ran, so the plan would start it now.
+        ("Asked for", "the tool codex", [true, false, true]),
+        ("Same item", "the vault item \"mail\"", [true, true, false]),
+        (
+            "Same repository",
+            "the same repository",
+            [true, true, false],
+        ),
+    ];
+    let mut running = Vec::new();
+    for step in failing {
+        let run = g.queue(*step, StartedBy::Plan).await.unwrap();
+        running.push(g.claim(run).await);
+    }
+    let same_tool = g.queue(steps[0], StartedBy::Plan).await.unwrap();
+    for other in &steps[1..4] {
+        let queued = g.queue_on("claude", *other, StartedBy::Plan).await;
+        ok! { queued.is_some() };
+    }
+    // Named only now, since a step that names an item is queued on the person's words alone.
+    let item = json!([{"item": "mail", "field": "password", "env": "MAIL_PASSWORD"}]);
+    let named: Vec<Uuid> = [&steps[1..2], failing]
+        .concat()
+        .iter()
+        .map(|t| t.0)
+        .collect();
+    ex! { &g.s, "UPDATE goals.tasks SET secrets = $2 WHERE task_id = ANY ($1)", named, item };
+    // A removed step that work had started with stays on the card.
+    let mut removed = BTreeMap::new();
+    for (i, (run, cause)) in running.iter().zip(causes).enumerate() {
+        g.lose_access(run, cause).await;
+        let title = &tasks[4 + i].title;
+        let mut held: BTreeMap<String, String> = needs
+            .iter()
+            .filter(|(_, _, by)| by[i])
+            .map(|(step, what, _)| {
+                let why = format!(
+                    "it needs {what}, which failed for \"{title}\": {}",
+                    lines[i]
+                );
+                ((*step).to_owned(), why)
+            })
+            .collect();
+        held.insert(title.clone(), format!("its last run failed: {}", lines[i]));
+        held.extend(removed.clone());
+        eq! { g.card_held().await, held, "{cause}" };
+        if i < 2 {
+            g.drop(failing[i], "another way").await;
+            let why = "it was removed from the plan: another way";
+            removed.insert(title.clone(), why.to_owned());
+            let gone = g.card_held().await;
+            ok! { needs.iter().all(|(step, ..)| !gone.contains_key(*step)), "{gone:?}" };
+        }
+    }
+
+    // The run someone asked for is given out, and so is the retry of the failed step, before the older held run.
+    ok! { g.nothing_to_claim().await };
+    let asked = g.queue(steps[7], StartedBy::Agent).await.unwrap();
+    g.claim(asked).await;
+    ex! { &g.s, "UPDATE goals.tasks SET secrets = '[]' WHERE task_id = $1", failing[2].0 };
+    let retry = NewRun {
+        brief: "use the other program",
+        started_by: StartedBy::Agent,
+        tool: Some("codex"),
+    };
+    let retry = sh! { &g.s, |tx| {
+        let failed: Uuid = tx.query_one("SELECT run_id FROM goals.runs WHERE task_id = $1", &[&failing[2].0]).await?.get(0);
+        ok! { goals::run_verdict(tx, RunId(failed), &AgentId::new("alpha"), Verdict::Rejected, "again").await? };
+        goals::run_queue(tx, failing[2], retry).await
+    } };
+    let retried = g.claim(retry.expect("the retry is queued")).await;
+    ok! { g.nothing_to_claim().await, "the retry has not ended" };
+    g.prove(&retried, 1, None).await;
+    eq! { g.card_held().await, removed };
+    g.claim(same_tool).await;
+}
+
+#[tokio::test]
+async fn a_program_missing_on_one_node_leaves_the_step_to_another_node_that_offers_the_tool() {
+    let g = Steps::new("steps_missing_program").await;
+    // One title ends as the other does.
+    let titles = ["Start", "Vendors: Next", "Next"];
+    let tasks = titles.map(|title| new_task(title, &[]));
+    let steps = plan(&g.s, g.goal, &tasks).await;
+    let failed = g.queue(steps[0], StartedBy::Plan).await.unwrap();
+    let failed = g.claim(failed).await;
+    let other_tool = g.queue_on("claude", steps[1], StartedBy::Plan).await;
+    ok! { other_tool.is_some() };
+    let next = g.queue(steps[2], StartedBy::Plan).await.unwrap();
+    g.lose_access(&failed, "executable not found").await;
+    ok! { g.card_held().await.contains_key("Next"), "no other node offers the tool" };
+    // With no verdict open, `detail` lists what the goal waits for, and says held where the run is still queued.
+    let agent = AgentId::new("alpha");
+    let rejected = sh! { &g.s, |tx| goals::run_verdict(tx, failed.run, &agent, Verdict::Rejected, "look elsewhere").await };
+    ok! { rejected };
+    let line = "The worker could not find a required program.";
+    let next_held =
+        format!("held: Next: it needs the tool codex, which failed for \"Start\": {line}");
+    let start_held = format!("held: Start: its last run failed: {line}");
+    eq! { g.card().await["detail"], json!(["queued: Vendors: Next", start_held, next_held]) };
+
+    let facts: nodes::Facts = serde_json::from_value(json!({"os": "linux", "arch": "x86_64",
+        "cpus": 8, "memory": 16_000, "slots": 1, "steady": true, "fast_link": true}))
+    .unwrap();
+    let tools = ["codex".to_owned()];
+    let other = sh! { &g.s, |tx| {
+        nodes::machine_invite(tx, "spare", &AgentId::new("alpha"), "spare", LEASE).await?;
+        let id = nodes::machine_join(tx, "spare", "synthetic-token-spare").await?.unwrap();
+        nodes::machine_seen(tx, id, &tools, &facts).await?;
+        Ok(id)
+    } };
+    eq! { g.card_held().await.into_keys().collect::<Vec<_>>(), ["Start"] };
+    ok! { g.nothing_to_claim().await, "the program is missing on this node" };
+    let given = sh! { &g.s, |tx| goals::run_claim(tx, other, &tools, &[], LEASE).await };
+    eq! { given.map(|c| c.run), Some(next) };
 }
 
 #[tokio::test]

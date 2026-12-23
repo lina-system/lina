@@ -5,7 +5,10 @@ use std::path::PathBuf;
 
 use crate::common::*;
 use lina_core::goals::run_after::AfterFile;
-use lina_core::goals::{Output, OutputType, PlannedKind, RunWhen, TaskNeeds};
+use lina_core::goals::{
+    BlockerKind, NewOwnerRequest, Output, OutputType, PlannedKind, RunWhen, TaskNeeds, ledger,
+};
+use reqwest::StatusCode;
 
 const NOTES: &str =
     "result: done\nstands: The notes are written.\nnext: Read them.\nartifacts: notes.md\n";
@@ -408,6 +411,108 @@ async fn a_waiting_step_reads_the_file_recorded_before_two_restarts_and_a_retry_
         (second.run.0, sha256_hex(b"the second list")),
     ];
     assert_eq!(evidence, given);
+}
+
+#[tokio::test]
+async fn a_failed_model_sign_in_holds_the_other_engine_steps_while_independent_steps_finish() {
+    let engine_step = |title: &str| NewTask {
+        tool: Some("lina-engine".into()),
+        ..step(title, &[])
+    };
+    let tasks = [
+        engine_step("Write report"),
+        step("Collect", &[]),
+        step("Count", &[2]),
+    ];
+    // Only the person's words and the resume at the end wake the session.
+    let later = (0..4).map(|_| ("goal", text("The report is tried again later.")));
+    let mut replies: Vec<_> = later.collect();
+    replies.extend([
+        ("app", call("work_list", json!({}))),
+        ("app", text("Listed.")),
+    ]);
+    let g = Steps::start("steps_sign_in", &tasks, replies).await;
+    let request = shared(&g.s, async |tx| {
+        let new = NewOwnerRequest {
+            request_key: "steps-sign-in",
+            agent: &alpha(),
+            intake_decision_id: None,
+            conversation_id: Some(g.conv),
+            turn_id: None,
+            owner_message_id: None,
+            summary: "Tell the vendors",
+            next_action: "follow the goal",
+        };
+        let request = ledger::record_owner_request(tx, new).await?.ledger_id;
+        ledger::link_goal(tx, request, g.goal, None).await?;
+        Ok(request)
+    })
+    .await;
+    let [report, collect, count] = g.tasks[..] else {
+        unreachable!()
+    };
+    let engine = Runner::engine(g.core(), &g.token);
+    let failed = engine.take().await;
+    assert_eq!(failed.task, report);
+    let refused = json!({"cause": "authentication", "exit_code": 1, "result": null, "head": null});
+    assert_eq!(engine.end(&failed, refused).await, StatusCode::NO_CONTENT);
+    until("the request is not blocked", async || {
+        let read = async |tx: &Transaction<'_>| ledger::get_owner_request(tx, request).await;
+        let entry = shared(&g.s, read).await.unwrap();
+        entry.blocker_kind == Some(BlockerKind::Authentication)
+    })
+    .await;
+
+    let check = g.add(&[engine_step("Check figures")]).await[0];
+    g.finish(collect, b"the vendors").await;
+    until(
+        "lost access in one step stopped an independent one",
+        async || runs(&g.s, count).await.len() == 1,
+    )
+    .await;
+    g.finish(count, b"12 vendors").await;
+    let line = "The worker needs authentication. Sign in before trying again.";
+    let lost = format!("it needs the tool lina-engine, which failed for \"Write report\": {line}");
+    let mut held = g.waits("held").await;
+    held.sort();
+    let failed = format!("its last run failed: {line}");
+    assert_eq!(
+        held,
+        [wait("Check figures", &lost), wait("Write report", &failed)]
+    );
+    let detail = [
+        "verify: Write report".to_owned(),
+        format!("held: Write report: {failed}"),
+        format!("held: Check figures: {lost}"),
+    ];
+    let card = item(g.core(), g.goal.0).await;
+    assert_eq!(card["detail"], json!(detail), "waits and detail agree");
+    assert!(runs(&g.s, check).await.is_empty(), "it needs the sign-in");
+    assert!(
+        g.magpie.requests().is_empty(),
+        "only the person can sign in"
+    );
+
+    // The agent reads the same reason in its note of changed goals, in work_list and in the goal's digest.
+    talk(g.core(), "Show my work").await;
+    let app = asked(&g.magpie, "app");
+    let note = joined(&app[0]);
+    assert!(note.contains(&detail.join("; ")), "{note}");
+    let listed = tool_results(&app[1])[0]["goals"][0].to_string();
+    let cut = "held: Write report: its last run failed: The worker needs authentication.";
+    assert!(listed.contains(cut), "{listed}");
+    talk_item(g.core(), g.goal.0, "How is it going?").await;
+    let digest = digest(&g.magpie, 0);
+    let stand = format!("Stand: running\n- {}", detail.join("\n- "));
+    assert!(digest.contains(&stand), "{digest}");
+
+    shared(&g.s, async |tx| {
+        assert!(goals::goal_stop(tx, g.goal, "signing in").await?);
+        assert!(goals::goal_resume(tx, g.goal).await?);
+        Ok(())
+    })
+    .await;
+    assert_eq!(engine.take().await.task, check);
 }
 
 #[tokio::test]
