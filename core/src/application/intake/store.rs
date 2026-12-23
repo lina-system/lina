@@ -249,38 +249,23 @@ pub(crate) async fn find_agent_decision_context(
     Ok(row.map(|r| (r.get(0), r.get(1), r.get(2), r.get(3))))
 }
 
+/// Ends the deferred part of a decision, once. `note` is added to its reason and to the timeline line that ends in it.
 pub(crate) async fn complete_cross_agent(
     tx: &Transaction<'_>,
     decision_id: Uuid,
     linked_goal_id: Option<Uuid>,
+    note: &str,
 ) -> Result<(), StoreError> {
     tx.execute(
         "UPDATE public.intake_decisions
          SET linked_goal_id = coalesce($2, linked_goal_id),
+             reason = reason || $3, timeline_line = timeline_line || $3,
              pending_cross_agent = NULL
-         WHERE decision_id = $1",
-        &[&decision_id, &linked_goal_id],
+         WHERE decision_id = $1 AND pending_cross_agent IS NOT NULL",
+        &[&decision_id, &linked_goal_id, &note],
     )
     .await?;
     Ok(())
-}
-
-pub(crate) async fn find_prep_goal(
-    tx: &Transaction<'_>,
-    agent: &AgentId,
-    title: &str,
-    direction: &str,
-) -> Result<Option<Uuid>, StoreError> {
-    let agent_str = agent.as_str();
-    let row = tx
-        .query_opt(
-            "SELECT goal_id FROM goals.goals
-             WHERE agent = $1 AND title = $2 AND direction = $3
-             ORDER BY goal_id DESC LIMIT 1",
-            &[&agent_str, &title, &direction],
-        )
-        .await?;
-    Ok(row.map(|r| r.get(0)))
 }
 
 pub(crate) async fn turn_exists(tx: &Transaction<'_>, turn_id: Uuid) -> Result<bool, StoreError> {

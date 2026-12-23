@@ -367,15 +367,17 @@ async fn apply_plan_change(
                 )
                 .await?
         {
+            let old = TaskId(old_row.get(0));
             super::ledger::sync_replacement_for_task(
                 transaction,
                 goal,
-                TaskId(old_row.get(0)),
+                old,
                 id,
                 &task.purpose,
                 needs.instruction,
             )
             .await?;
+            super::prepare::hand_over(transaction, old, id).await?;
         }
         emit(transaction, Kind::Task, id.0, Some(goal.0)).await?;
         added.push(id);

@@ -12,8 +12,8 @@ use super::acts::{
     prior_receipts,
 };
 use super::{
-    Claim, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, drive, run_refused, todo_approval,
-    todo_open,
+    Claim, GoalId, NewTodo, OpenedBy, RunId, TaskId, TodoId, drive, prepare, run_refused,
+    todo_approval, todo_open,
 };
 use crate::permissions::ask::todo::{APPROVE, REJECT};
 use crate::permissions::outward::{self, Card, Kind};
@@ -100,6 +100,9 @@ pub(crate) async fn blocked_send(
 ) -> Result<(crate::nodes::outbound::Answer, &'static str), StoreError> {
     let holder = Holder::load(tx, run, claim).await?;
     let decision = crate::permissions::send::decide(tx, &holder.agent, run.0, host, size).await?;
+    if prepare::only_prepares(tx, holder.goal).await? {
+        return Ok(decision);
+    }
     let once = format!("blocked-send:{}:{}:{host}", run.0, claim.0);
     let what = format!(
         "Task {} could not send to {host}. How should it proceed?",
@@ -160,6 +163,20 @@ async fn ask(
     // act_begin found the run under this claim and holds the lock, so its row is there.
     let holder = Holder::load(tx, run, claim).await?;
     let card = Card::new(run.0, claim.0, holder.n, act.kind, key, act.content);
+    if prepare::only_prepares(tx, holder.goal).await? {
+        store::within(tx, &holder.agent, async || {
+            crate::permissions::decision::refused(
+                tx,
+                &holder.agent,
+                holder.conversation,
+                &card.what,
+                prepare::REFUSED,
+            )
+            .await
+        })
+        .await?;
+        return Ok(Standing::Refused(prepare::REFUSED));
+    }
     let again = asked_again(tx, holder.task, key).await?;
     let receipts = prior_receipts(tx, holder.task, key).await?;
     let checkout = matches!(act.kind.as_str(), "order_place" | "payment");

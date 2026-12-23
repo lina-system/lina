@@ -1275,6 +1275,8 @@ components:
               domain: {type: string}
               agent: {type: string}
               keywords: {type: array, items: {type: string}}
+        # How many to-dos of received requests start a preparation in one of the person's days, 5 when unset (lina#1596).
+        daily_preparations: {type: integer, minimum: 0}
         model_enabled: {type: boolean}
         model: {type: string}
         reasoning_effort: {type: string, enum: [none, minimal, low, medium, high, xhigh, max]}

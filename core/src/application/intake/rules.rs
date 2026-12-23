@@ -14,6 +14,7 @@ use crate::quoted::{self, Quoted};
 
 pub const DEFAULT_OWNER_TODO_AGENT: &str = "operations";
 pub const DEFAULT_WORK_KIT: &str = "default";
+pub const DEFAULT_DAILY_PREPARATIONS: i64 = 5;
 
 /// Where an incoming item entered the receiving place.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -318,6 +319,9 @@ pub struct IntakeConfig {
     pub kit_rules: Vec<KitRule>,
     #[serde(default = "default_todo_domain_rules")]
     pub todo_domain_rules: Vec<TodoDomainRule>,
+    /// How many owner to-dos start a preparation in one of the person's days (lina#1596).
+    #[serde(default = "default_daily_preparations")]
+    pub daily_preparations: i64,
     #[serde(default)]
     pub model_enabled: bool,
     #[serde(default)]
@@ -332,6 +336,10 @@ fn default_accept_modes() -> BTreeMap<String, AcceptMode> {
     map.insert("agent".to_owned(), AcceptMode::Auto);
     map.insert("outside".to_owned(), AcceptMode::Observe);
     map
+}
+
+fn default_daily_preparations() -> i64 {
+    DEFAULT_DAILY_PREPARATIONS
 }
 
 fn default_effort() -> String {
@@ -409,6 +417,7 @@ impl Default for IntakeConfig {
             outside_rules: Vec::new(),
             kit_rules: Vec::new(),
             todo_domain_rules: default_todo_domain_rules(),
+            daily_preparations: DEFAULT_DAILY_PREPARATIONS,
             model_enabled: false,
             model: None,
             reasoning_effort: default_effort(),

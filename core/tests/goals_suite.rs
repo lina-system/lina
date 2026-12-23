@@ -90,6 +90,8 @@ mod node_invite;
 mod outgoing;
 #[path = "goals_suite/pairing.rs"]
 mod pairing;
+#[path = "goals_suite/prepare.rs"]
+mod prepare;
 #[path = "goals_suite/progress.rs"]
 mod progress;
 #[path = "goals_suite/push.rs"]

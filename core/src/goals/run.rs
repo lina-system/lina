@@ -843,6 +843,7 @@ async fn finish_run(tx: &Transaction<'_>, run: RunId, m: Move<'_>) -> Result<boo
     }
     if matches!(entered.state, State::Proven | State::Accepted) {
         super::ledger::sync_request_evidence_for_run(tx, run).await?;
+        super::prepare::record_result(tx, run).await?;
         let goal_id: Uuid = tx
             .query_one(
                 "SELECT goal_id FROM goals.tasks WHERE task_id = $1",
