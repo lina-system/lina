@@ -54,11 +54,11 @@ REVOKE ALL ON memory.feed_contributions FROM PUBLIC, lina_app;
 GRANT SELECT ON memory.feed_contributions TO lina_app;
 
 -- Text as the support rule compares it: one width, case, quote style and space, without the characters nobody sees: the
--- soft hyphen, Hangul fillers, zero width spaces, joiners and direction marks.
+-- soft hyphen, Hangul fillers, the braille blank, zero width spaces, joiners and direction marks.
 CREATE FUNCTION memory.feed_plain(body text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     SELECT btrim(regexp_replace(translate(lower(normalize(body, NFKC)),
-        E'‘’“”\u00ad\u115f\u1160\u200b\u200c\u200d\u200e\u200f\u2060\ufeff', '''''""'), '\s+', ' ', 'g'));
+        E'‘’“”\u00ad\u115f\u1160\u200b\u200c\u200d\u200e\u200f\u2060\u2800\ufeff', '''''""'), '\s+', ' ', 'g'));
 $$;
 
 -- The numbers, dates and times of *body*. A day of a month is ~month-day~ and its month ~month-0~, whether it is written
@@ -92,6 +92,10 @@ DECLARE
     no_measure constant text := '(?![ \t]*(?:[%‰°$€£₩a-z]|퍼센트|킬로)|[만억배점도원명개시])';
     -- ~1-0-2027<12~ is the year of a last day in January after a first day in December: not 2027.
     date_range constant text := '\1.\3.\4 ~ ~\5-\6~ ~\5-0~ ~\5-0-\1<\3~ ';
+    -- A year after a date, not a count: "5 March 2027", but not "March 5, 1500 seats" or "3월 5일 2000명".
+    a_year constant text := '((?:19|20)\d{2})(?![\da-z%‰°€£₩]|(?!년|에|부터|까지|의|은)[가-힣]'
+        || '|[ \t]*(?:(?:[명원석개장]|여)(?:[을이은에의만씩]|까지|으로)?(?![가-힣])'
+        || '|(?:people|won|percent)\M|(?!(?:is|was|has|as|this|its)\M)[a-z]+s\M))';
     t text := lower(normalize(body, NFKC));
     dated text;
 BEGIN
@@ -141,7 +145,7 @@ BEGIN
         t := regexp_replace(t, '\m' || months[i] || '\M\.?\s+0?(\d{1,2})(?!\d|:\d)', dated, 'g');
         t := regexp_replace(t, '\m' || months[i] || '\M\.?,?\s+(\d{4})(?!\d)', ' ~' || i || '-0~ \1 ', 'g');
     END LOOP;
-    t := regexp_replace(t, '~(\d+)-0~\s*,?\s*(\d{4})(?!\d)', '~\1-0~ \2 ~\1-0-\2~', 'g');
+    t := regexp_replace(t, '~(\d+)-0~\s*,?\s*' || a_year, '~\1-0~ \2 ~\1-0-\2~', 'g');
     t := regexp_replace(t, '(?<!\d)(\d{4})\s*[년年]\s*~(\d+)-0~', '\1 ~\2-0~ ~\2-0-\1~', 'g');
 
     RETURN coalesce((
@@ -288,9 +292,9 @@ DECLARE
     v_at integer;
     v_span bigint;
     v_key text;
-    -- How much of the page beside the passage shows what a number at its edge means.
-    beside constant integer := 40;
-    v_around text[];
+    -- How much of the page after the passage shows what a number at its end means.
+    beyond constant integer := 40;
+    v_beyond text[];
     v_known text[];
     v_said text;
     v_figures text[];
@@ -371,13 +375,13 @@ BEGIN
         END IF;
     END IF;
 
-    -- A day must also be one with the text beside the passage: "March 5 - 20" may be cut from "March 5 - 20% off".
-    v_around := memory.feed_figures(substr(held.body, greatest(v_at - beside, 1),
-                                           least(v_at - 1, beside) + char_length(p_passage) + beside));
+    -- A day must also be one with the text after the passage: "March 5 - 20" may be cut from "March 5 - 20% off". The text
+    -- before it stays out: "Updated March 2" on the line above "March 5" would take the month for its own day.
+    v_beyond := memory.feed_figures(substr(held.body, v_at, char_length(p_passage) + beyond));
     -- "7 pm" also supports a plain "7".
     v_known := ARRAY(
         SELECT k.figure FROM unnest(memory.feed_figures(p_passage)) AS k(figure)
-        WHERE k.figure !~ '^~\d+-[1-9]' OR k.figure = ANY (v_around)
+        WHERE k.figure !~ '^~\d+-[1-9]' OR k.figure = ANY (v_beyond)
     ) || ARRAY(
         SELECT regexp_replace(c.clock, '^0(?=\d)', '')
         FROM regexp_matches(memory.feed_plain(p_passage),

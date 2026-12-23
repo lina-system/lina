@@ -29,12 +29,12 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`), does not start or end inside a number, as "55" does in "55,000" (`passage_cut`), and is not forgotten (`passage_forgotten`).
 5. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
 6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. A heading holds from its own line to the next heading of its level or a higher one. If the passage occurs more than once, the first place under a heading that names the event counts.
-7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`). Where the passage gives that month another year, the day is refused.
+7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`). Where the passage gives that month another year, the day is refused. A year after a date is a number from 1900 to 2099 with no unit or counted thing directly after it, so `3월 5일 1000명` and "5 March. 2000 seats are free" give March no year.
 8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
-A day counts for rules 7 and 8 only if it is also a day when the 40 characters before and after the passage are read with it. So "March 5 - 20", cut from "March 5 - 20% off", gives no March 20.
+A day counts for rules 7 and 8 only if it is also a day when the 40 characters after the passage are read with it. So "March 5 - 20", cut from "March 5 - 20% off", gives no March 20.
 
-The title, event, summary and reason must hold more than blanks and stay within their length (`invalid`). Line breaks, no-break spaces, zero width spaces, word joiners and Hangul fillers count as blanks here.
+The title, event, summary and reason must hold more than blanks and stay within their length (`invalid`). Line breaks, no-break spaces, zero width spaces, word joiners, Hangul fillers and braille blanks count as blanks here.
 
 The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. Both are compared in the form that [replays](#replays-and-removal) use. A page from a read of several addresses in one call can be named only by the address asked for.
 
@@ -53,7 +53,7 @@ A number after a day is the last day of a range only in the forms below. They le
 
 | Written as | Counts as a range |
 | --- | --- |
-| `March 5-7`, `March 5 to 7` | Before the end of the statement, a year, a mark or a word such as "at" or "from". Not in `March 5-20% off`, `March 5-12 artists`, `March 5-10 in stock` or `March 5 to 16 and 17 year olds`. `until` never joins days: `March 5 until 7` may be a time |
+| `March 5-7`, `March 5 to 7` | Before the end of the statement, a year, a mark or a word such as "at" or "from". Not in `March 5-20% off`, `March 5-12 artists`, `March 5-10 in stock` or `March 5 to 16 and 17 year olds`, and so not in `Open March 5-7 in Seoul` either. `until` never joins days: `March 5 until 7` may be a time |
 | `March 5 - 7`, `3월 5일 - 7일` | Only before the end of the statement or a year, and in Korean also before `까지` |
 | `5-7 March`, `5 to 7 March` | Yes, unless a day follows, as in `Ages 8-12 March 5`. `5 - 7 March` does not |
 | `3월 5일~7일` | Yes, unless a word such as `간`, `동안`, `이내`, `이상` or `남음` follows |
@@ -76,10 +76,10 @@ The rule compares figures, dates and quoted names. It does not read meaning, and
 - the number in a range form as its last day, where a counted thing follows in a way the rule does not know: `March 5-12 2000 seats`, `March 5 - 12` with "artists" on the next line, `3월 5일 ~ 14일 무료 체험`;
 - a number or time other than a day in a passage that stops before the words that give it its meaning, such as "오후 7시" from "오후 7시 반";
 - a number written as a word, and a name without quotation marks;
-- a year in `event_on` that the page names for something else;
+- a year in `event_on` that the page names for something else, also where the passage gives the day another year directly before a word that looks like a counted thing: "the fair of 5 March 2026 starts at 7";
 - a page on a public address that is itself wrong, or that is LINA served on the person's own domain.
 
-It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
+It also refuses some true summaries: a day in `event_on` whose passage goes on with a count from 1900 to 2099 in a form the rule does not know, such as "March 5, 2000 free tickets", "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
 
 ## Replays and removal
 
