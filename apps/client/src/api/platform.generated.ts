@@ -376,7 +376,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description List outgoing notifications released by the single dispatcher for channel bridges. */
+        /** @description List outgoing notifications released by the single dispatcher for messenger bridges. */
         get: operations["listReleasedOutgoing"];
         put?: never;
         post?: never;
@@ -491,7 +491,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Read the single do-not-disturb state shared by every notification channel. */
+        /** @description Read the single do-not-disturb state that every notification delivery follows. */
         get: operations["getDnd"];
         /** @description Update the single do-not-disturb state and append one settings event on change. */
         put: operations["putDnd"];
