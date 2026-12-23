@@ -46,7 +46,7 @@ const image = (text: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.
 const PAGES: Record<string, string> = {
   "/slow": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}${SLOW}`,
   "/in-slow": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>${SLOW}`,
-  "/frames-slow": `${STYLE}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-slow" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}${plain(ORDINARY)}`,
+  "/frames-slow": `${STYLE}${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-slow" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
   "/styled": `${STYLE}<style>.s::after{content:"${CARD}"}[data-n]{--n:attr(data-n)}.v::after{content:var(--n)}.b::after{content:"";width:200px;height:30px;background:url("${image(CARD)}")}
     .s::after,.v::after,.b::after{position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style>
     <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}>

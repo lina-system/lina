@@ -81,19 +81,19 @@ async function sessionsOf(page: Page, deadline: Deadline): Promise<{ sessions: C
       throw error;
     }
   };
-  const main = await open(page);
+  // The browser answers these calls, not the page, so a busy frame delays none of them.
+  const sessions = [await open(page)];
   let unread = false;
-  const frames = await Promise.all(
-    page.frames().slice(1).map((frame) =>
-      open(frame).catch((error) => {
-        // A frame in the page's process has no session of its own: the page's document holds it. Any other failure
-        // leaves a frame unread.
-        if (!/does not have a separate CDP session/.test(String(error))) unread = true;
-        return null;
-      }),
-    ),
-  );
-  return { sessions: [main, ...frames.filter((session) => session !== null)], unread };
+  for (const frame of page.frames().slice(1)) {
+    try {
+      sessions.push(await open(frame));
+    } catch (error) {
+      // A frame in the page's process has no session of its own: the page's document holds it. Any other failure
+      // leaves a frame unread.
+      if (!/does not have a separate CDP session/.test(String(error))) unread = true;
+    }
+  }
+  return { sessions, unread };
 }
 
 async function callOn(session: Ask, backendNodeId: number, functionDeclaration: string): Promise<unknown> {
@@ -324,8 +324,9 @@ export async function collect(page: Page, secrets: Secrets, outer: Deadline, ear
     const main = ask(sessions[0]!, deadline);
     const { cssLayoutViewport } = await main.send("Page.getLayoutMetrics");
     const scroll = { x: cssLayoutViewport.pageX, y: cssLayoutViewport.pageY };
-    // The target of a frame has the frame's id. The browser answers this, not the frame, so a busy one delays no other.
-    const byFrame = new Map(await Promise.all(sessions.slice(1).map(async (session) => [(await ask(session, deadline).send("Target.getTargetInfo")).targetInfo.targetId, session] as const)));
+    // The target of a frame has the frame's id. The browser answers this too.
+    const byFrame = new Map<string, CDPSession>();
+    for (const session of sessions.slice(1)) byFrame.set((await ask(session, deadline).send("Target.getTargetInfo")).targetInfo.targetId, session);
     const unread = new Set(earlier?.unread);
     /** The frames whose documents this reading has not. */
     const missed: string[] = [];
@@ -338,6 +339,7 @@ export async function collect(page: Page, secrets: Secrets, outer: Deadline, ear
       const sensitive = [...fields.values()].filter(isSensitive);
       const typed = [...sensitive.flatMap((field) => [field.value, field.shown]), ...joinedParts(sensitive.map((field) => field.value))];
       const doc: Doc = { session, ask, nodes, fields, typed, place, frame, whole: [] };
+      // Side by side: one after another, a slow frame would use up the time of those after it.
       return [doc, ...(await Promise.all(nodes.filter(ownsFrame).map((node) => readFrame(doc, node)))).flat()];
     };
     const readFrame = async (owner: Doc, node: DomNode): Promise<Doc[]> => {
