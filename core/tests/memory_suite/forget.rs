@@ -2766,11 +2766,12 @@ async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
     let source: i64 = q1!(
         c,
         "INSERT INTO memory.sources(agent_id,turn_id,message_id,kind,origin,sha256,bytes,body)
-         SELECT 'a',$1,message_id,'file','notes',content_sha256,6,content FROM talk.messages WHERE uid='goal'
+         SELECT 'a',$1,message_id,'file','notes',encode(sha256(convert_to(content,'UTF8')),'hex'),6,content
+         FROM talk.messages WHERE uid='goal'
          RETURNING source_id",
         id
     );
-    let ordering = open_conv(&c, "a", "app").await;
+    let ordering = open_conv(&c, "a", "goal").await;
     let targets = [TargetRef::Message("said".into()), TargetRef::Source(source)];
     for (target, held) in targets.iter().zip([
         format!("SELECT FROM talk.conversations WHERE conversation_id='{app}' FOR UPDATE"),
