@@ -10,6 +10,7 @@ use base64::engine::general_purpose::STANDARD;
 use futures_util::stream;
 use lina_core::artifacts;
 use lina_core::goals::contract::activity::Line;
+use lina_core::goals::contract::browser::Closing;
 use lina_core::goals::contract::check::{Request, Submission};
 use lina_core::large_files::{POINTER_LIMIT, Sha256, transfer_address};
 use lina_core::nodes::{Facts, Failure};
@@ -65,6 +66,9 @@ pub struct Answer {
     pub notes: Vec<Noted>,
     #[serde(default)]
     pub probe: Option<Probe>,
+    /// Profile generations whose run is over, asked again on every poll until this node says each is closed.
+    #[serde(default)]
+    pub close_profiles: Vec<Closing>,
 }
 
 /// A harmless, deterministic check the owner asked of this node; the core gives each one exactly once.
@@ -116,6 +120,8 @@ pub struct Given {
     #[serde(default)]
     pub activity_usage: BTreeMap<String, u64>,
     pub engine: Option<lina_core::goals::contract::worker::Engine>,
+    /// The signed-in browser profile this claim holds (lina#168).
+    pub browser: Option<lina_core::goals::contract::browser::Lease>,
     pub run: Uuid,
     pub claim: Uuid,
     #[serde(default)]
@@ -470,7 +476,12 @@ impl Core {
             Option<&lina_core::goals::contract::sizing::capacity::Live>,
         ),
         (tools, failing): (&[&str], &[Failing]),
-        (claims, reclaims, exited): (&[Held], &[crate::reclaim::CleanupReport], &[Exited]),
+        (claims, reclaims, exited, closed_profiles): (
+            &[Held],
+            &[crate::reclaim::CleanupReport],
+            &[Exited],
+            &[Closing],
+        ),
     ) -> Result<Answer, CallError> {
         let (free_gpus, live) = capacity;
         let mut body = json!({
@@ -481,6 +492,9 @@ impl Core {
         });
         if !reclaims.is_empty() {
             body["reclaims"] = json!(reclaims);
+        }
+        if !closed_profiles.is_empty() {
+            body["closed_profiles"] = json!(closed_profiles);
         }
         if let Some(live) = live {
             body["live"] = json!(live);

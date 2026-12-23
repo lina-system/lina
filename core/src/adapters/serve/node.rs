@@ -532,6 +532,7 @@ async fn give(
     } else {
         None
     };
+    let browser = browser_profiles::lease(tx, claimed.run, claimed.claim_generation).await?;
     let (brief, rule_receipts, lesson_receipts, requires_proof) = if let Some(script) = shell_script
     {
         (script.to_owned(), Vec::new(), Vec::new(), false)
@@ -581,6 +582,13 @@ async fn give(
                 run_after::path(diff.task, "review.diff"),
                 diff.base,
                 diff.head
+            );
+        }
+        if let Some(lease) = &browser {
+            brief += &format!(
+                "\n\nYour browser tool drives the browser that keeps this account's sign-in on {}. \
+                 Open the site only with it, and never start another browser for it.",
+                lease.sites.join(", ")
             );
         }
         (
@@ -850,7 +858,6 @@ async fn give(
                 None,
             )
         };
-    let browser = browser_profiles::lease(tx, claimed.run, claimed.claim_generation).await?;
     let given = Given {
         browser,
         original_input: goals::resume::hash(claimed.brief.as_bytes()),
