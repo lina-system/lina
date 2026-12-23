@@ -437,6 +437,59 @@ async fn a_selector_that_matched_nothing_is_captured_by_the_first_match() {
 }
 
 #[tokio::test]
+async fn a_forgotten_page_takes_its_descriptions_along() {
+    let db = db_init("impact_described", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let page = milestones::project(&c, false).await;
+    let (waiting, gone, r) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let secret = Input::Matching {
+        project_page_id: page,
+        deliverable: "Secret".into(),
+        kind: "other".into(),
+    };
+    sh!(&s, |tx| {
+        impact::depend(tx, task(waiting), &secret).await?;
+        impact::depend(tx, reminder(r), &Input::Task(waiting)).await?;
+        impact::depend(tx, task(gone), &secret).await?;
+        impact::undepend(tx, task(gone), &secret).await
+    });
+    ex!(c, "DELETE FROM memory.pages WHERE page_id = $1", page);
+    assert_eq!(cnt!(c, "memory.dependencies WHERE selector IS NOT NULL"), 0);
+    let open = sh!(&s, |tx| impact::unsettled(tx).await);
+    let open: BTreeSet<_> = open.into_iter().map(|(who, ..)| who).collect();
+    assert_eq!(open, BTreeSet::from([task(waiting), reminder(r)]));
+    assert_contiguous(&c).await;
+}
+
+#[tokio::test]
+async fn the_shared_scope_is_locked_before_an_agent_that_sorts_first() {
+    let db = db_init("impact_lock_order", &["a"]);
+    let c = owner(&db).await;
+    let writer = owner(&db).await;
+    const LOCK: &str = "SELECT memory.lock_graph_scopes('{}', '{}')";
+    batch!(writer, "SET lina.agent_id = '#a'");
+    batch!(writer, LOCK);
+    let pid: i32 = q1!(writer, "SELECT pg_backend_pid()");
+    batch!(
+        c,
+        "BEGIN; SELECT FROM memory.graph_scopes WHERE agent_id = '*' FOR UPDATE"
+    );
+    let (locked, own) = tokio::join!(writer.batch_execute(LOCK), async {
+        milestones::locking::wait_for_lock(&c, pid).await;
+        let own = c
+            .batch_execute(
+                "SELECT FROM memory.graph_scopes WHERE agent_id = '#a' FOR UPDATE NOWAIT",
+            )
+            .await;
+        batch!(c, "ROLLBACK");
+        own
+    });
+    locked.unwrap();
+    own.expect("a waiting writer holds no scope of its own yet");
+}
+
+#[tokio::test]
 async fn unsettled_captures_outlive_their_link_until_the_applied_revision_settles_them() {
     let db = db_init("impact_unsettled", &["a"]);
     let c = owner(&db).await;

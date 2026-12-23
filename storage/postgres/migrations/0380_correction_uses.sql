@@ -1,15 +1,16 @@
 -- Record which consumer depends on which input, and capture prior uses when a correction or a forget moves a link
 -- (lina#1543).
 -- Rollback: stop writes; restore memory.correct_milestone, memory.support_claim and memory.current_milestone from 0347
--- and memory.forget_unsupported_claims with its trigger from 0325; drop the triggers lose_claims and lose_milestones, the functions
--- added here, then impact_captures, impact_runs, graph_events, dependencies and graph_scopes.
+-- and memory.forget_unsupported_claims with its trigger from 0325; drop the triggers lose_claims, lose_milestones and lose_pages, the
+-- functions added here, then impact_captures, impact_runs, graph_events, dependencies and graph_scopes.
 --
 -- A scope is one agent and one holder (lina#144), so a sequence number reveals nothing about another person's records.
 -- Lock order: source rows, graph_scopes, claims, dependencies, captures. Goals writers take the event lock first. A
 -- forget takes that lock too, after its source rows, so it reaches for the scope only when it commits. A transaction
 -- therefore makes at most one call that locks a page or a line (milestone_for, correct_milestone, support_claim), and
 -- makes it before any other call that takes the scope: waiting for such a row while holding the scope can deadlock
--- with a forget.
+-- with a forget. The same holds for any other function that locks a page or a line, such as set_compiled. A transaction
+-- that calls correct_milestone or support_claim does not take the event lock, before or after.
 
 CREATE TABLE memory.graph_scopes (
     agent_id text NOT NULL,
@@ -48,6 +49,8 @@ CREATE UNIQUE INDEX dependencies_current ON memory.dependencies
 CREATE UNIQUE INDEX dependencies_selector ON memory.dependencies
     (agent_id, holder, selector, consumer_kind, consumer_id, field)
     WHERE ended_seq IS NULL AND selector IS NOT NULL;
+CREATE INDEX dependencies_described_page ON memory.dependencies (((selector->>'page_id')::bigint))
+    WHERE selector IS NOT NULL;
 CREATE INDEX dependencies_consumer ON memory.dependencies (consumer_kind, consumer_id) WHERE ended_seq IS NULL;
 
 CREATE TABLE memory.graph_events (
@@ -108,13 +111,13 @@ DECLARE
     k record;
 BEGIN
     FOR k IN
-        SELECT DISTINCT x.agent COLLATE "C" AS agent, x.holder COLLATE "C" AS holder
+        SELECT DISTINCT x.agent <> '*' AS own, x.agent COLLATE "C" AS agent, x.holder COLLATE "C" AS holder
         FROM (SELECT * FROM unnest($1, $2)
               UNION ALL SELECT '*', h FROM unnest($2) AS h
               UNION ALL VALUES ('*', public.lina_current_person()),
                                (public.lina_current_agent(), public.lina_current_person())) AS x(agent, holder)
         WHERE x.agent <> '' AND x.holder IS NOT NULL
-        ORDER BY 1, 2
+        ORDER BY 1, 2, 3
     LOOP
         INSERT INTO memory.graph_scopes(agent_id, holder) VALUES (k.agent, k.holder) ON CONFLICT DO NOTHING;
         PERFORM 1 FROM memory.graph_scopes s WHERE s.agent_id = k.agent AND s.holder = k.holder FOR NO KEY UPDATE;
@@ -220,13 +223,13 @@ BEGIN
 END $$;
 
 -- On the tables themselves, so that every way of losing a claim is covered: a forgotten line, message, source or
--- span through memory.forget_unsupported_claims, and a forgotten page through its foreign keys. All three triggers
+-- span through memory.forget_unsupported_claims, and a forgotten page through its foreign keys. All these triggers
 -- run at commit, when the transaction has every source row it needs.
 CREATE FUNCTION memory.lose_claims() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     -- A replaced claim has no current consumer. With a deleted page the milestone is already gone, and
-    -- memory.lose_milestones captures the consumers of its description.
+    -- memory.lose_pages captures the consumers of its description.
     PERFORM memory.lose_input('claim', OLD.agent_id, OLD.holder, OLD.claim_id,
         (SELECT memory.milestone_selector(m) FROM memory.milestones m
          WHERE m.milestone_id = OLD.milestone_id AND OLD.replaced_at IS NULL));
@@ -243,6 +246,36 @@ BEGIN
 END $$;
 CREATE CONSTRAINT TRIGGER lose_milestones AFTER DELETE ON memory.milestones
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION memory.lose_milestones();
+
+-- A description repeats the deliverable's words, so it is deleted with its page, also when its link had already ended.
+-- Nothing can match it any more: one event captures the consumers that still waited on it.
+CREATE FUNCTION memory.lose_pages() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    described jsonb[];
+    this_seq bigint;
+BEGIN
+    -- Only a project page can gain a description while this waits for the scope.
+    IF OLD.type <> 'project' AND NOT EXISTS (SELECT FROM memory.dependencies d
+            WHERE d.selector IS NOT NULL AND (d.selector->>'page_id')::bigint = OLD.page_id) THEN
+        RETURN NULL;
+    END IF;
+    PERFORM memory.lock_graph_scopes(ARRAY[OLD.agent_id], ARRAY[OLD.holder]);
+    SELECT array_agg(DISTINCT d.selector) INTO described FROM memory.dependencies d
+        WHERE d.selector IS NOT NULL AND (d.selector->>'page_id')::bigint = OLD.page_id
+            AND d.agent_id = OLD.agent_id AND d.holder = OLD.holder AND d.ended_seq IS NULL;
+    IF described IS NOT NULL THEN
+        this_seq := memory.next_seq(OLD.agent_id, OLD.holder);
+        INSERT INTO memory.graph_events(agent_id, holder, seq, changes)
+            VALUES (OLD.agent_id, OLD.holder, this_seq, '[]');
+        PERFORM memory.capture(OLD.agent_id, OLD.holder, this_seq, '{}', '{}', described);
+    END IF;
+    DELETE FROM memory.dependencies d
+        WHERE d.selector IS NOT NULL AND (d.selector->>'page_id')::bigint = OLD.page_id;
+    RETURN NULL;
+END $$;
+CREATE CONSTRAINT TRIGGER lose_pages AFTER DELETE ON memory.pages
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION memory.lose_pages();
 
 DROP TRIGGER forget_unsupported_claims ON memory.claim_evidence;
 CREATE OR REPLACE FUNCTION memory.forget_unsupported_claims() RETURNS trigger
@@ -521,17 +554,20 @@ $$;
 
 REVOKE ALL ON FUNCTION memory.lock_graph_scopes, memory.next_seq, memory.graph_change, memory.milestone_selector,
     memory.dependents, memory.capture, memory.lose_input, memory.lose_claims, memory.lose_milestones,
-    memory.input_scopes, memory.depend, memory.undepend, memory.consumer_fenced, memory.settle_captures,
+    memory.lose_pages, memory.input_scopes, memory.depend, memory.undepend, memory.consumer_fenced, memory.settle_captures,
     memory.milestone_scope, memory.impact_pin, memory.impact_captured, memory.impact_current FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.depend, memory.undepend, memory.consumer_fenced, memory.settle_captures,
     memory.milestone_scope, memory.impact_pin, memory.impact_captured, memory.impact_current TO lina_app;
 
--- Existing milestones and task deadlines become the first event of each scope.
+-- Existing milestones and task deadlines become the first event of each scope. A deadline whose milestone was forgotten
+-- belongs to the scope of its goal's agent. Only the owner has goals.
 INSERT INTO memory.graph_scopes(agent_id, holder, last_seq)
 SELECT m.agent_id, m.holder, 1 FROM memory.milestones m
 WHERE EXISTS (SELECT FROM memory.claims c WHERE c.milestone_id = m.milestone_id AND c.replaced_at IS NULL)
     OR EXISTS (SELECT FROM goals.task_deadlines t WHERE t.milestone_id = m.milestone_id)
-GROUP BY m.agent_id, m.holder;
+UNION
+SELECT g.agent, 'owner', 1 FROM goals.task_deadlines t JOIN goals.tasks k USING (task_id) JOIN goals.goals g USING (goal_id)
+WHERE t.claim_id IS NOT NULL AND NOT EXISTS (SELECT FROM memory.milestones m WHERE m.milestone_id = t.milestone_id);
 INSERT INTO memory.graph_scopes(agent_id, holder)
 SELECT DISTINCT '*', s.holder FROM memory.graph_scopes s ON CONFLICT DO NOTHING;
 INSERT INTO memory.dependencies(agent_id, holder, consumer_kind, consumer_id, field, input_kind, input_id, from_seq)
@@ -544,8 +580,9 @@ UNION ALL
 SELECT m.agent_id, m.holder, 'reminder', t.follow_up_id, 'deliver_at', 'task', t.task_id, 1
 FROM goals.task_deadlines t JOIN memory.milestones m USING (milestone_id) WHERE t.follow_up_id IS NOT NULL;
 INSERT INTO memory.graph_events(agent_id, holder, seq, changes)
-SELECT d.agent_id, d.holder, 1, jsonb_agg(memory.graph_change('link', d))
-FROM memory.dependencies d GROUP BY d.agent_id, d.holder;
+SELECT s.agent_id, s.holder, 1, coalesce(jsonb_agg(memory.graph_change('link', d)) FILTER (WHERE d.dep_id IS NOT NULL), '[]')
+FROM memory.graph_scopes s LEFT JOIN memory.dependencies d USING (agent_id, holder)
+WHERE s.last_seq = 1 GROUP BY s.agent_id, s.holder;
 -- A deadline computed from an older claim missed its correction, so capture it now.
 INSERT INTO memory.impact_runs(agent_id, holder, seq, captured)
 SELECT e.agent_id, e.holder, e.seq, 0 FROM memory.graph_events e;
@@ -555,5 +592,12 @@ FROM goals.task_deadlines t
 JOIN memory.dependencies d ON (d.consumer_kind, d.consumer_id) IN (('task', t.task_id), ('reminder', t.follow_up_id))
 LEFT JOIN memory.claims c ON c.milestone_id = t.milestone_id AND c.replaced_at IS NULL
 WHERE t.claim_id IS DISTINCT FROM c.claim_id;
+-- So did one whose milestone was forgotten. No link is left to name, so each capture gets an id of its own.
+INSERT INTO memory.impact_captures(agent_id, holder, seq, dep_id, consumer_kind, consumer_id, matched)
+SELECT g.agent, 'owner', 1, gen_random_uuid(), u.kind, u.id, false
+FROM goals.task_deadlines t JOIN goals.tasks k USING (task_id) JOIN goals.goals g USING (goal_id)
+CROSS JOIN LATERAL (VALUES ('task', t.task_id), ('reminder', t.follow_up_id)) AS u(kind, id)
+WHERE u.id IS NOT NULL AND t.claim_id IS NOT NULL
+    AND NOT EXISTS (SELECT FROM memory.milestones m WHERE m.milestone_id = t.milestone_id);
 UPDATE memory.impact_runs r SET captured = (SELECT count(*) FROM memory.impact_captures c
     WHERE c.agent_id = r.agent_id AND c.holder = r.holder AND c.seq = r.seq);
