@@ -30,7 +30,7 @@ pub const HEADER: usize = WRAPPED_AT + WRAPPED;
 /// 96-bit nonces. Nothing here counts them. Whoever keeps the key rotates long before.
 pub const USES_OF_A_KEY: u64 = 1 << 32;
 
-/// None says which field was wrong, and none carries an id, a key or a plaintext.
+/// Beyond version, suite and key, none says which field was wrong, and none carries an id, a key or a plaintext.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("the key store is missing")]
@@ -53,7 +53,8 @@ pub enum Error {
     StillNeeded,
 }
 
-/// Which key-encryption key wrapped a data key. It stands readable in the header.
+/// Which key-encryption key wrapped a data key. It stands readable in the header. A name is never given to a second secret:
+/// a rotation tells keys apart by it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct KeyName {
     pub id: Uuid,
@@ -74,8 +75,9 @@ impl WrappingKey {
     }
 }
 
-/// The key-encryption keys of one owner. The current one need not have the highest epoch. A missing store is [`Error::KeyStoreMissing`] and never a reason to make a key:
-/// that would hide the loss of everything sealed under the old one.
+/// The key-encryption keys of one owner. The current one need not have the highest epoch. A missing store is
+/// [`Error::KeyStoreMissing`] and never a reason to make a key: that would hide the loss of everything sealed under the old
+/// one. The first key comes from an explicit setup, after a check that no envelope exists.
 pub trait Keys {
     /// The key new envelopes are sealed with.
     fn current(&self) -> Result<Arc<WrappingKey>, Error>;
@@ -123,14 +125,10 @@ impl Opened {
 }
 
 pub fn seal(keys: &impl Keys, place: Place<'_>, body: &[u8]) -> Result<Vec<u8>, Error> {
-    seal_with(
-        &*keys.current()?,
-        place,
-        body,
-        &Zeroizing::new(random()?),
-        random()?,
-        random()?,
-    )
+    let mut data_key = Zeroizing::new([0; KEY]);
+    getrandom::fill(&mut *data_key).map_err(|_| Error::Encrypt)?;
+    let (wrap_nonce, nonce) = (random()?, random()?);
+    seal_with(&*keys.current()?, place, body, &data_key, wrap_nonce, nonce)
 }
 
 pub fn open(keys: &impl Keys, place: Place<'_>, envelope: &[u8]) -> Result<Opened, Error> {
@@ -146,7 +144,7 @@ pub fn open(keys: &impl Keys, place: Place<'_>, envelope: &[u8]) -> Result<Opene
 }
 
 /// The key that an envelope, or its header alone, says it is wrapped with. Nothing vouches for it: use it to search for what
-/// a rotation left behind, never to decide anything.
+/// a rotation left behind, never as proof. A name changed in the store hides its envelope from a rotation.
 pub fn unauthenticated_key_name(envelope: &[u8]) -> Result<KeyName, Error> {
     Header::read(envelope).map(|(header, _)| header.key)
 }
@@ -184,42 +182,44 @@ pub struct Behind {
 pub trait Rotating: Keys + Sync {
     type Error: From<Error> + Send;
 
-    /// Makes `to` the current key. The older keys still open. Once this returns, no envelope sealed with an older key can
-    /// still be stored: a writer that began before has finished or fails.
+    /// Makes `to` the current key. The older keys still open. Fails with [`Error::UnknownKey`] and changes nothing when the
+    /// store does not hold `to` durably, or has taken it out of use before. Once this returns, no envelope sealed with an
+    /// older key can still be stored: a writer that began before has finished or fails.
     fn write_with(&self, to: KeyName) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
     /// Some of the envelopes under any other key than `to`. Empty only when there is none.
     fn behind(&self, to: KeyName) -> impl Future<Output = Result<Vec<Behind>, Self::Error>> + Send;
 
-    /// Puts `header` in place of the header of `was`, if that is still the stored one and the key `header` names is still the
-    /// current one. Checks and writes in one step, and otherwise changes nothing.
+    /// Puts `header` in place of the header of `was`, in one step with two checks. If the key `header` names is no longer the
+    /// current one, it fails with [`Error::Overtaken`]. If the stored envelope, or its header when `was` holds that alone, has
+    /// changed since `behind`, it returns and leaves it as it is.
     fn replace(
         &self,
         was: &Behind,
         header: &[u8; HEADER],
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    /// Takes every key but `to` out of use and returns true. In one step with that, it checks that `to` is still the current
-    /// key and that nothing live names another one; otherwise it retires nothing and returns false. A backup from before the
+    /// Takes the keys that `to` replaced out of use and returns true. A newer key that is not yet the current one stays. In
+    /// one step with that, it checks that `to` is still the current key, or fails with [`Error::Overtaken`], and that nothing
+    /// live names an older one, or returns false. Either way it then retires nothing. A backup from before the
     /// rotation still needs the older keys, so the store decides whether it keeps them elsewhere.
     fn retire_others(&self, to: KeyName) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
 /// Moves every envelope of `owner` to the key `to`, then retires the older keys. It keeps no state of its own: after a
-/// stop anywhere, the same call goes on. An envelope that cannot be wrapped anew ends it, and the older keys stay. So does a
-/// rotation to another key that begins meanwhile: this one then fails and leaves the rest to that one.
+/// stop anywhere, the same call goes on, unless a rotation to another key finished since. An envelope that cannot be wrapped
+/// anew ends it, and the older keys stay; `behind` and `rewrap` find which one. A rotation to another key that begins
+/// meanwhile ends it too and does the rest. When another call retired a key this one still needed, that shows as
+/// [`Error::UnknownKey`], and nothing is lost.
 pub async fn rotate<R: Rotating>(store: &R, owner: &[u8], to: KeyName) -> Result<(), R::Error> {
     store.write_with(to).await?;
-    while store.current()?.name == to {
+    loop {
         let behind = store.behind(to).await?;
         if behind.is_empty() {
-            if store.retire_others(to).await? {
-                return Ok(());
-            }
-            if store.current()?.name == to {
-                return Err(Error::StillNeeded.into());
-            }
-            break;
+            return match store.retire_others(to).await? {
+                true => Ok(()),
+                false => Err(Error::StillNeeded.into()),
+            };
         }
         for was in &behind {
             let place = Place {
@@ -232,7 +232,6 @@ pub async fn rotate<R: Rotating>(store: &R, owner: &[u8], to: KeyName) -> Result
             store.replace(was, &header).await?;
         }
     }
-    Err(Error::Overtaken.into())
 }
 
 struct Header {
@@ -327,8 +326,8 @@ fn seal_with(
     Ok([header.bytes().as_slice(), &sealed].concat())
 }
 
-/// The AAD. Owner and object have their length before them, so no two places give the same bytes. The body leaves the key out, because
-/// a rotation changes it; the wrapped data key holds it.
+/// The AAD. Owner and object have their length before them, so no two places give the same bytes. The
+/// body leaves the key out, because a rotation changes it; the wrapped data key holds it.
 fn bound(domain: Domain, key: Option<KeyName>, place: Place<'_>) -> Vec<u8> {
     let mut aad = [domain.as_bytes(), &[0, VERSION, SUITE]].concat();
     if let Some(key) = key {
@@ -367,8 +366,8 @@ fn decrypt(
         .map_err(|_| Error::Refused)
 }
 
-fn random<const N: usize>() -> Result<[u8; N], Error> {
-    let mut bytes = [0; N];
+fn random() -> Result<[u8; NONCE], Error> {
+    let mut bytes = [0; NONCE];
     getrandom::fill(&mut bytes).map_err(|_| Error::Encrypt)?;
     Ok(bytes)
 }
@@ -529,6 +528,29 @@ mod tests {
     }
 
     #[test]
+    fn only_version_1_and_suite_1_are_read_and_the_areas_keep_their_numbers() {
+        let keys = ring(&[1]);
+        let at = place(b"object-1");
+        let sealed = seal(&keys, at, BODY).unwrap();
+        for (byte, expected) in [(0, Error::UnknownVersion), (1, Error::UnknownSuite)] {
+            for value in [0, 2, 0x7b, 0xff] {
+                let mut changed = sealed.clone();
+                changed[byte] = value;
+                assert_eq!(open(&keys, at, &changed).err(), Some(expected));
+                assert_eq!(rewrap(&keys, name(1), at, &changed), Err(expected));
+            }
+        }
+        let areas = [
+            Area::VaultItem,
+            Area::OauthGrant,
+            Area::NodeState,
+            Area::EndReport,
+            Area::VaultRootKey,
+        ];
+        assert_eq!(areas.map(|area| area as u8), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
     fn a_body_and_a_wrapped_key_are_not_taken_for_each_other() {
         let at = place(b"object-1");
         let wrapping = key(name(1), 1);
@@ -592,9 +614,13 @@ mod tests {
         };
         assert_ne!(*data_key(&sealed), *data_key(&again));
         assert_ne!(sealed[NONCE_AT..WRAPPED_AT], again[NONCE_AT..WRAPPED_AT]);
+        let wrap_nonce = |header: &[u8]| header[WRAPPED_AT..WRAPPED_AT + NONCE].to_vec();
+        assert_ne!(wrap_nonce(&sealed), wrap_nonce(&again));
 
         let header = rewrap(&keys, name(2), at, &sealed[..HEADER]).unwrap();
         assert_eq!(header[NONCE_AT..WRAPPED_AT], sealed[NONCE_AT..WRAPPED_AT]);
+        let twice = rewrap(&keys, name(2), at, &sealed).unwrap();
+        assert_ne!(wrap_nonce(&header), wrap_nonce(&twice));
         let moved = [&header, &sealed[HEADER..]].concat();
         assert_eq!(open(&ring(&[2]), at, &moved).unwrap().as_bytes(), BODY);
         assert_eq!(open(&ring(&[1]), at, &moved).err(), Some(Error::UnknownKey));
@@ -612,30 +638,46 @@ mod tests {
         }
     }
 
+    /// The place of a row, in another area than the one of the other tests.
+    fn row(object: &[u8]) -> Place<'_> {
+        Place {
+            area: Area::NodeState,
+            ..place(object)
+        }
+    }
+
     struct Disk {
         /// The first is the current one.
         keys: Vec<u32>,
+        retired: Vec<u32>,
         rows: BTreeMap<Vec<u8>, Vec<u8>>,
     }
 
     impl Disk {
-        fn write_with(&mut self, epoch: u32) {
+        fn write_with(&mut self, epoch: u32) -> Result<(), Error> {
+            if self.retired.contains(&epoch) {
+                return Err(Error::UnknownKey);
+            }
             self.keys.retain(|key| *key != epoch);
             self.keys.insert(0, epoch);
+            Ok(())
         }
 
-        fn retire_others(&mut self, epoch: u32) -> bool {
-            let done = |envelope: &Vec<u8>| unauthenticated_key_name(envelope) == Ok(name(epoch));
-            let safe = self.keys[0] == epoch && self.rows.values().all(done);
-            if safe {
-                self.keys.retain(|key| *key == epoch);
+        fn retire_others(&mut self, epoch: u32) -> Result<bool, Error> {
+            if self.keys[0] != epoch {
+                return Err(Error::Overtaken);
             }
-            safe
+            let done = |envelope: &Vec<u8>| unauthenticated_key_name(envelope) == Ok(name(epoch));
+            let safe = self.rows.values().all(done);
+            if safe {
+                self.retired.extend(self.keys.drain(1..));
+            }
+            Ok(safe)
         }
 
         fn move_all(&mut self, epoch: u32) {
             for (object, envelope) in &mut self.rows {
-                let header = rewrap(&ring(&self.keys), name(epoch), place(object), envelope);
+                let header = rewrap(&ring(&self.keys), name(epoch), row(object), envelope);
                 envelope[..HEADER].copy_from_slice(&header.unwrap());
             }
         }
@@ -655,12 +697,13 @@ mod tests {
     impl Vault {
         fn new() -> Self {
             let rows = [b"a", b"b", b"c"].map(|object| {
-                let sealed = seal(&ring(&[1]), place(object), BODY).unwrap();
+                let sealed = seal(&ring(&[1]), row(object), BODY).unwrap();
                 (object.to_vec(), sealed)
             });
             Self {
                 disk: Mutex::new(Disk {
                     keys: vec![1],
+                    retired: Vec::new(),
                     rows: rows.into(),
                 }),
                 stop: Mutex::new(None),
@@ -677,17 +720,18 @@ mod tests {
                 *steps - 1
             };
             if self.late == Some(at) {
-                let sealed = seal(&ring(&[1]), place(b"d"), BODY).unwrap();
+                let sealed = seal(&ring(&[1]), row(b"d"), BODY).unwrap();
                 self.disk.lock().unwrap().rows.insert(b"d".to_vec(), sealed);
             }
             if let Some((moves, retires)) = self.other {
                 let mut disk = self.disk.lock().unwrap();
                 if at == moves {
-                    disk.write_with(3);
+                    disk.write_with(3).unwrap();
                     disk.move_all(3);
                 }
                 if at == retires {
-                    disk.retire_others(3);
+                    // Refused when the first one came after it.
+                    let _ = disk.retire_others(3);
                 }
             }
             let mut stop = self.stop.lock().unwrap();
@@ -714,7 +758,7 @@ mod tests {
             // Copied first: opening takes the lock again.
             let rows = self.disk.lock().unwrap().rows.clone();
             for (object, envelope) in &rows {
-                let opened = open(self, place(object), envelope).unwrap();
+                let opened = open(self, row(object), envelope).unwrap();
                 assert_eq!(opened.as_bytes(), BODY);
             }
         }
@@ -745,7 +789,7 @@ mod tests {
         type Error = Ended;
 
         async fn write_with(&self, to: KeyName) -> Result<(), Ended> {
-            self.step(|disk| disk.write_with(to.epoch))
+            Ok(self.step(|disk| disk.write_with(to.epoch))??)
         }
 
         async fn behind(&self, to: KeyName) -> Result<Vec<Behind>, Ended> {
@@ -755,7 +799,7 @@ mod tests {
                     .iter()
                     .filter(|(_, envelope)| unauthenticated_key_name(envelope) != Ok(to));
                 let behind = behind.take(2).map(|(object, envelope)| Behind {
-                    area: Area::VaultItem,
+                    area: Area::NodeState,
                     object: object.clone(),
                     revision: 3,
                     envelope: envelope.clone(),
@@ -766,16 +810,20 @@ mod tests {
 
         async fn replace(&self, was: &Behind, header: &[u8; HEADER]) -> Result<(), Ended> {
             self.step(|disk| {
+                if unauthenticated_key_name(header) != Ok(name(disk.keys[0])) {
+                    return Err(Error::Overtaken);
+                }
                 let row = disk.rows.get_mut(&was.object).unwrap();
-                let current = unauthenticated_key_name(header) == Ok(name(disk.keys[0]));
-                if current && *row == was.envelope {
+                if *row == was.envelope {
                     row[..HEADER].copy_from_slice(header);
                 }
-            })
+                Ok(())
+            })??;
+            Ok(())
         }
 
         async fn retire_others(&self, to: KeyName) -> Result<bool, Ended> {
-            self.step(|disk| disk.retire_others(to.epoch))
+            Ok(self.step(|disk| disk.retire_others(to.epoch))??)
         }
     }
 
@@ -831,6 +879,19 @@ mod tests {
                 vault.assert_only(3);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_stopped_rotation_does_not_bring_back_a_key_that_a_newer_one_retired() {
+        let vault = Vault::new();
+        *vault.stop.lock().unwrap() = Some((0, true));
+        let ended = rotate(&vault, OWNER, name(2)).await;
+        assert_eq!(ended, Err(Ended::Stopped));
+        *vault.stop.lock().unwrap() = None;
+        rotate(&vault, OWNER, name(3)).await.unwrap();
+        let ended = rotate(&vault, OWNER, name(2)).await;
+        assert_eq!(ended, Err(Ended::Envelope(Error::UnknownKey)));
+        vault.assert_only(3);
     }
 
     #[tokio::test]

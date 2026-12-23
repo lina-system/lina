@@ -65,13 +65,15 @@ Numbers are big endian. Each seal makes a new random data key and new nonces.
 
 The body's AAD leaves out the key id and epoch. A rotation can therefore replace the header and leave the body's nonce, ciphertext and tag as they are.
 
-**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use. If another key becomes the current one meanwhile, the rotation fails and leaves the rest to the newer one. The store has to check that in one step with each replaced header and with the retirement. If an envelope under an older key turns up after the last search, the rotation fails too and retires nothing. A rotation covers only envelopes wrapped by the keys it replaces, so not a root key sealed under its recovery key.
+**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on, unless a rotation to another key has finished since: a key taken out of use never becomes the current one again. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use. If another key becomes the current one meanwhile, the rotation fails and leaves the rest to the newer one. The store has to check that in one step with each replaced header and with the retirement, and every writer has to hold the same lock from choosing the key until its envelope is stored. If an envelope under an older key turns up after the last search, the rotation fails too and retires nothing. A rotation covers only envelopes wrapped by the keys it replaces, so not a root key sealed under its recovery key.
 
 What it does not do:
 
 - An older envelope put back whole opens for a caller that asks for its revision. The current revision has to be known from outside the envelope.
 - The key id, the epoch and the body's length are readable without a key.
 - It neither makes nor stores a key-encryption key. A missing key store is an error of its own. A key on the same disk as the data does not protect against someone who can read that disk.
+- A rotation keeps each data key. Whoever had an older key and a header wrapped with it can still read that revision and, with write access to the store, replace its body. After a leak, seal the objects again.
+- A rotation finds what is left by the key name in the header, which nothing vouches for until the envelope is opened. An envelope whose stored name was changed or damaged is passed over, and it cannot be repaired once the older key is gone.
 - A backup from before a rotation needs the older key. Whoever keeps the keys decides how long that one is kept.
 - One key-encryption key may wrap at most 2^32 data keys (NIST SP 800-38D, random 96-bit nonces). Nothing counts them.
 
