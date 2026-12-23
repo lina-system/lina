@@ -3,6 +3,7 @@ use super::{
     seq, setup_core, task,
 };
 use lina_core::nodes;
+use serde_json::json;
 
 const GPU_TOOL: &str = "gpu-stand-in";
 const LEASE: Duration = Duration::from_secs(600);

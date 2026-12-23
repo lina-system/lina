@@ -5,28 +5,15 @@ use std::io::ErrorKind;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
 use tokio::net::TcpStream;
 use tokio::time::{sleep, timeout};
 
-use crate::protocol::{CallError, Core};
+use crate::protocol::{CallError, Core, MachineReport};
 
 const EVERY: Duration = Duration::from_secs(600);
 const LIMIT: Duration = Duration::from_secs(10);
 /// The port of SSH. A machine that serves none there still answers with a refusal.
 const PORT: u16 = 22;
-
-#[derive(Deserialize)]
-pub struct Checked {
-    name: String,
-    host: String,
-}
-
-#[derive(Debug, PartialEq, Serialize)]
-pub struct Report {
-    ok: bool,
-    line: String,
-}
 
 pub async fn run(core: Arc<Core>) {
     loop {
@@ -47,7 +34,7 @@ async fn round(core: &Core) -> Result<(), CallError> {
     Ok(())
 }
 
-async fn check(host: &str, port: u16) -> Report {
+async fn check(host: &str, port: u16) -> MachineReport {
     let (ok, line) = match timeout(LIMIT, TcpStream::connect((host, port))).await {
         Ok(Ok(_)) => (true, "It answers on the network".to_owned()),
         // The refusal comes from the machine itself, so it is up.
@@ -60,7 +47,7 @@ async fn check(host: &str, port: u16) -> Report {
             format!("It did not answer within {} seconds", LIMIT.as_secs()),
         ),
     };
-    Report { ok, line }
+    MachineReport { ok, line }
 }
 
 #[cfg(test)]

@@ -22,8 +22,6 @@ use tokio::fs::File;
 use tokio::io::AsyncReadExt as _;
 use uuid::Uuid;
 
-use crate::machine_checks::{self, Checked};
-
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Polls wait longer: the core reads up to 2 minutes of `after` task files before answering.
 const POLL_TIMEOUT: Duration = Duration::from_secs(300);
@@ -357,6 +355,19 @@ pub struct SendAnswer {
     pub reason: String,
 }
 
+/// A machine whose roster entry names this node as its reader.
+#[derive(Deserialize)]
+pub struct MachineToCheck {
+    pub name: String,
+    pub host: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct MachineReport {
+    pub ok: bool,
+    pub line: String,
+}
+
 #[derive(Clone)]
 pub struct Core {
     client: reqwest::Client,
@@ -443,7 +454,7 @@ impl Core {
         Ok(check_status(req, false).await?.json().await?)
     }
 
-    pub async fn machines_to_check(&self) -> Result<Vec<Checked>, CallError> {
+    pub async fn machines_to_check(&self) -> Result<Vec<MachineToCheck>, CallError> {
         let url = Url::parse(&format!("{}/machine-reports", self.base))?;
         let req = self.req(Method::GET, url).timeout(CALL_TIMEOUT);
         Ok(check_status(req, false).await?.json().await?)
@@ -452,7 +463,7 @@ impl Core {
     pub async fn machine_report(
         &self,
         name: &str,
-        report: &machine_checks::Report,
+        report: &MachineReport,
     ) -> Result<(), CallError> {
         let mut url = Url::parse(&self.base)?;
         if let Ok(mut segs) = url.path_segments_mut() {
