@@ -85,4 +85,13 @@ These follow from the synthetic cases above. Check them against real runs before
 - Only the checks of `hours-*` and `step-free-route` run again in the tests. The blind grades are written, not measured.
 - The grader has not read this `set.json` or written these grade files.
 - Two passes with the same result can still be luck. The number of passes is set per case and is not a statistical test.
+- Two passes may hold the same delivered file. Then they show two gradings of one result, not two runs. Both passes of
+  `hours-final` in `birch-2` are like this, and so are both in `birch-fast`.
+- `sign-up-note` and `step-free-route` need one pass, so two of the three recorded switches rest on a single one.
+- A digest shows that a case changed. An edit that also sets the digest is caught by the recorded runs, not by `plan`, which
+  reads none.
+- A pass has to hold a check and a mark for each done-when item. Whether its checks are all those of the set is not compared.
+- The reviewer has no version in `set.json`, and the grades do not name it. A new version under the same name goes unseen.
+- A capability is compared by name. A misspelled one in a change reads as one that no case needs.
+- If only `setup` differs, the hash does not tell whether the tool, the repository or the branch did.
 - The blindness check finds only the names of setups, models and kits in a review.
