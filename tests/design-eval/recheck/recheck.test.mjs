@@ -471,6 +471,13 @@ test('records that contradict themselves are refused', (t) => {
   refused('set/checks/hours.mjs', (text) => text.replace("['wed', '12:45', false], ", ''), /raise its version/);
 });
 
+test('a dismissed approach may run its small trial without being a choice for it', (t) => {
+  const copy = spoiled(t, 'choices.json', edited(({ choices }) => {
+    Object.assign(choices.find((one) => one.case === 'hours-trial'), { current: 'alder-script', alternatives: ['alder-table'] });
+  }));
+  assert.doesNotThrow(() => readResults(copy, 'birch-2', readData(copy)));
+});
+
 test('a setup with a kit that its case does not allow is refused', (t) => {
   const copy = spoiled(t, 'choices.json', edited(({ choices }) => choices[0].alternatives.push('birch-script')));
   assert.throws(() => readData(copy), /birch-script uses script-kit, which sign-up-note does not allow/);
