@@ -11,6 +11,8 @@ import { serveCore, withToken } from "./helpers";
  * of them. The mocked core answers every request after the same delay and, unlike a browser's connection to one host,
  * takes any number at once: `together` is the most requests that waited at the same time. A step ends after QUIET_MS
  * without a request, long enough for the second round of reads that follows the first; `settledMs` leaves that wait out.
+ * A plain reconnect missed no event. The core asks for a resync only when it cannot replay what was missed: after a
+ * restart, for a cursor it does not know or past 500 events (docs/core/events.md).
  * LINA_REPORT_CARDS=1 runs it, after `npm run build`.
  */
 test.skip(process.env.LINA_REPORT_CARDS !== "1", "A measurement, run on request with LINA_REPORT_CARDS=1");
@@ -30,11 +32,13 @@ async function conversation(page: Page, cards: number) {
     content: `가상 보고 ${at + 1}번을 올렸어요.\n[[report:${idOf(at)}|https://hub.invalid/reports/${idOf(at)}/page|가상 보고 ${at + 1}]]`,
   }));
   const log: { path: string; at: number }[] = [];
-  let waiting = 0, together = 0, last = 0, socket: WebSocketRoute | null = null, opened = 0;
+  let waiting = 0, together = 0, last = 0, socket: WebSocketRoute | null = null, opened = 0, resync = false;
   await serveCore(page, {
     onSocket: (next) => {
       socket = next;
-      if (opened++) next.send(JSON.stringify({ cursor: "c2", resync: true }));
+      opened += 1;
+      if (resync) next.send(JSON.stringify({ cursor: "c2", resync: true }));
+      resync = false;
     },
     onApi: async (route, url) => {
       log.push({ path: url.pathname, at: Date.now() });
@@ -57,7 +61,7 @@ async function conversation(page: Page, cards: number) {
     const asked = log.flatMap(({ path }) => /\/reports\/(rep_[0-9a-f]{12})$/.exec(path)?.[1] ?? []);
     return { requests: log.length, reports: asked.length, offScreen: asked.filter((id) => !onScreen.has(id)).length, together, settledMs: last - from };
   };
-  return { begin, step, drop: () => socket!.close(), sockets: () => opened, newest: idOf(cards - 1) };
+  return { begin, step, drop: (thenResync: boolean) => { resync = thenResync; return socket!.close(); }, sockets: () => opened, newest: idOf(cards - 1) };
 }
 
 /** Page time, from the start of the navigation, when a message with words first stood in the window. */
@@ -92,11 +96,13 @@ for (const width of [390, 1280]) for (const cards of [10, 50, 150]) {
       const first = await firstMessage(page);
       record("open", { firstMessageMs: first, ...(await core.step(from)) });
 
-      const before = core.sockets();
-      from = core.begin();
-      await core.drop();
-      await expect.poll(core.sockets, { timeout: 60_000 }).toBeGreaterThan(before);
-      record("reconnect with a resync", await core.step(from));
+      for (const resync of [false, true]) {
+        const before = core.sockets();
+        from = core.begin();
+        await core.drop(resync);
+        await expect.poll(core.sockets, { timeout: 60_000 }).toBeGreaterThan(before);
+        record(resync ? "reconnect with a resync" : "plain reconnect", await core.step(from));
+      }
 
       from = core.begin();
       await page.reload();
