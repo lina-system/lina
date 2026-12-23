@@ -542,6 +542,48 @@ async fn one_transaction_checks_its_reminders_in_any_order() {
     assert!(after);
 }
 
+#[tokio::test]
+async fn an_impact_read_that_the_scope_moved_under_is_repeated() {
+    let db = db_init("impact_retry", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let page = milestones::project(&c, false).await;
+    let line = milestones::line(&c, "*").await;
+    let id = milestone(&c, page, ORIGINAL).await;
+    let (t, r) = bound(&s, id).await;
+    let (seq, _) = correct(&s, id, line, "first").await;
+    let request = Request {
+        scope: shared(),
+        milestone: MilestoneId(id),
+        seq,
+    };
+    // Only the walk reads the links, so this stops the reader after its first pin.
+    batch!(c, "BEGIN; LOCK memory.dependencies");
+    let (started, pid) = tokio::sync::oneshot::channel();
+    let read = s.shared(async |tx| {
+        started
+            .send(tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0))
+            .unwrap();
+        impact::impact(tx, &request).await
+    });
+    let late = Uuid::new_v4();
+    let (found, ()) = tokio::join!(read, async {
+        milestones::locking::wait_for_lock(&c, pid.await.unwrap()).await;
+        ex!(
+            c,
+            "SELECT memory.depend('task', $1, 'due', 'milestone', $2, NULL)",
+            late,
+            id
+        );
+        batch!(c, "COMMIT");
+    });
+    let found = found.unwrap().unwrap();
+    assert_eq!(
+        found.consumers().keys().copied().collect::<BTreeSet<_>>(),
+        BTreeSet::from([task(t), reminder(r), task(late)])
+    );
+}
+
 type Node<'a> = (&'a str, Uuid);
 
 /// Insert current links straight into the table, to build shapes that no public writer makes yet.
