@@ -8,9 +8,9 @@ import { RetryIcon } from "./desk-icons";
 export type Content = Blob | string;
 export const RetryPreview = createContext<(() => void) | null>(null);
 type Forbidden = "expired" | "refused" | "forbidden";
-export type PreviewState = "loading" | "drawn" | "failed" | "missing" | "no-url" | Forbidden;
+export type PreviewState = "loading" | "drawn" | "failed" | "offline" | "missing" | "no-url" | Forbidden;
 
-export function readFailure(error: unknown): "missing" | "failed" | Forbidden {
+export function readFailure(error: unknown): "missing" | "failed" | "offline" | Forbidden {
   if (!error || typeof error !== "object" || !("status" in error)) return "failed";
   if (error.status === 403) {
     const code = "code" in error ? error.code : null;
@@ -18,6 +18,7 @@ export function readFailure(error: unknown): "missing" | "failed" | Forbidden {
     if (code === "address_refused") return "refused";
     return "forbidden";
   }
+  if (error.status === 0) return "offline";
   return error.status === 404 || error.status === 410 ? "missing" : "failed";
 }
 
@@ -30,7 +31,7 @@ export function PreviewStatus({ state }: { state: PreviewState }) {
   const reload = useContext(RetryPreview);
   if (state === "drawn") return null;
   if (state === "loading") return <p class="empty">{W.loading}</p>;
-  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed(), refused: W.fileRefused, forbidden: W.readFailed() }[state];
+  const message = { "no-url": W.missingFileUrl, missing: W.notFound, expired: W.fileExpired, failed: W.readFailed(), offline: W.offline, refused: W.fileRefused, forbidden: W.readFailed() }[state];
   if (!reload) return <p class="empty">{message}</p>;
   return <DeskFailure message={message} retry={state === "refused" || state === "forbidden" ? undefined : reload} />;
 }
