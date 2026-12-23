@@ -798,7 +798,10 @@ async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
     let dir = scratch("telegram_large");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
+    let (bytes, sha) = (
+        film(),
+        base16ct::lower::encode_string(&Sha256::digest(film())),
+    );
     let key = ("files".to_owned(), sha.clone());
 
     deliver_film(&bot, 1, &bytes);
@@ -841,7 +844,10 @@ async fn telegram_sends_a_file_above_8_mib_to_the_built_in_store_of_a_core_with_
     let dir = scratch("telegram_built_in");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
+    let (bytes, sha) = (
+        film(),
+        base16ct::lower::encode_string(&Sha256::digest(film())),
+    );
     deliver_film(&bot, 1, &bytes);
     let heard = heard_answers(&bot, 1).await;
     assert!(heard == ["Seen."]);
@@ -909,6 +915,8 @@ enum Gap {
     AfterTheAnswer,
     /// The connection of the first message breaks once its turn has begun; everything after it passes.
     AfterTheStart,
+    /// Nothing is lost.
+    Nowhere,
 }
 
 struct Hop {
@@ -1204,4 +1212,42 @@ async fn telegram_prints_no_token_named_by_mistake_as_a_variable() {
     let log = fs::read_to_string(&cl.log).unwrap();
     has! { &log; "alpha" };
     lacks! { &log; BOT_TOKEN, "synthetic-bot-token" };
+}
+
+#[tokio::test]
+async fn telegram_a_correction_reaches_the_turn_that_is_still_running() {
+    let (release, gate) = mpsc::channel();
+    let (db, m, core) = start_alpha(
+        "telegram_correction",
+        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("Booked for Tuesday.") },
+    );
+    let (url, bot) = start_bot().await;
+    let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
+    let _cl = start_bridge(
+        &url,
+        &through,
+        &scratch("telegram_correction"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    deliver(&bot, 1, OWNER, "Book it for Monday.");
+    until_requests(&m, 1).await;
+    deliver(&bot, 2, OWNER, "Make it Tuesday.");
+    // The core answers a steered message at once, and the first one only when its turn ends.
+    until("the correction to reach the running turn", || async {
+        (hop.count(&Method::POST) == 1).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+
+    confirmed(&bot, 0, 2).await;
+    let asked = m.requests();
+    assert_eq!(asked.len(), 2);
+    let corrected = asked[1].body.to_string();
+    assert_eq!(corrected.matches("Make it Tuesday.").count(), 1);
+    assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (2, 1));
+    let sent = bot.lock().unwrap().sent.clone();
+    let last = (CHAT, "Booked for Tuesday.".to_owned());
+    assert_eq!(sent.last(), Some(&last));
+    assert_eq!(sent.iter().filter(|s| **s == last).count(), 1);
 }
