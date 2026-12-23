@@ -2787,13 +2787,8 @@ async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
                 match target {
                     TargetRef::Message(_) => {
                         let found = Ok("Found.".into());
-                        let queued = background::observe_and_queue(
-                            &s,
-                            &Background::default(),
-                            &agent,
-                            job,
-                            found,
-                        );
+                        let live = Background::default();
+                        let queued = background::observe_and_queue(&s, &live, &agent, job, found);
                         assert!(queued.await.unwrap());
                     }
                     _ => talk::test_rounds_spent(&s, &turn).await.unwrap(),
