@@ -12,6 +12,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio_postgres::Client;
 
+use crate::forget::insert_turn_msg;
 use crate::{db_init, open_conv, owner, store, strs, support, tmp_dir};
 
 struct Fx {
@@ -364,4 +365,91 @@ async fn every_line_an_engine_wrote_before_it_died_is_kept_and_sent_to_the_next_
 fn an_answer_that_ended_in_an_error_says_its_text_and_none_of_its_calls() {
     let line = json!({"type": "message", "id": "e1", "message": {"role": "assistant", "timestamp": 1, "stopReason": "error", "content": [{"type": "text", "text": "Looking."}, {"type": "toolCall", "id": "c1", "name": "search", "arguments": {}}]}}).to_string();
     eq! { lines::derive(&line, None), [lines::Derived::Assistant { id: "1".into(), bubble: 0, content: "Looking.".into(), calls: vec![] }] };
+}
+
+/// A message is forgotten while its turn runs: two of its calls have no result yet, and the saved result of a third
+/// already reads as forgotten. An older turn used the same call id. Then the engine and a read from before the forget
+/// write their old lines back.
+#[tokio::test]
+async fn a_forget_empties_the_saved_lines_of_calls_and_they_stay_empty_when_written_back() {
+    let f = fx("lines_forgotten_calls").await;
+    let conv = f.sess.id;
+    let call = |id: &str, name: &str, args: Value| json!({"type": "toolCall", "id": id, "name": name, "arguments": args});
+    let line = |id: &str, calls: &[Value]| {
+        json!({"type": "message", "id": id, "message": {"role": "assistant", "content": calls}})
+            .to_string()
+    };
+    let result = |text: &str| {
+        json!({"type": "message", "id": "m2", "message": {"role": "toolResult", "toolCallId": "call_3", "toolName": "remember",
+            "isError": false, "content": [{"type": "text", "text": text}]}}).to_string()
+    };
+    let mut old = vec![
+        "title".to_owned(),
+        line(
+            "m0",
+            &[call("call_1", "remember", json!({"text": "Keeps bees."}))],
+        ),
+        line(
+            "m1",
+            &[
+                call("call_1", "remember", json!({"text": "Keeps hens."})),
+                call(
+                    "call_2",
+                    "rule",
+                    json!({"action": "add", "text": "Feed the hens."}),
+                ),
+                call("call_3", "remember", json!({"text": "Hens eat corn."})),
+                call("call_4", "rule", json!({"action": "list"})),
+            ],
+        ),
+        result(r#"{"error":"no"}"#),
+    ];
+    for l in &old {
+        f.append(l).await;
+    }
+    let o = &f.owner;
+    let (first, _, _) =
+        insert_turn_msg(o, conv, "a", "complete", "a:bees", None, "I keep bees.").await;
+    let (turn, _, _) = insert_turn_msg(o, conv, "a", "running", "a:hens", None, "Hens.").await;
+    let aside = open_conv(o, "a", "goal").await;
+    let (_, order, _) =
+        insert_turn_msg(o, aside, "a", "running", "a:order", None, "Forget it.").await;
+    let own = "UPDATE talk.messages SET turn_id = $1 WHERE split_part(uid, ':', -2) = ANY($2)";
+    ex!(o, own, first, vec!["m0"]);
+    ex!(o, own, turn, vec!["m1", "m2"]);
+    old[3] = result("This item was forgotten.");
+    ex!(
+        o,
+        "UPDATE talk.session_lines SET line = $1 WHERE seq = 3",
+        old[3]
+    );
+
+    let forgotten: String = sc! { &f.store, "a", |tx| {
+        Ok(tx.query_one("SELECT outcome FROM talk.forget_message('a:hens', $1, 'owner')", &[&order]).await?.get(0))
+    } };
+    eq! { forgotten, "forgotten" };
+    let arguments = |line: &str| -> Vec<Value> {
+        let line: Value = serde_json::from_str(line).unwrap();
+        let calls = line["message"]["content"].as_array().unwrap();
+        calls.iter().map(|c| c["arguments"].clone()).collect()
+    };
+    let left = vec![json!({}), json!({}), json!({}), json!({"action": "list"})];
+    let check = async |when: &str| {
+        let (lines, _) = f.rows().await;
+        eq! { lines.len(), 4, "{when}" };
+        eq! { arguments(&lines[1]), [json!({"text": "Keeps bees."})], "{when}" };
+        eq! { arguments(&lines[2]), left, "{when}" };
+    };
+    check("after the forget").await;
+    let stored: Vec<String> = rows! { o, "SELECT c ->> 'arguments' FROM (SELECT jsonb_path_query(tool_calls, '$[*].function') AS c FROM talk.messages WHERE turn_id = $1 AND role = 'assistant') AS calls", turn };
+    let stored: Vec<Value> = stored
+        .iter()
+        .map(|a| serde_json::from_str(a).unwrap())
+        .collect();
+    eq! { stored, left };
+
+    eq! { f.rw(0, &old, sz(&old)).await, Fit::Applied };
+    check("after the engine's rewrite").await;
+    sc! { &f.store, "a", |tx| lines::replace(tx, &f.sess, &old).await };
+    check("after a replace").await;
 }

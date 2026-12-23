@@ -9,8 +9,8 @@ use uuid::Uuid;
 use crate::goals;
 use crate::store::{StoreError, Transaction};
 
-/// The tools whose calls carry what they keep, so a forget empties their arguments: `talk.keeping_tools()` in the store.
-pub const KEEPING_TOOLS: [&str; 1] = ["remember"];
+/// The tools whose calls carry the person's words, so a forget empties their arguments: `talk.keeping_tools()` in the store.
+pub const KEEPING_TOOLS: [&str; 2] = ["remember", "rule"];
 
 /// A call id comes from the model. For mutating calls, an insert conflict grants no execution right.
 const STAGE: &str = "INSERT INTO talk.tool_calls

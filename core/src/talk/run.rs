@@ -2095,8 +2095,8 @@ fn tool_result_digest(
     tool_result_info(agent, conversation, scope, line).map(|(_, _, uid, sha)| (uid, sha))
 }
 
-/// `None` for a remember result: its line is kept, so it is not to be tried again, and the store itself empties the call
-/// when its words were forgotten.
+/// `None` for a remember or rule result: what it kept stands, so it is not to be tried again, and the store itself
+/// empties the call when its words were forgotten.
 fn scrub_tool_line_json(line: &str, note: &str) -> Option<String> {
     let mut entry: Value = serde_json::from_str(line).ok()?;
     let msg = entry.get_mut("message")?.as_object_mut()?;
@@ -2136,7 +2136,7 @@ async fn scrub_racy_tool_result_in_tx(
         )
         .await?;
     if scrubbed == 0 {
-        // A remember result, which the store empties itself. Ending here also keeps the turn from waiting for the
+        // A remember or rule result, which the store empties itself. Ending here also keeps the turn from waiting for the
         // conversation's row while a forget that the turn is running holds it.
         return Ok(());
     }
@@ -2402,7 +2402,7 @@ struct Conversing<'a, 's> {
     wake_delivered: bool,
     server_access: BTreeMap<String, Access>,
     /// Forget marks (frame_id, mark, gated) of in-flight results awaiting `Event::Line`: the validated one of a
-    /// search/open result, the engine's first one of a remember call.
+    /// search/open result, the engine's first one of a remember or rule call.
     pending_tool_marks: HashMap<String, PendingToolMark>,
     /// Validated search/open results buffered in `self.held`, awaiting pre-send commit.
     held_tool_marks: Vec<HeldToolMark>,
@@ -4380,6 +4380,8 @@ async fn carry(services: &Services, turn: &Turn, said: Option<(usize, Vec<Words>
             if matches!(turn.mode, Mode::Goal { .. }) || super::kind(tx, turn).await? == Kind::Goal {
                 return Ok(());
             }
+            // Before the read, so no forget commits between it and the lines written from it.
+            crate::memory::forget::lock(tx).await?;
             let mut stored = lines::read(tx, &session).await?;
             let seeded = stored.is_empty();
             if seeded {

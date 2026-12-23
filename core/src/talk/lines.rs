@@ -197,6 +197,7 @@ const APPEND: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id,
 const TRUNCATE: &str = "DELETE FROM talk.session_lines WHERE conversation_id = $1 AND seq >= $2";
 const INSERT: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, $3 + t.n - 1, t.line FROM unnest($4::text[]) WITH ORDINALITY AS t(line, n)";
+const EMPTY_CALLS: &str = "SELECT talk.empty_call_lines($1)";
 const SEED: &str = "INSERT INTO talk.session_lines (agent_id, conversation_id, seq, line)
     SELECT $1, $2, t.n - 1, t.line FROM unnest($3::text[]) WITH ORDINALITY AS t(line, n)
     WHERE NOT EXISTS (SELECT FROM talk.session_lines WHERE conversation_id = $2)";
@@ -378,6 +379,8 @@ async fn replace_from(
         &[&session.agent.as_str(), &session.id, &from, &lines],
     )
     .await?;
+    // The engine, or a read before a forget, can still hold the arguments of a call the forget emptied.
+    tx.execute(EMPTY_CALLS, &[&session.id]).await?;
     Ok(())
 }
 

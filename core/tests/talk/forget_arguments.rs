@@ -1,4 +1,4 @@
-//! A remember call holds the words it keeps in its arguments: forgetting their message or line empties them.
+//! A remember or rule call holds the person's words in its arguments: forgetting what they rest on empties them.
 
 use super::*;
 
@@ -26,6 +26,21 @@ fn pair(req: &Request, id: &str) -> (Value, String) {
 
 fn emptied(req: &Request, id: &str) {
     assert_eq!(pair(req, id), (json!({}), FORGOTTEN.to_owned()), "{id}");
+}
+
+/// The words are in no saved session line, in the arguments of no stored call, and nowhere in the request but its system
+/// prompt, which names a rule that still stands.
+async fn gone_from_calls(db: &Database, req: &Request, words: &str) {
+    let lines: Vec<String> = db_col(db, "SELECT line FROM talk.session_lines").await;
+    lacks! { &lines.join("\n"); words };
+    let calls: Vec<String> = db_col(db, "SELECT tool_calls::text FROM talk.messages WHERE tool_calls IS NOT NULL").await;
+    lacks! { &calls.join("\n"); words };
+    let sent: Vec<String> = arr(&req.body["messages"])
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .map(Value::to_string)
+        .collect();
+    lacks! { &sent.join("\n"); words };
 }
 
 /// The two forgets, by the words of the line or of the person's message.
@@ -93,6 +108,7 @@ async fn forgetting_a_message_empties_the_calls_made_from_it_and_no_other() {
     say_ok(&core, "I moved the zither strings to the cellar.").await;
     say_ok(&core, &format!("Forget {said}.")).await;
     let same_turn = m.requests().pop().unwrap();
+    gone_from_calls(&db, &same_turn, GONE).await;
     drop(core);
     let (m, core) = run(&db, rs! { says("Still here.") });
     say_ok(&core, "Go on.").await;
@@ -189,6 +205,7 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
     assert_eq!(pair(&held[held.len() - 2], "call_keep").0["text"], KEPT);
     emptied(held.last().unwrap(), "call_keep");
     lacks! { &held.last().unwrap().body.to_string(); KEPT };
+    gone_from_calls(&db, held.last().unwrap(), KEPT).await;
     drop(core);
     if holder == "app" {
         let (m, core) = run(&db, rs! { says("Still here.") });
@@ -229,6 +246,7 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
     for next in &m.requests()[1..] {
         emptied(next, "call_keep");
         lacks! { &next.body.to_string(); GONE };
+        gone_from_calls(&db, next, GONE).await;
     }
 }
 
@@ -265,6 +283,7 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
     done(&frames);
     let next = &m.requests()[1];
     emptied(next, "call_keep");
+    gone_from_calls(&db, next, KEPT).await;
     has! { &pair(next, "call_dock").1; "Birch oars" };
 }
 
@@ -457,6 +476,7 @@ async fn forget_after_a_crash(name: &str, forget: &str, words: &str) {
     let next = m.requests().pop().unwrap();
     emptied(&next, "call_keep");
     lacks! { &next.body.to_string(); "jade lanterns in the loft" };
+    gone_from_calls(&db, &next, "jade lanterns in the loft").await;
 }
 
 #[tokio::test]
@@ -496,4 +516,103 @@ async fn forget_after_a_second_try(name: &str, ask_between: bool) {
     let next = m.requests().pop().unwrap();
     emptied(&next, "call_second");
     emptied(&next, "call_first");
+    gone_from_calls(&db, &next, NEAR).await;
+}
+
+const RULE: &str = "Always sign as Cedar.";
+const WHY: &str = "the old seal is lost";
+
+/// The rule stays in force, so its result still names it. The rule of another turn goes only when it is forgotten itself.
+#[tokio::test]
+async fn forgetting_a_message_empties_its_rule_calls_and_keeps_the_rule() {
+    const OTHER: &str = "Never use red ink.";
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_rule",
+        rs! {
+            rcall!("call_rule", rule {"action": "add", "text": RULE, "reason": WHY}), says("Saved."),
+            rcall!("call_other", rule {"action": "add", "text": OTHER}), says("Saved."),
+        },
+    );
+    say_ok(&core, &format!("{RULE} Because {WHY}.")).await;
+    say_ok(&core, OTHER).await;
+    drop(core);
+    let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner' AND strpos(content, 'Cedar') > 0").await;
+    let id = "SELECT rule_id::text FROM memory.standing_rules WHERE statement = ";
+    let rule: String = db_one(&db, &format!("{id}'{RULE}'")).await;
+    let other: String = db_one(&db, &format!("{id}'{OTHER}'")).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_forget", forget {"refs": [&said]}), says("Gone."),
+            rcall!("call_list", rule {"action": "list"}), says("Listed."),
+            rcall!("call_drop", forget {"refs": [format!("rule:{other}")]}), says("Gone."),
+        },
+    );
+    say_ok(&core, &format!("Forget {said}.")).await;
+    let next = m.requests().pop().unwrap();
+    let (args, result) = pair(&next, "call_rule");
+    assert_eq!(args, json!({}));
+    let result: Value = serde_json::from_str(&result).unwrap();
+    assert_eq!(
+        result,
+        json!({"id": &rule, "version": 1, "status": "active", "scope": "agent", "words": FORGOTTEN})
+    );
+    gone_from_calls(&db, &next, RULE).await;
+    gone_from_calls(&db, &next, WHY).await;
+    assert_eq!(pair(&next, "call_other").0["text"], OTHER);
+
+    say_ok(&core, "Which rules hold?").await;
+    let listed = m.requests().pop().unwrap();
+    has! { &pair(&listed, "call_list").1; &rule, RULE, OTHER };
+    has! { sys(&listed); RULE };
+
+    say_ok(&core, &format!("Forget rule:{other}.")).await;
+    emptied(&m.requests().pop().unwrap(), "call_other");
+}
+
+#[tokio::test]
+async fn forgetting_a_message_takes_the_terms_out_of_a_rule_result() {
+    let r = rs! {
+        rcall!("call_term", rule {"action": "correct", "term": {"avoid": "슬롯", "use": "시간대", "subject": "결제 일정"}}),
+        says("Noted."),
+    };
+    let (db, _, core) = start_alpha("talk_forget_args_term", r);
+    say_ok(&core, "결제 일정에서는 '슬롯' 대신 '시간대'라고 불러 줘.").await;
+    drop(core);
+    let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner'").await;
+    let (m, core) = run(&db, rs! { rcall!("call_forget", forget {"refs": [&said]}), says("Gone.") });
+    let first = |m: &Magpie| m.requests()[0].clone();
+    say_ok(&core, &format!("Forget {said}.")).await;
+    let before: Value = serde_json::from_str(&pair(&first(&m), "call_term").1).unwrap();
+    let next = m.requests().pop().unwrap();
+    let (args, result) = pair(&next, "call_term");
+    assert_eq!(args, json!({}));
+    let result: Value = serde_json::from_str(&result).unwrap();
+    let left = json!({"corrected": true, "term_id": before["term_id"], "scope": "person+subject", "words": FORGOTTEN});
+    assert_eq!(result, left);
+    for word in ["슬롯", "시간대", "결제 일정"] {
+        gone_from_calls(&db, &next, word).await;
+    }
+}
+
+/// The rule call ran and its message was forgotten before its result was stored.
+#[tokio::test]
+async fn a_forget_before_a_rule_result_is_stored_still_empties_the_call() {
+    let r = rs! { rcall!("call_keep", rule {"action": "add", "text": RULE}), says("Saved.") };
+    let (db, m, core) = start_alpha("talk_forget_args_rule_late", r);
+    let own = owner(&db).await;
+    own.batch_execute(HOLD_RESULT).await.unwrap();
+    let forget = async {
+        until("the result to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        })
+        .await;
+        forget_as(&owner(&db).await, "alpha", MESSAGE, RULE).await;
+        own.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, RULE), forget);
+    done(&frames);
+    let (args, result) = pair(&m.requests()[1], "call_keep");
+    assert_eq!(args, json!({}));
+    has! { &result; "\"active\"", FORGOTTEN };
 }
