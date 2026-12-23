@@ -311,58 +311,61 @@ fn owner_authored_text(words: &str) -> String {
     kept.join("\n")
 }
 
-/// What may stand before a fence on its line: spaces, a quote mark or a list marker.
-fn starts_a_line(ch: char) -> bool {
-    matches!(
-        ch,
-        ' ' | '\t' | '>' | '-' | '*' | '+' | '.' | ')' | '0'..='9'
-    )
+/// What a run of backticks or tildes is.
+enum Marks {
+    /// Part of a fence: the run and everything up to the closing line is code.
+    Fence,
+    /// The start of a span that ends at the next run of the same length.
+    Span,
+    Text,
 }
 
-/// The one rule for fenced code. Three or more backticks or tildes open a fence at the start of a line, or at its end
-/// when a closing line follows ("예시: ~~~"). A line with only the same mark, at least as many, closes it. `before` and
-/// `after` are the text around the run. Returns whether the run belongs to a fence.
-fn fence_takes(
+/// The one rule for code marks. Three or more at the very start of a line open a fence, unless the line itself closes
+/// them. A line that starts with as many of the same mark closes it, except one that names a language ("~~~text").
+/// Anywhere else, as in a list or after a label, a run opens a span when an equal run follows. A tilde also ends words
+/// in Korean ("네~~~") and joins numbers, so fewer than three, or three right after a word, are text. `before` and
+/// `after` are the text around the run, `line_start` says that nothing stands before it on its line, and `blank` that
+/// only spaces do.
+fn read_marks(
     fence: &mut Option<(char, usize)>,
     before: &str,
     after: &std::iter::Peekable<std::str::Chars<'_>>,
     (mark, run): (char, usize),
     line_start: bool,
-) -> bool {
-    let line_start = line_start && before.chars().next_back().is_none_or(char::is_whitespace);
-    let mut rest = after.clone().take_while(|c| *c != '\n');
-    match *fence {
-        Some((open, length)) => {
-            if line_start && mark == open && run >= length && rest.all(char::is_whitespace) {
-                *fence = None;
-            }
-            true
+    blank: bool,
+) -> Marks {
+    let line: String = after.clone().take_while(|c| *c != '\n').collect();
+    if let Some((open, length)) = *fence {
+        if blank && mark == open && run >= length && !names_a_language(&line) {
+            *fence = None;
         }
-        None if run < 3 => false,
-        None => {
-            let opens = if line_start {
-                rest.all(|c| c != mark)
-            } else {
-                rest.all(char::is_whitespace) && a_closing_line_follows(after.clone(), mark, run)
-            };
-            if opens {
-                *fence = Some((mark, run));
-            }
-            opens
-        }
+        return Marks::Fence;
+    }
+    if mark == '~' && run < 3 {
+        return Marks::Text;
+    }
+    if run >= 3 && line_start && !has_closing_run(line.chars().peekable(), mark, run) {
+        *fence = Some((mark, run));
+        return Marks::Fence;
+    }
+    let ends_a_word = mark == '~'
+        && before
+            .chars()
+            .next_back()
+            .is_some_and(char::is_alphanumeric);
+    if !ends_a_word && has_closing_run(after.clone(), mark, run) {
+        Marks::Span
+    } else {
+        Marks::Text
     }
 }
 
-fn a_closing_line_follows(
-    after: std::iter::Peekable<std::str::Chars<'_>>,
-    mark: char,
-    run: usize,
-) -> bool {
-    after.collect::<String>().lines().skip(1).any(|line| {
-        let marks = line.trim_start_matches(starts_a_line);
-        let rest = marks.trim_start_matches(mark);
-        rest.trim().is_empty() && marks.len() - rest.len() >= run
-    })
+fn names_a_language(rest: &str) -> bool {
+    rest.starts_with(|c: char| c.is_ascii_alphabetic())
+        && rest
+            .trim_end()
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+#_.-".contains(c))
 }
 
 fn take_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mark: char) -> usize {
@@ -392,25 +395,27 @@ fn unwrap_term_quotes(text: &str) -> String {
     let mut chars = text.chars().peekable();
     let mut fence = None;
     let mut line_start = true;
+    let mut blank = true;
     while let Some(ch) = chars.next() {
         if ch == '`' || ch == '~' {
             let count = 1 + take_run(&mut chars, ch);
-            if fence_takes(&mut fence, &out, &chars, (ch, count), line_start) {
+            let marks = read_marks(&mut fence, &out, &chars, (ch, count), line_start, blank);
+            line_start = false;
+            blank = false;
+            if matches!(marks, Marks::Fence) {
                 out.push(' ');
-                line_start = false;
                 continue;
             }
-            line_start = false;
-            if ch == '`' && has_closing_backtick_run(chars.clone(), count) {
+            if matches!(marks, Marks::Span) {
                 let mut inner = String::new();
                 while let Some(next) = chars.next() {
-                    if next == '`' {
-                        let n = 1 + take_run(&mut chars, '`');
+                    if next == ch {
+                        let n = 1 + take_run(&mut chars, ch);
                         if n == count {
                             break;
                         }
                         for _ in 0..n {
-                            inner.push('`');
+                            inner.push(ch);
                         }
                     } else {
                         inner.push(next);
@@ -427,9 +432,11 @@ fn unwrap_term_quotes(text: &str) -> String {
         if ch == '\n' {
             out.push('\n');
             line_start = true;
+            blank = true;
             continue;
         }
-        line_start &= starts_a_line(ch);
+        line_start = false;
+        blank &= ch.is_whitespace();
         if fence.is_some() {
             continue;
         }
@@ -676,16 +683,14 @@ pub struct TermHit {
     pub particle: String,
 }
 
-fn has_closing_backtick_run(
+fn has_closing_run(
     mut chars: std::iter::Peekable<std::str::Chars<'_>>,
+    mark: char,
     run: usize,
 ) -> bool {
     while let Some(c) = chars.next() {
-        if c == '`' {
-            let n = 1 + take_run(&mut chars, '`');
-            if n == run {
-                return true;
-            }
+        if c == mark && 1 + take_run(&mut chars, mark) == run {
+            return true;
         }
     }
     false
@@ -697,24 +702,26 @@ pub(crate) fn mask_quotes_and_code(text: &str) -> String {
     let mut chars = text.chars().peekable();
     let mut fence = None;
     let mut line_start = true;
+    let mut blank = true;
     while let Some(ch) = chars.next() {
         if ch == '`' || ch == '~' {
             let count = 1 + take_run(&mut chars, ch);
-            if fence_takes(&mut fence, &out, &chars, (ch, count), line_start) {
+            let marks = read_marks(&mut fence, &out, &chars, (ch, count), line_start, blank);
+            line_start = false;
+            blank = false;
+            if matches!(marks, Marks::Fence) {
                 for _ in 0..count {
                     out.push(' ');
                 }
-                line_start = false;
                 continue;
             }
-            line_start = false;
-            if ch == '`' && has_closing_backtick_run(chars.clone(), count) {
+            if matches!(marks, Marks::Span) {
                 for _ in 0..count {
                     out.push(' ');
                 }
                 while let Some(next) = chars.next() {
-                    if next == '`' {
-                        let n = 1 + take_run(&mut chars, '`');
+                    if next == ch {
+                        let n = 1 + take_run(&mut chars, ch);
                         for _ in 0..n {
                             out.push(' ');
                         }
@@ -737,9 +744,11 @@ pub(crate) fn mask_quotes_and_code(text: &str) -> String {
         if ch == '\n' {
             out.push('\n');
             line_start = true;
+            blank = true;
             continue;
         }
-        line_start &= starts_a_line(ch);
+        line_start = false;
+        blank &= ch.is_whitespace();
         if fence.is_some() {
             push_blank(&mut out, ch);
             continue;
@@ -985,16 +994,21 @@ mod tests {
             format!("> ~~~\n> {said}\n> ~~~"),
             format!("예시: ~~~\n{said}\n~~~"),
             format!("예시: ```\n{said}\n```"),
+            format!("예시: ~~~text\n{said}\n~~~"),
+            format!("예시: ```text\n{said}\n```"),
             format!("\t~~~\n\t{said}\n\t~~~"),
             format!("~~~\n~~~text\n{said}\n~~~"),
         ] {
             let text = format!("이건 예시야.\n{example}\n고마워.");
             assert!(validate_owner_correction(&text, &term).is_err(), "{text}");
-            assert!(find_term_hits(&text, "슬롯").is_empty(), "{text}");
+            let used = text.replace(said, "슬롯을 예약했어요.");
+            assert!(find_term_hits(&used, "슬롯").is_empty(), "{used}");
             assert_eq!(mask_quotes_and_code(&text).len(), text.len());
 
             let after = format!("{text}\n{said}");
             assert!(validate_owner_correction(&after, &term).is_ok(), "{after}");
+            let after = format!("{used}\n슬롯을 예약했어요.");
+            assert_eq!(find_term_hits(&after, "슬롯").len(), 1, "{after}");
         }
         let prose = format!("10~20분이면 돼~~~ {said}");
         assert!(validate_owner_correction(&prose, &term).is_ok());
@@ -1004,6 +1018,20 @@ mod tests {
             " ```코드``` 는 예시야.",
             "네~~~",
             "3~~~ 금방 갈게",
+            "3 ~~~ 금방 갈게",
+            "- ~~~ 정말 좋아",
+            "예시: ~~~text\n코드\n~~~",
+            "- [ ] ~~~js\n코드\n~~~",
+            "가. ~~~js\n코드\n~~~",
+            "• ~~~text\n코드\n~~~",
+            "~~~\n코드\n~~~를 봐 줘.",
+            "```\n코드\n```를 봐 줘.",
+            "```\n코드\n``` 이렇게 써.",
+            "> ~~~\n> 코드\n",
+            "- ```\n  코드\n",
+            "~~~\n- ~~~\n코드\n~~~",
+            "~~~ bash ~/a\n코드\n~~~",
+            "네~~~\n~~~\n코드\n~~~",
         ] {
             let text = format!("{opening}\n{said}");
             assert!(validate_owner_correction(&text, &term).is_ok(), "{text}");

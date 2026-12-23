@@ -722,47 +722,77 @@ pub fn routine_proposal_name(idea_id: Uuid, check: &str) -> String {
     }
 }
 
-/// The Korean forms of "remind me to", and of "add it to my to-dos" spelled 할일. Only a sentence that ends as a request
-/// counts. Quoted words, a past or negated form, thanks and a reminder that may be for someone else go to the agent.
+/// The Korean forms of "remind me to", and of "add it to my to-dos" spelled 할일. A to-do gets no answer from the agent,
+/// so only a message that is this one request and nothing else counts: no second sentence, quoted line, cited text or
+/// question. The request names what the owner does ("우유 사는 거") or says 나한테. Anything that may be about someone
+/// else goes to the agent.
 fn asks_for_a_korean_reminder(text: &str) -> bool {
-    const REMIND: &[&str] = &["줘", "줘요", "주세요", "줄래", "줄래요"];
-    const ADD: &[&str] = &["해", "해줘", "해줘요", "해주세요", "해줄래", "해줄래요"];
+    const ENDINGS: &[&str] = &["줘", "줘요", "주세요", "줄래", "줄래요"];
+    const STEMS: &[&str] = &[
+        "할일로 추가해",
+        "할일로 추가 해",
+        "할일로 넣어",
+        "잊지 않게 알려",
+        "까먹지 않게 알려",
+        "까먹지 않게 챙겨",
+    ];
     let text = mask_quotes_and_code(text);
-    text.trim_start().starts_with("할일:")
-        || text.split(['.', '!', '?', '\n']).any(|sentence| {
-            let asked = |stem: &str, endings: &[&str]| {
-                sentence.rsplit_once(stem).and_then(|(before, rest)| {
-                    let rest: String = rest
-                        .chars()
-                        .filter(|c| !c.is_whitespace() && *c != '~')
-                        .collect();
-                    endings.contains(&rest.as_str()).then_some(before)
-                })
-            };
-            asked("나한테 상기시켜", REMIND).is_some()
-                || asked("할일로 추가", ADD).is_some()
-                || asked("할일로 넣어", REMIND).is_some()
-                || ["잊지 않게 알려", "까먹지 않게 알려", "까먹지 않게 챙겨"]
-                    .iter()
-                    .filter_map(|stem| asked(stem, REMIND))
-                    .any(|before| !names_someone_else(before))
-        })
+    let text = text.trim();
+    let question = text.ends_with('?');
+    if text.starts_with("할일:") {
+        return !question;
+    }
+    let request = text.trim_end_matches(|c: char| c.is_whitespace() || ".!?~".contains(c));
+    if request.starts_with('>') || request.contains(['.', '!', '?', '\n']) || request.contains(": ")
+    {
+        return false;
+    }
+    let asked = |stem: &str| {
+        let (before, rest) = request.rsplit_once(stem)?;
+        let rest: String = rest
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '~')
+            .collect();
+        let polite = rest.starts_with("줄래");
+        (ENDINGS.contains(&rest.as_str()) && (polite || !question)).then_some(before)
+    };
+    if let Some(before) = asked("나한테 상기시켜") {
+        return !names_someone_else(before, false);
+    }
+    STEMS.iter().filter_map(|stem| asked(stem)).any(|before| {
+        let action = before.split_whitespace().next_back();
+        action.is_some_and(|w| ["거", "것", "걸"].contains(&w)) && !names_someone_else(before, true)
+    })
 }
 
-/// Whether a word before the request can name another person as the one to remind, by its particle. "찾는 거" is a verb,
-/// not a name with 는.
-fn names_someone_else(before: &str) -> bool {
+/// Whether a word before the request can name another person, by its particle. "찾는 거" is a verb, not a name with 는.
+/// With `places`, "팀 채널에" counts too, but not a time such as "금요일에" or "3시에".
+fn names_someone_else(before: &str, places: bool) -> bool {
     const ME: &[&str] = &["나", "저", "내", "제"];
+    const PEOPLE: &[&str] = &[
+        "한테", "에게", "께", "께서", "더러", "보고", "들", "이", "가",
+    ];
+    const TIMES: &[&str] = &[
+        "요일", "오전", "오후", "아침", "점심", "저녁", "밤", "날", "주", "달",
+    ];
     let words: Vec<&str> = before.split_whitespace().collect();
     words.iter().enumerate().any(|(n, word)| {
-        let named = |particle: &&str| word.strip_suffix(**particle).filter(|w| !ME.contains(w));
+        let named = |particle: &str| {
+            word.strip_suffix(particle)
+                .filter(|w| !w.is_empty() && !ME.contains(w))
+        };
         let verb = words
             .get(n + 1)
             .is_some_and(|w| ["거", "것", "걸", "일"].contains(w));
-        ["한테", "에게", "께", "이", "가"]
-            .iter()
-            .any(|p| named(p).is_some())
+        let place = || {
+            named("에").is_some_and(|w| {
+                !w.contains(|c: char| c.is_ascii_digit()) && !TIMES.iter().any(|t| w.ends_with(t))
+            })
+        };
+        *word == "모두"
+            || PEOPLE.iter().any(|p| named(p).is_some())
             || !verb && ["은", "는", "도"].iter().any(|p| named(p).is_some())
+            || places && place()
     })
 }
 
@@ -1449,6 +1479,7 @@ mod tests {
             "우유 사는 거 할일로 넣어 주세요!",
             "할일: 우유 사기",
             "내가 약 먹는 거 잊지 않게 알려 줄래?",
+            "금요일에 약 먹는 거 잊지 않게 알려 줘.",
         ] {
             assert_eq!(route(Source::Owner, text), Some(Route::OwnerTodo), "{text}");
             assert_eq!(route(Source::Agent, text), None, "{text}");
@@ -1469,6 +1500,27 @@ mod tests {
             "이거 할일로 추가했어?",
             "오늘 할일: 다 끝났어.",
             "그 영화가 어린 시절을 상기시켜 줘서 좋았어.",
+            "민수 할일로 추가해 줘.",
+            "민수한테 보고서 쓰는 거 할일로 추가해 줘.",
+            "이 버그 고치는 거 민수 할일로 넣어 줘.",
+            "민수가 매번 나한테 상기시켜 줘.",
+            "이걸 왜 할일로 추가해?",
+            "이거 할일로 추가해?",
+            "누가 나한테 상기시켜 줘?",
+            "팀 채널에 금요일 마감 잊지 않게 알려 줘.",
+            "단톡방에 회의 시간 잊지 않게 알려 줘.",
+            "다들 금요일 마감 잊지 않게 알려 줘.",
+            "팀원들 금요일 마감 잊지 않게 알려 줘.",
+            "민수더러 회의 자료 내는 거 잊지 않게 알려 줘.",
+            "고객들께서 마감 잊지 않게 알려 줘.",
+            "> 나한테 상기시켜 줘\n이거 무슨 뜻이야?",
+            "다음 문장을 영어로 번역해 줘: 잊지 않게 알려 줘.",
+            "다음 문장을 영어로 번역해 줘.\n나한테 상기시켜 줘.",
+            "팀장: 보고서 잊지 않게 알려 줘\n이 메시지에 답장 써 줘.",
+            "우유 사는 거 잊지 않게 알려 줘. 아니다, 하지 마.",
+            "이 계약서 번역해 줘. 그리고 내일 서명하는 거 잊지 않게 알려 줘.",
+            "팀 채널에 자료 내는 거 잊지 않게 알려 줘.",
+            "할일: 뭐 남았어?",
         ] {
             assert_eq!(route(Source::Owner, text), None, "{text}");
         }
