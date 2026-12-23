@@ -50,6 +50,7 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
     private var permissions: JSONValue = .null
     private var socket: String { home + "/run/cua-daemon.sock" }
     private var gateSocket: String { home + "/run/cua.sock" }
+    private var driverHome: String { home + "/cua-driver" }
 
     public convenience init(home: String, policyPath: String, audit: AuditLog, development: Bool = false) {
         let executable = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/cua-driver").path
@@ -156,6 +157,7 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
     private func spawn() {
         do {
             try PrivateFiles.directory(home + "/run")
+            try PrivateFiles.directory(driverHome)
             ownsFiles = true
             cleanup()
             let child = try deps.spawn(launch(["serve", "--embedded", "--socket", socket, "--no-permissions-gate",
@@ -177,7 +179,10 @@ public final class CuaDriverSupervisor: @unchecked Sendable {
         let inherited = ProcessInfo.processInfo.environment
         var environment = ["HOME": FileManager.default.homeDirectoryForCurrentUser.path, "USER": NSUserName(),
             "PATH": "/usr/bin:/bin", "TMPDIR": inherited["TMPDIR"] ?? NSTemporaryDirectory(),
-            "CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": "app.lina-os.helper", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0"]
+            // Embedded: the daemon stays this process's child, so macOS charges the helper's own grants.
+            "CUA_DRIVER_EMBEDDED": "1", "CUA_DRIVER_HOST_BUNDLE_ID": "app.lina-os.helper",
+            "CUA_DRIVER_RS_HOME": driverHome, "CUA_DRIVER_DISABLE_UNRESTRICTED": "1",
+            "CUA_DRIVER_RS_UPDATE_CHECK": "false", "CUA_DRIVER_RS_TELEMETRY_ENABLED": "0"]
         if !daemon {
             // v0.38.0 otherwise self-execs finite commands even with telemetry disabled.
             // Skip that unchecked second exec for our verified, short-lived CLI queries.
