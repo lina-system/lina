@@ -2568,6 +2568,69 @@ aside h4 {
   background: var(--card-raised);
   box-shadow: var(--card-shadow);
 }
+.person-card {
+  display: grid;
+  gap: 16px;
+  margin-top: 16px;
+  padding: 22px;
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+}
+.person-card .face {
+  width: 56px;
+  height: 56px;
+}
+.person-card strong {
+  font-size: 17px;
+}
+.person-card small {
+  display: block;
+}
+.state-now {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: var(--r-block);
+  background: var(--bg-2);
+  font-size: 13px;
+  text-align: left;
+}
+.state-now::before {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--label-2);
+  content: '';
+}
+.state-now.going::before {
+  background: var(--accent);
+}
+.person-talk {
+  justify-self: start;
+  padding: 0 12px;
+  border-radius: var(--r-block);
+  background: var(--soft);
+  color: var(--flat-ink);
+  font-size: 13px;
+  font-weight: 600;
+}
+.routine-group h3 {
+  margin: 16px 0 4px;
+  color: var(--label-2);
+  font-size: 13px;
+  font-weight: 650;
+}
+.routine > small {
+  display: block;
+  padding: 12px 0;
+}
+.routine .set-row {
+  padding-inline: 0;
+}
 .state-group .set-row {
   padding-inline: 0;
   font-size: 14px;

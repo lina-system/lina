@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import type { AgentSettings, Automation } from "../../client/src/api/client";
 import { SyntheticSource } from "./data/synthetic-source";
@@ -21,8 +21,8 @@ test("the agent page says what the agent does now and its tastes, and never a mo
   const view = await openApp("#/talk/ag-1/me", { source });
   const side = await view.findByTestId("side-panel"), panel = within(side);
   expect((await panel.findByRole("list", { name: "취향" })).textContent).toBe("Tends to favor quiet jazz.");
-  const now = panel.getByRole("list", { name: "지금 하는 일" });
-  expect(now.textContent).toBe("릴리스 노트 정리진행 중");
+  const now = panel.getByRole("group", { name: "지금 하는 일" });
+  expect(now.textContent).toBe("진행 중 · 릴리스 노트 정리");
   expect(side.textContent).not.toMatch(/친밀도|요즘 사이|glad|affection/);
   expect(side.querySelector("meter, progress, [role=meter], [role=progressbar]")).toBeNull();
   fireEvent.click(within(now).getByRole("button"));
@@ -35,48 +35,58 @@ test("an agent with no running goal rests, and what has no data or is refused dr
   const read = vi.spyOn(source, "agentSettings").mockResolvedValue({ kind: "failed", denied: true, offline: false, at: 1 });
   const view = await openApp("#/talk/ag-2/me", { source });
   const panel = within(await view.findByTestId("side-panel"));
-  expect((await panel.findByRole("list", { name: "지금 하는 일" })).textContent).toBe("쉬는 중");
+  expect((await panel.findByRole("group", { name: "지금 하는 일" })).textContent).toBe("쉬는 중");
   await waitFor(() => expect(panel.getByRole("button", { name: /^반복 작업/ }).textContent).toContain("없음"));
   expect(read).toHaveBeenCalledWith("ag-2");
-  expect(panel.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["지금 하는 일", "목표", "기록과 설정"]);
+  expect(panel.getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual(["목표", "기록과 설정"]);
 });
 
-test("a pause on the agent page is the state the automations screen shows, and a resume there comes back", async () => {
-  const view = await openApp("#/talk/ag-1/me");
-  const panel = within(await view.findByTestId("side-panel"));
-  fireEvent.click(await panel.findByRole("button", { name: "아침 요약 일시 중지" }));
-  await panel.findByRole("button", { name: "아침 요약 재개" });
-  fireEvent.click(panel.getByRole("button", { name: /^반복 작업/ }));
-  const row = await within(await panel.findByRole("list", { name: "반복 작업" })).findByRole("button", { name: /아침 요약/ });
-  expect(row.textContent).toContain("일시 중지됨");
-  fireEvent.click(row);
+test("a pause in the agent's list is the state its detail and the agent page show, and a resume there comes back", async () => {
+  const view = await openApp("#/talk/ag-1/automations");
+  const panel = within(await view.findByTestId("side-panel")), pause = await panel.findByRole("switch", { name: "아침 요약 사용 중" });
+  expect(pause.getAttribute("aria-checked")).toBe("true");
+  fireEvent.click(pause);
+  await waitFor(() => expect(pause.getAttribute("aria-checked")).toBe("false"));
+  fireEvent.click(panel.getByRole("button", { name: /^아침 요약/ }));
   fireEvent.click(await panel.findByRole("button", { name: "재개" }));
   await panel.findByRole("button", { name: "일시 중지" });
   fireEvent.click(panel.getByTestId("side-back"));
+  expect((await panel.findByRole("switch", { name: "아침 요약 사용 중" })).getAttribute("aria-checked")).toBe("true");
   fireEvent.click(panel.getByTestId("side-back"));
-  await panel.findByRole("button", { name: "아침 요약 일시 중지" });
+  expect((await panel.findByRole("button", { name: /^반복 작업/ })).textContent).toContain("사용 중 2");
 });
 
-test("live routines and watches read in plain words, and a refused pause says so and keeps the record", async () => {
+test("a refresh that fails keeps the routines on the page and says so", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  const view = await openApp("#/talk/ag-1/automations", { source });
+  const panel = within(await view.findByTestId("side-panel"));
+  await panel.findByRole("button", { name: /^아침 요약/ });
+  vi.spyOn(source, "read").mockImplementation((async (...args: Parameters<typeof read>) =>
+    args[0] === "automations" ? { kind: "failed", denied: false, offline: false, at: 1 } : read(...args)) as typeof source.read);
+  await act(async () => { await view.store.invalidate([["automations", "ag-1"]]); });
+  expect(await panel.findByRole("alert")).toBeTruthy();
+  expect(panel.getByRole("button", { name: /^아침 요약/ })).toBeTruthy();
+});
+
+test("routines and watches read in plain words by kind, and a refused pause says so and keeps the record", async () => {
   const source = new SyntheticSource();
   withAutomations(source, [
     automation({ id: "a", name: "Weekday mail", when: "30 9 * * 1-5 UTC" }),
     automation({ id: "b", name: "Odd hours", when: "5,35 9-17 * * 1 UTC", next_run: 1_767_225_600 }),
     automation({ id: "c", name: "Price", kind: "monitor", when: "price below 10", state: "watching" }),
-    automation({ id: "d", name: "Old watch", kind: "monitor", state: "ended" }),
-    automation({ id: "e", name: "Look again", kind: "follow_up", state: "waiting" }),
   ]);
   vi.spyOn(source, "changeAutomation").mockResolvedValue({ ok: false, status: 403, detail: null });
-  const view = await openApp("#/talk/ag-1/me", { source });
-  const list = within(await view.findByTestId("side-panel")).findByRole("list", { name: "반복 작업과 모니터" });
-  const rows = within(await list).getAllByRole("listitem");
-  expect(rows).toHaveLength(3);
-  expect(rows[0].textContent).toContain("평일 09:30 UTC");
-  expect(rows[1].textContent).toMatch(/다음 실행 · /);
-  expect(rows[1].textContent).not.toContain("9-17");
-  expect(rows[2].textContent).toBe("Price모니터 · 감시 중price below 10");
-  expect(within(rows[2]).getAllByRole("button")).toHaveLength(1);
-  fireEvent.click(within(rows[0]).getByRole("button", { name: "Weekday mail 일시 중지" }));
-  expect(await within(rows[0]).findByRole("alert")).toBeTruthy();
-  expect(rows[0].textContent).toContain("사용 중");
+  const view = await openApp("#/talk/ag-1/automations", { source });
+  const panel = within(await view.findByTestId("side-panel"));
+  const [mail, odd] = within(await panel.findByRole("list", { name: "정기 실행" })).getAllByRole("listitem");
+  expect(mail.textContent).toContain("평일 09:30 UTC");
+  expect(odd.textContent).toContain("다음 실행");
+  expect(odd.textContent).not.toContain("9-17");
+  const [price] = within(panel.getByRole("list", { name: "모니터" })).getAllByRole("listitem");
+  expect(price.textContent).toBe("Price감시 중price below 10");
+  expect(within(price).queryByRole("switch")).toBeNull();
+  const pause = within(mail).getByRole("switch");
+  fireEvent.click(pause);
+  expect(await within(mail).findByRole("alert")).toBeTruthy();
+  expect(pause.getAttribute("aria-checked")).toBe("true");
 });

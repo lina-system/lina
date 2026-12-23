@@ -36,7 +36,7 @@ function parse(route) {
     id == null ||
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
-      (p === 'talk' && (['assign', 'attach', 'state'].includes(sub) || isRun))
+      (p === 'talk' && (['assign', 'attach', ...besideChat].includes(sub) || isRun))
     )
   )
     sub = undefined
@@ -159,6 +159,7 @@ function ancestors(route) {
   if (route.page === 'original') up.push('feed/' + route.id)
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)
+  if (route.sub === 'routines') up.push(route.key + '/state')
   if (route.pick) up.push(route.key + '/' + route.sub)
   return up
 }

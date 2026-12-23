@@ -164,26 +164,30 @@ It is the bottom page of that agent's side panel; goals, reports and settings op
 
 ### What it shows
 
-Sections stand in this order, each under a small heading on the one card surface.
+The agent's card comes first, then the sections in this order, each under a small heading.
 
-| Section | Content |
+| Part | Content |
 | --- | --- |
-| `지금 하는 일` | The title of the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. |
+| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. `메시지` closes the panel and puts the cursor in the composer. |
 | `오늘 World에서` | One line about the agent's day in World. |
 | `요즘 우리` | One line about how things are lately with the owner, from work done together, in the agent's own voice. |
 | `취향` | A few of the agent's tastes in one sentence. |
-| `반복 작업과 모니터` | The agent's live routines and watches: the name, the kind and state, when it runs or what it watches, who created it, and pause or resume. |
-| `목표`, `기록과 설정` | The agent's goals, then the full list of repeated work, the notebook and the settings. |
+| `목표` | The agent's goals, running ones first, each with its state and time. |
+| `기록과 설정` | `활동`, `반복 작업` with how many are on and the next run, `실험 노트` with its counts, and `에이전트 설정`. |
+
+`반복 작업` opens the agent's routines and watches in the same panel, grouped by kind: the name, the state, the next run, a
+switch that pauses and resumes, and under it when it runs or what it watches, its last run and who created it. Pressing one
+opens its facts, its controls and its run history.
 
 - A section with no data is not drawn: no heading, no placeholder, no error. A read that fails, is refused on this device or
   is still going counts as no data. The goals and the records keep their own empty and failed lines.
 - No number, gauge, step or name of a mood is shown, and a hidden mood is never hinted at. A time or a count that belongs to
   the work, such as a schedule, may be shown.
-- A schedule is said in plain words (`평일 09:00`). One that has no plain words shows its next run instead.
-- A routine or watch is the same record as in the full list. A pause or resume in either place changes that record, and both
-  places show it. Who created it is information and does not decide who may change it.
-- The panel pauses and resumes a routine. It has no control that ends one.
-- Ended watches and one-time follow-ups stay in the full list.
+- A schedule is said in plain words (`평일 09:00`). One that has no plain words shows only its next run in the list; its own
+  page keeps the schedule as written.
+- The list, a routine's own page and the count on the first page read one record. A pause or resume changes that record, and
+  every place shows it. Who created it is information and does not decide who may change it.
+- The panel pauses and resumes a routine. It has no control that ends one. Only one that is on or paused has a switch.
 - The tastes sentence is shown as the core sends it. The settings page keeps its own tastes and relationship lines.
 
 ### Rooms with several agents
@@ -196,12 +200,13 @@ several agents are never merged into one panel.
 
 | Field | Source | Now |
 | --- | --- | --- |
-| Name and face | `GET /agents`: `name`, `color` | Shown |
+| Name, face and role | `GET /agents`: `name`, `color`, `specialty` | Shown |
 | Doing now | `GET /goals/items`: the agent's goals with `state: running`, their `title` | Shown |
 | Day in World | None | Missing: a line about the agent's day, such as `world_day` on `GET /agents/{agent}` |
 | Lately with the owner | None. `relationship` on `GET /agents/{agent}` is one of two fixed sentences that say whether shared history exists. It is not the agent's voice and says nothing about recent work. | Missing: a line the agent wrote, such as `lately` on `GET /agents/{agent}` |
 | Tastes | `GET /agents/{agent}`: `taste_summary`, absent until a taste is adopted | Shown |
-| Routines and watches | `GET /agents/{agent}/automations`: `kind` `routine` or `monitor`, `state` `on`, `off` or `watching`, `name`, `when`, `next_run`; `POST .../{id}/pause` and `.../resume` | Shown |
+| Routines and watches | `GET /agents/{agent}/automations`: `kind`, `state`, `name`, `when`, `next_run`, `fires`; `POST .../{id}/pause` and `.../resume` | Shown |
+| Notebook counts | `GET /agents/{agent}/notebook`: the number of entries, and of those with `verdict: open` | Shown |
 | Who created a routine or watch | None. `volunteered` says that the agent offered a check, not who created it. | Missing: the creator, such as `created_by` on `Automation` |
 
 - The app leaves out what is missing. It never fills a missing field with a guess or a fixed sentence.

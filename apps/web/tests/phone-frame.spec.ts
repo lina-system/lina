@@ -476,7 +476,7 @@ test("shared icons keep their painted width when resized and motion follows the 
 });
 
 // Text ranges omit leading. A border, filled control or icon paints to the element edge.
-const roles = { "control-gap": 12, "list-start": 12, "heading-before": 20, "heading-after": 8 };
+const roles = { inset: 16, "control-gap": 12, "list-start": 12, "heading-before": 20, "heading-after": 8 };
 for (const width of [390, 768, 1024, 1440]) {
   test(`painted row gaps follow their role at ${width}`, async ({ page }, info) => {
     const phone = width < 900;
@@ -568,10 +568,11 @@ for (const width of [390, 768, 1024, 1440]) {
       const close = (await page.getByTestId("side-close").boundingBox())!;
       expect(face.y + face.height / 2).toBeCloseTo(close.y + close.height / 2);
     }
-    await gap(phone ? ".phone-page .navbar" : ".side-head", "@.agent-work h3", "heading-before");
-    await gap("@.agent-work h3", ".agent-work .rows", "heading-after");
-    await gap(".agent-work section:first-child .rows", "@.agent-work section + section h3", "heading-before");
-    await gap("@.agent-work section + section h3", ".agent-work section + section .rows", "heading-after");
+    await gap(phone ? ".phone-page .navbar" : ".side-head", ".agent-person", "inset");
+    await gap(".agent-person", "@.agent-work h3", "control-gap");
+    await gap("@.agent-work h3", ".agent-work .rows", "control-gap");
+    await gap(".agent-person + section .rows", "@.agent-person + section + section h3", "control-gap");
+    await gap("@.agent-person + section + section h3", ".agent-person + section + section .rows", "control-gap");
     await open("talk/ag-1");
     await gap(head, ".talk-waiting", "control-gap");
     if (!phone) {

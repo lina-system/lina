@@ -135,7 +135,7 @@ function content(route) {
     case 'scenario':
       return id === 'studio' ? studio() : scenarios(id)
     case 'talk': {
-      if (sub === 'state') return mobile.matches ? agentState(id) : conversation()
+      if (besideChat.includes(sub)) return mobile.matches ? agentPage(id, sub) : conversation()
       const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
       return pick ? `<div class="page">${references(pick)}</div>` : sub ? runChat(runs[sub]) : conversation()
     }
@@ -166,7 +166,7 @@ function screen(route) {
   page = p
   if (p === 'talk') agent = id
   // A phone shows the agent's state as a page of its own; a desktop keeps the chat and stands the panel beside it.
-  const state = p === 'talk' && sub === 'state',
+  const state = p === 'talk' && besideChat.includes(sub),
     statePage = state && mobile.matches
   const large = id == null,
     title =
@@ -175,7 +175,7 @@ function screen(route) {
         : sub === 'share'
           ? '공유'
           : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || names[id]
+          ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
           : id === 'studio'
             ? '스튜디오'
             : large
@@ -188,8 +188,8 @@ function screen(route) {
     showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || (sub && !state) || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${p === 'talk' && !sub ? panelButton(id) : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>` +
-    (state && !statePage ? agentPanel(id) : '')
+    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' && !statePage ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${p === 'talk' && !sub ? panelButton(id) : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>` +
+    (state && !statePage ? agentPanel(id, sub) : '')
   )
 }
 function copyLink(key) {
@@ -207,7 +207,7 @@ function setTheme(dark) {
   root.classList.toggle('dark', dark)
   root.dataset.theme = dark ? 'dark' : 'light'
 }
-const talkBase = () => (current.sub === 'state' ? current.key : current.route)
+const talkBase = () => (besideChat.includes(current.sub) ? current.key : current.route)
 const actions = {
   ...common,
   go: (i) => go(i),
@@ -471,7 +471,7 @@ document.addEventListener('submit', (e) => {
   if (f.id === 'add') $('#add input').focus()
 })
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && current.sub === 'state' && !e.isComposing && !$('#share').open && !profileMenu.open) return back()
+  if (e.key === 'Escape' && besideChat.includes(current.sub) && !e.isComposing && !$('#share').open && !profileMenu.open) return back()
   if (e.key === 'Enter' && !e.isComposing && !e.shiftKey && ['msg', 'goalText'].includes(e.target.name)) {
     e.preventDefault()
     e.target.form.requestSubmit()

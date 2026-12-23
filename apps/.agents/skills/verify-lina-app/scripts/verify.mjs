@@ -968,7 +968,7 @@ const drivers = {
       await openApp(page, "#/talk/ag-1");
       await page.getByTestId("talk-panel").click();
       await list("취향").waitFor();
-      const now = await text(list("지금 하는 일")), tastes = await text(list("취향"));
+      const now = await text(side.getByTestId("agent-now")), tastes = await text(list("취향"));
       check(now.includes("릴리스 노트 정리") && now.includes("진행 중"), "now reads " + now);
       check(tastes === "짧은 목록을 좋아해요.", "tastes read " + tastes);
       check(!/\d/.test(now + tastes) && (await side.locator("meter, progress, [role=meter], [role=progressbar]").count()) === 0, "the agent's state holds a number or a gauge");
@@ -976,28 +976,29 @@ const drivers = {
       return `${now}; ${tastes}`;
     });
     await step("the goal it works on opens above the page", async () => {
-      await list("지금 하는 일").getByRole("button").click();
+      await side.getByTestId("agent-now").getByRole("button").click();
       await waitHash(page, "#/talk/ag-1/items/G1", "the goal opened " + hashOf(page));
       await side.getByTestId("side-back").click();
       await side.getByTestId("side-agent").waitFor();
       return "items/G1 and back";
     });
-    await step("a pause on the page shows in the full list, and a resume there shows on the page", async () => {
-      await button("아침 요약 일시 중지").click();
-      await button("아침 요약 재개").waitFor();
+    await step("a pause in the list shows on the routine's page, and a resume there shows in the list", async () => {
+      const toggle = (checked) => side.getByRole("switch", { name: "아침 요약 사용 중", exact: true, checked });
       await side.getByRole("button", { name: /^반복 작업/ }).click();
-      await list("반복 작업").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
+      await toggle(true).click();
+      await toggle(false).waitFor();
+      await list("정기 실행").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
       await button("재개").click();
       await button("일시 중지").waitFor();
       await side.getByTestId("side-back").click();
+      await toggle(true).waitFor();
       await side.getByTestId("side-back").click();
-      await button("아침 요약 일시 중지").waitFor();
-      return "paused on the page, resumed in the list";
+      return "paused in the list, resumed on the routine's page";
     });
-    await step("an agent without tastes or routines has no section for them", async () => {
+    await step("an agent without tastes has no section for them, and no routine to list", async () => {
       await open("#/talk/ag-2/me");
       await side.getByRole("button", { name: /^반복 작업.*없음/ }).waitFor();
-      check((await list("취향").count()) === 0 && (await list("반복 작업과 모니터").count()) === 0, "an empty section is drawn");
+      check((await list("취향").count()) === 0, "an empty section is drawn");
       const shown = await side.getByRole("heading", { level: 3 }).allInnerTexts();
       await open("#/talk/ag-1/me");
       await list("취향").waitFor();

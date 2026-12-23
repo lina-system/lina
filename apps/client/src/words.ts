@@ -139,7 +139,7 @@ export const W = {
   pushRow: "알림 받기", pushAddToHome: "홈 화면에 추가 안 됨", pushUnsupported: "이 브라우저는 받을 수 없음", pushCoreOff: "코어에서 꺼짐",
   pushBlocked: "브라우저에서 알림 차단됨", pushUnknown: "알림 설정을 읽지 못함", pushOnFailed: "켜지 못함", pushOffFailed: "끄지 못함",
   notebook: "실험 노트", notebookEmpty: "기록 없음", notebookDenied: "실험 노트 접근 권한 없음", notebookFailed: "실험 노트를 읽지 못함",
-  verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
+  notebookCount: (count: number) => `${count}개`, verdict: { kept: "유지", dropped: "버림", open: "진행 중" }, openedAt: "작성", verdictAt: "갱신", expectedResult: "기대 결과",
   attempts: "시도", noAttempts: "시도 없음", changedSince: "재시도 이유", dropIdea: "버리기", reopenIdea: "다시 열기",
   notebookSource: { file: "파일", web_page: "웹 페이지", tool_result: "도구 결과", pasted_text: "붙여넣은 글", channel_message: "채널 메시지" },
   notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
@@ -188,10 +188,10 @@ export const W = {
 
 export const AUTOMATION = {
   monitor: "모니터", follow_up: "후속 확인", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀", reported: "확인 결과 보고됨",
-  title: "반복 작업", live: "반복 작업과 모니터", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
+  title: "반복 작업", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
   watching: "감시 중", crossed: "조건 도달", ended: "종료됨", waiting: "대기 중", fired: "실행됨", dropped: "취소됨",
   pause: "일시 중지", resume: "재개", run: "지금 실행",
-  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", weekdays: "평일", weekend: "주말", dayNames: "일월화수목금토",
+  condition: "조건", runsAt: "실행 시각", history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", weekdays: "평일", weekend: "주말", dayNames: "일월화수목금토",
   weekly: (days: string) => `매주 ${days}`, monthly: (date: number) => `매월 ${date}일`, everyMinutes: (count: number) => `${count}분마다`, everyHours: (count: number) => `${count}시간마다`,
   missed: (count: number) => `${count}회 건너뜀`,
 };
