@@ -8,7 +8,7 @@
 --   DROP FUNCTION talk.erase_withheld_on_settle(), talk.withhold_on_message(), talk.erase_withheld(uuid),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
 --       talk.erase_in_text(text, text[]), talk.erase_in_json(jsonb, text[]),
---       goals.erase_withheld_requests(uuid, text[]), memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
+--       goals.erase_withheld_requests(uuid[], text[]), memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text),
 --       memory.excluded_values(text, text), memory.stated_values(text, text), memory.value_pattern(text);
 --   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
@@ -245,7 +245,7 @@ $$;
 
 -- The owner request ledger copies the request and the answer. A summary cut at 240 characters may end inside a value, so
 -- its tail goes too: a written value is at most twice as long as the value itself.
-CREATE FUNCTION goals.erase_withheld_requests(turn uuid, withheld text[]) RETURNS void
+CREATE FUNCTION goals.erase_withheld_requests(turns uuid[], withheld text[]) RETURNS void
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UPDATE goals.request_ledger AS l
     SET summary = CASE WHEN char_length(l.summary) < 240 THEN talk.erase_in_text(l.summary, withheld)
@@ -256,10 +256,7 @@ CREATE FUNCTION goals.erase_withheld_requests(turn uuid, withheld text[]) RETURN
         blocker_reason = talk.erase_in_text(l.blocker_reason, withheld),
         last_failure_sig = talk.erase_in_text(l.last_failure_sig, withheld),
         end_note = talk.erase_in_text(l.end_note, withheld)
-    -- A message that joined a running turn left its own id there instead of the turn's.
-    WHERE erase_withheld_requests.turn IN (l.turn_id, l.answer_turn_id)
-        OR EXISTS (SELECT FROM talk.messages AS m WHERE m.turn_id = erase_withheld_requests.turn
-                   AND m.uid = 'agent:' || l.agent || ':' || replace(l.turn_id::text, '-', ''));
+    WHERE l.turn_id = ANY (turns) OR l.answer_turn_id = ANY (turns);
 $$;
 
 -- Takes the withheld values out of everything the turn wrote. The session's lines go whole, since an engine's stored
@@ -311,7 +308,10 @@ BEGIN
     UPDATE talk.notices AS n
     SET data = talk.erase_in_json(n.data, gone), sentence = talk.erase_in_text(n.sentence, gone)
     WHERE n.agent = ended.agent_id AND n.at >= ended.created_at;
-    PERFORM goals.erase_withheld_requests(ended.turn_id, gone);
+    -- The request of a message that joined the running turn is filed under that message's own id.
+    PERFORM goals.erase_withheld_requests(ended.turn_id || ARRAY(
+        SELECT substring(m.uid FROM ':([0-9a-f]{32})$')::uuid FROM talk.messages AS m
+        WHERE m.turn_id = ended.turn_id AND m.role = 'user' AND m.uid ~ ':[0-9a-f]{32}$'), gone);
     -- A detached job started with the value may still answer with it, and nothing is left to know the value by.
     UPDATE talk.background_jobs AS j
     SET state = CASE WHEN j.state IN ('running', 'observed', 'queued') THEN 'stale' ELSE j.state END,
@@ -438,7 +438,7 @@ REVOKE ALL ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bi
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
     memory.without_excluded(text),
     memory.value_pattern(text), memory.excluded_values(text, text), memory.states_excluded(text),
-    memory.erase_withheld_sources(bigint[], text[]), goals.erase_withheld_requests(uuid, text[]),
+    memory.erase_withheld_sources(bigint[], text[]), goals.erase_withheld_requests(uuid[], text[]),
     talk.erase_in_json(jsonb, text[]),
     talk.erase_in_text(text, text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
