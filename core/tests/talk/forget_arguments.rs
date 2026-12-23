@@ -1,0 +1,208 @@
+//! A remember call holds the words it keeps in its arguments: forgetting their message or line empties them.
+
+use super::*;
+
+const FORGOTTEN: &str = "This item was forgotten.";
+
+/// The arguments of a call as a request carries them, and the result that follows it.
+fn pair(req: &Request, id: &str) -> (Value, String) {
+    let msgs = arr(&req.body["messages"]);
+    let (at, call) = msgs
+        .iter()
+        .enumerate()
+        .find_map(|(at, m)| {
+            let calls = m["tool_calls"].as_array()?;
+            Some((at, calls.iter().find(|c| c["id"] == id)?))
+        })
+        .unwrap_or_else(|| panic!("no call {id} in {msgs:?}"));
+    let result = msgs[at + 1..]
+        .iter()
+        .take_while(|m| m["role"] == "tool")
+        .find(|m| m["tool_call_id"] == id)
+        .unwrap_or_else(|| panic!("no result after call {id} in {msgs:?}"));
+    let args = serde_json::from_str(vs(&call["function"], "arguments")).unwrap();
+    (args, text_of(result))
+}
+
+fn emptied(req: &Request, id: &str) {
+    assert_eq!(pair(req, id), (json!({}), FORGOTTEN.to_owned()), "{id}");
+}
+
+/// Forgets the line that holds `text` from a conversation of alpha's that has no engine.
+async fn forget_line_as_alpha(own: &Client, text: &str) {
+    let (conv, turn) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    own.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'x')", &[&conv]).await.unwrap();
+    own.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'running', 'x', 'low')", &[&turn, &conv]).await.unwrap();
+    let order: i64 = own
+        .query_one(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
+             VALUES ('order:' || $1::text, 'agent', 'alpha', $1::text, $1::text, $2, 'user', 'owner', 'owner', 'agent', 'Forget it.', 'x', now()) RETURNING message_id",
+            &[&conv.to_string(), &turn],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    own.batch_execute(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+    )
+    .await
+    .unwrap();
+    let outcome: String = own
+        .query_one("SELECT f.outcome FROM memory.lines AS l, memory.forget_line(l.line_id, $1, 'owner', NULL) AS f WHERE l.text = $2", &[&order, &text])
+        .await
+        .unwrap()
+        .get(0);
+    own.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(outcome, "forgotten");
+}
+
+#[tokio::test]
+async fn forgetting_a_message_empties_the_calls_made_from_it_and_no_other() {
+    const GONE: &str = "The person keeps zither strings in the attic.";
+    const MOVED: &str = "The person moved the zither strings to the cellar.";
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_message",
+        rs! {
+            rcalls! {
+                "call_keep" => remember {"text": GONE};
+                "call_refused" => remember {"text": GONE, "replaces": "12"};
+            },
+            says("Kept."),
+        },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    drop(core);
+    let said: String = db_one(
+        &db,
+        "SELECT 'msg:' || uid FROM talk.messages WHERE role = 'user' AND speaker = 'owner'",
+    )
+    .await;
+    let old: String = db_one(&db, "SELECT 'line:' || line_id FROM memory.lines").await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_moved", remember {"text": MOVED, "replaces": &old}), says("Noted."),
+            rcall!("call_forget", forget {"refs": [&said]}), says("Gone."),
+        },
+    );
+    say_ok(&core, "I moved the zither strings to the cellar.").await;
+    say_ok(&core, &format!("Forget {said}.")).await;
+    let same_turn = m.requests().pop().unwrap();
+    drop(core);
+    let (m, core) = run(&db, rs! { says("Still here.") });
+    say_ok(&core, "Go on.").await;
+    let after_restart = m.requests().pop().unwrap();
+
+    for req in [&same_turn, &after_restart] {
+        emptied(req, "call_keep");
+        emptied(req, "call_refused");
+        let (args, result) = pair(req, "call_moved");
+        assert_eq!(args, json!({"text": MOVED, "replaces": &old}));
+        has! { &result; "\"kept\"", &old };
+        lacks! { &req.body.to_string(); "in the attic" };
+    }
+}
+
+#[tokio::test]
+async fn forgetting_a_line_empties_the_call_in_another_agents_running_conversation() {
+    const GONE: &str = "Rowan keeps coral whistles in the shed.";
+    let kind = |r: &Request| match tool_names(&r.body).contains(&"plan") {
+        true => "goal",
+        false => "app",
+    };
+    for holder in ["app", "goal"] {
+        let (db, _, _) = start_agents(
+            &format!("talk_forget_args_{holder}"),
+            &["alpha", "beta"],
+            vec![],
+        );
+        let own = owner(&db).await;
+        own.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '')").await.unwrap();
+        let dock: String = db_one(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.') RETURNING 'line:' || line_id").await;
+        let mut replies = rs! {
+            (holder, rcall!("call_keep", remember {"text": GONE})),
+            (holder, rcall!("call_dock", open {"ref": &dock})),
+            (holder, says("Checked.")),
+        };
+        if holder == "goal" {
+            let open = json!({"title": "Check shed", "purpose": "Tidy", "direction": "Look", "expected": "Shed checked.", "how": "proceed"});
+            replies.extend(rs! { ("app", call1("call_goal", "goal_open", open)), ("app", says("Opened.")) });
+        }
+        let m = Magpie::keyed(kind, replies);
+        let core = Core::start(&db, &m);
+        let route = if holder == "goal" {
+            done(&post(&core, "beta", "Open the goal.").await);
+            let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+            format!("{}/goals/items/{goal}/talk", api(&core))
+        } else {
+            format!("{}/agents/beta/talk", api(&core))
+        };
+
+        // The open waits for this lock, so the forget lands while beta's engine holds the call.
+        own.batch_execute("BEGIN; SELECT FROM memory.lines WHERE page_slug = 'dock' FOR UPDATE")
+            .await
+            .unwrap();
+        let turn = async {
+            let words = typed("I keep coral whistles in the shed. Keep that, then check the dock.");
+            let sent = client().post(route).header("x-lina-token", TOKEN).json(&words);
+            sent.send().await.unwrap().text().await.unwrap()
+        };
+        let forget = async {
+            until("the open to wait", || async {
+                let waiting: i64 = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'").await;
+                (waiting > 0).then_some(())
+            })
+            .await;
+            forget_line_as_alpha(&owner(&db).await, GONE).await;
+            own.batch_execute("COMMIT").await.unwrap();
+        };
+        let (body, ()) = tokio::join!(turn, forget);
+        has! { &body; "event: run.completed" };
+
+        let held: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == holder).collect();
+        assert_eq!(pair(&held[held.len() - 2], "call_keep").0["text"], GONE);
+        emptied(held.last().unwrap(), "call_keep");
+        lacks! { &held.last().unwrap().body.to_string(); GONE };
+        drop(core);
+        if holder == "app" {
+            let (m, core) = run(&db, rs! { says("Still here.") });
+            done(&post(&core, "beta", "Go on.").await);
+            emptied(&m.requests()[0], "call_keep");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
+    const GONE: &str = "Rowan keeps quartz bells by the door.";
+    let (db, m, core) = start_agents(
+        "talk_forget_args_late",
+        &["alpha", "beta"],
+        rs! { rcall!("call_keep", remember {"text": GONE}), says("Kept."), says("Still here.") },
+    );
+    let own = owner(&db).await;
+    own.batch_execute(
+        "CREATE FUNCTION talk.hold_result() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN IF NEW.tool_call_id = 'call_keep' THEN PERFORM pg_advisory_xact_lock(380); END IF; RETURN NEW; END $$;
+         CREATE TRIGGER hold_result BEFORE INSERT ON talk.messages FOR EACH ROW EXECUTE FUNCTION talk.hold_result();
+         SELECT pg_advisory_lock(380);",
+    )
+    .await
+    .unwrap();
+    let forget = async {
+        until("the result to wait", || async {
+            let waiting: i64 = db_cnt(&db, "pg_locks JOIN pg_database AS d ON d.oid = database WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted").await;
+            (waiting > 0).then_some(())
+        })
+        .await;
+        forget_line_as_alpha(&owner(&db).await, GONE).await;
+        own.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+    };
+    let (kept, ()) = tokio::join!(post(&core, "beta", "I keep quartz bells by the door."), forget);
+    done(&kept);
+    done(&post(&core, "beta", "Go on.").await);
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_keep");
+    lacks! { &next.body.to_string(); GONE };
+}

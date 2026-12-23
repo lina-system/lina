@@ -138,6 +138,10 @@ type PendingAnswer = (
 );
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+/// The tools whose stored results a forget rewrites. A running turn that holds one starts again from the stored copy.
+const FORGETTABLE: [&str; 4] = ["search", "open", "expand", "remember"];
+/// Those of them whose call carries what it kept, so its arguments go too: `talk.keeping_tools()` in the store.
+const KEEPING_TOOLS: [&str; 1] = ["remember"];
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -2032,9 +2036,9 @@ async fn load_tool_digests_and_mark(
                  FROM talk.messages
                  WHERE conversation_id = $1
                    AND role = 'tool'
-                   AND tool_name IN ('search', 'open', 'expand')
+                   AND tool_name = ANY($2)
                    AND forgotten_at IS NULL",
-                &[&turn.conversation.to_string()],
+                &[&turn.conversation.to_string(), &&FORGETTABLE[..]],
             )
             .await?;
         let mark = crate::memory::forget::mark(tx).await?;
@@ -2065,9 +2069,9 @@ fn tool_result_info(
     line: &str,
 ) -> Option<(String, String, String, String)> {
     if !line.contains("\"toolResult\"")
-        || (!line.contains("\"search\"")
-            && !line.contains("\"open\"")
-            && !line.contains("\"expand\""))
+        || !FORGETTABLE
+            .iter()
+            .any(|tool| line.contains(&format!("\"{tool}\"")))
     {
         return None;
     }
@@ -2079,7 +2083,7 @@ fn tool_result_info(
             content,
             ..
         } = row
-            && matches!(name.as_str(), "search" | "open" | "expand")
+            && FORGETTABLE.contains(&name.as_str())
         {
             let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
             let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
@@ -2242,9 +2246,12 @@ fn rewrite_goal_tool_lines(
     prev_digests: Option<&HashMap<String, String>>,
 ) -> bool {
     let mut changed = false;
-    for line in goal_lines {
+    for at in 0..goal_lines.len() {
+        let (earlier, rest) = goal_lines.split_at_mut(at);
+        let line = &mut rest[0];
         let Some(Derived::Tool {
             id,
+            call_id,
             name,
             content: current_text,
             ..
@@ -2252,7 +2259,7 @@ fn rewrite_goal_tool_lines(
         else {
             continue;
         };
-        if !matches!(name.as_str(), "search" | "open" | "expand") {
+        if !FORGETTABLE.contains(&name.as_str()) {
             continue;
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
@@ -2280,9 +2287,35 @@ fn rewrite_goal_tool_lines(
             msg.remove("details");
             *line = entry.to_string();
             changed = true;
+            if KEEPING_TOOLS.contains(&name.as_str()) {
+                empty_call_arguments(earlier, &call_id);
+            }
         }
     }
     changed
+}
+
+/// Empties the arguments of the last call `call_id` in the lines. The part is built anew, as the store does it.
+fn empty_call_arguments(lines: &mut [String], call_id: &str) {
+    for line in lines.iter_mut().rev() {
+        let Ok(mut entry) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        let Some(call) = entry
+            .pointer_mut("/message/content")
+            .and_then(Value::as_array_mut)
+            .and_then(|parts| {
+                parts
+                    .iter_mut()
+                    .find(|p| p["type"] == "toolCall" && p["id"] == call_id)
+            })
+        else {
+            continue;
+        };
+        *call = json!({"type": "toolCall", "id": call_id, "name": call["name"], "arguments": {}});
+        *line = entry.to_string();
+        return;
+    }
 }
 
 async fn refresh_goal_tool_lines(
@@ -2299,8 +2332,8 @@ async fn refresh_goal_tool_lines(
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
-                       AND tool_name IN ('search', 'open', 'expand')",
-                    &[&turn.conversation.to_string()],
+                       AND tool_name = ANY($2)",
+                    &[&turn.conversation.to_string(), &&FORGETTABLE[..]],
                 )
                 .await?)
         })
