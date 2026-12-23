@@ -1335,7 +1335,10 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .await
         .expect("the session never waited for a lock");
     };
-    let forget = "query LIKE '%memory.forget_line(%'";
+    // Only the forget holds its own lock alone. Its query is the wait for the events lock, as in other loops of the core.
+    let forget = "EXISTS (SELECT FROM pg_locks AS l, hashtextextended('talk.forget_quoted_results', 0) AS key
+        WHERE l.pid = a.pid AND l.locktype = 'advisory' AND l.granted AND l.mode = 'ExclusiveLock' AND l.objsubid = 1
+            AND (l.classid::bigint << 32 | l.objid::bigint) = key)";
     // Kept out by the forget, or already past the edit's row. Other loops of the core may wait for the events lock too.
     let save =
         "query LIKE '%lock_shared%forget_quoted_results%' OR EXISTS (SELECT FROM pg_locks AS l
