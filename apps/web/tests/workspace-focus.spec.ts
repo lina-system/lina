@@ -366,6 +366,48 @@ test("Escape over a goal's detail closes the search first, then the recent scree
   await expect(byId(page, "detail-pane")).toHaveCount(0);
 });
 
+test("the + menu is a layer of its own: Escape closes it alone, and a resize keeps the keyboard on it", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openCore(page);
+  await goalCard(page).click();
+  await expect(sideId(page, "side-title")).toHaveText("목표");
+  const create = byId(page, "create"), menu = byId(page, "create-menu");
+  await create.focus();
+  await page.keyboard.press("Enter");
+  await expect(byId(page, "create-message")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(side(page), "the detail under the menu stays").toBeVisible();
+  await expect(create).toBeFocused();
+  for (const width of [899, 1280]) {
+    await page.keyboard.press("Enter");
+    await expect(byId(page, "create-message")).toBeFocused();
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator(width < 900 ? ".stack" : ".split")).toBeVisible();
+    await expect(menu).toHaveCount(0);
+    await expect.soft(create, `${width}: the button that opened the menu`).toBeFocused();
+    await create.focus();
+  }
+});
+
+for (const width of [900, 768]) {
+  test(`${width}: New message uncovers the chat under a detail and puts the cursor in its field`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await openCore(page);
+    await goalCard(page).click();
+    await expect(sideId(page, "side-title")).toHaveText("목표");
+    if (width >= 900) await byId(page, "toggle-goals").click();
+    await expect(side(page)).toHaveAttribute("data-form", "page");
+    await byId(page, "create").focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Enter");
+    await expect(byId(page, "create-menu")).toHaveCount(0);
+    await expect(field(page)).toBeFocused();
+    await expect(side(page)).toHaveCount(0);
+    await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+  });
+}
+
 test("a side panel opens in its final form at once, near the narrowest room", async ({ page }) => {
   for (const width of [900, 1024, 1042, 1058]) {
     await page.setViewportSize({ width, height: 900 });

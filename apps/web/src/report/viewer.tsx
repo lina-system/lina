@@ -59,7 +59,8 @@ const savedWidth = (): number => { const n = Number(readStorage(WIDTH_KEY)); ret
 export const useEscape = (close: (() => void) | undefined) =>
   useDismiss(Boolean(close), () => close?.(), { preventDefault: true, skip: () => Boolean(document.querySelector(".popover, [data-testid=report-lightbox]")) });
 
-const BLOCKS = ".report-lead, .report-body :is(p, h2, h3, h4, li, tr, pre, summary, .report-figure, .chart, .report-diagram)";
+// A narrow table hides its header out of the flow, and what a chart or a diagram holds changes as it is drawn.
+const BLOCKS = ".report-lead, .report-body :is(p, h2, h3, h4, li, tr, pre, summary, .report-figure, .chart, .report-diagram):not(thead *, .chart *, .report-diagram *)";
 /** The block at the reading edge by its order in the report, how far its top is from the edge, and its height then. */
 interface Place { readonly at: number; readonly gap: number; readonly height: number }
 // Crossing 900 px draws the report anew in the other shell, in the same pass that removes this one.

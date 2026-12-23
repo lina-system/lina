@@ -6,17 +6,19 @@ import { currentPath, navigate, parse, recentFor } from "../router";
 import { askFocus } from "../ui/ask-focus";
 import { ChatIcon, DoneIcon, PlusIcon } from "../ui/icons";
 import { useApp, useDismiss } from "../ui/parts";
+import { useSideNav } from "../ui/side-nav";
 
 /** The rail's first button: what a person can start from any screen. */
 export function CreateMenu() {
-  const { model, store, page } = useApp(), [open, setOpen] = useState(false);
+  const { model, store, page } = useApp(), side = useSideNav(), [open, setOpen] = useState(false);
   const root = useRef<HTMLDivElement>(null), opener = useRef<HTMLButtonElement>(null), menu = useRef<HTMLDivElement>(null);
   const items = () => [...menu.current!.querySelectorAll("button")];
   useLayoutEffect(() => { if (open) items()[0].focus({ preventScroll: true }); }, [open]);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
   const route = parse(currentPath().at(-1)!);
   const message = () => {
-    if (route.name === "talk" && !page) return askFocus("message", true);
+    // A detail that covers the chat keeps its field out of reach, so it gives way.
+    if (route.name === "talk" && !page) return document.querySelector("[inert] .agent-talk-form") ? side.close(route.id, true) : askFocus("message", true);
     const recent = recentFor("home").map(hash => parse(hash)).find(seen => seen.name === "talk");
     const id = route.name === "thread" ? route.agent : firstChat(model, recent?.name === "talk" ? recent.id : store.get("settings")?.lina_agent);
     if (!id) return;

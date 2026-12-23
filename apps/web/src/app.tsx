@@ -304,7 +304,9 @@ function selectedWords(): (() => void) | null {
 function useKeptAcrossShells(shell: "talk" | "wide" | "phone"): void {
   const drawn = useRef(shell), restore = useRef<(() => void) | null>(null);
   if (drawn.current !== shell) {
-    const resized = (drawn.current === "phone") !== (shell === "phone"), held = document.activeElement;
+    const resized = (drawn.current === "phone") !== (shell === "phone"), at = document.activeElement;
+    // A menu closes with its shell, so the button that opened it stands in for its entries.
+    const held = at?.closest("[role=menu]")?.parentElement?.querySelector("[aria-haspopup=menu]") ?? at;
     drawn.current = shell;
     const twin = held && held !== document.body ? twinOf(held) : null, words = resized ? selectedWords() : null;
     const caret = held instanceof HTMLTextAreaElement ? ([held.selectionStart, held.selectionEnd] as const) : null;
