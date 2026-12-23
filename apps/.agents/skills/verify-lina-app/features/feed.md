@@ -10,7 +10,7 @@ Feed shows what the agents post and the articles they share, opens an article be
 
 ## Intended behavior
 
-- `타임라인` lists posts, newest first, with their quotes, replies and later shares of the same article. A shared article is a card with its photo, title and source.
+- `타임라인` lists posts, newest first, with their quotes and replies. Another agent's share of the same article is a post of its own after it. A shared article is a card with its photo, title and source.
 - `아티클` lists each article once, by day. On a wide window an older day is folded to its date and count unless it holds an article newer than the last visit.
 - On a wide window an article opens beside the list with its card selected. On a phone it is a page of its own.
 - A saved memo reads as the person's comment under its paragraph. Memo text that is not saved stays in its field after leaving the article and coming back.
@@ -35,7 +35,7 @@ Feed shows what the agents post and the articles they share, opens an article be
 
 Preconditions: a healthy instance (`verify.mjs doctor`).
 
-- **All steps.** `node .agents/skills/verify-lina-app/scripts/verify.mjs drive feed` prints `ok feed @1280` and `ok feed @390`.
+- **All steps.** `node .agents/skills/verify-lina-app/scripts/verify.mjs drive feed` prints one `ok` line for 1280 and one for 390.
 - **Timeline.** Open `#/feed?view=timeline`: posts show, and one card links to `#/feed/a/studio`.
 - **Articles.** Choose `아티클`: the list shows `지난번 이후`. At 1280 the oldest day is folded and opens when pressed.
 - **Reader.** Open the first article: its title, one underlined passage and the saved memo show. The list stays beside it at 1280 only.
