@@ -7,6 +7,8 @@ import { App } from "./app";
 import { BACKOFF_MAX_MS, LIVE_SETTLE_MS } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
+import { runnerName, runnerTable } from "../../client/src/model/settings";
+import { currentSettings } from "./data/synthetic-settings";
 import { AGENT_REPLY_DELTAS, APP_FIRST_LINE, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, setWide } from "./test/helpers";
@@ -156,11 +158,14 @@ describe("in the default scene", () => {
   const routes = [...SCREENS, "#/goals/G5", ...SETTINGS_SCREENS, `#/settings/device/${encodeURIComponent(device)}`];
   const latinData = new Set([...scene.agents.agents.map((a) => a.name), ...scene.settings.models.map((m) => m.id), "UTC", ...Object.values(rev?.worker?.runners ?? {}).flatMap((r) => [r.model ?? "", r.fallback_model ?? ""].map((v) => v.split("/").at(-1)?.split(":")[0] ?? ""))].flatMap((n) => n.match(/[A-Za-z]{2,}/g) ?? []));
 
+  // Settings name a runner by its tool, or by its key where the tool is unknown. Any other internal name still fails.
+  const settings = currentSettings(scene.settings), tools = runnerTable(settings).map(([key]) => runnerName(key, settings)).sort((a, b) => b.length - a.length);
+
   test.each(routes.flatMap((r) => [[r, true] as const, [r, false] as const]))("%s (wide %s) reads only table words and no internal name", async (hash, wide) => {
     const view = await open(hash, { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000) }) });
     if (hash.startsWith("#/settings")) await waitFor(() => expect(view.container.querySelector("[data-testid=screen-settings], [data-testid=setting-page], [data-testid=device-page]")).not.toBeNull());
     await waitFor(() => expect(view.container.textContent).not.toContain("불러오는 중"));
-    const text = screenText(view.container);
+    const shown = screenText(view.container), text = hash.startsWith("#/settings") ? tools.reduce((rest, tool) => rest.replaceAll(tool, ""), shown) : shown;
     expect(text, "an address with no screen").not.toContain("찾을 수 없음");
     expect(DENIED.filter((p) => p.test(text)).map((p) => `${p} → ${text.match(p)?.[0]}`)).toEqual([]);
     expect(BANNED_WORDS.filter((w) => text.includes(w))).toEqual([]);
