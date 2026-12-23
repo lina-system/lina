@@ -14,7 +14,7 @@
 | Listening and reading sessions | Conversations and their attachments (`talk`) |
 | Coverage and state of each source | Summaries, lines, pages, typed records and day pages (`memory`) |
 | Never-capture rules and pause | Policy, approval and the masking rules (`permissions`) |
-| The originals its sources collect, the text its extraction steps take from them ([#1972](https://github.com/lina-system/lina/issues/1972)), and the expiry of both | Cards and questions (`goals`) |
+| The originals its sources collect, the text its extraction steps take from them (provisional, [#1972](https://github.com/lina-system/lina/issues/1972)), and the expiry of both | Cards and questions (`goals`) |
 
 The sources are speech heard in a listening session, the text of a screen, finished typed text, the computer's sound as text, explicit imports such as "save to LINA" on the phone (photos and files are one source, text and links another), and the records of another capture tool.
 
@@ -101,21 +101,21 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 | One writer | Each kind of source has one writer. It masks every text field, titles and addresses included, and only then keeps the original. Nothing else inserts one. |
 | Grade | The store sets the grade from the source's row. A writer cannot raise it. |
 | Coverage | Coverage comes from real reads and real writes, never from a running process. It is an append-only list of intervals. A time with no covered interval reads "not recorded", which differs from "quiet", "paused" and "stalled". |
-| Model input | An original, and any text taken from it, reaches a model only inside the quoted `<external-data>` block, with its source and date. A picture cannot be quoted, so it goes only to its own extraction step. |
+| Model input | An original, and any text taken from it, reaches a model only inside the quoted `<external-data>` block, with its source and date. A picture or a sound file cannot be quoted, so it goes only to its own extraction step. |
 | Forgetting | It starts in the domain that owns the original. Everything derived cites its originals, so it can be found and removed. Forgetting an item covers every revision of its event. |
 | Collection only | No step on the collection path sends, replies or marks anything read. |
 
 **Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Phone numbers stay, mobile numbers included, in captured screen text and in heard speech. The owner decided that on 2026-12-24, and it replaces the masking of mobile numbers in the design on #90 and in #1969. Names stay too, so memory can still know people.
 
-The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fixed rules find the common forms, with the maskers `permissions` has, and no extra model reads the text for it. Some cases get through, such as an account number with no label, bank name or IBAN check digits, a password nothing marks as one, or a number spoken as words. Masking once, before recording, is a provisional choice ([#2035](https://github.com/lina-system/lina/issues/2035)).
+The owner decided on 2026-12-24 that this is masking to a reasonable degree. Fixed rules in `permissions` find the common forms, and no extra model reads the text for it. The rules for card, account and national ID numbers have to be added there. Some cases get through, such as an account number with no label, bank name or IBAN check digits, a password nothing marks as one, or a number spoken as words. Masking once, before recording, is a provisional choice ([#2035](https://github.com/lina-system/lina/issues/2035)).
 
-Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
+Masking covers text. An imported file that decodes as text is masked before it is kept, as `talk` does with an attached one. A photo or another binary file is kept as sent. Text a step takes from it is masked before it is stored or reaches another step. A photo's location metadata is removed before it leaves the core, and a photo marked private is not sent to an outside model ([#1972](https://github.com/lina-system/lina/issues/1972)). A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
-No ambient source (listening, screen reading, the computer's sound) writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read. A photo or file the owner imports is kept as sent, a screenshot or a voice memo included.
+No ambient source (listening, screen reading, the computer's sound) writes audio or a picture of the screen to the database, the large-file store, a file or a log. Speech and sound are kept as text, and so is a screen read. A photo or another binary file the owner imports is kept as sent, a screenshot or a voice memo included.
 
 ### Where each step runs
 
-This split is required, not built ([#1971](https://github.com/lina-system/lina/issues/1971)).
+This split is not built. It is provisional until it is recorded on [#1971](https://github.com/lina-system/lina/issues/1971).
 
 | Capture step | Runs | Default |
 | --- | --- | --- |
@@ -129,11 +129,11 @@ The default applies to capture steps only. It does not change the model calls of
 
 ### Before anything is collected
 
-- **Never-capture rules and pause come first.** They are checked on the device before content is requested, and again before anything is sent to the core or a model. When it is unknown whether an item may be read, its content is not requested ([#1969](https://github.com/lina-system/lina/issues/1969)).
+- **Never-capture rules and pause come first.** They are checked on the device before content is requested, and again before anything is sent to the core or a model. When it is unknown whether an item may be read, its content is not requested ([#1969](https://github.com/lina-system/lina/issues/1969)). A pause covers capture sources only, provisionally, so the messenger readers go on.
 - **Typed text is finished text only (D2).** The source keeps what was entered into a field, including a draft that was never sent. It never collects single keystrokes, password fields or payment fields.
 - **Listening needs a session the owner opened.** Speaker labels sort the words of a session and never authorize one ([#1970](https://github.com/lina-system/lina/issues/1970)). The listening source is off by default, provisionally, and a legal review comes before that changes. Whether glasses may ever listen outside such a session is undecided, so no source does.
 - **The computer's sound is its own source.** The owner approves it once at setup, and it then runs without a session. Calls stay out unless the owner changes that, and a call then needs its own session. Before it ships on by default, its cost is measured and reported to the owner (D5, [#1975](https://github.com/lina-system/lina/issues/1975)).
-- **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
+- **Another capture tool** is one source, imported only until LINA reads the screen itself (D7). It is off by default, provisionally, because app and site exclusions, password managers and banking included, cannot be enforced on a summary that names no app. The same screen is never counted twice. Forgetting in LINA does not delete that tool's own copy, and the source's description says so ([#1966](https://github.com/lina-system/lina/issues/1966)).
 
 ## Retention
 
@@ -144,7 +144,7 @@ The owner decided on 2026-12-18 (D3) that captured originals are deleted after 3
 | Captured text: transcripts, screen text, typed text, sound as text, another tool's records | 30 days from the received time (the start is provisional) |
 | A captured original that a typed record points to | While the record exists. When no record points to it and its 30 days are over, the next expiry pass deletes it. |
 | Photos and files the owner sends on purpose, by import or in a conversation | Until the owner deletes them |
-| Text an extraction step takes from an original | As long as that original |
+| Text an extraction step takes from an original (provisional) | As long as that original |
 | Text and links the owner imports on purpose, with no conversation (provisional) | Until the owner deletes them |
 | Summaries, lines, typed records and day pages | Expiry never removes them |
 
@@ -166,7 +166,7 @@ Among originals that expire, only one a typed record points to is kept past 30 d
 
 Expiry must therefore not run through the delete path of forgetting, because deleting a source row there removes the lines built on it.
 
-Forgetting still works after expiry. The reference outlives the original's content, so what was derived from it can be found. After forgetting, a marker with the source, the event id and no content remains, so a retry is recognized. An upload or extraction that arrives late for a forgotten item keeps nothing ([#1973](https://github.com/lina-system/lina/issues/1973)).
+Forgetting still works after expiry. The reference outlives the original's content, so what was derived from it can be found. After forgetting, a marker with the source, the holder, the event id and no content remains (provisional), so a retry is recognized. An upload or extraction that arrives late for a forgotten item or time range keeps nothing ([#1973](https://github.com/lina-system/lina/issues/1973)).
 
 ## Calls between domains
 
@@ -204,7 +204,7 @@ No other domain call to or from `capture` is allowed.
 | Reference | No shared shape exists. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
-| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. It has no rule for card, account or national ID numbers. Run activity has its own rules for labelled card, account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
+| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. It has no rule for card, account or national ID numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
 | Coverage | `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
@@ -216,6 +216,10 @@ No other domain call to or from `capture` is allowed.
 
 - **Where masking runs.** This page masks once, before recording, as a provisional default ([#2035](https://github.com/lina-system/lina/issues/2035)). What it covers is decided.
 - **How forgetting by app or site reaches what was derived from an expired original.** The reference that outlives the content keeps neither name. [#1973](https://github.com/lina-system/lina/issues/1973) has to settle this before a device source ships.
+- **Which steps run locally and which use the gateway** ([#1971](https://github.com/lina-system/lina/issues/1971)). The table above is the working default.
+- **Whether another tool's summaries may be imported by default**, although app and site exclusions cannot be enforced on them. The import is off until the owner turns it on.
+- **Who owns extracted text, and what remains after forgetting.** `capture` owns the text, it goes with its original, and a marker without content remains.
+- **Whether a pause also stops the messenger readers.** It does not.
 - **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then, the transcription fallback of D6 included.
 - **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, and text and links come from another source than photos and files, so a different answer changes that one value.
