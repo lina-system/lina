@@ -820,7 +820,11 @@ test.describe("conversation surfaces", () => {
     for (const selector of [".talk-bubble .md-table", ".md-table + p", ".agent-talk .item-card.is-question .item-card-text > :not(:first-child)"]) {
       const items = page.locator(selector);
       await expect(items.first()).toBeVisible();
-      const gaps = await items.evaluateAll(els => els.map(el => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom));
+      // A title's touch area reaches down behind the line under it as padding, so the gap starts where its words end.
+      const gaps = await items.evaluateAll(els => els.map(el => {
+        const above = el.previousElementSibling!;
+        return el.getBoundingClientRect().top - above.getBoundingClientRect().bottom + parseFloat(getComputedStyle(above).paddingBottom);
+      }));
       expect.soft([...new Set(gaps)], selector).toEqual([selector.includes("item-card") ? 4 : 8]);
     }
   });
