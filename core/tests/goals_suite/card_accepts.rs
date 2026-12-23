@@ -86,6 +86,12 @@ async fn send(core: &Core, todo: TodoId, from: &str, body: &Value) -> (u16, Valu
     api_json(core, Method::POST, &path, Some(from), Some(body)).await
 }
 
+async fn events_of(s: &Store, todo: TodoId) -> i64 {
+    let count =
+        "SELECT count(*) FROM public.events WHERE source = 'goals' AND kind = 'todo' AND id = $1";
+    q1! { s, count, todo.0.to_string() }
+}
+
 /// The next `resync` of a socket that stays open. Its device is looked at every 15 seconds.
 async fn told(open: &mut Socket) -> Value {
     let told = async {
@@ -119,6 +125,7 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         approve_reject(),
         ["tea", "coffee"].map(str::to_owned).to_vec(),
     );
+    let key_only = format!("question:{}:approval:cc", Uuid::new_v4());
     let gated = [
         spending(&s, goal).await,
         asked(
@@ -137,6 +144,18 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
                 options: &both,
                 once_key: Some("outward:no-approval"),
                 ..new_todo(None, None, "Send the letter")
+            },
+        )
+        .await
+        .unwrap(),
+        // So does the key of an approval of a conversation.
+        open_todo(
+            &s,
+            "alpha",
+            NewTodo {
+                options: &both,
+                once_key: Some(&key_only),
+                ..new_todo(None, None, "Run the command")
             },
         )
         .await
@@ -355,13 +374,16 @@ async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_
         let any = json!({"options": drinks, "reason": null});
         eq! { accepts(&core, question, from).await, any, "{from}" };
         // Asked again, it is answered on its new card, and on the old one only once that is over.
+        let before = events_of(&s, question).await;
         let again = open_todo(&s, "alpha", new).await.unwrap();
+        eq! { events_of(&s, question).await, before + 1, "the old card is told that the new one opened" };
         let over = json!({"options": [], "reason": "not_open"});
         eq! { accepts(&core, question, from).await, over, "{from}" };
         let (status, refused) = answer(&core, question, from, "coffee").await;
         eq! { (status, &refused["error"]["code"]), (409, &over["reason"]), "{refused}" };
         eq! { accepts(&core, again, from).await, any, "{from}" };
         eq! { answer(&core, again, from, "tea").await.0, 200 };
+        eq! { events_of(&s, question).await, before + 2, "and that it ended" };
         eq! { accepts(&core, question, from).await, any, "{from}" };
         let (status, items) = answer(&core, question, from, "coffee").await;
         eq! { status, 200, "{items}" };

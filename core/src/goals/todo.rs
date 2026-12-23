@@ -138,6 +138,9 @@ macro_rules! asked_again {
     };
 }
 pub(super) use asked_again;
+/// The earlier cards of the same question that went ahead: whether they take an answer depends on this one.
+const EARLIER: &str = "SELECT other.todo_id FROM goals.todos w JOIN goals.todos other ON other.once_key = w.once_key
+    WHERE w.todo_id = $1 AND other.todo_id <> w.todo_id AND other.state = 'done' AND other.ended_by = 'core'";
 const REOPEN: &str = concat!("UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
@@ -519,6 +522,15 @@ pub async fn todo_open(
     insert(tx, keeper, new, None).await
 }
 
+/// A card opened or ended. An earlier card of the same question changes with it, so it is told too.
+async fn card_event(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {
+    event(tx, Kind::Todo, todo.0).await?;
+    for earlier in query_map(tx, EARLIER, &[&todo.0], |r| r.get::<_, Uuid>(0)).await? {
+        event(tx, Kind::Todo, earlier).await?;
+    }
+    Ok(())
+}
+
 async fn insert(
     tx: &Transaction<'_>,
     keeper: &AgentId,
@@ -558,7 +570,7 @@ async fn insert(
     else {
         return Ok(None);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     if new.opened_by == OpenedBy::Agent {
         let todo_str = todo.0.to_string();
         let once_key = format!("todo:{todo_str}");
@@ -789,7 +801,10 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         })
         .await?;
     }
-    emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
+    card_event(tx, todo).await?;
+    if let Some(goal) = row.get::<_, Option<Uuid>>(0) {
+        touch(tx, GoalId(goal)).await?;
+    }
     Ok(Reopened::Open)
 }
 
@@ -856,7 +871,7 @@ async fn close_checked(
         }
         return Ok(CloseOutcome::NotOpen);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     // A write the card asks for (lina#403) is allowed only by the person's own approve, while its task is planned.
     let approved = matches!(ended_by, EndedBy::Person)
@@ -970,7 +985,7 @@ pub async fn todo_default(
     let Some(row) = tx.query_opt(DEFAULTED, &[&todo.0, &due]).await? else {
         return Ok(None);
     };
-    event(tx, Kind::Todo, todo.0).await?;
+    card_event(tx, todo).await?;
     outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
     let (what, recommend): (&str, &str) = (row.get(1), row.get(2));
     if let Some(once_key) = row.get::<_, Option<&str>>(3) {
@@ -1176,7 +1191,10 @@ async fn revise_with_outgoing(
     if let Err(OutgoingError::Store(err)) = res {
         return Err(err);
     }
-    emit(tx, Kind::Todo, todo.0, goal).await?;
+    card_event(tx, todo).await?;
+    if let Some(goal) = goal {
+        touch(tx, GoalId(goal)).await?;
+    }
     Ok(true)
 }
 
