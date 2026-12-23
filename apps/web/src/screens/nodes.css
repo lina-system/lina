@@ -1,7 +1,8 @@
 .node-bar { display: flex; justify-content: flex-end; position: relative; }
 .settings .node-bar > .text-button { min-height: var(--control); padding-inline: var(--gap); background: var(--flat-select); color: var(--flat-ink); border-radius: var(--r-block); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .nodes .settings-head { padding-inline: var(--group-inset); }
-.nodes > .settings-group { margin-top: calc(var(--heading-before) - var(--leading)); }
+/* On the title, whose own line height the leading belongs to. */
+.nodes > .settings-group > .settings-head { margin-top: calc(-1 * var(--leading)); }
 .node-page .settings-head { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .nodes-empty { display: grid; place-content: center; justify-items: center; gap: 16px; min-height: min(72dvh, 620px); }
 .nodes-empty > h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }

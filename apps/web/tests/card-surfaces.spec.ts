@@ -96,6 +96,13 @@ test("the rows by use share their columns and stay inside the card", async ({ pa
   expect(wide[0].bar[1]).toBeGreaterThan(80);
 });
 
+test("a service's line is never cut on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await gotoSynthetic(page, "#/settings/accounts");
+  const lines = await page.getByTestId("service-quota").locator(".settings-value").evaluateAll(all => all.map(el => ({ cut: el.scrollWidth > el.clientWidth, inside: el.getBoundingClientRect().right <= el.closest("li")!.getBoundingClientRect().right })));
+  expect(lines).toEqual(Array(2).fill({ cut: false, inside: true }));
+});
+
 test("quick add, grouping and cards line up, with space for a wrapped goal", async ({ page }) => {
   await gotoSynthetic(page, "#/todos", "&todos=prepared");
   const bar = (await page.locator(".quick-add-form").boundingBox())!;

@@ -29,20 +29,20 @@ test("model warnings have a distinct tint and keep the middle dot with its claus
   await open(page, "settings", 390);
   const plain = await page.locator(".settings-group .rows").first().evaluate(el => getComputedStyle(el).backgroundColor);
   expect.soft(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
-  const offsets = await page.getByTestId("settings-warning").evaluateAll(all => all.map(el => {
-    const range = document.createRange(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      const index = node.textContent!.indexOf("·");
-      if (index < 0) continue;
-      range.setStart(node, index);
-      range.setEnd(node, index + 1);
-      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
+  const lines = await page.getByTestId("settings-warning").evaluateAll(all => all.map(el => {
+    const range = document.createRange(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), tops: { letter: string; top: number }[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) for (let at = 0; at < node.textContent!.length; at++) {
+      if (!node.textContent![at].trim()) continue;
+      range.setStart(node, at);
+      range.setEnd(node, at + 1);
+      tops.push({ letter: node.textContent![at], top: range.getBoundingClientRect().top });
     }
-    return null;
+    const dot = tops.findIndex(({ letter }) => letter === "·");
+    return { wraps: tops[dot].top - tops[0].top > 15, apart: Math.abs(tops[dot + 1].top - tops[dot].top) };
   }));
-  expect(offsets).toHaveLength(2);
-  expect(offsets[0]).toBeGreaterThan(15);
-  expect(offsets[0]).toEqual(offsets[1]);
+  expect(lines).toHaveLength(2);
+  expect(lines.some(({ wraps }) => wraps)).toBe(true);
+  for (const { apart } of lines) expect(apart).toBeLessThanOrEqual(2);
 });
 
 test("at scroll end the final raised card clears the floating bar and its shadow", async ({ page }) => {
