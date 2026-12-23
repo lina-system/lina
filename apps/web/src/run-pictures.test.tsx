@@ -58,7 +58,9 @@ test("a picture whose file is gone names the file, reads it again on request and
   await view.findByRole("img", { name: "three.png" });
   gone = true;
   cleanup();
-  const again = await openApp(at("three.png"), { source, wide: false });
+  // A run is known by its item: a visit that starts at the picture's address alone cannot name the run's other pictures.
+  const again = await openApp("#/talk/ag-1/items/c-ask-1", { source, wide: false });
+  within(await again.findByTestId("item-results")).getByRole("link", { name: "three.png" }).click();
   within(await again.findByRole("alert")).getByRole("button", { name: REPORT_WORD.imageSeePrev }).click();
   await again.findByRole("img", { name: "two.png" });
 });
