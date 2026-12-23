@@ -189,8 +189,7 @@ async fn a_yes_from_another_device_answers_the_question_but_grants_nothing() {
         let id = vs(&card, "id");
         if tapped {
             let path = format!("/goals/items/{id}/answer");
-            let (status, body) =
-                post_json(&core, &path, &json!({"option": "Yes, run it"})).await;
+            let (status, body) = post_json(&core, &path, &json!({"option": "Yes, run it"})).await;
             assert_eq!(status, 200, "{body}");
         } else {
             say_from(&core, OTHER_ADDRESS, targeted.then_some(id), "Yes, run it").await;
