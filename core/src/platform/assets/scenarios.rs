@@ -206,7 +206,7 @@ pub enum Connection {
 #[serde(deny_unknown_fields)]
 pub struct Effects {
     pub reads: Vec<Read>,
-    /// Whether what the person handed over is changed.
+    /// Whether what the person handed over is changed. Only a kit that writes can, and a reviewer judges whether it does.
     pub changes_source: bool,
     pub writes: Vec<Write>,
     pub delivers: bool,
@@ -328,6 +328,8 @@ pub enum Fault {
         kits: Vec<Write>,
         declared: Vec<Write>,
     },
+    #[error("effects.changes_source is true, and no kit writes")]
+    ChangesSource,
     #[error("effects.delivers is not what the kits' writes and outbound hosts say")]
     Delivers,
     #[error("effects.charges is not what the kits' spend_limit says")]
@@ -496,6 +498,9 @@ impl Scenario {
                 declared: effects.writes.clone(),
             });
         }
+        if effects.changes_source && writes.is_empty() {
+            return Err(Fault::ChangesSource);
+        }
         if effects.delivers != delivers {
             return Err(Fault::Delivers);
         }
@@ -632,12 +637,14 @@ mod tests {
         let kits = |kits: &str, effects: &str| {
             let text = shipped(ID)
                 .replace("kits: []", &format!("kits: {kits}"))
-                .replace("writes: [], delivers: false, charges: false", effects);
+                .replace("writes: [], delivers: false, charges: false", effects)
+                .replace("changes_source: false, changes_source", "changes_source");
             Catalog::parse(&[(ID, &text)], "").map_err(|error| error.to_string())
         };
         let all =
             "writes: [upload, mail_send, message_send, order_place], delivers: true, charges: true";
         kits("[image]", all).unwrap();
+        kits("[image]", &format!("changes_source: true, {all}")).unwrap();
         kits("[research]", "writes: [], delivers: false, charges: false").unwrap();
         for (names, effects, why) in [
             ("[nowhere]", all, "no kit nowhere"),
@@ -660,6 +667,11 @@ mod tests {
                 "[]",
                 "writes: [], delivers: false, charges: true",
                 "charges",
+            ),
+            (
+                "[research]",
+                "changes_source: true, writes: [], delivers: false, charges: false",
+                "no kit writes",
             ),
             (
                 "[image]",
