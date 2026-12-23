@@ -1,5 +1,6 @@
-import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
+import { agentTalkPath, conversationItems, routePath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type Automation, type GoalItem, type RouteName, type TaskItem, type TalkRequest } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -276,6 +277,160 @@ test("a goal thread's header names the goal's state beside its title, renames th
   await expect(page.getByTestId("screen-goal")).toBeVisible();
   await page.goBack();
   await expect(thread.getByTestId("talk-reply")).toBeVisible();
+});
+
+const NEXT = "항목별 설명 쓰기", LAST = "깨지는 변경 확인", UNREADABLE = "unreadable";
+const rowOf = <K extends "goal" | "task">(source: SyntheticSource, kind: K, id: string) => {
+  const row = source.scene.rows.find((each) => each.id === id && each.kind === kind);
+  if (!row) throw new Error(`no ${kind} ${id}`);
+  return row as K extends "goal" ? GoalItem : TaskItem;
+};
+/** G1 with three steps, one of them proved, between an earlier and a later goal and one the core does not give. */
+async function servePlannedGoal(page: Page, messages: AgentTalkHistory["messages"] = [{ role: "assistant", content: "변경 목록은 모았어요.", id: "a", timestamp: 1 }]) {
+  const routes: readonly (readonly [RouteName, string?])[] = [...LIST_ROUTES, ["item", "G1"], ["item", "G4"], ["item", "G5"], ["items", conversationItems("conv-G1")]];
+  const checks: { status: number; automations: Automation[]; held?: Promise<void> } = { status: 200, automations: [] };
+  let socket!: WebSocketRoute, scene!: SyntheticSource, served!: Map<string, unknown>;
+  await serveCore(page, {
+    routes,
+    prepare: (source) => {
+      Object.assign(rowOf(source, "goal", "G1").goal, { tasks_verified: 1, tasks_planned: 3, follows: "G4", followed_by: ["G5", UNREADABLE] });
+      const first = rowOf(source, "task", "k-101"), runs = [{ ...first.task.runs[0], state: "proven" as const }];
+      Object.assign(first, { state: "done", task: { ...first.task, runs } });
+      source.scene.rows.push(
+        { ...first, id: "k-201", title: NEXT, state: "running", task: { ...first.task, n: 2, after: [1], runs: [{ ...runs[0], run: "r-201", state: "checking" }] } },
+        { ...first, id: "k-202", title: LAST, state: "not_started", task: { ...first.task, n: 3, after: [2], runs: [] } },
+      );
+    },
+    mutate: (source, bodies) => { scene = source; served = bodies; },
+    onSocket: (opened) => { socket = opened; },
+    onApi: async (route, url) => {
+      if (url.pathname === routePath("automations", "ag-1")) {
+        await checks.held;
+        await route.fulfill({ status: checks.status, json: { automations: checks.automations } });
+        return true;
+      }
+      const id = ["G1", "G4", "G5"].find((each) => url.pathname === talkPath(each));
+      if (!id) return false;
+      await route.fulfill({ json: { agent: id === "G5" ? "ag-2" : "ag-1", session_id: `conv-${id}`, messages } });
+      return true;
+    },
+  });
+  /** Changes the scene, serves it from then on and tells the open page through the event stream alone. */
+  const change = async (edit: (source: SyntheticSource) => void, event: object) => {
+    edit(scene);
+    // A source answers `unchanged` for rows edited in place, so one that has served nothing reads them.
+    const source = new SyntheticSource({ scene: scene.scene });
+    for (const [name, id] of routes) {
+      const result = await source.read(name, id);
+      if (result.kind === "data") served.set(routePath(name, id), result.data);
+    }
+    socket.send(JSON.stringify({ cursor: "c2", events: [event] }));
+  };
+  return { change, checks };
+}
+
+test("a goal's progress and its linked goals are rows of one card that follow the event stream, and an unreadable goal leaves no trace", async ({ page }) => {
+  const { change } = await servePlannedGoal(page);
+  const refused = page.waitForResponse((response) => new URL(response.url()).pathname === routePath("item", UNREADABLE));
+  await page.goto("/app/#/threads/ag-1/G1");
+  expect((await refused).status()).toBe(404);
+  const card = page.locator(".thread-context > ul").first(), progress = page.getByTestId("thread-progress"), linked = page.getByTestId("thread-linked");
+  await expect(progress.locator("strong")).toHaveText("진행 1/3");
+  await expect(progress.getByRole("img")).toHaveAccessibleName("33%");
+  await expect(progress.locator("small")).toHaveText(`${NEXT} · 검증 중`);
+  await expect(progress).toHaveAttribute("href", "#/goals/G1");
+  await expect(linked.locator("strong")).toHaveText(["온보딩 문서 갱신", "검색 속도 개선"]);
+  await expect(linked.locator("small")).toHaveText([/^이전 목표/, /^후속 목표/]);
+  // The progress, the one open question and the two readable goals fill the card: no row, count or gap stands for the third.
+  const shape = await card.evaluate((el) => {
+    const rows = [...el.children].map((row) => row.getBoundingClientRect()), box = el.getBoundingClientRect(), style = getComputedStyle(el);
+    return { rows: rows.length, gaps: rows.slice(1).map((row, i) => Math.round(row.top - rows[i].bottom)), end: Math.round(box.bottom - rows.at(-1)!.bottom - parseFloat(style.paddingBottom) - parseFloat(style.borderBottomWidth)),
+      rules: [...el.children].map((row) => getComputedStyle(row).borderTopWidth), chevrons: el.querySelectorAll("li > a > .icon:last-child").length };
+  });
+  expect(shape).toEqual({ rows: 4, gaps: [0, 0, 0], end: 0, rules: ["0px", "1px", "1px", "1px"], chevrons: 4 });
+  await expect(page.getByTestId("goal-thread")).not.toContainText(UNREADABLE);
+
+  await page.evaluate(() => { document.documentElement.dataset.opened = "once"; });
+  await change((source) => {
+    rowOf(source, "goal", "G1").goal.tasks_verified = 2;
+    rowOf(source, "task", "k-201").state = "done";
+    rowOf(source, "goal", "G5").title = "검색 색인 바꾸기";
+  }, { source: "goals", kind: "task", id: "G5" });
+  await expect(linked.locator("strong").last()).toHaveText("검색 색인 바꾸기");
+  await change(() => {}, { source: "goals", kind: "task", id: "G1" });
+  await expect(progress.locator("strong")).toHaveText("진행 2/3");
+  await expect(progress.getByRole("img")).toHaveAccessibleName("67%");
+  await expect(progress.locator("small")).toHaveText(`${LAST} · 예정`);
+  await expect(page.locator("html")).toHaveAttribute("data-opened", "once");
+});
+
+test("a goal's own follow-ups tell a delay from an outcome out of reach, follow the event stream and never pass off an unread list as none", async ({ page }) => {
+  const { change, checks } = await servePlannedGoal(page);
+  const followUp = (id: string, name: string, more: Partial<Automation>): Automation =>
+    ({ id, name, kind: "follow_up", target_kind: "goal", target_id: "G1", state: "waiting", when: "", revision: 1, fires: [], next_run: Math.floor(Date.parse("2027-01-05T09:00:00+09:00") / 1000), ...more });
+  const delayed = followUp("f1", "인쇄소 견적", { external_wait_reason: "인쇄소 답이 늦어짐" });
+  checks.automations = [delayed, followUp("f2", "다른 목표의 확인", { target_id: "G4" }), followUp("f3", "끝난 확인", { state: "fired", next_run: null })];
+  let give = () => {};
+  checks.held = new Promise<void>((resolve) => (give = resolve));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const unread = page.getByTestId("thread-checks-unread"), rows = page.getByTestId("thread-check"), routine = { source: "goals", kind: "routine", id: "f1" };
+  await expect(unread).toHaveText("후속 확인불러오는 중");
+  give();
+  await expect(rows).toHaveCount(1);
+  await expect(unread).toHaveCount(0);
+  await expect(rows.locator("strong")).toHaveText("인쇄소 견적");
+  await expect(rows.locator("small")).toHaveText(/^인쇄소 답이 늦어짐 · 다음 실행 1월 5일 \d\d:00$/);
+  await expect(page.locator(".thread-context")).not.toContainText("다른 목표의 확인");
+
+  checks.automations = [followUp("f1", "인쇄소 견적", { state: "ended", next_run: null, end_reason: "unattainable", end_evidence: "인쇄소가 주문을 취소함", end_alternatives: ["전자 문서로 배포"] })];
+  await change(() => {}, routine);
+  await expect(rows.locator("small")).toHaveText("달성 불가 · 인쇄소가 주문을 취소함 · 대안: 전자 문서로 배포");
+
+  checks.status = 500;
+  await change(() => {}, routine);
+  await expect(unread).toContainText("읽기 실패");
+  await expect(rows).toHaveCount(1);
+  Object.assign(checks, { status: 200, automations: [delayed] });
+  await unread.getByRole("button", { name: "다시 시도" }).click();
+  await expect(unread).toHaveCount(0);
+  await expect(rows.locator("small")).toContainText("인쇄소 답이 늦어짐");
+});
+
+test("Back from a goal opened in the thread's rows returns to the same thread and reading position", async ({ page }) => {
+  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns");
+  const top = () => scroller.evaluate((el) => el.scrollTop);
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(top).toBeGreaterThan(2000);
+  // Read up far enough that the thread no longer follows its end, with the rows still in view.
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 90; });
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  await settled();
+  // The button back to the latest takes room from the window. Bring the first linked row whole into view, or the press
+  // on it would scroll the thread to its end first.
+  await page.getByTestId("thread-linked").first().evaluate((row) => {
+    const el = row.closest<HTMLElement>(".phone-main") ?? row.closest<HTMLElement>(".agent-talk-turns")!;
+    el.scrollTop += Math.max(0, Math.ceil(row.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom));
+  });
+  await settled();
+  const read = await top();
+  await expect(page.getByTestId("talk-jump")).toBeVisible();
+  const opened = { "thread-progress": page.getByTestId("screen-goal"), "thread-linked": page.locator('[data-testid="goal-thread"][aria-label^="온보딩 문서 갱신"]') };
+  for (const [row, address] of [["thread-progress", /#\/goals\/G1$/], ["thread-linked", /#\/threads\/ag-1\/G4$/]] as const) {
+    await page.getByTestId(row).first().click();
+    await expect(page).toHaveURL(address);
+    await expect(opened[row]).toBeVisible();
+    await page.goBack();
+    await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
+    await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+    await expect.poll(async () => Math.abs((await top()) - read), row).toBeLessThanOrEqual(1);
+    // The place must also hold once the controls under the thread have taken their size.
+    await settled();
+    expect(Math.abs((await top()) - read), `${row}, settled`).toBeLessThanOrEqual(1);
+    await expect(page.getByTestId("talk-jump")).toBeVisible();
+  }
 });
 
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {

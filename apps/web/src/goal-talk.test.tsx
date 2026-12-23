@@ -525,6 +525,22 @@ describe("a message to one goal, by quoting its card in the chat", () => {
   });
 });
 
+test("a goal with no plan keeps one row with its state and no count, and a linked goal the core does not give changes nothing", async () => {
+  const drawn = async (followed_by: string[]) => {
+    const source = new SyntheticSource({ now: 1_800_000_000 }), goal = source.scene.rows.find((row) => row.id === "G10");
+    if (goal?.kind !== "goal") throw new Error("missing goal");
+    goal.goal.followed_by = followed_by;
+    const view = await openApp("#/threads/ag-3/G10", { source });
+    const card = (await view.findByTestId("thread-progress")).closest("ul")!;
+    await waitFor(() => { for (const id of followed_by) expect(view.store.status("item", id)).toBe("missing"); expect(view.store.status("automations", "ag-3")).toBe("ok"); });
+    const html = card.outerHTML;
+    expect([...card.children].map((row) => row.querySelector("strong")?.textContent)).toEqual(["대기"]);
+    cleanup();
+    return html;
+  };
+  expect(await drawn(["unreadable"])).toBe(await drawn([]));
+});
+
 describe("an ordinary chat turn around a message to a goal", () => {
   const line = (key: string, mine: boolean, text: string, id: string, goal?: string): ThreadLine => ({ key, mine, text, at: null, state: "kept", id, ...(goal ? { ref: { kind: "item" as const, id: goal }, toGoal: true as const } : {}) });
 

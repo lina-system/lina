@@ -286,4 +286,5 @@ export const THREAD_WORD = {
   decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
+  child: "하위 목표", unattainable: "달성 불가", alternatives: (all: readonly string[]) => `대안: ${all.join(", ")}`, until: (at: string) => `${at}까지`,
 };

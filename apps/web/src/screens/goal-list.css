@@ -149,8 +149,14 @@
 @media (max-width: 1120px) { .split .thread-keeper { padding-inline: 6px; } .split .thread-label { display: none; } }
 /* What the goal is doing, what waits on the owner and its reports, after the latest answer. */
 .thread-context { display: grid; gap: var(--list-start); max-width: var(--chat-col); margin: var(--list-start) auto 0; }
-.thread-context > .talk-card { margin: 0; padding: 0; gap: var(--control-gap); list-style: none; }
-.thread-context .item-card-mark { width: var(--mark-slot); height: var(--mark-slot); }
+/* One card whose rows are ruled apart, each with its mark on a tint. */
+.thread-rows { min-width: 0; margin: 0; padding: var(--compact-gap); border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--chat-card); box-shadow: var(--talk-card-shadow); list-style: none; }
+.thread-rows > li + li { border-top: var(--line) solid var(--separator); }
+.thread-rows .flat-row { gap: var(--control-gap); min-height: 60px; padding: 8px var(--control-gap); }
+.thread-mark { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--r-ctl); background: var(--flat-select); color: var(--flat-ink); }
+.thread-mark > svg:not(.item-card-ring) { width: 18px; height: 18px; }
+.thread-mark[data-tone=asks] { color: var(--orange-text); }
+.thread-mark[data-tone=lost] { color: var(--red-text); }
 
 .stack .goal-list { --fold-width: var(--touch-min); --tree-gap: var(--group-inset); --tree-pad: 0px; width: 100%; min-height: 100%; }
 @media (min-width: 600px) { .stack .goal-list { --preview-height: var(--lh-sub); } }

@@ -23,13 +23,13 @@ const goalTalk = (() => {
       ? `<div class="turn"><div class="by">${portrait(g.a)}<b>${names[g.a]}</b><small>${esc(time)}</small>${replyMark()}</div><p>${esc(text)}</p></div>`
       : `<div class="mine">${esc(text)}</div>`
   }
+  // One row of the card after the latest answer: a tinted mark, a title over a small line and the way in.
+  const row = (mark, title, line, end = 'next') =>
+    `<span class="gt-mark">${mark}</span><span class="gt-text"><strong>${title}</strong><small>${line}</small></span>${icon(end)}`
+  const ring = (g) =>
+    `<i class="gt-ring" style="--ink:var(--agent-${g.a});--part:${(100 * g.done) / g.steps.length}%"></i>`
   const goalLink = (g, label) =>
-    btn(
-      'goal:' + g.id,
-      `${portrait(g.a)}<span><strong>${g.title}</strong><small>${label} · ${goalStatus(g)}</small></span>${icon('next')}`,
-      'gt-related',
-      label + ' ' + g.title,
-    )
+    btn('goal:' + g.id, row(ring(g), g.title, `${label} · ${goalStatus(g)}`), '', label + ' ' + g.title)
   const progress = (g) => {
     const obj = decision(g)
     const body = g.steps
@@ -38,10 +38,11 @@ const goalTalk = (() => {
           `<div class="g-step ${i < g.done ? 'passed' : ''}">${i < g.done ? icon('check') : '<i></i>'}${step}</div>`,
       )
       .join('')
-    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary><i class="gt-ring" style="--ink:var(--agent-${g.a});--part:${(100 * g.done) / g.steps.length}%"></i><span><strong>진행 ${g.done}/${g.steps.length}</strong><small>${esc(obj?.done || obj?.title || g.steps[g.done])}</small></span>${icon('down')}</summary><div>${body}${obj ? `<small>${esc(obj.note)} · ${esc(obj.done || goalStatus(g))}</small>` : ''}</div></details>${g.parent != null ? goalLink(goals[g.parent], '상위 목표') : ''}${goals
-      .filter((c) => c.parent === g.id)
-      .map((c) => goalLink(c, '하위 목표'))
-      .join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
+    const linked = [
+      ...(g.parent != null ? [goalLink(goals[g.parent], '상위 목표')] : []),
+      ...goals.filter((c) => c.parent === g.id).map((c) => goalLink(c, '하위 목표')),
+    ]
+    return `<div class="gt-evidence"><details class="gt-progress" ${records[g.id].progress ? 'open' : ''}><summary>${row(ring(g), `진행 ${g.done}/${g.steps.length}`, esc(g.steps[g.done]), 'down')}</summary><div>${body}</div></details>${pending(g) ? btn('go:todo', row(icon(obj.kind === 'approve' ? 'lock' : 'todo'), esc(obj.title), `할 일 · ${esc(obj.note)}`), 'gt-asked', '할 일 ' + obj.title) : ''}${linked.join('')}</div>${g.files.map((i) => btn('file:' + i, fileHead(files[i]), 'fileCard', files[i].name)).join('')}`
   }
   function conversation(id) {
     const g = goals[id],

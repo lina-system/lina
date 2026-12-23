@@ -518,10 +518,15 @@
   white-space: pre-wrap;
   line-height: 1.65;
 }
-/* After the latest answer: how far the goal is and the goals linked to it as flat rows, then its files as cards. */
+/* After the latest answer: one card of rows, ruled apart, for how far the goal is, what waits on the owner and the goals
+   linked to it; then its files as cards. */
 .gt-log .gt-evidence {
   margin: 10px 0 8px;
-  border-block: var(--border);
+  padding: 4px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--raised);
+  box-shadow: var(--talk-card-shadow);
 }
 .gt-log .fileCard {
   margin-bottom: 8px;
@@ -533,14 +538,14 @@
   align-items: center;
   justify-content: flex-start;
   gap: 12px;
-  min-height: 48px;
-  padding: 6px 4px;
-  border-radius: var(--r-row);
+  min-height: 60px;
+  padding: 8px 12px;
+  border-radius: 0;
   cursor: pointer;
   text-align: left;
   color: var(--label);
 }
-.gt-evidence > button {
+.gt-evidence > * + * {
   border-top: var(--border);
 }
 .gt-progress summary {
@@ -552,12 +557,27 @@
 .gt-progress summary:hover {
   background: var(--hover);
 }
+.gt-evidence > button:focus-visible,
 .gt-progress summary:focus-visible {
   outline-offset: -3px;
 }
-.gt-evidence :is(summary, .gt-related) > span {
+.gt-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-ctl);
+  background: var(--flat-select);
+  color: var(--flat-ink);
+}
+.gt-asked .gt-mark {
+  color: var(--orange-text);
+}
+.gt-text {
   flex: 1;
   min-width: 0;
+  overflow-wrap: anywhere;
 }
 .gt-evidence strong {
   display: block;
@@ -565,7 +585,8 @@
   font-weight: 600;
 }
 .gt-evidence small {
-  font-size: 12px;
+  font-size: 13px;
+  color: var(--label-2);
 }
 .gt-ring {
   width: 20px;
@@ -579,24 +600,16 @@
   transform: rotate(180deg);
 }
 .gt-progress > div {
-  padding: 4px 4px 12px 36px;
-}
-.gt-progress > div small {
-  padding: 8px 0 0;
+  padding: 4px 12px 12px 60px;
 }
 .gt-evidence .icon {
   width: 18px;
   height: 18px;
   flex: none;
-  color: var(--accent);
 }
-.gt-evidence .icon:last-child {
-  color: var(--label-2);
+.gt-text + .icon {
   width: 16px;
-}
-.gt-evidence .face {
-  width: 20px;
-  height: 20px;
+  color: var(--label-2);
 }
 /* Where the message goes: a line across the top of the goal's composer. */
 .gt-target {

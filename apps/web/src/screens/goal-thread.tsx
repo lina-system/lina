@@ -1,21 +1,27 @@
-import { useLayoutEffect, useRef, useState } from "preact/hooks";
+import type { ComponentChildren } from "preact";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { newMessageId, sentMessageId, type AgentTalkHistory, type GoalItem } from "../../../client/src/api/client";
 import type { Store } from "../../../client/src/data/store";
 import { Glass } from "../kit/glass";
 import { goalCounts } from "../../../client/src/model/card";
-import { readingOf } from "../../../client/src/model/items";
+import type { GoalStep } from "../../../client/src/model/goal-plan";
+import { itemOpen, latestRun, readingOf } from "../../../client/src/model/items";
+import { clockAt, dateClock } from "../../../client/src/time";
 import { href, linkClick, type Route } from "../router";
 import { CardMark, useCards } from "../ui/card";
-import { ActivityIcon, ChevronIcon } from "../ui/icons";
+import { ActivityIcon, ChevronIcon, DoneIcon } from "../ui/icons";
 import { AgentMark, ErrorLine, useApp } from "../ui/parts";
-import { SEP, STATE_WORD, THREAD_WORD as T, W } from "../../../client/src/words";
+import { AUTOMATION, READING_WORD, SEP, STATE_WORD, stateLabel, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
+import { useGoalSteps } from "./goal-plan";
 import { GoalOutputs } from "./results";
 import { failedLine, goalStatus, keptLines, talkError, TalkControls, Thread, threadLayout, withGoalSends, type GoalSend, type ReadingPosition } from "./talk";
 import { hasAttached, NO_ATTACHED, partsOf, type Attached } from "./talk-attach";
-import { TalkField } from "./talk-field";
+import { TalkField, TalkSvg } from "./talk-field";
 
+const DISC = "M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0";
+const ASKS = `${DISC}M9.1 9a3 3 0 0 1 5.8 1c0 2-3 2.4-3 4M12 17.2v.1`, CLOCK = `${DISC}M12 7v5l3.5 2`, BARRED = `${DISC}M5.8 5.8l12.4 12.4`;
 type Address = Extract<Route, { name: "thread" }>;
 export function ThreadHead({ route: { id, agent } }: { route: Address }) {
   const { model, store } = useApp(), item = store.item(id) ?? model.items.get(id);
@@ -56,32 +62,76 @@ export function GoalThread({ route: { id, agent } }: { route: Address }) {
   return <Conversation key={goal.conversation_id} goal={goal} />;
 }
 
+/** One row of the card after a thread's latest answer: a mark on a tint, a title over a small line, and the way in. */
+function ThreadRow({ to, testid, tone, mark, title, line }: { to: Route; testid?: string; tone?: "asks" | "lost"; mark: ComponentChildren; title: string; line: string }) {
+  return <li><a class="flat-row" href={href(to)} onClick={linkClick} data-testid={testid}>
+    <span class="thread-mark" data-tone={tone}>{mark}</span>
+    <span class="flat-row-text"><strong>{title}</strong>{line && <small>{line}</small>}</span>
+    <ChevronIcon />
+  </a></li>;
+}
+
+/** What a goal does next: its first unfinished step with how it stands, else the line its agent wrote. */
+function nextLine(goal: GoalItem, steps: readonly GoalStep[], names: ReadonlyMap<string, string>, now: number): string {
+  const { waits } = goal.goal, step = itemOpen(goal) ? steps.find(({ item, state }) => state !== "done" && item.state !== "dropped") : undefined;
+  const limit = waits.find(({ kind, task, until }) => kind === "queued" && !task && until !== undefined && until > now)?.until ?? step?.until;
+  const held = limit && limit > now ? W.talkLimitUntil(clockAt(limit, now)) : null;
+  if (!step) return [held, goal.line].filter(Boolean).join(SEP);
+  const review = latestRun(step.item)?.review_deadline;
+  if (!held && review && review > now) return [step.item.title, READING_WORD.verifying, T.until(clockAt(review, now))].join(SEP);
+  const taker = names.get(waits.find(({ kind, task }) => kind === "handed" && task === step.item.title)?.doer ?? "");
+  return [step.item.title, held ?? (taker ? W.preparer(taker) : stateLabel(step.state, step.reason))].join(SEP);
+}
+
 /**
- * What stands after a goal's latest answer: how far it is, with its ring, its count and what it is doing now, what
- * waits on the owner, then the goal it follows and those that follow it; under them its reports and files as cards.
+ * The follow-ups the agent keeps for this goal (lina#2215): one still waiting says why and when it looks again, one that
+ * ended as unattainable says so with its evidence and what could be done instead. Until they are read, a row says that.
+ */
+function GoalChecks({ goal: { id, agent } }: { goal: GoalItem }) {
+  const { store } = useApp(), status = store.status("automations", agent);
+  const checks = (store.get("automations", agent)?.automations ?? []).filter((each) => each.kind === "follow_up" && each.target_kind === "goal" && each.target_id === id);
+  return <>
+    {checks.map((check) => {
+      const lost = check.end_reason === "unattainable";
+      if (!lost && check.state !== "waiting") return null;
+      const line = lost ? [T.unattainable, check.end_evidence, check.end_alternatives?.length && T.alternatives(check.end_alternatives)]
+        : [check.external_wait_reason ?? AUTOMATION.waiting, check.next_run !== null && `${AUTOMATION.next} ${dateClock(check.next_run)}`];
+      return <ThreadRow key={check.id} to={{ name: "talk", id: agent, side: { kind: "automation", id: check.id } }} testid="thread-check" tone={lost ? "lost" : undefined}
+        mark={<TalkSvg d={lost ? BARRED : CLOCK} />} title={check.name} line={line.filter(Boolean).join(SEP)} />;
+    })}
+    {status !== "ok" && <li class="flat-row" role="status" data-testid="thread-checks-unread">
+      <span class="thread-mark"><TalkSvg d={CLOCK} /></span>
+      <span class="flat-row-text"><strong>{AUTOMATION.follow_up}</strong><small>{status === "pending" ? W.loading : W.readFailed()}</small></span>
+      {status !== "pending" && <button type="button" class="text-button" onClick={() => void store.invalidate([["automations", agent]])}>{W.retry}</button>}
+    </li>}
+  </>;
+}
+
+/**
+ * What stands after a goal's latest answer, as rows of one card: how far it is and its next step, what waits on the
+ * owner, what is being followed up, then the goals linked to it. Its reports and files stand under it as cards.
  */
 function ThreadContext({ goal }: { goal: GoalItem }) {
-  const { model, store } = useApp(), cardFor = useCards(), { tasks_verified: done, tasks_planned: planned } = goalCounts(goal);
+  const { model, store, now } = useApp(), cardFor = useCards(), { steps, unread } = useGoalSteps(goal);
+  const { tasks_verified: done, tasks_planned: planned } = goalCounts(goal), counted = done !== null && planned;
   const todos = model.todos.rows.filter((todo) => todo.goal_id === goal.id);
-  const linked = [[goal.goal.follows, T.earlier], ...goal.goal.followed_by.map((id) => [id, T.later])]
+  // A goal the core does not give this person has no item, so it leaves no row and no word that it exists.
+  const children = goal.goal.finish?.delegated.map((part) => part.goal) ?? [];
+  useEffect(() => store.ensure(children.map((id) => ["item", id])), [store, children.join()]);
+  const linked = [[goal.goal.follows, T.earlier], ...children.map((id) => [id, T.child]), ...goal.goal.followed_by.map((id) => [id, T.later])]
     .flatMap(([id, word]) => { const item = id ? store.item(id) : undefined; return item?.kind === "goal" ? [{ item, word }] : []; });
   return <div class="thread-context">
-    <ul class="talk-card">
-      <li class="item-card is-row"><a class="item-card-row flat-row" href={href({ name: "goal", id: goal.id })} onClick={linkClick} data-testid="thread-progress">
-        <CardMark card={cardFor(goal)} />
-        <span class="flat-row-text"><strong>{planned ? W.progressOf(done ?? 0, planned) : STATE_WORD[readingOf(goal).state]}</strong>{goal.line && <small>{goal.line}</small>}</span>
-        <ChevronIcon />
-      </a></li>
-      {todos.map((todo) => <li class="item-card is-row" key={todo.id}><a class="item-card-row flat-row" href={href({ name: "item", id: todo.id })} onClick={linkClick}>
-        <span class={cardFor(todo).mark.kind === "question" ? "item-card-mark is-question" : "item-card-mark"} aria-hidden="true" />
-        <span class="flat-row-text"><strong>{todo.title}</strong><small>{W.todos}</small></span>
-        <ChevronIcon />
-      </a></li>)}
-      {linked.map(({ item, word }) => <li class="item-card is-row" key={item.id}><a class="item-card-row flat-row" href={href({ name: "thread", id: item.id, agent: item.agent })} onClick={linkClick} data-testid="thread-linked">
-        <CardMark card={cardFor(item)} />
-        <span class="flat-row-text"><strong>{item.title}</strong><small>{[word, goalProgress(item)].join(SEP)}</small></span>
-        <ChevronIcon />
-      </a></li>)}
+    <ul class="thread-rows">
+      <ThreadRow to={{ name: "goal", id: goal.id }} testid="thread-progress" mark={<CardMark card={cardFor(goal)} />}
+        title={counted ? W.progressOf(done, planned) : STATE_WORD[readingOf(goal).state]} line={(planned && unread) || nextLine(goal, steps, model.names, now)} />
+      {todos.map((todo) => {
+        const asks = cardFor(todo).mark.kind === "question";
+        return <ThreadRow key={todo.id} to={{ name: "item", id: todo.id }} tone={asks ? "asks" : undefined} mark={asks ? <TalkSvg d={ASKS} /> : <DoneIcon />}
+          title={todo.title} line={asks ? [W.todos, W.ask].join(SEP) : W.todos} />;
+      })}
+      {itemOpen(goal) && <GoalChecks goal={goal} />}
+      {linked.map(({ item, word }) => <ThreadRow key={item.id} to={{ name: "thread", id: item.id, agent: item.agent }} testid="thread-linked" mark={<CardMark card={cardFor(item)} />}
+        title={item.title} line={[word, goalProgress(item)].join(SEP)} />)}
     </ul>
     <GoalOutputs item={goal} />
   </div>;
