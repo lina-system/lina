@@ -195,6 +195,30 @@ async fn a_sign_in_answers_at_once_and_its_end_shows_in_the_tool_with_no_address
     }
 }
 
+/// An agent's command reaches the core as this test does: over loopback, as the core's own user, with a valid token.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_local_program_of_the_core_s_own_user_cannot_name_an_owner_device() {
+    let db = crate::db_init("devices_local_caller", &["alpha"]);
+    let m = crate::magpie::Magpie::start(Vec::new());
+    let mut args = owner_args(&crate::tmp_dir("devices_local_caller"));
+    let body = json!({"name": "tablet"});
+    let mut answers = Vec::new();
+    for proxy in ["own-user", "other-user"] {
+        *args.last_mut().unwrap() = proxy.into();
+        let flags: Vec<&str> = args.iter().map(String::as_str).collect();
+        let core = Core::start_with_args(&db, &m, &flags);
+        let sent = Some(OWNER_ADDRESS);
+        let (status, answer) =
+            crate::api_json(&core, reqwest::Method::POST, "/pairings", sent, Some(&body)).await;
+        answers.push((status, answer["error"]["code"].clone()));
+    }
+    assert_eq!(
+        answers,
+        [(200, Value::Null), (403, json!("not_owner_device"))]
+    );
+}
+
 #[tokio::test]
 async fn a_restart_and_a_sign_in_from_a_device_that_is_not_the_owner_s_are_refused() {
     let s = Served::start("devices_not_owner").await;

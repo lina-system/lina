@@ -96,6 +96,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
+                       [--local-proxy other-user|own-user]
                        [--owner-devices <a,b>] [--owner-login <login>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
@@ -385,6 +386,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut own_user_proxy = false;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
@@ -420,6 +422,13 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)?;
             }
             "--listen" => listen = Some(value),
+            "--local-proxy" => {
+                own_user_proxy = match value {
+                    "other-user" => false,
+                    "own-user" => true,
+                    _ => return Err(Error::Usage),
+                }
+            }
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
@@ -452,7 +461,8 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let owner =
+        Owner::new(owner_login, owner_devices, tailscale)?.with_own_user_proxy(own_user_proxy);
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app

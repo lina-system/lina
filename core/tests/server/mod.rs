@@ -58,6 +58,9 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
         "phone",
         "--tailscale",
         script.to_str().unwrap(),
+        // The tests stand in for the proxy and run as the core's own user.
+        "--local-proxy",
+        "own-user",
     ]
     .map(str::to_owned)
     .to_vec()
