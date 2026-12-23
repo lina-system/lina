@@ -1,0 +1,87 @@
+name: Measure macOS parts
+on:
+  push:
+    branches: ["measure/macos-core-parts"]
+permissions:
+  contents: read
+jobs:
+  rust_macos_shard:
+    # The core's Rust tests on macOS. Runs every night on the trunk and on a manual run,
+    # on repair pull requests and on queue entries when the macos lane is on or detect failed.
+    name: macOS workspace (${{ matrix.partition }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Each part takes one of the few macOS runners.
+        partition: ["hash:1/2", "hash:2/2"]
+    runs-on: macos-latest
+    timeout-minutes: 40
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+
+      - name: Install the Rust toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: rust-macos
+          # A push to the trunk runs no macOS job (lina#2003): its nightly run saves this cache instead.
+          save-if: false
+
+      - name: Install the test partitioner
+        uses: ./.github/actions/test-partitioner
+
+      - name: Put the pinned ripgrep on PATH
+        uses: ./.github/actions/pinned-ripgrep
+
+      - name: Install Postgres with pgvector
+        # The core's store tests start this Postgres: the macOS runners have no Docker.
+        # Homebrew's pgvector bottle is built for postgresql@18 and @19 only
+        # (0.8.7_1, 2026-11-19; @17 was dropped). No brew service is started.
+        shell: bash
+        run: |
+          set -euo pipefail
+          brew install postgresql@18 pgvector
+          PG_BIN="$(brew --prefix postgresql@18)/bin"
+          echo "$PG_BIN" >> "$GITHUB_PATH"
+          SHAREDIR="$("$PG_BIN/pg_config" --sharedir)"
+          test -f "$SHAREDIR/extension/vector.control" || {
+            echo "::error::pgvector is not visible to $PG_BIN/pg_config (sharedir=$SHAREDIR)"
+            ls -la "$SHAREDIR/extension" || true
+            exit 1
+          }
+
+      - name: Run the core's Rust tests
+        # No locale, as a background service has none. The helper sets its own (#1508).
+        timeout-minutes: 35
+        env:
+          TEST_PARTITION: ${{ matrix.partition }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/build"
+          # One call, so the node and bridge the tests start share lina-core with the tests: their own build compiles it again.
+          cargo build --locked --workspace --bins --tests --features lina-node/test-tools
+          env -u LANG -u LC_ALL -u LC_CTYPE -u LC_COLLATE -u LC_NUMERIC -u LC_TIME -u LC_MONETARY -u LC_MESSAGES \
+            python3 scripts/ci/cargo_test_parallel.py --jobs 2 --workspace --features lina-node/test-tools
+
+      - name: Pack one shared build
+        if: strategy.job-index == 0
+        run: |
+          time cargo nextest archive --locked --workspace --features lina-node/test-tools --archive-file "$RUNNER_TEMP/build/tests.tar.zst"
+          ls -l "$RUNNER_TEMP/build"
+      - name: Send it
+        if: strategy.job-index == 0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: shared-build
+          path: ${{ runner.temp }}/build
+          compression-level: 0
+          retention-days: 1
+      - name: Fetch it
+        if: strategy.job-index == 0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: shared-build
+          path: ${{ runner.temp }}/fetched
