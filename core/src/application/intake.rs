@@ -2132,6 +2132,7 @@ async fn deliver_to_conversation(
             turn_id,
             &input,
             native,
+            false,
         )
         .await;
     }

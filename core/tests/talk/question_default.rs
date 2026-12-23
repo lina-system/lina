@@ -539,17 +539,46 @@ async fn deciding_later_with_two_cards_open_holds_neither() {
 }
 
 #[tokio::test]
+async fn deciding_later_beside_an_open_approval_card_is_no_hold() {
+    let run = json!({"command": "chmod 777 no-such-file"});
+    let (db, _m, core) = start_alpha(
+        "hold_said_beside_approval",
+        rs! { asks_day("call_ask"), call1("call_run", "bash", run), says("I asked."), says("Noted.") },
+    );
+    ev_end(
+        &say(&core, "Book the meeting and open the folder.").await,
+        "run.completed done",
+    );
+    let open = on_person(&core).await;
+    assert_eq!(open.len(), 2, "{open:?}");
+    ev_end(&say(&core, "I'll decide later").await, "run.completed done");
+    let row = todo_row(&db, DAY).await;
+    assert_eq!(
+        (row.1.as_deref(), row.2.as_deref()),
+        (Some("Friday"), Some("core"))
+    );
+    let left = on_person(&core).await;
+    assert!(
+        left.len() == 1 && left[0]["title"] == "world/other-writable permissions",
+        "{left:?}"
+    );
+}
+
+#[tokio::test]
 async fn deciding_later_about_a_forwarded_text_or_another_message_is_no_hold() {
-    for (name, forwards) in [("hold_said_forward", true), ("hold_said_to_other", false)] {
+    for name in ["hold_said_forward", "hold_said_to_other", "hold_said_to_missing"] {
         let (db, _m, core) = start_alpha(
             name,
             rs! { asks_day("call_ask"), says("I asked."), says("Noted.") },
         );
         ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
         let mut body = typed("I'll decide later");
-        if forwards {
+        if name == "hold_said_forward" {
             let note = json!({"type": "forwarded", "text": "Dinner on Sunday?", "from": "Ann Lee", "date": "2026-03-04T05:06:07Z"});
             body["parts"].as_array_mut().unwrap().push(note);
+        } else if name == "hold_said_to_missing" {
+            // The core finds no such message, so it stores no reply, and the words may still be about that one.
+            body["reply_to"] = json!("agent:alpha:00000000000000000000000000000000");
         } else {
             let history = hist(&core).await;
             let earlier = arr(&history["messages"])

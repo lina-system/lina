@@ -88,8 +88,8 @@ async fn chat_answer(
 /// only on its card: a message about something else may well be "2" or "yes" while it waits (lina#607).
 ///
 /// A message that only says to decide later ([`HOLDS`]) puts the question on hold: the one it replies to, or the only
-/// card open here. It does not when another card is open too, or when it is not `plain` (it carries more than its words,
-/// or replies to some other message), since it may then be about that.
+/// `clarify` card open here. It does not when a second one or an approval card is open too, or when it is not `plain` (it
+/// carries more than its words, or replies to some other message), since it may then be about that.
 pub(crate) async fn heard(
     tx: &Transaction<'_>,
     conversation: Uuid,
