@@ -29,9 +29,12 @@ describe("reading a view", () => {
     expect(within(part("queue")).getByText("Lease")).toBeTruthy();
     offline = false;
     core.other(QUEUE.id, "items", { add: { values: { title: "Invoice" } } });
-    fireEvent.click(within(said).getByRole("button", { name: W.retry }));
+    const retry = within(said).getByRole("button", { name: W.retry });
+    retry.focus();
+    fireEvent.click(retry);
     await waitFor(() => expect(within(part("queue")).getByText("Invoice")).toBeTruthy());
     expect(screen.queryByTestId("view-unread")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("heading", { name: QUEUE.title })));
   });
 
   test("a first read that fails offers a retry, and a view that is not there does not", async () => {
@@ -41,8 +44,10 @@ describe("reading a view", () => {
     const retry = await screen.findByRole("button", { name: W.retry });
     expect(screen.queryByTestId("view-gone")).toBeNull();
     offline = false;
+    retry.focus();
     fireEvent.click(retry);
-    await screen.findByRole("heading", { name: QUEUE.title });
+    const title = await screen.findByRole("heading", { name: QUEUE.title });
+    await waitFor(() => expect(document.activeElement).toBe(title));
     cleanup();
     render(<ViewScreen id="view_000000000000" io={host(core)} />);
     expect((await screen.findByTestId("view-gone")).textContent).toBe(VIEW_WORD.gone);
@@ -75,6 +80,12 @@ describe("reading a view", () => {
     await open(def, host(new SyntheticViews().put(def, { ...VIEW_EXAMPLE_DATA, notes: { state: "missing" } })));
     expect(part("all_notes").textContent).toBe(`What we heard${VIEW_WORD.gone}`);
   });
+
+  test("a comparison with no files yet draws no player and no choice, and keeps its list", async () => {
+    const def = { ...COMPARE, sources: { ...COMPARE.sources, mixes: { kind: "files" as const, files: [] } } };
+    await open(def, host(new SyntheticViews().put(def)));
+    expect(screen.getAllByTestId("view-part").map((el) => el.dataset.part)).toEqual(["all_notes"]);
+  });
 });
 
 describe("a list and its form", () => {
@@ -101,8 +112,11 @@ describe("a list and its form", () => {
     await open(QUEUE, host(core));
     fireEvent.click(within(part("by_state")).getByRole("button", { name: /^Reviewed/ }));
     expect(within(part("queue")).getByText(/^Reviewed /)).toBeTruthy();
-    fireEvent.click(within(part("queue")).getByRole("button", { name: VIEW_WORD.all }));
+    const undo = within(part("queue")).getByRole("button", { name: VIEW_WORD.all });
+    undo.focus();
+    fireEvent.click(undo);
     expect(within(part("queue")).getByText("Lease")).toBeTruthy();
+    expect(document.activeElement).toBe(within(part("by_state")).getByRole("button", { pressed: true }));
   });
 
   test("a column sorts up, then down, then back to the order kept, and writes nothing", async () => {
@@ -119,6 +133,19 @@ describe("a list and its form", () => {
     expect(order()).toEqual(["Lease 2", "Lease 10", "Lease 1"]);
     expect(list.getAllByRole("columnheader")[0].hasAttribute("aria-sort")).toBe(false);
     expect(core.edits).toHaveLength(0);
+  });
+
+  test("a number column sorts by value, below zero and after the point too, with a missing number first", async () => {
+    const items = QUEUE.sources.items as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = { ...QUEUE, sources: { items: { ...items, fields: { ...items.fields, amount: { type: "number" } } } }, layout: QUEUE.layout.map((p) => (p.id === "queue" ? { ...p, fields: [{ key: "amount", label: "Amount" }] } : p)) };
+    const core = new SyntheticViews().put(def);
+    for (const amount of [3, -10, undefined, -5, 0, 1.5, 1.25]) core.other(def.id, "items", { add: { values: { title: "Lease", ...(amount === undefined ? {} : { amount }) } } });
+    await open(def, host(core));
+    const list = within(part("queue")), press = () => fireEvent.click(list.getByRole("button", { name: /^Amount/ })), order = () => list.getAllByRole("cell").map((c) => c.textContent);
+    press();
+    expect(order()).toEqual(["", "-10", "-5", "0", "1.25", "1.5", "3"]);
+    press();
+    expect(order()).toEqual(["3", "1.5", "1.25", "0", "-5", "-10", ""]);
   });
 });
 
@@ -154,6 +181,17 @@ describe("audio takes", () => {
     expect(audio.currentTime).toBe(57);
     fireEvent.click(screen.getByRole("button", { name: PLAYER_WORD.rate(1) }));
     expect(audio.playbackRate).toBe(1.25);
+  });
+
+  test("a take that reports its place after another was chosen raises nothing", () => {
+    const raised: unknown[] = [], hear = (e: ErrorEvent) => { e.preventDefault(); raised.push(e.error); };
+    window.addEventListener("error", hear);
+    const { unmount } = render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+    const audio = document.querySelector("audio")!;
+    unmount();
+    audio.dispatchEvent(new Event("timeupdate"));
+    window.removeEventListener("error", hear);
+    expect(raised).toEqual([]);
   });
 
   test("a take that cannot be played says so and offers no controls", async () => {

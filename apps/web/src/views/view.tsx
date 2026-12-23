@@ -44,6 +44,8 @@ export interface ViewHost extends ViewIO {
 }
 /** Parts that place their label themselves: beside the choice, and with the count over a list. */
 const OWN_LABEL: ReadonlySet<string> = new Set(["choice", "collection"]);
+/** Parts over the items of `of`: with no items they have nothing to draw, not even their label. */
+const OVER_ITEMS: ReadonlySet<string> = new Set(["preview", "choice", "memo"]);
 type Filter = { readonly key: string; readonly value: string } | null;
 
 /** A window's bar over the view: where it is, and the button that closes it. A phone has its own bar. */
@@ -63,7 +65,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
   const [notices, setNotices] = useState<Readonly<Record<string, Notice | null>>>({});
   const [busy, setBusy] = useState<ReadonlySet<string>>(new Set());
   const [, redraw] = useState(0);
-  const sequence = useRef(0), reading = useRef(false);
+  const sequence = useRef(0), reading = useRef(false), title = useRef<HTMLHeadingElement>(null);
   // A background refresh must not silently rebase a form the person is still editing.
   const bases = useRef(new Map<string, string>());
   async function refresh(): Promise<ViewRead | null> {
@@ -84,6 +86,11 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     setView(result.view);
     return result.view;
   }
+  /** The retry button leaves with the failure it stood for, so the focus it held goes to the title. */
+  async function retry(e: { readonly currentTarget: HTMLElement }) {
+    const held = document.activeElement === e.currentTarget;
+    if (await refresh() && held && document.activeElement === document.body) title.current?.focus();
+  }
   useEffect(() => {
     void refresh();
     let next = 0;
@@ -99,7 +106,7 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
       <div class="view-lost" role="status" data-testid={gone ? undefined : "view-unread"}>
         <span class="view-lost-mark">{!gone ? <UnreadIcon /> : gone === VIEW_WORD.noAccess ? <LockIcon /> : <GoneIcon />}</span>
         <p data-testid={gone ? "view-gone" : undefined}>{gone ?? W.readFailed()}</p>
-        {gone ? null : <button type="button" class="view-button" onClick={() => void refresh()}><AgainIcon />{W.retry}</button>}
+        {gone ? null : <button type="button" class="view-button" onClick={(e) => void retry(e)}><AgainIcon />{W.retry}</button>}
       </div>
     );
     return frame ? <article class="detail view is-framed"><header class="view-head view-bar"><p class="view-place">{frame.place(null)}</p>{frame.close}</header>{state}</article> : state;
@@ -153,15 +160,16 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     <article class={`detail view${frame ? " is-framed" : ""}`} data-testid="view">
       <header class={`view-head${frame ? " view-bar" : ""}`}>
         {frame ? <p class="view-place">{frame.place(view)}</p> : null}
-        <h2 class="view-title">{def.title}</h2>
+        <h2 class="view-title" ref={title} tabIndex={-1}>{def.title}</h2>
         {frame ? <p class="view-meta">{headLine(def, view)}</p> : null}
         {io.access && io.agents ? <Sharing def={def} view={view} hidden={hidden} io={io.access} agents={io.agents} /> : null}
         {frame?.close}
       </header>
       <div class="view-body">
-        {unread ? <div class="view-banner" role="status" data-testid="view-unread"><AlertIcon /><span>{W.readFailed()}</span><button type="button" class="view-button is-quiet" onClick={() => void refresh()}>{W.retry}</button></div> : null}
-        {def.layout.map((part) => {
+        {unread ? <div class="view-banner" role="status" data-testid="view-unread"><AlertIcon /><span>{W.readFailed()}</span><button type="button" class="view-button is-quiet" onClick={(e) => void retry(e)}>{W.retry}</button></div> : null}
+        {def.layout.map((part: LayoutPart) => {
           const state = partState(part, view), notice = notices[part.id], drawn = state === "ready" || state === "empty" || state === "read-only";
+          if (drawn && OVER_ITEMS.has(part.kind) && !rowsOf(view.sources[part.of ?? ""]).length) return null;
           return (
             <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
               {part.label && !(drawn && OWN_LABEL.has(part.kind)) ? <h3 class="view-label">{part.label}</h3> : null}
@@ -211,7 +219,8 @@ function Collection({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const cell = (r: Row, key: string) => (fieldOf(ctx.def, source, key)?.type === "bool" ? (r.values[key] === true ? <CheckIcon /> : null) : text(r, key));
   if (sort) {
     const { key, by } = sort, type = fieldOf(ctx.def, source, key)?.type;
-    visible.sort((a, b) => by * (type === "bool" ? Number(a.values[key] === true) - Number(b.values[key] === true) : text(a, key).localeCompare(text(b, key), "ko", { numeric: true })));
+    const amount = (r: Row) => Number(r.values[key] ?? -Infinity); // Two rows without a number differ by NaN, which is no difference.
+    visible.sort((a, b) => by * (type === "bool" ? Number(a.values[key] === true) - Number(b.values[key] === true) : type === "number" ? amount(a) - amount(b) || 0 : text(a, key).localeCompare(text(b, key), "ko", { numeric: true })));
   }
   const numeric = new Set(cols.filter((c) => { const shownHere = visible.map((r) => text(r, c.key)).filter(Boolean); return shownHere.length > 0 && shownHere.every((v) => /^-?\d+(\.\d+)?$/.test(v)); }).map((c) => c.key));
   const next = (key: string): Sort => (sort?.key !== key ? { key, by: 1 } : sort.by === 1 ? { key, by: -1 } : null);
@@ -234,16 +243,16 @@ function Collection({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
 function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx: Ctx }) {
   const source = part.source ?? "", name = filter ? shown(ctx.def, ctx.hidden, fieldOf(ctx.def, source, filter.key), filter.value) : part.label || undefined;
   const form = ctx.def.layout.find((p: LayoutPart) => p.kind === "input" && p.source === source && partState(p, ctx.view) === "ready") as LayoutPart | undefined, first = form?.fields?.[0];
-  const toForm = (e: MouseEvent) => {
-    const parts = (e.currentTarget as HTMLElement).closest(".view")?.querySelectorAll<HTMLElement>("[data-part]") ?? [];
-    focusFirst([...parts].find((el) => el.dataset.part === form?.id));
-  };
+  const tabs = ctx.def.layout.find((p: LayoutPart) => p.kind === "status" && p.filter && p.of === part.id);
+  const drawn = (e: MouseEvent, id: string | undefined) => [...((e.currentTarget as HTMLElement).closest(".view")?.querySelectorAll<HTMLElement>("[data-part]") ?? [])].find((el) => el.dataset.part === id);
+  // The button leaves with the empty list, so its focus goes to the tab it stands for: the first, which shows every row.
+  const showAll = (e: MouseEvent) => { drawn(e, tabs?.id)?.querySelector("button")?.focus(); ctx.setFilters((f) => ({ ...f, [part.id]: null })); };
   return (
     <div class="view-empty">
       <span class="view-empty-mark"><ListIcon /></span>
       <p>{lacking(filter && name ? matching(name) : name)}</p>
-      {filter ? <button type="button" class="view-button is-quiet" onClick={() => ctx.setFilters((f) => ({ ...f, [part.id]: null }))}>{VIEW_WORD.all}</button>
-        : first ? <button type="button" class="view-button is-quiet" onClick={toForm}><PlusIcon />{first.label} {VIEW_WORD.add}</button> : null}
+      {filter ? <button type="button" class="view-button is-quiet" onClick={showAll}>{VIEW_WORD.all}</button>
+        : first ? <button type="button" class="view-button is-quiet" onClick={(e) => focusFirst(drawn(e, form?.id))}><PlusIcon />{first.label} {VIEW_WORD.add}</button> : null}
     </div>
   );
 }
