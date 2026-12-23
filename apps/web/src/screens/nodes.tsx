@@ -110,7 +110,7 @@ function NodesPage() {
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
   const capOfRow = (name: string, fallback: number | undefined) => devices.nodes.find((node) => node.name === name)?.live?.cap ?? fallback;
-  const join = (look: string) => <button type="button" class={look} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
+  const join = (look: string) => <button type="button" class={look} disabled={!edits.writable} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
   const table = (
     <ul class="rows group-card" aria-label={W.nodes}>
       <li class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></li>

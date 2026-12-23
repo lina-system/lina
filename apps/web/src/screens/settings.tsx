@@ -34,8 +34,8 @@ function Pending() {
 }
 
 function ConnectionsPage() {
-  const { store, wide } = useApp();
-  const login = <section class={wide ? "settings-group settings-card" : "settings-group"}><h2 class={wide ? undefined : "settings-head"}>{W.mcpLogin}</h2><OAuthForm source={store.source} agents={store.get("agents")?.agents ?? []} /></section>;
+  const { store, wide, locked } = useSettings();
+  const login = <section class={wide ? "settings-group settings-card" : "settings-group"}><h2 class={wide ? undefined : "settings-head"}>{W.mcpLogin}</h2><OAuthForm source={store.source} agents={store.get("agents")?.agents ?? []} locked={locked} /></section>;
   return wide ? <Columns main={login} aside={<Connections />} /> : <><Connections />{login}</>;
 }
 

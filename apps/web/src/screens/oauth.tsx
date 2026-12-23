@@ -5,9 +5,9 @@ import { W } from "../../../client/src/words";
 import "./oauth.css";
 
 type Stage = { kind: "ready" | "cancelled" } | { kind: "pending"; flow: OAuth["OAuthStarted"] } | { kind: "cancelUnconfirmed"; flowId: string } | { kind: "connected"; id: string };
-type Props = { source: Pick<Source, "oauthStatus" | "startOAuth" | "cancelOAuth" | "completeOAuth" | "revokeOAuth">; agents: readonly { id: string; name: string }[] };
+type Props = { source: Pick<Source, "oauthStatus" | "startOAuth" | "cancelOAuth" | "completeOAuth" | "revokeOAuth">; agents: readonly { id: string; name: string }[]; locked?: boolean };
 
-export function OAuthForm({ source, agents }: Props) {
+export function OAuthForm({ source, agents, locked = false }: Props) {
   const [stage, setStage] = useState<Stage>({ kind: "ready" });
   const [error, setError] = useState(""), [busy, setBusy] = useState(false);
   const [agent, setAgent] = useState(""), [route, setRoute] = useState(""), [account, setAccount] = useState("");
@@ -83,7 +83,7 @@ export function OAuthForm({ source, agents }: Props) {
     const field = event.currentTarget.elements.namedItem("callback");
     if (field instanceof HTMLInputElement) { const text = field.value.trim(); field.value = ""; void run(() => finish(text)); }
   }}>
-    <fieldset disabled={busy || !ready}>
+    <fieldset disabled={locked || busy || !ready}>
       <label>{W.agents}<select value={current} onChange={e => setAgent(e.currentTarget.value)}>{agents.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></label>
       <label>{W.mcpRoute}<input required placeholder={S.example.server} value={route} onInput={e => setRoute(e.currentTarget.value)} /></label>
       <label>{W.mcpAccount}<input placeholder={W.mcpDefault} value={account} onInput={e => setAccount(e.currentTarget.value)} /></label>
@@ -93,7 +93,7 @@ export function OAuthForm({ source, agents }: Props) {
       <span role="alert">{W.cancelUnconfirmed}</span>
       <button type="button" class="text-button" disabled={busy} onClick={() => void run(async () => { await cancel(); })}>{W.retryCancel}</button>
     </>}
-    {ready && <button class="settings-save" disabled={busy || !route.trim() || !current}>{W.signIn}</button>}
+    {ready && <button class="settings-save" disabled={locked || busy || !route.trim() || !current}>{W.signIn}</button>}
     {pending && <>
       <a class="text-button" href={pending.authorize_url} target="_blank" rel="noopener noreferrer">{W.openLogin}</a>
       <label>{W.callback}<input name="callback" type="password" autoComplete="off" placeholder={pending.redirect_uri} /></label>

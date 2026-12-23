@@ -56,7 +56,7 @@ export function RunnerPage({ name, field }: { name: string; field?: string }) {
   const beside = (main: preact.ComponentChildren, alone = false) => <Columns main={<>{choosing ? <SpentChoice runner={runner} onChange={choose} /> : <RunnerWarning name={name} />}{main}</>} aside={alone ? undefined : <RunnerFacts name={name} runner={runner} choosing={choosing} />} />;
   if (!field) {
     const opens = (f: string, title: string, value: string) => <SettingRow to={pageHref(`runner/${name}/${f}`)} title={title} value={value} error={edits.error(key(f))} locked={locked} />;
-    const title = runnerName(name, settings), error = edits.error(key("on")), refused = error && name === defaultRunner(settings) ? error : undefined;
+    const title = runnerName(name, settings), error = edits.error(key("on")), refused = edits.refusedPath(key("on")) === "worker.default_runner" && name === defaultRunner(settings) ? error : undefined;
     return beside(<>
       {refused && <Notice tone="error" title={S.notTurnedOff(title)} detail={S.isDefault} to={pageHref("default-runner")} action={W.defaultRunner} onDismiss={() => edits.dismiss(key("on"))} testid="runner-refused" />}
       <Group title={S.runner} error={refused}>

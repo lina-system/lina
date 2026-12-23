@@ -43,7 +43,7 @@ export function DevicesPage() {
           return own.length ? <Group key={role} title={title} testid={testid}>{own.map((row) => <DeviceRowView key={row.name} row={row} />)}</Group> : null;
         })}
         aside={!devices ? <Group title={S.summary} testid="devices-summary"><SettingRow title={store.status("devices") === "pending" ? W.loading : W.readFailed()} /></Group> : <>
-          {rows.filter((row) => row.connected === false).map((row) => <Notice key={row.name} tone="error" title={`${row.name} ${W.offline}`} detail={failingTools(row).length ? W.toolFailing(failingTools(row).join(", ")) : undefined} to={pageHref(`device/${row.name}`)} action={S.see(row.name)} testid="devices-offline" />)}
+          {rows.filter((row) => row.connected === false).map((row) => <Notice key={row.name} tone="error" title={`${row.name} ${W.offline}`} detail={[failingTools(row).length > 0 && W.toolFailing(failingTools(row).join(", ")), S.noNewWork].filter(Boolean).join(SEP)} to={pageHref(`device/${row.name}`)} action={S.see(row.name)} testid="devices-offline" />)}
           <Summary rows={rows} />
         </>}
       /> : <p class="empty">{store.status("devices") === "pending" ? W.loading : store.status("devices") === "ok" ? W.empty : W.readFailed()}</p>}
@@ -87,7 +87,7 @@ export function DevicePage({ name }: { name: string }) {
   return <Columns
     main={row ? <MachineSettings row={row} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
     aside={<>
-      {row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={node?.seenAt ? S.lastSeen(ago(Math.max(0, now - node.seenAt))) : undefined} testid="device-offline" />}
+      {row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node?.seenAt && S.lastSeen(ago(Math.max(0, now - node.seenAt))), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />}
       {node ? <NodeActions node={node} locked={locked} /> : null}
       {row?.connected && node?.live ? <Room name={name} live={node.live} /> : null}
     </>}

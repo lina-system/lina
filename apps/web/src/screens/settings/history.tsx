@@ -35,7 +35,8 @@ function Rollback({ last, read }: { last: SettingsAuditLine | undefined; read: b
     if (asked.current !== asking) (asking ? question : row).current?.querySelector<HTMLElement>("[data-focus]")?.focus();
     asked.current = asking;
   }, [asking]);
-  const back = last ? changedValues(last.changes, settings, models).map(({ label, from, to }) => ({ label, from: to, to: from })) : [];
+  // Reversed before it is worded: an added entry's label says what an undo does to it.
+  const back = last ? changedValues(last.changes.map(({ path, from, to }) => ({ path, from: to, to: from })), settings, models) : [];
   const body = (
     <div ref={question} class={wide ? "settings-sheet settings-ask" : "row-body settings-ask"} role="alertdialog" aria-modal={wide || undefined} aria-label={W.rollbackQuestion} data-testid="rollback-question">
       {wide ? <DialogHead title={W.rollbackQuestion} onClose={close} /> : null}

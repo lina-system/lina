@@ -205,6 +205,50 @@ test("the notification switch reads as words in the history", () => {
   expect(changedValues([{ path: "notifications.enabled", from: null, to: false }], currentSettings(settings), settings.models)).toEqual([{ label: W.bell, from: W.switchOn, to: W.switchOff }]);
 });
 
+test("an offline device says that it takes no new work, on the list and on its own page", async () => {
+  const list = await open("#/settings/devices");
+  expect((await list.findByTestId("devices-offline")).textContent).toContain("새 작업을 받지 못함");
+  list.unmount();
+  const device = await open("#/settings/device/" + encodeURIComponent("물레방아"));
+  expect((await device.findByTestId("device-offline")).textContent).toContain("새 작업을 받지 못함");
+});
+
+test("undoing an added rule is asked about as removing it", async () => {
+  const view = await open("#/settings/history");
+  await waitFor(() => expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(view.getByTestId("rollback"));
+  const question = await view.findByTestId("rollback-question");
+  expect(question.textContent).toContain(W.remove(W.rule("급함 · S")));
+  expect(question.textContent).not.toContain(W.added(W.rule("급함 · S")));
+});
+
+test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {
+  const view = await open("#/settings", makeSrc("readonly"));
+  await view.findByTestId("read-only");
+  const locked = ["alerts", "agents", "models", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
+  expect(locked).toEqual(["agents", "models", "connections", "devices", "history", "advanced"]);
+  view.unmount();
+  const connections = await open("#/settings/connections", makeSrc("readonly"));
+  expect(((await connections.findByLabelText(W.mcpRoute)) as HTMLInputElement).matches(":disabled")).toBe(true);
+  connections.unmount();
+  const nodes = await open("#/nodes", makeSrc("readonly"));
+  expect(((await nodes.findByTestId("node-join")) as HTMLButtonElement).disabled).toBe(true);
+});
+
+test.each([
+  [500, null, false],
+  [403, "worker.default_runner: not allowed", false],
+  [422, "worker.runners.claude.model: is unknown", false],
+  [422, "worker.default_runner: runner 'claude' is off", true],
+] as const)("a failed switch-off with %s %s blames the default model only when the core does", async (status, detail, blamed) => {
+  const source = makeSrc();
+  vi.spyOn(source, "patchSettings").mockResolvedValue({ ok: false, status, detail });
+  const view = await open("#/settings/runner/claude", source);
+  fireEvent.click(await view.findByRole("switch", { name: "model-a 켜기" }));
+  await waitFor(() => expect(view.getByTestId("setting-page").textContent).toContain(detail ?? W.writeFailed));
+  expect(view.queryByTestId("runner-refused") !== null).toBe(blamed);
+});
+
 test("a failed device read is named instead of counting no device as offline", async () => {
   const source = makeSrc();
   failReads(source, "devices", { kind: "failed", offline: false, at: 1 });

@@ -12,8 +12,8 @@ import { INDEX, PAGE_ICON, PAGES, type Page } from "./pages";
 import { ReadOnly, StaleNote } from "./parts";
 import { useSettings } from "./state";
 
-// The pages whose every value is in the core's settings, which a read-only device cannot write.
-const IN_SETTINGS: ReadonlySet<Page> = new Set<Page>(["models", "devices", "history", "advanced"]);
+// The pages with controls of which a read-only device may use none. Notices are its own, and usage has no controls.
+const OWNER_ONLY: ReadonlySet<Page> = new Set<Page>(["agents", "models", "connections", "devices", "history", "advanced"]);
 const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;
 
@@ -61,7 +61,7 @@ export function SettingsIndex() {
       <div class="settings-groups">
         {INDEX.map(({ title, pages }) => <Group key={title} title={title}>{pages.map((page) => {
           const Icon = PAGE_ICON[page];
-          return <SettingRow key={page} to={pageHref(page)} lead={wide ? <span class="settings-lead"><Icon /></span> : undefined} title={PAGES[page]} sub={summary[page]} readOnly={Boolean(edits.view) && locked && IN_SETTINGS.has(page)} testid={`index-${page}`} />;
+          return <SettingRow key={page} to={pageHref(page)} lead={wide ? <span class="settings-lead"><Icon /></span> : undefined} title={PAGES[page]} sub={summary[page]} readOnly={Boolean(edits.view) && locked && OWNER_ONLY.has(page)} testid={`index-${page}`} />;
         })}</Group>)}
       </div>
     </div>

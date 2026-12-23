@@ -21,7 +21,7 @@ export interface HeldEdits { readonly mine: readonly SettingsChange[]; readonly 
 export class SettingsEdits {
   private lost: { readonly edits: readonly Edit[]; readonly before: Settings } | null = null;
   private edits: Edit[] = [];
-  private readonly errors = new Map<string, string>();
+  private readonly errors = new Map<string, { readonly line: string; readonly path?: string }>();
   private sending: Promise<void> = Promise.resolve();
   private generation = 0;
   private nextId = 1;
@@ -54,7 +54,7 @@ export class SettingsEdits {
       const result = await this.store.write((source) => source.putDnd(next), { refresh: false });
       if (!result.ok) {
         const error = result.detail || W.saveFailed;
-        this.errors.set("dnd", error);
+        this.errors.set("dnd", { line: error });
         this.actions.note(error);
         return false;
       }
@@ -81,7 +81,9 @@ export class SettingsEdits {
   dropHeld(): void { this.lost = null; this.notify(); }
 
   settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
-  error(key: string) { return this.errors.get(key); }
+  error(key: string) { return this.errors.get(key)?.line; }
+  /** The setting the core named when it refused the value itself, as in `worker.default_runner: …`. */
+  refusedPath(key: string) { return this.errors.get(key)?.path; }
   dismiss(key: string): void { this.errors.delete(key); this.notify(); }
 
   change(key: string, patch: SettingsPatch): void {
@@ -121,7 +123,7 @@ export class SettingsEdits {
   private async settle(key: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
     if (result.ok) { this.basis = result.data.revision.id; await this.store.invalidate(SETTINGS_REVISED); sent(); }
     else if (result.status === 412) await this.stale();
-    else { this.errors.set(key, settingsError(result)); await this.dropQueued(); }
+    else { this.errors.set(key, { line: settingsError(result), path: result.status === 422 ? result.detail?.split(":")[0] : undefined }); await this.dropQueued(); }
   }
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
