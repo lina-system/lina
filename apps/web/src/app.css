@@ -654,6 +654,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .report-table table { width: 100%; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .report-table th, .report-table td { padding: 14px 12px; border: 0; border-bottom: var(--line) solid var(--separator); white-space: nowrap; }
 .report-table tr:last-child > td { border-bottom: 0; }
+.report-table .is-number { text-align: right; }
 .report-table td.is-number { font-weight: var(--w-strong); }
 .report-table th { position: sticky; top: 0; z-index: 1; background: color-mix(in srgb, var(--label-2) 5%, var(--card-raised)); color: var(--label-2); font-weight: var(--w-strong); }
 .report-table td:first-child { color: var(--label-2); }

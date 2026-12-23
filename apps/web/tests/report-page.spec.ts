@@ -20,3 +20,10 @@ for (const colorScheme of ["light", "dark"] as const) {
     expect(past, "the page and the report are no wider than the phone").toEqual([0, 0]);
   });
 }
+
+test("a report sets a column of numbers right, heading and cells, unless its writer aligned it", async ({ page }) => {
+  await gotoSynthetic(page, "#/reports/rep_5e1f0a7c2b90", "&reports=demo");
+  const numbers = page.getByTestId("report").locator(".report-table .is-number:not([style])");
+  await expect(numbers.first()).toBeAttached();
+  expect(await numbers.evaluateAll((cells) => [...new Set(cells.map((cell) => `${cell.tagName} ${getComputedStyle(cell).textAlign}`))].sort())).toEqual(["TD right", "TH right"]);
+});
