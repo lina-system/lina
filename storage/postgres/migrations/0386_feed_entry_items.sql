@@ -159,7 +159,10 @@ BEGIN
         RETURN QUERY SELECT CASE WHEN quoted.places > 1 THEN 'entry_unclear' ELSE 'not_in_entry' END, NULL::bigint,
             NULL::text;
         RETURN;
-    ELSIF held.body ~ ('^(?:[\s\uFEFF]|<\?(?:[^?]|\?(?!>))*\?>|<!--(?:[^-]|-(?!->))*-->|<![Dd][^>]*>)*'
+    ELSIF held.body ~ ('^(?:[\s\uFEFF]|<\?(?:[^?]|\?(?!>))*\?>|<!--(?:[^-]|-(?!->))*-->|<![Dd][^>]*>'
+                       -- A document type that declares entities: quotes, comments and instructions may hold "]" and ">".
+                       || '|<![Dd][^[>]*\[(?:[^]"''<]|"[^"]*"|''[^'']*''|<!--(?:[^-]|-(?!->))*-->'
+                       || '|<\?(?:[^?]|\?(?!>))*\?>|<(?!!--|\?))*\]\s*>)*'
                        || '<(?:[\w.-]+:)?(?:rss|feed|RDF)[\s/>]') THEN
         -- The source of a feed, read raw: its entries are known only from a plain read.
         RETURN QUERY SELECT 'feed_source'::text, NULL::bigint, NULL::text;

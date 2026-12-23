@@ -714,12 +714,15 @@ async fn the_source_of_a_feed_is_no_page() {
         format!("{before}<{root}><title>Harbor Festival</title><description>{WORDS}</description>")
     };
     let declared = "\u{feff}<?xml version=\"1.0\"?>\n<?xml-stylesheet href=\"a.xsl\"?>\n<!-- made - by > hand -->\n<!DOCTYPE rss>\n";
+    let entities = "<?xml version=\"1.0\"?>\n<!DOCTYPE rdf:RDF PUBLIC \"-//DUBLIN CORE//EN\" 'http://example.org/dc.dtd' [\n<!-- it's ]> -->\n<?a ]> ?>\n<!ENTITY dc \"http://purl.org/dc/]>\">\n<!ENTITY % more '\">'>\n%more;\n] >\n";
     for (n, (before, root)) in [
         ("", "rss version=\"2.0\""),
         ("\u{feff}", "rss"),
         (" \r\n\t", "feed xmlns=\"http://www.w3.org/2005/Atom\""),
         (declared, "rdf:RDF"),
         ("<!---->", "atom:feed"),
+        ("<!DOCTYPE rss [<!ENTITY nbsp \"&#160;\">]>\n", "rss"),
+        (entities, "rdf:RDF"),
     ]
     .into_iter()
     .enumerate()
@@ -737,6 +740,10 @@ async fn the_source_of_a_feed_is_no_page() {
     for (address, root) in [
         ("https://example.com/about", "p>We have an <rss"),
         ("https://example.com/other", "feedback"),
+        (
+            "https://example.com/entities",
+            "!DOCTYPE html [<!ENTITY a \"<rss>\">]><html",
+        ),
     ] {
         let source = w
             .page(turn, address, &raw("<?xml version=\"1.0\"?>", root))

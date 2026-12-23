@@ -437,3 +437,157 @@ async fn an_image_leaves_the_coverage_partial_and_a_blank_page_does_not() {
     turn(&c, "d", vec![image("d-1")]).await;
     assert_eq!(covered(&c).await["outcome"], "partial");
 }
+
+fn failed_read(id: &str, address: &str, code: &str) -> Vec<Value> {
+    let mut call = read(id, "read", "web_page", address, "");
+    call[1] = json!({"type": "read_failed", "tool": "read", "call": id, "source": address, "code": code, "status": 200});
+    call
+}
+
+fn marked(id: &str, address: &str, text: &str, mark: &str) -> Vec<Value> {
+    let mut call = read(id, "read", "web_page", address, text);
+    call[1][mark] = json!(true);
+    call
+}
+
+/// The outcome of the last turn, and the outcome and code of its last address.
+async fn last_answer(c: &TurnCtx) -> (String, String, Option<String>) {
+    let body = covered(c).await;
+    let last = body["addresses"].as_array().unwrap().last().unwrap();
+    let said = |value: &Value| value.as_str().map(str::to_owned);
+    let outcome = said(&body["outcome"]).unwrap();
+    (
+        outcome,
+        said(&last["outcome"]).unwrap(),
+        said(&last["code"]),
+    )
+}
+
+#[tokio::test]
+async fn a_page_that_needs_javascript_is_not_a_blank_page() {
+    let c = TurnCtx::with_server("feed-script", &[], crate::server::owner_args).await;
+    let app = "https://example.org/app";
+    let steps = vec![
+        read("a-1", "read", "web_page", NEWS, PAGE),
+        failed_read("a-2", app, "needs_javascript"),
+    ];
+    turn(&c, "a", steps).await;
+    let code = Some("needs_javascript".to_owned());
+    assert_eq!(
+        last_answer(&c).await,
+        ("partial".into(), "failed".into(), code)
+    );
+    // What such a page shows before its scripts run is text to quote, and not the page.
+    let steps = vec![
+        read("b-1", "read", "web_page", NEWS, PAGE),
+        marked("b-2", app, "Harbor programme", "needs_javascript"),
+    ];
+    turn(&c, "b", steps).await;
+    assert_eq!(
+        last_answer(&c).await,
+        ("partial".into(), "unchecked".into(), None)
+    );
+}
+
+#[tokio::test]
+async fn an_archive_member_that_is_missing_leaves_the_coverage_partial() {
+    let c = TurnCtx::with_server("feed-member", &[], crate::server::owner_args).await;
+    let member = "https://example.org/pack.tar:none.txt";
+    let mut missing = failed_read("b", member, "not_found");
+    missing[1].as_object_mut().unwrap().remove("status");
+    let page = read("a", "read", "web_page", NEWS, PAGE);
+    turn(&c, "end", vec![page, missing]).await;
+    let code = Some("not_found".to_owned());
+    assert_eq!(
+        last_answer(&c).await,
+        ("partial".into(), "failed".into(), code)
+    );
+}
+
+#[tokio::test]
+async fn the_source_of_an_address_never_makes_up_for_its_failure() {
+    let c = TurnCtx::with_server("feed-raw", &[], crate::server::owner_args).await;
+    let other = "https://example.org/other";
+    let source = "<rss><channel><title>Harbor</title><item><title>Festival</title>";
+    let raw = |id: &str| marked(id, other, source, "raw");
+    let page = |id: &str, address: &str| read(id, "read", "web_page", address, PAGE);
+    let answer = |outcome: &str, address: &str, code: Option<&str>| {
+        (
+            outcome.to_owned(),
+            address.to_owned(),
+            code.map(str::to_owned),
+        )
+    };
+    for (n, code) in ["blocked", "unreadable_feed"].into_iter().enumerate() {
+        let id = |step: &str| format!("fail-{n}-{step}");
+        // Whichever comes first.
+        let steps = vec![
+            page(&id("page"), NEWS),
+            raw(&id("before")),
+            failed_read(&id("failed"), other, code),
+            raw(&id("after")),
+        ];
+        turn(&c, &id("end"), steps).await;
+        assert_eq!(
+            last_answer(&c).await,
+            answer("partial", "failed", Some(code))
+        );
+    }
+    turn(&c, "alone", vec![raw("alone-1")]).await;
+    assert_eq!(last_answer(&c).await, answer("partial", "raw", None));
+    turn(
+        &c,
+        "nothing",
+        vec![failed_read("nothing-1", other, "blocked"), raw("nothing-2")],
+    )
+    .await;
+    assert_eq!(
+        last_answer(&c).await,
+        answer("failed", "failed", Some("blocked"))
+    );
+    // A plain read that succeeds does make up for it, and its source after that takes nothing back.
+    let steps = vec![
+        failed_read("retry-1", other, "blocked"),
+        raw("retry-2"),
+        page("retry-3", other),
+        raw("retry-4"),
+    ];
+    turn(&c, "retry", steps).await;
+    assert_eq!(last_answer(&c).await, answer("no_changes", "read", None));
+    // The source of a challenge is outside text the agent saw, though the address failed.
+    let kept =
+        "SELECT count(*) FROM memory.source_reads WHERE outcome = 'raw' AND source_id IS NOT NULL";
+    assert!(c.scalar::<i64>(kept, &[]).await > 0);
+}
+
+#[tokio::test]
+async fn a_page_kept_as_a_digest_and_a_feed_without_its_entries_leave_the_coverage_partial() {
+    let c = TurnCtx::with_server("feed-unchecked", &[], crate::server::owner_args).await;
+    let other = "https://example.org/other";
+    let unchecked = ("partial".to_owned(), "unchecked".to_owned(), None);
+    let mut large = read("large", "read", "web_page", other, "");
+    large[1] = json!({"type": "read", "tool": "read", "call": "large", "kind": "web_page", "source": other, "sha256": "0".repeat(64), "bytes": 9_000_000});
+    let steps = vec![failed_read("down", other, "timeout"), large];
+    turn(&c, "a", steps).await;
+    assert_eq!(last_answer(&c).await, unchecked);
+
+    let entry = [
+        "urn:1",
+        "Harbor Festival",
+        "2026-12-20",
+        "It opens.",
+        "https://example.org/1",
+    ];
+    let mut lost = feed_read("lost", other, &[entry]);
+    // The mask of a secret that reaches from one entry into the next leaves no range either.
+    lost[1]["feed"]["entries"][0]["end"] = json!(1_000_000);
+    turn(&c, "b", vec![lost]).await;
+    assert_eq!(last_answer(&c).await, unchecked);
+    let mut none = feed_read("none", other, &[]);
+    none[1]["feed"]["total"] = json!(0);
+    turn(&c, "c", vec![none]).await;
+    assert_eq!(
+        last_answer(&c).await,
+        ("no_changes".into(), "empty".into(), None)
+    );
+}

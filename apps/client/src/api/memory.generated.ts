@@ -172,17 +172,17 @@ export interface components {
              * @description Why it failed. Null: it did not.
              * @enum {string|null}
              */
-            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "unreadable_document" | "private_address" | "unreachable" | null;
+            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "unreadable_document" | "needs_javascript" | "private_address" | "unreachable" | null;
             /** @description The entries of a feed the agent saw. Null: no feed. */
             entries_shown: number | null;
             /** @description All entries the feed held. More than entries_shown: the agent did not see the rest. */
             entries_total: number | null;
             http_status: number | null;
             /**
-             * @description empty: it answered with a page that says nothing, or with a feed that has no entries. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked.
+             * @description empty: it answered with a page that says nothing, or with a feed that has no entries. unchecked: it answered with text that cannot be checked: a page too large to keep, a feed whose entries were lost to masking, or what a page shows before its scripts run. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked. raw: the agent saw only its source, as served.
              * @enum {string}
              */
-            outcome: "read" | "empty" | "no_text" | "failed";
+            outcome: "read" | "empty" | "unchecked" | "no_text" | "raw" | "failed";
             /** @description The wait the site asked for, in seconds. */
             retry_after_s: number | null;
         };

@@ -42,7 +42,7 @@ import {
 } from "../packages/coding-agent/src/task/types";
 import { setHostCommandEnv } from "../packages/coding-agent/src/tools/bash";
 import { createBrowserTool } from "../packages/coding-agent/src/tools/browser";
-import { kReadOriginals, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
+import { kReadOriginals, type ReadOriginal, type WithReadOriginals } from "../packages/coding-agent/src/tools/details/read-originals";
 import { setReadPathVariantsEnabled } from "../packages/coding-agent/src/tools/path-utils";
 import { setSearchGate } from "../packages/coding-agent/src/tools/search-gate";
 import { EventBus } from "../packages/coding-agent/src/utils/event-bus";
@@ -777,7 +777,8 @@ export class Engine {
 			  }
 			| undefined;
 		if (tool === "read") {
-			for (const { kind, source, text, finalUrl, feed, failure, noText } of r?.details?.[kReadOriginals] ?? []) {
+			for (const original of r?.details?.[kReadOriginals] ?? []) {
+				const { kind, source, text, finalUrl, failure } = original;
 				if (failure)
 					this.#send({
 						type: "read_failed",
@@ -789,8 +790,9 @@ export class Engine {
 						status: failure.status,
 						retry_after_s: failure.retryAfterS,
 					});
-				// A page with no text was still read; the core keeps that it was empty.
-				else if (text !== "" || kind === "web_page") this.#sendRead(tool, call, kind, source, text, finalUrl, feed, noText);
+				// A page with no text was still read; the core keeps that it was empty. A failed one has text when its source
+				// was read raw.
+				if (text !== "" || (kind === "web_page" && !failure)) this.#sendRead(tool, call, kind, source, text, original);
 			}
 			delete r?.details?.[kReadOriginals];
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
@@ -931,9 +933,7 @@ export class Engine {
 		kind: ReadFrame["kind"],
 		source: string,
 		text: string,
-		finalUrl?: string,
-		feed?: ReadFrame["feed"],
-		noText?: boolean,
+		{ finalUrl, feed, noText, raw, needsJavascript }: Partial<ReadOriginal> = {},
 	): void {
 		const stored = text.replaceAll("\0", "\ufffd"),
 			bytes = Buffer.byteLength(stored);
@@ -945,6 +945,8 @@ export class Engine {
 			source,
 			final_url: finalUrl,
 			...(noText && { no_text: true }),
+			...(raw && { raw: true }),
+			...(needsJavascript && { needs_javascript: true }),
 			...(bytes > WHOLE_LIMIT
 				? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
 				: { text: stored, feed }),

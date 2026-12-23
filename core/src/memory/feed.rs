@@ -489,7 +489,7 @@ pub enum Outcome {
     NothingRead,
     /// No address answered.
     Failed,
-    /// Some addresses did not answer or gave no text to check, so there may be news beside what the turn added.
+    /// Some addresses did not answer or gave nothing the core can check, so there may be news beside what the turn added.
     Partial,
     /// Every address answered with a page or feed and the turn added nothing.
     NoChanges,
@@ -501,7 +501,7 @@ pub enum Outcome {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressRead {
     pub address: String,
-    /// `read`, `empty`, `no_text` or `failed`.
+    /// `read`, `empty`, `unchecked`, `no_text`, `raw` or `failed`.
     pub outcome: String,
     pub code: Option<String>,
     pub http_status: Option<i32>,
@@ -528,9 +528,11 @@ pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, Stor
     }
     let Json(Kept { added, reads }) = tx.query_one(COVERAGE, &[&turn]).await?.get(0);
     let worth = |read: &AddressRead| match read.outcome.as_str() {
-        "failed" => 0,
-        "no_text" => 1,
-        _ => 2,
+        // The source as served says nothing of the page, so it never makes up for a failure.
+        "raw" => 0,
+        "failed" => 1,
+        "no_text" | "unchecked" => 2,
+        _ => 3,
     };
     let mut addresses: Vec<AddressRead> = Vec::new();
     for read in reads {
@@ -544,14 +546,16 @@ pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, Stor
             None => addresses.push(read),
         }
     }
-    let least = addresses.iter().map(worth).min();
-    let most = addresses.iter().map(worth).max();
-    let outcome = match (least, most) {
-        (None, _) => Outcome::NothingRead,
-        (_, Some(0)) => Outcome::Failed,
-        (Some(2), _) if added == 0 => Outcome::NoChanges,
-        (Some(2), _) => Outcome::Updated,
-        _ => Outcome::Partial,
+    let outcome = if addresses.is_empty() {
+        Outcome::NothingRead
+    } else if addresses.iter().all(|read| read.outcome == "failed") {
+        Outcome::Failed
+    } else if addresses.iter().any(|read| worth(read) < 3) {
+        Outcome::Partial
+    } else if added == 0 {
+        Outcome::NoChanges
+    } else {
+        Outcome::Updated
     };
     Ok(Coverage {
         outcome,

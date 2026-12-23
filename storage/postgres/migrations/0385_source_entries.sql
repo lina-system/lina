@@ -54,11 +54,12 @@ CREATE TABLE memory.source_reads (
     address text NOT NULL,
     final_url text,
     -- empty: the address answered with no text, or with a feed that has no entries. no_text: with an image or another
-    -- file that has no text to keep.
-    outcome text NOT NULL CHECK (outcome IN ('read', 'empty', 'no_text', 'failed')),
+    -- file that has no text to keep. raw: with its source, which the agent asked for. unchecked: with text the core
+    -- cannot check, such as a page too large to keep or what one shows before its scripts run.
+    outcome text NOT NULL CHECK (outcome IN ('read', 'empty', 'unchecked', 'no_text', 'raw', 'failed')),
     code text CHECK (code IN ('timeout', 'rate_limited', 'refused', 'blocked', 'not_found', 'server_error',
-                              'http_error', 'unreadable_feed', 'unreadable_document', 'private_address',
-                              'unreachable')),
+                              'http_error', 'unreadable_feed', 'unreadable_document', 'needs_javascript',
+                              'private_address', 'unreachable')),
     http_status integer CHECK (http_status > 0),
     retry_after_s integer CHECK (retry_after_s >= 0),
     source_id bigint,

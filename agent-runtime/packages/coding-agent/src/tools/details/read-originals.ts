@@ -14,6 +14,7 @@ export type ReadFailureCode =
 	| "http_error"
 	| "unreadable_feed"
 	| "unreadable_document"
+	| "needs_javascript"
 	| "private_address"
 	| "unreachable";
 
@@ -33,8 +34,12 @@ export interface ReadOriginal {
 	/** Where the page was after redirects. */
 	finalUrl?: string;
 	feed?: ReaderFeed;
-	/** Set when the address gave no page; `text` is empty then. */
+	/** Set when the address gave no page; `text` is empty then, but for the source of a challenge page read raw. */
 	failure?: ReadFailure;
+	/** `text` is the source as served, read with `:raw`, and not what the page or feed says. */
+	raw?: boolean;
+	/** `text` is only what the page shows before its scripts run, or its summary for link previews. */
+	needsJavascript?: boolean;
 	/** The address answered with an image or another file that has no text to keep; `text` is empty then. */
 	noText?: boolean;
 }

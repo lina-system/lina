@@ -214,15 +214,16 @@ async fn find(
 }
 
 /// Keeps what an address the `read` tool was given answered: its text as a source, and that it answered. Returns the
-/// source of an earlier message when this one repeats it, as `keep` does. With *no_text* it answered with an image or
-/// another file that has none.
+/// source of an earlier message when this one repeats it, as `keep` does. *told* is the outcome the engine itself named
+/// (`frame::Read::told`). A page too large to keep and a feed that lost its entries to a mask are `unchecked`: the agent
+/// saw text the core cannot check.
 pub(crate) async fn keep_page(
     tx: &Transaction<'_>,
     turn: &Turn,
     message_id: i64,
     call: &str,
     page: &Original,
-    no_text: bool,
+    told: Option<&str>,
 ) -> Result<Option<i64>, StoreError> {
     let blank = matches!(&page.held, Held::Whole(text) if text.is_empty());
     let (repeated, source) = if blank {
@@ -232,10 +233,16 @@ pub(crate) async fn keep_page(
         (repeated, find(tx, turn, message_id, page, repeated).await?)
     };
     let total = page.feed.as_ref().map(|feed| feed.total as i32);
-    let outcome = if no_text {
-        "no_text"
+    let lost = page
+        .feed
+        .as_ref()
+        .is_some_and(|feed| feed.entries.is_empty());
+    let outcome = if let Some(told) = told {
+        told
     } else if blank || total == Some(0) {
         "empty"
+    } else if lost || matches!(page.held, Held::Reference { .. }) {
+        "unchecked"
     } else {
         "read"
     };

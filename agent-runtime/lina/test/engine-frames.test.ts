@@ -367,6 +367,78 @@ describe("a turn crosses the wire", () => {
 		expect(results.map(({ message }) => message.isError)).toEqual(read.map(() => false));
 	}, 90_000);
 
+	test("a page the reader did not get whole is not a page read well", async () => {
+		const page = (head: string, body: string) => `<!doctype html><html><head><title>Harbor News</title>${head}</head><body>${body}</body></html>`;
+		const script = '<script defer src="/main.js"></script>';
+		const summary = "The harbor festival, its programme and its tickets.";
+		const prose = "The festival opens at the pier in the evening, and the harbor hall shows the whole programme on its wall all week long.";
+		const broken = "<rss><channel><title>Harbor</title><item><title>Festival</title></channel></rss>";
+		const challenge = page("", "Checking your browser");
+		const files: Record<string, [string, string | Uint8Array<ArrayBuffer>, Record<string, string>?]> = {
+			"/shell": ["text/html", page(script, '<div id="root"></div>')],
+			"/noscript": ["text/html", page(script, '<noscript>You need to enable JavaScript to run this app.</noscript><div id="root"></div>')],
+			"/menu": ["text/html", page(script, '<p>Harbor programme</p><div id="root"></div>')],
+			"/summary": ["text/html", page(`<meta property="og:description" content="${summary}">${script}`, '<div id="root"></div>')],
+			"/embedded": ["text/html", page(script, `<main id="main"></main><noscript><h1>Harbor</h1><p>${prose}</p></noscript>`)],
+			"/blank": ["text/html", page("", "")],
+			"/wall": ["text/html", challenge, { "cf-mitigated": "challenge" }],
+			"/feed": ["application/rss+xml", broken],
+			"/fine": ["text/html", page("", `<article><h1>Fine</h1><p>${prose}</p></article>`)],
+			"/pack.tar": ["application/x-tar", await new Bun.Archive({ "a.txt": "Harbor news." }).bytes()],
+			"/broken.zip": ["application/zip", "PK\u0003\u0004 not an archive"],
+		};
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const [type, body, headers] = files[new URL(req.url).pathname] ?? ["text/plain", ""];
+				return new Response(body, { status: type === "text/plain" ? 404 : 200, headers: { "content-type": type, ...headers } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		const single = ["/shell", "/noscript", "/menu", "/summary", "/embedded", "/blank", "/wall", "/wall:raw", "/feed", "/feed:raw", "/fine:raw"];
+		const list = ["/fine", "/pack.tar:none.txt", "/broken.zip:a.txt", "/pack.tar:a.txt"].map(file => at + file).join("; ");
+		const alone = ["/pack.tar:none.txt", "/broken.zip:a.txt", "/pack.tar:none.txt:1-5"];
+		const calls = [...single.map(file => at + file), list, ...alone.map(file => at + file)];
+		h.recorder.script(...calls.map(readCall), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const failed = engine.framesOf("read_failed").map(({ source, code, status }) => [(source as string).replace(at, ""), code, status]);
+		expect(failed).toEqual([
+			["/shell", "needs_javascript", 200],
+			["/noscript", "needs_javascript", 200],
+			["/wall", "blocked", 200],
+			// Its source is shown, and the address stays blocked.
+			["/wall", "blocked", 200],
+			["/feed", "unreadable_feed", 200],
+			["/pack.tar:none.txt", "not_found", undefined],
+			["/broken.zip:a.txt", "unreadable_document", undefined],
+			["/pack.tar:none.txt", "not_found", undefined],
+			["/broken.zip:a.txt", "unreadable_document", undefined],
+			["/pack.tar:none.txt", "not_found", undefined],
+		]);
+		const text = (part: string) => expect.stringContaining(part);
+		const read = engine.framesOf("read").map(({ type: _, tool: __, call: ___, kind: ____, final_url: _____, source, ...rest }) => ({ source: (source as string).replace(at, ""), ...rest }));
+		expect(read).toEqual([
+			{ source: "/menu", text: text("Harbor programme"), needs_javascript: true },
+			{ source: "/summary", text: text(summary), needs_javascript: true },
+			{ source: "/embedded", text: text(prose) },
+			{ source: "/blank", text: "" },
+			{ source: "/wall", text: challenge, raw: true },
+			{ source: "/feed", text: broken, raw: true },
+			{ source: "/fine", text: text("<article>"), raw: true },
+			{ source: "/fine", text: text(prose) },
+			{ source: "/pack.tar:a.txt", text: "Harbor news." },
+		]);
+		const results = engine.framesOf("line").map(({ line }) => JSON.parse(line as string)).filter(({ message }) => message?.role === "toolResult");
+		expect(results.map(({ message }) => message.isError)).toEqual(calls.map(() => false));
+		// The agent still sees the source it asked for, and why a member is missing.
+		const shown = (path: string) => JSON.stringify(results[calls.indexOf(at + path)].message.content);
+		expect(shown("/wall:raw")).toContain("Checking your browser");
+		for (const path of ["/pack.tar:none.txt", "/pack.tar:none.txt:1-5"]) expect(shown(path)).toContain("has no member");
+	}, 90_000);
+
 	test("a failed web read is reported with its status", async () => {
 		using server = Bun.serve({
 			port: 0,

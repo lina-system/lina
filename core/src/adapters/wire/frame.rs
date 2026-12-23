@@ -629,11 +629,28 @@ pub struct Read {
     /// The address answered with an image or another file that has no text to keep; the text is empty then.
     #[serde(default)]
     pub no_text: bool,
+    /// The text is the source as served, which the agent asked for with `:raw`, and not what the page or feed says.
+    #[serde(default)]
+    pub raw: bool,
+    /// The text is only what the page shows before its scripts run.
+    #[serde(default)]
+    pub needs_javascript: bool,
     #[serde(flatten)]
     pub body: Body,
 }
 
 impl Read {
+    /// The outcome of the address when what the engine says of the text already decides it.
+    pub fn told(&self) -> Option<&'static str> {
+        if self.raw {
+            Some("raw")
+        } else if self.no_text {
+            Some("no_text")
+        } else {
+            self.needs_javascript.then_some("unchecked")
+        }
+    }
+
     /// Masks the text and what its entries state. Each entry is masked on its own, so what one hides never moves
     /// another's range. A mask that reaches from one entry into the next leaves no range to trust: the text stays as
     /// masked whole and the entries go.
@@ -754,6 +771,7 @@ pub enum ReadFailure {
     HttpError,
     UnreadableFeed,
     UnreadableDocument,
+    NeedsJavascript,
     PrivateAddress,
     Unreachable,
 }
@@ -770,6 +788,7 @@ impl ReadFailure {
             Self::HttpError => "http_error",
             Self::UnreadableFeed => "unreadable_feed",
             Self::UnreadableDocument => "unreadable_document",
+            Self::NeedsJavascript => "needs_javascript",
             Self::PrivateAddress => "private_address",
             Self::Unreachable => "unreachable",
         }
@@ -1026,7 +1045,7 @@ mod tests {
     fn a_masked_entry_moves_its_own_range_only() {
         let entry = |start, end| FeedEntry { title: "가".into(), start, end, ..FeedEntry::default() };
         let read = |text: &str, entries| Read {
-            tool: "read".into(), call: "c1".into(), kind: SourceKind::WebPage, source: String::new(), final_url: None, no_text: false,
+            tool: "read".into(), call: "c1".into(), kind: SourceKind::WebPage, source: String::new(), final_url: None, no_text: false, raw: false, needs_javascript: false,
             feed: Some(Feed { entries, total: 2 }), body: Body::Text { text: text.into() },
         };
         let mask = |text: &str| text.replace("hunter2", "«gone»").replace("a|b", "ab");

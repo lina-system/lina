@@ -3843,7 +3843,7 @@ async fn keep_reads(
             let outside =
                 (read.kind != sources::Kind::File && !(page && blank)).then(|| read.tool.clone());
             let secrets = secrets.to_vec();
-            let no_text = read.no_text;
+            let told = read.told();
             let orig = tokio::task::spawn_blocking(move || original(read, &secrets))
                 .await
                 .expect("masking a text does not panic");
@@ -3855,7 +3855,7 @@ async fn keep_reads(
                     let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
                     let message = row.get(0);
                     let repeated = if page {
-                        sources::keep_page(tx, turn, message, &call_id, &orig, no_text).await?
+                        sources::keep_page(tx, turn, message, &call_id, &orig, told).await?
                     } else {
                         sources::keep(tx, turn, message, &orig).await?
                     };

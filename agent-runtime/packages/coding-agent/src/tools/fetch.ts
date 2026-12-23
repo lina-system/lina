@@ -97,7 +97,12 @@ interface FetchImagePayload {
 	mimeType: string;
 }
 
-type FetchRenderResult = RenderResult & { image?: FetchImagePayload; feed?: ReaderFeed; failure?: ReadFailure };
+type FetchRenderResult = RenderResult & {
+	image?: FetchImagePayload;
+	feed?: ReaderFeed;
+	failure?: ReadFailure;
+	needsJavascript?: boolean;
+};
 
 /** The request identity every rendered result carries. */
 type ResultBase = Pick<RenderResult, "url" | "finalUrl" | "fetchedAt" | "notes">;
@@ -357,6 +362,7 @@ async function renderBinaryPayload(
 
 function failureCode({ verdict, status = 0, failure }: ReadOutput): ReadFailureCode {
 	if (verdict === "unreadable-feed") return "unreadable_feed";
+	if (verdict === "js-shell") return "needs_javascript";
 	if (status === 429) return "rate_limited";
 	if (verdict === "wall") return "blocked";
 	if (status === 0) return failure ?? "unreachable";
@@ -435,7 +441,14 @@ async function renderUrl(url: string, ctx: RenderContext): Promise<FetchRenderRe
 	}
 	const content = raw ? (output.content ?? "") : finalizeOutput(output.content ?? "");
 	const method = output.strategy ?? (raw ? "raw" : "local");
-	return { ...result(base, mime, method, content, output.truncated ?? false), feed: output.feed };
+	// Text a page embeds for its scripts is the page; what stands around them, or a summary for link previews, is not.
+	const needsJavascript = output.verdict === "js-shell" && method !== "embedded";
+	return {
+		...result(base, mime, method, content, output.truncated ?? false),
+		feed: output.feed,
+		// The source of a challenge page is shown, and the address stays blocked.
+		...(wall || (needsJavascript && content === "") ? { failure: readFailure(output) } : { needsJavascript }),
+	};
 }
 
 async function renderBlob(
@@ -563,7 +576,7 @@ export async function fetchReadUrl(
 		: `URL: ${result.finalUrl}\nContent-Type: ${result.contentType}\nMethod: ${result.method}\n${notes}\n---\n\n${result.content}`;
 	const artifact = options?.ensureArtifact ? await persistReadUrlArtifact(session, output) : undefined;
 	// A binary or image body is a notice about it, not the page.
-	const notice = result.method === "binary" || result.method.startsWith("image");
+	const notice = result.method === "binary" || result.method === "failed" || result.method.startsWith("image");
 
 	return {
 		artifactId: artifact?.id,
@@ -586,6 +599,8 @@ export async function fetchReadUrl(
 					feed: result.feed,
 					failure: result.failure,
 					noText: notice && !result.failure,
+					raw,
+					needsJavascript: result.needsJavascript,
 				},
 			],
 		},
@@ -639,7 +654,7 @@ async function renderUrlJsonQuery(url: string, ctx: RenderContext): Promise<Fetc
 /**
  * A member of an archive URL (`https://…/pkg.whl:pkg/__init__.py`, `…/src.tar.gz:dir/`), read from the downloaded
  * archive as local archives are: a file's text, or a directory's listing. Null when the URL names no member or the
- * download is no archive, so the URL is fetched as written.
+ * download is no archive, so the URL is fetched as written. A member that is missing or cannot be read is a failed read.
  */
 async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<FetchRenderResult | null> {
 	const candidate = parseArchivePathCandidates(url).find(
@@ -656,24 +671,46 @@ async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<
 			getExtensionHint(archiveUrl, binary.contentDisposition),
 		);
 	if (!format) return null;
-	const archive = await openArchive({ bytes: binary.buffer, format });
-	const node = archive.getNode(subPath);
-	if (!node) throw new ToolError(`${archiveUrl} has no member ${JSON.stringify(subPath)}.`);
-	const base: ResultBase = {
-		url,
-		finalUrl: url,
-		fetchedAt: new Date().toISOString(),
-		notes: [`Read archive member ${subPath} of ${archiveUrl}`],
-	};
-	if (node.isDirectory) {
-		const lines = formatArchiveEntryLines(archive.listDirectory(subPath));
-		return result(base, "text/plain", "archive", lines.length > 0 ? lines.join("\n") : "(empty archive directory)");
+	const failed = (code: ReadFailureCode, message: string): FetchRenderResult => ({
+		...result(
+			{ url, finalUrl: url, fetchedAt: new Date().toISOString(), notes: [message] },
+			"text/plain",
+			"failed",
+			message,
+		),
+		failure: { code },
+	});
+	try {
+		const archive = await openArchive({ bytes: binary.buffer, format });
+		const node = archive.getNode(subPath);
+		if (!node) return failed("not_found", `${archiveUrl} has no member ${JSON.stringify(subPath)}.`);
+		const base: ResultBase = {
+			url,
+			finalUrl: url,
+			fetchedAt: new Date().toISOString(),
+			notes: [`Read archive member ${subPath} of ${archiveUrl}`],
+		};
+		if (node.isDirectory) {
+			const lines = formatArchiveEntryLines(archive.listDirectory(subPath));
+			return result(
+				base,
+				"text/plain",
+				"archive",
+				lines.length > 0 ? lines.join("\n") : "(empty archive directory)",
+			);
+		}
+		const file = await archive.readFile(subPath);
+		const text = decodeBody(
+			Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength),
+			"text/plain",
+		);
+		if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
+		const octet = "application/octet-stream";
+		return result(base, octet, "binary", buildBinaryNotice(url, octet, file.size));
+	} catch (error) {
+		if (error instanceof ToolAbortError || ctx.signal?.aborted) throw error;
+		return failed("unreadable_document", `Could not read ${subPath} of ${archiveUrl}: ${errorMessage(error)}`);
 	}
-	const file = await archive.readFile(subPath);
-	const text = decodeBody(Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength), "text/plain");
-	if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
-	const octet = "application/octet-stream";
-	return result(base, octet, "binary", buildBinaryNotice(url, octet, file.size));
 }
 
 /** Materialize rendered URL body text to a local file for tools that require filesystem paths. */

@@ -236,6 +236,8 @@ export interface FeedEntry {
 /**
  * `final_url` is where a page was after redirects. `feed` comes with `text` only, and `total` counts the entries not
  * shown too. `no_text`: the address answered with an image or another file that has no text to keep; `text` is empty.
+ * `raw`: `text` is the source as served, read with `:raw`. `needs_javascript`: `text` is only what the page shows before
+ * its scripts run.
  */
 export type ReadFrame = {
 	type: "read";
@@ -246,6 +248,8 @@ export type ReadFrame = {
 	final_url?: string;
 	feed?: { entries: FeedEntry[]; total: number };
 	no_text?: true;
+	raw?: true;
+	needs_javascript?: true;
 } & ({ text: string } | { sha256: string; bytes: number });
 
 export type EngineFrame =
