@@ -181,10 +181,10 @@ impl Resolver {
                     .await
                     .map_err(|e| Unreachable::Unresolved(e.to_string()))?
                     .collect();
-                judged(host, addrs, own)
+                judged(&origin.host, addrs, own)
             }
             #[cfg(test)]
-            Self::Changing(dns) => judged(host, vec![dns.next(origin.port)], own),
+            Self::Changing(dns) => judged(&origin.host, vec![dns.next(origin.port)], own),
             #[cfg(test)]
             Self::Static(map) => map
                 .get(&(origin.host.clone(), origin.port))

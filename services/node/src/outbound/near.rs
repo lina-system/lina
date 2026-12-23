@@ -17,8 +17,13 @@ pub(super) struct Network {
 
 impl Network {
     pub(super) fn new(at: IpAddr, bits: u32) -> Self {
-        // A tunnel can state a network of every address. Only the node's own address is certain then.
-        let bits = if bits == 0 { u32::MAX } else { bits };
+        let bits = match at {
+            // A tunnel can state a network of every address. Only the node's own address is certain then.
+            _ if bits == 0 => u32::MAX,
+            // DHCPv6 gives a node one address (/128), and the link's /64 is only a route. Global unicast is 2000::/3.
+            IpAddr::V6(ip) if ip.segments()[0] & 0xe000 == 0x2000 => bits.min(64),
+            _ => bits,
+        };
         Self { at, bits }
     }
 
@@ -114,7 +119,12 @@ mod tests {
         for (at, bits, asked, held) in [
             ("2001:db8:1:2::5", 64, "2001:db8:1:2:ffff::1", true),
             ("2001:db8:1:2::5", 64, "2001:db8:1:3::1", false),
-            ("2001:db8::5", 128, "2001:db8::6", false),
+            ("2001:db8::5", 128, "2001:db8::6", true),
+            ("2001:db8:1:2::5", 128, "2001:db8:1:2:ffff::1", true),
+            ("2001:db8:1:2::5", 128, "2001:db8:1:3::1", false),
+            ("2001:db8:1:2::5", 56, "2001:db8:1:3::1", true),
+            ("::1", 128, "::ffff:93.184.215.14", false),
+            ("203.0.113.9", 32, "203.0.113.10", false),
             ("203.0.113.9", 29, "203.0.113.14", true),
             ("203.0.113.9", 29, "203.0.113.16", false),
             ("203.0.113.9", 29, "::ffff:203.0.113.14", true),

@@ -122,6 +122,7 @@ async fn a_page_reaches_no_private_address_and_no_service_of_the_run() {
         "fe80::1",
         "100.64.0.1",
         "fd00::1",
+        "fec0::1",
         "0.0.0.0",
         "printer.local",
         "2130706433",
@@ -134,13 +135,18 @@ async fn a_page_reaches_no_private_address_and_no_service_of_the_run() {
     }
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let lines = f.audit();
-    assert_eq!(lines.len(), 15);
+    assert_eq!(lines.len(), 16);
     assert_eq!(
-        (&lines[0]["host"], &lines[0]["reason"]),
-        (
-            &json!(format!("127.0.0.1:{}", service.port())),
-            &json!("not a public address")
-        )
+        lines[0]["host"],
+        json!(format!("127.0.0.1:{}", service.port()))
+    );
+    for line in &lines {
+        assert_eq!(line["reason"], "not a public address", "{line}");
+    }
+    // Granted, and nothing is dialed before a request is read.
+    assert!(
+        f.connect("2606:4700:4700::1111", 80).await.is_ok(),
+        "a public IPv6 literal"
     );
 
     // The run may send to its model gateway without a question. That right is not the page's, at a public address too.
@@ -172,7 +178,13 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
         ("203.0.113.17", Ok(())),
     ];
     let dns = Arc::new(Changing {
-        answers: Mutex::new(answers.iter().map(|(ip, _)| ip.parse().unwrap()).collect()),
+        // One lookup by name and one of the address itself.
+        answers: Mutex::new(
+            answers
+                .iter()
+                .flat_map(|(ip, _)| [ip.parse::<IpAddr>().unwrap(); 2])
+                .collect(),
+        ),
         dialed: Mutex::default(),
         stand_in,
         networks: Some(vec![
@@ -182,8 +194,10 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
     });
     let f = fixture(CoreMode::Allow, Resolver::Changing(dns)).await;
     for (ip, expected) in answers {
-        let got = f.connect("printer.example.com", 80).await.map(drop);
-        assert_eq!(got, expected, "{ip}");
+        for host in ["printer.example.com", ip] {
+            let got = f.connect(host, 80).await.map(drop);
+            assert_eq!(got, expected, "{host} at {ip}");
+        }
     }
 }
 
