@@ -13,6 +13,7 @@
 --   DROP TRIGGER outgoing_world_off ON public.outgoing;
 --   DROP TRIGGER inner_deriver_timers_world_off ON memory.inner_deriver_timers;
 --   DROP TRIGGER inner_deriver_jobs_world_off ON memory.inner_deriver_jobs;
+--   DROP TRIGGER world_interpretations_world_off ON memory.world_interpretations;
 --   DROP TRIGGER taste_evidence_world_off ON world.taste_evidence;
 --   DROP TRIGGER bond_events_world_off ON world.bond_events;
 --   DROP TRIGGER posts_world_off ON world.posts;
@@ -21,8 +22,8 @@
 --   DROP TRIGGER engine_state_drop_reach_outs ON world.engine_state;
 --   DROP TRIGGER engine_state_withdraw_inner_deriver ON world.engine_state;
 --   DROP FUNCTION talk.hold_events_for_message_change(),
---       public.drop_reach_outs_on_world_switch(),
---       memory.withdraw_inner_deriver_on_world_switch(),
+--       public.drop_reach_outs_on_world_switch(), public.drop_open_reach_outs(timestamptz),
+--       memory.withdraw_inner_deriver_on_world_switch(), memory.withdraw_open_inner_deriver(timestamptz),
 --       world.refuse_taste_evidence_while_off(), world.forms_taste_while_off(world.taste_evidence),
 --       world.refuse_post_while_off(), world.refuse_while_off(), world.active_since();
 
@@ -64,15 +65,21 @@ END $$;
 REVOKE ALL ON FUNCTION world.refuse_post_while_off() FROM PUBLIC, lina_app;
 
 -- The one rule for tastes and whereabouts while World is off: a real conversation may still form them, and nothing that
--- carries a World record or a private note may.
+-- carries a World record or a private note may. World's records are cited as world:, obs: and post: keys, and a taste or
+-- whereabouts by its id, which is World's when that taste has World origin.
 CREATE FUNCTION world.forms_taste_while_off(p_evidence world.taste_evidence) RETURNS boolean
-    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT p_evidence.episode_kind = 'conversation'
         AND p_evidence.origin_kind = 'real'
         AND p_evidence.source_kind <> 'inner_note'
         AND NOT EXISTS (
             SELECT FROM unnest(p_evidence.made_from_keys || p_evidence.episode_key || p_evidence.source_ref) AS k
-            WHERE starts_with(k, 'world:')
+            WHERE btrim(k) ~ '^(world|obs|post):'
+                OR EXISTS (
+                    SELECT FROM world.tastes AS t
+                    WHERE t.origin_kind = 'world'
+                        AND btrim(k) IN ('taste:' || t.id::text, 'whereabouts:' || t.id::text)
+                )
         )
 $$;
 REVOKE ALL ON FUNCTION world.forms_taste_while_off(world.taste_evidence) FROM PUBLIC, lina_app;
@@ -102,6 +109,8 @@ CREATE TRIGGER bond_events_world_off BEFORE INSERT ON world.bond_events
     FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off('occurred_at');
 CREATE TRIGGER taste_evidence_world_off BEFORE INSERT ON world.taste_evidence
     FOR EACH ROW WHEN (NOT NEW.is_legacy) EXECUTE FUNCTION world.refuse_taste_evidence_while_off();
+CREATE TRIGGER world_interpretations_world_off BEFORE INSERT ON memory.world_interpretations
+    FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off();
 CREATE TRIGGER inner_deriver_jobs_world_off BEFORE INSERT ON memory.inner_deriver_jobs
     FOR EACH ROW EXECUTE FUNCTION world.refuse_while_off('occurred_at');
 CREATE TRIGGER inner_deriver_timers_world_off BEFORE INSERT ON memory.inner_deriver_timers
@@ -111,34 +120,46 @@ CREATE TRIGGER outgoing_world_off BEFORE INSERT ON public.outgoing
 
 -- Withdrawing a claimed job takes its claim token, so the answer of a call already sent commits nothing. The call
 -- keeps its row in public.model_calls.
-CREATE FUNCTION memory.withdraw_inner_deriver_on_world_switch() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-BEGIN
+CREATE FUNCTION memory.withdraw_open_inner_deriver(p_at timestamptz) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     UPDATE memory.inner_deriver_jobs
     SET state = 'withdrawn',
         claim_token = NULL,
         claim_expires_at = NULL,
         last_error = NULL,
-        withdrawn_at = NEW.toggled_at,
-        updated_at = NEW.toggled_at
+        withdrawn_at = p_at,
+        updated_at = p_at
     WHERE state IN ('queued', 'claimed');
     UPDATE memory.inner_deriver_jobs SET needs_rescan = false WHERE needs_rescan;
     UPDATE memory.inner_deriver_timers
     SET state = 'cancelled',
-        resolved_at = NEW.toggled_at
+        resolved_at = p_at
     WHERE state = 'scheduled';
+$$;
+REVOKE ALL ON FUNCTION memory.withdraw_open_inner_deriver(timestamptz) FROM PUBLIC, lina_app;
+
+CREATE FUNCTION memory.withdraw_inner_deriver_on_world_switch() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM memory.withdraw_open_inner_deriver(NEW.toggled_at);
     RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION memory.withdraw_inner_deriver_on_world_switch() FROM PUBLIC, lina_app;
 
+CREATE FUNCTION public.drop_open_reach_outs(p_at timestamptz) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE public.outgoing
+    SET state = 'dropped',
+        resolved_at = coalesce(resolved_at, p_at),
+        updated_at = p_at
+    WHERE kind = 'reach_out' AND state IN ('pending', 'held');
+$$;
+REVOKE ALL ON FUNCTION public.drop_open_reach_outs(timestamptz) FROM PUBLIC, lina_app;
+
 CREATE FUNCTION public.drop_reach_outs_on_world_switch() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    UPDATE public.outgoing
-    SET state = 'dropped',
-        resolved_at = coalesce(resolved_at, NEW.toggled_at),
-        updated_at = NEW.toggled_at
-    WHERE kind = 'reach_out' AND state IN ('pending', 'held');
+    PERFORM public.drop_open_reach_outs(NEW.toggled_at);
     RETURN NEW;
 END $$;
 REVOKE ALL ON FUNCTION public.drop_reach_outs_on_world_switch() FROM PUBLIC, lina_app;
@@ -149,6 +170,11 @@ CREATE TRIGGER engine_state_withdraw_inner_deriver AFTER UPDATE ON world.engine_
 CREATE TRIGGER engine_state_drop_reach_outs AFTER UPDATE ON world.engine_state
     FOR EACH ROW WHEN (OLD.generation <> NEW.generation)
     EXECUTE FUNCTION public.drop_reach_outs_on_world_switch();
+
+-- Not every World writer read the switch before this migration, so a store with World off may hold open work.
+SELECT memory.withdraw_open_inner_deriver(now()), public.drop_open_reach_outs(now())
+FROM world.engine_state
+WHERE NOT enabled;
 
 -- A changed message takes the events lock for its event (0360) after its other triggers have locked the deriver rows that
 -- rest on it, and a second message of the same transaction before them. Taking the lock ahead of both keeps one order.
