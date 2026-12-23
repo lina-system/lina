@@ -1117,7 +1117,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     // repeat identically with World OFF).
     let mut oc_on = owner_store.client().await.unwrap();
     let tx_on = oc_on.transaction().await.unwrap();
-    let batch_on = dispatch::dispatch_due(&tx_on, reminder_due, "UTC", None)
+    let batch_on = dispatch::dispatch_due(&tx_on, reminder_due, "UTC")
         .await
         .unwrap();
     tx_on.rollback().await.unwrap();
@@ -1204,7 +1204,7 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
     // Repeat the same scheduled reminder & time-sensitive consultation with World OFF.
     let mut oc_off = owner_store.client().await.unwrap();
     let tx_off = oc_off.transaction().await.unwrap();
-    let batch_off = dispatch::dispatch_due(&tx_off, reminder_due, "UTC", None)
+    let batch_off = dispatch::dispatch_due(&tx_off, reminder_due, "UTC")
         .await
         .unwrap();
     tx_off.rollback().await.unwrap();
@@ -1236,8 +1236,6 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
 
     check! {
         batch_off.promoted => batch_on.promoted;
-        batch_off.dnd_active => batch_on.dnd_active;
-        batch_off.held => batch_on.held;
         batch_off.released => batch_on.released;
         consult_off => consult_on;
         consult_off => "BASE";

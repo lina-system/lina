@@ -3,8 +3,7 @@ use chrono_tz::Tz;
 use lina_core::day::{day_bounds, period_starts, person_day};
 use lina_core::model::cache::{self, Call, Picodollars, Report};
 use lina_core::outgoing::{
-    self, Class, ClassifyInput, DndState, Kind, NewOutgoing, Purpose, classify, dispatch,
-    dnd_allows,
+    self, Class, ClassifyInput, Kind, NewOutgoing, Purpose, classify, dispatch,
 };
 use lina_core::settings::{self, SettingsEdit, SettingsWrite};
 use serde_json::json;
@@ -98,7 +97,7 @@ fn consistency_at_0130_and_turnover_at_0600_with_clock_times_unchanged() {
         let (day_start, _, _) = period_starts(now, zone, start_hour);
         assert_eq!(day_start, day_bounds(expected_day, zone, start_hour).0);
 
-        // Outgoing classification and DND allow rules agree at every timestamp.
+        // Outgoing classification agrees at every timestamp.
         let cls = |due_at| {
             classify(&ClassifyInput {
                 kind: Kind::Question,
@@ -114,10 +113,6 @@ fn consistency_at_0130_and_turnover_at_0600_with_clock_times_unchanged() {
         };
         assert_eq!(cls(due_prev), expected_prev_class);
         assert_eq!(cls(due_next), expected_next_class);
-        assert_eq!(
-            dnd_allows(Kind::Question, true, due_next, now, zone, start_hour),
-            expected_next_class == Class::Now
-        );
 
         // Daily alert crossing agrees with canonical day.
         assert_eq!(
@@ -130,20 +125,7 @@ fn consistency_at_0130_and_turnover_at_0600_with_clock_times_unchanged() {
         assert_eq!(d("2026-12-20") < p_day, now >= at_0600);
     }
 
-    // Clock times stay clock times regardless of day_start_hour: quiet hours and todos.times do not move.
-    let dnd = DndState {
-        enabled: false,
-        until: None,
-        daily_start: Some("23:00".to_owned()),
-        daily_end: Some("07:00".to_owned()),
-        zone: Some("UTC".to_owned()),
-        override_until_next_window: None,
-    };
-    assert!(dnd.is_active(at_0130, "UTC"));
-    assert_eq!(
-        dnd.ends_at(at_0130, "UTC"),
-        Some(utc("2026-12-21T07:00:00Z"))
-    );
+    // Clock times stay clock times regardless of day_start_hour: todos.times do not move.
     let settings_default = json!({"todos": {"times": ["09:00", "18:00"]}});
     let settings_six = json!({"day_start_hour": 6, "todos": {"times": ["09:00", "18:00"]}});
     let at_10 = utc("2026-12-21T10:00:00Z");

@@ -2702,7 +2702,7 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
         assert!(row.get::<_, String>(3).starts_with("routine-report:"));
     }
     let dispatch = shared(&restarted, async |tx| {
-        lina_core::outgoing::dispatch_due(tx, due, "UTC", None).await
+        lina_core::outgoing::dispatch_due(tx, due, "UTC").await
     })
     .await;
     assert!(dispatch.dnd_active);
@@ -3768,7 +3768,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
     // Race two ticks at the agreed time and sweep outgoing dispatch while notifications are off.
     assert_eq!(race(&s, agreed).await, 0); // builtin check writes directly without a model turn
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, agreed, "UTC", None).await
+        outgoing::dispatch_due(tx, agreed, "UTC").await
     })
     .await;
     assert!(batch.released.is_empty(), "{batch:?}");
@@ -3800,7 +3800,7 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         )
         .await
         .expect("notifications re-enabled");
-        outgoing::dispatch_due(tx, later, "UTC", None).await
+        outgoing::dispatch_due(tx, later, "UTC").await
     })
     .await;
     assert!(reenabled_batch.released.is_empty(), "{reenabled_batch:?}");
@@ -4750,7 +4750,7 @@ async fn reenabling_notifications_drops_overdue_waiting_follow_up_and_keeps_futu
     // Firing the overdue follow-up later must not resurrect or emit a catch-up alert.
     assert_eq!(tick(&s, reenable_at).await.turns.len(), 1);
     let batch = shared(&s, async |tx| {
-        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC", None).await
+        outgoing::dispatch_due(tx, instant("2030-01-01T18:00:00Z"), "UTC").await
     })
     .await;
     assert!(

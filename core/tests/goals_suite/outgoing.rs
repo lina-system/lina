@@ -90,9 +90,9 @@ async fn same_transaction_recording_once_key_and_restart_safe_single_delivery() 
     eq!(dup, None);
 
     // First dispatcher pass releases once; second pass (simulating restart) releases nothing.
-    let first = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC", None).await);
+    let first = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC").await);
     eq!(first.released.len(), 1);
-    let second = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC", None).await);
+    let second = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC").await);
     ok!(second.released.is_empty());
 }
 
@@ -404,7 +404,7 @@ async fn upgrade_only_promotion_with_fake_clock_and_no_downgrade() {
 
     // On day 2, dispatcher promotes it to `now` and pushes once.
     let batch = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, day2_morning, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, day2_morning, "Asia/Seoul").await
     });
     eq!(batch.promoted, vec![id]);
     eq!(batch.released.len(), 1);
@@ -509,7 +509,7 @@ async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_foll
 
     // During DND (t0 + 10m): risk passes through immediately, reach_out is held.
     let during = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, t0 + TimeDelta::minutes(10), "UTC", None).await
+        outgoing::dispatch_due(tx, t0 + TimeDelta::minutes(10), "UTC").await
     });
     eq!(during.released.len(), 1);
     eq!(during.held.len(), 1);
@@ -537,7 +537,7 @@ async fn dnd_api_holds_during_quiet_flushes_summary_after_and_telegram_feed_foll
     eq!(rel_during["released"][0]["title"], "Backup failed");
 
     // After 1 hour (t_until): DND auto-expires, held reach_out flushes as 1 title-list DndSummary.
-    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, t_until, "UTC", None)
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, t_until, "UTC")
         .await);
     ok!(!after.dnd_active);
     eq!(after.released.len(), 1);
@@ -628,7 +628,7 @@ async fn todos_times_silent_digest_and_drop_on_view_or_close() {
 
     // Before 09:00 slot, nothing is released.
     let before = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, utc("2026-12-14T08:30:00Z"), "UTC", None).await
+        outgoing::dispatch_due(tx, utc("2026-12-14T08:30:00Z"), "UTC").await
     });
     ok!(before.released.is_empty());
 
@@ -638,7 +638,7 @@ async fn todos_times_silent_digest_and_drop_on_view_or_close() {
     eq!(dropped, 1);
 
     // At 09:00 slot, only `rep-1` is released in one silent LaterDigest.
-    let at_slot = sh!(&s, |tx| outgoing::dispatch_due(tx, t_slot, "UTC", None)
+    let at_slot = sh!(&s, |tx| outgoing::dispatch_due(tx, t_slot, "UTC")
         .await);
     eq!(at_slot.released.len(), 1);
     match &at_slot.released[0] {
@@ -812,7 +812,7 @@ async fn replaying_an_answer_from_another_client_keeps_the_other_held_card_open(
     };
     let a = open_todo(&s, "alpha", card("Cover color")).await.unwrap();
     let b = open_todo(&s, "alpha", card("Spine color")).await.unwrap();
-    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC", None).await);
+    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, now, "UTC").await);
     eq!(during.held.len(), 2);
 
     let magpie = Magpie::start(Vec::new());
@@ -829,7 +829,7 @@ async fn replaying_an_answer_from_another_client_keeps_the_other_held_card_open(
     let (status, _) = api_json(&core, Method::POST, &path, None, Some(&answer)).await;
     eq!(status, 409);
 
-    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, until, "UTC", None)
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, until, "UTC")
         .await);
     let [Released::DndSummary { titles, .. }] = after.released.as_slice() else {
         panic!("expected one summary, got {:?}", after.released);
@@ -907,14 +907,14 @@ async fn held_row_promoted_to_due_today_is_reevaluated_and_released_during_activ
     });
 
     // Day 1 under DND: due tomorrow, so held.
-    let b1 = sh!(&s, |tx| outgoing::dispatch_due(tx, day1, "UTC", None).await);
+    let b1 = sh!(&s, |tx| outgoing::dispatch_due(tx, day1, "UTC").await);
     ok!(b1.dnd_active);
     eq!(b1.held, vec![id]);
     ok!(b1.released.is_empty());
 
     // Day 2 while DND is STILL active: promoted to `now` and immediately released as DND exception.
     let b2 = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, day2_morning, "UTC", None).await
+        outgoing::dispatch_due(tx, day2_morning, "UTC").await
     });
     ok!(b2.dnd_active);
     eq!(b2.promoted, vec![id]);
@@ -953,7 +953,7 @@ async fn released_feed_cursor_preserves_microseconds_and_tie_breaks_equal_timest
         Ok(())
     });
 
-    let batch = sh!(&s, |tx| outgoing::dispatch_due(tx, ts, "UTC", None).await);
+    let batch = sh!(&s, |tx| outgoing::dispatch_due(tx, ts, "UTC").await);
     eq!(batch.released.len(), 2);
 
     let magpie = Magpie::start(Vec::new());
@@ -1069,7 +1069,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
     .await
     .unwrap();
 
-    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC", None).await);
+    let during = sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC").await);
     eq!(during.held.len(), 1);
     let owed_during = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
     ok!(
@@ -1078,7 +1078,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
     );
 
     // After DND ends: flushed as DndSummary and owed via Web Push with passive interruptionLevel.
-    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, t_until, "UTC", None)
+    let after = sh!(&s, |tx| outgoing::dispatch_due(tx, t_until, "UTC")
         .await);
     eq!(after.released.len(), 1);
     let owed_after = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
@@ -1121,7 +1121,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
         Ok(())
     });
     let t_digest = utc("2026-12-14T12:00:00Z");
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC", None)
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC")
         .await);
     let owed_digest = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
     ok!(owed_digest.iter().any(|o| {
@@ -1154,7 +1154,7 @@ async fn badge_clears_when_delivered_item_is_resolved_and_web_push_obeys_dispatc
         .unwrap()
         .unwrap())
     });
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC", None)
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_digest, "UTC")
         .await);
 
     let magpie = Magpie::start(Vec::new());
@@ -1244,7 +1244,7 @@ async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wordin
     });
 
     // Release the approval via the outgoing dispatcher and mark it shown on the device.
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC", None).await);
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t0, "UTC").await);
     let owed1 = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
     eq!(owed1.len(), 1);
     let msg1: serde_json::Value = serde_json::from_str(&owed1[0].message).unwrap();
@@ -1284,7 +1284,7 @@ async fn badge_count_change_does_not_resend_shown_push_and_approval_keeps_wordin
         Ok(())
     });
     sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, t0 + TimeDelta::seconds(5), "UTC", None).await
+        outgoing::dispatch_due(tx, t0 + TimeDelta::seconds(5), "UTC").await
     });
 
     // Only the new storage alert is owed; the already-shown approval must NOT be resent due to badge change.
@@ -1387,7 +1387,7 @@ async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once
 
     // Day 1 at 18:00 KST: delivered once in a passive LaterDigest (`state = 'sent'`).
     let first = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, day1_slot, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, day1_slot, "Asia/Seoul").await
     });
     ok!(first.promoted.is_empty());
     eq!(first.released.len(), 1);
@@ -1413,7 +1413,7 @@ async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once
 
     // Day 2: due today in Asia/Seoul -> promoted to `now`, counted in badge, delivered once as Single.
     let second = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, day2_morning, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, day2_morning, "Asia/Seoul").await
     });
     eq!(second.promoted, vec![id]);
     eq!(second.released.len(), 1);
@@ -1435,8 +1435,7 @@ async fn delivered_later_digest_promotes_to_now_on_due_day_and_sends_single_once
         outgoing::dispatch_due(
             tx,
             day2_morning + TimeDelta::seconds(10),
-            "Asia/Seoul",
-            None,
+            "Asia/Seoul"
         )
         .await
     });
@@ -1495,7 +1494,7 @@ async fn todo_revise_and_ask_again_sync_outgoing_snapshot_and_deliver_latest() {
 
     // Under DND, the future-due question is held.
     let during = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, now, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, now, "Asia/Seoul").await
     });
     eq!(during.held.len(), 1);
 
@@ -1541,7 +1540,7 @@ async fn todo_revise_and_ask_again_sync_outgoing_snapshot_and_deliver_latest() {
 
     // When DND ends, DndSummary carries the revised title.
     let flushed = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, t_until, "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, t_until, "Asia/Seoul").await
     });
     eq!(flushed.released.len(), 1);
     match &flushed.released[0] {
@@ -1612,7 +1611,7 @@ async fn todo_revise_and_ask_again_sync_outgoing_snapshot_and_deliver_latest() {
 
     // Next dispatch delivers the revised urgent question as Single.
     let redelivered = sh!(&s, |tx| {
-        outgoing::dispatch_due(tx, t_until + TimeDelta::seconds(5), "Asia/Seoul", None).await
+        outgoing::dispatch_due(tx, t_until + TimeDelta::seconds(5), "Asia/Seoul").await
     });
     eq!(redelivered.released.len(), 1);
     match &redelivered.released[0] {
@@ -1709,7 +1708,7 @@ async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
         Ok(())
     });
 
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t_slot, "UTC", None)
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_slot, "UTC")
         .await);
     let owed = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
     let digest = owed
@@ -1776,9 +1775,9 @@ async fn digest_and_dnd_summary_push_resolve_display_name_and_mark_worded() {
         .unwrap();
         Ok(())
     });
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd, "UTC", None)
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd, "UTC")
         .await);
-    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd_end, "UTC", None)
+    sh!(&s, |tx| outgoing::dispatch_due(tx, t_dnd_end, "UTC")
         .await);
     let owed_dnd = sh!(&s, |tx| lina_core::push::push_owed(tx).await);
     let summary = owed_dnd

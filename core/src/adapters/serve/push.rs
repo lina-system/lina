@@ -200,7 +200,7 @@ async fn unsubscribe(State(app): AppState, body: Result<Bytes, BytesRejection>) 
 }
 
 /// Single outgoing dispatcher loop: runs on commit wakeups (`outgoing`, `goals`, `settings`) and
-/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications and DND summaries.
+/// on [`outgoing::DISPATCH_TICK`] (10 seconds), releasing due notifications.
 pub(super) async fn dispatcher(app: Arc<App>) {
     let mut wake = app.services.store.subscribe();
     let mut cursor = None;
@@ -233,7 +233,7 @@ pub(super) async fn dispatcher(app: Arc<App>) {
                 app.services
                     .store
                     .shared(async |tx| {
-                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone).await
                     })
                     .await,
             ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
@@ -249,14 +249,14 @@ pub(super) async fn dispatcher(app: Arc<App>) {
         tokio::select! {
             _ = wake.changed() => {}
             () = time::sleep(outgoing::DISPATCH_TICK) => {
-                // Force a periodic tick run even without new events (for DND expiry and todos.times).
+                // Force a periodic tick run even without new events (for todos.times).
                 let zone = read(drive::person_zone(&app.services.store).await)
                     .unwrap_or_else(|| "UTC".to_owned());
                 if let Some(batch) = read(
                     app.services
                         .store
                         .shared(async |tx| {
-                            outgoing::dispatch_due(tx, outgoing::now_utc(), &zone, None).await
+                            outgoing::dispatch_due(tx, outgoing::now_utc(), &zone).await
                         })
                         .await,
                 ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
@@ -333,6 +333,22 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
         {
             stopped = Some(device);
             continue;
+        }
+        // The list was read before the first of these sends, and the person may have turned notifications off since.
+        if !owed.close {
+            match read(
+                app.services
+                    .store
+                    .shared_quiet(async |tx| outgoing::read_notifications_enabled(tx).await)
+                    .await,
+            ) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    left = true;
+                    continue;
+                }
+            }
         }
         let recorded = match post_message(client, vapid, owed).await {
             Ok(s) if s.is_success() => {

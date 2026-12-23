@@ -1,5 +1,6 @@
 //! To-dos kept by an agent and answered by the person or resolved by the agent/core.
 
+use std::collections::HashSet;
 use std::time::SystemTime;
 
 use chrono::{DateTime, NaiveDate, Utc};
@@ -561,6 +562,17 @@ pub async fn todos_due(
     zone: &str,
 ) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
     query_map(tx, DUE_HELD, &[&SystemTime::from(at), &zone], kept_row).await
+}
+
+/// Which of `todos` are open and still held back, so that the person does not see them yet.
+pub(crate) async fn todos_hidden(
+    tx: &Transaction<'_>,
+    todos: &[&str],
+) -> Result<HashSet<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state = 'open' AND shown_at IS NULL AND todo_id::text = ANY($1)";
+    let hidden = query_map(tx, sql, &[&todos], |row| row.get(0)).await?;
+    Ok(hidden.into_iter().collect())
 }
 
 pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {

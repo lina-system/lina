@@ -36,8 +36,7 @@ pub fn is_due_today_or_past(
 /// Single classification table for all outgoing records.
 ///
 /// - `now`: `risk`; blocking `question`/`approval`/`hand_over` due today (in the person's time zone)
-///   or marked with irreversible loss on wait; threshold-exceeded `monitor`; `reach_out` (rings
-///   immediately outside DND, excluded from the app badge count).
+///   or marked with irreversible loss on wait; threshold-exceeded `monitor`; `reach_out` (rings at once).
 /// - `later`: blocking `question`/`approval`/`hand_over` not in `now`; due `follow_up`; `goal_end`;
 ///   failed or stopped run notices; `report`.
 /// - `listed`: non-blocking items, ordinary `notice`, and any item with no stricter rule.
@@ -94,7 +93,8 @@ pub fn interruption_level(kind: Kind, class: Class) -> InterruptionLevel {
 }
 
 /// Whether an open outgoing row contributes to the iPhone web app badge count.
-/// Only open `now` items count; `reach_out` is explicitly excluded.
+/// Only open `now` items count. A `reach_out` and a crossed `monitor` tell the person something and wait for nothing:
+/// no answer ends them, so counting one would leave a number nobody can clear.
 pub fn counts_for_badge(kind: Kind, class: Class) -> bool {
-    class == Class::Now && kind != Kind::ReachOut
+    class == Class::Now && !matches!(kind, Kind::ReachOut | Kind::Monitor)
 }

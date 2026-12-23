@@ -2,7 +2,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 
 use super::classify::{ClassifyInput, can_upgrade, classify, counts_for_badge, interruption_level};
-use super::dnd::{DndState, dnd_allows, format_rfc3339};
+use super::clock::format_rfc3339;
 use super::pacing::{DEFAULT_MAX_DELAY_SECS, DeliverAfterInput, compute_deliver_after};
 use super::{
     Attention, Class, DigestEntry, InterruptionLevel, Kind, OutgoingId, OutgoingRow, Purpose,
@@ -87,7 +87,7 @@ fn class_ordering_is_upgrade_only() {
 }
 
 #[test]
-fn interruption_levels_and_badge_count_exclude_reach_out() {
+fn interruption_levels_and_badge_count_leave_out_what_waits_for_nothing() {
     assert_eq!(
         interruption_level(Kind::Risk, Class::Now),
         InterruptionLevel::TimeSensitive
@@ -112,98 +112,14 @@ fn interruption_levels_and_badge_count_exclude_reach_out() {
     assert!(counts_for_badge(Kind::Risk, Class::Now));
     assert!(counts_for_badge(Kind::Question, Class::Now));
     assert!(!counts_for_badge(Kind::ReachOut, Class::Now));
+    assert!(!counts_for_badge(Kind::Monitor, Class::Now));
     assert!(!counts_for_badge(Kind::GoalEnd, Class::Later));
     assert!(!counts_for_badge(Kind::Notice, Class::Listed));
 }
 
 #[test]
-fn dnd_auto_expires_after_one_hour_and_enforces_single_exception_policy() {
-    let start = utc("2026-12-14T10:00:00Z");
-    let one_hour_later = start + TimeDelta::hours(1);
-    let dnd = DndState {
-        enabled: true,
-        until: Some(format_rfc3339(one_hour_later)),
-        daily_start: None,
-        daily_end: None,
-        zone: Some("Asia/Seoul".to_owned()),
-        override_until_next_window: None,
-    };
-    assert!(dnd.validate().is_ok());
-    assert!(dnd.is_active(start + TimeDelta::minutes(30), "Asia/Seoul"));
-    assert!(!dnd.is_active(one_hour_later, "Asia/Seoul"));
-    assert!(!dnd.status(one_hour_later, "Asia/Seoul").enabled);
-
+fn deliver_after_is_deterministic_immediate_when_urgent_and_bounded_over_one_week() {
     let seoul: Tz = "Asia/Seoul".parse().unwrap();
-    let due_today = Some(utc("2026-12-14T14:00:00Z"));
-    let due_tomorrow = Some(utc("2026-12-15T14:00:00Z"));
-
-    assert!(dnd_allows(Kind::Risk, false, None, start, seoul, 0));
-    assert!(dnd_allows(Kind::Approval, true, due_today, start, seoul, 0));
-    assert!(dnd_allows(Kind::Question, true, due_today, start, seoul, 0));
-    assert!(dnd_allows(Kind::HandOver, true, due_today, start, seoul, 0));
-
-    assert!(!dnd_allows(
-        Kind::Approval,
-        true,
-        due_tomorrow,
-        start,
-        seoul,
-        0
-    ));
-    assert!(!dnd_allows(
-        Kind::Approval,
-        false,
-        due_today,
-        start,
-        seoul,
-        0
-    ));
-    assert!(!dnd_allows(Kind::ReachOut, false, None, start, seoul, 0));
-    assert!(!dnd_allows(Kind::GoalEnd, false, None, start, seoul, 0));
-    assert!(!dnd_allows(Kind::Report, false, None, start, seoul, 0));
-}
-
-#[test]
-fn dnd_daily_quiet_window_and_override() {
-    let dnd = DndState {
-        enabled: false,
-        until: None,
-        daily_start: Some("23:00".to_owned()),
-        daily_end: Some("07:00".to_owned()),
-        zone: Some("Asia/Seoul".to_owned()),
-        override_until_next_window: None,
-    };
-    // 23:30 KST = 14:30 UTC
-    let night = utc("2026-12-14T14:30:00Z");
-    assert!(dnd.is_active(night, "Asia/Seoul"));
-    // 07:00 KST next day = 22:00 UTC same day
-    assert_eq!(
-        dnd.ends_at(night, "Asia/Seoul"),
-        Some(utc("2026-12-14T22:00:00Z"))
-    );
-
-    // 10:00 KST = 01:00 UTC
-    let morning = utc("2026-12-14T01:00:00Z");
-    assert!(!dnd.is_active(morning, "Asia/Seoul"));
-
-    // Overridden until next window -> inactive during that window.
-    let mut overridden = dnd.clone();
-    overridden.override_until_next_window = Some("2026-12-14T22:00:00Z".to_owned());
-    assert!(!overridden.is_active(night, "Asia/Seoul"));
-}
-
-#[test]
-fn deliver_after_is_deterministic_immediate_when_urgent_and_never_in_quiet_hours_over_one_week() {
-    let seoul: Tz = "Asia/Seoul".parse().unwrap();
-    let dnd = DndState {
-        enabled: false,
-        until: None,
-        daily_start: Some("23:00".to_owned()),
-        daily_end: Some("07:00".to_owned()),
-        zone: Some("Asia/Seoul".to_owned()),
-        override_until_next_window: None,
-    };
-
     let base = DeliverAfterInput {
         now: utc("2026-12-14T04:00:00Z"), // 13:00 KST
         zone: seoul,
@@ -211,7 +127,6 @@ fn deliver_after_is_deterministic_immediate_when_urgent_and_never_in_quiet_hours
         purpose: Purpose::Answer,
         class: Class::Now,
         in_conversation: false,
-        dnd: dnd.clone(),
         closeness: 0.6,
         mood_energy: 0.7,
         agent_busy: false,
@@ -246,20 +161,15 @@ fn deliver_after_is_deterministic_immediate_when_urgent_and_never_in_quiet_hours
     assert_eq!(compute_deliver_after(&ack), None);
 
     // 1-week synthetic message schedule: 672 timestamps (every 15 min for 7 days).
-    // Invariant: 0 computed timestamps land inside quiet hours.
     let week_start = utc("2026-12-14T00:00:00Z");
-    let mut quiet_hits = 0usize;
     for step in 0..(7 * 24 * 4) {
         let mut sample = base.clone();
         sample.now = week_start + TimeDelta::minutes(step * 15);
         sample.agent_busy = step % 3 == 0;
-        if let Some(at) = compute_deliver_after(&sample)
-            && dnd.is_active(at, "Asia/Seoul")
-        {
-            quiet_hits += 1;
-        }
+        let at = compute_deliver_after(&sample).expect("a reach_out is paced");
+        assert!(at > sample.now);
+        assert!(at <= sample.now + TimeDelta::seconds(DEFAULT_MAX_DELAY_SECS as i64));
     }
-    assert_eq!(quiet_hits, 0, "no deferred message may land in quiet hours");
 }
 
 #[test]
@@ -272,9 +182,7 @@ fn labeled_pacing_test_set() {
         irreversible: bool,
         monitor_exceeded: bool,
         failed_run: bool,
-        dnd_active: bool,
         expected_class: Class,
-        expected_immediate_under_dnd: bool,
     }
 
     let now = utc("2026-12-14T03:00:00Z"); // 12:00 KST
@@ -282,52 +190,44 @@ fn labeled_pacing_test_set() {
 
     let cases = [
         Case {
-            label: "risk_always_now_breaks_dnd",
+            label: "risk_is_always_now",
             kind: Kind::Risk,
             blocking: false,
             due_offset_hours: None,
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: true,
             expected_class: Class::Now,
-            expected_immediate_under_dnd: true,
         },
         Case {
-            label: "blocking_approval_due_today_breaks_dnd",
+            label: "blocking_approval_due_today_is_now",
             kind: Kind::Approval,
             blocking: true,
             due_offset_hours: Some(2),
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: true,
             expected_class: Class::Now,
-            expected_immediate_under_dnd: true,
         },
         Case {
-            label: "blocking_question_due_tomorrow_is_later_and_held",
+            label: "blocking_question_due_tomorrow_is_later",
             kind: Kind::Question,
             blocking: true,
             due_offset_hours: Some(30),
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: true,
             expected_class: Class::Later,
-            expected_immediate_under_dnd: false,
         },
         Case {
-            label: "reach_out_is_now_outside_dnd_but_held_during_dnd",
+            label: "reach_out_is_now",
             kind: Kind::ReachOut,
             blocking: false,
             due_offset_hours: None,
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: true,
             expected_class: Class::Now,
-            expected_immediate_under_dnd: false,
         },
         Case {
             label: "monitor_over_threshold_is_now",
@@ -337,9 +237,7 @@ fn labeled_pacing_test_set() {
             irreversible: false,
             monitor_exceeded: true,
             failed_run: false,
-            dnd_active: false,
             expected_class: Class::Now,
-            expected_immediate_under_dnd: false,
         },
         Case {
             label: "non_blocking_hand_over_is_listed",
@@ -349,9 +247,7 @@ fn labeled_pacing_test_set() {
             irreversible: true,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: false,
             expected_class: Class::Listed,
-            expected_immediate_under_dnd: false,
         },
         Case {
             label: "goal_end_is_later",
@@ -361,9 +257,7 @@ fn labeled_pacing_test_set() {
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: false,
             expected_class: Class::Later,
-            expected_immediate_under_dnd: false,
         },
         Case {
             label: "failed_run_notice_is_later",
@@ -373,9 +267,7 @@ fn labeled_pacing_test_set() {
             irreversible: false,
             monitor_exceeded: false,
             failed_run: true,
-            dnd_active: false,
             expected_class: Class::Later,
-            expected_immediate_under_dnd: false,
         },
         Case {
             label: "ordinary_notice_is_listed",
@@ -385,9 +277,7 @@ fn labeled_pacing_test_set() {
             irreversible: false,
             monitor_exceeded: false,
             failed_run: false,
-            dnd_active: false,
             expected_class: Class::Listed,
-            expected_immediate_under_dnd: false,
         },
     ];
 
@@ -405,14 +295,6 @@ fn labeled_pacing_test_set() {
             day_start_hour: 0,
         });
         assert_eq!(got_class, c.expected_class, "case {}", c.label);
-        if c.dnd_active {
-            assert_eq!(
-                dnd_allows(c.kind, c.blocking, due_at, now, seoul, 0),
-                c.expected_immediate_under_dnd,
-                "dnd case {}",
-                c.label
-            );
-        }
     }
 }
 
@@ -439,7 +321,7 @@ fn attention_validation_requires_question_options_and_recommended() {
 }
 
 #[test]
-fn push_payload_sets_interruption_level_and_omits_zero_badge() {
+fn push_payload_sets_interruption_level_and_always_carries_the_badge() {
     let now = utc("2026-12-14T12:00:00Z");
     let row = OutgoingRow {
         id: OutgoingId(uuid::Uuid::new_v4()),
@@ -472,10 +354,9 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
             interruption: InterruptionLevel::Active,
         },
         0,
-    )
-    .unwrap();
+    );
     assert_eq!(msg_zero["interruptionLevel"], "active");
-    assert!(msg_zero.get("badge").is_none());
+    assert_eq!(msg_zero["badge"], 0);
 
     let msg_two = payload_for_released(
         &Released::Single {
@@ -483,14 +364,13 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
             interruption: InterruptionLevel::TimeSensitive,
         },
         2,
-    )
-    .unwrap();
+    );
     assert_eq!(msg_two["interruptionLevel"], "time-sensitive");
     assert_eq!(msg_two["badge"], 2);
 
     let digest = payload_for_released(
         &Released::LaterDigest {
-            ids: vec![uuid::Uuid::new_v4()],
+            tag: "later-digest:1700000000".to_owned(),
             entries: vec![DigestEntry {
                 id: uuid::Uuid::new_v4(),
                 agent: "alpha".to_owned(),
@@ -500,30 +380,14 @@ fn push_payload_sets_interruption_level_and_omits_zero_badge() {
             at: now.timestamp(),
         },
         0,
-    )
-    .unwrap();
+    );
     assert_eq!(digest["interruptionLevel"], "passive");
+    assert_eq!(digest["tag"], "later-digest:1700000000");
     assert_eq!(digest["title"], "Waiting items");
     assert_eq!(digest["worded"], true);
     assert_eq!(digest["body"], "alpha - Review draft");
-    assert!(digest.get("badge").is_none());
+    assert_eq!(digest["badge"], 0);
 
-    let summary = payload_for_released(
-        &Released::DndSummary {
-            ids: vec![uuid::Uuid::new_v4()],
-            titles: vec!["Review draft".to_owned()],
-            agents: vec!["Alpha".to_owned()],
-            interruption: InterruptionLevel::Passive,
-            at: now.timestamp(),
-        },
-        0,
-    )
-    .unwrap();
-    assert_eq!(summary["interruptionLevel"], "passive");
-    assert_eq!(summary["title"], "While quiet");
-    assert_eq!(summary["worded"], true);
-    assert_eq!(summary["body"], "Review draft");
-    assert!(summary.get("badge").is_none());
 }
 
 /// Each push names where the app opens it (lina#33): an item's card in its agent's chat, a report beside it, and the
@@ -561,7 +425,7 @@ fn push_payload_names_the_address_the_app_opens() {
             row: Box::new(row),
             interruption: InterruptionLevel::TimeSensitive,
         };
-        payload_for_released(&rel, 0).unwrap()["navigate"].clone()
+        payload_for_released(&rel, 0)["navigate"].clone()
     };
     assert_eq!(
         single("alpha", Some("todo"), Some(&todo)),
@@ -584,7 +448,7 @@ fn push_payload_names_the_address_the_app_opens() {
     }
     let digest = payload_for_released(
         &Released::LaterDigest {
-            ids: vec![uuid::Uuid::new_v4()],
+            tag: "later-digest:1700000000".to_owned(),
             entries: vec![DigestEntry {
                 id: uuid::Uuid::new_v4(),
                 agent: "alpha".to_owned(),
@@ -594,19 +458,6 @@ fn push_payload_names_the_address_the_app_opens() {
             at: now.timestamp(),
         },
         0,
-    )
-    .unwrap();
-    let summary = payload_for_released(
-        &Released::DndSummary {
-            ids: vec![uuid::Uuid::new_v4()],
-            titles: vec!["Review draft".to_owned()],
-            agents: vec!["Alpha".to_owned()],
-            interruption: InterruptionLevel::Passive,
-            at: now.timestamp(),
-        },
-        0,
-    )
-    .unwrap();
+    );
     assert_eq!(digest["navigate"], "#/todos?at=first");
-    assert_eq!(summary["navigate"], "#/todos?at=first");
 }

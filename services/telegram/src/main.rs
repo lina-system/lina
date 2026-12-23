@@ -457,16 +457,15 @@ struct OutgoingDelivery {
     cursor: Option<CursorPos>,
 }
 
-/// Groups contiguous `dnd_summary` and `later_digest` rows by `(delivery_kind, delivery_tag)`
-/// into one title-summary message (`disable_notification: true` for passive summaries/digests)
-/// while keeping `single` rows individual.
+/// Groups contiguous `later_digest` rows by `delivery_tag` into one silent title list
+/// (`disable_notification: true`) while keeping `single` rows individual.
 fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
     let mut out = Vec::new();
     let mut idx = 0;
     while idx < rows.len() {
         let row = &rows[idx];
         let kind = row["delivery_kind"].as_str().unwrap_or("single");
-        if kind == "dnd_summary" || kind == "later_digest" {
+        if kind == "later_digest" {
             let group_tag = row["delivery_tag"]
                 .as_str()
                 .map(str::to_owned)
@@ -495,15 +494,11 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
                 }
                 let title = cur["title"].as_str().unwrap_or_default().trim();
                 if !title.is_empty() {
-                    if kind == "later_digest" {
-                        let agent = cur["agent"].as_str().unwrap_or_default().trim();
-                        if agent.is_empty() {
-                            lines.push(format!("- {title}"));
-                        } else {
-                            lines.push(format!("- {agent} - {title}"));
-                        }
-                    } else {
+                    let agent = cur["agent"].as_str().unwrap_or_default().trim();
+                    if agent.is_empty() {
                         lines.push(format!("- {title}"));
+                    } else {
+                        lines.push(format!("- {agent} - {title}"));
                     }
                 }
                 if let Some(sent_at) = cur["sent_at_rfc3339"].as_str() {
@@ -514,15 +509,10 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
                 }
                 idx += 1;
             }
-            let header = if kind == "dnd_summary" {
-                "While quiet"
-            } else {
-                "Waiting items"
-            };
             let text = if lines.is_empty() {
                 String::new()
             } else {
-                format!("{header}\n{}", lines.join("\n"))
+                format!("Waiting items\n{}", lines.join("\n"))
             };
             out.push(OutgoingDelivery {
                 text,
@@ -763,7 +753,7 @@ impl Client {
     }
 
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
-    /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
+    /// so Telegram obeys the same notification switch and pacing as every other channel.
     /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
     async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<usize, Error> {
         let mut req = self.core_get("outgoing/released").query(&[
@@ -986,24 +976,24 @@ mod tests {
     }
 
     #[test]
-    fn build_outgoing_deliveries_groups_summaries_and_digests_silently() {
+    fn build_outgoing_deliveries_groups_each_digest_silently() {
         let rows = vec![
             json!({
                 "id": "id-1",
                 "agent": "alpha",
-                "title": "Held item 1",
+                "title": "Earlier item 1",
                 "body": "Long body that must not be bombed",
-                "delivery_kind": "dnd_summary",
-                "delivery_tag": "dnd-summary:100",
+                "delivery_kind": "later_digest",
+                "delivery_tag": "later-digest:100",
                 "sent_at_rfc3339": "2026-12-14T11:00:00.000000Z"
             }),
             json!({
                 "id": "id-2",
                 "agent": "beta",
-                "title": "Held item 2",
+                "title": "Earlier item 2",
                 "body": "Another body",
-                "delivery_kind": "dnd_summary",
-                "delivery_tag": "dnd-summary:100",
+                "delivery_kind": "later_digest",
+                "delivery_tag": "later-digest:100",
                 "sent_at_rfc3339": "2026-12-14T11:00:00.000000Z"
             }),
             json!({
@@ -1039,7 +1029,7 @@ mod tests {
 
         assert_eq!(
             deliveries[0].text,
-            "While quiet\n- Held item 1\n- Held item 2"
+            "Waiting items\n- alpha - Earlier item 1\n- beta - Earlier item 2"
         );
         assert!(deliveries[0].silent);
         assert_eq!(

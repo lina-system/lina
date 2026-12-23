@@ -1,5 +1,4 @@
-//! Outgoing notifications and single do-not-disturb (DND) HTTP routes:
-//! `GET/PUT /settings/dnd`, `GET /outgoing/released`, `GET /outgoing/badge`, `POST /outgoing/seen`.
+//! Outgoing notification HTTP routes: `GET /outgoing/released`, `GET /outgoing/badge`, `POST /outgoing/seen`.
 
 use std::sync::Arc;
 
@@ -12,65 +11,17 @@ use serde::Deserialize;
 use serde_json::json;
 use uuid::Uuid;
 
-use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, query};
-use crate::goals::drive;
-use crate::outgoing::dnd::parse_rfc3339;
-use crate::outgoing::{self, DndState, OutgoingError};
+use crate::outgoing::{self, clock::parse_rfc3339};
 
 const DEFAULT_RELEASED_LIMIT: i64 = 100;
 const MAX_RELEASED_LIMIT: i64 = 500;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
-        .route("/settings/dnd", get(get_dnd).put(put_dnd))
         .route("/outgoing/released", get(released))
         .route("/outgoing/badge", get(badge))
         .route("/outgoing/seen", post(seen))
-}
-
-async fn get_dnd(State(app): AppState) -> JsonRes {
-    let zone = drive::person_zone(&app.services.store)
-        .await
-        .map_err(Refusal::store)?;
-    let status = app
-        .shared(async |tx| outgoing::read_dnd(tx, outgoing::now_utc(), &zone).await)
-        .await?;
-    Ok(Json(json!(status)))
-}
-
-async fn put_dnd(State(app): AppState, device: Option<Device>, body: Bytes) -> JsonRes {
-    let Json(state) = Json::<DndState>::from_bytes(&body).map_err(|_| {
-        Refusal::bad_request(
-            "invalid_dnd",
-            "expected a JSON object with enabled, until, daily_start, daily_end, zone, or override_until_next_window",
-        )
-    })?;
-    let zone = drive::person_zone(&app.services.store)
-        .await
-        .map_err(Refusal::store)?;
-    let by = device
-        .as_ref()
-        .map(Device::by)
-        .unwrap_or_else(|| json!({"kind": "app"}));
-    let result: Result<outgoing::DndWriteResult, String> = app
-        .shared(async |tx| {
-            match outgoing::write_dnd(tx, &state, &by, outgoing::now_utc(), &zone).await {
-                Ok(written) => Ok(Ok(written)),
-                Err(OutgoingError::Store(store)) => Err(store),
-                Err(other) => Ok(Err(other.to_string())),
-            }
-        })
-        .await?;
-    match result {
-        Ok(written) => {
-            if written.changed {
-                app.services.store.notify();
-            }
-            Ok(Json(json!(written.status)))
-        }
-        Err(msg) => Err(Refusal::unprocessable("invalid_dnd", msg)),
-    }
 }
 
 async fn released(State(app): AppState, uri: Uri) -> JsonRes {
