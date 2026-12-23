@@ -7,7 +7,7 @@ use serde::Serialize;
 use tokio::runtime::Handle;
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
-use tokio_postgres::{Client, Config, NoTls};
+use tokio_postgres::{Client, Config, NoTls, Row};
 
 pub use deadpool_postgres::Transaction;
 
@@ -120,6 +120,10 @@ impl CoreLock {
 
     pub async fn execute(&self, sql: &str) -> Result<u64, StoreError> {
         Ok(self.client.execute(sql, &[]).await?)
+    }
+
+    pub async fn query(&self, sql: &str) -> Result<Vec<Row>, StoreError> {
+        Ok(self.client.query(sql, &[]).await?)
     }
 
     pub async fn listen(&self) -> Result<watch::Receiver<()>, StoreError> {

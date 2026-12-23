@@ -853,14 +853,15 @@ mod tests {
         assert!(!masked.contains("plum") && !masked.contains("hunter2"), "{masked}");
     }
 
-    /// A goal's turn has no scratch folder, so the engine saves a result's block under the core's own `TMPDIR`.
+    /// No command of a goal's turn runs in a scratch folder, but its engine saves a result's block in the conversation's.
     #[test]
     fn a_turn_without_a_scratch_folder_reads_the_block_its_engine_saved() {
         let p = Place::new("block");
-        let saved = p.root.join("tmp/tool-results/0123.txt");
-        fs::create_dir_all(saved.parent().unwrap()).unwrap();
-        fs::write(&saved, "the full output").unwrap();
-        assert!(matches!(p.rd(&[saved.display().to_string()]), Rule::Allow(_)));
+        for saved in [p.root.join("tmp/tool-results/0123.txt"), p.home.join("scratch/c1/tool-results/0123.txt")] {
+            fs::create_dir_all(saved.parent().unwrap()).unwrap();
+            fs::write(&saved, "the full output").unwrap();
+            assert!(matches!(p.rd(&[saved.display().to_string()]), Rule::Allow(_)));
+        }
         assert!(blocked(p.rd(&["local://3.log".into()])).contains("not a file path or web address"));
     }
 

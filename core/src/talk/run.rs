@@ -34,7 +34,7 @@ use crate::playbook::Pair;
 use crate::prompt;
 use crate::services::{AppTools, Services};
 use crate::skills;
-use crate::store::{STORE_FAILED, StoreError, Transaction};
+use crate::store::{CoreLock, STORE_FAILED, StoreError, Transaction};
 use crate::talk::before;
 use crate::talk::failure::{self, Cause, Failure};
 use crate::talk::frames::{Frame, Step, ToolCall};
@@ -1110,6 +1110,8 @@ pub async fn run(
             crate::store::report(&error);
             Vec::new()
         });
+    // The engine has ended. A core that stops from here on still finds the values, and the next one removes the files.
+    remove_saved(&services.home, turn.conversation, withheld, began).await;
     match ended {
         Ended::Completed | Ended::RoundLimit => {
             if held_commit
@@ -1217,24 +1219,6 @@ pub async fn run(
             carry(services, &turn, said, !hold_reply).await;
             let last = interrupt(services, &turn).await;
             end_frames(&frames, Frame::RunCancelled { message_id: last });
-        }
-    }
-    if !withheld.is_empty() {
-        let folders = [
-            services.home.join("tool-results"),
-            services
-                .home
-                .join(policy::ENGINE)
-                .join("sessions")
-                .join(turn.conversation.to_string()),
-            // The engine saves its own long results under the folder an app conversation gets as TMPDIR.
-            secrets::scratch(&services.home, turn.conversation).join("tool-results"),
-        ];
-        let removed = tokio::task::spawn_blocking(move || {
-            exclusion::remove_files(folders.to_vec(), &withheld, began);
-        });
-        if let Err(error) = removed.await {
-            eprintln!("lina-core: removing the files that hold an excluded detail: {error}");
         }
     }
     services.running.ended(turn.conversation);
@@ -1742,10 +1726,8 @@ async fn launch(
         engine.home.clone(),
     );
     launch.args = vec!["lina".into()];
-    if setup.kind == Kind::App {
-        launch.tmp = Some(scratch(services, turn)?);
-        launch.held = true;
-    }
+    launch.tmp = Some(scratch(services, turn)?);
+    launch.held = setup.kind == Kind::App;
     let session = turn.session();
     let rows = Rows {
         turn: turn.id,
@@ -1837,6 +1819,47 @@ async fn launch(
         }
     };
     started.map_err(|e| fail(Cause::Unreachable, e.to_string()))
+}
+
+/// The folders where a turn of `conversation` leaves files: the core's long results, the engine's session, and the
+/// engine's own long results, which it saves under the folder it gets as `TMPDIR`.
+fn saved(home: &Path, conversation: Uuid) -> Vec<PathBuf> {
+    let scratch = secrets::scratch(home, conversation);
+    let results = scratch.join("tool-results");
+    // A command of the conversation may write here, so it can put a link to a folder that is not the turn's.
+    let own = [&scratch, &results]
+        .into_iter()
+        .all(|folder| fs::symlink_metadata(folder).is_ok_and(|about| about.is_dir()));
+    let mut folders = vec![
+        home.join("tool-results"),
+        home.join(policy::ENGINE)
+            .join("sessions")
+            .join(conversation.to_string()),
+    ];
+    folders.extend(own.then_some(results));
+    folders
+}
+
+/// Removes the files that a turn of `conversation` saved since `since` and that hold one of `values`.
+async fn remove_saved(home: &Path, conversation: Uuid, values: Vec<String>, since: SystemTime) {
+    if values.is_empty() {
+        return;
+    }
+    let folders = saved(home, conversation);
+    let removed = tokio::task::spawn_blocking(move || {
+        exclusion::remove_files(folders, &values, since);
+    });
+    if let Err(error) = removed.await {
+        eprintln!("lina-core: removing the files that hold an excluded detail: {error}");
+    }
+}
+
+/// Removes such files of the turns a stopped core left open. It runs before those turns are settled, which erases the values.
+pub async fn remove_saved_at_start(lock: &CoreLock, home: &Path) -> Result<(), StoreError> {
+    for row in lock.query("SELECT * FROM talk.withheld_at_start()").await? {
+        remove_saved(home, row.get(0), row.get(2), row.get(1)).await;
+    }
+    Ok(())
 }
 
 fn scratch(services: &Services, turn: &Turn) -> Result<PathBuf, Failure> {
@@ -4488,7 +4511,8 @@ fn clear_held_state(
 mod tests {
     use super::{
         Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
-        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        rewrite_goal_tool_lines, saved, should_defer_world_reopen, tool_digests_stale,
+        tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4496,6 +4520,21 @@ mod tests {
     use crate::talk::running::Running;
     use tokio::sync::mpsc;
     use uuid::Uuid;
+
+    #[test]
+    fn a_link_in_place_of_the_engines_result_folder_is_not_searched() {
+        let home = std::env::temp_dir().join(format!("lina-saved-{}", Uuid::new_v4()));
+        let conversation = Uuid::new_v4();
+        let results = home.join(format!("scratch/{conversation}/tool-results"));
+        std::fs::create_dir_all(&results).unwrap();
+        assert!(saved(&home, conversation).contains(&results));
+
+        let outside = home.join("outside");
+        std::fs::rename(&results, &outside).unwrap();
+        std::os::unix::fs::symlink(&outside, &results).unwrap();
+        assert!(!saved(&home, conversation).contains(&results));
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn opener_missing_matches_notes_plus_text_and_consumes_only_once() {

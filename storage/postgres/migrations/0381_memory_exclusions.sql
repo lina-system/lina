@@ -11,7 +11,7 @@
 --   DROP TRIGGER turns_erase_withheld ON talk.turns; DROP TRIGGER messages_withhold ON talk.messages;
 --   DROP FUNCTION talk.erase_withheld_on_settle(), talk.withhold_on_message(), talk.erase_withheld(uuid),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withholds(uuid, text),
---       talk.withheld_values(uuid), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[]),
+--       talk.withheld_values(uuid), talk.withheld_at_start(), talk.erase_in_text(text, text[], text[]), talk.erase_in_json(jsonb, text[], text[]),
 --       goals.erase_withheld_requests(uuid[], text[], text[], text[]), goals.without_withheld(text, text[], text[], text[]),
 --       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
@@ -445,6 +445,16 @@ CREATE FUNCTION talk.withheld_values(turn uuid) RETURNS TABLE (scope text, reach
     WHERE w.turn_id = withheld_values.turn AND t.agent_id = public.lina_current_agent();
 $$;
 
+-- What the turns still open withhold from everything they wrote. A core that starts reads it before talk.recover_turns, which
+-- erases the values, and removes the files those turns saved.
+CREATE FUNCTION talk.withheld_at_start() RETURNS TABLE (conversation uuid, since timestamptz, gone text[])
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT t.conversation_id, t.created_at, array_agg(DISTINCT w.value)
+    FROM talk.withheld AS w JOIN talk.turns AS t USING (turn_id)
+    WHERE w.reach = 'wide' AND t.state IN ('queued', 'running')
+    GROUP BY t.turn_id;
+$$;
+
 -- Whether a text the open turn would write outside itself holds what it withholds there.
 CREATE FUNCTION talk.withholds(turn uuid, content text) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -693,10 +703,10 @@ BEGIN
                            remember_line.keeps, remember_line.subject_key) AS w;
 END $$;
 
--- The core calls these eight. The others run only inside them, a trigger or a line writer, and check no caller.
+-- The core calls these nine. The others run only inside them, a trigger or a line writer, and check no caller.
 REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    talk.withholds(uuid, text), memory.without_excluded(text, text),
+    talk.withheld_at_start(), talk.withholds(uuid, text), memory.without_excluded(text, text),
     memory.is_short(text), memory.sentences(text), memory.scope_pattern(text, text), memory.only_asks(text, text),
     memory.stated_phrases(text, text), memory.when_pattern(), memory.writes(text, text), memory.value_pattern(text),
     memory.excluded_values(text, text), memory.states_excluded(text), memory.without_statements(text, text[]),
@@ -706,4 +716,4 @@ REVOKE ALL ON FUNCTION memory.statements(text, text), memory.stated(text, text),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.statements(text, text), memory.stated(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    talk.withholds(uuid, text), memory.without_excluded(text, text) TO lina_app;
+    talk.withheld_at_start(), talk.withholds(uuid, text), memory.without_excluded(text, text) TO lina_app;

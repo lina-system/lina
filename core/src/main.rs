@@ -499,7 +499,10 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)
             })?,
     );
-    let lock = CoreLock::take(&dsn).await?;
+    let lock = CoreLock::take_after(&dsn, async |lock| {
+        lina_core::talk::remove_saved_at_start(lock, &home).await
+    })
+    .await?;
     let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
