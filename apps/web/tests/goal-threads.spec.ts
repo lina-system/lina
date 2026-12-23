@@ -910,6 +910,9 @@ test("on a wide window a long mouse press stays a click, and a held finger opens
   await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await expect(menu.getByRole("menuitem").first()).toBeFocused();
   await expect(page).toHaveURL(before);
+  // An assistive tool can send a click without a press. Neither the hold nor the open menu may take it.
+  await other.evaluate(el => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, detail: 1 })));
+  await expect(page).toHaveURL(/#\/threads\/ag-1\/G2$/);
 });
 
 test("the click that follows a control+click leaves the goal's menu open and opens nothing", async ({ page }) => {

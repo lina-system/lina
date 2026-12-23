@@ -81,8 +81,8 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
   }, []);
   return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}
     onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }}
-    // WebKit still sends a click after a control+click has opened the menu. Any other press closes the menu first, so a click under it belongs to the press that opened it.
-    onClickCapture={e => { if (menu && e.detail) { e.preventDefault(); e.stopPropagation(); } }}>
+    // WebKit still sends a click after a control+click has opened the menu. Any other press closes the menu first, so that click belongs to the press that opened it.
+    onClickCapture={e => { if (menu && e.ctrlKey && e.detail) { e.preventDefault(); e.stopPropagation(); } }}>
     <a href={href({ name: "thread", id, agent })} aria-current={active ? "page" : undefined} title={title}
       aria-haspopup={wide ? "menu" : undefined} aria-keyshortcuts={wide ? "Shift+F10" : undefined}
       onPointerDown={e => {
@@ -103,7 +103,7 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
         if (held.current && !wide) relatedButton.current?.focus({ preventScroll: true });
       }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       // The mouse press a browser makes up from a lifted finger would take the focus back to this link.
-      onTouchEnd={e => { if (held.current) e.preventDefault(); }}
+      onTouchEnd={e => { if (held.current && e.cancelable) { e.preventDefault(); held.current = false; } }}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       // WebKit takes the focus off a pressed link, so a blur ends a preview but not the press.
       onBlur={() => preview(null)}
