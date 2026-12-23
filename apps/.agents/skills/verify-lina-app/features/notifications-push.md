@@ -44,7 +44,7 @@ Preconditions:
 - **Card from the core's address.** Load `/app/?source=synthetic&cards=demo#/talk/ag-1?card=G7`. Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive notifications-push`. The address stays `#/talk/ag-1?card=G7`, the card `G7` is in view with `is-marked`, and the write field is editable (focused at 1280).
 - **Card alone.** Load `/app/?source=synthetic&cards=demo#/talk?card=G7`. The address becomes `#/talk/ag-1?card=G7` and the card is marked as above.
 - **First row.** Load `/app/?source=synthetic#/todos?at=first`. The address becomes `#/todos` and the first row's button has the focus.
-- **Notice list.** Load `/app/?source=synthetic#/me`, open the profile menu and choose `알림`. The tabs read `전체 3` and `안 읽음 2`, two rows carry the unread dot, and `안 읽음` leaves those two. Go back and choose `알림` again: `안 읽음 0` and no dot, because opening marked them. The first row opens `#/talk/ag-1?card=G1`.
+- **Notice list.** Load `/app/?source=synthetic#/me`, open the profile menu and choose `알림`. The tabs read `전체 3` and `안 읽음 2`, two rows carry the unread dot, and `안 읽음` leaves those two. Go back, and once the unread dot on the profile button is gone choose `알림` again: `안 읽음 0` and no dot, because opening marked them. The first row opens `#/talk/ag-1?card=G1`.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/notifications-push/notifications-push-1280.png` and `-390.png`, with the step log in the matching `.json`.
 
 ## Gotchas

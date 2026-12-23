@@ -2841,6 +2841,7 @@ const drivers = {
     });
     await step("open the list again: opening it marked its notices read", async () => {
       await page.getByTestId("close-notices").click();
+      await waitCheck(page.waitForFunction(() => !document.querySelector("[data-testid=bell-dot]"), null, { timeout: 5_000 }), "the unread dot stays after the list was opened");
       await page.getByTestId("bell").click();
       await rows.nth(2).waitFor();
       const unread = await text(tab(/^안 읽음/)), dots = await list.getByRole("img", { name: "안 읽음" }).count();
