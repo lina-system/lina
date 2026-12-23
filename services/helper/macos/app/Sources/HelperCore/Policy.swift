@@ -38,7 +38,11 @@ public struct Policy: Sendable {
         return Policy(actions: actions, profile: profile, source: source)
     }
     public func allows(_ action: String) -> Bool {
-        action == "status" || action == "permissions" || actions[action]?.object != nil
+        // Whoever may capture anything may always pause it.
+        if action == "capture.pause" || action == "capture.resume" {
+            return CaptureStream.allCases.contains { actions[$0.rawValue]?.object != nil }
+        }
+        return action == "status" || action == "permissions" || actions[action]?.object != nil
     }
     public func limits(for action: String) -> [String: JSONValue] { actions[action]?.object ?? [:] }
     public static func parse(_ data: Data, owner: uid_t, mode: mode_t) -> Self {

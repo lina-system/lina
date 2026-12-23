@@ -12,6 +12,7 @@ A signed macOS companion app (`app.lina-os.helper`, installed at `/Applications/
 | --- | --- |
 | `app/` | SwiftPM package for `LINA Helper.app`, `lina-helperctl`, `Resources/PolicyProfiles.json`, and `cua-driver.pin` |
 | `tools/` | `sign.py`, `install.py`, `bundle_cua.py`, `smoke.sh`, and unit tests |
+| `docs/capture.md` | Activity capture: streams, conditions, switches, and the contract for the core's transport |
 | `docs/install.md` | Build, Developer ID signing, root/user-mode installation, upgrade, and rollback runbook |
 | `unlock/` | Experimental macOS screen-unlock package (not integrated into `lina-helper` or `lina-core`) |
 
@@ -33,6 +34,7 @@ In a sandbox that blocks SwiftPM sandboxing, pass `SWIFT_FLAGS=--disable-sandbox
   - `observe`: `status`, `permissions`, `cua.status`, `screenshot` (`timeout_s: 15`), `ax.tree` (`max_depth: 8`, `max_nodes: 2000`).
   - `operate`: adds `cua.restart`, `cua.lease`, and `cua.release` (`app/Resources/PolicyProfiles.json`) and supervises the bundled `cua-driver` child.
   - `channels.read` (explicit read-only permission): grants reading KakaoTalk and macOS Messages stores from a read-only local copy and handing only new messages to `POST /api/lina/channels/intake` every 10 minutes (KakaoTalk first, then Messages). Granting `{"actions": {"channels.read": {}}}` allows reading those stores and nothing else -- it does not enable `screenshot`, `ax.tree`, or `cua.*`. KakaoTalk SQLCipher keys are derived in memory only (PBKDF2-HMAC-SHA256, 100,000 rounds, from `IOPlatformUUID` and the account user ID), wiped after decryption, and never stored, logged, or sent to the core. SMS rooms are handed in only when the owner has written in them. Every pass (including empty passes and failures such as `key_mismatch` or `grant_refused`) is reported to the core.
+  - `capture.typed_text`, `capture.app_switches`, `capture.clicks`, `capture.clipboard` (explicit, one per stream): allow activity capture and its switch. Each also allows `capture.pause` and `capture.resume`. Nothing is collected until the core's capture transport is connected; see [docs/capture.md](docs/capture.md).
 - **CLI usage.** `lina-helperctl ACTION [--arg k=v]... [--json ARGS] [--out PATH|-] [--caller NAME]`. Responses are JSON; `--out -` writes file bytes to stdout and the JSON response to stderr.
 
 ```sh
