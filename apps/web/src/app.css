@@ -611,11 +611,12 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 .report > * { max-width: 44rem; margin-left: auto; margin-right: auto; }
 /* Its own bar, where no frame names it: the title and the close button. Under it the tools: the text size at the left,
    the versions at the right, each a plain word that takes the flat tint while it is chosen. */
-.report-bar { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; max-width: none; min-height: var(--toolbar); margin: 0 calc(-1 * var(--report-inset)); padding: 8px 8px 8px 16px; box-sizing: border-box; border-bottom: var(--line) solid var(--separator); background: var(--bg); letter-spacing: normal; }
+.report-bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 4px 12px; max-width: none; min-height: var(--toolbar); margin: 0 calc(-1 * var(--report-inset)); padding: 8px 8px 8px 16px; box-sizing: border-box; border-bottom: var(--line) solid var(--separator); background: var(--bg); letter-spacing: normal; }
 .report-tools { display: flex; align-items: center; justify-content: space-between; gap: 8px; letter-spacing: normal; }
 .report > .report-tools { position: sticky; top: 0; z-index: 2; max-width: none; margin: 0 calc(-1 * var(--report-inset)); padding: 6px 12px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
 .side-panel .report > .report-tools { top: var(--toolbar); }
 .report-sizes, .report-versions { display: flex; flex: none; align-items: center; padding: 2px; border-radius: var(--r-ctl); background: var(--tab-track); }
+.report-bar > .report-title { flex: 1 0 40%; }
 .report-bar > .report-tools { min-width: 0; max-width: 100%; }
 .report-versions { position: relative; flex: 0 1 auto; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .report-tool { flex: none; min-height: 28px; padding: 0 12px; border-radius: var(--r-row); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); white-space: nowrap; }
@@ -671,7 +672,7 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
   .report-body.md > :is(h2, h3) + * { margin-top: 24px; }
   .report-body blockquote { font-size: var(--t-title); line-height: 28px; font-weight: var(--w-row); }
 }
-@container (max-width: 560px) { .report-bar > .report-tools { order: 1; flex-basis: 100%; } .report-table:has(th:nth-child(5)) :is(th, td) { padding: 10px 12px; } }
+@container (max-width: 560px) { .report-bar { flex-wrap: wrap; } .report-bar > .report-title { flex: 1; } .report-bar > .report-tools { order: 1; flex-basis: 100%; } .report-table:has(th:nth-child(5)) :is(th, td) { padding: 10px 12px; } }
 .report-figure-one, .report-gallery { margin-left: 0; margin-right: 0; }
 .card-row .lines > .sub, .report-figure { display: block; }
 .report-gallery { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }

@@ -52,4 +52,16 @@ test.describe("a report with many versions and long unbroken values", () => {
     });
     expect(seen).toEqual({ list: true, current: true });
   });
+
+  test("the close button ends the title's row, however many versions there are", async ({ page }) => {
+    test.skip(phoneViewport(page), "a phone page has Back instead");
+    for (const width of [1024, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      const row = await page.getByTestId("report").locator(".report-bar").evaluate((bar) => {
+        const title = bar.querySelector(".report-title")!.getBoundingClientRect(), close = bar.querySelector("[data-testid=report-close]")!.getBoundingClientRect(), edge = bar.getBoundingClientRect().right;
+        return { beside: close.left >= title.right && close.top < title.bottom && close.bottom > title.top, atEnd: edge - close.right <= 16 };
+      });
+      expect(row, `${width}`).toEqual({ beside: true, atEnd: true });
+    }
+  });
 });
