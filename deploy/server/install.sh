@@ -58,12 +58,17 @@ while (($#)); do
     esac
 done
 
-work='' stage='' stopped=0
+work='' stage='' stopped=0 setting_up=0
 cleanup() {
+    local status=$?
     # An upgrade that ends before the new release is in place gives the old one back as it was: running.
     ((!stopped)) || systemctl --user start lina-server || true
     [[ -z $stage ]] || rm -rf "$stage"
     [[ -z $work ]] || rm -rf "$work"
+    if ((status && setting_up)) && [[ $step == set-up ]]; then
+        echo "install: the upgrade stopped after the backup. Run this command again to go on, or go back:" >&2
+        way_back >&2
+    fi
 }
 trap cleanup EXIT
 
@@ -169,58 +174,112 @@ in_order() {
     printf '%s\n' "$@" | tr - '~' | sort -V -C
 }
 
-backup='' restore=''
+# What an upgrade or a way back has begun and not finished, as "<step> <folder of the backup>":
+#   swap      the programs are being replaced, so $root may hold parts of two releases
+#   set-up    the new release is whole in $root, and its set-up has not finished
+#   restore   restore.sh is putting the store and the programs back
+unfinished=$root/backups/.unfinished
+step='' folder='' backup='' restore=''
+read_unfinished() {
+    [[ -e $unfinished ]] || return 0
+    read -r step folder <"$unfinished"
+    name_backup
+    [[ $step != restore ]] || die "going back to an earlier release did not finish. Run it again: bash $restore"
+}
+
+mark() {
+    step=$1
+    echo "$step $folder" >"$unfinished.new"
+    mv "$unfinished.new" "$unfinished"
+}
+
+name_backup() {
+    backup=$(echo "$folder"/????-??-??)
+    restore=$folder/restore.sh
+}
+
 way_back() {
     echo "Backup:        $backup"
     echo "Restore it:    bash $restore"
+}
+
+copy_release() {
+    local name
+    printf '%s\n' "${names[@]}" >"$folder/names" || return 1
+    mkdir "$folder/release" || return 1
+    for name in "${names[@]}"; do
+        [[ ! -e $root/$name ]] || cp -a "$root/$name" "$folder/release/" || return 1
+    done
 }
 
 # Migrations only go forward, so this backup is the way back. The installed release's own lina-core takes it, because
 # it knows the tables this store has. Each upgrade has its own folder: `storage backup` replaces a folder of the same
 # day, which would lose the first of two upgrades' backups.
 back_up() {
-    local installed=$1 container=$2 folder
+    local installed=$1 container=$2
     folder=$root/backups/$(date -u +%Y-%m-%dT%H%M%SZ)-from-$installed
     mkdir -p "$root/backups"
     mkdir -m 700 "$folder"
-    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container"); then
+    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container" && copy_release); then
         rm -rf "$folder"
         die "the backup failed, so nothing was upgraded: lina-server $installed and its store are as they were"
     fi
-    backup=$(echo "$folder"/*)
-    restore=$folder/restore.sh
-    mkdir "$folder/release"
+    name_backup
     cat >"$restore" <<EOF
 #!/usr/bin/env bash
 # Goes back to lina-server $installed: its store as it was in this backup, its programs and its service.
-# What was written to the store after the backup is lost.
+# What was written to the store after the backup is lost. With the argument "programs" it puts back the programs alone,
+# as install.sh does after an upgrade that was cut short while it replaced them.
 set -euo pipefail
+programs() {
+    # The names of every release since are in the backups: a program that only a newer one has must go.
+    for name in \$(sort -u $root/backups/*/names); do
+        rm -rf "$root/\$name"
+        [[ ! -e $folder/release/\$name ]] || cp -a "$folder/release/\$name" $root/
+    done
+}
+if [[ \${1:-} == programs ]]; then
+    programs
+    rm $unfinished
+    exit
+fi
 docker exec -i $container pg_restore --list <$backup/db.dump >/dev/null
 systemctl --user stop lina-server
+echo "restore $folder" >$unfinished.new
+mv $unfinished.new $unfinished
 docker exec $container dropdb -U lina --if-exists --force lina
 docker exec -i $container pg_restore -U lina --create --dbname postgres <$backup/db.dump
-for entry in $folder/release/*; do
-    rm -rf "$root/\${entry##*/}"
-    cp -a "\$entry" $root/
-done
+programs
 install -m 644 $root/lina-server.service $unit_dir/lina-server.service
 systemctl --user daemon-reload
+rm $unfinished
 systemctl --user start lina-server
 echo "restored: lina-server $installed with the store of $backup"
 EOF
-    # `storage backup` keeps dumps 30 days, so that what was forgotten leaves them too; it sees only its own folder.
-    find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30 -exec rm -rf {} +
     echo "backup: taken before the upgrade from $installed"
     way_back
+    mark swap
+    # All of it is on the disk before the first program is replaced.
+    sync -f "$folder"
+    # `storage backup` keeps dumps 30 days, so that what was forgotten leaves them too; it sees only its own folder.
+    find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30 -exec rm -rf {} +
 }
 
-swap() {
-    [[ ! -e $root/$1 ]] || mv "$root/$1" "$2/"
-    [[ ! -e $stage/$1 ]] || mv "$stage/$1" "$root/"
+# A file is replaced in one rename, so lina-core and install.sh are never missing.
+replace() {
+    [[ ! -d $root/$1 ]] || rm -rf "${root:?}/$1"
+    mv "$stage/$1" "$root/"
 }
 
 upgrade() {
-    local installed=$1 version=$2 container='' state previous=$stage/.previous entry
+    local installed=$1 version=$2 container='' state name names
+    # What a release puts into $root: the names of this one and of those upgraded before. Releases up to 0.1.0-alpha.2
+    # name the engine lina-engine.
+    mapfile -t names < <({
+        echo lina-engine
+        find "$stage" -mindepth 1 -maxdepth 1 -printf '%f\n'
+        find "$root/backups" -mindepth 2 -maxdepth 2 -name names -exec cat {} + 2>/dev/null
+    } | sort -u)
     # A first run cut short before the store has nothing to back up.
     if [[ -e $root/env ]] && docker volume inspect "$store_volume" >/dev/null 2>&1; then
         store_healthy || die "the store of lina-server $installed is not running, so it cannot be backed up: nothing was changed"
@@ -233,20 +292,18 @@ upgrade() {
     fi
     if [[ -n $container ]]; then
         back_up "$installed" "${container#/}"
-        previous=${restore%/*}/release
     else
-        mkdir "$previous"
         echo "backup: none, this install has no store yet"
     fi
     # From here the new release starts the server.
     stopped=0
-    # Releases up to 0.1.0-alpha.2 name the engine lina-engine, and going back to one needs it.
-    swap lina-engine "$previous"
-    for entry in "$stage"/*; do
-        [[ ${entry##*/} == lina-core ]] || swap "${entry##*/}" "$previous"
+    rm -f "$root/lina-engine"
+    for name in "$stage"/*; do
+        [[ ${name##*/} == lina-core ]] || replace "${name##*/}"
     done
     # Last, because its version names the installed release: a run cut short before this upgrades again.
-    swap lina-core "$previous"
+    replace lina-core
+    [[ -z $container ]] || mark set-up
     echo "unpack: lina-server $version in place of $installed"
 }
 
@@ -271,6 +328,19 @@ bootstrap() {
         version=${tag#v}
         file=lina-server-$version-linux-$arch.tar.gz
     fi
+
+    read_unfinished
+    case $step in
+    swap)
+        bash "$restore" programs || die "the programs of the backup could not be put back"
+        echo "unpack: the last upgrade was cut short while it replaced the programs, so those of its backup are back"
+        way_back
+        ;;
+    set-up)
+        echo "backup: the last upgrade has not finished since this one"
+        way_back
+        ;;
+    esac
 
     if [[ -e $root/lina-core ]]; then
         installed=$("$root/lina-core" --version | awk '{print $2}')
@@ -526,6 +596,9 @@ step_answer() {
 
 linger_hint=0
 setup() {
+    setting_up=1
+    read_unfinished
+    [[ $step != swap ]] || die "an upgrade was cut short while it replaced the programs: run the install command of docs/operations/install.md again, not this copy"
     work=$(mktemp -d)
     step_settings
     load_env
@@ -555,6 +628,12 @@ setup() {
     if [[ ${LINA_SERVE_FLAGS:-} != *--owner-* ]]; then
         echo "Register your device: set LINA_SERVE_FLAGS=--owner-login <Tailscale login> --owner-devices <device> in $root/env, then systemctl --user restart lina-server"
     fi
+    if [[ $step == set-up ]]; then
+        rm "$unfinished"
+        step=
+        echo
+        way_back
+    fi
 }
 
 # --- main ---------------------------------------------------------------------------------------------------------
@@ -573,15 +652,5 @@ else
     [[ -e $root/env ]] || first_run_inputs
     bootstrap
     export MAGPIE_API_KEY
-    "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name" || {
-        [[ -z $restore ]] || {
-            echo "install: the upgrade stopped after the backup. Run this command again to go on, or go back:" >&2
-            way_back >&2
-        }
-        exit 1
-    }
-    [[ -z $restore ]] || {
-        echo
-        way_back
-    }
+    "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name"
 fi

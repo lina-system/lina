@@ -99,12 +99,18 @@ downloads and checks the new release while the server still runs, then:
 
 1. Stops `lina-server`, so nothing is written during the backup.
 2. Takes a backup with the installed release's `lina-core storage backup` into
-   `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. **If the
-   backup fails, the upgrade stops there**: the old programs and the store are untouched, and a server that was running
-   is started again. A store that is not running cannot be backed up, so the command stops before it stops the server.
+   `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. A
+   whole copy of the old programs, `app/`, `skills/` and `store/` (about 300 MB) goes into `release/` beside it. **If
+   the backup or the copy fails, the upgrade stops there**: the old programs and the store are untouched, and a server
+   that was running is started again. A store that is not running cannot be backed up, so the command stops
+   before it stops the server.
 3. Prints where the backup is and the command that restores it.
-4. Moves the old programs, `app/`, `skills/` and `store/` into the backup's `release/` folder, puts the new ones in
-   place, applies the store migrations and starts the server. `env` and your data stay as they are.
+4. Replaces the programs with the new ones, applies the store migrations and starts the server. `env` and your data
+   stay as they are.
+
+If a run is cut short or fails after the backup, run the command again. A run that finds the programs half replaced first
+puts the old ones back from the backup, then upgrades with a backup of its own. A run that finds only the set-up
+unfinished goes on, and prints the same backup and restore command again.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. An upgrade removes
 the backups of upgrades more than 30 days old, as `storage backup` does with its own. A backup leaves out large files
@@ -118,6 +124,7 @@ bash ~/lina-server/backups/<UTC time>-from-<old version>/restore.sh
 ```
 
 It stops the server, restores the database, puts back the old programs and service unit, and starts the old release.
+If it is cut short, run it again; the install command refuses until it has finished.
 What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
 since; run `storage check` as in step 4 below to compare them with the database.
 
