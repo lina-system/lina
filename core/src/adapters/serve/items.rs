@@ -976,10 +976,17 @@ async fn deliver_registration(
     let Some(row) = chat::agent(tx, keeper).await? else {
         return Ok(None);
     };
-    let input = Input::from_words(
-        client,
-        &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
-    );
+    let mut words = format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}");
+    if let Some(link) = app
+        .services
+        .mcp_oauth
+        .as_ref()
+        .and_then(|oauth| oauth.relay.sign_in_link(card))
+    {
+        words.push_str(" Give the owner this link, which works on any owner device: ");
+        words.push_str(&link);
+    }
+    let input = Input::from_words(client, &words);
     let native = json!({"answers":card,"approval_answer_id":answer});
     queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
         .await

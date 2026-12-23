@@ -25,6 +25,8 @@ const DEFAULT_FLOW_TTL_SECS: u64 = 600;
 const DEEP_LINK_CALLBACK: &str = "lina://oauth/callback";
 /// The core's own callback page, below its public origin.
 pub const SERVER_CALLBACK: &str = "/oauth/callback";
+/// Where a sign-in link from chat opens on this core, followed by the ID of its registration.
+pub const SIGN_IN: &str = "/oauth/sign-in";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,6 +224,14 @@ impl OAuthRelay {
             public_origin: None,
             last_diagnostic: Mutex::new(None),
         }
+    }
+
+    /// The link an owner device opens to sign in to the connection saved in chat under `registration`. Unset without
+    /// `public_origin`, because no callback page would finish that sign-in.
+    pub fn sign_in_link(&self, registration: Uuid) -> Option<String> {
+        self.public_origin
+            .as_ref()
+            .map(|origin| format!("{origin}{SIGN_IN}/{registration}"))
     }
 
     pub fn last_diagnostic(&self) -> Option<String> {
