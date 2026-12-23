@@ -305,8 +305,8 @@ function entriesOf(changes: readonly SettingsChange[], settings: Settings): Sett
     const defined = entry !== `worker.runners.${BUILTIN_RUNNER}` && group.some((each) => DEFINES.includes(each.path.slice(entry.length + 1)));
     const removed = defined && group.every((each) => each.to === null) && (whole || now === undefined);
     const added = defined && group.every((each) => each.from === null) && (whole || (now !== undefined && diffEntries(undefined, now, entry, true).every((field) => group.some((each) => each.path === field.path))));
-    // An entry without fields is recorded as a value of its own, which its first field replaces.
-    if (!added && !removed) return line.path === entry && group.length > 1 ? [] : [line];
+    // An entry without fields is recorded as a value of its own, which its first field replaces. The built-in runner's type only comes along with a choice.
+    if (!added && !removed) return group.length > 1 && (line.path === entry || line.path === `worker.runners.${BUILTIN_RUNNER}.type`) ? [] : [line];
     if (joined.has(entry)) return [];
     joined.add(entry);
     return [{ path: entry, from: removed ? {} : null, to: removed ? null : {} }];

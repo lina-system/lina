@@ -133,9 +133,9 @@ export class SettingsEdits {
 
   /** Kept choices were already offered once, so the ones this refusal leaves unsaved are offered again. */
   private async refused(): Promise<void> {
-    const kept = this.edits.filter((edit) => edit.held), before = this.basisSettings;
+    const kept = this.edits.filter((edit, at) => edit.held && !this.edits.slice(at + 1).some((later) => later.key === edit.key)), before = this.basisSettings;
     await this.dropQueued();
-    // A newer choice for the same field may have been queued while the settings were read again.
+    // Nor is a kept choice offered in place of a newer one for the same field, made while it was sent or while the settings were read again.
     const edits = kept.filter(({ key }) => !this.edits.some((each) => each.key === key));
     if (edits.length) this.lost = { edits, before };
   }

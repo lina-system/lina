@@ -202,6 +202,24 @@ describe("a change another window beat to the save", () => {
     await waitFor(() => expect(edits.held?.mine.map(({ path }) => path)).toEqual(["devices.nodes.b.off"]));
   });
 
+  test("an older kept choice is not offered in place of a newer one made while its save runs", async () => {
+    const cap = (value: number) => ({ devices: { nodes: { a: { cap: value } } } });
+    let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: { cap: 1 } } } } } as unknown as SettingsView, answer = 412, wait: Promise<void> | null = null;
+    const write = vi.fn(async () => { await wait; return { ok: false, status: answer, detail: null }; });
+    const store = { get: () => view, status: () => "ok", write, invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+    const edits = new SettingsEdits(store, { note: () => {} }, () => {}), gate = openGate();
+    edits.change("device:a:cap", cap(3));
+    await waitFor(() => expect(edits.held?.mine).toHaveLength(1));
+    answer = 500; wait = gate.promise;
+    edits.saveHeld();
+    await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+    edits.change("device:a:cap", cap(5));
+    gate.open();
+    await waitFor(() => expect(edits.error("device:a:cap")).toBeTruthy());
+    await waitFor(() => expect(edits.busy).toBe(false));
+    expect(edits.held).toBeNull();
+  });
+
   test("a kept choice is not settled against a copy that could not be read again", () => {
     const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
     let view = at("r1", {}), status = "ok";
@@ -289,7 +307,7 @@ test("a failed read of the history can be tried again", async () => {
   await waitFor(() => expect(button().disabled).toBe(false));
   failReads(source, "settingsHistory", { kind: "failed", offline: false, at: 1 });
   await act(async () => { source.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 7 } } } }); });
-  const retry = await within(view.getByTestId("setting-page")).findByRole("button", { name: W.retry });
+  const retry = await within(await within(view.getByTestId("setting-page")).findByRole("alert")).findByRole("button", { name: W.retry });
   vi.restoreAllMocks();
   fireEvent.click(retry);
   await waitFor(() => expect(button().disabled).toBe(false));
@@ -394,7 +412,8 @@ describe("change lines as the core records them, one per field and without an em
 
   test("the first access choice of the built-in runner names the access", () => {
     const before = mergePatch(start, { worker: { runners: { "lina-engine": null } } }), after = mergePatch(before, { worker: { runners: { "lina-engine": { type: "lina-engine", access: "full" } } } });
-    expect(labels(undoValues(recorded(before, after), after, scene.models)).some((label) => label.includes(W.access))).toBe(true);
+    // The app writes the runner's type along with the choice; that line is no choice of anyone.
+    for (const values of [changedValues, undoValues]) expect(labels(values(recorded(before, after), after, scene.models))).toEqual([expect.stringContaining(W.access)]);
   });
 
   test("a device with a dot in its name is not taken for another one added or removed", () => {
