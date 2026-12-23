@@ -4,6 +4,8 @@ use super::*;
 
 const FIRST: &str = "The summary for Mina is too long. Keep it under a page.";
 const SECOND: &str = "Too long again. Under a page, please.";
+const FOR_MINA: &str = "Put the date first in the file name for Mina.";
+const FOR_JUNO: &str = "The date goes first in the file for Juno too.";
 const HEADING: &str = "## Habits from repeated corrections";
 
 /// Calls that need an id of an earlier result, which no fixed script can hold.
@@ -17,6 +19,12 @@ fn agent_model(req: &Request) -> Reply {
         }
         "" if last.to_string().contains(SECOND) => {
             rcall!("call_second", rule {"action":"correct"})
+        }
+        "" if last.to_string().contains(FOR_MINA) => {
+            rcall!("call_first", rule {"action":"correct","recipient":"Mina","reach":"general"})
+        }
+        "" if last.to_string().contains(FOR_JUNO) => {
+            rcall!("call_second", rule {"action":"correct","recipient":"Juno","reach":"general"})
         }
         "" if last.to_string().contains("Stop doing that.") => {
             rcall!("call_list", rule {"action":"list"})
@@ -44,6 +52,12 @@ fn learning(req: &Request) -> Option<Reply> {
     })
 }
 
+/// An idle conversation writes its prompt again, as after an hour's pause.
+async fn age(db: &Database) {
+    let sql = "UPDATE talk.turns SET ended_at = now() - interval '2 hours'";
+    db_exec(db, sql, &[]).await;
+}
+
 #[tokio::test]
 async fn the_second_correction_becomes_a_habit_below_the_rules_until_the_person_objects() {
     let db = alpha_db("habit_talk");
@@ -51,14 +65,6 @@ async fn the_second_correction_becomes_a_habit_below_the_rules_until_the_person_
     let core = Core::start(&db, &m);
     db_exec(&db, "INSERT INTO memory.standing_rules(rule_id,version,kind,scope,agent_id,statement,source_uid,said_at,recorded_by,status) VALUES (gen_random_uuid(),1,'conduct','agent','agent:alpha','Keep numbers exact.','old','2026-01-01','agent:alpha','active')", &[]).await;
     let prompt = || m.requests().last().map(|r| sys(r).to_owned()).unwrap();
-    let age = async || {
-        db_exec(
-            &db,
-            "UPDATE talk.turns SET ended_at = now() - interval '2 hours'",
-            &[],
-        )
-        .await
-    };
 
     say_ok(&core, FIRST).await;
     assert_eq!(db_cnt(&db, "memory.habits").await, 0);
@@ -78,8 +84,7 @@ async fn the_second_correction_becomes_a_habit_below_the_rules_until_the_person_
         [FIRST, SECOND].map(|said| (said.to_owned(), vs(&same, "habit").to_owned()))
     );
 
-    // An idle conversation writes its prompt again, as after an hour's pause.
-    age().await;
+    age(&db).await;
     say_ok(&core, "Hello again.").await;
     let shown = prompt();
     let line = format!("- For Mina: \"{SECOND}\"; \"{FIRST}\"");
@@ -93,4 +98,27 @@ async fn the_second_correction_becomes_a_habit_below_the_rules_until_the_person_
     assert!(shown.contains("Keep numbers exact.") && !shown.contains(HEADING));
     assert_eq!(db_cnt(&db, "memory.corrections").await, 2);
     assert_eq!(db_cnt(&db, "memory.standing_rules").await, 1);
+}
+
+#[tokio::test]
+async fn general_corrections_for_two_recipients_become_a_habit_for_every_recipient() {
+    let db = alpha_db("habit_general_talk");
+    let m = Magpie::answering_with_background(learning, agent_model);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_MINA).await;
+    say_ok(&core, FOR_JUNO).await;
+    let same = result_of(&m.requests().last().unwrap().body, "call_same");
+    assert!(same["habit"].is_string(), "{same}");
+    // The recipients stay recorded, and the call with `same_as` keeps the reach the first one gave.
+    let reach = "SELECT detail #>> '{reach,recipient}', detail #>> '{reach,kind}' FROM memory.corrections ORDER BY at";
+    assert_eq!(
+        q2::<String, String>(&db, reach, &[]).await,
+        ["Mina", "Juno"].map(|name| (name.to_owned(), "general".to_owned()))
+    );
+
+    age(&db).await;
+    say_ok(&core, "Hello again.").await;
+    let shown = m.requests().last().map(|r| sys(r).to_owned()).unwrap();
+    let line = format!("- For every recipient: \"{FOR_JUNO}\"; \"{FOR_MINA}\"");
+    assert!(shown.contains(&line), "{shown}");
 }

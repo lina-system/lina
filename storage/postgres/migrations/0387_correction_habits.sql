@@ -2,10 +2,11 @@
 -- A habit holds none of the person's words: its text and its reach are read from its source corrections, so what a
 -- source gave goes with the source. It applies while no objection ended it and at least two sources are left. It is
 -- never a row of memory.standing_rules.
--- Zero existing rows change. A work correction recorded from now on carries `detail.reach`, the recipient and the goal
--- it was made for as far as they are known; one recorded before has none and never counts toward a habit.
+-- Zero existing rows change. A work correction recorded from now on carries `detail.reach`: the recipient and the
+-- goal it was made for, and as `kind` whether it is about how the person works (`general`), depends on the recipient
+-- (`recipient`) or is `unknown`, each as far as it was told. One recorded before has none and never counts toward a habit.
 -- Rollback: drop the two triggers on talk.messages, talk.withdraw_message_correction, memory.withdraw_correction,
--- memory.end_habit and memory.keep_habit, then memory.habit_sources and memory.habits.
+-- memory.end_habit, memory.keep_habit and memory.lock_habits, then memory.habit_sources and memory.habits.
 
 CREATE TABLE memory.habits (
     habit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -83,9 +84,12 @@ BEGIN
         RETURN QUERY SELECT 'objected', NULL::uuid;
         RETURN;
     END IF;
-    IF (SELECT count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) FROM memory.corrections AS c
+    -- Only corrections that are all general join across recipients. An unknown reach keeps the narrower one.
+    IF (SELECT count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) > 1
+               AND NOT bool_and(c.detail #>> '{reach,kind}' IS NOT DISTINCT FROM 'general')
+        FROM memory.corrections AS c
         WHERE c.correction_id IN (p_correction, p_earlier)
-           OR c.correction_id IN (SELECT s.correction_id FROM memory.habit_sources AS s WHERE s.habit_id = kept)) > 1 THEN
+           OR c.correction_id IN (SELECT s.correction_id FROM memory.habit_sources AS s WHERE s.habit_id = kept)) THEN
         RETURN QUERY SELECT 'other_recipient', NULL::uuid;
         RETURN;
     END IF;

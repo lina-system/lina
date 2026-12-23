@@ -1,7 +1,7 @@
 //! Standing instructions and corrections come only from the person's text on this turn.
 use super::{Ctx, Needs, Step, ToolErr, Tools, arg_str, err, parse_args};
 use crate::goals::{GoalId, session};
-use crate::memory::corrections;
+use crate::memory::corrections::{self, Reach, ReachKind};
 use crate::memory::habits;
 use crate::memory::learn::findings;
 use crate::memory::terms::{self, TermEntry, TermInput, TermStatus};
@@ -39,11 +39,12 @@ struct Args {
     context_time: Option<String>,
     context_state: Option<String>,
     recipient: Option<String>,
+    reach: Option<ReachKind>,
     same_as: Option<Uuid>,
 }
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
-    let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction, and name the recipient when the work was for one. If the result lists an earlier correction that asked for the same change in the same kind of work, call correct again with same_as; when unsure, do not. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. When they object to a habit, end it at once with its id. List to find the id to change or end a rule, a habit, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
+    let mut description = "When the person says always, never or from now on about how to work, add their exact words now and acknowledge in one line. Use goal when the rule holds only for one goal. Use all only when they name everyone. When they correct how you just worked, call correct now, even for a one-off correction, name the recipient when the work was for one, and say with reach whether it is about how the person works or depends on that recipient. If the result lists an earlier correction that asked for the same change in the same kind of work, call correct again with same_as; when unsure, do not. When they correct how you talked (such as length or tone), call correct with about set to style and their exact whole sentence(s). When they correct a word or term for a subject, call correct with term so it stays scoped to this person and subject, never to voice or other subjects. When they object to a habit, end it at once with its id. List to find the id to change or end a rule, a habit, a style line to forget, a term correction, or the card a person declined. Never ask why they declined. If they volunteer why, explain records their reason. Only add a rule if they ask.".to_owned();
     if needs.services.learned_findings {
         description.push_str(
             " When the person asks to stop using a learned finding or way of working, call end with that finding id so it is retired and neither listed nor proposed again.",
@@ -61,6 +62,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "card":{"type":"string","description":"Declined card correction id to explain or derive a rule from"},
             "reason":{"type":"string","description":"Quote their reason if given."},
             "recipient":{"type":"string","description":"For a work correction: the one person or group the corrected work was for. Leave out when there was none or you are unsure."},
+            "reach":{"type":"string","enum":["general","recipient","unknown"],"description":"For a work correction: general when it is about how the person works, whoever the work is for, such as titles, file names or the order of a report. recipient when it depends on who the work is for, such as tone or meeting times. unknown (default) when you cannot tell."},
             "same_as":{"type":"string","description":"For a work correction: id of the earlier correction, from the result's earlier list, that asked for the same change in the same kind of work."},
             "about":{"type":"string","enum":["work","style"],"description":"For correct: work (default) or style for how you talked."},
             "context_goal":{"type":"string","enum":["any","goal_running","no_goal"],"description":"For style corrections: when it holds relative to running goals."},
@@ -302,8 +304,11 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             &uid,
             words,
             &args.reason,
-            recipient.as_deref(),
-            conv_goal.as_ref().map(|g| g.id.0),
+            &Reach {
+                kind: args.reach,
+                recipient,
+                goal: conv_goal.as_ref().map(|g| g.id.0),
+            },
         )
         .await?;
         let mut out = json!({"corrected":true,"id":id});

@@ -1,6 +1,7 @@
 //! What a person corrected about how an agent read or did something, one row of `memory.corrections` each. The row
 //! policy of the table keeps every agent to its own rows.
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
@@ -35,11 +36,13 @@ const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, con
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
 
-// A second call for the same message adds what it knows of the reach and changes nothing the first one gave.
+// A second call for the same message adds what it knows of the reach. Of what the first one gave it changes only how
+// far the correction reaches, and only when it says so.
 const WORK: &str = "INSERT INTO memory.corrections AS c (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', jsonb_build_object('reach', $4::jsonb), $5)
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
-    DO UPDATE SET detail = c.detail || jsonb_build_object('reach', (excluded.detail -> 'reach') || coalesce(c.detail -> 'reach', '{}'))
+    DO UPDATE SET detail = c.detail || jsonb_build_object('reach', (excluded.detail -> 'reach') || coalesce(c.detail -> 'reach', '{}')
+        || jsonb_strip_nulls(jsonb_build_object('kind', excluded.detail #> '{reach,kind}')))
     RETURNING correction_id";
 
 const STYLE: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
@@ -94,24 +97,38 @@ pub(crate) async fn add_area(
     Ok(())
 }
 
-/// Records a correction of how the agent just worked and returns its id. `recipient` and `goal` say what the work was
-/// for, as far as that is known; `memory::habits` reads them back as `detail.reach`.
+/// How far the agent says a work correction reaches.
+#[derive(Debug, Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum ReachKind {
+    /// It is about how the person works, whoever the work is for.
+    General,
+    /// It depends on the recipient of the work.
+    Recipient,
+    /// The agent cannot tell. A correction that says nothing counts the same.
+    Unknown,
+}
+
+/// `detail.reach` of a work correction, as far as it is known. `memory::habits` reads it back.
+#[derive(Debug, Serialize)]
+pub(crate) struct Reach {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ReachKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipient: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub goal: Option<Uuid>,
+}
+
+/// Records a correction of how the agent just worked and returns its id.
 pub(crate) async fn add_work(
     tx: &Transaction<'_>,
     conversation: Uuid,
     message: &str,
     said: &str,
     reason: &str,
-    recipient: Option<&str>,
-    goal: Option<Uuid>,
+    reach: &Reach,
 ) -> Result<Uuid, StoreError> {
-    let mut reach = serde_json::Map::new();
-    if let Some(name) = recipient {
-        reach.insert("recipient".into(), name.into());
-    }
-    if let Some(goal) = goal {
-        reach.insert("goal".into(), goal.to_string().into());
-    }
     let row = tx
         .query_one(
             WORK,

@@ -131,6 +131,9 @@ fn any() -> serde_json::Value {
 fn to(recipient: &str) -> serde_json::Value {
     serde_json::json!({"recipient": recipient})
 }
+fn made(kind: &str, recipient: &str, goal: Uuid) -> serde_json::Value {
+    serde_json::json!({"kind": kind, "recipient": recipient, "goal": goal})
+}
 fn ids(habit: &Habit) -> Vec<Uuid> {
     habit.sources.iter().map(|s| s.id).collect()
 }
@@ -234,6 +237,80 @@ async fn a_habit_keeps_the_narrower_reach_of_its_corrections() {
             .await
             .contains("Sources at the end here too.")
     );
+}
+
+#[tokio::test]
+async fn a_general_habit_from_two_recipients_holds_for_a_third_and_in_another_goal() {
+    let w = World::new("habit_general").await;
+    let (goal, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    let mina = made("general", "Mina", goal);
+    let first = w.correction(1, "Date first in the file name.", mina).await;
+    let juno = made("general", "Juno", goal);
+    let second = w.correction(2, "The date goes first.", juno).await;
+    let habit = w.kept(second, first).await;
+    let active = w.active().await;
+    assert_eq!(ids(&active[0]), [second, first]);
+    assert!(active[0].general);
+    assert_eq!((&active[0].recipient, active[0].goal), (&None, None));
+    let line = "- For every recipient: \"The date goes first.\"; \"Date first in the file name.\"";
+    for place in [Some(goal), Some(elsewhere), None] {
+        let shown = w.briefing(place).await;
+        assert!(shown.contains(line), "{place:?}: {shown}");
+    }
+
+    // A third recipient's correction joins only when it is general as well.
+    let unclear = w.correction(3, "Date first here.", to("Sena")).await;
+    w.refused(unclear, first, "other_recipient").await;
+    let sena = made("general", "Sena", elsewhere);
+    let third = w.correction(4, "Date first, please.", sena).await;
+    assert_eq!(w.kept(third, first).await, habit);
+    let active = w.active().await;
+    assert_eq!(ids(&active[0]), [third, second, first]);
+    assert!(active[0].general);
+}
+
+#[tokio::test]
+async fn a_recipient_dependent_habit_stays_with_its_recipient_and_goal() {
+    let w = World::new("habit_dependent").await;
+    let (goal, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    let mina = made("recipient", "Mina", goal);
+    let first = w.correction(1, "Warmer, please.", mina.clone()).await;
+    let second = w.correction(2, "Warmer again.", mina).await;
+    w.kept(second, first).await;
+    for (n, kind) in [(3, "recipient"), (4, "general")] {
+        let juno = w.correction(n, "Warmer.", made(kind, "Juno", goal)).await;
+        w.refused(juno, first, "other_recipient").await;
+    }
+    let active = w.active().await;
+    assert_eq!(ids(&active[0]), [second, first]);
+    assert!(!active[0].general);
+    let line = "- For Mina, in this goal: \"Warmer again.\"";
+    assert!(w.briefing(Some(goal)).await.contains(line));
+    assert!(!w.briefing(Some(elsewhere)).await.contains("Warmer again."));
+}
+
+#[tokio::test]
+async fn one_source_of_unknown_reach_keeps_the_narrower_reach_and_refuses_a_second_recipient() {
+    let w = World::new("habit_unknown").await;
+    let (goal, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    let known = made("general", "Mina", goal);
+    // The agent said that it cannot tell, or said nothing.
+    let silent = serde_json::json!({"recipient": "Mina", "goal": goal});
+    for (n, unknown) in [(0, made("unknown", "Mina", goal)), (3, silent)] {
+        let words = format!("Shorter titles, take {n}.");
+        let first = w.correction(n + 1, "Shorter titles.", known.clone()).await;
+        let second = w.correction(n + 2, &words, unknown).await;
+        let habit = w.kept(second, first).await;
+        let juno = made("general", "Juno", goal);
+        let other = w.correction(n + 3, "Shorter titles.", juno).await;
+        w.refused(other, first, "other_recipient").await;
+        let active = w.active().await;
+        let kept = active.iter().find(|h| h.id == habit).unwrap();
+        assert!(!kept.general);
+        assert_eq!(kept.recipient.as_deref(), Some("Mina"));
+        assert!(w.briefing(Some(goal)).await.contains(&words));
+        assert!(!w.briefing(Some(elsewhere)).await.contains(&words));
+    }
 }
 
 #[tokio::test]

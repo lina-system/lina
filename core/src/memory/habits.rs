@@ -16,7 +16,7 @@ use crate::text::one_line;
 
 pub const HEADING: &str = "## Habits from repeated corrections";
 
-const INTRO: &str = "The person asked for each change below at least twice, in the words quoted. The fixed rules and what the person says now win over these lines. A line reaches only the recipient or goal it names and the kind of work its words are about; when you are unsure whether it applies, it does not. When the person objects to one, end it with `rule`:";
+const INTRO: &str = "The person asked for each change below at least twice, in the words quoted. The fixed rules and what the person says now win over these lines. Each reaches only the kind of work its words are about: a line for every recipient holds whoever that work is for and in every goal, and a line that names a recipient or a goal holds only there. When you are unsure whether a line applies, it does not. When the person objects to one, end it with `rule`:";
 
 /// Provisional: how many characters of one correction are quoted.
 const QUOTE_CAP: usize = 160;
@@ -27,24 +27,32 @@ const EARLIER_SHOWN: i64 = 10;
 /// Provisional: how long the name of a recipient may be.
 const RECIPIENT_CAP: usize = 80;
 
-const EARLIER: &str = "SELECT jsonb_build_object('id', c.correction_id, 'said', c.said, 'on', c.at::date, 'recipient', c.detail #> '{reach,recipient}')
+const EARLIER: &str =
+    "SELECT jsonb_build_object('id', c.correction_id, 'said', c.said, 'on', c.at::date,
+        'recipient', c.detail #> '{reach,recipient}', 'reach', c.detail #> '{reach,kind}')
     FROM memory.corrections AS c
     WHERE c.about = 'work' AND c.detail ? 'reach' AND c.correction_id <> $1
       AND NOT EXISTS (SELECT FROM memory.habit_sources AS s JOIN memory.habits AS h USING (habit_id)
                       WHERE s.correction_id = c.correction_id AND h.ended_at IS NOT NULL)
     ORDER BY c.at DESC, c.correction_id DESC LIMIT $2";
 
-// A goal bounds a habit only while every source was made in it. Sources that name two recipients agree on no reach.
-const ACTIVE: &str = "SELECT h.habit_id, max(c.detail #>> '{reach,recipient}'),
-        CASE WHEN count(c.detail #>> '{reach,goal}') = count(*) AND count(DISTINCT c.detail #>> '{reach,goal}') = 1
-             THEN min(c.detail #>> '{reach,goal}')::uuid END,
-        jsonb_agg(jsonb_build_object('id', c.correction_id, 'message', c.message_uid, 'said', c.said)
-                  ORDER BY c.at DESC, c.correction_id DESC)
-    FROM memory.habits AS h JOIN memory.habit_sources AS s USING (habit_id) JOIN memory.corrections AS c USING (correction_id)
-    WHERE h.ended_at IS NULL
-    GROUP BY h.habit_id
-    HAVING count(*) >= 2 AND count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) <= 1
-    ORDER BY max(c.at) DESC, h.habit_id";
+// Only sources that are all general reach every recipient and goal. Otherwise a goal bounds the habit while every source
+// was made in it, and sources that name two recipients agree on no reach.
+const ACTIVE: &str = "SELECT habit_id, general, CASE WHEN NOT general THEN recipient END, CASE WHEN NOT general THEN goal END, sources
+    FROM (SELECT h.habit_id, bool_and(c.detail #>> '{reach,kind}' IS NOT DISTINCT FROM 'general') AS general,
+            max(c.detail #>> '{reach,recipient}') AS recipient,
+            count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) AS recipients,
+            CASE WHEN count(c.detail #>> '{reach,goal}') = count(*) AND count(DISTINCT c.detail #>> '{reach,goal}') = 1
+                 THEN min(c.detail #>> '{reach,goal}')::uuid END AS goal,
+            jsonb_agg(jsonb_build_object('id', c.correction_id, 'message', c.message_uid, 'said', c.said)
+                      ORDER BY c.at DESC, c.correction_id DESC) AS sources,
+            max(c.at) AS newest
+        FROM memory.habits AS h JOIN memory.habit_sources AS s USING (habit_id) JOIN memory.corrections AS c USING (correction_id)
+        WHERE h.ended_at IS NULL
+        GROUP BY h.habit_id
+        HAVING count(*) >= 2) AS habit
+    WHERE general OR recipients <= 1
+    ORDER BY newest DESC, habit_id";
 
 #[derive(Debug, Deserialize)]
 pub struct Source {
@@ -56,6 +64,8 @@ pub struct Source {
 #[derive(Debug)]
 pub struct Habit {
     pub id: Uuid,
+    /// Every source is about how the person works, so no recipient and no goal bounds it.
+    pub general: bool,
     pub recipient: Option<String>,
     pub goal: Option<Uuid>,
     /// Newest first.
@@ -108,9 +118,9 @@ pub async fn keep(
     Ok(match row.get(0) {
         "kept" => Ok(row.get(1)),
         "same_message" => Err("That is this same message, which counts once."),
-        "other_recipient" => {
-            Err("The two were for different recipients, so each stays with its own.")
-        }
+        "other_recipient" => Err(
+            "They were for different recipients and not all are general, so each stays with its own.",
+        ),
         "objected" => Err(
             "The person ended the habit from that correction. This one counts as a first correction.",
         ),
@@ -133,11 +143,12 @@ pub async fn active(tx: &Transaction<'_>) -> Result<Vec<Habit>, StoreError> {
     Ok(rows
         .iter()
         .map(|row| {
-            let Json(sources) = row.get(3);
+            let Json(sources) = row.get(4);
             Habit {
                 id: row.get(0),
-                recipient: row.get(1),
-                goal: row.get(2),
+                general: row.get(1),
+                recipient: row.get(2),
+                goal: row.get(3),
                 sources,
             }
         })
@@ -150,7 +161,7 @@ pub(crate) async fn list(tx: &Transaction<'_>) -> Result<Vec<Value>, StoreError>
             .sources
             .iter()
             .map(|s| json!({"correction": s.id, "message": s.message, "said": quote(&s.said)}));
-        json!({"id": habit.id, "recipient": habit.recipient, "goal": habit.goal, "sources": sources.collect::<Vec<_>>()})
+        json!({"id": habit.id, "general": habit.general, "recipient": habit.recipient, "goal": habit.goal, "sources": sources.collect::<Vec<_>>()})
     };
     Ok(active(tx).await?.into_iter().map(shown).collect())
 }
@@ -219,6 +230,7 @@ fn line(habit: &Habit) -> String {
         .map(|s| format!("\"{}\"", quote(&s.said)))
         .collect();
     let reach = match (&habit.recipient, habit.goal) {
+        _ if habit.general => "For every recipient: ".to_owned(),
         (Some(name), Some(_)) => format!("For {name}, in this goal: "),
         (Some(name), None) => format!("For {name}: "),
         (None, Some(_)) => "In this goal: ".to_owned(),
