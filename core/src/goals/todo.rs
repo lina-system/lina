@@ -204,6 +204,7 @@ const ADOPT: &str = "UPDATE goals.todos
         AND (goal_id IS NULL AND $2::uuid IS NOT NULL OR task_id IS NULL AND $3::uuid IS NOT NULL
              OR NOT judgement AND $4)
     RETURNING goal_id";
+const JUDGED: &str = "SELECT judgement FROM goals.todos WHERE todo_id = $1";
 const GROUP: &str =
     "SELECT other.todo_id FROM goals.todos other JOIN goals.todos todo ON todo.todo_id = $1
     WHERE other.todo_id <> todo.todo_id AND other.keeper = todo.keeper AND other.state = 'open'
@@ -926,8 +927,8 @@ pub enum HoldSet {
 }
 
 /// The person puts an open question on hold, or lifts the hold (lina#607). While it stands the question never goes ahead
-/// on its recommendation; only an answer, lifting it, or asking it as a judgement ends it. A lifted question waits again from now, or goes on where
-/// its goal's session had gone ahead.
+/// on its recommendation; only an answer, lifting it, or asking it as a judgement ends it. A lifted question that still has
+/// a recommendation waits again from now, or goes on where its goal's session had gone ahead.
 pub async fn todo_hold(
     tx: &Transaction<'_>,
     todo: TodoId,
@@ -1325,10 +1326,16 @@ pub async fn todo_ask_again(
     // The trailing revise emits the event, marks the adopted goal changed, and syncs outgoing.
     exec(tx, ADOPT, &[&todo.0, &goal, &task, &new.judgement]).await?;
     exec(tx, DUE, &[&todo.0, &new.due.map(|d| d.to_string())]).await?;
+    // A judgement stays one when it is asked again as an ordinary question, so it takes no recommendation to go ahead on.
+    let judged: bool = query_col(tx, JUDGED, &[&todo.0]).await?;
     let rev = Revision {
         what: new.what,
         why: new.why,
-        recommend: new.recommend,
+        recommend: if judged && !new.judgement {
+            ""
+        } else {
+            new.recommend
+        },
         material: new.material,
         options: new.options,
     };

@@ -374,7 +374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer, lifting the hold, or the agent asking it as a judgement ends it. A lifted question waits again from then, and one its goal's session had gone ahead on goes ahead again. Other cards of the same decision keep their own hold. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
+        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer, lifting the hold, or the agent asking it as a judgement ends it. A lifted question that still has a recommendation waits again from then, and one its goal's session had gone ahead on goes ahead again. Other cards of the same decision keep their own hold. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
         post: operations["holdQuestion"];
         delete?: never;
         options?: never;
