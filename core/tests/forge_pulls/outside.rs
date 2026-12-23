@@ -67,6 +67,22 @@ impl Hosts {
             .unwrap()
     }
 
+    /// The copy over HTTP, to a host that answers 413 to a push over 50 kB.
+    async fn sync_over_http(&self) -> OutsideSync {
+        let routes = Router::new()
+            .fallback(git_over_http)
+            .layer(DefaultBodyLimit::max(50_000))
+            .with_state(self.outside.clone());
+        let there = self.outside.join("album.git");
+        git(&there, &["config", "http.receivepack", "true"]);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/{{repo}}.git", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+        OutsideSync::new(Some(&url), vec!["album".to_owned()], true)
+            .unwrap()
+            .unwrap()
+    }
+
     /// Whether `branch` is outside as the Forge has it.
     fn copied(&self, branch: &str) -> bool {
         let inside = tip(&self.forge_dir, "album", branch);
@@ -382,33 +398,67 @@ async fn git_over_http(
     )
 }
 
+/// Text that stays over the limit of [`Hosts::sync_over_http`] however well git packs it.
+fn big() -> String {
+    (0..6000).map(|_| Uuid::new_v4().to_string()).collect()
+}
+
 #[tokio::test]
 async fn a_branch_over_the_hosts_http_limit_holds_back_no_other() {
     let h = Hosts::setup("sync_http").await;
-    let routes = Router::new()
-        .fallback(git_over_http)
-        .layer(DefaultBodyLimit::max(50_000))
-        .with_state(h.outside.clone());
-    let there = h.outside.join("album.git");
-    git(&there, &["config", "http.receivepack", "true"]);
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}/{{repo}}.git", listener.local_addr().unwrap());
-    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let mut sync = h.sync_over_http().await;
     for branch in ["one", "two"] {
         push(&h.album, branch, "b.txt", branch);
     }
-    // Text that stays over the limit however well git packs it.
-    let big: String = (0..6000).map(|_| Uuid::new_v4().to_string()).collect();
-    push(&h.album, "zbad", "big.txt", &big);
-    let mut sync = OutsideSync::new(Some(&url), vec!["album".to_owned()], true)
-        .unwrap()
-        .unwrap();
+    push(&h.album, "zbad", "big.txt", &big());
     sync.drive(&h.store, &h.forge).await;
     for branch in ["main", "one", "two"] {
         assert!(h.copied(branch), "{branch}");
     }
     let why = "git push: failed".to_owned();
     assert_eq!(h.refused().await, [("refs/heads/zbad".to_owned(), why)]);
+}
+
+/// git rejects `main` by itself and says so, though the host answers for no ref of the push.
+async fn beside_a_moved_main(name: &str, zbad: &str, hang_up: Option<&str>) {
+    let h = Hosts::setup(name).await;
+    let mut sync = h.sync_over_http().await;
+    sync.drive(&h.store, &h.forge).await;
+    let theirs = clone_of(&h.root, &h.outside, "album", "theirs");
+    git(&theirs, &["reset", "--quiet", "--hard", "origin/main"]);
+    let moved = push(&theirs, "main", "o.txt", "outside\n");
+    if let Some(script) = hang_up {
+        hook(&h.outside, "pre-receive", script);
+    }
+    push(&h.album, "main", "i.txt", "inside\n");
+    for (branch, text) in [("one", "one"), ("two", "two"), ("zbad", zbad)] {
+        push(&h.album, branch, "b.txt", text);
+    }
+    sync.drive(&h.store, &h.forge).await;
+    for branch in ["one", "two"] {
+        assert!(h.copied(branch), "{branch}");
+    }
+    assert_eq!((h.at("main"), h.at("zbad")), (Some(moved), None));
+    let refused = [
+        (
+            "refs/heads/main",
+            "the outside host holds other commits under this name",
+        ),
+        ("refs/heads/zbad", "git push: failed"),
+    ];
+    let refused = refused.map(|(name, why)| (name.to_owned(), why.to_owned()));
+    assert_eq!(h.refused().await, refused);
+}
+
+#[tokio::test]
+async fn a_branch_over_the_http_limit_beside_a_moved_one_holds_back_no_other() {
+    beside_a_moved_main("sync_moved_http", &big(), None).await;
+}
+
+#[tokio::test]
+async fn a_branch_the_host_hangs_up_on_beside_a_moved_one_holds_back_no_other() {
+    let hang_up = "grep -q refs/heads/zbad && kill -9 $PPID\nexit 0";
+    beside_a_moved_main("sync_moved_hangup", "zbad", Some(hang_up)).await;
 }
 
 #[tokio::test]

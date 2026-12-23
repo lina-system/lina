@@ -192,16 +192,16 @@ pub(super) async fn push(
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         let pushed = tokio::time::timeout(limit, git_out(dir, &args, None, &[])).await;
         let pushed = pushed.unwrap_or_else(|_| Err(ForgeError::Timeout("push".to_owned())));
-        let (said, failed) = match pushed {
-            Ok(output) => {
-                let failed = (!output.status.success())
-                    .then(|| ForgeError::Git("push".to_owned(), trim_lossy(&output.stderr)));
-                (String::from_utf8_lossy(&output.stdout).into_owned(), failed)
-            }
-            Err(error @ ForgeError::Timeout(_)) => (String::new(), Some(error)),
+        let (said, error) = match pushed {
+            Ok(output) => (
+                String::from_utf8_lossy(&output.stdout).into_owned(),
+                ForgeError::Git("push".to_owned(), trim_lossy(&output.stderr)),
+            ),
+            Err(error @ ForgeError::Timeout(_)) => (String::new(), error),
             Err(error) => return (took, Err(error.into())),
         };
-        // `<flag>\t<from>:<to>\t<summary>`, one line for each ref the outside host answered for.
+        // `<flag>\t<from>:<to>\t<summary>`, one line for each ref that has an answer. git rejects a diverged ref by
+        // itself before it sends anything, so that line can be there when the host answered for no other ref.
         let answers: Vec<(&str, &str, &str)> = said
             .lines()
             .filter_map(|line| {
@@ -209,40 +209,14 @@ pub(super) async fn push(
                 let (flag, refs, summary) = (fields.next()?, fields.next()?, fields.next()?);
                 Some((flag, refs.rsplit_once(':')?.1, summary))
             })
+            // git's own word for a ref it sent and got no answer for.
+            .filter(|(.., summary)| !summary.starts_with("[remote failure]"))
             .collect();
-        if let Some(error) = failed.filter(|_| answers.is_empty()) {
-            // Only the answer may be lost. A host that lists nothing either is down, whatever was in the push.
-            let Ok(there) = listed(dir, to).await else {
-                return (took, Err(error.into()));
-            };
-            let alone = batch.len() == 1;
-            let mut left = Vec::new();
-            for change in batch {
-                if there.get(&change.name) == change.object.as_ref() {
-                    // Not `Made`: nobody confirmed that it was this push that made the ref.
-                    took.insert(change.name.clone(), Took::Moved);
-                } else {
-                    left.push(change);
-                }
-            }
-            unanswered += 1;
-            let error = CommitError::from(error);
-            match left[..] {
-                [] => (),
-                [change] if alone => {
-                    took.insert(change.name.clone(), Took::Refused(cause(&error)));
-                }
-                [change] => batches.push(vec![change]),
-                _ => {
-                    let (one, other) = left.split_at(left.len() / 2);
-                    batches.extend([one.to_vec(), other.to_vec()]);
-                }
-            }
-            if unanswered == UNANSWERED && !batches.is_empty() {
-                return (took, Err(error));
-            }
-            continue;
-        }
+        let mut left: Vec<&Change> = batch
+            .iter()
+            .copied()
+            .filter(|change| answers.iter().all(|(_, name, _)| *name != change.name))
+            .collect();
         let declined = |summary: &str| summary.starts_with("[remote rejected]");
         let (none_taken, refused) = (
             answers.iter().all(|(flag, ..)| *flag == "!"),
@@ -270,6 +244,37 @@ pub(super) async fn push(
         if !again.is_empty() {
             let (one, other) = again.split_at(again.len() / 2);
             batches.extend([one.to_vec(), other.to_vec()]);
+        }
+        if left.is_empty() {
+            continue;
+        }
+        // Only the answer may be lost. A host that lists nothing either is down, whatever was in the push.
+        let Ok(there) = listed(dir, to).await else {
+            return (took, Err(error.into()));
+        };
+        left.retain(|change| {
+            let arrived = there.get(&change.name) == change.object.as_ref();
+            if arrived {
+                // Not `Made`: nobody confirmed that it was this push that made the ref.
+                took.insert(change.name.clone(), Took::Moved);
+            }
+            !arrived
+        });
+        unanswered += 1;
+        let error = CommitError::from(error);
+        match left[..] {
+            [] => (),
+            [change] if batch.len() == 1 => {
+                took.insert(change.name.clone(), Took::Refused(cause(&error)));
+            }
+            [change] => batches.push(vec![change]),
+            _ => {
+                let (one, other) = left.split_at(left.len() / 2);
+                batches.extend([one.to_vec(), other.to_vec()]);
+            }
+        }
+        if unanswered == UNANSWERED && !batches.is_empty() {
+            return (took, Err(error));
         }
     }
     (took, Ok(()))
