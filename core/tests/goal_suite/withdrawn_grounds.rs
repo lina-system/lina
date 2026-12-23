@@ -7,6 +7,7 @@ use std::time::Duration;
 use lina_core::goals::Begun;
 use lina_core::permissions::outward::WITHDRAWN;
 use tokio_postgres::Client;
+use tokio_postgres::types::ToSql;
 
 use crate::common::*;
 use crate::outward::{acts, approve, ask, card, declare, draft, open_cards, running_on, spent};
@@ -70,22 +71,69 @@ async fn read(o: &Client, s: &Store, by: Reader) -> Source {
     let add = "SELECT memory.add_line(memory.page_of('person:vendor', false), NULL, current_date, $1, ARRAY[$2::bigint])";
     let line = sq1::<i64>(s, "alpha", add, &[&TOLD, &message]).await;
     receive(o, s, by, line).await;
-    let turn = turn(o, goal_conv(s, "alpha").await, "running").await;
-    let order = told(o, "order", Some(turn)).await;
+    let (turn, order) = ordered(o, s).await;
     Source { line, order, turn }
+}
+
+/// A running turn and the message in it that orders LINA to forget something.
+async fn ordered(o: &Client, s: &Store) -> (Uuid, i64) {
+    let turn = turn(o, goal_conv(s, "alpha").await, "running").await;
+    (turn, told(o, "order", Some(turn)).await)
 }
 
 /// The person has LINA forget what was read. It waits for no transaction of an act, so a test may call it inside one.
 async fn forget(o: &Client, source: &Source) {
+    let line = "memory.forget_line($1, $2, 'owner', NULL)";
+    forget_item(o, line, &source.line, source.order).await;
+}
+
+async fn forget_item(o: &Client, call: &str, item: &(dyn ToSql + Sync), order: i64) {
     let done = tokio::time::timeout(Duration::from_secs(60), async {
         let scope = "SELECT set_config('lina.agent_id', 'alpha', false)";
         o.query_one(scope, &[]).await.unwrap();
-        let sql = "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)";
-        let row = o.query_one(sql, &[&source.line, &source.order]).await;
+        let sql = format!("SELECT outcome FROM {call}");
+        let row = o.query_one(sql.as_str(), &[item, &order]).await;
         assert_eq!(row.unwrap().get::<_, String>(0), "forgotten");
     });
     done.await
         .expect("the request to forget waits for no lock of the act");
+}
+
+/// The vendor's page with these lines. Gives its ref and the lines.
+async fn page(o: &Client, s: &Store, texts: &[&str]) -> (String, Vec<i64>) {
+    let message = told(o, "told-page", None).await;
+    let add = "SELECT memory.add_line(memory.page_of('person:vendor', false), NULL, current_date, $1, ARRAY[$2::bigint])";
+    let mut lines = Vec::new();
+    for text in texts {
+        lines.push(sq1::<i64>(s, "alpha", add, &[text, &message]).await);
+    }
+    let slug = "SELECT 'page:' || page_slug FROM memory.lines WHERE line_id = $1";
+    let row = o.query_one(slug, &[&lines[0]]).await.unwrap();
+    (row.get(0), lines)
+}
+
+/// The goal's session calls the tool in a turn of its own. Gives what the tool answered.
+async fn session_calls(
+    (db, s): (&Database, &Store),
+    (goal, conversation): (GoalId, Uuid),
+    tool: &str,
+    args: Value,
+) -> Value {
+    let m = keyed(vec![("goal", call(tool, args)), ("goal", text("Noted."))]);
+    let core = Core::start(db, &m);
+    talk_item(&core, goal.0, "Look it up.").await;
+    wait_settled(s, conversation).await;
+    let answered = messages(&asked(&m, "goal")[1]);
+    let answer = answered.iter().rfind(|m| m["role"] == "tool").unwrap();
+    serde_json::from_str(&content(answer)).unwrap()
+}
+
+/// The lines the newest turn of the goal's session holds a receipt of.
+async fn received(o: &Client, conversation: Uuid) -> Vec<i64> {
+    let sql = "SELECT ARRAY(SELECT line_id FROM memory.reads WHERE via = 'open' AND line_id IS NOT NULL AND turn_id =
+            (SELECT turn_id FROM talk.turns WHERE conversation_id = $1 ORDER BY seq DESC LIMIT 1)
+        ORDER BY line_id)";
+    o.query_one(sql, &[&conversation]).await.unwrap().get(0)
 }
 
 /// Ends the turn of the order, which a core that starts would otherwise take for an interrupted one.
@@ -292,6 +340,151 @@ async fn a_withdrawal_just_after_the_start_is_recorded_and_the_act_is_not_repeat
     );
     assert_eq!(acts(&s, task).await, [("started".to_owned(), true)]);
     assert_eq!((open_cards(&s).await, spent(&s).await), (0, 1));
+}
+
+#[tokio::test]
+async fn a_page_opened_through_the_tool_is_a_ground() {
+    let (db, s) = store("grounds_opened").await;
+    let o = owner(&db).await;
+    let (goal, conversation, task) = one_task(&s).await;
+    let (page, lines) = page(&o, &s, &[TOLD, "The vendor opens at nine."]).await;
+    let args = json!({"ref": page});
+    let opened = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    assert_contains_all(opened["text"].as_str().unwrap(), &[TOLD, "opens at nine"]);
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+
+    let (_, order) = ordered(&o, &s).await;
+    let line = "memory.forget_line($1, $2, 'owner', NULL)";
+    forget_item(&o, line, &lines[0], order).await;
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        waits(todo),
+        "an act that rests on a line of an opened page started"
+    );
+    approve(&s, todo, "approve").await;
+    let whole = "memory.forget_page(substr($1, 6), false, $2, 'owner')";
+    forget_item(&o, whole, &page, order).await;
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        waits(todo),
+        "an act that rests on an opened page started"
+    );
+    assert!(why(&s, todo).await.contains(WITHDRAWN));
+    approve(&s, todo, "approve").await;
+    assert_eq!(ask(&s, run, claim, &draft()).await, Some(Begun::Go));
+}
+
+#[tokio::test]
+async fn a_slice_of_a_page_leaves_receipts_of_its_own_lines_only() {
+    let (db, s) = store("grounds_slices").await;
+    let o = owner(&db).await;
+    let (goal, conversation, _) = one_task(&s).await;
+    // Four bytes a character: the answer is cut at its byte limit, before its 8,000 characters.
+    let texts: Vec<String> = (0..10)
+        .map(|n| format!("{n} {}", "🍎".repeat(900)))
+        .collect();
+    let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let (page, lines) = page(&o, &s, &texts).await;
+    let shown = |answer: &Value| -> Vec<i64> {
+        let text = answer["text"].as_str().unwrap();
+        let has = |line: &i64| text.contains(&format!("[line:{line}] "));
+        lines.iter().copied().filter(has).collect()
+    };
+
+    let args = json!({"ref": page});
+    let first = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    let next = first["next"].as_i64().unwrap();
+    assert!(next < 8_000, "the answer was not cut: {next}");
+    let early = shown(&first);
+    assert_eq!(
+        received(&o, conversation).await,
+        early,
+        "the first slice left no receipt of exactly its own lines"
+    );
+
+    let args = json!({"ref": page, "at": next});
+    let second = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    let late = shown(&second);
+    assert_eq!(received(&o, conversation).await, late);
+    assert!(
+        !early.contains(&lines[9]) && !late.contains(&lines[0]) && late.contains(&lines[9]),
+        "{early:?} {late:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_compiled_text_leaves_receipts_of_the_lines_it_is_written_from() {
+    let (db, s) = store("grounds_compiled").await;
+    let o = owner(&db).await;
+    let (goal, conversation, _) = one_task(&s).await;
+    let (page, lines) = page(&o, &s, &[TOLD, "The vendor opens at nine."]).await;
+    // An outside line shows its ref on the page and not its text, and no compiled text is written from it.
+    o.batch_execute(include_str!("../fixtures/channels/confirmation.sql"))
+        .await
+        .unwrap();
+    let add = "SELECT memory.add_channel_line(substr($1, 6), NULL, current_date, 'Ferry at nine', message_id)
+        FROM memory.channel_messages WHERE key = '1'";
+    let outside = sq1::<i64>(&s, "alpha", add, &[&page]).await;
+
+    let args = json!({"ref": page});
+    let opened = session_calls((&db, &s), (goal, conversation), "open", args.clone()).await;
+    let opened = opened["text"].as_str().unwrap();
+    assert!(opened.contains(&format!("[line:{outside}] ")) && !opened.contains("Ferry"));
+    assert_eq!(
+        received(&o, conversation).await,
+        lines,
+        "an opened page left no receipt of exactly the lines whose text it shows"
+    );
+
+    // The compiled text fills the whole answer, so no line is shown beside it.
+    let compiled = "The vendor sells chairs. ".repeat(400);
+    scoped(&s, "alpha", async |tx| {
+        let set = "SELECT memory.set_compiled(substr($1, 6), $2)";
+        tx.execute(set, &[&page, &compiled]).await?;
+        Ok(())
+    })
+    .await;
+    let opened = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    assert!(!opened["text"].as_str().unwrap().contains("[line:"));
+    assert_eq!(
+        received(&o, conversation).await,
+        lines,
+        "a compiled text left no receipt of the lines it is written from"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_found_by_search_is_a_ground() {
+    let (db, s) = store("grounds_found").await;
+    let o = owner(&db).await;
+    let (goal, conversation, task) = one_task(&s).await;
+    let chat = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'alpha', 'app', 'Sample') RETURNING conversation_id";
+    let chat: Uuid = o.query_one(chat, &[]).await.unwrap().get(0);
+    let earlier = turn(&o, chat, "complete").await;
+    told(&o, "told-earlier", Some(earlier)).await;
+    let summary = "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, text)
+        SELECT 'alpha', conversation_id, 0, seq, seq, 'The quillwort order went to the vendor.' FROM talk.turns
+        WHERE turn_id = $1";
+    o.execute(summary, &[&earlier]).await.unwrap();
+    let args = json!({"query": "quillwort"});
+    let found = session_calls((&db, &s), (goal, conversation), "search", args).await;
+    assert_eq!(found["hits"][0]["kind"], "sum", "{found}");
+    let (_, run, claim) = running_on(&s, "m1", task, "Tell the vendor.").await;
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    approve(&s, todo, "approve").await;
+
+    let (_, order) = ordered(&o, &s).await;
+    let message = "talk.forget_message($1, $2, 'owner')";
+    forget_item(&o, message, &"told-earlier", order).await;
+    assert_eq!(
+        ask(&s, run, claim, &draft()).await,
+        waits(todo),
+        "an act that rests on a summary found by search started"
+    );
+    assert!(why(&s, todo).await.contains(WITHDRAWN));
 }
 
 #[tokio::test]

@@ -276,7 +276,11 @@ pub(super) async fn search(
             Some((id, ver?))
         })
         .collect();
-    if !line_ids.is_empty() || !finding_refs.is_empty() {
+    let summary_ids: Vec<i64> = refs
+        .iter()
+        .filter_map(|r| r.strip_prefix("sum:")?.parse().ok())
+        .collect();
+    if !line_ids.is_empty() || !finding_refs.is_empty() || !summary_ids.is_empty() {
         let target = match source {
             SearchSource::Turn(id) => reads::Target::Turn(id),
             SearchSource::Run(id) => reads::Target::Run(id),
@@ -284,7 +288,8 @@ pub(super) async fn search(
         if let Err(err) = store
             .scoped(agent, async |tx| {
                 reads::record_lines(tx, target, "search", &line_ids).await?;
-                reads::record_findings(tx, target, "search", &finding_refs).await
+                reads::record_findings(tx, target, "search", &finding_refs).await?;
+                reads::record_summaries(tx, target, &summary_ids).await
             })
             .await
         {

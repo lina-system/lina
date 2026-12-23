@@ -12,6 +12,7 @@ use crate::forge::Git;
 use crate::goals::{self, RunId};
 use crate::memory::learn::findings;
 use crate::memory::reads;
+use crate::memory::refine::consolidate;
 use crate::memory::trust;
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
@@ -52,12 +53,13 @@ const PAGE: &str = "WITH entries AS (
                        ELSE CASE WHEN l.state = 'contested' THEN ' contested with line:' || l.contested_with
                                  ELSE '' END
                             || CASE WHEN l.grade = 'external' THEN '' ELSE ' ' || l.text END
-                   END AS entry
+                   END AS entry,
+            l.state NOT IN ('replaced', 'ended') AND l.grade <> 'external' AS says_text
         FROM memory.pages AS p
         JOIN memory.lines AS l ON l.page_slug = p.slug
         WHERE p.slug = $1
     ), spanned AS (
-        SELECT e.line_id,
+        SELECT e.line_id, e.says_text,
             coalesce(sum(length(e.entry) + 1) OVER (ORDER BY e.at, e.line_id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS rel_start,
             length(e.entry) AS len
         FROM entries AS e
@@ -96,7 +98,15 @@ const PAGE: &str = "WITH entries AS (
          ) AS off
          WHERE off.base_off + s.rel_start + s.len > $2
            AND off.base_off + s.rel_start < $2 + $3
-        ) AS entry_starts
+        ) AS entry_starts,
+        (SELECT coalesce(array_agg(CASE WHEN s.says_text THEN s.line_id END ORDER BY s.rel_start), '{}'::bigint[])
+         FROM spanned AS s
+         CROSS JOIN LATERAL (
+             SELECT CASE WHEN pb.compiled IS NULL THEN 0 ELSE length(pb.compiled) + 2 END AS base_off
+         ) AS off
+         WHERE off.base_off + s.rel_start + s.len > $2
+           AND off.base_off + s.rel_start < $2 + $3
+        ) AS entry_lines
     FROM page_body AS pb";
 
 const GOAL: &str = "SELECT to_char(g.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),
@@ -356,7 +366,8 @@ pub(super) async fn open(
         }
         let full_text: String = row.get("text");
         let total_len: i32 = row.get("length");
-        type PageBound<'a> = (&'a str, String, i32, Vec<i32>);
+        /// The slug, the text shown, how much of it is compiled, where its entries start, and the lines whose text it says.
+        type PageBound<'a> = (&'a str, String, i32, Vec<i32>, Vec<i64>);
         let line_meta = match target {
             Target::Line(id) => {
                 let verdict = if row.get::<_, &str>("state") == "contested"
@@ -382,7 +393,9 @@ pub(super) async fn open(
                     .map_or(0, |prefix| prefix.chars().count() as i32);
                 let compiled_len: i32 = row.get("compiled_len");
                 let entry_starts: Vec<i32> = row.get("entry_starts");
-                Some((slug, leading_line, leading_len, compiled_len, entry_starts))
+                let entry_lines: Vec<Option<i64>> = row.get("entry_lines");
+                let entries: Vec<_> = entry_starts.into_iter().zip(entry_lines).collect();
+                Some((slug, leading_line, leading_len, compiled_len, entries))
             }
             _ => None,
         };
@@ -401,7 +414,7 @@ pub(super) async fn open(
                 Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": slice, "next": next}),
                 Target::Page(_) => {
                     // Repeat the originating [line:<id>] header on mid-line continuation slices so forget can identify it without touching kept lines.
-                    let (slug, leading_line, leading_len, compiled_len, entry_starts) =
+                    let (slug, leading_line, leading_len, compiled_len, entries) =
                         page_meta.as_ref().expect("page meta loaded");
                     let shown = leading_line.as_ref().map(|prefix| format!("{prefix}{slice}"));
                     let shown_text = shown.as_deref().unwrap_or(slice);
@@ -411,13 +424,13 @@ pub(super) async fn open(
                     } else {
                         (*compiled_len - at).clamp(0, shown_len)
                     };
-                    let raw_entry_starts: Vec<i32> = entry_starts
+                    let (raw_entry_starts, lines): (Vec<i32>, Vec<Option<i64>>) = entries
                         .iter()
-                        .copied()
-                        .map(|off| if off == 0 { 0 } else { off + *leading_len })
-                        .filter(|&off| off < shown_len)
-                        .collect();
-                    page_bound = Some((*slug, shown_text.to_owned(), raw_compiled, raw_entry_starts));
+                        .map(|&(off, line)| (if off == 0 { 0 } else { off + *leading_len }, line))
+                        .filter(|&(off, _)| off < shown_len)
+                        .unzip();
+                    let lines = lines.into_iter().flatten().collect();
+                    page_bound = Some((*slug, shown_text.to_owned(), raw_compiled, raw_entry_starts, lines));
                     let mut p = json!({"ref": reference, "kind": "page", "title": row.get::<_, String>(0), "text": shown_text, "next": next});
                     if let Some(other) = row.get::<_, Option<String>>("other") {
                         p[if row.get::<_, bool>("is_shared") { "own" } else { "shared" }] = json!(other);
@@ -466,26 +479,29 @@ pub(super) async fn open(
             }
             (masked, page_bound) = best;
         }
-        if let (
-            Some((conv, call_id)),
-            reads::Target::Turn(turn_id),
-            Some((slug, raw_text, raw_compiled, raw_entry_starts)),
-        ) = (call, receipt, page_bound)
-        {
-            let delivered = masked["text"].as_str().unwrap_or_default();
-            let (compiled_chars, entry_starts) =
-                masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
-            crate::talk::record_page_open_bound(
-                tx,
-                conv,
-                turn_id,
-                call_id,
-                agent,
-                slug,
-                compiled_chars,
-                &entry_starts,
-            )
-            .await?;
+        if let Some((slug, raw_text, raw_compiled, raw_entry_starts, mut lines)) = page_bound {
+            if raw_compiled > 0 {
+                lines.extend(consolidate::compiled_from(tx, slug).await?);
+            }
+            // Ascending, as a request to forget locks them.
+            lines.sort_unstable();
+            reads::record_lines(tx, receipt, "open", &lines).await?;
+            if let (Some((conv, call_id)), reads::Target::Turn(turn_id)) = (call, receipt) {
+                let delivered = masked["text"].as_str().unwrap_or_default();
+                let (compiled_chars, entry_starts) =
+                    masked_page_bounds(&raw_text, raw_compiled, &raw_entry_starts, delivered);
+                crate::talk::record_page_open_bound(
+                    tx,
+                    conv,
+                    turn_id,
+                    call_id,
+                    agent,
+                    slug,
+                    compiled_chars,
+                    &entry_starts,
+                )
+                .await?;
+            }
         }
         Ok(masked)
     }).await)
