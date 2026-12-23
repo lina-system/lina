@@ -1159,3 +1159,43 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     assert_eq!(calls.load(SeqCst), 1);
     server.abort();
 }
+
+#[tokio::test]
+async fn a_server_url_in_the_agents_question_is_not_one_the_owner_gave() {
+    use crate::server::{OWNER_ADDRESS, owner_args};
+    let name = "mcp_url_in_question";
+    let db = alpha_db(name);
+    let connect = json!({"action": "connect", "url": "https://mcp.invalid/mcp", "route": "fixture", "account": "default"});
+    let m = scripted_turns(rs! {
+        call1("find", "tool_search", json!({"query": "mcp_connection"})), says("Ready."),
+        call1("connect", "mcp_connection", connect), says("I need the address from you."),
+    });
+    let dir = home(name);
+    let args = owner_args(&dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::launch(&db, &m, &[("LINA_HOME", dir.to_str().unwrap())], &args);
+    say_ok(&core, "Get ready.").await;
+
+    let conversation: String = db_one(&db, "SELECT conversation_id::text FROM talk.turns").await;
+    let key = format!("question:{conversation}:clarify:ab12");
+    let options = ["yes".to_owned(), "no".to_owned()];
+    let asks = "May I connect https://mcp.invalid/mcp now?";
+    let card = open_todo(&db, "alpha", asks, Some(&key), &options).await;
+    let answered = client()
+        .post(format!("{}/goals/items/{card}/answer", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"option": "yes"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+
+    let refusal = until("the connection to be refused", || async {
+        let sent = m.requests();
+        let mut told = sent.iter().flat_map(|request| results(&request.body));
+        told.find(|(id, _)| id == "connect").map(|(_, words)| words)
+    })
+    .await;
+    has!(&refusal; "Give the exact server URL directly on an owner device.");
+}

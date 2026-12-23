@@ -651,7 +651,7 @@ struct CheckBody {
     items: Vec<Uuid>,
 }
 
-async fn check(State(app): AppState, body: Bytes) -> JsonRes {
+async fn check(State(app): AppState, device: Option<Device>, body: Bytes) -> JsonRes {
     let todos: Vec<TodoId> = serde_json::from_slice::<CheckBody>(&body)
         .ok()
         .filter(|b| !b.items.is_empty())
@@ -668,7 +668,10 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
     let items = app
         .shared(async |tx| {
             Ok(match goals::todos_check(tx, &todos).await? {
-                TodosChecked::Ended(ended) => Ok(load_items(tx, &ended, app.hold).await?),
+                TodosChecked::Ended(ended) => {
+                    goals::todos_answered_from(tx, &ended, device.is_some()).await?;
+                    Ok(load_items(tx, &ended, app.hold).await?)
+                }
                 TodosChecked::Refused(todo) => Err(Refusal::conflict(
                     "no_evidence",
                     format!(
@@ -984,10 +987,11 @@ async fn deliver_registration(
     let Some(row) = chat::agent(tx, keeper).await? else {
         return Ok(None);
     };
-    let input = Input::from_words(
+    let mut input = Input::from_words(
         client,
         &format!("My answer to the MCP connection request: {APPROVE}.\n\n{SAVED}"),
     );
+    input.owner_device = true;
     let native = json!({"answers":card,"approval_answer_id":answer});
     queue_answer(tx, keeper, &row, origin.get(0), &input, Some(native))
         .await
@@ -1272,7 +1276,8 @@ async fn answer_todo(
                 let words = if ended == todo && proposal.is_some() {
                     format!("My answer to the MCP connection request: {said}.")
                 } else { words };
-                let input = Input::from_words(client, &words);
+                let mut input = Input::from_words(client, &words);
+                input.owner_device = device.is_some();
                 turns.push(queue_answer(tx, keeper, row, conversation, &input, native).await?);
             }
             let items = load_items(tx, &todos, app.hold).await?;
@@ -1298,7 +1303,8 @@ async fn answer_todo(
             ),
         };
         let words = format!("My answer to the MCP connection request: {said}.\n\n{status}");
-        let input = Input::from_words(client, &words);
+        let mut input = Input::from_words(client, &words);
+        input.owner_device = device.is_some();
         if let Some(turn) = app
             .scoped(keeper, async |tx| {
                 tx.execute(crate::events::LOCK, &[]).await?;
