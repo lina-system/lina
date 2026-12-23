@@ -213,11 +213,12 @@ async fn gates_reject_deriver_record_facts_agent_caused_indirect_and_inadmissibl
 
     let alpha_client = agent(&db, "alpha").await;
 
-    // All 5 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
+    // All 6 record facts refused if submitted as deriver_reading (both Rust and SQL gates).
     for kind in [
         EventKind::AdvicePassedOver,
         EventKind::PromisePutOff,
         EventKind::NoAnswer,
+        EventKind::FirstMessageUnanswered,
         EventKind::LongAbsence,
         EventKind::WorkDoneTogether,
     ] {
@@ -1071,6 +1072,90 @@ async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
         })
         .await
         .unwrap();
+}
+
+#[tokio::test]
+async fn the_same_silences_move_only_the_agent_whose_persona_minds_them() {
+    use AffectionStep::{Distant, Guarded, Steady};
+    let (db, owner) = open_owner("world_bonds_first_message").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let start = ts("2026-12-01T10:00:00Z");
+    let read_as = async |agent: &AgentId, minds: bool| {
+        let rule = DisplayRule {
+            pace: None,
+            reveal: DisplayReveal::Some,
+            covers: Vec::new(),
+            slip_sentence: None,
+            source: DisplayRuleSource::Persona,
+        };
+        store
+            .scoped(agent, async |tx| {
+                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
+            })
+            .await
+            .unwrap();
+    };
+    // What code writes when the wait after `last_from_person` has passed.
+    let silence = async |agent: &AgentId, last_from_person: i64, at: DateTime<Utc>| {
+        store
+            .scoped(agent, async |tx| {
+                let state = bonds::read(tx, agent, OWNER_PERSON_ID, at).await?;
+                let event = BondEventInput::unanswered_first_message(
+                    &state,
+                    last_from_person,
+                    at.date_naive(),
+                    at,
+                );
+                Ok(bonds::apply(tx, &event).await.unwrap())
+            })
+            .await
+            .unwrap()
+    };
+
+    // One or two silences move nothing, the third does. Three more move nothing until seven days after that step.
+    let minded = [Steady, Steady, Guarded, Guarded, Guarded, Guarded, Distant];
+    for (name, minds, kind, steps) in [
+        ("sore", true, "first_message_unanswered", minded),
+        ("easygoing", false, "no_answer", [Steady; 7]),
+    ] {
+        seed_agent(&owner, name, "Plain speaker.").await;
+        let agent = AgentId::new(name);
+        read_as(&agent, minds).await;
+        for (n, (after_days, step)) in [0, 3, 6, 7, 8, 12, 13].into_iter().zip(steps).enumerate() {
+            let at = start + TimeDelta::days(after_days);
+            let first = silence(&agent, n as i64, at).await;
+            assert_eq!(
+                (first.outcome, first.affection, first.mood_name),
+                (ApplyOutcome::Applied, step, None),
+                "{name}, silence {n}"
+            );
+            // A second message in the same silence, a restart and a persona read anew add nothing.
+            read_as(&agent, !minds).await;
+            let again = silence(&agent, n as i64, at + TimeDelta::hours(30)).await;
+            assert_eq!(
+                (again.outcome, again.entry_id, again.affection),
+                (ApplyOutcome::Duplicate, first.entry_id, step),
+                "{name}, silence {n}"
+            );
+            read_as(&agent, minds).await;
+        }
+        let kinds = q1::<String>(
+            &owner,
+            "SELECT kind FROM world.bond_events WHERE agent_id = $1",
+            &[&name],
+        )
+        .await;
+        assert_eq!(kinds, [kind; 7]);
+        let state = store
+            .scoped(&agent, async |tx| {
+                bonds::read(tx, &agent, OWNER_PERSON_ID, start).await
+            })
+            .await
+            .unwrap();
+        // Silence is neither a time they spoke nor something they lived through together.
+        assert_eq!(state.last_spoke_at, None, "{name}");
+        assert!(!state.has_shared_history, "{name}");
+    }
 }
 
 #[tokio::test]

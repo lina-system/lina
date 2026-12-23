@@ -91,7 +91,7 @@ Output raw JSON only with these exact keys and no extra keys:\n\
 - \"reluctance\": boolean (true only when what must be said goes against what feels welcome)\n\n\
 Hard rules:\n\
 - Never choose cover, slip, leak_word, display_rule, mood strength, affection step, or numeric scores.\n\
-- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, long_absence, work_done_together); code writes those from records.\n\
+- Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, first_message_unanswered, long_absence, work_done_together); code writes those from records.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
 Admissible kinds (definitions):\n{definitions}"
@@ -1207,6 +1207,7 @@ mod tests {
             "advice_passed_over",
             "promise_put_off",
             "no_answer",
+            "first_message_unanswered",
             "long_absence",
             "work_done_together",
         ] {

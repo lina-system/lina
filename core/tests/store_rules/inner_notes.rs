@@ -973,6 +973,7 @@ async fn rendered_inner_block_sits_beside_bond_state_only_on_eligible_social_req
                         source: DisplayRuleSource::Persona,
                     }),
                     mood_pace: MoodPace::Steady,
+                    minds_unanswered_first: false,
                     last_spoke_at: None,
                     has_shared_history: true,
                     revision: 1,
