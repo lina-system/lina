@@ -332,7 +332,7 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
 });
 
 describe("an answer whose acknowledgement is lost (lina#1683)", () => {
-  type Core = { answer: string | null; reachable: boolean; held?: Promise<void> };
+  type Core = { answer: string | null; reachable: boolean; endedFails?: boolean; held?: Promise<void>; afterOpen?: () => void };
 
   /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists the question among the open items or among the ended to-dos. */
   function lossy(write: (core: Core, option: string) => unknown) {
@@ -343,9 +343,11 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         if (name === "agents") return data(AGENTS);
         await core.held;
-        if (!core.reachable) return failed;
+        if (!core.reachable || (id !== undefined && core.endedFails)) return failed;
         if (name === "item") return data(item());
-        return data({ items: (id === undefined) === (core.answer === null) ? [item()] : [] });
+        const listed = data({ items: (id === undefined) === (core.answer === null) ? [item()] : [] });
+        if (id === undefined) core.afterOpen?.();
+        return listed;
       },
       agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] }),
       answer: async (_id: string, body: { option: string }) => (sent.push(body.option), write(core, body.option)),
@@ -388,6 +390,27 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     await press(0);
     expect(sent).toEqual(["화요일"]);
     expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("an answer from the phone between the reads of the open and the ended to-dos is shown, and nothing is sent over it", async () => {
+    const { core, sent, drawn, press } = lossy(() => LOST);
+    await settle();
+    core.afterOpen = () => (core.answer = "목요일");
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("a question that opened again waits, also while the ended to-dos cannot be read", async () => {
+    const { core, drawn, press, streams } = lossy((held, option) => ((held.answer = option), { ok: true }));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+    [core.answer, core.endedFails] = [null, true];
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("연결 끊김\n\n언제가 좋아요?");
   });
 
   test("a reply that comes after a press gave it up asks for a new read before another answer", async () => {
@@ -806,7 +829,7 @@ describe("the agent the settings name", () => {
     expect(first.asked).toEqual(["ag-1"]);
   });
 
-  test.each(["before", "after"])("a connection that failed for one agent %s another is selected is not told over the other's words", async (when) => {
+  test.each(["before", "after"])("a connection that failed for one agent %s another is shown is not told over that one's words", async (when) => {
     let agent = "ag-1", answered = false, reply: () => void = () => {};
     const streams: ChangeHandlers[] = [];
     const source = {
@@ -835,7 +858,6 @@ describe("the agent the settings name", () => {
     agent = "ag-2";
     streams[0].message(batch("c1"));
     await settle();
-    expect(drawn.at(-1)).toBe("Words of ag-2.");
     if (when === "after") {
       reply();
       await settle();

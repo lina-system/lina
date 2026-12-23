@@ -104,7 +104,8 @@ export class Lens {
     // open items, so that a to-do that ends in between is in one of the two (lina#1683).
     const ended = await this.read(this.source.read("items", FINAL_TODOS), "ended", newest);
     if (!newest()) return;
-    const conversation = conversationOf(history, [...((ended ?? this.kept.ended)?.items ?? []), ...items.items]), sent = this.sent;
+    // Of a to-do in both lists the later read holds, and the last one given wins: one can end between the two reads, or open again after an ended list that was only kept.
+    const conversation = conversationOf(history, ended ? [...items.items, ...ended.items] : [...(this.kept.ended?.items ?? []), ...items.items]), sent = this.sent;
     if (sent && !sent.out) sent.read = true;
     // What it says is about its own question: over another one, or another agent's words, it would be read as theirs.
     if (sent && sent.id !== conversation.question?.id && (!sent.unmet || conversation.question || sent.agent !== id)) sent.status = null;
