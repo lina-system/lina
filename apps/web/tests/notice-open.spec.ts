@@ -78,45 +78,50 @@ async function openList(page: Page, length: number, plain = false) {
   return { core, list: page.getByTestId("notices"), open: async () => { await page.goto("/app/#/me"); await page.getByTestId("person").click(); await page.getByTestId("bell").click(); } };
 }
 
-for (const [name, plain, moved] of [["to the first row it read", false, false], ["to that row when it has no link", true, false], ["nowhere once the person has moved it", false, true]] as const) {
-  test(`the retry of an older page hands its focus ${name}`, async ({ page }) => {
-    const { core, list, open } = await openList(page, 150, plain), rows = list.getByTestId("notice"), retry = list.getByTestId("notices-older-retry");
-    core.failing = "older";
-    await open();
-    await expect(retry).toHaveCount(1);
-    const reads = core.older;
-    let release!: () => void;
-    core.gate = new Promise((resolve) => { release = resolve; });
-    core.failing = "";
-    // Without a scroll no other read is going when the key is pressed.
-    await retry.evaluate((el) => el.focus({ preventScroll: true }));
-    await page.keyboard.press("Enter");
-    await expect.poll(() => core.older).toBe(reads + 1);
-    const all = list.getByTestId("notice-tab-all");
-    if (moved) await all.focus();
-    release();
-    await expect(rows).toHaveCount(150);
-    await expect(retry).toHaveCount(0);
-    await expect(moved ? all : rows.nth(100).locator(":scope > *")).toBeFocused();
-    if (!moved) await expect(rows.nth(100)).toBeInViewport();
-  });
-}
+test.describe("a retry of the notice list", () => {
+  // The app's service worker would send the reads itself, past the core mocked here.
+  test.use({ serviceWorkers: "block" });
 
-test("the retry of the whole list hands its focus to the chosen tab, on the first read and on a refresh", async ({ page }) => {
-  const { core, list, open } = await openList(page, 3), retry = list.getByTestId("notices-retry");
-  core.failing = "first";
-  await open();
-  await retry.focus();
-  core.failing = "";
-  await page.keyboard.press("Enter");
-  await expect(list.getByTestId("notice")).toHaveCount(3);
-  await expect(list.getByTestId("notice-tab-all")).toBeFocused();
-  await list.getByTestId("notice-tab-unread").click();
-  core.failing = "first";
-  core.socket!.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "notice", id: "6f1d2c3a-0000-4000-8000-000000000900", at: 0 }] }));
-  await retry.focus();
-  core.failing = "";
-  await page.keyboard.press("Enter");
-  await expect(retry).toHaveCount(0);
-  await expect(list.getByTestId("notice-tab-unread")).toBeFocused();
+  for (const [name, plain, moved] of [["to the first row it read", false, false], ["to that row when it has no link", true, false], ["nowhere once the person has moved it", false, true]] as const) {
+    test(`the retry of an older page hands its focus ${name}`, async ({ page }) => {
+      const { core, list, open } = await openList(page, 150, plain), rows = list.getByTestId("notice"), retry = list.getByTestId("notices-older-retry");
+      core.failing = "older";
+      await open();
+      await expect(retry).toHaveCount(1);
+      const reads = core.older;
+      let release!: () => void;
+      core.gate = new Promise((resolve) => { release = resolve; });
+      core.failing = "";
+      // Without a scroll no other read is going when the key is pressed.
+      await retry.evaluate((el) => el.focus({ preventScroll: true }));
+      await page.keyboard.press("Enter");
+      await expect.poll(() => core.older).toBe(reads + 1);
+      const all = list.getByTestId("notice-tab-all");
+      if (moved) await all.focus();
+      release();
+      await expect(rows).toHaveCount(150);
+      await expect(retry).toHaveCount(0);
+      await expect(moved ? all : rows.nth(100).locator(":scope > *")).toBeFocused();
+      if (!moved) await expect(rows.nth(100)).toBeInViewport();
+    });
+  }
+
+  test("the retry of the whole list hands its focus to the chosen tab, on the first read and on a refresh", async ({ page }) => {
+    const { core, list, open } = await openList(page, 3), retry = list.getByTestId("notices-retry");
+    core.failing = "first";
+    await open();
+    await retry.focus();
+    core.failing = "";
+    await page.keyboard.press("Enter");
+    await expect(list.getByTestId("notice")).toHaveCount(3);
+    await expect(list.getByTestId("notice-tab-all")).toBeFocused();
+    await list.getByTestId("notice-tab-unread").click();
+    core.failing = "first";
+    core.socket!.send(JSON.stringify({ cursor: "c2", events: [{ source: "goals", kind: "notice", id: "6f1d2c3a-0000-4000-8000-000000000900", at: 0 }] }));
+    await retry.focus();
+    core.failing = "";
+    await page.keyboard.press("Enter");
+    await expect(retry).toHaveCount(0);
+    await expect(list.getByTestId("notice-tab-unread")).toBeFocused();
+  });
 });
