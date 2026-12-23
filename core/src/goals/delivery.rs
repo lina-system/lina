@@ -134,9 +134,10 @@ impl Identity {
                 Receipt::Legacy
             });
         };
+        // The claim is the fence. An expired lease still takes the report until the claim is revoked.
         let inserted=tx.execute("INSERT INTO goals.end_reports(run_id,node_id,claim,generation,digest,payload,state)
             SELECT run_id,node_id,claim,claim_generation,$4,$5,'pending' FROM goals.runs
-            WHERE run_id=$1 AND node_id=$2 AND claim=$3 AND state='running' AND start_accepted AND lease_until>clock_timestamp() FOR UPDATE",
+            WHERE run_id=$1 AND node_id=$2 AND claim=$3 AND state='running' AND start_accepted FOR UPDATE",
             &[&r,&n,&c,&self.digest,&payload]).await?;
         Ok(if inserted == 1 {
             Receipt::Registered

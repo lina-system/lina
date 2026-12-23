@@ -137,6 +137,122 @@ async fn end_registration_separates_lease_recovery_from_explicit_stop() {
 }
 use sha2::Digest;
 
+async fn expire_lease(h: &Harness, run: RunId) {
+    h.shared(async |tx| {
+        let sql =
+            "UPDATE goals.runs SET lease_until=now()-interval '1 minute' WHERE run_id=$1 AND state='running'";
+        assert_eq!(tx.execute(sql, &[&run.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_expired_lease_takes_an_end_only_while_its_claim_stands() {
+    let h = Harness::new("end_after_lease").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    for fate in ["held", "cancelled", "reassigned"] {
+        let (_, _, run) = h.queue_one(fate, TaskOpts::default()).await;
+        let given = node.poll(1, &[]).await;
+        assert_eq!(given["run"]["run"], json!(run.0));
+        let body =
+            json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0});
+        expire_lease(&h, run).await;
+        let revoked = h
+            .shared(async |tx| match fate {
+                "cancelled" => goals::run_cancel(tx, run).await,
+                "reassigned" => goals::run_cancel_silent(tx, run, Duration::from_secs(30)).await,
+                _ => Ok(false),
+            })
+            .await;
+        assert_eq!(revoked, fate != "held");
+        let reply = send(&node, run, &body).await;
+        if revoked {
+            assert_eq!(reply.status(), StatusCode::CONFLICT, "{fate}");
+            let refusal: Value = reply.json().await.unwrap();
+            assert_eq!(refusal["error"]["code"], "stale_claim", "{fate}");
+            assert_eq!(h.run_state(run).await, "cancelled");
+        } else {
+            assert_eq!(reply.status(), StatusCode::ACCEPTED, "{fate}");
+            let reply = send(&node, run, &body).await;
+            assert_eq!(reply.status(), StatusCode::NO_CONTENT);
+            assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
+        }
+        let reports: i64 = h
+            .shared(async |tx| {
+                let sql = "SELECT count(*) FROM goals.end_reports WHERE run_id=$1";
+                Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+            })
+            .await;
+        assert_eq!(reports, i64::from(!revoked), "{fate}");
+    }
+}
+
+#[tokio::test]
+async fn a_restarted_node_delivers_its_saved_end_after_the_lease_expired() {
+    let mut h = Harness::new("saved_end_after_lease").await;
+    let (_, token) = h.join("worker").await;
+    let brief = "echo once >> work-count; until test -f proceed; do sleep 0.1; done";
+    let (_, task, run) = h
+        .queue_one(
+            "work",
+            TaskOpts {
+                brief,
+                ..Default::default()
+            },
+        )
+        .await;
+    let mut runner = h.runner("slot", &token, 1, &[]);
+    let work = h.task_dir("slot", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    let claim: Uuid = h
+        .shared(async |tx| {
+            let sql = "SELECT claim FROM goals.runs WHERE run_id=$1";
+            Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+        })
+        .await;
+    let saved = h.dir("slot").join("end-reports").join(format!(
+        "{}.{}.{}",
+        run.0,
+        task.0,
+        goals::resume::hash(claim.as_bytes())
+    ));
+    h.core.terminate();
+    fs::write(work.join("proceed"), b"").unwrap();
+    eventually("the end was not saved", async || {
+        saved.is_file().then_some(())
+    })
+    .await;
+    runner.kill();
+    expire_lease(&h, run).await;
+    h.core = Core::start(&h.db, &h.magpie);
+    let _runner = h.runner("slot", &token, 1, &[]);
+    eventually("the saved end was not settled", async || {
+        (!saved.exists()).then_some(())
+    })
+    .await;
+    let (recorded, runs): (i64, i64) = h
+        .shared(async |tx| {
+            let sql = "SELECT (SELECT count(*) FROM goals.end_reports WHERE run_id=$1 AND state='recorded'), (SELECT count(*) FROM goals.runs WHERE task_id=$2)";
+            let row = tx.query_one(sql, &[&run.0, &task.0]).await?;
+            Ok((row.get(0), row.get(1)))
+        })
+        .await;
+    assert_eq!(
+        (recorded, runs),
+        (1, 1),
+        "the node dropped its saved end unrecorded"
+    );
+    assert_eq!(
+        fs::read_to_string(work.join("work-count")).unwrap(),
+        "once\n"
+    );
+}
+
 #[tokio::test]
 async fn worker_recovers_exact_bytes_after_either_reply_is_lost() {
     for (checks, stage, name) in [
