@@ -493,20 +493,30 @@ test("Back from a goal opened in the thread's rows returns to the same thread an
     expect(Math.abs((await top()) - read), `${row}, settled`).toBeLessThanOrEqual(1);
     await expect(page.getByTestId("talk-jump")).toBeVisible();
   }
-  // From deep inside a long reply in the middle too, which wraps to another height beside the opened detail.
+});
+
+test("Back from a goal's detail keeps a long reply read in the middle of the thread where it was", async ({ page }) => {
+  await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
+  await page.goto("/app/#/threads/ag-1/G1");
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), detail = page.getByTestId("screen-goal");
+  const settled = () => page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  // Deep inside the reply, which wraps to another height beside the opened detail. This stands apart from the case above:
+  // opening another thread first hides the browser's own scroll anchoring, which moved the reply.
   const reply = page.locator('[data-thread-key="m25"]'), offset = () => reply.evaluate((el) => el.getBoundingClientRect().top);
   await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
   await settled();
   const place = await offset();
   await page.getByTestId("thread-progress").dispatchEvent("click");
-  await expect(opened["thread-progress"]).toBeVisible();
+  await expect(detail).toBeVisible();
   await settled();
   await page.goBack();
   // A wide window keeps the thread beside the detail, so only the detail's leaving says the thread has its width back.
-  await expect(opened["thread-progress"]).toHaveCount(0);
+  await expect(detail).toHaveCount(0);
   await expect(page.getByTestId("thread-linked")).toHaveCount(2);
   await settled();
-  await expect.poll(async () => Math.abs((await offset()) - place), "middle").toBeLessThanOrEqual(1);
+  await expect.poll(async () => Math.abs((await offset()) - place)).toBeLessThanOrEqual(1);
 });
 
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {
