@@ -61,8 +61,8 @@ The mask covers passwords and credentials, card numbers, bank account numbers an
 
 | Outcome | When |
 | --- | --- |
-| `kept` | A new original |
-| `repeated` | This revision of the event is already kept. The answer has the first reference. |
+| `kept` | A new original. The answer has its id and reference, and later steps cite and open it by that id. |
+| `repeated` | This revision of the event is already kept. The answer has the first id and reference. |
 | `conflict` | This revision is kept with other content, which stays |
 | `cut` | LINA's own screen reading covers what an outside summary describes |
 | `off` | The source is switched off |

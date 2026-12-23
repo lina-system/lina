@@ -151,6 +151,12 @@ async fn a_retry_is_one_original_and_a_second_occurrence_an_edit_and_a_second_ho
     let retry = stream(&store, &source, &[seen("e1", "Same words.", 0)], 9).await;
     assert_eq!(outcomes(&retry), [Outcome::Repeated]);
     assert_eq!(retry[0].original, first[0].original);
+    let id: i64 = owner
+        .query_one("SELECT original_id FROM capture.originals", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(first[0].original.as_ref().unwrap().id, id);
     let reference = &first[0].original.as_ref().unwrap().reference;
     assert_eq!(reference.source_owner, "capture");
     assert_eq!(reference.source_instance, "desk-text");

@@ -128,6 +128,11 @@ export interface components {
             native_event_id: string;
             original: {
                 grade: components["schemas"]["Grade"];
+                /**
+                 * Format: int64
+                 * @description The id by which later steps cite and open the original.
+                 */
+                id: number;
                 payload_sha256: string;
                 reference: components["schemas"]["Reference"];
             } | null;

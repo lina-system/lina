@@ -156,7 +156,7 @@ components:
       properties:
         native_event_id: {type: string}
         outcome: {type: string, enum: [kept, repeated, conflict, cut, 'off'], description: "`repeated`: this revision is already kept. `conflict`: it is kept with other content, which stays. `cut`: LINA's own screen reading covers it. `off`: the source is switched off."}
-        original: {type: object, nullable: true, additionalProperties: false, required: [reference, grade, payload_sha256], properties: {reference: {$ref: '#/components/schemas/Reference'}, grade: {$ref: '#/components/schemas/Grade'}, payload_sha256: {type: string}}}
+        original: {type: object, nullable: true, additionalProperties: false, required: [id, reference, grade, payload_sha256], properties: {id: {type: integer, format: int64, description: The id by which later steps cite and open the original.}, reference: {$ref: '#/components/schemas/Reference'}, grade: {$ref: '#/components/schemas/Grade'}, payload_sha256: {type: string}}}
     Reference:
       type: object
       additionalProperties: false

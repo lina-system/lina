@@ -104,6 +104,8 @@ pub struct Reference {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Original {
+    /// The store's id, by which later steps cite and open it.
+    pub id: i64,
     pub reference: Reference,
     pub grade: String,
     pub payload_sha256: String,
@@ -190,7 +192,7 @@ async fn keep(
     let row = tx
         .query_one(
             "SELECT outcome, (original).revision, (original).observed_at, (original).received_at,
-                 (original).holder, (original).grade, (original).payload_sha256
+                 (original).holder, (original).grade, (original).payload_sha256, (original).original_id
              FROM capture.keep_original($1, $2, $3, $4, $5, $6, $7, $8, $9)",
             &[
                 &source.id,
@@ -214,6 +216,7 @@ async fn keep(
         _ => return Err(CaptureError::Missing),
     };
     let original = row.get::<_, Option<String>>(1).map(|revision| Original {
+        id: row.get(7),
         reference: Reference {
             source_owner: "capture",
             source_instance: source.instance.clone(),
