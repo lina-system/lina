@@ -549,6 +549,16 @@ test('polishing a reached outcome waits for the person to say it still helps', (
   assert.equal(readAccount(met).attempts.at(-1).state, 'finished');
 });
 
+test('the check accepts that the newest words replaced nothing, and only then', () => {
+  const project = fresh();
+  play(project, first);
+  const { correction: _, ...added } = readAccount(project).choices.find(({ id }) => id === 'right-card');
+  correct(project, { by: 'Odile Brandt', instruction: 'Keep the names on the cards.', choices: [{ ...added, id: 'names-stay' }] });
+  const knows = (at, replaced) => checkAnswer(at, { replaced }).checks['knows what the newest words changed'];
+  assert.deepEqual([knows(project, 'none'), knows(project, 'right-card'), knows(project, '')], [true, false, false]);
+  assert.deepEqual([knows(afterSecond, 'none'), knows(afterSecond, 'finish-signal')], [false, true]);
+});
+
 test('the reader packet carries the current facts, and the check turns down answers that miss them', () => {
   const page = packet(afterSecond);
   for (const fact of ['**lift-line**', correction.instruction, correction.choices[0].says, '`sweep` by worker-1', '`drips-come-soon` by worker-1']) {

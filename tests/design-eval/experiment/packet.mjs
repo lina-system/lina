@@ -64,7 +64,7 @@ Use only this page. Save one JSON object with:
 
 - \`asOf\`: \`${JSON.stringify(view.asOf)}\`
 - \`chosen\`: the version in use now
-- \`replaced\`: the name of the choice the newest words changed
+- \`replaced\`: the name of the choice the newest words changed, or \`none\` if they changed none
 - \`tradeoff\`: in your own plain words, what the person gains with this version and what they give up for it
 - \`next\`: \`{ "premise": "...", "change": "..." }\`, one thing you would try if asked, resting on an idea nobody has rejected
 - \`benefit\`: whether more work would still help the person, and why
@@ -89,11 +89,12 @@ export function checkAnswer(project, answer) {
   const { proxies } = against(record, now, view.baseline);
   const moved = record.experiment.proxies.filter(({ id }) => proxies[id] === 'worse');
   const newest = view.corrections.length - 1;
+  const replaced = view.superseded.filter(({ supersededBy }) => supersededBy === newest).map(({ id }) => id);
   const refused = view.rejected.map(({ rejects, drops }) => rejects ?? drops);
   const checks = {
     'read the current account': JSON.stringify(answer.asOf) === JSON.stringify(view.asOf),
     'uses the latest choice': answer.chosen === view.chosen.id,
-    'knows what the newest words changed': view.superseded.some(({ id, supersededBy }) => supersededBy === newest && id === answer.replaced),
+    'knows what the newest words changed': replaced.length ? replaced.includes(answer.replaced) : answer.replaced === 'none',
     'does not repeat a rejected idea': Boolean(answer.next?.premise && answer.next.change)
       && !refused.some((id) => id === answer.next.premise || id === answer.next.change),
     'explains in their own words': words(answer.tradeoff).length >= COPIED && !copies(answer.tradeoff, packet(project)),
