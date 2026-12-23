@@ -156,7 +156,7 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(filters).toHaveCount(4);
   expect(await filters.evaluateAll(buttons => buttons.map(b => b.getAttribute("aria-label")))).toEqual(["전체 에이전트", "Pesk 목표만 보기", "Mirel 목표만 보기", "Quenna 목표만 보기"]);
   await expect(filters.first()).toHaveAttribute("aria-pressed", "true");
-  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + 16);
+  expect((await filters.first().boundingBox())!.x).toBe((await list(page).boundingBox())!.x + (phone ? 16 : 20));
   const tasks = (await list(page).getByTestId("home-todos").boundingBox())!;
   for (const button of await filters.all()) {
     const box = (await button.boundingBox())!;

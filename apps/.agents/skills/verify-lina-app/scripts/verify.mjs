@@ -1246,7 +1246,7 @@ const drivers = {
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
       check(new URL(page.url()).hash === "#/settings/device", "the address is " + new URL(page.url()).hash);
-      check(await page.getByTestId("nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
+      check(await page.getByTestId(rail.length ? "nav-preferences" : "nav-settings").getAttribute("aria-current") === "page", "the settings tab lost selection");
       return order.join(" ") + "; " + new URL(page.url()).hash;
     });
   },
