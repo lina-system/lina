@@ -251,10 +251,10 @@ storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.line_trust_e
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.promotion_evidence read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.put_vector read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.record_standing_rule read talk.messages
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.decisions
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.goals
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read goals.todos
-storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.search read talk.messages
+storage/postgres/migrations/0385_search_distance_limit.sql:memory.search read goals.decisions
+storage/postgres/migrations/0385_search_distance_limit.sql:memory.search read goals.goals
+storage/postgres/migrations/0385_search_distance_limit.sql:memory.search read goals.todos
+storage/postgres/migrations/0385_search_distance_limit.sql:memory.search read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.shared_line_forgotten read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.span_readable read talk.messages
 storage/postgres/migrations/0347_memory_holder_isolation.sql:memory.write_line read talk.messages
