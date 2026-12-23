@@ -235,6 +235,45 @@ async fn a_failure_after_the_person_opened_a_stopped_goal_is_news() {
     eq! { events_after(&s, seq).await, [] };
 }
 
+/// The late failure carries the time its transaction began: before the stop, and before a failure already seen.
+#[tokio::test]
+async fn a_failure_recorded_late_is_news_whatever_its_time_says() {
+    let db = db_init("board_order_of_writes", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    let goal = open_goal(&s, "alpha", "Stopped while checking twice", None).await;
+    let (_, first) = started(&s, goal, m).await;
+    let (_, late) = started(&s, goal, m).await;
+    for run in [&first, &late] {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: Some(BLOCKED),
+            head: None,
+        };
+        ok! { sh! { &s, |tx| goals::run_end(tx, run.run, run.claim, end).await } };
+    }
+    ok! { sh! { &s, |tx| {
+        tx.query_one("SELECT now()", &[]).await?;
+        stop(&s, goal, "enough").await;
+        ok! { sh! { &s, |other| goals::run_check(other, first.run, Check::Rejected("not sorted")).await } };
+        eq! { failure(&board(&s).await, goal)["run"], json!(first.run.0) };
+        seen(&s, goal).await;
+        eq! { ids(&board(&s).await, "needs_me"), [] as [Uuid; 0] };
+        goals::run_check(tx, late.run, Check::Rejected("not swept")).await
+    } } };
+    let before: bool = q1! { &s, "SELECT r.state_at < g.state_at AND r.state_at < g.seen_at FROM goals.runs r, goals.goals g
+    WHERE r.run_id = $1 AND g.goal_id = $2", late.run.0, goal.0 };
+    assert!(before, "the case must force the order");
+
+    eq! { failure(&board(&s).await, goal)["run"], json!(late.run.0) };
+    seen(&s, goal).await;
+    eq! { ids(&board(&s).await, "needs_me"), [] as [Uuid; 0] };
+    let seq = s.last_event().await.unwrap();
+    seen(&s, goal).await;
+    eq! { events_after(&s, seq).await, [] };
+}
+
 #[tokio::test]
 async fn a_question_held_back_does_not_hide_its_goal() {
     let db = db_init("board_held", &["alpha"]);

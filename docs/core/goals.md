@@ -200,7 +200,7 @@ Any other failed run in an open goal is not listed, since the goal's agent takes
 
 The progress line of a failed run and a success it claims are never shown as the reason.
 
-`POST /goals/items/{id}/seen` records in `goals.goals.seen_at` that the person opened a goal that is done or stopped. It holds the time of the news the person saw: the later of `state_at` and the failure that `failure` names. A `seen_at` before that belongs to earlier news, so a goal that was resumed and ended again is listed again. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
+`POST /goals/items/{id}/seen` records that the person opened a goal that is done or stopped. `goals.goals.seen_at` holds the time of the news they saw: the later of `state_at` and the newest failure. An older `seen_at` belongs to earlier news, so a goal that was resumed and ended again is listed again. `seen_runs` holds the failed runs they saw. A failed run that is not in it is news even when its time is older, because a failure carries the time its transaction began. `failure` names such a run first. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
 
 ## How the watcher checks area decisions
 

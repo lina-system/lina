@@ -14,24 +14,37 @@ use super::recovery::Cause;
 use super::run_result::{Outcome, RunResult};
 use crate::store::{StoreError, Transaction};
 
-/// The newest last run of a planned task of goal `g` that left the task undone. In a stopped goal a cancelled run
+/// The last runs of the planned tasks of goal `g` that left their task undone: all of them, the time of the newest, and
+/// the one to name, which is the newest the person has not seen, else the newest. In a stopped goal a cancelled run
 /// counts only when its node was lost: the stop itself cancels the live runs. In an open goal it is read only while
 /// a linked request is blocked, when the drive starts nothing more by itself.
 ///
-/// A run in its check when the goal stops can fail later, so the news of an ended goal is the later of its end and this
-/// failure, here and in the mark of [`super::goal::goal_seen`].
-macro_rules! last_failure {
+/// A run in its check when the goal stops can fail later, so such a failure is news of an ended goal too, here and in
+/// the mark of [`super::goal::goal_seen`].
+macro_rules! last_failures {
     () => {
-        "SELECT last.run_id, last.state_at FROM goals.tasks t
+        "SELECT array_agg(last.run_id) AS runs, max(last.state_at) AS state_at,
+                (array_agg(last.run_id ORDER BY last.run_id = ANY (g.seen_runs), last.state_at DESC, last.run_id))[1] AS run_id
+            FROM goals.tasks t
             JOIN LATERAL (SELECT r.run_id, r.state, r.cause, r.state_at FROM goals.runs r
                 WHERE r.task_id = t.task_id ORDER BY r.attempt DESC LIMIT 1) last ON true
             WHERE t.goal_id = g.goal_id AND t.state = 'planned'
                 AND (last.state IN ('rejected', 'unverified')
-                    OR (last.state = 'cancelled' AND (g.state = 'open' OR last.cause = 'lost')))
-            ORDER BY last.state_at DESC, last.run_id LIMIT 1"
+                    OR (last.state = 'cancelled' AND (g.state = 'open' OR last.cause = 'lost')))"
     };
 }
-pub(super) use last_failure;
+pub(super) use last_failures;
+
+/// The time of the news of goal `g`, and whether the person has not seen all of it. A failure carries the time its
+/// transaction began, which can be before the person opened the goal, so the runs they saw decide, not the time alone.
+macro_rules! news {
+    () => {
+        "SELECT greatest(g.state_at, failed.state_at) AS at,
+            g.seen_at IS NULL OR g.seen_at < greatest(g.state_at, failed.state_at)
+                OR NOT coalesce(failed.runs <@ g.seen_runs, true) AS unseen"
+    };
+}
+pub(super) use news;
 
 /// One row for each item on the board. An item is in one group at most: a goal that waits on the person is not also
 /// under way, and one with a run still under way has not ended yet.
@@ -44,13 +57,13 @@ pub(super) use last_failure;
 const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
         SELECT g.goal_id, g.state, g.created_at, g.due, g.line, g.limit_reason, g.task_id IS NULL AS top,
             g.state_why = 'person' AS by_person, news.at AS news_at,
-            g.seen_at IS NULL OR g.seen_at < news.at AS unseen,
+            news.unseen,
             g.goal_id IN (SELECT w.goal_id FROM goals.todos w WHERE w.goal_id IS NOT NULL AND w.state = 'open'
                 AND w.shown_at IS NOT NULL AND NOT goals.went_ahead(w.todo_id)) AS asked,
             failed.run_id AS failed, live.run_id AS live, blocked.since AS blocked_since
         FROM goals.goals g
-        LEFT JOIN LATERAL (", last_failure!(), ") failed ON true
-        CROSS JOIN LATERAL (SELECT greatest(g.state_at, failed.state_at) AS at) news
+        CROSS JOIN LATERAL (", last_failures!(), ") failed
+        CROSS JOIN LATERAL (", news!(), ") news
         LEFT JOIN LATERAL (
             SELECT r.run_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
             WHERE t.goal_id = g.goal_id AND r.state IN ('running', 'checking', 'queued')
@@ -61,7 +74,7 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
             JOIN goals.request_ledger l USING (ledger_id)
             WHERE lg.goal_id = g.goal_id AND l.state = 'blocked') blocked
         WHERE (g.state <> 'done' OR g.state_at >= $1::timestamptz - interval '7 days')
-            AND (g.state = 'open' OR g.seen_at IS NULL OR g.seen_at < news.at
+            AND (g.state = 'open' OR news.unseen
                 OR g.goal_id IN (SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id)
                     WHERE r.state IN ('running', 'checking', 'queued')))
     ), stands AS (

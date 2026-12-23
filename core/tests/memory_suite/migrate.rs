@@ -2283,7 +2283,7 @@ async fn a_goal_that_ended_before_the_seen_mark_counts_as_seen() {
     INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, state_at)
         SELECT task_id, task_id, 1, 'b', 'plan', 'rejected', 'core', '2026-01-02T00:00:00Z' FROM goals.tasks;" };
     store.migrate("lina");
-    let seen: Vec<(String, Option<String>)> = rows! { c,
-    "SELECT state, (seen_at AT TIME ZONE 'UTC')::date::text FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1)) };
-    eq! { seen, [("done", Some("2026-01-01")), ("stopped", Some("2026-01-02")), ("open", None)].map(|(s, at)| (s.to_owned(), at.map(str::to_owned))) };
+    let seen: Vec<(String, Option<String>, i32)> = rows! { c,
+    "SELECT state, (seen_at AT TIME ZONE 'UTC')::date::text, cardinality(seen_runs) FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2)) };
+    eq! { seen, [("done", Some("2026-01-01"), 0), ("stopped", Some("2026-01-02"), 1), ("open", None, 0)].map(|(s, at, runs)| (s.to_owned(), at.map(str::to_owned), runs)) };
 }

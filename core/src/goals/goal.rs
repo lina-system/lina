@@ -96,16 +96,18 @@ const UNDO: &str =
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1";
 /// Only an ended goal with news since: a write on an open goal would give it a new handoff scope and cancel a handoff in
-/// progress. The mark is the time of the news, not of the opening: a failure that waits for the lock meanwhile carries
-/// the time its transaction began, which can be before this one's.
+/// progress. The mark is the time of the news and the failed runs it shows, not the time of the opening: a failure that
+/// waits for the lock meanwhile is not among those runs, so it stays news.
 const SEEN: &str = concat!(
-    "UPDATE goals.goals SET seen_at = news.at
-    FROM (SELECT g.goal_id, greatest(g.state_at, failed.state_at) AS at
-        FROM goals.goals g LEFT JOIN LATERAL (",
-    super::board::last_failure!(),
-    ") failed ON true
-        WHERE g.goal_id = $1 AND g.state IN ('done', 'stopped')) news
-    WHERE goals.goal_id = news.goal_id AND (goals.seen_at IS NULL OR goals.seen_at < news.at)"
+    "UPDATE goals.goals SET seen_at = seen.at, seen_runs = seen.runs
+    FROM (SELECT g.goal_id, news.at, coalesce(failed.runs, '{}') AS runs
+        FROM goals.goals g CROSS JOIN LATERAL (",
+    super::board::last_failures!(),
+    ") failed CROSS JOIN LATERAL (",
+    super::board::news!(),
+    ") news
+        WHERE g.goal_id = $1 AND g.state IN ('done', 'stopped') AND news.unseen) seen
+    WHERE goals.goal_id = seen.goal_id"
 );
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
