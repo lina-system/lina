@@ -494,20 +494,20 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
 });
 
 describe("moving through the lens (lina#82)", () => {
-  const PRESS = { sysEvent: {} }, DOUBLE = { sysEvent: { eventType: 3 } };
+  const PRESS = { sysEvent: {} }, DOUBLE = { sysEvent: { eventType: 3 } }, LIST = { listEvent: { containerID: 2, containerName: "options" } };
   const swipe = (eventType: 1 | 2) => ({ textEvent: { containerID: 1, containerName: "talk", eventType } });
   const said = ["하나", "둘", "셋"].map((content, at) => ({ id: `m${at}`, role: "assistant" as const, content, timestamp: at }));
   const upTo = (count: number) => said.slice(0, count).map((message) => message.content).join("\n\n");
 
   async function open(options: string[] = []) {
-    const sent: string[] = [];
-    const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: "waiting", on_person: true, todo: { options } };
+    const sent: string[] = [], streams: ChangeHandlers[] = [];
+    const question = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: "waiting", on_person: true, todo: { options } });
     const card = { id: "card-q1", role: "assistant", content: "", timestamp: 3, ref: { kind: "item", id: "q1" } };
     const source = {
-      read: async (name: string) => (name === "settings" ? { kind: "unchanged", at: 0 } : data(name === "agents" ? AGENTS : { items: options.length ? [question] : [] })),
+      read: async (name: string) => (name === "settings" ? { kind: "unchanged", at: 0 } : data(name === "agents" ? AGENTS : { items: options.length ? [question()] : [] })),
       agentTalkHistory: async () => data({ ...HISTORY, messages: options.length ? [...said, card] : said }),
       answer: async (_id: string, body: { option: string }) => (sent.push(body.option), { ok: true }),
-      changes: () => ({ close() {} }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
     } as unknown as Source;
     let touch: (event: unknown) => void = () => {};
     const pages: { text: string; options: readonly string[] }[] = [];
@@ -524,7 +524,14 @@ describe("moving through the lens (lina#82)", () => {
       await settle();
       return pages.at(-1)!;
     };
-    return { sent, after };
+    /** The agent asks while the lens is in use. */
+    const ask = async (next: string[]) => {
+      options = next;
+      streams[0].message({ cursor: "c1", events: [{ source: "goals", kind: "todo", id: "q1", at: null }] });
+      await settle();
+      return pages.at(-1)!;
+    };
+    return { sent, after, ask };
   }
 
   test("a double press goes one message back and from the first to the newest, and a press goes one forward", async () => {
@@ -547,6 +554,23 @@ describe("moving through the lens (lina#82)", () => {
     expect((await after(DOUBLE)).text).toBe(`${upTo(3)}\n\n언제가 좋아요?`);
     expect((await after(DOUBLE)).text).toBe(upTo(3));
     expect((await after(PRESS)).options).toHaveLength(2);
+  });
+
+  test.each([
+    ["on an older message", [DOUBLE, DOUBLE, PRESS], 2],
+    ["back at the newest", [DOUBLE, PRESS], 3],
+    ["by swipe", [swipe(1)], 2],
+  ])("a question that arrives while the person reads %s is answered only after a press opened its options", async (_where, gestures, shown) => {
+    const { sent, after, ask } = await open();
+    for (const gesture of gestures) await after(gesture);
+    const { text } = await ask(["화요일", "목요일"]);
+    await after(LIST);
+    expect(sent).toEqual([]);
+    expect(text.startsWith(upTo(shown))).toBe(true);
+    expect((await after(PRESS)).options).toEqual(["화요일", "목요일"]);
+    expect(sent).toEqual([]);
+    await after(LIST);
+    expect(sent).toEqual(["화요일"]);
   });
 
   test("every option can be sent with the highlight left on the first row, and the row pressed is the option sent", async () => {

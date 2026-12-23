@@ -12,7 +12,7 @@ export interface LensBridge {
   onEvenHubEvent(callback: (event: EvenHubEvent) => void): () => void;
 }
 export interface Page { readonly text: string; readonly options: readonly string[] | null; }
-export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; /** The option drawn on the list's first row. */ readonly first?: number; }
+export interface View { readonly conversation: Conversation | null; readonly status: string | null; readonly end: number | null; readonly options: boolean; /** The option drawn on the list's first row; -1 until its question's options were first shown. */ readonly first?: number; }
 
 const WIDTH = 576, HEIGHT = 288, TEXT_HEIGHT = 144, ROWS = Math.floor(HEIGHT / ROW_HEIGHT), QUESTION_ROWS = Math.floor(TEXT_HEIGHT / ROW_HEIGHT);
 
@@ -86,7 +86,7 @@ export class Lens {
     if (sent && !sent.unmet && sent.id !== conversation.question?.id) sent.status = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
     // Without the ended to-dos the rest is still shown, under the reason the failed read left.
-    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { options: true, first: 0 } : {}) });
+    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { first: this.view.options ? 0 : -1 } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
@@ -121,12 +121,14 @@ export class Lens {
     }
     if (this.sent?.unmet && this.sent.status) this.set({ status: (this.sent.status = null) });
     const end = Math.min(this.view.end ?? last, last);
-    if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) this.set({ end: Math.max(0, end - 1) });
+    // Whoever moves through the conversation stays in it when a question arrives: a press meant to read on must not answer it (lina#82).
+    const read = (to: number | null) => this.set({ options: false, end: to });
+    if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) read(Math.max(0, end - 1));
     // The maker's documents disagree on whether text reports a swipe, so a double press and a press reach all a swipe does (lina#82).
-    else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ end: end > 0 ? end - 1 : null });
+    else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) read(end > 0 ? end - 1 : null);
     // The list's highlight moves by swipe alone and cannot be set: each return puts the next option on the first row.
     else if (touch.type === OsEventTypeList.CLICK_EVENT && question) this.set({ options: true, end: null, first: ((this.view.first ?? 0) + 1) % question.options.length });
-    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) this.set({ end: end + 1 >= last ? null : end + 1 });
+    else if (touch.type === OsEventTypeList.SCROLL_BOTTOM_EVENT || touch.type === OsEventTypeList.CLICK_EVENT) read(end + 1 >= last ? null : end + 1);
   }
 
   private async answer(id: string, option: string | undefined): Promise<void> {
