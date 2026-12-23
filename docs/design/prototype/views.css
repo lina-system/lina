@@ -71,7 +71,7 @@ header.view-bar {
 }
 .view-title {
   letter-spacing: var(--ls-title);
-  font-weight: var(--w-strong);
+  font-weight: var(--w-title);
 }
 .view-part {
   display: grid;
@@ -84,11 +84,12 @@ header.view-bar {
   min-height: 44px;
   margin: 0;
   font-size: var(--t-body);
-  font-weight: var(--w-strong);
+  font-weight: var(--w-title);
 }
 .view-label > span {
   color: var(--accent);
   font-size: var(--t-label);
+  font-weight: var(--w-strong);
 }
 .view-input {
   display: flex;
@@ -151,11 +152,12 @@ header.view-bar {
   border-radius: 0;
   background: none;
   color: var(--label-2);
+  font-weight: var(--w-row);
 }
 .view .view-filter button[aria-pressed='true'] {
   border-color: var(--accent);
   color: var(--accent);
-  font-weight: var(--w-strong);
+  font-weight: var(--w-title);
 }
 .view-count {
   padding: 2px 6px;
@@ -178,7 +180,7 @@ header.view-bar {
   margin: 0;
   font-size: var(--t-title);
   line-height: var(--lh-title);
-  font-weight: var(--w-strong);
+  font-weight: var(--w-title);
 }
 .view-empty-mark,
 .view-player-mark {
@@ -262,6 +264,7 @@ header.view-bar {
   height: 32px;
   padding: 0 16px;
   color: var(--label-2);
+  font-weight: var(--w-row);
 }
 .view .view-tab[aria-selected='true'] {
   background: var(--tab-current);
@@ -302,6 +305,9 @@ header.view-bar {
 }
 .view .view-take[aria-current] {
   background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+.view-take .view-take-name > span {
+  font-weight: var(--w-row);
 }
 .view-take[aria-current] :is(.view-take-mark, .view-take-name > span) {
   color: var(--accent);
@@ -463,6 +469,7 @@ header.view-bar {
   background: var(--raised);
   box-shadow: var(--lift);
   font-size: var(--t-sub);
+  font-weight: var(--w-row);
 }
 .view .view-chip[aria-pressed='true'] {
   border-color: transparent;

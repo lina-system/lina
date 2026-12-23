@@ -134,7 +134,7 @@ For the independent [exit review](#m4-exit-review), record the first choice, ste
 
 Edit [tokens.json](tokens.json) for shared values. Run `npm run tokens` in `apps/`. The [generator](../../apps/scripts/design-tokens.mjs) maps JSON roles into the [app stylesheet](../../apps/web/src/design/tokens.css) and writes an identical [prototype stylesheet](prototype/tokens.css). The prototype uses `layoutTrial.nav-width` through `--nav-width`. Existing app screens retain their current widths until each screen moves. The app stylesheet owns dark colors. The shared type tokens define the Korean and Latin font stack.
 
-The app serves Pretendard Variable 1.3.9 from its own origin. It loads only the subsets used on the page and caches them for offline use. Use 400 for regular text, 500 for the rows of the goal list, 600 for emphasis and headings, and 700 for the title in a pane's header. Numbers use tabular figures. At 900 CSS px or less the phone scale applies.
+The app serves Pretendard Variable 1.3.9 from its own origin. It loads only the subsets used on the page and caches them for offline use. Use 400 for regular text, 500 for the rows of the goal list and the unselected choices of a Desk tool, 600 for emphasis and headings, and 700 for the title in a pane's header and a Desk tool's headings. Numbers use tabular figures. At 900 CSS px or less the phone scale applies.
 
 | Role | Desktop size / line height (px) | Phone size / line height (px) | Letter spacing |
 | --- | --- | --- | --- |
