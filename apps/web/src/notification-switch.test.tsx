@@ -104,6 +104,31 @@ test("a refusal that a change made elsewhere overtakes is still said once", asyn
   expect(edits.error("notifications")).toBeUndefined();
 });
 
+test("a refusal is also said when the change made elsewhere is first read after it", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note }, () => {});
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => { source.settingsWrittenElsewhere(); return { ok: false, status: 503, detail: "refused" }; });
+  edits.change("notifications", { notifications: { enabled: false } });
+  await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
+});
+
+test("a choice that was saved without an answer is not called unsent", async () => {
+  const source = new SyntheticSource(), send = source.patchSettings.bind(source), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let ended = 0;
+  const edits = new SettingsEdits(view.store, { note }, () => { ended += 1; }), before = edits.view!.revision.id;
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => {
+    await send(...args);
+    await waitFor(() => expect(edits.view!.revision.id).not.toBe(before));
+    return { ok: false, status: 0, detail: null };
+  });
+  edits.change("notifications", { notifications: { enabled: false } });
+  // One notice when the choice is made, one when its save has ended and the settings are read again.
+  await waitFor(() => expect(ended).toBe(2));
+  expect([edits.settings().notifications?.enabled, edits.error("notifications"), note.mock.calls]).toEqual([false, undefined, []]);
+});
+
 test("the keyboard returns to the switch when the setting is read again without a press on the retry", async () => {
   const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));

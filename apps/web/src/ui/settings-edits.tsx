@@ -80,9 +80,9 @@ export class SettingsEdits {
     else if (result.status === 412) await this.stale();
     else {
       const text = settingsError(result);
-      // A newer state read meanwhile already hides the reason, so it is said once instead.
-      if (this.view?.revision.id !== revision) this.actions.note(text);
       this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
+      // A newer state already hides the reason, so it is said once instead. Without an answer the save may have landed.
+      if (result.status !== 0 && this.view && this.view.revision.id !== revision) this.actions.note(text);
     }
   }
 
