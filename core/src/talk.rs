@@ -122,6 +122,7 @@ const LOCK_CONVERSATION: &str =
 const QUEUE_TURN: &str =
     "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
      VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
+/// `world.bond_without_quotes` in the store takes this line off a message, so a new form or label has to be known there.
 pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
