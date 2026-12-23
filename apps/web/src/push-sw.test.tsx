@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult } from "../../client/src/api/client";
+import type { PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult, Routes } from "../../client/src/api/client";
 import { App } from "./app";
 import { BOARD_BASE } from "../../client/src/api/client";
 import type { WriteResult } from "../../client/src/data/source";
@@ -417,14 +417,15 @@ describe("push notifications and bell notices", () => {
     expect(noticeLines(view)).toHaveLength(50);
   });
 
-  /** Holds the reads of older pages until the gate opens, or fails them while `failing`. */
+  /** Holds the reads of older pages until the gate opens; one that set out while `failing` fails. */
   const olderPages = (source: SyntheticSource) => {
     const read = source.read.bind(source), older = { failing: false, reads: 0, gate: null as ReturnType<typeof openGate> | null };
     source.read = (async (name, id) => {
       if (name !== "notices" || !id) return read(name, id);
+      const fails = older.failing;
       older.reads += 1;
       await older.gate?.promise;
-      return older.failing ? { kind: "failed", offline: false, at: 0 } : read(name, id);
+      return fails ? { kind: "failed", offline: false, at: 0 } : read(name, id);
     }) as typeof source.read;
     return older;
   };
@@ -552,6 +553,91 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(view.getByTestId("notices-mark-all"));
     await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}0`));
     expect(view.getByTestId("notices-older-retry")).toBeTruthy();
+    expect(view.queryByTestId("notice-none")).toBeNull();
+  });
+
+  for (const [name, laterId, earlierId] of [["lower", "50", "99"], ["higher", "99", "50"]] as const) {
+    test(`mark all covers two notices of one second, the later one with the ${name} id`, async () => {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), later = arrival(laterId), earlier = { ...arrival(earlierId), at: later.at };
+      source.scene.notices.forEach((n) => { n.read = true; });
+      // The core lists and marks by its exact time and serves whole seconds.
+      const exact = (n: { id: string; at: number }) => n.at + (n.id === later.id ? 0.4 : n.id === earlier.id ? 0.1 : 0);
+      source.read = (async (name, id) => {
+        const result = await read(name, id);
+        if (name === "notices" && result.kind === "data") (result.data as Routes["notices"]).notices.sort((a, b) => exact(b) - exact(a));
+        return result;
+      }) as typeof source.read;
+      const marked = vi.spyOn(source, "markNoticesRead").mockImplementation(async (through) => {
+        const cursor = source.scene.notices.find((n) => n.id === through)!;
+        for (const n of source.scene.notices) if (exact(n) <= exact(cursor)) n.read = true;
+        return { ok: true, data: { unread: source.scene.notices.filter((n) => !n.read).length } };
+      });
+      const view = await openList(source);
+      act(() => { source.noticeArrives(earlier); source.noticeArrives(later); });
+      await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}2`));
+      marked.mockClear();
+      fireEvent.click(view.getByTestId("notices-mark-all"));
+      await act(async () => { await marked.mock.results[0].value; });
+      expect([source.scene.notices.filter((n) => !n.read).length, unreadTab(view).textContent]).toEqual([0, `${W.noticesUnread}0`]);
+      expect(view.queryByTestId("notices-mark-all")).toBeNull();
+    });
+  }
+
+  /** `count` notices that arrive between two reads of the list. */
+  const burst = (source: SyntheticSource, count: number) => {
+    const at = source.scene.notices[0].at;
+    source.scene.notices.unshift(...Array.from({ length: count - 1 }, (_, i) => ({ ...arrival("00"), id: `7f1d2c3a-0000-4000-8000-${String(900 - i).padStart(12, "0")}`, at: at + count - 1 - i, read: false })));
+    source.noticeArrives({ ...arrival("00"), id: "7f1d2c3a-0000-4000-8000-000000000999", at: at + count });
+  };
+
+  for (const length of [4, 150]) {
+    test(`120 notices arrive at once over ${length} read ones: no tab counts while some are on no page the list holds`, async () => {
+      const source = longList(length, length), view = await openList(source), all = () => view.getByTestId("notice-tab-all").textContent;
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(Math.min(length, 100)));
+      if (length > 100) fireEvent.scroll(view.getByTestId("notices"));
+      await waitFor(() => expect(all()).toBe(`${W.noticesAll}${length}`));
+      act(() => burst(source, 120));
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(length + 100));
+      const older = vi.spyOn(source, "read");
+      fireEvent.scroll(view.getByTestId("notices"));
+      if (length < 100) await waitFor(() => expect(older).toHaveBeenCalled());
+      await act(async () => view.store.refresh());
+      expect([all(), unreadTab(view).textContent]).toEqual([W.noticesAll, W.noticesUnread]);
+    });
+  }
+
+  test("a list opened again while its marking is unanswered shows no unread count that leaves out what arrived meanwhile", async () => {
+    const source = longList(), gate = openGate(), send = source.markNoticesRead.bind(source);
+    const marked = vi.spyOn(source, "markNoticesRead").mockImplementation(async (through) => { await gate.promise; return send(through); });
+    const view = await openList(source);
+    await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}150`));
+    act(() => burst(source, 5));
+    await waitFor(() => expect(view.store.get("notices")!.unread).toBe(155));
+    reopen(view);
+    expect(unreadTab(view).textContent).toBe(W.noticesUnread);
+    gate.open();
+    await act(async () => { await marked.mock.results[0].value; });
+  });
+
+  test("mark all clears a row that an arrival pushed off the first page", async () => {
+    const source = longList(0, 120), marked = vi.spyOn(source, "markNoticesRead").mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    const view = await openList(source);
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    act(() => source.noticeArrives(arrival("c5")));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(101));
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await act(async () => { await marked.mock.results[1].value; });
+    await act(async () => view.store.refresh());
+    expect([unreadTab(view).textContent, view.container.querySelectorAll(".notice-item.is-unread").length]).toEqual([`${W.noticesUnread}0`, 0]);
+    expect(view.queryByTestId("notices-mark-all")).toBeNull();
+  });
+
+  test("a list read as empty whose refresh fails says only that, with its retry", async () => {
+    const source = longList(0, 0), read = source.read.bind(source), view = await openList(source);
+    expect((await view.findByTestId("notice-none")).textContent).toBe(W.empty);
+    source.read = ((name, id) => (name === "notices" ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
+    await act(async () => view.store.invalidate([["notices"]]));
+    expect(view.getByTestId("notices-retry")).toBeTruthy();
     expect(view.queryByTestId("notice-none")).toBeNull();
   });
 
