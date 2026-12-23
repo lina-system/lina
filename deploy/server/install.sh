@@ -271,8 +271,6 @@ EOF
     mark swap
     # All of it is on the disk before the first program is replaced.
     sync -f "$folder"
-    # `storage backup` keeps dumps 30 days, so that what was forgotten leaves them too; it sees only its own folder.
-    find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30 -exec rm -rf {} +
 }
 
 # A file is replaced in one rename, so lina-core and install.sh are never missing.
@@ -604,6 +602,17 @@ step_answer() {
     changed+=("first answer")
 }
 
+# `storage backup` keeps dumps 30 days, so that what was forgotten leaves them too; it sees only its own folder. This is
+# the last step because, until an upgrade finishes, an older backup may hold the last release that worked.
+step_old_backups() {
+    local old
+    [[ $step == set-up ]] || return 0
+    old=$(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' ! -path "$folder" -mtime +30)
+    [[ -n $old ]] || return 0
+    xargs -d '\n' rm -rf <<<"$old"
+    acted "old backups" "removed those of upgrades more than 30 days ago"
+}
+
 linger_hint=0
 setup() {
     setting_up=1
@@ -617,6 +626,7 @@ setup() {
     step_agent
     step_service
     step_answer
+    step_old_backups
 
     echo
     if ((${#changed[@]})); then

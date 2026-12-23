@@ -12,8 +12,9 @@
 #     with what was said before the upgrade and without the later write;
 #   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
 #     command each of the two runs printed gives back the whole previous release with its data;
-#   - upgrades with a migration that fails, and asserts that a second failing run and the run that then finishes both
-#     print that same backup and restore command again.
+#   - upgrades with a migration that fails, and asserts that a second failing run prints that same backup and restore
+#     command again, that a later release's failing upgrade keeps that backup however old it is, and that the run which
+#     then finishes prints the later one's again and removes the old one.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -213,12 +214,26 @@ if install_from "$candidate" >"$tmp/migrate-again.out" 2>&1; then
     fail "the second run went on after a failed migration"
 fi
 again "$tmp/migrate-again.out" "a second failing run"
+
+# The same programs under a later version are a later release. The backup of the last release that worked is 31 days old.
+worked=$(dirname "$(printed Backup "$tmp/migrate.out")")
+touch -d '31 days ago' "$worked"
+mkdir "$tmp/later"
+archive=("$candidate"/lina-server-*.tar.gz)
+cp "${archive[0]}" "$tmp/later/lina-server-99.0.0-linux-${archive[0]##*-linux-}"
+(cd "$tmp/later" && sha256sum -- *.tar.gz >SHA256SUMS)
+if install_from "$tmp/later" >"$tmp/later.out" 2>&1; then
+    fail "the later release's upgrade went on after a failed migration"
+fi
+[[ -s $worked/restore.sh && -s $(printed Backup "$tmp/migrate.out")/db.dump ]] || fail "a later upgrade that did not finish removed the backup of the last release that worked"
+way_back=$(printed Backup "$tmp/later.out")$'\n'$(printed "Restore it" "$tmp/later.out")
 db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 install_from "$candidate" >"$tmp/finished.out" 2>&1 || fail "the run after the failed migration was fixed failed"
 again "$tmp/finished.out" "the run that finishes"
 heard || fail "the finished upgrade lost what was said"
+[[ ! -e $worked ]] || fail "the finished upgrade kept a backup of more than 30 days ago"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"
-[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 4 ]] || fail "the four upgrades did not keep one backup each"
+[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 4 ]] || fail "the upgrades did not keep one backup each"
 expect "runs after a failed migration print its backup and restore command until the upgrade finishes"
 echo "check_upgrade: passed from $old_version to $new_version"
