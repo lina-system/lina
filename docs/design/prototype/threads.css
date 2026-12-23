@@ -772,6 +772,7 @@ body:has(#goal-board) .workspace > header {
   text-overflow: ellipsis;
 }
 #goal-board .g-item.g-open .g-row {
+  background: none;
   color: var(--flat-ink);
 }
 #goal-board .g-item.g-open .g-icon {
