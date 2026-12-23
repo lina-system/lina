@@ -234,7 +234,7 @@ Each request that goes out leaves one row in `public.model_calls` with its purpo
 
 A replaced line opens with its own text, date and sources. `replaced_by` names its immediate successor. `open` follows up to 64 corrections. When the last line is current, `current` names it and `now` gives its text (at most 2,000 characters, then `now_next` is the position to read on from in `current`), which is left out when the line is `external`. Otherwise `current` is null, and `last` with `last_state` name the last line reached (`ended`, `contested`, or `replaced` when the next one is missing, not readable, or past the limit). No earlier value takes its place. Forgetting the `current` line also removes `now` from earlier results.
 
-Every `open` result stays within 24 KiB. Titles and origins are cut at 1,000 characters and end in `...`. A source list stops at 4 KiB, and `sources_omitted` counts the rest. The text takes what is left, and `next` is always past the requested position. An item whose references alone fill the limit is refused.
+Every `open` result stays within 24 KiB. Titles and origins are cut at 1,000 characters and end in `...`. A source list stops at 4 KiB, and `sources_omitted` counts the rest. The text takes what is left, and `next` is always past the requested position. A cut moves back to before a secret that it would split, so the secret is masked whole on the next page. An item whose references alone fill the limit is refused.
 
 ## Search
 

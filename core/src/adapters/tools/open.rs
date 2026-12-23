@@ -13,6 +13,7 @@ use crate::goals::{self, RunId};
 use crate::memory::learn::findings;
 use crate::memory::reads;
 use crate::memory::trust;
+use crate::permissions::redact::{stored, stored_json};
 use crate::quoted::{self, Quoted};
 use crate::store::{AgentId, Store};
 
@@ -20,6 +21,12 @@ use crate::store::{AgentId, Store};
 /// 24 KiB `tools.artifactSpillThreshold` (and `RESULT_MAX`) so multi-byte, escaped, or quoted pages stay intact pageable JSON.
 const PAGE_CHARS: i32 = 8_000;
 const OPEN_MAX_BYTES: usize = 24 * 1024;
+/// Text on each side of a cut that is looked at so the cut does not split a secret: more than a 4096-bit RSA key block.
+const MASK_CHARS: i32 = 4_000;
+const READ_CHARS: i32 = PAGE_CHARS + MASK_CHARS;
+/// Characters of the line that holds today shown beside a replaced one: enough for any remembered fact, and small enough
+/// to leave the page to the replaced line's own text. The rest is behind that line's own ref.
+const NOW_CHARS: usize = 2_000;
 /// What a page holds beside its text is bounded too, so that every page has room for text.
 const LABEL_CHARS: usize = 1_000;
 const REFS_BYTES: usize = 4 * 1024;
@@ -256,7 +263,7 @@ pub(super) async fn open(
             let body = item.body_text();
             let total_chars = body.chars().count();
             let start = (at as usize).min(total_chars);
-            let full_slice: String = body.chars().skip(start).take(PAGE_CHARS as usize).collect();
+            let full_slice: String = body.chars().skip(start).take(READ_CHARS as usize).collect();
             let build = |slice: &str| {
                 let end = start + slice.chars().count();
                 let next = (end < total_chars).then_some(end);
@@ -281,7 +288,7 @@ pub(super) async fn open(
                 if omitted > 0 {
                     answer["sources_omitted"] = json!(omitted);
                 }
-                crate::permissions::redact::stored_json(&answer)
+                stored_json(&answer)
             };
             let (masked, ()) = paged(&full_slice, |slice| (build(slice), ()))?;
             Ok(masked)
@@ -310,19 +317,19 @@ pub(super) async fn open(
         let reference = resolved.as_deref().unwrap_or(reference);
         let row = match target {
             Target::Message(uid) => {
-                crate::talk::queries::open_message_row(tx, uid, at, PAGE_CHARS).await?
+                crate::talk::queries::open_message_row(tx, uid, at, READ_CHARS).await?
             }
-            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Channel(id) => tx.query_opt(CHANNEL, &[&id, &at, &READ_CHARS]).await?,
             Target::Summary(id) => {
-                tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &PAGE_CHARS])
+                tx.query_opt(&crate::memory::summaries::open(), &[&id, &at, &READ_CHARS])
                     .await?
             }
-            Target::Line(id) => crate::memory::lines::open(tx, id, at, PAGE_CHARS).await?,
-            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &PAGE_CHARS]).await?,
-            Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &PAGE_CHARS]).await?,
-            Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &PAGE_CHARS]).await?,
+            Target::Line(id) => crate::memory::lines::open(tx, id, at, READ_CHARS).await?,
+            Target::Span(id) => tx.query_opt(SPAN, &[&id, &at, &READ_CHARS]).await?,
+            Target::Page(slug) => tx.query_opt(PAGE, &[&slug, &at, &READ_CHARS]).await?,
+            Target::Goal(id) => tx.query_opt(GOAL, &[&id, &at, &READ_CHARS]).await?,
+            Target::Todo(id) => tx.query_opt(TODO, &[&id, &at, &READ_CHARS]).await?,
+            Target::Decision(id) => tx.query_opt(DECISION, &[&id, &at, &READ_CHARS]).await?,
             Target::Title(_) | Target::File(..) | Target::Finding(..) => unreachable!("resolved or answered above"),
         }
         .ok_or_else(|| err(format!("{reference} is not readable.")))?;
@@ -348,7 +355,8 @@ pub(super) async fn open(
                 let mut sources =
                     crate::talk::queries::message_refs_by_ids(tx, &message_ids).await?;
                 sources.extend(row.get::<_, Vec<String>>(5));
-                Some((refs(sources), verdict))
+                let now = row.get::<_, Option<&str>>("last_text").map(now);
+                Some((refs(sources), verdict, now))
             }
             _ => None,
         };
@@ -373,8 +381,8 @@ pub(super) async fn open(
                 Target::Channel(_) => json!({"ref": reference, "kind": "chan", "date": row.get::<_, String>(0), "grade": "external", "text": slice, "next": next}),
                 Target::Summary(_) => json!({"ref": reference, "kind": "sum", "depth": row.get::<_, i32>(0), "date": row.get::<_, String>(1), "grade": row.get::<_, String>(2), "text": slice, "next": next}),
                 Target::Line(_) => {
-                    let (sources, verdict) = line_meta.as_ref().expect("line meta loaded");
-                    line_open(reference, &row, slice, next, sources, verdict.as_ref())
+                    let (sources, verdict, now) = line_meta.as_ref().expect("line meta loaded");
+                    line_open(reference, &row, slice, next, sources, verdict.as_ref(), now.as_ref())
                 }
                 Target::Span(_) => json!({"ref": reference, "kind": "span", "date": row.get::<_, String>(0), "grade": row.get::<_, String>(1), "text": slice, "next": next}),
                 Target::Page(_) => {
@@ -416,7 +424,7 @@ pub(super) async fn open(
                 answer["external"] = json!(quoted::block(&q));
                 answer.as_object_mut().expect("an answer is an object").remove("text");
             }
-            (crate::permissions::redact::stored_json(&answer), page_bound)
+            (stored_json(&answer), page_bound)
         };
         let (masked, page_bound) = paged(&full_text, build)?;
         if let (
@@ -474,7 +482,7 @@ fn masked_page_bounds(
     for &off in raw_entry_starts {
         let next_byte = byte_at(off);
         if next_byte > prev_byte {
-            let piece = crate::permissions::redact::stored(&raw[prev_byte..next_byte]);
+            let piece = stored(&raw[prev_byte..next_byte]);
             rebuilt_chars += piece.chars().count() as i32;
             rebuilt.push_str(&piece);
             prev_byte = next_byte;
@@ -482,7 +490,7 @@ fn masked_page_bounds(
         mapped.push(rebuilt_chars);
     }
     if prev_byte < raw.len() {
-        rebuilt.push_str(&crate::permissions::redact::stored(&raw[prev_byte..]));
+        rebuilt.push_str(&stored(&raw[prev_byte..]));
     }
     if rebuilt == delivered {
         mapped.retain(|&off| off >= compiled_chars);
@@ -496,8 +504,8 @@ fn masked_page_bounds(
             continue;
         }
         let split = byte_at(off);
-        let masked_prefix = crate::permissions::redact::stored(&raw[..split]);
-        let masked_rest = crate::permissions::redact::stored(&raw[split..]);
+        let masked_prefix = stored(&raw[..split]);
+        let masked_rest = stored(&raw[split..]);
         if delivered.len() == masked_prefix.len() + masked_rest.len()
             && delivered.starts_with(&masked_prefix)
             && delivered.ends_with(&masked_rest)
@@ -522,8 +530,8 @@ fn masked_compiled_chars(raw: &str, raw_compiled: i32, delivered: &str) -> i32 {
     if raw_rest.is_empty() {
         return delivered.chars().count() as i32;
     }
-    let masked_prefix = crate::permissions::redact::stored(raw_prefix);
-    let masked_rest = crate::permissions::redact::stored(raw_rest);
+    let masked_prefix = stored(raw_prefix);
+    let masked_rest = stored(raw_rest);
     if delivered.len() == masked_prefix.len() + masked_rest.len()
         && delivered.starts_with(&masked_prefix)
         && delivered.ends_with(&masked_rest)
@@ -569,7 +577,7 @@ async fn file(
     let text: String = whole
         .chars()
         .skip(at as usize)
-        .take(PAGE_CHARS as usize)
+        .take(READ_CHARS as usize)
         .collect();
     let total = whole.chars().count();
     let build = |slice: &str| {
@@ -580,30 +588,79 @@ async fn file(
     paged(&text, |slice| (build(slice), ())).map(|(answer, ())| answer)
 }
 
-/// The answer with as much of `text` as stays intact pageable JSON under both `RESULT_MAX` and the runtime spill
-/// threshold. A text of which not one character fits is refused: a page whose `next` is its own start never ends.
+/// The answer with as much of `text` as makes a page: at most `PAGE_CHARS`, intact pageable JSON under both `RESULT_MAX`
+/// and the runtime spill threshold, and no secret split at its end. `text` reads on past the page to show such a secret.
+/// A text of which not one character fits is refused: a page whose `next` is its own start never ends.
 fn paged<T>(text: &str, build: impl Fn(&str) -> (Value, T)) -> Result<(Value, T), Value> {
     let max_bytes = super::RESULT_MAX.min(OPEN_MAX_BYTES);
-    let fits = |answer: &Value| serde_json::to_string(answer).is_ok_and(|s| s.len() <= max_bytes);
-    let whole = build(text);
-    if fits(&whole.0) {
-        return Ok(whole);
+    let fits = |end: &usize| {
+        serde_json::to_string(&build(&text[..*end]).0).is_ok_and(|s| s.len() <= max_bytes)
+    };
+    let starts = text.char_indices().map(|(i, _)| i).skip(1);
+    let ends: Vec<usize> = starts
+        .chain([text.len()])
+        .take(PAGE_CHARS as usize)
+        .collect();
+    let end = match ends.last().filter(|end| fits(end)) {
+        Some(&end) => end,
+        None => match ends.partition_point(fits) {
+            0 => {
+                return Err(err(
+                    "What belongs to this item beside its text already fills a whole answer, so open cannot show it.",
+                ));
+            }
+            n => ends[n - 1],
+        },
+    };
+    Ok(build(match clean_cut(text, end) {
+        0 => &text[..end],
+        cut => &text[..cut],
+    }))
+}
+
+/// The last place up to `end` that splits no secret: both parts, masked alone, read as the masked whole does.
+/// 0 when the text before `end` has no such place within `MASK_CHARS`.
+fn clean_cut(text: &str, end: usize) -> usize {
+    if end == text.len() {
+        return end;
     }
-    let cuts: Vec<usize> = text.char_indices().skip(1).map(|(i, _)| i).collect();
-    match cuts.partition_point(|&cut| fits(&build(&text[..cut]).0)) {
-        0 => Err(err(
-            "What belongs to this item beside its text already fills a whole answer, so open cannot show it.",
-        )),
-        n => Ok(build(&text[..cuts[n - 1]])),
+    let whole = stored(text);
+    let clean = |cut: &usize| {
+        whole
+            .strip_suffix(stored(&text[*cut..]).as_str())
+            .is_some_and(|head| head == stored(&text[..*cut]))
+    };
+    // A place inside a word is passed over unless it is `end`: a long key would otherwise be masked once per character.
+    let in_word = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '-';
+    let earlier = text[..end].char_indices().rev().map(|(i, _)| i);
+    std::iter::once(end)
+        .chain(
+            earlier.filter(|&i| !(text[..i].ends_with(in_word) && text[i..].starts_with(in_word))),
+        )
+        .take_while(|cut| end - cut <= MASK_CHARS as usize)
+        .find(clean)
+        .unwrap_or(0)
+}
+
+/// The start of the line that holds today, and where that line reads on when this is not all of it.
+fn now(text: &str) -> (String, Option<usize>) {
+    match text.char_indices().nth(NOW_CHARS) {
+        Some((end, _)) => {
+            let shown = &text[..clean_cut(text, end)];
+            (shown.to_owned(), Some(shown.chars().count()))
+        }
+        None => (text.to_owned(), None),
     }
 }
 
-/// A title or an origin in at most `LABEL_CHARS` characters; "..." marks a cut one.
+/// A title or an origin in at most `LABEL_CHARS` characters; "..." marks a cut one. Masked first, so that the cut
+/// leaves no part of a secret.
 fn label(text: &str) -> String {
-    match text.char_indices().nth(LABEL_CHARS) {
-        Some((end, _)) => format!("{}...", &text[..end]),
-        None => text.to_owned(),
+    let mut text = stored(text);
+    if let Some((end, _)) = text.char_indices().nth(LABEL_CHARS) {
+        text.replace_range(end.., "...");
     }
+    text
 }
 
 /// The first refs that fit in `REFS_BYTES`, and how many are left out.
@@ -628,6 +685,7 @@ fn line_open(
     next: Option<i32>,
     (sources, omitted): &(Vec<String>, usize),
     verdict: Option<&trust::Verdict>,
+    now: Option<&(String, Option<usize>)>,
 ) -> Value {
     let state: String = row.get("state");
     let mut line = json!({
@@ -648,9 +706,11 @@ fn line_open(
                     (format!("line:{last}"), row.get::<_, String>("last_state"));
                 if last_state == "current" {
                     line["current"] = json!(last);
-                    if row.get::<_, String>("last_grade") != "external" {
-                        line["now"] = json!(row.get::<_, String>("last_text"));
-                        if let Some(next) = row.get::<_, Option<i32>>("last_next") {
+                    if let Some((now, next)) = now
+                        && row.get::<_, String>("last_grade") != "external"
+                    {
+                        line["now"] = json!(now);
+                        if let Some(next) = next {
                             line["now_next"] = json!(next);
                         }
                     }

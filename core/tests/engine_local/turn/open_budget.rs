@@ -18,8 +18,12 @@ async fn read_whole(c: &TurnCtx, name: &str, reference: &str, at: i64) -> (Value
         assert!(size <= LIMIT, "{name} at {at}: {size} bytes");
         assert!(page.get("error").is_none(), "{name} at {at}: {page}");
         match page["external"].as_str() {
-            // The block opens with its tag, its note and the item's label; the texts here are one line.
-            Some(block) => whole += block.lines().nth(3).unwrap().strip_prefix("> ").unwrap(),
+            // The block opens with its tag, its note and the item's label, and ends with its closing tag.
+            Some(block) => {
+                let quoted: Vec<&str> =
+                    block.lines().filter_map(|l| l.strip_prefix("> ")).collect();
+                whole += &quoted.join("\n");
+            }
             None => whole += page["text"].as_str().unwrap(),
         }
         let next = page["next"].as_i64();
@@ -58,13 +62,11 @@ async fn line(c: &TurnCtx, grade: &str, text: &str) -> i64 {
     .await
 }
 
-#[tokio::test]
-async fn a_long_current_value_leaves_room_for_the_replaced_line_and_can_be_read_on() {
-    let c = budget_ctx("open_budget_now").await;
-    let (old_text, new_text) = (long("나", "old"), long("🧵", "new"));
+/// A line and the one that replaces it.
+async fn replaced(c: &TurnCtx, old_text: &str, new_text: &str) -> (i64, i64) {
     let (old, new) = (
-        line(&c, "agent", &old_text).await,
-        line(&c, "agent", &new_text).await,
+        line(c, "agent", old_text).await,
+        line(c, "agent", new_text).await,
     );
     c.owner
         .execute(
@@ -73,6 +75,14 @@ async fn a_long_current_value_leaves_room_for_the_replaced_line_and_can_be_read_
         )
         .await
         .unwrap();
+    (old, new)
+}
+
+#[tokio::test]
+async fn a_long_current_value_leaves_room_for_the_replaced_line_and_can_be_read_on() {
+    let c = budget_ctx("open_budget_now").await;
+    let (old_text, new_text) = (long("나", "old"), long("🧵", "new"));
+    let (old, new) = replaced(&c, &old_text, &new_text).await;
 
     let (first, whole) = read_whole(&c, "old", &format!("line:{old}"), 0).await;
     assert_eq!(whole, old_text);
@@ -170,4 +180,149 @@ async fn no_fixed_field_of_any_kind_stops_the_text() {
     let (first, whole) = read_whole(&c, "page", "page:depot", 0).await;
     assert!(whole.starts_with(&page), "the page lost text of its own");
     assert!(first["title"].as_str().unwrap().ends_with("..."));
+}
+
+#[tokio::test]
+async fn no_cut_splits_a_secret() {
+    let c = budget_ctx("open_budget_secret").await;
+    let body = "Zq7Xw9Lm";
+    let key = format!(" sk-proj-{}", body.repeat(6));
+    let block = [
+        "\n-----BEGIN ",
+        "PRIVATE KEY-----\n",
+        &format!("{}\n", body.repeat(8)).repeat(40),
+        "-----END ",
+        "PRIVATE KEY-----",
+    ]
+    .concat();
+    let (key_mask, block_mask) = (" «redacted:sk-…»", "\n[REDACTED PRIVATE KEY]".repeat(42));
+    let block_mask = block_mask.as_str();
+
+    // The first of each pair crosses the cut of `now`, the second the end of a page.
+    for (before, secret, mask) in [
+        (1_985, &key, key_mask),
+        (7_985, &key, key_mask),
+        (1_992, &key, key_mask),
+        (7_992, &key, key_mask),
+        (1_500, &block, block_mask),
+        (7_000, &block, block_mask),
+    ] {
+        let start = "a".repeat(before);
+        let (old, new) = replaced(&c, "short", &format!("{start}{secret}\nend")).await;
+        let masked = format!("{start}{mask}\nend");
+        let (_, whole) = read_whole(&c, &format!("whole-{new}"), &format!("line:{new}"), 0).await;
+        assert!(
+            whole == masked,
+            "{before} letters, pages: {}",
+            &whole[before..]
+        );
+
+        let (first, _) = read_whole(&c, &format!("old-{new}"), &format!("line:{old}"), 0).await;
+        let shown = first["now"].as_str().unwrap();
+        let from = first["now_next"].as_i64().unwrap();
+        let (_, rest) = read_whole(&c, &format!("rest-{new}"), &format!("line:{new}"), from).await;
+        let whole = format!("{shown}{rest}");
+        assert!(
+            whole == masked,
+            "{before} letters, now: {}",
+            &whole[before..]
+        );
+    }
+
+    let title = format!("{}{key}", "a".repeat(995));
+    c.owner
+        .execute(
+            "UPDATE memory.pages SET title = $1 WHERE slug = 'depot'",
+            &[&title],
+        )
+        .await
+        .unwrap();
+    let (page, whole) = read_whole(&c, "titled", "page:depot", 0).await;
+    assert_eq!(page["title"], format!("{} «red...", "a".repeat(995)));
+    assert!(
+        !whole.contains(body),
+        "a page of the brain page shows a key"
+    );
+}
+
+#[tokio::test]
+async fn a_finding_with_many_sources_reads_to_its_end() {
+    let c = budget_ctx("open_budget_finding").await;
+    let (_, one, two) =
+        super::learned_findings::seed_finding_with(&c, "seed", "Seed", "Seed summary.").await;
+    let summary = long("🧵", "summary");
+    let store = crate::Store::connect(&c.database.app_dsn(), 1)
+        .await
+        .unwrap();
+    let finding: Uuid = store
+        .scoped(&crate::AgentId::new("alpha"), async |tx| {
+            let spans: Vec<i64> = tx
+                .query_one(
+                    "SELECT array_agg(memory.add_span(s.source_id, a, b))
+                     FROM memory.spans AS s, generate_series(0, 19) AS a, generate_series(a + 1, 20) AS b
+                     WHERE s.span_id = ANY ($1)",
+                    &[&vec![one, two]],
+                )
+                .await?
+                .get(0);
+            let passages = json!([{"id": "summary", "field": "summary", "text": summary, "by": "review", "span_ids": spans}]);
+            Ok(tx
+                .query_one(
+                    "SELECT finding_id FROM memory.save_finding('many', NULL, 'Many', $1, NULL)",
+                    &[&passages],
+                )
+                .await?
+                .get(0))
+        })
+        .await
+        .unwrap();
+
+    let (first, whole) = read_whole(&c, "finding", &format!("finding:{finding}@v1"), 0).await;
+    assert_eq!(whole, format!("Title: Many\nSummary: {summary}"));
+    let listed = first["sources"].as_array().unwrap().len() as u64;
+    assert_eq!(listed + first["sources_omitted"].as_u64().unwrap(), 420);
+}
+
+#[tokio::test]
+async fn many_goals_with_one_title_are_listed_in_part_and_counted() {
+    let c = budget_ctx("open_budget_goals").await;
+    c.owner
+        .execute(
+            "WITH talked AS (
+                INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+                SELECT gen_random_uuid(), 'alpha', 'goal', 'Goal' FROM generate_series(1, 1500) RETURNING conversation_id
+             )
+             INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+             SELECT gen_random_uuid(), 'alpha', conversation_id, 'Same', 'Check' FROM talked",
+            &[],
+        )
+        .await
+        .unwrap();
+    let call = [("goals", "open", json!({"ref": "goal:Same"}))];
+    let answer = turn(&c.core, &c.stand_in, "alpha", "Read it.", &call)
+        .await
+        .remove(0);
+    let listed = answer["goals"].as_array().unwrap().len() as u64;
+    assert!(listed > 0);
+    assert_eq!(listed + answer["goals_omitted"].as_u64().unwrap(), 1_500);
+}
+
+#[tokio::test]
+async fn an_item_whose_ref_alone_fills_the_limit_is_refused() {
+    let c = budget_ctx("open_budget_refusal").await;
+    let uid = format!("alpha:{}", "x".repeat(30_000));
+    c.owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, role, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', 'alpha', 'user', 'agent', 'short note', 'x', now())",
+            &[&uid],
+        )
+        .await
+        .unwrap();
+    let call = [("refused", "open", json!({"ref": format!("msg:{uid}")}))];
+    let answer = turn(&c.core, &c.stand_in, "alpha", "Read it.", &call)
+        .await
+        .remove(0);
+    assert!(answer["error"].is_string(), "{answer}");
+    assert!(answer.get("next").is_none(), "{answer}");
 }
