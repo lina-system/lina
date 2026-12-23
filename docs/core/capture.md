@@ -4,7 +4,7 @@
 
 `capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and when an original goes.
 
-**Nothing of `capture` is built.** The core has no `capture` module, schema, API file or route, and no source writes to it. Every rule below is a requirement on the code that will be written. Only two parts describe running code: [What exists today](#what-exists-today), and the current script in [Edits the boundary check needs](#edits-the-boundary-check-needs).
+**Nothing of `capture` is built.** The core has an empty `capture` module as a placeholder, no schema, API file or route, and no source writes to it. Every rule below is a requirement on the code that will be written. Only two parts describe running code: [What exists today](#what-exists-today), and the check under [Calls between domains](#calls-between-domains).
 
 ## What `capture` owns
 
@@ -182,16 +182,7 @@ No other domain call to or from `capture` is allowed.
 - **Cards and questions.** `goals` owns them. `capture` reports its state, and the application layer opens a card through `goals` when the owner has to act.
 - **Shared platform.** Events, the usage ledger, the scheduler and `wire` stay platform modules. `capture` uses them and owns none of them.
 
-### Edits the boundary check needs
-
-`scripts/ci/check_domain_boundaries.py` skips the imports of a domain it does not know, and reads of that domain's tables. With the current script, a `core/src/capture` module could import any domain, and any module could read a `capture` table, without a finding. These edits belong to [#2039](https://github.com/lina-system/lina/issues/2039) and land before the first capture code ([#1966](https://github.com/lina-system/lina/issues/1966)).
-
-1. Add `"capture"` to `DOMAINS` in `scripts/ci/domain_sql.py`. The check then covers the imports of the module, the SQL that names the `capture` schema, and the functions and views defined in it.
-2. Add `"capture": {"memory", "permissions"}` to `ARROWS` in `scripts/ci/check_domain_boundaries.py`. Without this entry, step 1 stops the script with a `KeyError` as soon as the module imports another domain.
-3. Add `"capture"` to the `memory` entry of `ARROWS`.
-4. Cover both directions in `tests/ci/test_check_domain_boundaries.py`: the allowed calls pass, and a call from `capture` to `talk` or `goals`, a call from `talk` to `capture`, and a direct read of a `capture` table each fail.
-
-`.github/domain-boundary-allowlist.txt` needs no entry. New code starts without known crossings.
+`scripts/ci/check_domain_boundaries.py` enforces the table ([#2039](https://github.com/lina-system/lina/issues/2039)). It fails on any other import to or from `capture`, and on SQL in another domain that names the `capture` schema. `.github/domain-boundary-allowlist.txt` has no entry for `capture`.
 
 ## What exists today
 
