@@ -90,8 +90,10 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     const { id, approach, picture } = alternative;
     const result = summary(named('alternative', id));
     const { verdict, reason } = answersOf(named('alternative', id));
-    // The same movement for both inputs is the same approach in other colours. So is the same picture file.
-    const earlier = [{ id: 'original', key: 'original' }, ...compared.slice(0, i).map((other) => ({ id: other.id, key: named('alternative', other.id) }))];
+    // The same movement for both inputs is the same approach in other colours. So is the same picture file. A picture
+    // counts as movement only if it answers the hand, whichever of the two comes first.
+    const earlier = [{ id: 'original', key: 'original' }, ...compared.slice(0, i)
+      .filter((other) => !other.picture || answersOf(named('alternative', other.id)).verdict === 'met').map((other) => ({ id: other.id, key: named('alternative', other.id) }))];
     const twin = ((picture ? verdict === 'met' : reason !== 'missing-observation') && earlier.find(({ key }) => same(answersOf(key).paths, result.shown)))
       || (picture && compared.slice(0, i).find((other) => other.picture && bytes(other).equals(bytes(alternative))));
     const answers = verdict === 'met';

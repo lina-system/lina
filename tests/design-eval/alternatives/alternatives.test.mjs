@@ -122,6 +122,16 @@ test('two different pictures can end a request for inspiration, and each has to 
     writeFileSync(join(mockups.dir, 'artifacts', id, 'drawer.svg'), `<svg xmlns="http://www.w3.org/2000/svg" id="${id}"/>`);
   }
   assert.deepEqual((await checkStudy(mockups.file)).missing, []);
+
+  // The same recording once shown as a picture and once played, in either order.
+  const clip = { id: 'clip', approach: 'A film.', dir: 'artifacts/clip' };
+  for (const swap of [false, true]) {
+    const pair = [{ ...picture('shown'), picture: 'drawer.svg' }, clip];
+    const both = studyWith(comparing(swap ? pair.reverse() : pair));
+    cpSync(artifact('clip'), join(both.dir, 'artifacts/shown'), { recursive: true });
+    writeFileSync(join(both.dir, 'artifacts/shown/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    assert.deepEqual((await checkStudy(both.file)).missing, [], `swapped: ${swap}`);
+  }
   await assert.rejects(check(comparing([{ ...picture('still'), picture: undefined }])), /"still" has no artifact.mjs, and names no picture/);
 });
 
