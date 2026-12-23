@@ -2,7 +2,7 @@ use super::{MAKE, WRITE, db_init, line, owner, project, store};
 use lina_core::memory::milestones::{self, ClaimId, Correction, Due, Milestone};
 use uuid::Uuid;
 
-async fn wait_for_lock(c: &impl tokio_postgres::GenericClient, pid: i32) {
+pub(crate) async fn wait_for_lock(c: &impl tokio_postgres::GenericClient, pid: i32) {
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !c
             .query_one("SELECT pg_backend_pid()=ANY(pg_blocking_pids($1))", &[&pid])
@@ -40,10 +40,10 @@ async fn correction_waiting_for_a_line_allows_forget_to_clear_the_page_summary()
     let (summary, _) = tokio::join!(
         async {
             wait_for_lock(&c, pid).await;
-            // forget_line takes this lock after locking the line. Fail before a deadlock.
+            // A forget goes on from the line to its page, and may delete it. Fail before a deadlock.
             let result = c
                 .query_one(
-                    "SELECT FROM memory.pages WHERE page_id=$1 FOR NO KEY UPDATE NOWAIT",
+                    "SELECT FROM memory.pages WHERE page_id=$1 FOR UPDATE NOWAIT",
                     &[&page],
                 )
                 .await;
@@ -71,7 +71,8 @@ async fn the_last_of_two_concurrent_deletions_rechecks_evidence_after_locking() 
         assert!(!milestones::support(tx, ClaimId(claim), b, "duplicate").await?);
         Ok(())
     });
-    batch!(c, "BEGIN");
+    // At once instead of at commit, so that the other deletion meets this one's lock.
+    batch!(c, "BEGIN; SET CONSTRAINTS ALL IMMEDIATE");
     let delete = "DELETE FROM memory.lines WHERE line_id=$1";
     assert_eq!(ex!(c, delete, a), 1);
     assert_eq!(cnt!(c, "memory.claims"), 1);
@@ -91,6 +92,77 @@ async fn the_last_of_two_concurrent_deletions_rechecks_evidence_after_locking() 
         async { assert_eq!(ex!(other, delete, b), 1) }
     );
     assert_eq!(cnt!(c, "memory.claims"), 0);
+}
+
+#[tokio::test]
+async fn evidence_added_while_its_page_is_forgotten_does_not_block_the_forget() {
+    let db = db_init("milestone_support", &["a"]);
+    let c = owner(&db).await;
+    let other = owner(&db).await;
+    let page = project(&c, false).await;
+    let id: Uuid = q1!(c, MAKE, page, "Original", "demo");
+    let (first, second) = (line(&c, "*").await, line(&c, "*").await);
+    let claim: Uuid = q1!(c, WRITE, id, "2026-03-06", first, "first");
+    let pid: i32 = q1!(other, "SELECT pg_backend_pid()");
+    batch!(c, "BEGIN");
+    ex!(c, "DELETE FROM memory.pages WHERE page_id=$1", page);
+    let ((), supported) = tokio::join!(
+        async {
+            wait_for_lock(&c, pid).await;
+            batch!(c, "COMMIT");
+        },
+        async {
+            let supported: bool = q1!(
+                other,
+                "SELECT memory.support_claim($1,$2,'independent')",
+                claim,
+                second
+            );
+            supported
+        }
+    );
+    assert!(!supported);
+    assert_eq!(cnt!(c, "memory.claims"), 0);
+}
+
+#[tokio::test]
+async fn evidence_added_while_its_line_is_forgotten_leaves_the_page_free() {
+    let db = db_init("milestone_support_line", &["a"]);
+    let c = owner(&db).await;
+    let other = owner(&db).await;
+    let page = project(&c, false).await;
+    let id: Uuid = q1!(c, MAKE, page, "Original", "demo");
+    let (first, second) = (line(&c, "*").await, line(&c, "*").await);
+    let claim: Uuid = q1!(c, WRITE, id, "2026-03-06", first, "first");
+    let pid: i32 = q1!(other, "SELECT pg_backend_pid()");
+    batch!(c, "BEGIN");
+    ex!(c, "DELETE FROM memory.lines WHERE line_id=$1", second);
+    let (page_lock, supported) = tokio::join!(
+        async {
+            wait_for_lock(&c, pid).await;
+            // A forget goes on to the page. Fail before a deadlock.
+            let result = c
+                .query_one(
+                    "SELECT FROM memory.pages WHERE page_id=$1 FOR UPDATE NOWAIT",
+                    &[&page],
+                )
+                .await;
+            let end = if result.is_ok() { "COMMIT" } else { "ROLLBACK" };
+            batch!(c, end);
+            result
+        },
+        async {
+            let supported: bool = q1!(
+                other,
+                "SELECT memory.support_claim($1,$2,'independent')",
+                claim,
+                second
+            );
+            supported
+        }
+    );
+    page_lock.unwrap();
+    assert!(!supported);
 }
 
 #[tokio::test]

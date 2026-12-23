@@ -1993,6 +1993,62 @@ async fn the_goals_request_ledger_migration_backfills_end_reasons_and_last_repor
 }
 
 #[tokio::test]
+async fn the_correction_uses_migration_links_existing_deadlines_in_one_event() {
+    let (store, c) = store_below(&number_of("_correction_uses.sql")).await;
+    let [conv, goal, task, reminder, fresh] = [(); 5].map(|()| Uuid::new_v4());
+    batch! { c, &format!("
+        INSERT INTO world.agents (agent_id, model, display_name) VALUES ('alpha', 'test-model', 'Alpha');
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ('{conv}', 'alpha', 'goal', 'You are alpha.');
+        INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+            VALUES ('{goal}', 'alpha', '{conv}', 'Album launch', 'Ship it', 'open');
+        INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+            VALUES ('{task}', '{goal}', 1, 'Prepare master', 'Master ready', 'other', 'Do it'),
+                   ('{fresh}', '{goal}', 2, 'Prepare cover', 'Cover ready', 'other', 'Do it');
+        INSERT INTO public.routines (routine_id, keeper, conversation_id, name, kind, zone, prompt, state, next_due, follow_up_target_kind, follow_up_target_id)
+            VALUES ('{reminder}', 'alpha', '{conv}', 'task-check', 'follow_up', 'UTC', 'Check task', 'waiting', '2030-01-15T00:00:00Z', 'task', '{task}');
+        INSERT INTO memory.lines (at, grade, text, who) VALUES ('2030-01-01', 'owner', 'Delivery', 'person:owner');
+    ") };
+    let page: String = q1! { c, "SELECT memory.page_for('project', 'Album', '{}', false, true)" };
+    let milestone: Uuid = q1! { c, "SELECT memory.milestone_for(page_id, 'Original', 'final_delivery', 1, true)
+    FROM memory.pages WHERE slug = $1", page };
+    const CORRECT: &str = "SELECT claim FROM memory.correct_milestone($1, NULL, '2030-01-18', NULL,
+        (SELECT max(line_id) FROM memory.lines), 'original', $2)";
+    let old: Uuid = q1! { c, CORRECT, milestone, "first" };
+    let claim: Uuid = q1! { c, CORRECT, milestone, "second" };
+    // The first deadline was bound before the correction, the second after it.
+    ex! { c, "INSERT INTO goals.task_deadlines (task_id, milestone_id, claim_id, due_date, zone, follow_up_id, edit_origin)
+    VALUES ($1, $2, $3, '2030-01-18', 'UTC', $4, 'agent'), ($5, $2, $6, '2030-01-18', 'UTC', NULL, 'agent')", task, milestone, old, reminder, fresh, claim };
+
+    store.migrate("lina");
+
+    let mut links: Vec<(Uuid, Uuid)> = rows! { c, "SELECT consumer_id, input_id FROM memory.dependencies
+    WHERE from_seq = 1 AND ended_seq IS NULL" => |r| (r.get(0), r.get(1)) };
+    let mut expected = [
+        (milestone, claim),
+        (task, milestone),
+        (reminder, task),
+        (fresh, milestone),
+    ];
+    links.sort_unstable();
+    expected.sort_unstable();
+    eq! { links, expected };
+    let linked: i64 = q1! { c, "SELECT count(*) FROM memory.graph_events e, jsonb_array_elements(e.changes) AS x
+    JOIN memory.dependencies d ON d.dep_id = (x->>'dep')::uuid WHERE e.seq = 1 AND x->>'op' = 'link'" };
+    eq! { linked, 4 };
+    const CAPTURED: &str = "SELECT c.consumer_id FROM memory.impact_captures c JOIN memory.impact_runs r USING (agent_id, holder, seq)
+        WHERE c.seq = $1 AND r.captured = (SELECT count(*) FROM memory.impact_captures WHERE seq = $1)";
+    let mut stale: Vec<Uuid> = rows! { c, CAPTURED, 1_i64 };
+    stale.sort_unstable();
+    let mut expected = [task, reminder];
+    expected.sort_unstable();
+    eq! { stale, expected };
+    let _: Uuid = q1! { c, CORRECT, milestone, "third" };
+    let next: Vec<Uuid> = rows! { c, CAPTURED, 2_i64 };
+    eq! { next.len(), 3 };
+}
+
+#[tokio::test]
 async fn the_goals_task_deadlines_migration_keeps_existing_rows_and_extends_follow_up_targets() {
     let (store, c) = store_below(&number_of("_goals_task_deadlines.sql")).await;
     let conv_id = Uuid::new_v4();

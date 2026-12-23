@@ -47,7 +47,7 @@ pub struct Correction<'a> {
 
 #[derive(Debug)]
 pub struct Change {
-    /// Absent until the graph event writer allocates a sequence.
+    /// The scope's event that recorded this claim. Absent when replaying one replaced before events were kept.
     pub seq: Option<i64>,
     pub claim: ClaimId,
     pub replayed: bool,
@@ -176,7 +176,7 @@ pub async fn due_at(
         .map(claim))
 }
 
-/// Keep the current claim locked for the remainder of the caller's transaction.
+/// Keep the current claim, and its scope, locked for the remainder of the caller's transaction.
 pub async fn current(tx: &Transaction<'_>, id: MilestoneId) -> Result<Option<Claim>, StoreError> {
     Ok(tx
         .query_opt(

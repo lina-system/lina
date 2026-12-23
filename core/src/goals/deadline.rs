@@ -13,7 +13,9 @@ use uuid::Uuid;
 
 use super::{Kind, TaskId, event, lock};
 use crate::day::parse_zone;
+use crate::memory::impact::{self, Input};
 use crate::memory::milestones::{self, ClaimId, Due as MilestoneDue, MilestoneId};
+use crate::memory::ontology::Consumer;
 use crate::outgoing;
 use crate::scheduler::cron::RoutineError;
 use crate::scheduler::{self, RoutineChange, RoutineId, RoutineKind, TargetKind};
@@ -516,6 +518,16 @@ async fn task_meta(tx: &Transaction<'_>, task: TaskId) -> Result<TaskMeta, Deadl
     })
 }
 
+async fn register_reminder(
+    tx: &Transaction<'_>,
+    follow_up: Uuid,
+    task: TaskId,
+) -> Result<(), StoreError> {
+    let reminder = Consumer::Reminder(follow_up.as_u128());
+    impact::depend(tx, reminder, &Input::Task(task.0)).await?;
+    Ok(())
+}
+
 async fn create_follow_up(
     tx: &Transaction<'_>,
     meta: &TaskMeta,
@@ -537,6 +549,7 @@ async fn create_follow_up(
     };
     let id =
         scheduler::routine_set(tx, &meta.keeper, meta.conversation, &name, change, now).await??;
+    register_reminder(tx, id.0, task).await?;
     let info = scheduler::follow_up(tx, id).await?;
     let version = info.map_or(1, |f| f.version);
     Ok((id.0, version))
@@ -587,6 +600,9 @@ pub async fn bind_at(
     lock(tx).await?;
     let meta = task_meta(tx, task).await?;
     let default_zone = super::drive::zone_in_tx(tx, &meta.keeper).await?;
+    // Before the claim is read, so a correction either shows in this read or captures this task.
+    let consumer = Consumer::Task(task.0.as_u128());
+    impact::depend(tx, consumer, &Input::Milestone(milestone)).await?;
     let known_at: SystemTime = tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0);
     let claim = milestones::due_at(tx, milestone, known_at).await?;
     let (claim_id, due) = match claim {
@@ -635,6 +651,13 @@ pub async fn bind_at(
             .await?;
         }
         Some(prev) => {
+            if prev.milestone_id != milestone {
+                impact::undepend(tx, consumer, &Input::Milestone(prev.milestone_id)).await?;
+                // The new milestone can be in another scope, where the reminder is not linked yet.
+                if let Some(fid) = prev.follow_up_id {
+                    register_reminder(tx, fid, task).await?;
+                }
+            }
             let (follow_up_id, reminder_auto_version) = match (prev.follow_up_id, reminder_spec) {
                 (Some(fid), Some((at, zone))) if at > now => {
                     let moved = scheduler::reschedule_follow_up(

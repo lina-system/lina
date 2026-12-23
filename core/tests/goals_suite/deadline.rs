@@ -1,11 +1,14 @@
+use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate, NaiveTime, TimeDelta, Utc};
 use lina_core::goals::deadline::{self, DeadlineSpec, EditOrigin, MoveOutcome, TaskDue};
 use lina_core::goals::{self, GoalId, TaskId};
+use lina_core::memory::impact::{self, Request};
 use lina_core::memory::milestones::{
     self, ClaimId, Correction, Due as MilestoneDue, Milestone, MilestoneId,
 };
+use lina_core::memory::ontology::Consumer;
 use lina_core::scheduler::{self, Move, RoutineChange, RoutineId, RoutineKind, TargetKind, tick};
 use lina_core::store::{AgentId, Store};
 use uuid::Uuid;
@@ -1203,4 +1206,172 @@ async fn elapsed_reminder_does_not_prevent_saving_or_moving_a_future_deadline() 
         scheduler::follow_up_once_key(rem.follow_up_id, 1)
     );
     eq!(out_state, "dropped");
+}
+
+/// Correct a milestone, settle everyone the revision affects and return them.
+async fn corrected(
+    db: &crate::support::Database,
+    s: &Store,
+    milestone: MilestoneId,
+    due: &str,
+) -> BTreeSet<Consumer> {
+    let line_id: i64 = owner(db)
+        .await
+        .query_one(
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('alpha', '2030-01-01', 'owner', 'New date', 'person:owner') RETURNING line_id",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    sc!(s, "alpha", |tx| {
+        let correction = Correction {
+            due: MilestoneDue::Date(due.into()),
+            line_id,
+            origin_key: "owner",
+            source_key: due,
+        };
+        let seq = milestones::correct(tx, milestone, correction)
+            .await?
+            .seq
+            .unwrap();
+        let request = Request {
+            scope: impact::scope(tx, milestone).await?.unwrap(),
+            milestone,
+            seq,
+        };
+        let impact = impact::impact(tx, &request).await?.unwrap();
+        for consumer in impact.consumers().keys() {
+            impact::settle(tx, &request.scope, *consumer, seq).await?;
+        }
+        Ok(impact.consumers().keys().copied().collect())
+    })
+}
+
+#[tokio::test]
+async fn a_correction_reaches_the_bound_task_and_every_reminder_it_was_given() {
+    let db = db_init("deadline_uses", &["alpha"]);
+    let s = store(&db, 4).await;
+    set_agent_zone(&db, "alpha", "Asia/Seoul").await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let due = || Some(MilestoneDue::Date("2030-01-18".into()));
+    let (original, _) = seed_milestone(&db, &s, "Original", "final_delivery", due()).await;
+    let (demo, _) = seed_milestone(&db, &s, "Original", "demo", due()).await;
+    let (remix, _) = seed_milestone(&db, &s, "Remix", "final_delivery", due()).await;
+    let (undated, _) = seed_milestone(&db, &s, "Encore", "release", None).await;
+    let spec = |milestone| DeadlineSpec {
+        reminder_at: Some(time("09:00:00")),
+        ..DeadlineSpec::new(milestone, TimeDelta::days(2))
+    };
+    let tasks = plan_bound_tasks(
+        &s,
+        goal,
+        &[
+            ("Prep final", spec(original)),
+            ("Prep demo", spec(demo)),
+            ("Prep remix", spec(remix)),
+            ("Prep encore", spec(undated)),
+        ],
+    )
+    .await;
+    let read = async |task| sc!(&s, "alpha", |tx| deadline::read(tx, task).await).unwrap();
+    let follow_up = async |task| read(task).await.reminder.unwrap().follow_up_id.as_u128();
+    let task = |id: TaskId| Consumer::Task(id.0.as_u128());
+    let first = Consumer::Reminder(follow_up(tasks[0]).await);
+    eq!(
+        corrected(&db, &s, original, "2030-01-23").await,
+        BTreeSet::from([task(tasks[0]), first])
+    );
+
+    // An undated milestone gives its task no reminder until a move creates one.
+    eq!(
+        corrected(&db, &s, undated, "2030-02-10").await,
+        BTreeSet::from([task(tasks[3])])
+    );
+    sc!(&s, "alpha", |tx| {
+        let due = TaskDue::Date {
+            date: date("2030-02-08"),
+            zone: "Asia/Seoul".into(),
+        };
+        deadline::move_due(tx, tasks[3], due, 1, EditOrigin::Reconciliation)
+            .await
+            .map_err(|e| panic!("{e}"))
+    });
+    let late = Consumer::Reminder(follow_up(tasks[3]).await);
+    eq!(
+        corrected(&db, &s, undated, "2030-02-12").await,
+        BTreeSet::from([task(tasks[3]), late])
+    );
+
+    // Binding to another milestone moves the task and its reminder with it.
+    sc!(&s, "alpha", |tx| {
+        let to = spec(remix);
+        deadline::bind(
+            tx,
+            tasks[1],
+            to.milestone,
+            to.lead,
+            to.reminder_lead,
+            to.reminder_at,
+        )
+        .await
+        .map_err(|e| panic!("{e}"))
+    });
+    let moved = Consumer::Reminder(follow_up(tasks[1]).await);
+    eq!(
+        corrected(&db, &s, demo, "2030-01-24").await,
+        BTreeSet::new()
+    );
+    let stayed = Consumer::Reminder(follow_up(tasks[2]).await);
+    eq!(
+        corrected(&db, &s, remix, "2030-01-25").await,
+        BTreeSet::from([task(tasks[1]), moved, task(tasks[2]), stayed])
+    );
+}
+
+#[tokio::test]
+async fn a_correction_during_a_bind_waits_and_captures_the_new_task() {
+    let db = db_init("deadline_bind_race", &["alpha"]);
+    let s = store(&db, 4).await;
+    let goal = open_goal(&s, "alpha", "Album release", None).await;
+    let first = Some(MilestoneDue::Date("2030-01-18".into()));
+    let (milestone, _) = seed_milestone(&db, &s, "Original", "final_delivery", first).await;
+    let ids = sc!(&s, "alpha", |tx| {
+        goals::plan_change(tx, goal, &[new_task("Prep final", &[])], &[]).await
+    });
+    let watcher = owner(&db).await;
+    let (bound, ready) = tokio::sync::oneshot::channel::<i32>();
+    let agent = alpha();
+    let bind = s.scoped(&agent, async |tx| {
+        let spec = DeadlineSpec::new(milestone, TimeDelta::days(2));
+        deadline::bind(tx, ids[0], spec.milestone, spec.lead, spec.reminder_lead, None)
+            .await
+            .map_err(|e| panic!("{e}"))
+            .unwrap();
+        let pid: i32 = tx.query_one("SELECT pg_backend_pid()", &[]).await?.get(0);
+        bound.send(pid).unwrap();
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while !watcher
+                .query_one(
+                    "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE $1 = ANY (pg_blocking_pids(pid)))",
+                    &[&pid],
+                )
+                .await
+                .unwrap()
+                .get::<_, bool>(0)
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the correction waits for this bind");
+        Ok(())
+    });
+    let (done, found) = tokio::join!(bind, async {
+        ready.await.unwrap();
+        corrected(&db, &s, milestone, "2030-01-23").await
+    });
+    done.unwrap();
+    ok!(found.contains(&Consumer::Task(ids[0].0.as_u128())));
 }

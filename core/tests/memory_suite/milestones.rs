@@ -6,9 +6,18 @@ use tokio_postgres::{Client, error::SqlState};
 use uuid::Uuid;
 
 #[path = "milestones/locking.rs"]
-mod locking;
+pub(crate) mod locking;
 
-async fn project(c: &Client, private: bool) -> i64 {
+pub(crate) async fn project_named(c: &Client, title: &str) -> i64 {
+    let slug: String = q1!(
+        c,
+        "SELECT memory.page_for('project',$1,'{}',false,true)",
+        title
+    );
+    q1!(c, "SELECT page_id FROM memory.pages WHERE slug=$1", slug)
+}
+
+pub(crate) async fn project(c: &Client, private: bool) -> i64 {
     let slug: String = q1!(
         c,
         "SELECT memory.page_for('project','Album','{}',$1,true)",
@@ -17,7 +26,7 @@ async fn project(c: &Client, private: bool) -> i64 {
     q1!(c, "SELECT page_id FROM memory.pages WHERE slug=$1", slug)
 }
 
-async fn line(c: &Client, scope: &str) -> i64 {
+pub(crate) async fn line(c: &Client, scope: &str) -> i64 {
     q1!(
         c,
         "INSERT INTO memory.lines(agent_id,at,grade,text,who)
@@ -26,8 +35,8 @@ async fn line(c: &Client, scope: &str) -> i64 {
     )
 }
 
-const MAKE: &str = "SELECT memory.milestone_for($1,$2,$3,1,true)";
-const WRITE: &str = "SELECT claim,replayed FROM memory.correct_milestone(
+pub(crate) const MAKE: &str = "SELECT memory.milestone_for($1,$2,$3,1,true)";
+pub(crate) const WRITE: &str = "SELECT claim,replayed FROM memory.correct_milestone(
     $1,NULL,$2::text::date,NULL,$3,'original',$4)";
 
 #[tokio::test]
