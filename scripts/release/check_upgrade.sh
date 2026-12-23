@@ -6,7 +6,8 @@
 #   - installs the previous release with that release's own install.sh and says something to LINA;
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
 #     the running server are the previous release's, untouched;
-#   - upgrades, and asserts that the backup is where the output says and that what was said is still there;
+#   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
+#     second run of the command during the backup is refused;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
 #     with what was said before the upgrade and without the later write;
 #   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
@@ -139,7 +140,19 @@ expect "a failed backup stops the upgrade; programs, store and server are untouc
 
 # --- the upgrade -----------------------------------------------------------------------------------------------
 
-install_from "$candidate" >"$tmp/upgrade.out" 2>&1 || fail "the upgrade failed"
+# This upgrade's own dump starts the command a second time. File 9 is the lock, which a run from another terminal lacks.
+mkdir "$tmp/twice"
+cat >"$tmp/twice/docker" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" pg_dump "* && ! -e $tmp/second.out ]]; then
+    PATH=$PATH bash -s -- --from $candidate <$tmp/install.sh >$tmp/second.out 2>&1 9>&-
+    echo "exit \$?" >>$tmp/second.out
+fi
+exec $(command -v docker) "\$@"
+EOF
+chmod 755 "$tmp/twice/docker"
+PATH=$tmp/twice:$PATH install_from "$candidate" >"$tmp/upgrade.out" 2>&1 || fail "the upgrade failed"
+[[ $(cat "$tmp/second.out") == *"another install, upgrade or restore"*"exit 1" ]] || fail "a second run during the upgrade was not refused"
 new_version=$("$root/lina-core" --version)
 [[ $new_version != "$old_version" ]] || fail "the upgrade left $old_version"
 backup=$(printed Backup "$tmp/upgrade.out")

@@ -105,6 +105,14 @@ preflight() {
     fi
 }
 
+# One run at a time, restore.sh included: a second one could back up or put back parts of two releases. The kernel drops
+# the lock when the run ends, however it ends; the install.sh or restore.sh that a run starts inherits it.
+lock=$HOME/.lina-server.lock
+take_lock() {
+    [[ /proc/self/fd/9 -ef $lock ]] || exec 9>"$lock"
+    flock -n 9 || die "another install, upgrade or restore of $root is running: this run changed nothing"
+}
+
 # --- inputs ------------------------------------------------------------------------------------------------------
 
 have_terminal() {
@@ -231,6 +239,8 @@ back_up() {
 # What was written to the store after the backup is lost. With the argument "programs" it puts back the programs alone,
 # as install.sh does after an upgrade that was cut short while it replaced them.
 set -euo pipefail
+[[ /proc/self/fd/9 -ef $lock ]] || exec 9>$lock
+flock -n 9 || { echo "restore: an install, upgrade or restore of $root is running: nothing was changed" >&2; exit 1; }
 programs() {
     # The names of every release since are in the backups: a program that only a newer one has must go.
     for name in \$(sort -u $root/backups/*/names); do
@@ -645,6 +655,7 @@ if [[ -f $src ]]; then
 fi
 
 preflight
+take_lock
 if [[ -n $here && -x $here/lina-core && -d $root && $here -ef $root ]]; then
     setup
 else

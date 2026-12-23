@@ -38,7 +38,7 @@ The command stops, with one line and no partial work, when the machine is not Li
 `~/lina-server` holds a newer version than the archive, and when it finds an install this command did not make: a
 `lina-server-pgdata` volume without `~/lina-server/env`, or a `~/lina-server/lina-core` with neither `env` nor
 `install.sh` beside it. A run cut short is not such an install: run the command again and it goes on from the step it
-stopped at.
+stopped at. It also stops while another run of it, or a restore, is at work: the lock is `~/.lina-server.lock`.
 
 ### Giving the inputs without prompts
 
