@@ -70,7 +70,7 @@ function versionName(path: string, number: number) {
 /** What a person or an agent wrote about a version; the core's own words for a save or a restore, and the run id it ends a run's title with, say nothing new. */
 export function ownMessage({ message }: Version, path: string) {
   const line = message.split("\n")[0].replace(/ \(run [\da-f-]{36}\)$/, "");
-  return line.endsWith(path) || line.startsWith(`Restore ${path} to `) ? "" : line;
+  return line === `Save ${path}` || line.startsWith(`Restore ${path} to `) ? "" : line;
 }
 
 /** Every version as a button, the oldest first. A long history scrolls sideways and opens on its newest end. */

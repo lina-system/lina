@@ -96,9 +96,9 @@ export function sizeLabel(bytes: number): string {
   return `${unit && value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
 }
 
+/** A file's extension. Words after a dot that no extension could be stay part of the name. */
 export function kindLabel(name: string): string | null {
-  const dot = name.lastIndexOf(".");
-  return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toUpperCase() : null;
+  return /[^/]\.([\w+-]{1,16})$/.exec(name)?.[1].toUpperCase() ?? null;
 }
 
 export type Preview = "text" | "markdown" | "image" | "pdf" | "audio" | "video" | "document" | "sheet" | "slides";

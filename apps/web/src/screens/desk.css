@@ -122,7 +122,7 @@
 .split .desk .desk-recent .section-head, .desk-body-head, .split .desk .desk-files + .list-section .section-head { font-weight: var(--w-title); }
 .split .desk .desk-recent .section-head, .desk-body-head { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .desk-count { color: var(--accent); font-variant-numeric: tabular-nums; }
-.desk-card { flex: 0 0 calc((100% + var(--gap)) / var(--visible) - var(--gap)); min-width: 0; margin-bottom: 4px; padding-bottom: 14px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--card-shadow); text-align: left; scroll-snap-align: start; }
+.desk-card { position: relative; flex: 0 0 calc((100% + var(--gap)) / var(--visible) - var(--gap)); min-width: 0; margin-bottom: 4px; padding-bottom: 14px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--card-shadow); text-align: left; scroll-snap-align: start; }
 .desk-card:hover { background: var(--hover); }
 .desk-card:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 .desk-card > :is(strong, small) { display: block; overflow: hidden; padding-inline: 16px; white-space: nowrap; text-overflow: ellipsis; }
@@ -195,8 +195,10 @@
 .panes:not(.is-folded) > .list-pane:has(> .desk) { grid-area: 2 / 1; }
 .panes:not(.is-folded):has(> .list-pane > .desk) > .detail-pane { grid-area: 1 / 2 / 3 / 3; }
 .toolbar .desk-filter-toggle.tool { background: none; }
-.toolbar .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
-.toolbar .desk-filter-toggle.tool[data-active] { background: var(--flat-select); color: var(--flat-ink); }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool { width: 28px; }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool > .icon { width: 16px; height: 16px; }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool.desk-filter-toggle[data-active] { background: var(--flat-select); color: var(--flat-ink); }
 .desk-search:has(> .desk-search-form[hidden]) + .desk-filter { margin-top: 0; }
 :is(.desk-search:has(> .desk-search-form:not([hidden])), .desk-filter) + .desk-files { margin-top: var(--control-gap); }
 .desk-files { margin-inline: var(--inset); padding: 0 10px 10px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); }
@@ -225,12 +227,13 @@
 .detail-pane:has(> .detail-frame > .is-framed) { padding: 0; }
 .detail-pane:has(> .detail-frame > .is-framed:is([data-preview=pdf], [data-preview=markdown])) { background: var(--bg-2); }
 .detail.desk-file.is-framed { max-width: none; padding: 0; }
-.desk-file-bar { position: sticky; z-index: 2; top: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; min-height: var(--toolbar); padding: 7px 8px 7px 28px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
+/* A long name wraps before the size beside it gives up its one line, and the folders above add nothing to either column. */
+.desk-file-bar { position: sticky; z-index: 2; top: 0; display: grid; grid-template-columns: minmax(0, auto) 1fr auto auto; align-items: center; column-gap: 10px; min-height: var(--toolbar); padding: 7px 8px 7px 28px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
 .desk-file .desk-file-bar :is(.file-path, .head-line) { margin: 0; color: var(--label-2); }
-.desk-file-bar > .file-path { grid-area: 1 / 1 / 2 / 3; }
+.desk-file-bar > .file-path { grid-area: 1 / 1 / 2 / 3; min-width: 0; }
 .desk-file .desk-file-bar > .detail-title { grid-area: 2 / 1; min-width: 0; font-weight: var(--w-title); font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .desk-file .desk-file-bar > .detail-title:first-child, .desk-file-bar > .detail-title:first-child + .head-line { grid-row: 1 / 3; }
-.desk-file-bar > .head-line { grid-row: 2; grid-column: 2; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.desk-file-bar > .head-line { grid-area: 2 / 2; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk-file-bar > .file-actions { grid-area: 1 / 3 / 3 / 4; flex-wrap: nowrap; margin: 0; }
 .desk-file-bar > .close-button { grid-area: 1 / 4 / 3 / 5; }
 /* A file opened beside a list has a narrow pane: its actions take a row of their own under the name. */
@@ -243,6 +246,13 @@
 .desk-file-body > * { margin: 0; }
 .desk-body-head { display: flex; gap: 8px; }
 .is-framed .desk-preview > .empty { padding-inline: 0; }
+.desk-failure-mark, .desk-failure > .text-button > .icon { display: none; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure { display: grid; justify-items: center; gap: 16px; box-sizing: border-box; width: min(100% - 2 * var(--gap), 420px); margin: 96px auto 0; padding: 32px 28px 24px; border: var(--line) solid var(--edge); border-radius: var(--r-menu); background: var(--raised); box-shadow: var(--card-shadow); color: var(--label); font-size: var(--t-title); line-height: var(--lh-title); font-weight: var(--w-title); text-align: center; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .desk-failure-mark { position: relative; display: grid; place-items: center; width: 64px; height: 64px; border-radius: var(--r-card); background: var(--danger-soft); color: var(--red-text); }
+.desk-failure-mark > .icon:first-child { width: 28px; height: 28px; stroke-width: 2.3; }
+.desk-failure-mark > .icon + .icon { position: absolute; right: -4px; bottom: -4px; box-sizing: border-box; width: 22px; height: 22px; padding: 4px; border: 2px solid var(--raised); border-radius: var(--r-round); background: var(--red-text); color: var(--raised); stroke-width: 1.4; }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .text-button { display: inline-flex; align-items: center; gap: 8px; min-height: var(--control); padding: 0 16px; border-radius: var(--r-block); background: var(--accent-fill); color: var(--on-accent); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
+:is(.split .desk, .is-framed .desk-preview) > .desk-failure > .text-button > .icon { display: block; width: 16px; height: 16px; }
 .is-framed .file-actions > :is(button, a, label), .desk-file.is-framed .file-actions > .desk-download { min-height: var(--control); padding: 0 16px; border: var(--line) solid var(--edge); border-radius: var(--r-block); background: var(--raised); }
 .is-framed .file-actions { gap: 8px; }
 .desk-file-bar > .file-actions { gap: 12px; }
@@ -260,11 +270,12 @@
 .desk-copy:hover { background: var(--hover); }
 .desk-copy > .icon { width: 14px; height: 14px; }
 .desk-code > .code-block { border: 0; border-radius: 0; }
-.desk-code .md-code { padding-block: 10px; }
+.desk-code .md-code { padding: 10px 0 10px 14px; }
+.desk-code .code-line::before { width: calc(max(var(--code-digits, 2), 2) * 1ch); margin-right: 14px; }
 .desk-code .md-code code { font-family: var(--font-mono); line-height: 22px; }
 .desk-code > .code-block > .code-head { display: none; }
 /* Prose has long lines: they wrap past the number column instead of running off the pane. */
-.is-framed .code-line { --hang: calc(var(--code-digits, 2) * 1ch + 16px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-framed .code-line { --hang: calc(max(var(--code-digits, 2), 2) * 1ch + 14px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .desk-segments { display: inline-flex; padding: 2px; border-radius: var(--r-block); background: var(--tab-track); }
 .desk-segments > button { min-width: 44px; min-height: 28px; padding: 0 12px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk-segments > button[aria-pressed=true] { background: var(--tab-current); font-weight: var(--w-strong); box-shadow: var(--shadow-raise); }
