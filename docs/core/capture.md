@@ -199,13 +199,13 @@ No other domain call to or from `capture` is allowed.
 
 | Part of the contract | Current behavior |
 | --- | --- |
-| Messenger originals | The `channels` module and schema are empty. Reader messages are in `memory.channel_messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
+| Messenger originals | Reader messages are in `channels.messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
 | Owner messages from Telegram | The bridge posts to the `talk` route, so the only original is the `talk` row. Question 1 above holds after #1912. |
 | Reference | No shared shape exists. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
 | Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. It has no rule for card, account or national ID numbers. Run activity has its own rules for card and IBAN numbers, and for labelled account and national ID numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
-| Coverage | `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
+| Coverage | `channels.passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
 | Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` does not copy the large-file store ([storage.md](storage.md)). |

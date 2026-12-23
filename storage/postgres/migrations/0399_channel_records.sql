@@ -10,7 +10,7 @@
 --
 -- Rollback: move the tables, indexes, sequences, the reinsert trigger and four functions back to memory under their channel_
 -- names; recreate the functions restated below from 0172, 0207, 0281, 0282, 0283, 0292, 0308, 0321, 0347 and 0351; then drop
--- every function made below with CREATE FUNCTION, channels.backfills, talk.messages_collected, messages_history,
+-- every function made below with CREATE FUNCTION, channels.backfills, channels.collector_names, talk.messages_collected, messages_history,
 -- messages_sender and messages.history_read. Imported messages stay; to apply this again, set history_read from
 -- memory.extraction_jobs first.
 
@@ -37,6 +37,7 @@ ALTER INDEX channels.channel_messages_room_id_key_key RENAME TO messages_room_id
 ALTER INDEX channels.channel_messages_live RENAME TO messages_live;
 ALTER INDEX channels.channel_messages_ts RENAME TO messages_ts;
 ALTER INDEX channels.channel_messages_grams RENAME TO messages_grams;
+ALTER INDEX channels.channel_messages_long RENAME TO messages_long;
 ALTER INDEX channels.channel_passes_pkey RENAME TO passes_pkey;
 ALTER INDEX channels.channel_silences_pkey RENAME TO silences_pkey;
 ALTER TRIGGER channel_messages_prevent_forgotten_reinsert ON channels.messages
@@ -71,6 +72,15 @@ CREATE TABLE channels.backfills (
     id bigint,
     CHECK ((at IS NULL) = (id IS NULL)),
     CHECK (upto IS NOT NULL OR at IS NULL)
+);
+
+-- A name the collector uses for a connected account when it does not store the account's own key. The owner says which
+-- account it is; nothing guesses.
+CREATE TABLE channels.collector_names (
+    channel text NOT NULL,
+    name text NOT NULL,
+    account_id bigint NOT NULL REFERENCES channels.accounts (account_id) ON DELETE CASCADE,
+    PRIMARY KEY (channel, name)
 );
 
 -- What other domains may know of channel data. The three below are plain SQL without SECURITY DEFINER or SET, so

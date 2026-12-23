@@ -90,12 +90,12 @@ async fn long_messages_are_found_through_their_own_index_without_reading_the_sho
     let (db, o) = open_owner("store_rules_channel_long").await;
     exec(
         &o,
-        "INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+        "INSERT INTO channels.accounts (channel, key, name, read_since) VALUES
             ('talk', 'own', 'Owner', now()), ('talk', 'mira', 'Mira Solen', NULL);
-         INSERT INTO memory.channel_rooms (account_id, key, left_out)
+         INSERT INTO channels.rooms (account_id, key, left_out)
          SELECT account_id, room, room = 'closed'
-         FROM memory.channel_accounts, unnest(ARRAY['open', 'closed']) AS room WHERE key = 'own';
-         INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+         FROM channels.accounts, unnest(ARRAY['open', 'closed']) AS room WHERE key = 'own';
+         INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
          SELECT r.room_id, m.key, s.account_id, '2026-11-14T08:00:00Z'::timestamptz + m.after * interval '1 second',
              m.text, false
          FROM (SELECT 'open', 'short' || n, n, 'note ' || n FROM generate_series(1, 5000) AS n
@@ -105,14 +105,14 @@ async fn long_messages_are_found_through_their_own_index_without_reading_the_sho
                    ('open', 'over-other', 6002, repeat('x', 20001)),
                    ('closed', 'over-closed', 6003, repeat('x', 19994) || 'lantern')
               ) AS m (room, key, after, text)
-         JOIN memory.channel_rooms AS r ON r.key = m.room
-         CROSS JOIN memory.channel_accounts AS s WHERE s.key = 'mira';
-         ANALYZE memory.channel_messages;",
+         JOIN channels.rooms AS r ON r.key = m.room
+         CROSS JOIN channels.accounts AS s WHERE s.key = 'mira';
+         ANALYZE channels.messages;",
     )
     .await;
     let expected = q1::<String>(
         &o,
-        "SELECT 'chan:' || message_id FROM memory.channel_messages
+        "SELECT 'chan:' || message_id FROM channels.messages
          WHERE key IN ('at-limit', 'over-limit') ORDER BY ts",
         &[],
     )
@@ -126,7 +126,7 @@ async fn long_messages_are_found_through_their_own_index_without_reading_the_sho
     exec(&app, "SELECT pg_stat_force_next_flush()").await;
     check! {
         count_of(&o, "SELECT count(*) FROM pg_stat_user_indexes
-            WHERE schemaname = 'memory' AND indexrelname = 'channel_messages_long' AND idx_scan > 0", &[]).await => 1;
+            WHERE schemaname = 'channels' AND indexrelname = 'messages_long' AND idx_scan > 0", &[]).await => 1;
     }
 
     // Another person's session finds none of the owner's messages, long ones included.

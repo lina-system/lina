@@ -148,7 +148,7 @@ ALLOWED = {
     "storage/postgres/migrations/0321_forget_source.sql": {"store"},
     "storage/postgres/migrations/0336_summary_tree.sql": {"store"},
     "core/tests/memory_suite/summaries.rs": {"store"},
-    # These applied migrations name the channel tables and functions in memory, and 0380 moves them to channels.
+    # These applied migrations name the channel tables and functions in memory, and 0399 moves them to channels.
     "storage/postgres/migrations/0254_channel_confirmation.sql": {"store"},
     "storage/postgres/migrations/0281_withdrawn_decisions.sql": {"store"},
     "storage/postgres/migrations/0282_todo_evidence.sql": {"store"},
@@ -159,7 +159,8 @@ ALLOWED = {
     "storage/postgres/migrations/0308_owner_report.sql": {"store"},
     "storage/postgres/migrations/0347_memory_holder_isolation.sql": {"store"},
     "storage/postgres/migrations/0351_forget_quoted_results.sql": {"store"},
-    "storage/postgres/migrations/0380_channel_records.sql": {"store"},
+    "storage/postgres/migrations/0380_channel_messages_long.sql": {"store"},
+    "storage/postgres/migrations/0399_channel_records.sql": {"store"},
     # The upgrade notes name what an installed server still holds and what its clients still send.
     "docs/operations/upgrade-domain-names.md": {
         "program", "settings key", "header", "route", "agent folder", "events source", "tool field", "placeholder", "home",
