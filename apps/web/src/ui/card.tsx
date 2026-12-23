@@ -15,6 +15,16 @@ export function useCards(): (item: Item) => Card {
   return (item) => cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(item.id) });
 }
 
+/** The item a card in the chat stands for, read on its own when the lists do not hold it. */
+export function useCardItem(id: string | undefined): Item | undefined {
+  const { store } = useApp();
+  const listed = store.listed().find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
+  useEffect(() => {
+    if (id !== undefined && read && !listed) store.ensure([["item", id]]);
+  }, [id, read, Boolean(listed)]);
+  return listed ?? (id === undefined ? undefined : store.get("item", id));
+}
+
 export function CardMark({ card }: { card: Card }) {
   const { model } = useApp();
   const actions = useActions();
@@ -47,19 +57,14 @@ export interface CardQuote { readonly quoted: boolean; readonly toggle: () => vo
 
 export function ItemCard({ id, docked = false, dockLabel, selected = false, quote }: { id: string; docked?: boolean; dockLabel?: ComponentChildren; selected?: boolean; quote?: CardQuote }) {
   const [opened, setOpened] = useState<string | null>(null);
-  const { model, store, now, wide } = useApp(), actions = useActions(), openItem = useOpen();
+  const { now, wide } = useApp(), actions = useActions(), openItem = useOpen(), cardFor = useCards(), item = useCardItem(id);
   // The docked card is glass only on a phone, where the thread scrolls under it; on a wide window it is a flat panel.
   const glass = docked && !wide;
-  const rows = store.listed(), listed = rows.find((row) => row.id === id), read = Boolean(store.get("items") && store.final());
-  useEffect(() => {
-    if (read && !listed) store.ensure([["item", id]]);
-  }, [id, read, Boolean(listed)]);
-  const item = listed ?? store.get("item", id);
   if (!item) return null;
   if (heldQuestion(item) && !selected && opened !== id) {
     return <button type="button" class="text-button" data-item={id} data-testid="open-question" onClick={() => setOpened(id)}>{DETAIL_WORD.openQuestion}</button>;
   }
-  const card = cardOf(item, { rows, names: model.names, today: model.today, ticked: actions.ticked(id) });
+  const card = cardFor(item);
   const { file } = card;
   const busy = actions.cardBusy(id);
   const deadline = item.kind === "todo" && card.approval ? item.todo.approval?.data?.valid_until : undefined;
@@ -76,6 +81,8 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
           {dockLabel}
           {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
+          {/* A selected card stands in a list or a detail that already says the reason. */}
+          {card.reason && !selected ? <span class="item-card-reason">{card.reason}</span> : null}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? <span class="item-card-answer">{card.status}</span> : null

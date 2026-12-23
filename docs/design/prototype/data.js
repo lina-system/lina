@@ -16,6 +16,7 @@ const tasks = [
   ['work', 0, '겨울 바다 특집 발행', '겨울호', '교정 2/3'],
   ['work', 4, '설문 응답 분류', '설문', '86건 중 53건'],
   ['work', 2, '취재 동선 정리', '취재', '항구에서 숲까지 3.2km'],
+  ['ask', 4, '설문 마감일', '설문', '', null, null, ['금요일', '일요일']],
 ].map(([kind, a, title, goal, note, when, due, options]) => ({
   kind,
   a,
