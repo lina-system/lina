@@ -31,8 +31,9 @@ export type Scan = "clean" | "shows";
 
 const TEXT_NODE = 3;
 const FIELDS = new Set(["INPUT", "TEXTAREA"]);
-/** Attributes that are not shown as they are. What styles draw with them is read from the styles. */
-const STYLE_ONLY = new Set(["class", "style", "id"]);
+/** Attributes a page does not show as they are, and which often hold a number a short value equals. What styles draw with
+ * them is read from the styles. */
+const NOT_SHOWN = new Set(["class", "style", "id", "width", "height", "viewBox"]);
 /** How long the scan of a page after a sign-in may take. */
 const SCAN_MS = 10_000;
 /** How long one reading for a screenshot may take, and how much of it the frames may take: first to be read, then to find
@@ -275,8 +276,7 @@ function textsOf(node: DomNode, field: Field | undefined): string[] {
   const attributes = (node.attributes ?? []).flatMap((value, i, all) => {
     if (i % 2 === 0) return [];
     const name = all[i - 1]!;
-    // A short value is often part of a class or a width, which are not drawn.
-    return name === "style" ? (value.match(DRAWN) ?? []) : STYLE_ONLY.has(name) ? [] : [value];
+    return name === "style" ? (value.match(DRAWN) ?? []) : NOT_SHOWN.has(name) ? [] : [value];
   });
   return [...(field ? [field.value, field.shown] : []), ...attributes];
 }

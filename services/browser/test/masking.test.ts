@@ -77,7 +77,8 @@ const PAGES: Record<string, string> = {
     <svg ${at([40, 260, 400, 200])}><text id="t" x="0" y="30" font-size="20" fill="rgb(${RED})">${CARD}</text><use href="#t" y="100"/></svg>
     <button aria-label="Pay with 4242\u20134242\u20134242\u20134242" ${field([300, 200, 50, 30])}></button>
     <button aria-label="Use my  s3cret! pass now" ${field([400, 200, 50, 30])}></button>${plain(ORDINARY)}`,
-  "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
+  "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>
+    <style>.h::after{content:"";position:absolute;inset:0}</style><div class="h"></div><table width="100%" height="100"><tr><td>cell</table><svg viewBox="0 0 100 100" width="100" height="100"></svg>`,
   "/in-broken": `${STYLE}<script>Object.defineProperty(HTMLInputElement.prototype, "labels", { get() { throw new Error("no labels"); } });</script><input type="password" ${field([20, 20, 100, 30])}>`,
   "/frame-broken": `${STYLE}<iframe src="/in-broken" ${at(FRAME)}></iframe>${plain([40, 440, 300, 60])}`,
   "/element": `${STYLE}<div style="height:1500px"></div><section aria-label="Payment" style="position:relative;margin-left:70.5px;width:400px;height:200px;background:rgb(${PLAIN})">
@@ -283,7 +284,7 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
-  it("paints no element whose class, id or style happens to hold a short value", async () => {
+  it("paints no element whose class, id, style or size happens to hold a short value", async () => {
     await withRun("/short", async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
   });
 
