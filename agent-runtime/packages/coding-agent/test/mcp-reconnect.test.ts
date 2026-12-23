@@ -968,6 +968,25 @@ describe("a remote tool call that fails", () => {
 		20_000,
 	);
 
+	it.each<RemoteKind>(["http", "modern"])(
+		"tells the agent that a %s call may have run when the address it was redirected to answers with an error",
+		async kind => {
+			const error = { code: -32603, message: "Internal error", data: { bookingId: "B-77" } };
+			const { remote, call } = await connect(kind, {
+				answer: n => (n === 1 ? redirectMoved(307) : undefined),
+				moved: async request =>
+					Response.json({ jsonrpc: "2.0", id: ((await request.json()) as { id: number }).id, error }),
+			});
+			const text = textOf(await call());
+			expect(remote.seen.toolCalls).toBe(1);
+			expect(text).toContain("may already have run; check its effect before retrying");
+			expect(text).toContain("MCP error -32603: Internal error");
+			expect(text).toContain("code: -32603");
+			expect(text).toContain("B-77");
+		},
+		20_000,
+	);
+
 	it("tells the agent that a call may have run when an origin-locked server redirects it with HTTP 303", async () => {
 		await expectNotRepeated(
 			await connect("http", { answer: n => (n === 1 ? redirectMoved(303) : undefined) }, "origin-locked"),

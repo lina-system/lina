@@ -331,6 +331,8 @@ const HostErrorData = type({
 	"data?": "string",
 	"traceId?": "string",
 	"exit?": { "code?": "number", "signal?": "number", stderr: "string" },
+	/** The server's own error, when only the host knows that a redirect came before it. */
+	"rpc?": { code: "number", message: "string", "data?": "unknown" },
 });
 
 /** `data` of a {@link MCP_HOST_ERROR_CODE} error: an {@link MCPTransportError}, field for field. */
@@ -338,13 +340,14 @@ export type McpHostErrorData = typeof HostErrorData.infer;
 
 /**
  * The JSON-RPC error a host sends a session for `error`: the server's own
- * error when it has one, else a {@link MCP_HOST_ERROR_CODE} envelope.
+ * error when it has one, else a {@link MCP_HOST_ERROR_CODE} envelope. An error
+ * after a redirect travels inside the envelope: by itself it would read as the
+ * answer of the server that got the request, which may have run it.
  */
 export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit): JsonRpcError {
-	if (error.rpc) {
-		const { code, message } = error.rpc;
-		return decodeHostError(error.rpc) ? { code, message } : error.rpc;
-	}
+	let { rpc } = error;
+	if (rpc && decodeHostError(rpc)) rpc = { code: rpc.code, message: rpc.message };
+	if (rpc && error.stage !== "redirect") return rpc;
 	const data: McpHostErrorData = {
 		transport: error.transport,
 		stage: error.stage,
@@ -354,6 +357,7 @@ export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit
 		data: error.data,
 		traceId: error.traceId,
 		exit,
+		rpc,
 	};
 	return { code: MCP_HOST_ERROR_CODE, message: error.message, data };
 }
@@ -372,6 +376,7 @@ export function decodeHostError(error: JsonRpcError): MCPTransportError | undefi
 		code: data.code,
 		data: data.data,
 		traceId: data.traceId,
+		rpc: data.rpc,
 	});
 }
 
