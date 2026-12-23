@@ -52,7 +52,7 @@ The guide's limits hold in the code: it reads KORAIL's board, downloads a workbo
 | An unknown or empty note counts as running on the day. | `unreadable`: the file does not say. |
 | A time of `00:00` is dropped without a word. | `unreadable`: it could be midnight or an empty formula. |
 | "역" is removed anywhere in a name. | Removed only at the end. |
-| A missing 비고 column is ignored. | `unreadable`. So are a missing 열차번호 heading, a station's column without any time (even in a table of one train), a time under no station, times against the order of the stations, and a formula without a stored value. |
+| A missing 비고 column is ignored. | `unreadable`. So are a missing heading inside a table, a station's column without any time (even in a table of one train), anything but a time or an empty mark under a station, a time under no station, times against the order of the stations, and a formula without a stored value. |
 | Every failure is one error text and exit code 2. | Each cause is its own result. |
 
 ## Tests and real data
@@ -65,7 +65,7 @@ The guide's limits hold in the code: it reads KORAIL's board, downloads a workbo
 One pull request, after the first question is answered:
 
 1. Record the permission here with its address or letter.
-2. Compare at least one route in each direction, on a weekday and a weekend day, with the real workbook, and fix the reader where they differ. See whether one train number can stand on two sheets with different times: the reader gives both. Compare the station headings by eye: two swapped ones read as a table of the other direction.
+2. Compare at least one route in each direction, on a weekday and a weekend day, with the real workbook, and fix the reader where they differ. See whether one train number can stand on two sheets with different times: the reader gives both. Compare the headings by eye: the reader cannot notice station headings that are swapped or renamed, a column deleted together with its heading, or a table whose whole heading row is gone, and may then miss trains or give them for the wrong direction. It refuses a label to the left of the headings, a visible sheet without a timetable, and marks such as `↓` for a train that passes: see whether the real file has them.
 3. In `source.json`, set `permission.status` to `confirmed` and fill `workbook`: `title`, `url`, `sha256`, `reference_date`, `effective_from` and `effective_to`.
 4. Remove `unavailable` from the kit's manifest and list the kind in the `plan` tool's schema.
 5. Run one goal through a worker behind the outbound gate.

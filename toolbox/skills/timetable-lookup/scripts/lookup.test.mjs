@@ -158,7 +158,11 @@ test('an empty window, a station the timetable lacks and an unreadable file are 
 });
 
 test('changed or corrupted columns are never read as no trains', async () => {
-  const headed = (header) => workbook({ 가상선: [header, SHEET[2]] });
+  const headed = (header) => workbook({ 가상선: [header, SHEET[2].slice(0, 6)] });
+  const [title, , ...trains] = SHEET;
+  const first = (row) => row.slice(0, 6);
+  const second = (row) => row.slice(6);
+  const written = (row, form) => row.map((cell) => (typeof cell === 'number' ? form : cell));
   const headings = (row) => workbook({ 가상선: SHEET.with(1, row) });
   const cases = [
     ['columns_changed', headed(['번호', ...HEADER.slice(1)])],
@@ -184,6 +188,18 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ['columns_changed', headings(SHEET[1].with(4, '#REF!'))],
     ['time_unknown', workbook({ 가상선: SHEET.map((row, r) => (r ? [...row.slice(0, 2), row[4], row[2], row[3], ...row.slice(5)] : row)) })],
     ['columns_changed', workbook({ 가상선: [HEADER.with(4, ''), SHEET[2].slice(0, 6).with(4, '10:48:00')] })],
+    // A column emptied with its heading, a table below another that lost its train number heading, a row that moved.
+    ['columns_changed', workbook({ 가상선: SHEET.map((row, r) => (r ? row.with(4, undefined) : row)) })],
+    ['time_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]), second(SHEET[1]).with(second(SHEET[1]).indexOf('열차번호'), '번호'), second(SHEET[2])] })],
+    ['time_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).toSpliced(2, 1)] })],
+    // A table that lost all its headings, with its times written in another form.
+    ['columns_changed', workbook({ 가상선: [title, [...Array(6).fill(undefined), ...second(SHEET[1])], ...trains.map((row) => [...written(first(row), '08:10:00'), ...second(row)])] })],
+    ['columns_changed', workbook({ 가상선: [title, first(SHEET[1]), ...trains.map((row) => [...first(row), ...written(second(row), '8:30')])] })],
+    ['columns_changed', workbook({ 가상선: [['열차번호', '편성', '비고'], ['901', 'KTX', '매일']] })],
+    // Also under a station that nobody asked for.
+    ['time_unknown', withCell(3, '아홉시')],
+    ['time_unknown', withCell(2, 0.9999)],
+    ['time_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).with(3, undefined).with(4, SHEET[2][2])] })],
   ];
   for (const [reason, bytes] of cases) {
     const { code, out } = await run({}, { bytes });
@@ -306,9 +322,9 @@ test('the check passes each answer and finds a changed or missing one', async ()
   writeFileSync(file, JSON.stringify({ ...out, trains: [{ ...out.trains[0], depart: '08:40' }] }));
   assert.equal(check([], { cwd, source }).out.result, 'failed');
   const { looked_up_at: at } = out;
-  for (const looked_up_at of [undefined, 5, '2027-03-01', '2027-13-01T09:00:00.000Z', '2027-02-30T09:00:00.000Z', '2027-03-01T09:00Z', [at]]) {
+  for (const looked_up_at of [undefined, 5, '2027-03-01', '2027-13-01T09:00:00.000Z', '2027-02-30T09:00:00.000Z', '2027-03-01T09:00Z', [at], { toString: 1, valueOf: 1 }]) {
     writeFileSync(file, JSON.stringify({ ...out, looked_up_at }));
-    assert.equal(check([], { cwd, source }).out.result, 'invalid', String(looked_up_at));
+    assert.equal(check([], { cwd, source }).out.result, 'invalid', JSON.stringify(looked_up_at));
   }
   const lists = Object.fromEntries(Object.entries(out.request).map(([key, value]) => [key, [value]]));
   for (const request of [null, { ...out.request, seats: 'available' }, lists]) {

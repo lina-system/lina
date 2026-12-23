@@ -124,12 +124,16 @@ function tables(header, sheet) {
     };
     if (at(DAYS) === undefined) throw new Unreadable('columns_changed', `${sheet}: a table has no ${DAYS} column`);
     const headings = names.slice(start, end);
+    if (headings.slice(0, headings.findLastIndex(Boolean)).some((name) => !name)) {
+      throw new Unreadable('columns_changed', `${sheet}: a column inside a table has no heading`);
+    }
     const stations = headings.filter((name) => name && ![TRAIN, TYPE, DAYS].includes(name));
     return { start, end, at, headings, stations };
   });
 }
 
-const isTime = (cell) => (typeof cell === 'number' ? cell > 0 && cell < 1 : clock(plain(cell)) !== undefined);
+/** Wider than what `time` reads, to notice times that stand where none belong. */
+const isTime = (cell) => (typeof cell === 'number' ? cell > 0 && cell < 1 : /^\d{1,2}:\d{2}(:\d{2})?$/.test(plain(cell)));
 
 function time(cell, where) {
   if (['', '-'].includes(plain(cell))) return undefined;
@@ -186,14 +190,15 @@ function search(sheets, { from, to, date, after, before }) {
         const where = `${sheet}, train ${number || '(no number)'}`;
         const times = [];
         row.slice(start, end).forEach((cell, i) => {
-          if (!headings[i] && headings.slice(i).some(Boolean) && !['', '-'].includes(plain(cell))) {
-            throw new Unreadable('columns_changed', `${sheet}: a column inside a table has lost its heading`);
-          }
-          if (!isTime(cell)) return;
           // A heading was lost or the row has moved, so the times no longer stand under their stations.
-          if (!stations.includes(headings[i])) throw new Unreadable('columns_changed', `${sheet}: a time stands under no station`);
+          if (!stations.includes(headings[i])) {
+            if (isTime(cell)) throw new Unreadable('columns_changed', `${sheet}: a time stands under no station`);
+            return;
+          }
+          const minutes = time(cell, where);
+          if (minutes === undefined) return;
           timed.add(start + i);
-          times.push(time(cell, where));
+          times.push(minutes);
         });
         // A column that moved makes the train arrive before it left, which past midnight reads as almost a day.
         const trip = times.reduce((sum, minutes, i) => sum + (i ? (minutes - times[i - 1] + DAY_MINUTES) % DAY_MINUTES : 0), 0);

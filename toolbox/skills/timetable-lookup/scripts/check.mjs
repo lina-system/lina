@@ -23,7 +23,7 @@ export function main(argv, { cwd, source = reviewedSource() }) {
   }
   const { looked_up_at: at, ...claimed } = recorded ?? {};
   // Both exactly as the lookup writes them.
-  const timed = !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at;
+  const timed = typeof at === 'string' && !Number.isNaN(Date.parse(at)) && new Date(at).toISOString() === at;
   const asked = Object.entries(claimed.request ?? {});
   const five = asked.map(([key]) => key).sort().join() === 'after,before,date,from,to';
   if (!timed || !five || asked.some(([, value]) => typeof value !== 'string')) {
