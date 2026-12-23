@@ -134,6 +134,8 @@ needs no app and no account:
    another day of `storage list`, or put the file back and run the same command again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Then start
    `lina-server` and open a conversation.
+5. When the old server is gone for good, run `lina-core storage backup` once with the same folder. Until then the new
+   server leaves that folder alone and says so in a to-do, so a drill cannot replace the backups of a server in use.
 
 The [restore command](../core/storage.md#lina-core-storage-restore) says what each check covers.
 
