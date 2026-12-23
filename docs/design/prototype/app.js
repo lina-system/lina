@@ -47,7 +47,7 @@ function profileRows(page = false) {
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
     <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
-    ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
+    ${page ? '' : '<h4>더 보기</h4>'}${(page ? ['settings'] : m4 ? ['settings', 'nodes'] : ['settings', 'nodes', 'scenario']).map((k) => btn('go:' + k, icon(k) + labels[k] + icon('next'))).join('')}`
 }
 function find() {
   return (
@@ -163,6 +163,8 @@ function screen(route) {
     return goalTalk.conversation(route.id)
   }
   const { page: p, id, sub, pick, key } = route
+  // On desktop the Timeline is a tab of the Feed. The phone menu still lists both.
+  const feedTabs = !mobile.matches && !m4 && !sub && (p === 'feed' || (p === 'world' && id == null))
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
   if (p === 'talk') agent = id
@@ -177,7 +179,7 @@ function screen(route) {
           : id === 'studio'
             ? '스튜디오'
             : large
-              ? labels[p]
+              ? labels[feedTabs ? 'feed' : p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
   const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && sub !== 'monitor' ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
@@ -186,7 +188,7 @@ function screen(route) {
     showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || sub || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
-    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
+    `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${feedTabs ? `<div class="filters">${btn('go:feed', '아티클', p === 'feed' ? 'active' : '')}${btn('go:world', labels.world, p === 'world' ? 'active' : '')}</div>` : ''}${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${mobile.matches ? '' : modeButton()}</header>`}${coreNotice}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>`
   )
 }
 function copyLink(key) {

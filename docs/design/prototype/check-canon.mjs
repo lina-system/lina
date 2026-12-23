@@ -119,7 +119,7 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        ['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'],
+        ['home', 'feed', 'desk', 'search', 'settings'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
