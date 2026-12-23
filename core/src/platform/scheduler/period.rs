@@ -335,6 +335,8 @@ SELECT $1,routine_id,slot,turn_id FROM public.fires WHERE turn_id=$2 AND routine
             kind: Kind::ToolResult,
             origin: format!("mail_count/{}/{}", e.start.timestamp(), e.end.timestamp()),
             held: Held::text(value.to_string()),
+            final_url: None,
+            feed: None,
         };
         let Some(source) = sources::keep_with_id(tx, turn, message, &original).await? else {
             return Ok(Status::Held);

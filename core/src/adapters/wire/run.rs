@@ -1120,6 +1120,7 @@ impl Run {
             | Event::Unasked(_)
             | Event::ReportCard(_)
             | Event::Read(_)
+            | Event::ReadFailed(_)
             | Event::Held
             | Event::Subagent(_)
             | Event::SubagentProgress(_)

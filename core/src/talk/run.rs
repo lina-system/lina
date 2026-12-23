@@ -2347,7 +2347,7 @@ struct Conversing<'a, 's> {
     base: usize,
     stream: &'a mut Stream<'s>,
     usage: &'a mut Option<Value>,
-    reads: HashMap<String, Vec<frame::Read>>,
+    reads: HashMap<String, Vec<Fetched>>,
     steered: Vec<Words>,
     repeats: Repeats,
     /// Set when the count of repeats stopped the engine, so the stop ends the turn as failed.
@@ -2839,7 +2839,8 @@ impl<'a> Conversing<'a, '_> {
                         // A subagent's next request waits for this, so the hold above reaches it first (lina#844).
                         if let Some(id) = call.id { self.handle.counted(id); }
                     }
-                    Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(read),
+                    Some(Report::Event(Event::Read(read))) => self.reads.entry(read.call.clone()).or_default().push(Fetched::Read(read)),
+                    Some(Report::Event(Event::ReadFailed(failed))) => self.reads.entry(failed.call.clone()).or_default().push(Fetched::Failed(failed)),
                     Some(Report::Event(Event::DetachTask(req))) => {
                         self.handle_detach(req).await;
                     }
@@ -3793,10 +3794,16 @@ impl<'a> Conversing<'a, '_> {
     }
 }
 
+/// What the engine reported of a call's reads, held until the call's row is stored.
+enum Fetched {
+    Read(frame::Read),
+    Failed(frame::ReadFailed),
+}
+
 async fn keep_deferred_reads(
     services: &Services,
     turn: &Turn,
-    reads: &mut HashMap<String, Vec<frame::Read>>,
+    reads: &mut HashMap<String, Vec<Fetched>>,
     secrets: &[String],
     lines: Vec<String>,
 ) {
@@ -3808,7 +3815,7 @@ async fn keep_deferred_reads(
 async fn keep_reads(
     services: &Services,
     turn: &Turn,
-    pending_reads: &mut HashMap<String, Vec<frame::Read>>,
+    pending_reads: &mut HashMap<String, Vec<Fetched>>,
     secrets: &[String],
     line: &str,
 ) {
@@ -3822,8 +3829,19 @@ async fn keep_reads(
         let Some(reads) = pending_reads.remove(&call_id) else {
             continue;
         };
-        for read in reads {
-            let outside = (read.kind != sources::Kind::File).then(|| read.tool.clone());
+        for fetched in reads {
+            let read = match fetched {
+                Fetched::Read(read) => read,
+                Fetched::Failed(failed) => {
+                    keep_failed_read(services, turn, &call_id, failed, secrets).await;
+                    continue;
+                }
+            };
+            // An MCP answer is a web page too, but its address is only what the model asked that server for.
+            let page = read.kind == sources::Kind::WebPage && read.tool == "read";
+            let blank = matches!(&read.body, Body::Text { text } if text.is_empty());
+            let outside =
+                (read.kind != sources::Kind::File && !(page && blank)).then(|| read.tool.clone());
             let secrets = secrets.to_vec();
             let orig = tokio::task::spawn_blocking(move || original(read, &secrets))
                 .await
@@ -3835,7 +3853,12 @@ async fn keep_reads(
                     }
                     let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
                     let message = row.get(0);
-                    if let Some(source) = sources::keep(tx, turn, message, &orig).await? {
+                    let repeated = if page {
+                        sources::keep_page(tx, turn, message, &call_id, &orig).await?
+                    } else {
+                        sources::keep(tx, turn, message, &orig).await?
+                    };
+                    if let Some(source) = repeated {
                         tx.execute(REPEATED_READ, &[&message, &source]).await?;
                     }
                     Ok(())
@@ -3848,26 +3871,59 @@ async fn keep_reads(
     }
 }
 
-fn original(read: frame::Read, secrets: &[String]) -> Original {
-    let (origin, secret) = match read.kind {
-        sources::Kind::WebPage => (redact::url_credentials(&read.source), false),
-        sources::Kind::ToolResult => (read.source.clone(), false),
-        sources::Kind::File => (
-            read.source.clone(),
-            policy::read::is_secret_file(Path::new(&read.source)),
-        ),
+async fn keep_failed_read(
+    services: &Services,
+    turn: &Turn,
+    call_id: &str,
+    mut failed: frame::ReadFailed,
+    secrets: &[String],
+) {
+    failed.source = address(secrets, &failed.source);
+    failed.final_url = failed.final_url.map(|url| address(secrets, &url));
+    let res = turn
+        .scoped(&services.store, async |tx| {
+            let row = tx.query_one(READ_ROW, &[&turn.id, &call_id]).await?;
+            sources::keep_failed(tx, turn, row.get(0), call_id, &failed).await
+        })
+        .await;
+    if let Err(error) = res {
+        eprintln!("lina-core: a failed read is not written: {error}");
+    }
+}
+
+fn address(secrets: &[String], url: &str) -> String {
+    redact::file_content(
+        &redact::exact(secrets, &redact::url_credentials(url)),
+        false,
+    )
+}
+
+fn original(mut read: frame::Read, secrets: &[String]) -> Original {
+    let secret =
+        read.kind == sources::Kind::File && policy::read::is_secret_file(Path::new(&read.source));
+    read.mask(|text| {
+        redact::file_content(&redact::key_blocks(&redact::exact(secrets, text)), secret)
+    });
+    let origin = match read.kind {
+        sources::Kind::WebPage => address(secrets, &read.source),
+        sources::Kind::ToolResult | sources::Kind::File => {
+            redact::file_content(&redact::exact(secrets, &read.source), false)
+        }
     };
+    for entry in read.feed.iter_mut().flat_map(|feed| &mut feed.entries) {
+        entry.key = entry.key.as_deref().map(|key| address(secrets, key));
+        entry.link = entry.link.as_deref().map(|link| address(secrets, link));
+    }
     let held = match read.body {
-        Body::Text { text } => Held::text(redact::file_content(
-            &redact::key_blocks(&redact::exact(secrets, &text)),
-            secret,
-        )),
+        Body::Text { text } => Held::text(text),
         Body::Digest { sha256, bytes } => Held::Reference { sha256, bytes },
     };
     Original {
         kind: read.kind,
-        origin: redact::file_content(&redact::exact(secrets, &origin), false),
+        origin,
         held,
+        final_url: read.final_url.map(|url| address(secrets, &url)),
+        feed: read.feed,
     }
 }
 

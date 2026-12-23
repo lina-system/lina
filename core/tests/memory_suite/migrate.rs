@@ -2267,3 +2267,42 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
 }
+
+#[tokio::test]
+async fn the_source_entries_migration_keeps_existing_sources_and_their_passages() {
+    let (store, c) = store_below(&number_of("_source_entries.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c85', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d85', 'alpha', '00000000-0000-0000-0000-000000000c85', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id)
+        VALUES ('m85', 'agent', 'alpha', 'tool', 'result', 'x85', '00000000-0000-0000-0000-000000000d85');
+    INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body, published_on)
+        SELECT 'alpha', turn_id, message_id, kind, origin, encode(sha256(convert_to(coalesce(body, origin), 'UTF8')), 'hex'),
+            coalesce(octet_length(body), 8388609), body, published_on
+        FROM talk.messages, (VALUES
+            ('web_page', 'https://example.test/feed', E'# News\\n\\n## Out\\n*2026-06-01*\\n\\nIt is out.', NULL),
+            ('file', 'filing.txt', 'Filing date: 2024-02-29', '2024-02-29'::date),
+            ('file', 'large.bin', NULL, NULL)) AS read (kind, origin, body, published_on);
+    INSERT INTO memory.spans (source_id, agent_id, start_char, end_char, sha256)
+        SELECT source_id, 'alpha', 0, 6, encode(sha256('Filing'), 'hex') FROM memory.sources WHERE origin = 'filing.txt';" };
+    let sources =
+        "SELECT jsonb_agg(to_jsonb(s) - 'final_url' ORDER BY source_id) FROM memory.sources AS s";
+    let before: Value = q1! { c, sources };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, sources };
+    eq! { after, before };
+    eq! { cnt!(c, "memory.sources WHERE final_url IS NULL"), 3 };
+    let passages: Vec<(String, String)> = rows! { c,
+        "SELECT r.state, r.text FROM memory.spans, memory.read_span(span_id) AS r" => |r| (r.get(0), r.get(1))
+    };
+    eq! { passages, vec![("ok".to_owned(), "Filing".to_owned())] };
+    // Nothing is made up for a feed read before entries were kept.
+    eq! { (cnt!(c, "memory.source_entries"), cnt!(c, "memory.source_reads")), (0, 0) };
+    let forced: Vec<bool> = rows! { c, "SELECT relrowsecurity AND relforcerowsecurity FROM pg_class
+    WHERE oid IN ('memory.source_entries'::regclass, 'memory.source_reads'::regclass)" };
+    eq! { forced, vec![true, true] };
+}
