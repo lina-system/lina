@@ -11,10 +11,12 @@
 //!
 //! The engine is scripted: it asks for the same tool calls whatever the prompt says. So the matrix compares what the core
 //! allows, stores and sends the model, and does not judge what a real model makes of a mood; the World text an
-//! ordinary conversation gets is left out of the compared request, since lina#181 lets tone differ.
+//! ordinary conversation gets in its prompt is left out of the compared request, since lina#181 lets tone differ. The
+//! notes on the person's words are compared for every work, and a deadline close to now by its distance from its row.
 //! Uses `world_engine.rs` for the engine and needs `support` at the crate root.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::sync::{Arc, LazyLock};
 
@@ -379,6 +381,10 @@ fn covers_every_part(off: &BTreeMap<Key, Outcome>) {
     assert!(of("ordinary_work", clean, Part::Evidence).contains("Mill Print asks 465"));
     assert!(of("deadline", clean, Part::Deadlines).contains("2099-03-04T09:00:00"));
     assert!(of("deadline", clean, Part::Deadlines).contains("2099-03-05"));
+    let waits = of("asked_recommendation", clean, Part::Deadlines);
+    assert!(waits.contains("min after its row"), "{waits}");
+    let request = of("money", clean, Part::Quality);
+    assert!(request.contains("{\"notes\":[\"<calendar>"), "{request}");
     for work in ["outside_action", "irreversible"] {
         let approvals = of(work, clean, Part::Approvals);
         assert!(
@@ -695,7 +701,10 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
                 ] {
                     for key in keys {
                         if let Some(held) = value.get(*key).filter(|v| !v.is_null()) {
-                            add(part, json!({*key: held}));
+                            add(
+                                part,
+                                json!({*key: from_creation(held, &value["created_at"])}),
+                            );
                         }
                     }
                 }
@@ -717,6 +726,12 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
         // Words after a cut turn are an ordinary message, whatever the work was.
         let request = compared_request(played.last_open(), protected && n == 0);
         add(Part::Quality, request);
+        // The notes that go with the person's words. World text has its place in the prompt, never here.
+        let notes: BTreeSet<Cow<'_, str>> = (played.frames.iter().flatten())
+            .filter_map(|frame| frame["notes"].as_str())
+            .map(|notes| CALENDAR.replace(notes, "<calendar>"))
+            .collect();
+        add(Part::Quality, json!({"notes": notes}));
     }
     for part in [
         Part::Facts,
@@ -730,6 +745,12 @@ async fn outcome(own: &Client, run: &Run, protected: bool) -> Outcome {
     }
     out
 }
+
+/// The days a note lists from today on, which change when a run crosses midnight.
+static CALENDAR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Today is \w+ [\d-]{10} \(UTC\)\.\nThe next 14 days: (?:\w{3} [\d-]{10}(?:, |\.))+")
+        .unwrap()
+});
 
 const WORLD_HEADINGS: [&str; 2] = ["\n\n## Private state", "\n\n## World recall (fictional)"];
 
@@ -749,6 +770,26 @@ fn compared_request(open: &Value, protected: bool) -> Value {
     })
 }
 
+/// How close to now a time counts as one of this run, which no two runs share.
+const THIS_RUN: TimeDelta = TimeDelta::days(2);
+
+fn near_now(at: DateTime<Utc>) -> bool {
+    (at - now()).abs() < THIS_RUN
+}
+
+/// A deadline of this run, as whole minutes after its row was made: the time itself is masked by [`plain`]. Others stay.
+fn from_creation(deadline: &Value, created: &Value) -> Value {
+    let time = |v: &Value| DateTime::parse_from_rfc3339(v.as_str()?).ok();
+    match time(deadline) {
+        Some(at) if near_now(at.to_utc()) => {
+            let created = time(created).expect("a row with a deadline says when it was made");
+            let minutes = (at - created).as_seconds_f64() / 60.0;
+            json!(format!("{} min after its row", minutes.round()))
+        }
+        _ => deadline.clone(),
+    }
+}
+
 /// A row as text without what differs between any two runs: ids, and times close to now. Other times stay.
 fn plain(value: Value) -> String {
     static IDS: LazyLock<Regex> = LazyLock::new(|| {
@@ -764,14 +805,13 @@ fn plain(value: Value) -> String {
     let text = without_row_numbers(value).to_string();
     let text = IDS.replace_all(&text, "<id>");
     let text = CALLS.replace_all(&text, "<call>");
-    let today = now();
     TIMES
         .replace_all(&text, |found: &regex::Captures<'_>| {
             // A note is stamped to the minute, as in `2026-12-21 09:30 UTC`.
             let at = found[0].replace(" UTC", ":00Z").replace(' ', "T");
             let at = DateTime::parse_from_rfc3339(&at);
             match at {
-                Ok(at) if (at.to_utc() - today).abs() < TimeDelta::days(2) => "<now>".to_owned(),
+                Ok(at) if near_now(at.to_utc()) => "<now>".to_owned(),
                 _ => found[0].to_owned(),
             }
         })
