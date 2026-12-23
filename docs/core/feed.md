@@ -114,7 +114,7 @@ One rule resolves contradictory signals. **A signal stands until it is undone, a
 
 Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`.
 
-An address is parsed as a reader parses it, so another spelling of the same place is the same source. The scheme, a leading `www.`, a dot after the host, the ports 80 and 443, the fragment and slashes at the end are left out, and percent escapes are decoded. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names a port covers that port only.
+An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only.
 
 A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
 

@@ -118,41 +118,13 @@ impl From<tokio_postgres::Error> for Error {
     }
 }
 
-/// The web address *text* is, as a reader parses it.
-fn web(text: &str) -> Option<Url> {
-    Url::parse(text)
-        .ok()
-        .filter(|url| matches!(url.scheme(), "http" | "https"))
-}
-
-/// Where a web address leads, in one spelling for all that lead there: `//host`, `:port` unless it is 80 or 443, then
-/// the path and the query. The scheme, a leading `www.`, the fragment and slashes at the end are left out.
-fn place(url: &Url) -> Option<String> {
-    let host = url.host_str()?.trim_end_matches('.');
-    let host = host.strip_prefix("www.").unwrap_or(host);
-    if host.is_empty() {
-        return None;
-    }
-    let mut place = format!("//{host}");
-    if let Some(port) = url.port().filter(|port| !matches!(port, 80 | 443)) {
-        place.push_str(&format!(":{port}"));
-    }
-    place.push_str(redact::form_decoded(url.path()).trim_end_matches('/'));
-    if let Some(query) = url.query() {
-        place.push('?');
-        place.push_str(&redact::form_decoded(query));
-    }
-    // The store's text holds no NUL.
-    Some(place.replace('\0', "%00"))
-}
-
 /// Keeps where the contributions of this scope come from, for those that do not say so yet.
 async fn place_contributions(tx: &Transaction<'_>) -> Result<(), StoreError> {
     for row in tx.query(UNPLACED, &[]).await? {
         let addresses: Vec<String> = row.get(1);
         let places: Vec<String> = addresses
             .iter()
-            .filter_map(|address| place(&web(address)?))
+            .filter_map(|address| place(address))
             .collect();
         tx.execute(PLACE, &[&row.get::<_, i64>(0), &places]).await?;
     }
@@ -163,8 +135,9 @@ async fn place_contributions(tx: &Transaction<'_>) -> Result<(), StoreError> {
 /// inside address is inside too.
 fn outside(address: &str) -> bool {
     !address.contains(char::is_whitespace)
-        && web(address).is_some_and(|url| {
-            url.username().is_empty()
+        && Url::parse(address).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
                 && url.password().is_none()
                 && url.host().is_some_and(|host| {
                     !policy::private_host(&host)
@@ -225,6 +198,20 @@ fn normal_escapes(part: &str) -> String {
         }
     }
     out + rest
+}
+
+/// Where *address* leads, as an exclusion compares it: its normal form as `//host/path`, without the scheme, a leading
+/// `www.` and the ports 80 and 443.
+fn place(address: &str) -> Option<String> {
+    let form = normal_address(address)?;
+    let (_, rest) = form.split_once("://")?;
+    let (site, page) = rest.split_at(rest.find('/')?);
+    let site = site.strip_prefix("www.").unwrap_or(site);
+    let site = site
+        .strip_suffix(":80")
+        .or_else(|| site.strip_suffix(":443"))
+        .unwrap_or(site);
+    Some(format!("//{site}{}", if page == "/" { "" } else { page }))
 }
 
 /// What *address* is compared by. A file's path or a tool's name has only the form it was kept in.

@@ -429,6 +429,17 @@ async fn an_excluded_address_covers_every_spelling_of_the_addresses_below_it_and
         ("example.com", "https://example.com@example.org/", false),
         ("example.com:8443", "https://example.com:8443/news", true),
         ("example.com:8443", "https://example.com/news", false),
+        ("example.com:80", "http://example.com/news", true),
+        (
+            "example.com/소식",
+            "https://example.com/%ec%86%8c%ec%8b%9d/1",
+            true,
+        ),
+        ("example.com/@club", "https://example.com/@club/42", true),
+        ("example.com/app", "https://example.com/app#/club", true),
+        ("example.com/#/club", "https://example.com/#/club/42", true),
+        ("example.com/#/club", "https://example.com/#/news", false),
+        ("example.com/#/club", "https://example.com/news", false),
     ] {
         let out = say(&s, Signal::Exclude, Target::Source, given).await;
         assert_eq!(

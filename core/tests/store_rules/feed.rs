@@ -780,9 +780,9 @@ async fn an_excluded_source_is_left_out_under_any_spelling_and_behind_a_redirect
         ..festival()
     };
     for origin in [
-        "https://example.com./news",
-        "https://ex%61mple.com/news",
-        "https://example.com:8443/news",
+        "https://example.com./dot",
+        "https://ex%61mple.com/escape",
+        "https://example.com:8443/port",
     ] {
         let source = w.page(turn, origin, PAGE).await;
         w.added("alpha", turn, source, &unlinked).await;

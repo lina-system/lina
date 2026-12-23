@@ -727,8 +727,7 @@ pub(crate) fn stored_json(content: &Value) -> Value {
     }
 }
 
-/// *text* without its percent escapes.
-pub(crate) fn form_decoded(text: &str) -> String {
+fn form_decoded(text: &str) -> String {
     // Escape decoded `&` and `=` so the form parser treats them as characters of the text.
     let escaped = text.replace('&', "%26").replace('=', "%3D");
     url::form_urlencoded::parse(escaped.as_bytes())

@@ -118,7 +118,8 @@ CREATE FUNCTION memory.feed_covers(p_kind text, p_excluded text, p_key text) RET
     SELECT p_key = p_excluded
         OR (p_kind = 'source' AND p_excluded LIKE '//%' AND EXISTS (
             SELECT FROM unnest(ARRAY[p_key, regexp_replace(p_key, '^(//(?:\[[^]]*\]|[^/:?]*)):\d+', '\1')]) AS asked (key)
-            WHERE left(asked.key || '/', char_length(p_excluded) + 1) IN (p_excluded || '/', p_excluded || '?')));
+            WHERE left(asked.key || '/', char_length(p_excluded) + 1)
+                IN (p_excluded || '/', p_excluded || '?', p_excluded || '#')));
 $$;
 
 -- Whether the current person excluded any of these topics or sources, for whichever agent asks. It answers yes or no

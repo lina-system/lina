@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::{place, place_contributions, web};
+use super::{place, place_contributions};
 use crate::permissions::redact;
 use crate::scheduler::cron::MINUTES;
 use crate::store::{StoreError, Transaction};
@@ -301,17 +301,15 @@ fn compared(kind: Target, name: &str) -> Option<String> {
                 .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
         });
         if schemed {
-            return place(&web(name)?);
+            return place(name);
         }
         // Without a scheme only a full host name is an address: "example.com/club", not "C#" or "AC/DC".
-        let bare = web(&format!("https://{name}")).filter(|url| {
-            url.username().is_empty()
-                && url
-                    .domain()
-                    .is_some_and(|host| host.trim_end_matches('.').contains('.'))
-        });
-        if let Some(url) = bare {
-            return place(&url);
+        let site = name.split(['/', '\\', '?', '#']).next()?;
+        if site.trim_end_matches('.').contains('.')
+            && !site.contains('@')
+            && let Some(address) = place(&format!("https://{name}"))
+        {
+            return Some(address);
         }
     }
     let mut words = name.split_whitespace().collect::<Vec<_>>().join(" ");
