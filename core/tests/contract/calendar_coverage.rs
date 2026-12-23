@@ -1,15 +1,18 @@
 use crate::{contract, declared};
 use serde_json::{Value, json};
 
-fn validator(mut schema: Value) -> jsonschema::Validator {
-    schema["components"] = contract("channels")["components"].clone();
+fn validator(file: &str, mut schema: Value) -> jsonschema::Validator {
+    schema["components"] = contract(file)["components"].clone();
     jsonschema::draft7::new(&schema).unwrap()
 }
 
 #[test]
 fn coverage_separates_missing_proof_from_a_verified_empty_pass() {
     let response = declared("channels", "GET /channels/coverage", 200).unwrap();
-    let schema = validator(response["content"]["application/json"]["schema"].clone());
+    let schema = validator(
+        "channels",
+        response["content"]["application/json"]["schema"].clone(),
+    );
     let valid = |channels: Value| schema.is_valid(&json!({"channels": channels}));
     let mut read = json!({
         "status":"read", "last_success":"2026-01-01T00:00:00Z", "last_pass_items":0,
@@ -55,7 +58,7 @@ fn coverage_separates_missing_proof_from_a_verified_empty_pass() {
 
 #[test]
 fn calendar_settings_allow_only_a_specific_calendar_and_a_vault_reference() {
-    let settings = validator(json!({"$ref":"#/components/schemas/Settings"}));
+    let settings = validator("platform", json!({"$ref":"#/components/schemas/Settings"}));
     let accepts =
         |reader: Value| settings.is_valid(&json!({"channel_readers":{"calendar":reader}}));
     assert!(accepts(

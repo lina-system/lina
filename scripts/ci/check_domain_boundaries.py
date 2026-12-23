@@ -71,7 +71,7 @@ ARROWS = {
     "memory": {"permissions", "channels"},
     "world": {"permissions"},
     "permissions": set(),
-    "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory.
+    "channels": {"talk", "memory", "permissions"},  # Only to start forgetting in talk and memory, and to have memory propose people after an intake.
 }
 NODE_API = ("goals::contract", "nodes", "wire", "large_files",
             "permissions::keep::remote::Inventory", "permissions::keep::remote::Retention",
