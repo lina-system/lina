@@ -58,6 +58,16 @@ impl MessageField {
         self.edited(message, window, cx);
     }
 
+    #[cfg(test)]
+    pub fn text(&self) -> &str {
+        self.draft.text()
+    }
+
+    /// While held, the field takes text but sends nothing.
+    pub fn hold(&mut self, held: bool) {
+        self.draft.held = held;
+    }
+
     fn edited(&mut self, message: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         window.notify_text_input_changed(&self.focus);
         if let Some(message) = message {

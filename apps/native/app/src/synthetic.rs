@@ -3,15 +3,27 @@
 
 use std::{cell::RefCell, future::ready, rc::Rc};
 
+#[cfg(test)]
+use futures::channel::oneshot;
+
 use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
-    future::LocalBoxFuture,
     stream::LocalBoxStream,
 };
 use gpui::SharedString;
 
-use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent};
+use crate::source::{
+    Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent, Outgoing, Sent,
+};
+
+/// A message that was posted and waits for the test to answer it.
+#[cfg(test)]
+pub struct Posted {
+    pub id: MessageId,
+    pub text: SharedString,
+    pub answer: oneshot::Sender<Result<(), NotSent>>,
+}
 
 /// Clones share one state, so a test keeps a handle to the source it gave to the screens.
 #[derive(Clone)]
@@ -22,6 +34,9 @@ struct State {
     next_id: usize,
     /// Why sending fails, while it does.
     refusal: Option<SharedString>,
+    /// While set, posted messages wait here and nothing takes them.
+    #[cfg(test)]
+    posted: Option<Vec<Posted>>,
     changed: UnboundedSender<()>,
     changes: Option<UnboundedReceiver<()>>,
 }
@@ -39,6 +54,8 @@ impl Default for SyntheticSource {
             threads: Vec::new(),
             next_id: 0,
             refusal: None,
+            #[cfg(test)]
+            posted: None,
             changed,
             changes: Some(changes),
         })));
@@ -65,6 +82,59 @@ impl SyntheticSource {
             messages: Vec::new(),
         });
         id
+    }
+
+    /// An agent that sorts before the ones held.
+    #[cfg(test)]
+    pub fn add_first(&self, id: &'static str, agent: &'static str) {
+        self.add_conversation(id, agent);
+        let mut state = self.0.borrow_mut();
+        state.threads.rotate_right(1);
+        state.changed.unbounded_send(()).ok();
+    }
+
+    /// What a source shows once this device was removed.
+    #[cfg(test)]
+    pub fn forget_all(&self) {
+        let mut state = self.0.borrow_mut();
+        state.threads.clear();
+        state.changed.unbounded_send(()).ok();
+    }
+
+    /// From now on a posted message waits until the test answers it.
+    #[cfg(test)]
+    pub fn hold_posts(&self) {
+        self.0.borrow_mut().posted = Some(Vec::new());
+    }
+
+    /// The messages posted since the last call.
+    #[cfg(test)]
+    pub fn take_posted(&self) -> Vec<Posted> {
+        self.0.borrow_mut().posted.replace(Vec::new()).expect("posts are held")
+    }
+
+    /// The history gets a message the owner sent.
+    pub fn take(&self, conversation: &ConversationId, id: MessageId, text: SharedString) {
+        self.edit(conversation, |messages, message| {
+            messages.push(Message {
+                id,
+                ..message(Author::Owner, text)
+            });
+        });
+    }
+
+    fn post(&self, conversation: &ConversationId, id: MessageId, text: SharedString) -> Sent {
+        #[cfg(test)]
+        if let Some(posted) = &mut self.0.borrow_mut().posted {
+            let (answer, answered) = oneshot::channel();
+            posted.push(Posted { id, text, answer });
+            return Box::pin(async { answered.await.expect("the test answers") });
+        }
+        let refusal = self.0.borrow().refusal.clone();
+        if refusal.is_none() {
+            self.take(conversation, id, text);
+        }
+        Box::pin(ready(refusal.map_or(Ok(()), |reason| Err(NotSent(reason)))))
     }
 
     /// A live update: one new message at the end.
@@ -160,12 +230,17 @@ impl ConversationSource for SyntheticSource {
         thread.map(|thread| thread.messages.clone())
     }
 
-    fn send(&mut self, conversation: &ConversationId, text: String) -> LocalBoxFuture<'static, Result<(), NotSent>> {
-        let refusal = self.0.borrow().refusal.clone();
-        if refusal.is_none() {
-            self.receive(conversation, Author::Owner, text);
+    fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing {
+        let next_id = &mut self.0.borrow_mut().next_id;
+        *next_id += 1;
+        let id = MessageId(format!("sent{next_id}").into());
+        let text = SharedString::from(text);
+        let (source, conversation) = (self.clone(), conversation.clone());
+        Outgoing {
+            id: id.clone(),
+            text: text.clone(),
+            post: Rc::new(move || source.post(&conversation, id.clone(), text.clone())),
         }
-        Box::pin(ready(refusal.map_or(Ok(()), |reason| Err(NotSent(reason)))))
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {

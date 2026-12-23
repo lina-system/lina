@@ -2,26 +2,20 @@
 //! The source of a paired device: a [`Session`] of the shared client library, seen the way the screens
 //! read. The list shows the chat with each agent.
 
-use std::{cell::RefCell, collections::HashMap, io, rc::Rc, sync::Arc};
+use std::{io, rc::Rc, sync::Arc};
 
-use futures::{StreamExt, future::LocalBoxFuture, stream, stream::LocalBoxStream};
+use futures::{StreamExt, stream, stream::LocalBoxStream};
 use gpui::SharedString;
 use jiff::{Timestamp, Zoned, tz::TimeZone};
 use lina_native_client::{
-    AgentId, Api, ApiError, Cache, ClientState, Connection, ConversationKey, LoadStatus, OutgoingMessage, Role,
-    Session, Timing,
+    AgentId, Api, ApiError, Cache, Connection, ConversationKey, LoadStatus, OutgoingMessage, Role, Session, Timing,
 };
 use tokio::runtime::{Builder, Runtime};
 
-use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent};
-
-type Unsent = Rc<RefCell<HashMap<(ConversationId, String), OutgoingMessage>>>;
+use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent, Outgoing};
 
 pub struct LiveSource {
     session: Arc<Session>,
-    /// Messages that failed. The core takes one with the same id only once, so trying again cannot
-    /// post twice even when the first try did arrive.
-    unsent: Unsent,
     /// Runs the session. The screens stay on GPUI's own executor.
     _runtime: Runtime,
 }
@@ -33,7 +27,6 @@ impl LiveSource {
         let session = Session::start(runtime.handle(), api, cache, timing);
         Ok(Self {
             session: Arc::new(session),
-            unsent: Unsent::default(),
             _runtime: runtime,
         })
     }
@@ -45,7 +38,19 @@ impl ConversationSource for LiveSource {
             Connection::Connecting => Some("LINA에 연결하는 중입니다."),
             Connection::Offline => Some("LINA에 연결할 수 없습니다. 보이는 내용이 최신이 아닐 수 있습니다."),
             Connection::Refused => Some("이 기기의 연결이 해제되었습니다. 다시 연결해 주세요."),
-            Connection::Online => some_read_failed(state).then_some("일부 내용을 불러오지 못했습니다."),
+            Connection::Online => {
+                let shown = [
+                    Some(state.agents_status()),
+                    state.conversation().map(|open| open.status()),
+                ];
+                if shown.iter().any(|status| matches!(status, Some(LoadStatus::Failed(_)))) {
+                    Some("일부 내용을 불러오지 못했습니다.")
+                } else if shown.contains(&Some(LoadStatus::Outdated)) {
+                    Some("내용을 다시 불러오는 중입니다. 보이는 내용이 최신이 아닐 수 있습니다.")
+                } else {
+                    None
+                }
+            }
         });
         text.map(Into::into)
     }
@@ -93,20 +98,22 @@ impl ConversationSource for LiveSource {
         })
     }
 
-    fn send(&mut self, conversation: &ConversationId, text: String) -> LocalBoxFuture<'static, Result<(), NotSent>> {
+    fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing {
         let session = Arc::clone(&self.session);
-        let unsent = Rc::clone(&self.unsent);
         let to = key(conversation);
-        let sent = (conversation.clone(), text);
-        Box::pin(async move {
-            let tried = unsent.borrow_mut().remove(&sent);
-            let message = tried.unwrap_or_else(|| OutgoingMessage::new(sent.1.as_str()));
-            let Err(error) = session.send(to, message.clone()).await else {
-                return Ok(());
-            };
-            unsent.borrow_mut().insert(sent, message);
-            Err(NotSent(reason(&error).into()))
-        })
+        let message = OutgoingMessage::new(text.as_str());
+        let id = message.id_in_history(&AgentId::new(conversation.0.as_ref()));
+        Outgoing {
+            id: MessageId(id.as_str().to_owned().into()),
+            text: text.into(),
+            post: Rc::new(move || {
+                let (session, to, message) = (Arc::clone(&session), to.clone(), message.clone());
+                Box::pin(async move {
+                    let sent = session.send(to, message).await;
+                    sent.map(|_| ()).map_err(|error| NotSent(reason(&error).into()))
+                })
+            }),
+        }
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {
@@ -121,13 +128,6 @@ impl ConversationSource for LiveSource {
 
 fn key(conversation: &ConversationId) -> ConversationKey {
     ConversationKey::Agent(AgentId::new(conversation.0.as_ref()))
-}
-
-fn some_read_failed(state: &ClientState) -> bool {
-    let conversation = state.conversation().map(|open| open.status());
-    [Some(state.agents_status()), conversation]
-        .iter()
-        .any(|status| matches!(status, Some(LoadStatus::Failed(_))))
 }
 
 fn reason(error: &ApiError) -> &'static str {

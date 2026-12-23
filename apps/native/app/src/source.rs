@@ -2,6 +2,8 @@
 //! What the screens read. The shared client library plugs in by implementing
 //! [`ConversationSource`]; the screens never see a request, a socket or a cache.
 
+use std::rc::Rc;
+
 use futures::{StreamExt, future::LocalBoxFuture, stream, stream::LocalBoxStream};
 use gpui::{Context, SharedString, Task};
 
@@ -37,6 +39,19 @@ pub struct Message {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotSent(pub SharedString);
 
+/// Ends once the message was taken.
+pub type Sent = LocalBoxFuture<'static, Result<(), NotSent>>;
+
+/// One message of the owner. Posting it again after a failure never adds a second one, while the same
+/// words composed again are another message.
+#[derive(Clone)]
+pub struct Outgoing {
+    /// The id the history gives it.
+    pub id: MessageId,
+    pub text: SharedString,
+    pub post: Rc<dyn Fn() -> Sent>,
+}
+
 pub trait ConversationSource {
     /// What the owner must know about everything shown, such as a core that does not answer.
     fn notice(&self) -> Option<SharedString>;
@@ -51,8 +66,8 @@ pub trait ConversationSource {
     /// is on screen stays.
     fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>>;
 
-    /// Ends once the message was taken. Sending the same text again after a failure posts it once.
-    fn send(&mut self, conversation: &ConversationId, text: String) -> LocalBoxFuture<'static, Result<(), NotSent>>;
+    /// Makes a message to a conversation. Nothing is sent before it is posted.
+    fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing;
 
     /// Yields each time something above changed. The screens take it once and then read again.
     fn changes(&mut self) -> LocalBoxStream<'static, ()>;
@@ -76,8 +91,13 @@ impl ConversationSource for NoSource {
         None
     }
 
-    fn send(&mut self, _: &ConversationId, _: String) -> LocalBoxFuture<'static, Result<(), NotSent>> {
-        Box::pin(std::future::ready(Err(NotSent(self.0.clone()))))
+    fn compose(&self, _: &ConversationId, text: String) -> Outgoing {
+        let reason = NotSent(self.0.clone());
+        Outgoing {
+            id: MessageId(SharedString::default()),
+            text: text.into(),
+            post: Rc::new(move || Box::pin(std::future::ready(Err(reason.clone())))),
+        }
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {
@@ -120,11 +140,7 @@ impl Feed {
         self.source.messages(conversation)
     }
 
-    pub fn send(
-        &mut self,
-        conversation: &ConversationId,
-        text: String,
-    ) -> LocalBoxFuture<'static, Result<(), NotSent>> {
-        self.source.send(conversation, text)
+    pub fn compose(&self, conversation: &ConversationId, text: String) -> Outgoing {
+        self.source.compose(conversation, text)
     }
 }

@@ -18,6 +18,8 @@ pub struct Draft {
     /// The input event being handled ended a composition, so an Enter in it belongs to the input
     /// method. macOS commits the syllable and then passes the same Enter on.
     composition_ended: bool,
+    /// The message before this one is on its way. This one can be written, but not taken yet.
+    pub held: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -106,10 +108,10 @@ impl Draft {
         self.take_message()
     }
 
-    /// Takes the whole message, an unfinished syllable included. Blank text stays in the field.
+    /// Takes the whole message, an unfinished syllable included. Blank or held text stays in the field.
     pub fn take_message(&mut self) -> Option<String> {
         let message = self.text.trim();
-        if message.is_empty() {
+        if self.held || message.is_empty() {
             return None;
         }
         let message = message.to_owned();

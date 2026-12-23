@@ -13,10 +13,12 @@ use crate::{
 
 pub struct Root {
     feed: Entity<Feed>,
-    /// What the owner opened. Without it a narrow window shows the list, a wide one the first
-    /// conversation.
+    /// What the owner opened. Without it a narrow window shows the list, a wide one the last
+    /// shown or else the first conversation.
     open: Option<ConversationId>,
-    /// Kept while the window is open, so each conversation keeps its draft and reading position.
+    /// What was shown last. A wide window stays on it, also when a new agent becomes the first.
+    last_shown: Option<ConversationId>,
+    /// Kept while its conversation is in the list, so each keeps its draft and reading position.
     threads: HashMap<ConversationId, Entity<Thread>>,
     font_family: Option<SharedString>,
     _feed_changes: Subscription,
@@ -29,10 +31,17 @@ impl Root {
         font_family: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let _feed_changes = cx.observe(&feed, |_, _, cx| cx.notify());
+        let _feed_changes = cx.observe(&feed, |this, feed, cx| {
+            // Once this device was removed the list is empty, and no message or draft may stay either.
+            let conversations = feed.read(cx).conversations();
+            this.threads
+                .retain(|id, _| conversations.iter().any(|conversation| conversation.id == *id));
+            cx.notify();
+        });
         Self {
             feed,
             open,
+            last_shown: None,
             threads: HashMap::new(),
             font_family,
             _feed_changes,
@@ -243,10 +252,16 @@ impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let narrow = is_narrow(window);
         let conversations = self.feed.read(cx).conversations();
-        let opened = conversations
-            .iter()
-            .find(|conversation| Some(&conversation.id) == self.open.as_ref());
-        let shown = opened.or_else(|| conversations.first().filter(|_| !narrow)).cloned();
+        let find = |id: &Option<ConversationId>| {
+            conversations
+                .iter()
+                .find(|conversation| Some(&conversation.id) == id.as_ref())
+        };
+        let unasked = || find(&self.last_shown).or(conversations.first()).filter(|_| !narrow);
+        let shown = find(&self.open).or_else(unasked).cloned();
+        if let Some(shown) = &shown {
+            self.last_shown = Some(shown.id.clone());
+        }
         let list = (!narrow || shown.is_none()).then(|| {
             let shown = shown.as_ref().map(|conversation| &conversation.id);
             self.conversation_list(conversations, shown, window, cx)
@@ -292,7 +307,7 @@ pub(crate) mod tests {
     use gpui::{Modifiers, TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::{field, synthetic::SyntheticSource};
+    use crate::{field, source::ConversationSource, synthetic::SyntheticSource};
 
     impl Root {
         pub(crate) fn shown_thread(&self, id: &ConversationId) -> Entity<Thread> {
@@ -342,5 +357,40 @@ pub(crate) mod tests {
         let back = cx.debug_bounds("back").expect("a way back to the list");
         cx.simulate_click(back.center(), Modifiers::default());
         assert_eq!(columns(&mut cx), (true, false));
+    }
+
+    #[gpui::test]
+    fn a_new_agent_does_not_take_the_place_of_the_conversation_shown(cx: &mut TestAppContext) {
+        let source = SyntheticSource::default();
+        let (root, mut cx) = open_window(cx, &source, None, 900.);
+        let garden = ConversationId("garden".into());
+        let shown = |cx: &VisualTestContext| root.read_with(cx, |root, _| root.last_shown.clone());
+        assert_eq!(shown(&cx), Some(garden.clone()));
+        let thread = root.read_with(&cx, |root, _| root.shown_thread(&garden));
+        cx.update(|window, cx| thread.update(cx, |thread, cx| thread.focus_field(window, cx)));
+        cx.simulate_input("half a ");
+
+        source.add_first("aaa", "Aru");
+        cx.run_until_parked();
+        assert_eq!(shown(&cx), Some(garden));
+        cx.simulate_input("sentence");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let first = source
+            .messages(&ConversationId("garden".into()))
+            .unwrap()
+            .pop()
+            .unwrap();
+        assert_eq!(first.text, "half a sentence");
+    }
+
+    #[gpui::test]
+    fn a_removed_device_keeps_no_thread(cx: &mut TestAppContext) {
+        let source = SyntheticSource::default();
+        let (root, mut cx) = open_window(cx, &source, None, 900.);
+        let thread = root.read_with(&cx, |root, _| root.threads.values().next().unwrap().downgrade());
+        source.forget_all();
+        assert_eq!(columns(&mut cx), (true, false));
+        assert!(thread.upgrade().is_none(), "its messages and draft are gone");
     }
 }
