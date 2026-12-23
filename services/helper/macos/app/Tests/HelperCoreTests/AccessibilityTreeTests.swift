@@ -1,14 +1,25 @@
 import XCTest
 @testable import HelperCore
 
-private final class FakeElement: AccessibilityElement {
+final class FakeElement: AccessibilityElement {
     let role: String
+    var subrole: String?
+    let frame: CGRect?
+    var text = String(repeating: "v", count: 600)
     var children: [FakeElement]
     var requestedChildren = 0
-    init(_ role: String, _ children: [FakeElement] = []) { self.role = role; self.children = children }
-    func snapshot() throws -> [String: JSONValue] {
-        ["role": .string(role), "title": .string(String(repeating: "🙂", count: 600)), "value": .string(String(repeating: "v", count: 600))]
+    var valueReads = 0
+    init(_ role: String, subrole: String? = nil, frame: CGRect? = nil, text: String? = nil, _ children: [FakeElement] = []) {
+        self.role = role; self.subrole = subrole; self.frame = frame; self.children = children
+        if let text { self.text = text }
     }
+    func snapshot() throws -> [String: JSONValue] {
+        ["role": .string(role), "subrole": subrole.map(JSONValue.string) ?? .null,
+         "title": .string(String(repeating: "🙂", count: 600)),
+         "frame": frame.map { .object(["x": .number($0.minX), "y": .number($0.minY), "width": .number($0.width), "height": .number($0.height)]) } ?? .null]
+    }
+    func value() throws -> String? { valueReads += 1; return text }
+    func label(_ snapshot: [String: JSONValue]) throws -> String? { "label of " + role }
     func childCount() throws -> Int { children.count }
     func child(at index: Int) throws -> (any AccessibilityElement)? {
         requestedChildren += 1
@@ -40,6 +51,18 @@ final class AccessibilityTreeTests: XCTestCase {
         XCTAssertEqual(AXReadOutcome.classify(.apiDisabled), .error(.permissionMissing))
         XCTAssertEqual(AXReadOutcome.classify(.invalidUIElement), .error(.targetNotFound))
         XCTAssertEqual(AXReadOutcome.classify(.notImplemented), .error(.internalError))
+    }
+    func testSecureFieldValueIsNeverReturned() throws {
+        for (role, subrole) in [("AXTextField", "AXSecureTextField"), ("AXSecureTextField", nil)] {
+            // A browser repeats the typed text in a child of the password field.
+            let copy = FakeElement("AXStaticText", text: "fixture-secret")
+            let field = FakeElement(role, subrole: subrole, text: "fixture-secret", [copy])
+            let nodes = try AccessibilityTree.read(FakeElement("AXApplication", [field]), depth: 8, maxNodes: 100, context: context)
+            XCTAssertEqual(nodes.count, 2)
+            XCTAssertEqual(nodes.last?["role"], .string(role))
+            XCTAssertEqual(nodes.last?["value"], .null)
+            XCTAssertEqual(field.valueReads + copy.valueReads, 0)
+        }
     }
     func testExpiredWorkDoesNotRead() throws {
         let root = FakeElement("AXButton")
