@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::magpie::Magpie;
-use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::support::Database;
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
@@ -279,7 +279,7 @@ async fn ending_and_opening_again_follow_one_rule_whether_or_not_owner_devices_a
     let s = store(&db, 1).await;
     {
         let m = Magpie::start(Vec::new());
-        let plain = Core::start(&db, &m);
+        let plain = Core::start_with_args(&db, &m, NO_OWNER);
         ends_and_opens_again(&s, &plain, None).await;
     }
     let m = Magpie::start(Vec::new());
@@ -418,6 +418,47 @@ async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
     eq! { (&after["state"], &after["on_person"], &after["todo"]["went_ahead"], &after["todo"]["assignedAgent"]), (&json!("waiting"), &json!(false), &json!(true), &json!("beta")), "{after}" };
     eq! { record(&after)["line"], json!("The oak is priced."), "{after}" };
     eq! { stand(&s, todo, goal).await, held, "the to-do stays held, its goal unchanged and nothing pushed" };
+}
+
+#[tokio::test]
+async fn a_core_without_owner_flags_takes_no_answer_to_an_approval() {
+    let db = db_init("approval_no_owner", &["alpha"]);
+    let (s, m) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let core = Core::start_with_args(&db, &m, NO_OWNER);
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            judgement: true,
+            opened_by: OpenedBy::Agent,
+            options: &["approve".into(), "reject".into()],
+            ..new_todo(None, None, "Review the request")
+        },
+    )
+    .await
+    .unwrap();
+    sc!(&s, "alpha", |tx| cg::todo_approval(
+        tx,
+        todo,
+        &json!({"target": "two pages"})
+    )
+    .await);
+    let path = format!("/goals/items/{}/answer", todo.0);
+    for option in ["approve", "reject"] {
+        let answer = json!({"option": option});
+        let (status, body) = api_json(&core, Method::POST, &path, None, Some(&answer)).await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (403, &json!("not_owner_device")),
+            "{option}: {body}"
+        );
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("--owner-login") && message.contains("--owner-devices"),
+            "{message}"
+        );
+        assert_eq!(todo_row(&s, todo).await.1, None);
+    }
 }
 
 #[tokio::test]

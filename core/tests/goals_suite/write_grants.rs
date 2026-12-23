@@ -11,16 +11,22 @@ use lina_core::nodes::{self, MachineId, Os};
 use lina_core::permissions::floor::RUN_WRITE;
 use lina_core::permissions::write_grant::{self, Write};
 use lina_core::store::{AgentId, Store};
+use reqwest::Method;
 use serde_json::json;
 
+use crate::magpie::Magpie;
+use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::support::Database;
-use crate::{db_init, facts, new_task, open_goal, plan, queue, store};
+use crate::{
+    api_json, db_init, facts, new_task, new_todo, open_goal, open_todo, plan, queue, start_gated,
+    store,
+};
 
 const LEASE: Duration = Duration::from_secs(600);
 const TARGET: &str = "/srv/site/index.html";
 
 struct Rec {
-    _db: Database,
+    db: Database,
     s: Store,
     agent: AgentId,
     goal: GoalId,
@@ -32,7 +38,7 @@ impl Rec {
         let s = store(&db, 2).await;
         let goal = open_goal(&s, "alpha", "publish the site", None).await;
         Self {
-            _db: db,
+            db,
             s,
             agent: AgentId::new("alpha"),
             goal,
@@ -128,6 +134,48 @@ async fn the_next_run_on_the_allowed_node_alone_writes_the_target_and_no_later_r
         Ok(rows.iter().map(|row| row.get(0)).collect())
     } };
     assert_eq!(taken, [Some(taken_by.0)]);
+}
+
+#[tokio::test]
+async fn only_an_owner_device_answers_a_write_card() {
+    let r = Rec::new("write_grant_owner_device").await;
+    let (task, node) = (r.task("publish").await, r.node("web").await);
+    let card = r.card(task, "web", TARGET).await.unwrap();
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&r.db, &magpie, "write-grant-owner-device");
+    let path = format!("/goals/items/{}/answer", card.0);
+    for from in [None, Some(OTHER_ADDRESS)] {
+        for option in ["approve", "reject"] {
+            let body = json!({"option": option});
+            let (status, said) = api_json(&core, Method::POST, &path, from, Some(&body)).await;
+            assert_eq!(status, 403, "{said}");
+            assert_eq!(said["error"]["code"], "not_owner_device", "{said}");
+        }
+    }
+    assert_eq!(r.state(card).await, "open");
+    let (_, write) = r.next_run(task, node).await;
+    assert_eq!(write, None, "a refused answer allows nothing");
+
+    let body = json!({"option": "approve"});
+    let (status, said) =
+        api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), Some(&body)).await;
+    assert_eq!(status, 200, "{said}");
+    let (_, write) = r.next_run(task, node).await;
+    assert_eq!(write.as_deref(), Some(TARGET));
+
+    // A to-do of the same goal that asks for no approval is still answered from any device.
+    let todo = open_todo(&r.s, "alpha", new_todo(Some(r.goal), None, "Buy stamps"))
+        .await
+        .unwrap();
+    let path = format!("/goals/items/{}/answer", todo.0);
+    let done = json!({"text": "done"});
+    let (status, body) =
+        api_json(&core, Method::POST, &path, Some(OTHER_ADDRESS), Some(&done)).await;
+    assert_eq!(
+        (status, r.state(todo).await.as_str()),
+        (200, "done"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
