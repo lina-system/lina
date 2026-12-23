@@ -4,7 +4,7 @@ import { conversationItems } from "../../../client/src/api/client";
 import { readJson, writeJson } from "../../../client/src/data/storage";
 import { sidebarAgents, storedTitle, type Model } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
-import { readingOf, type GoalLine } from "../../../client/src/model/items";
+import { itemOpen, readingOf, type GoalLine } from "../../../client/src/model/items";
 import { openTodos, todoTitle } from "../../../client/src/model/todos";
 import { clockAt } from "../../../client/src/time";
 import { KoreanInput } from "../korean-input";
@@ -57,8 +57,10 @@ export const useGoals = () => useContext(GoalNavigation)!;
 const HOLD_MS = 360, HOLD_SLOP_PX = 9;
 const toggle = (list: string[], id: string) => list.includes(id) ? list.filter(v => v !== id) : [...list, id];
 export function goalProgress(item: GoalLine["item"]) {
-  const { tasks_verified: done, tasks_planned: total } = goalCounts(item);
-  return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
+  const { tasks_verified: done, tasks_planned: total } = goalCounts(item), waits = item.goal.waits ?? [];
+  // The results are in and only a check is open. An open delivery is not in the record, so it is not named.
+  const checkLeft = itemOpen(item) && waits.length > 0 && waits.every(({ kind }) => kind === "checks");
+  return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null, checkLeft ? T.checkLeft : null].filter(Boolean).join(SEP);
 }
 
 type Held = { readonly id: string; readonly low: boolean };

@@ -39,7 +39,7 @@ const goals = [
   {
     a: 2,
     title: '설산 여행기 조판',
-    status: '검토 중',
+    status: '진행 중 · 1/2 · 검증 남음',
     steps: ['내지 조판', '사진 위치 검토'],
     done: 1,
     files: [2],
