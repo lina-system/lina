@@ -29,7 +29,8 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
       for (const wide of [true, false]) {
         const view = await openApp("#/todos", { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000), core }) });
         await waitFor(() => expect(view.store.status("status")).toBe("ok"));
-        await waitFor(() => expect([core, view.queryByTestId("version-notice")?.textContent ?? null]).toEqual([core, notice]));
+        // A screen reader is told of it: the notice is a live region.
+        await waitFor(() => expect([core, view.queryAllByRole("status").find((e) => e.dataset.testid === "version-notice")?.textContent ?? null]).toEqual([core, notice]));
         // The notice stands apart from the status line, so it does not hold the phone's bottom strip open.
         expect([core, view.getByTestId("freshness").hasAttribute("data-quiet")]).toEqual([core, true]);
         view.unmount();
