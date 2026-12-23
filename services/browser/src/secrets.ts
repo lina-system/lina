@@ -18,6 +18,20 @@ function forms(value: string): string[] {
   return [...new Set(all)];
 }
 
+/** Below this many characters a field's value is ordinary text (a month, a quantity) wherever else it appears. */
+const MIN_TYPED = 3;
+
+/** Finds a value typed into a field where the page repeats it. Letters and digits also match in groups (`4242 4242`),
+ * except in a short value, which counts only as a whole word. */
+function typedPattern(value: string): string | null {
+  const compact = value.replace(/[\s.-]/g, "");
+  if (compact.length < MIN_TYPED) return null;
+  const short = compact.length < 8;
+  const body = !short && /^[a-z0-9]+$/i.test(compact) ? [...compact].join("[\\s.-]*") : value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const edge = /^\d+$/.test(compact) ? "\\d" : short ? "[\\p{L}\\p{N}]" : null;
+  return edge === null ? body : `(?<!${edge})${body}(?!${edge})`;
+}
+
 export class Secrets {
   /** Every form of every value, longest first, so a longer form is masked before a form inside it. */
   #patterns: { form: string; pattern: RegExp }[] = [];
@@ -36,6 +50,25 @@ export class Secrets {
       this.#patterns.push({ form, pattern: new RegExp(kind === "code" ? `(?<!\\d)${escaped}(?!\\d)` : escaped, "g") });
     }
     this.#patterns.sort((a, b) => b.form.length - a.form.length);
+  }
+
+  /** These secrets and the values typed into the sensitive fields of one page. */
+  withTyped(values: Iterable<string>): Secrets {
+    const all = new Secrets();
+    all.#patterns = [...this.#patterns];
+    for (const value of values) {
+      const typed = typedPattern(value.trim());
+      if (typed === null) continue;
+      all.#patterns.push({ form: value, pattern: new RegExp(typed, "giu") });
+      if (value.trim().length >= 8) all.add(value.trim());
+    }
+    all.#patterns.sort((a, b) => b.form.length - a.form.length);
+    return all;
+  }
+
+  /** Where the text holds a secret, as start and end offsets. */
+  find(text: string): [number, number][] {
+    return this.#patterns.flatMap(({ pattern }) => [...text.matchAll(pattern)].map((m): [number, number] => [m.index, m.index + m[0].length]));
   }
 
   mask(text: string): string {

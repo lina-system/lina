@@ -1,0 +1,334 @@
+// What a screenshot shows of sensitive fields, through a run's call surface on a real Chromium: the returned and the
+// saved PNG are read back pixel by pixel, and an image that cannot be masked is never returned or saved.
+import * as assert from "node:assert/strict";
+import * as fs from "node:fs/promises";
+import * as http from "node:http";
+import type { AddressInfo } from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+import { after, before, describe, it } from "node:test";
+import { type Browser, type Page, chromium } from "playwright-core";
+import type { Call, Result } from "../src/protocol.ts";
+import { Run } from "../src/run.ts";
+
+const CARD = "4242424242424242";
+const PASSWORD = "correct-horse-battery";
+
+type Rgb = [number, number, number];
+type Rect = [x: number, y: number, width: number, height: number];
+const BLACK: Rgb = [0, 0, 0];
+const FIELD: Rgb = [9, 9, 99];
+const PLAIN: Rgb = [20, 200, 90];
+
+const at = ([x, y, w, h]: Rect, extra = "") => `style="position:absolute;box-sizing:border-box;margin:0;border:0;padding:0;left:${x}px;top:${y}px;width:${w}px;height:${h}px;${extra}"`;
+const field = (rect: Rect) => at(rect, `background:rgb(${FIELD});color:rgb(${FIELD})`);
+const plain = (rect: Rect) => `<div ${at(rect, `background:rgb(${PLAIN})`)}></div>`;
+
+const PW: Rect = [40, 40, 200, 30];
+const CC: Rect = [40, 100, 200, 30];
+const ACCOUNT: Rect = [40, 160, 200, 30];
+const CODE: Rect = [40, 220, 200, 30];
+const LOW: Rect = [40, 2000, 200, 30];
+const ORDINARY: Rect = [300, 40, 200, 100];
+const FRAME: Rect = [40, 300, 300, 120];
+
+const STYLE = `<style>body{margin:0;background:#fff}</style>`;
+const PAGES: Record<string, string> = {
+  "/form": `${STYLE}<input type="password" value="hunter22" aria-label="Password" ${field(PW)}>
+    <input id="cc" autocomplete="billing cc-number" ${field(CC)}>
+    <label for="acc" style="position:absolute;top:160px;left:300px">Account number</label><input id="acc" value="001234567890" ${field(ACCOUNT)}>
+    <input value="987654" aria-label="Verification code" ${field(CODE)}>
+    <input name="cardNumber" value="5555" ${field(LOW)}>
+    ${plain(ORDINARY)}`,
+  "/repeat": `${STYLE}<title>pay</title><input id="cc" autocomplete="cc-number" value="${CARD}" aria-label="Card" ${field([40, 40, 200, 30])}>
+    <button aria-label="Pay with 4242 4242 4242 4242" ${field([40, 100, 200, 30])}></button>
+    <p ${at([40, 160, 400, 30], "font:20px monospace;color:rgb(200,0,0)")}>4242-4242<b>-4242-4242</b></p>
+    <button ${at([40, 220, 200, 30])}>Cancel order 42</button>${plain(ORDINARY)}`,
+  "/element": `${STYLE}<div style="height:1500px"></div><section aria-label="Payment" style="position:relative;margin-left:70.5px;width:400px;height:200px;background:rgb(${PLAIN})">
+    <input type="password" ${field([20, 50, 100, 30])}></section><div style="height:1500px"></div>`,
+  "/zoom": `<style>html{zoom:1.5}body{margin:0}</style><input type="password" ${field([40, 40, 200, 30])}>`,
+  "/turned": `${STYLE}<div ${at([100, 100, 200, 40], "transform:rotate(90deg)")}><input type="password" ${field([0, 0, 200, 40])}></div>`,
+  "/shadow": `${STYLE}<pay-field id="host" label="Card number"></pay-field><script>
+    host.attachShadow({ mode: "closed" }).innerHTML = '<input ${field([40, 40, 200, 30])}>';</script>`,
+  "/in": `${STYLE}<button ${at([10, 5, 60, 10])}>Inner ${CARD}</button><input type="password" ${field([20, 20, 100, 30])}>${plain([150, 20, 50, 30])}<input type="password" ${field([20, 150, 100, 30])}>`,
+  "/frame": `${STYLE}<iframe src="CROSS/in" ${at(FRAME, "border:4px solid rgb(200,0,0)")}></iframe>${plain([40, 440, 300, 60])}`,
+  "/frame-turned": `${STYLE}<div style="transform:scale(1.2);transform-origin:0 0"><iframe src="/in" ${at([50, 100, 300, 100])}></iframe></div>${plain(ORDINARY)}`,
+  "/sign-in": `<form id="f"><label>Username <input name="u"></label><label>Password <input name="p" type="password"></label></form>
+    <script>f.onsubmit = (e) => { e.preventDefault(); document.body.innerHTML = "<p>" + f.p.value + "</p>"; }; f.p.onkeydown = (e) => { if (e.key === "Enter") f.requestSubmit(); };</script>`,
+  "/echo": `${STYLE}<p ${at([40, 40, 400, 30], "font:20px monospace;color:rgb(200,0,0)")}>${PASSWORD}</p>${plain(ORDINARY)}`,
+};
+
+describe("a screenshot of a page with sensitive fields", () => {
+  let browser: Browser;
+  let server: http.Server;
+  let base: string;
+  let runDir: string;
+
+  before(async () => {
+    browser = await chromium.launch({ chromiumSandbox: true });
+    server = http.createServer((req, res) => {
+      const json = (value: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(value));
+      if (req.url === "/vault/shop") return json({ username: "ada", password: PASSWORD });
+      if (req.url === "/handoff") return json({ returned: false });
+      const { port } = server.address() as AddressInfo;
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" }).end((PAGES[req.url!] ?? "").replace("CROSS", `http://localhost:${port}`));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    runDir = await fs.mkdtemp(path.join(os.tmpdir(), "host-masking-"));
+  });
+  after(async () => {
+    await browser.close();
+    server.close();
+    await fs.rm(runDir, { recursive: true, force: true });
+  });
+
+  /** Runs `body` on a run whose active tab shows `url`, with that tab's page as the test's own handle. */
+  const withRun = async (url: string, body: (run: Run, page: Page) => Promise<void>, on = browser) => {
+    const run = await Run.create(`mask${url}`, { url: base, origins: { a: base, b: base }, control: base, runDir }, on);
+    try {
+      await run.call({ action: "open", url: `${base}${url}` });
+      await body(run, on.contexts().flatMap((c) => c.pages()).find((p) => p.url() === `${base}${url}`)!);
+    } finally {
+      await run.release();
+    }
+  };
+
+  const savedFile = (name: string) => path.join(runDir, "staging", name);
+  const exists = (name: string) => fs.stat(savedFile(name)).then(() => true, () => false);
+
+  /** Takes and saves a screenshot, checks that the saved file is the returned image, and returns a reader of it. */
+  const shoot = async (run: Run, call: Omit<Extract<Call, { action: "screenshot" }>, "action" | "save"> = {}) => {
+    const result = await run.call({ action: "screenshot", save: "shot.png", ...call });
+    const returned = Buffer.from(result.image!.data, "base64");
+    assert.deepEqual(await fs.readFile(savedFile("shot.png")), returned, "the saved file is not the returned image");
+    return { result, ...(await pixels(returned)) };
+  };
+
+  const pixels = async (png: Buffer) => {
+    const reader = await browser.newPage();
+    const { width, height, data } = await reader.evaluate(async (src) => {
+      const image = new Image();
+      image.src = src;
+      await image.decode();
+      const context = new OffscreenCanvas(image.width, image.height).getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const bytes = context.getImageData(0, 0, image.width, image.height).data;
+      const parts: string[] = [];
+      for (let i = 0; i < bytes.length; i += 0x8000) parts.push(String.fromCharCode(...bytes.subarray(i, i + 0x8000)));
+      return { width: image.width, height: image.height, data: btoa(parts.join("")) };
+    }, `data:image/png;base64,${png.toString("base64")}`);
+    await reader.close();
+    const rgba = Buffer.from(data, "base64");
+    const count = (color: Rgb, [x, y, w, h]: Rect = [0, 0, width, height]) => {
+      let n = 0;
+      for (let row = y; row < y + h; row++) {
+        for (let col = x; col < x + w; col++) {
+          const i = (row * width + col) * 4;
+          if (rgba[i] === color[0] && rgba[i + 1] === color[1] && rgba[i + 2] === color[2]) n++;
+        }
+      }
+      return n;
+    };
+    const filled = (rect: Rect, color: Rgb, what: string) => assert.equal(count(color, rect), rect[2] * rect[3], `${what} is not all rgb(${color})`);
+    return { width, height, count, filled };
+  };
+
+  const noCard = (run: Run, result: Result) => {
+    const { image: _image, ...rest } = result;
+    for (const text of [JSON.stringify(rest), JSON.stringify(run.observations)]) assert.doesNotMatch(text, /4242[\s-]*4242/);
+  };
+
+  it("paints password, card, account and code fields in viewport, full-page and annotated shots, and nothing ordinary", async () => {
+    await withRun("/form", async (run, page) => {
+      await page.fill("#cc", CARD);
+      for (const call of [{}, { full_page: true }]) {
+        const shot = await shoot(run, call);
+        for (const rect of [PW, CC, ACCOUNT, CODE]) shot.filled(rect, BLACK, `the field at ${rect}`);
+        shot.filled(ORDINARY, PLAIN, "the ordinary region");
+        assert.equal(shot.count(FIELD), 0, "a field shows");
+        if (call.full_page) shot.filled(LOW, BLACK, "the field below the viewport");
+        assert.match(shot.result.text, call.full_page ? /painted black: 5$/ : /painted black: 4$/);
+      }
+      const annotated = await shoot(run, { annotate: true });
+      assert.equal(annotated.count(FIELD), 0);
+      // Clear of the refs drawn at the top left of each element.
+      for (const [x, y, w, h] of [PW, CC, ACCOUNT, CODE]) annotated.filled([x + 60, y + 2, w - 62, h - 4], BLACK, "the field");
+      annotated.filled(ORDINARY, PLAIN, "the ordinary region");
+      const legend = annotated.result.value as { legend: { ref: string; name: string }[] };
+      assert.ok(legend.legend.some((l) => l.name === "Password"));
+      assert.ok(annotated.count([255, 255, 255], [PW[0], PW[1], 40, 14]) > 0, "the ref is not drawn over the painted field");
+    });
+  });
+
+  it("paints by the page's own coordinates when it is scrolled, zoomed or turned, and in a closed shadow root", async () => {
+    await withRun("/form", async (run, page) => {
+      await page.evaluate(() => {
+        document.body.style.height = "3000px";
+        scrollTo(0, 60);
+      });
+      const scrolled = await shoot(run);
+      scrolled.filled([CC[0], CC[1] - 60, CC[2], CC[3]], BLACK, "the scrolled field");
+      assert.equal(scrolled.count(FIELD), 0);
+      const full = await shoot(run, { full_page: true });
+      full.filled(CC, BLACK, "the field of the full page");
+      assert.equal(full.count(FIELD), 0);
+    });
+    await withRun("/zoom", async (run) => {
+      const shot = await shoot(run);
+      shot.filled([60, 60, 300, 45], BLACK, "the zoomed field");
+      assert.equal(shot.count(BLACK), 300 * 45);
+    });
+    await withRun("/turned", async (run) => {
+      const shot = await shoot(run);
+      shot.filled([180, 20, 40, 200], BLACK, "the turned field");
+      assert.equal(shot.count(BLACK), 40 * 200);
+    });
+    await withRun("/shadow", async (run) => (await shoot(run)).filled([40, 40, 200, 30], BLACK, "the field in the shadow root"));
+  });
+
+  it("paints an element shot from the element's own corner, also one larger than the viewport", async () => {
+    await withRun("/element", async (run, page) => {
+      const snapshot = await run.call({ action: "snapshot" });
+      const ref = /region "Payment" \[ref=([a-z0-9]+)\]/.exec(snapshot.text)![1]!;
+      for (const height of [200, 1000]) {
+        await page.locator("section").evaluate((el, h) => (el.style.height = `${h}px`), height);
+        const shot = await shoot(run, { ref });
+        assert.equal(shot.height, height);
+        assert.equal(shot.count(FIELD), 0);
+        shot.filled([21, 50, 99, 30], BLACK, "the field");
+        assert.ok(shot.count(BLACK) <= 102 * 30, "more than the field is painted");
+        shot.filled([130, 50, 200, 100], PLAIN, "the ordinary region");
+      }
+    });
+  });
+
+  it("shows a typed card number nowhere: not where the page repeats it, in the legend, the value or the saved file", async () => {
+    await withRun("/repeat", async (run) => {
+      const shot = await shoot(run, { annotate: true });
+      noCard(run, shot.result);
+      const { legend } = shot.result.value as { legend: { name: string }[] };
+      assert.ok(legend.some((l) => l.name === "Pay with [secret]"), JSON.stringify(legend));
+      assert.ok(legend.some((l) => l.name === "Cancel order 42"), "an ordinary name was masked");
+      assert.equal(shot.count([200, 0, 0]), 0, "the printed card number shows");
+      assert.equal(shot.count(FIELD), 0);
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("paints text with a vault value on a tab no sign-in reached", async () => {
+    await withRun("/sign-in", async (run) => {
+      await run.call({ action: "sign_in", item: "shop" });
+      await run.call({ action: "open", url: `${base}/echo` });
+      const shot = await shoot(run);
+      assert.equal(shot.count([200, 0, 0]), 0, "the vault value shows");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  for (const [where, args] of [["in the page's process", []], ["in a process of its own", ["--site-per-process"]]] as const) {
+    it(`paints a field of a frame ${where}, clipped to the frame`, async () => {
+      const own = await chromium.launch({ chromiumSandbox: true, args: [...args] });
+      try {
+        await withRun("/frame", async (run, page) => {
+          const separate = await page.context().newCDPSession(page.frames()[1]!).then(() => true, () => false);
+          assert.equal(separate, args.length > 0);
+          const shot = await shoot(run);
+          shot.filled([64, 324, 100, 30], BLACK, "the field in the frame");
+          assert.equal(shot.count(FIELD), 0);
+          shot.filled([194, 324, 50, 30], PLAIN, "the frame's ordinary region");
+          shot.filled([40, 440, 300, 60], PLAIN, "the page below the frame");
+        }, own);
+      } finally {
+        await own.close();
+      }
+    });
+  }
+
+  it("paints a transformed frame whole, and one that cannot be read, whose names it drops", async () => {
+    await withRun("/frame-turned", async (run) => {
+      const shot = await shoot(run);
+      shot.filled([60, 120, 360, 120], BLACK, "the scaled frame");
+      shot.filled([430, 40, 70, 100], PLAIN, "the ordinary region");
+    });
+    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    try {
+      await withRun("/frame", async (run, page) => {
+        const context = page.context();
+        const newSession = context.newCDPSession.bind(context);
+        context.newCDPSession = (target) => (target === page ? newSession(target) : Promise.reject(new Error("the frame does not answer")));
+        const shot = await shoot(run);
+        shot.filled(FRAME, BLACK, "the frame");
+        shot.filled([40, 440, 300, 60], PLAIN, "the page below the frame");
+        const annotated = await shoot(run, { annotate: true });
+        noCard(run, annotated.result);
+        const { legend } = annotated.result.value as { legend: { role: string; name: string }[] };
+        assert.deepEqual(legend.filter((l) => l.role === "button").map((l) => l.name), [""]);
+      }, own);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("withholds the image when a field moves or appears between the capture and the second reading", async () => {
+    const changes: ((page: Page) => Promise<unknown>)[] = [
+      (page) => page.locator("#cc").evaluate((el) => (el.style.top = "500px")),
+      (page) => page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<input type="password">')),
+    ];
+    for (const change of changes) {
+      await withRun("/form", async (run, page) => {
+        const real = page.screenshot.bind(page);
+        page.screenshot = async (options) => {
+          const png = await real(options);
+          await change(page);
+          return png;
+        };
+        await assert.rejects(run.call({ action: "screenshot", save: "moved.png" }), /^Error: screenshot withheld, page_changed: /);
+        assert.equal(await exists("moved.png"), false);
+        page.screenshot = real;
+        // A new call passes the same checks again.
+        assert.equal((await shoot(run)).count(FIELD), 0);
+      });
+    }
+  });
+
+  it("returns no image when painting fails, or when the page cannot be read", async () => {
+    await withRun("/form", async (run, page) => {
+      const newContext = browser.newContext.bind(browser);
+      browser.newContext = () => Promise.reject(new Error("no scratch page"));
+      try {
+        await assert.rejects(run.call({ action: "screenshot", save: "failed.png" }), /^Error: screenshot withheld, mask_failed: /);
+      } finally {
+        browser.newContext = newContext;
+      }
+      const context = page.context();
+      context.newCDPSession = () => Promise.reject(new Error("no session"));
+      await assert.rejects(run.call({ action: "screenshot", save: "failed.png" }), /^Error: screenshot withheld, unreadable: /);
+      assert.equal(await exists("failed.png"), false);
+    });
+  });
+
+  it("refuses a protected tab and a tab under hand-over before it captures anything", async () => {
+    const refused = async (run: Run, page: Page, reason: RegExp) => {
+      let captures = 0;
+      page.screenshot = async () => {
+        captures++;
+        return Buffer.alloc(0);
+      };
+      for (const call of [{}, { full_page: true }, { annotate: true }]) {
+        await assert.rejects(run.call({ action: "screenshot", save: "refused.png", ...call }), reason);
+      }
+      assert.equal(captures, 0, "a refused tab was captured");
+      assert.equal(await exists("refused.png"), false);
+      assert.ok(!JSON.stringify(run.observations).includes(PASSWORD));
+    };
+    await withRun("/sign-in", async (run, page) => {
+      assert.match((await run.call({ action: "sign_in", item: "shop" })).text, /stays protected/);
+      await refused(run, page, /shows a vault value since sign_in/);
+    });
+    await withRun("/form", async (run, page) => {
+      await run.call({ action: "hand_off", reason: "a code on the phone" });
+      await refused(run, page, /the person holds tab t1/);
+    });
+  });
+});

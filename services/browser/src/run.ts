@@ -714,9 +714,10 @@ export class Run {
       save: call.save,
       runDir: this.start.runDir,
       browser: this.#browser,
+      secrets: this.#secrets,
       onSnapshot: (lines) => this.#refs.mint(tab.id, lines, true),
     });
-    const value = { width: shot.width, height: shot.height, legend: shot.legend, ...(shot.saved ? { saved: shot.saved } : {}) };
+    const value = { width: shot.width, height: shot.height, legend: shot.legend, painted: shot.painted, ...(shot.saved ? { saved: shot.saved } : {}) };
     return {
       kind: "result",
       text: describe(shot),
