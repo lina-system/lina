@@ -6,7 +6,7 @@ All inputs are invented (no real conversation, owner record, or production datab
 
 Sections 1–4 record the initial deterministic baseline on `ee888d2ed` (prior to `#2314` / `0358_world_bonds.sql`, when `MAGPIE_BASE_URL` and `MAGPIE_API_KEY` were unset). Section 7 records the subsequent 111-call real-model evaluation run against `origin/main` `049769cdf` (`#2314` merged) on `hub/tokenmaxx/deepseek-v4.1-flash`, with raw transcripts kept strictly off-repo.
 
-Base commits: `ee888d2ed` (deterministic baseline, Sections 1–4) and `049769cdf` (post-`#2314` real-model evaluation, Section 7).
+Base commits: `ee888d2ed` (deterministic baseline, Sections 1–4), `049769cdf` (post-`#2314` real-model evaluation, Section 7) and `c6a85b0fb` (relationship cases on the store, Section 8).
 
 Reproduce every measured table below with:
 
@@ -233,7 +233,7 @@ Raising `max_tokens` to `4096` eliminated both the reasoning truncation and empt
 
 ## 8. Relationship Cases on the Real Store
 
-The seed's relationship cases replayed through `world::bonds::apply`, `read` and `withdraw_for_correction` on a migrated throwaway database (PostgreSQL 15.20, base `c6a85b0fb`). No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
+The seed's relationship cases replayed through `world::bonds::apply`, `read` and `withdraw_for_correction` on a migrated throwaway database (PostgreSQL 15.20). Everything here describes the store at `c6a85b0fb`, before #179's live wiring; a later rule for moods changes the states below. No model is called: the seed supplies each event's kind, so this measures the fixed response table and the store's rules, not a model's reading. Where the in-memory baseline of Section 3 differs, the store counts.
 
 `world.bonds` keys a relationship by a person. The seed's `peer-*` and `partner-*` are replayed as further people; relationships between agents live in `world.friendships` and are not replayed.
 
@@ -261,7 +261,7 @@ The seed's relationship cases replayed through `world::bonds::apply`, `read` and
 
 ### Taking an event back
 
-Each of the 46 first-hand events with the owner was withdrawn in turn, by correction or by forgetting its message. In all 46 the affection and mood left equalled those of a twin agent that never lived the event; in 14 the event still showed in the state when it was withdrawn, an hour after the agent's last event; in the rest its mood had already cooled and it had moved no affection. Goals, permissions and fact lines did not change.
+Each of the 46 first-hand events with the owner was withdrawn in turn, by correction or by forgetting its message. In all 46 the affection and mood left equalled those of a twin agent that never lived the event; in 14 the state just before the withdrawal, an hour after the agent's last event, differed from the twin's, so taking the event back changed something. In the other 32 the two states already matched, which leaves the withdrawal nothing visible to undo. Goals, permissions and fact lines did not change.
 
 ### One account
 
@@ -297,8 +297,8 @@ The resulting state differs with the past because the state before it differs; t
 ### Findings
 
 1. **Correction, withdrawal and counting once hold on the real store** for every case of the seed, with work, permissions and facts unchanged.
-2. **Slights far apart add up.** `bram`, whose seed trajectory is `no_change`, ends the year `guarded` from three downward events on days 22, 58 and 180. Counted episodes have no age limit (`0358_world_bonds.sql:471`), and thanks or shared work between them do not offset them. Whether that is wanted is open.
-3. **A weaker cross mood replaces a stronger one.** After a strained past, `strong hurt` became `mild annoyed` on a deferred promise and `mild lonely` on an absence. The store keeps one mood and only stops warm moods from covering cross ones (`0358_world_bonds.sql:431`). #179 asks that no one message end a strong mood.
-4. **A mood restored by a correction has lost its reason.** In all 10 cells where correcting the event brought an earlier mood back, its phrase about what happened was gone, because phrases are kept for the current mood only (`0358_world_bonds.sql:509`). The feeling returns; the agent can no longer be told why.
+2. **Slights far apart add up.** `bram`, whose seed trajectory is `no_change`, ends the year `guarded` from three downward events on days 22, 58 and 180. Counted episodes have no age limit (`0358_world_bonds.sql:471`), and thanks or shared work between them do not offset them. Whether old episodes should expire or be offset is left to the owner in #179.
+3. **A weaker cross mood replaces a stronger one.** After a strained past, `strong hurt` became `mild annoyed` on a deferred promise and `mild lonely` on an absence. The store keeps one mood and only stops warm moods from covering cross ones (`0358_world_bonds.sql:431`). #179 asks that no one message end a strong mood. Both examples are record facts, not messages, so this is a neighbouring case that #179 does not settle, not a breach of it. #179's branch tries the other rule, where the stronger mood stays until it eases, as a provisional default; the choice is still open.
+4. **A mood restored by a correction has lost its reason.** In 10 cells the event had taken the held mood's place and its correction gave that place back: in 8 a different mood had replaced it, in 2 the same mood had taken the event as its new cause. In all 10 the earlier phrase about what happened was gone, because phrases are kept for the current mood only (`0358_world_bonds.sql:509`). The feeling returns; the agent can no longer be told why. This was measured for a correction, not for a forgotten or edited message. Whether a displaced phrase may be kept is left to the owner in #179.
 
 No threshold, temperament axis or product rule follows from these runs. Change is reported, not graded.
