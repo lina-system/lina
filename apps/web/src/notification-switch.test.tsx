@@ -44,11 +44,28 @@ test("a saved choice whose new setting cannot be read says so instead of showing
   source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.textContent).toContain(W.readFailed()));
+  expect([toggle.getAttribute("aria-checked"), toggle.getAttribute("aria-label")]).toEqual(["false", `${W.notifyAll} ${W.retry}`]);
   down = false;
   fireEvent.click(toggle);
   await waitFor(() => expect(toggle.textContent).toContain(W.switchOff));
   expect(toggle.getAttribute("aria-checked")).toBe("false");
   expect(write).toHaveBeenCalledTimes(1);
+});
+
+test("a press after a refused save sends the choice again, also when the read after the refusal failed", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  const write = vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
+  const { view, toggle } = await openSwitch(source);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let down = true;
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  fireEvent.click(toggle);
+  await view.findByText(W.writeFailed);
+  await waitFor(() => expect(view.store.status("settings")).toBe("failed"));
+  down = false;
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.textContent).toContain(W.switchOff));
+  expect(write).toHaveBeenCalledTimes(2);
 });
 
 test("the switch stands only in the profile menu, and the scheme chosen there shows on Me", async () => {
