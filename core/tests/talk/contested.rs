@@ -2,6 +2,7 @@
 //! - `search` and the briefing carry the trusted side and its reason for a contested pair
 //!   (filing `official` against a `secondary` article trusts the filing).
 //! - A disagreement opens no to-do in `goals.todos`, on the person's own ground or elsewhere.
+//! - A shared line contested with one agent's private line names that line, and says whom it trusts, only to that agent.
 
 use super::*;
 
@@ -686,4 +687,124 @@ async fn remember_adopts_subject_key_on_unkeyed_line_and_reconciles() {
         Some("q1_revenue")
     );
     assert_eq!(row_b.get::<_, Option<i64>>(2), Some(line_a));
+}
+
+/// A shared line (`agent` grade) that alpha contested with a private line of its own (`owner` grade), on one shared
+/// page: `(shared, private)`. The store owner writes the private line, as no tool puts one on a shared page.
+async fn contested_with_alphas_own(db: &Database) -> (i64, i64) {
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    db_exec(
+        db,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('retainer', '*', 'concept', 'Retainer', '')",
+        &[],
+    )
+    .await;
+    let insert = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+         VALUES ($1, 'retainer', '2026-04-15', $2, $3) RETURNING line_id";
+    let shared: i64 = q1(
+        db,
+        insert,
+        &[&"*", &"agent", &"The retainer cap is 15,000 USD."],
+    )
+    .await;
+    let private: i64 = q1(
+        db,
+        insert,
+        &[&"alpha", &"owner", &"The retainer cap is 12,000 USD."],
+    )
+    .await;
+    db_batch(
+        db,
+        &format!(
+            "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);
+             SELECT memory.contest_lines({shared}, {private}, '{{}}'); COMMIT;"
+        ),
+    )
+    .await;
+    (shared, private)
+}
+
+/// What an agent that cannot read `private` is told of `shared`: nothing of the private line.
+fn hides_partner(line: &Value, private: i64) {
+    lacks! { &line.to_string(); &format!("line:{private}") };
+    for key in ["contested_with", "trusted", "trust_reason"] {
+        assert!(line.get(key).is_none(), "{key} in {line}");
+    }
+}
+
+/// What the agent that holds `private` is told of a line of the pair.
+fn names_partner(line: &Value, partner: i64, private: i64) {
+    assert_eq!(line["state"], "contested", "{line}");
+    assert_eq!(line["contested_with"], format!("line:{partner}"));
+    assert_eq!(line["trusted"], format!("line:{private}"));
+    assert_eq!(
+        line["trust_reason"],
+        "the person's own word over an agent line"
+    );
+}
+
+#[tokio::test]
+async fn search_names_a_private_contested_partner_only_to_its_own_agent() {
+    let db = alpha_db("talk_contested_private_search");
+    let (shared, private) = contested_with_alphas_own(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_alpha", search {"query": "retainer cap"}),
+            says("Two caps."),
+            rcall!("call_beta", search {"query": "retainer cap"}),
+            says("One cap.")
+        },
+    );
+    done(&post(&core, "alpha", "What is the cap?").await);
+    done(&post(&core, "beta", "What is the cap?").await);
+    let requests = m.requests();
+    let hit = |found: &Value, id: i64| -> Option<Value> {
+        let hits = found["hits"].as_array().unwrap();
+        hits.iter()
+            .find(|h| h["ref"] == format!("line:{id}"))
+            .cloned()
+    };
+
+    let alphas = result_of(&requests[1].body, "call_alpha");
+    names_partner(&hit(&alphas, shared).unwrap(), private, private);
+    names_partner(&hit(&alphas, private).unwrap(), shared, private);
+
+    let betas = result_of(&requests[3].body, "call_beta");
+    assert!(hit(&betas, private).is_none(), "{betas}");
+    hides_partner(&hit(&betas, shared).unwrap(), private);
+}
+
+#[tokio::test]
+async fn open_names_a_private_contested_partner_only_to_its_own_agent() {
+    let db = alpha_db("talk_contested_private_open");
+    let (shared, private) = contested_with_alphas_own(&db).await;
+    let line = format!("line:{shared}");
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_alpha_line", open {"ref": &line}),
+            rcall!("call_alpha_page", open {"ref": "page:retainer"}),
+            says("Two caps."),
+            rcall!("call_beta_line", open {"ref": &line}),
+            rcall!("call_beta_page", open {"ref": "page:retainer"}),
+            says("One cap.")
+        },
+    );
+    done(&post(&core, "alpha", "What is the cap?").await);
+    done(&post(&core, "beta", "What is the cap?").await);
+    let requests = m.requests();
+    let contested = format!("contested with line:{private}");
+
+    let alphas = &requests[2].body;
+    names_partner(&result_of(alphas, "call_alpha_line"), private, private);
+    has! { &result_of(alphas, "call_alpha_page").to_string(); &contested };
+
+    // Checked together, so one failure shows what each reading says.
+    let betas = &requests[5].body;
+    let opened = result_of(betas, "call_beta_line");
+    let page = result_of(betas, "call_beta_page");
+    lacks! { &format!("{opened}\n{page}"); &format!("line:{private}") };
+    hides_partner(&opened, private);
 }
