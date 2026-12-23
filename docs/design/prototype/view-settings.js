@@ -37,12 +37,18 @@ Object.assign(paths, {
 
 const setLines = (title, sub) =>
   `<span class="set-lines"><span>${title}</span>${sub ? `<small>${sub}</small>` : ''}</span>`
+// A line of several facts breaks between them, never inside one.
+const setParts = (line) =>
+  line
+    .split(' · ')
+    .map((part, i, all) => `<span class="set-whole">${part}${i < all.length - 1 ? ' ·' : ''}</span>`)
+    .join(' ')
 const setRow = (title, sub = '', end = '', lead = '') => `<div class="set-row">${lead}${setLines(title, sub)}${end}</div>`
 const setLink = (route, title, sub = '', face = '') =>
   btn('go:' + route, face + setLines(title, sub) + icon('next'), 'set-row')
 const setGroup = (title, rows) =>
   `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
-const setPill = (text, tone) => `<small class="set-pill is-${tone}">${text}</small>`
+const setPill = (text) => `<small class="set-pill">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
 // One line per service. Without a limit there is no number and no bar.
 const setQuota = (service, text, left) =>
@@ -329,7 +335,7 @@ function nodesView(id) {
     '노드 상태',
     machines.map(
       (m, i) =>
-        `<div class="set-row">${btn('go:nodes/' + i, (mobile.matches ? '' : setLead('devices')) + setLines(m.name, m.room || m.line), 'set-open')}${m.on && m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill(m.on ? '연결됨' : '연결 끊김', m.on ? 'done' : 'failed')}</div>`,
+        `<div class="set-row">${btn('go:nodes/' + i, (mobile.matches ? '' : setLead('devices')) + setLines(m.name, setParts(m.room || m.line)), 'set-open')}${m.on ? (m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill('연결됨')) : ''}</div>`,
     ),
   )
   const stats = setStats([

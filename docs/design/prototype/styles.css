@@ -367,6 +367,9 @@ aside {
   border: 2px solid var(--red-text);
   background: none;
 }
+.set-whole {
+  display: inline-block;
+}
 .set-pill {
   display: inline-flex;
   flex: none;
@@ -378,10 +381,6 @@ aside {
   color: var(--flat-ink);
   font-size: var(--t-meta);
   font-weight: 600;
-}
-.set-pill.is-failed {
-  background: color-mix(in srgb, var(--red) 12%, var(--card-raised));
-  color: var(--red-text);
 }
 #settingSearch + #settingIndex {
   margin-top: 16px;
@@ -555,9 +554,16 @@ aside {
   color: var(--label);
   box-shadow: var(--shadow-raise);
 }
+/* The list holds the columns, so every bar is as long as the next whatever the largest number needs. */
+.set-group > div:has(> .set-use) {
+  display: grid;
+  grid-template-columns: minmax(0, 180fr) minmax(0, 580fr) 48px minmax(120px, max-content);
+  column-gap: 16px;
+}
 .set-row.set-use {
   display: grid;
-  grid-template-columns: minmax(0, 180fr) minmax(0, 580fr) 48px minmax(120px, auto);
+  grid-template-columns: subgrid;
+  grid-column: 1 / -1;
   gap: 4px 16px;
 }
 .set-use progress {
@@ -923,8 +929,8 @@ button.set-row:hover {
   .page.settings {
     padding: 8px 16px 40px;
   }
-  .set-row.set-use {
-    grid-template-columns: minmax(0, 1fr) auto;
+  .set-group > div:has(> .set-use) {
+    grid-template-columns: minmax(0, 1fr) max-content;
   }
   .set-use > .set-lines {
     grid-area: 1 / 1;
