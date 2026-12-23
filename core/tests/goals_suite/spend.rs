@@ -758,4 +758,24 @@ async fn an_approve_that_waits_while_its_card_is_revised_approves_nothing() {
     let (status, said) = approve(&core, review, &item(&core, review.0).await).await;
     assert_eq!(status, 200, "{said}");
     assert_eq!(state(goal_state, g.0).await, "open");
+
+    // The folder card takes its answer only from an owner device, and keeps which one gave it.
+    let revision = item(&core, folder.0).await["todo"]["approval"]["revision"].clone();
+    let body = json!({"option": "approve", "revision": revision});
+    let path = format!("/goals/items/{}/answer", folder.0);
+    let (status, said) =
+        api_json(&core, Method::POST, &path, Some(OTHER_ADDRESS), Some(&body)).await;
+    let code = said["error"]["code"].as_str();
+    assert_eq!((status, code), (403, Some("not_owner_device")), "{said}");
+    assert_eq!(state(card_state, folder.0).await, "open");
+    let (status, said) =
+        api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), Some(&body)).await;
+    assert_eq!(status, 200, "{said}");
+    let recorded = "SELECT concat_ws('|', count(*), min(choice), min(evidence #>> '{by,device}'), min(evidence->>'method'))
+        FROM permissions.decisions WHERE kind = 'approval_answer' AND evidence->>'card' = $1::uuid::text";
+    let record: String = scoped(&s, "alpha", async |tx| {
+        Ok(tx.query_one(recorded, &[&folder.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(record, "1|approve|phone|button");
 }
