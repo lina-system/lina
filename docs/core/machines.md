@@ -66,13 +66,13 @@ A laptop that holds the main core and the user computer roles runs the core and 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
 
 | Add-on | What it adds |
 | --- | --- |
 | Owner window | The person sometimes uses a build machine directly, for example for games. Starting the person's session drains the GPUs or the whole node, as the add-on says. |
 | Attachable accelerator | A GPU or other device that moves between machines. It must pass a ready check on attach before its host offers it, and then the GPU proof in [nodes.md](nodes.md#gpu-tools-and-services). |
-| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a `why`, a resource reservation taken before build capacity, and a scoped key. |
+| Extra service | A long-running service the person runs on the machine for their own reasons, such as a bot for other people. It has a resource reservation taken before build capacity, and a scoped key. |
 | Unsteady, slow link | The existing node marks (`facts.steady`, `facts.fast_link` in [nodes.md](nodes.md#what-a-node-offers)). |
 
 A storage appliance or a cloud bucket that LINA does not run on is a backup target, not a machine. A credential lent to someone else's device is a lent access record, not a machine.
@@ -319,7 +319,7 @@ Each command reads the state that exists and does only what is missing, so runni
 
 ## The roster
 
-The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
+The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons with reason and date, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
 
 `public.machine_roster` keeps the document as revisions. Each records who made the edit, the reason, the time, the changes and the revision it was made on. An edit made on an older revision is refused. An undo adds a revision that brings back an earlier one, and never rewrites history. An invalid edit is refused with the path of each offending field, such as `machines[1].roles[0]`. At most one machine holds `main_core`. An upgraded installation has none until the person names it.
 

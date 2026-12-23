@@ -1246,28 +1246,55 @@ export interface components {
             }[];
         };
         MachineAddOn: {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
             /** @enum {string} */
             drains: "gpus" | "node";
             /** @enum {string} */
             kind: "owner_window";
+            /** @description Why the machine has it. */
+            reason: string;
         } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
             /** @enum {string} */
             kind: "attachable_accelerator";
             name: string;
+            /** @description Why the machine has it. */
+            reason: string;
         } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
             /** @description The name of the scoped key, never the key. */
             key_name?: string;
             /** @enum {string} */
             kind: "extra_service";
             name: string;
+            /** @description Why the machine has it. */
+            reason: string;
             reservation: {
                 cpus: number;
                 memory_mib: number;
             };
-            why: string;
         } | {
+            /**
+             * Format: date
+             * @description Since when.
+             */
+            date: string;
             /** @enum {string} */
             kind: "unsteady_link";
+            /** @description Why the machine has it. */
+            reason: string;
         };
         MachineEntry: {
             add_ons?: components["schemas"]["MachineAddOn"][];
@@ -1308,7 +1335,7 @@ export interface components {
             }[];
             /** @description The machine whose node reports a read-only check of this one. */
             read_by?: string;
-            /** @description One machine at most holds main_core. user_computer combines only with main_core. */
+            /** @description One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server. */
             roles: components["schemas"]["MachineRole"][];
             /** @description Nobody chose the roles yet. The first report of the machine's node settles them. */
             roles_assumed?: boolean;
