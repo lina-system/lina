@@ -12,7 +12,7 @@ use crate::permissions::{policy, redact};
 use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
-    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8::text::date, $9, $10)";
+    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11)";
 /// Names `policy::private_host` leaves to DNS: a tailnet, where LINA serves its own screens, and those a home or office
 /// network gives out.
 const INSIDE: [&str; 6] = [
@@ -174,6 +174,64 @@ fn outside(address: &str) -> bool {
         })
 }
 
+/// The one form of a web address, by which a page is told from another: as a reader parses it, without user info, the dot
+/// after the host, an empty query, slashes at the end of the path, or a fragment that is not a route (`#/` or `#!`).
+/// None: no `http` or `https` address.
+pub(crate) fn normal_address(address: &str) -> Option<String> {
+    let mut url = Url::parse(address).ok()?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return None;
+    }
+    url.set_username("").ok()?;
+    url.set_password(None).ok()?;
+    if let Some(name) = url.domain().and_then(|name| name.strip_suffix('.')) {
+        let name = name.trim_end_matches('.').to_owned();
+        url.set_host(Some(&name)).ok()?;
+    }
+    let path = normal_escapes(url.path());
+    url.set_path(path.trim_end_matches('/'));
+    let query = url.query().filter(|q| !q.is_empty()).map(normal_escapes);
+    url.set_query(query.as_deref());
+    let route = url
+        .fragment()
+        .filter(|f| f.starts_with(['/', '!']))
+        .map(normal_escapes);
+    url.set_fragment(route.as_deref());
+    Some(url.into())
+}
+
+/// Decodes the escapes of letters, digits and `-._~`, which mean the same unescaped (RFC 3986, 2.3), and writes the
+/// others in upper case. A `%` that starts no escape is escaped itself, so that it cannot form one with what follows.
+fn normal_escapes(part: &str) -> String {
+    let mut out = String::with_capacity(part.len());
+    let mut rest = part;
+    while let Some(at) = rest.find('%') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at + 1..];
+        let code = rest
+            .get(..2)
+            .filter(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        match code.map(char::from) {
+            Some(c) if c.is_ascii_alphanumeric() || "-._~".contains(c) => out.push(c),
+            Some(_) => {
+                out.push('%');
+                out.push_str(&rest[..2].to_ascii_uppercase());
+            }
+            None => out.push_str("%25"),
+        }
+        if code.is_some() {
+            rest = &rest[2..];
+        }
+    }
+    out + rest
+}
+
+/// What *address* is compared by. A file's path or a tool's name has only the form it was kept in.
+fn compared(address: &str) -> String {
+    normal_address(address).unwrap_or_else(|| address.to_owned())
+}
+
 /// The source the calling agent's *turn* read at the address *page*: the one it asked for, or the one a redirect led to.
 pub async fn page_read(
     tx: &Transaction<'_>,
@@ -181,12 +239,20 @@ pub async fn page_read(
     page: &str,
     passage: &str,
 ) -> Result<i64, Error> {
-    tx.query_one(
-        "SELECT memory.feed_page_read($1, $2, $3)",
-        &[&turn, &page, &passage],
+    let page = compared(page);
+    tx.query(
+        "SELECT source_id, asked, landed FROM memory.feed_pages_read($1, $2)",
+        &[&turn, &passage],
     )
     .await?
-    .get::<_, Option<i64>>(0)
+    .iter()
+    .find(|row| {
+        compared(row.get("asked")) == page
+            || row
+                .get::<_, Option<&str>>("landed")
+                .is_some_and(|landed| compared(landed) == page)
+    })
+    .map(|row| row.get("source_id"))
     .ok_or(Error::UnknownSource)
 }
 
@@ -216,11 +282,8 @@ pub async fn contribute(
         )
         .await?
         .get(0);
-    if !addresses
-        .ok_or(Error::UnknownSource)?
-        .iter()
-        .all(|address| outside(address))
-    {
+    let addresses = addresses.ok_or(Error::UnknownSource)?;
+    if !addresses.iter().all(|address| outside(address)) {
         return Err(Error::NotOutside);
     }
     if proposal.link.is_some_and(|link| !outside(link)) {
@@ -232,6 +295,8 @@ pub async fn contribute(
             &[
                 &turn,
                 &source,
+                // The address asked for: a redirect may lead elsewhere the next time.
+                &compared(&addresses[0]),
                 &proposal.passage,
                 &proposal.link,
                 &proposal.title,
@@ -343,4 +408,77 @@ pub async fn owner_contributions(
         contributions,
         next,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normal_address;
+
+    #[test]
+    fn every_spelling_of_an_address_has_one_form() {
+        for (form, spellings) in [
+            (
+                "https://xn--bcher-kva.example.com/news",
+                &[
+                    "https://bücher.example.com/news",
+                    "HTTPS://BÜCHER.Example.com:0443/news/",
+                    "https://b%C3%BCcher.example.com./n%65ws//",
+                    "https://bücher.example.com/old/%2e%2E/./news?#top",
+                    "https://reader:pw@bücher.example.com/news",
+                    "https:\\\\bücher.example.com\\news",
+                ][..],
+            ),
+            (
+                "https://example.com/%EC%86%8C%EC%8B%9D?q=%EC%B6%95%EC%A0%9C",
+                &[
+                    "https://example.com/소식?q=축제",
+                    "https://example.com/%ec%86%8c%ec%8b%9d/?q=%ec%b6%95%ec%a0%9c",
+                ],
+            ),
+            (
+                "http://example.com/",
+                &["http://example.com", "http://example.com:80/#"],
+            ),
+            (
+                "https://example.com/#/%EC%86%8C%EC%8B%9D",
+                &["https://example.com#/소식"],
+            ),
+            (
+                "https://example.com/%2541",
+                &["https://example.com/%%34%31"],
+            ),
+        ] {
+            assert_eq!(normal_address(form).as_deref(), Some(form));
+            for spelling in spellings {
+                assert_eq!(
+                    normal_address(spelling).as_deref(),
+                    Some(form),
+                    "{spelling}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn what_can_name_another_page_is_kept_and_what_is_no_web_address_has_no_form() {
+        for kept in [
+            "https://example.com/News",
+            "https://example.com/a%2Fb",
+            "https://example.com/a%20b?u=a/",
+            "https://example.com:8443/news?id=1",
+            "https://example.com/#/one",
+            "https://example.com/#!one",
+        ] {
+            assert_eq!(normal_address(kept).as_deref(), Some(kept));
+        }
+        for none in [
+            "notes/news.md",
+            "file:///etc/hosts",
+            "mailto:a@example.com",
+            "https://./news",
+            "",
+        ] {
+            assert_eq!(normal_address(none), None, "{none}");
+        }
+    }
 }

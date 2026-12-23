@@ -32,7 +32,7 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
 8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
-The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. A read of several addresses in one call keeps only the addresses asked for.
+The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. Both are compared in the form that [replays](#replays-and-removal) use. A read of several addresses in one call keeps only the addresses asked for.
 
 These forms count as equal, so a summary can be in another language than its page:
 
@@ -60,7 +60,7 @@ It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,
 
 ## Replays and removal
 
-The agent, the holder, the page's address, the event and the passage identify a contribution. The address is the one passed to `read`, without its fragment, a slash at the end and the default port, and with scheme and host in lower case. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
+The agent, the holder, the page's address, the event and the passage identify a contribution. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
 
 The agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [#818](https://github.com/lina-system/lina/issues/818) groups items.
 

@@ -66,7 +66,7 @@ fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a>
 }
 
 const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
-const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, $3, NULL, 'Harbor Festival', 'Harbor Festival',
+const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, 'https://example.com/news', $3, NULL, 'Harbor Festival', 'Harbor Festival',
     'announced', NULL, 'It opens.', 'You asked.')";
 
 struct World {
@@ -718,7 +718,7 @@ async fn another_person_a_nonmember_and_another_agent_read_nothing_and_the_app_r
         "DELETE FROM memory.feed_contributions";
         "SELECT * FROM memory.feed_owner_contributions(NULL, 10)";
     }
-    errs! { nobody.query("SELECT * FROM memory.feed_contribute(gen_random_uuid(), 1, 'x', NULL, 'x', 'x', 'announced', NULL, 'x', 'x')", &[]).await => SqlState::INSUFFICIENT_PRIVILEGE; }
+    errs! { nobody.query("SELECT * FROM memory.feed_contribute(gen_random_uuid(), 1, 'x', 'x', NULL, 'x', 'x', 'announced', NULL, 'x', 'x')", &[]).await => SqlState::INSUFFICIENT_PRIVILEGE; }
 }
 
 #[tokio::test]
@@ -1158,4 +1158,83 @@ async fn proposing_while_the_page_s_message_is_forgotten_does_not_deadlock() {
         proposed.unwrap().unwrap() => "added";
         w.rows().await => 0;
     }
+}
+
+#[tokio::test]
+async fn an_address_is_compared_as_a_reader_parses_it() {
+    let w = World::new("feed_parsed").await;
+    let p = Proposal {
+        link: None,
+        ..festival()
+    };
+    let mut wrong = Vec::new();
+    for (asked, spellings) in [
+        (
+            "https://example.com/소식/축제",
+            &["https://example.com/%EC%86%8C%EC%8B%9D/%ec%b6%95%ec%a0%9c"][..],
+        ),
+        (
+            "https://bücher.example.com/news",
+            &[
+                "https://xn--bcher-kva.example.com/news",
+                "https://b%C3%BCcher.example.com/news",
+                "https://bücher.example.com./news",
+                "https://bücher.example.com:0443/news",
+                "https://bücher.example.com/n%65ws",
+                "https://bücher.example.com/./news",
+                "https://bücher.example.com/old/../news",
+                "https://bücher.example.com/news?",
+                "https:\\\\bücher.example.com\\news",
+            ],
+        ),
+    ] {
+        let turn = w.turn("alpha", "owner").await;
+        let source = w.page(turn, asked, PAGE).await;
+        let first = w.added("alpha", turn, source, &p).await;
+        assert!(w.withdraw(None, first).await);
+        for address in spellings {
+            let turn = w.turn("alpha", "owner").await;
+            let source = w.page(turn, address, PAGE).await;
+            let found = w
+                .store
+                .scoped(&AgentId::new("alpha"), async |tx| {
+                    Ok(feed::page_read(tx, turn, asked, OPENING).await.ok())
+                })
+                .await
+                .unwrap();
+            let again = w.propose("alpha", turn, source, &p).await;
+            if found != Some(source) || !matches!(again, Err(Error::Withdrawn)) {
+                wrong.push(format!("{address}: found {found:?}, {again:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn addresses_of_different_pages_stay_different_items() {
+    let w = World::new("feed_other_page").await;
+    let p = Proposal {
+        link: None,
+        ..festival()
+    };
+    let turn = w.turn("alpha", "owner").await;
+    let mut wrong = Vec::new();
+    for address in [
+        "https://example.com/r?u=a",
+        "https://example.com/r?u=a/",
+        "https://example.com/#/one",
+        "https://example.com/#/two",
+        "https://example.com/#!one",
+        "https://example.com/r%2Fu",
+        "https://example.com/r/u",
+        "http://example.com/r/u",
+    ] {
+        let source = w.page(turn, address, PAGE).await;
+        let answer = w.propose("alpha", turn, source, &p).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{address}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
 }

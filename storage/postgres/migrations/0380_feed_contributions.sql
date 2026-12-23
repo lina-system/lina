@@ -6,12 +6,12 @@
 --   DROP TRIGGER withdraw_unread_contributions ON talk.messages;
 --   DROP FUNCTION memory.withdraw_unread_contributions();
 --   DROP FUNCTION memory.feed_withdraw(bigint), memory.feed_owner_contributions(bigint, integer),
---       memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text);
+--       memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text);
 --   DROP TABLE memory.feed_contributions;
---   DROP FUNCTION memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint);
+--   DROP FUNCTION memory.feed_pages_read(uuid, text), memory.feed_page_addresses(uuid, bigint);
 --   DROP FUNCTION talk.web_page_read(uuid, bigint, bigint);
---   DROP FUNCTION memory.feed_address(text), memory.feed_headings(text), memory.feed_names(text),
---       memory.feed_figures(text), memory.feed_plain(text);
+--   DROP FUNCTION memory.feed_headings(text), memory.feed_names(text), memory.feed_figures(text),
+--       memory.feed_plain(text);
 
 CREATE TABLE memory.feed_contributions (
     contribution_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -137,16 +137,6 @@ CREATE FUNCTION memory.feed_headings(above text) RETURNS text
     WHERE h.level < coalesce(h.below, 7);
 $$;
 
--- An address as one page is told from another: without its fragment, a slash at the end and the port its scheme
--- implies, and with the scheme and host in lower case.
-CREATE FUNCTION memory.feed_address(address text) RETURNS text
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT rtrim(regexp_replace(lower(p.host), '^(http://.*):80$|^(https://.*):443$', '\1\2')
-                 || substr(p.page, char_length(p.host) + 1), '/')
-    FROM (SELECT a.page, coalesce(substring(a.page FROM '^[^:/?]+://[^/?]*'), '') AS host
-          FROM (SELECT split_part(address, '#', 1) AS page) AS a) AS p;
-$$;
-
 -- What is known of *p_source*, kept with *p_message*: whether that message stands, whether the runtime's own web reader
 -- brought the page, and the address it was at if a redirect led there. An MCP answer is kept as a web page too, at an
 -- address its caller wrote. A page `read` brings again in the turn stays with its first message.
@@ -161,17 +151,16 @@ CREATE FUNCTION talk.web_page_read(p_turn uuid, p_message bigint, p_source bigin
              OR (m.tool_name = 'read' AND m.native -> 'repeated_sources' @> to_jsonb(p_source)));
 $$;
 
--- The caller's source of *p_turn* at an address, the one asked for or the one a redirect led to. Of several, one the web
--- reader brought, then one that holds the passage, then the latest.
-CREATE FUNCTION memory.feed_page_read(p_turn uuid, p_page text, p_passage text) RETURNS bigint
+-- The caller's sources of *p_turn*, each with the address asked for and the one a redirect led to, for the core to find a
+-- page among. Those the web reader brought come first, then those that hold the passage, then the latest.
+CREATE FUNCTION memory.feed_pages_read(p_turn uuid, p_passage text)
+    RETURNS TABLE (source_id bigint, asked text, landed text)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT s.source_id
+    SELECT s.source_id, s.origin, r.landed
     FROM memory.sources AS s
     CROSS JOIN LATERAL talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r
     WHERE s.turn_id = p_turn AND s.agent_id = public.lina_current_agent() AND s.holder = public.lina_current_person()
-        AND memory.feed_address(p_page) IN (memory.feed_address(s.origin), memory.feed_address(r.landed))
-    ORDER BY r.vouched DESC, coalesce(strpos(s.body, p_passage) > 0, false) DESC, s.source_id DESC
-    LIMIT 1;
+    ORDER BY r.vouched DESC, coalesce(strpos(s.body, p_passage) > 0, false) DESC, s.source_id DESC;
 $$;
 
 -- The address the caller's source of *p_turn* was asked for at, and the one a redirect led to. The core parses both and
@@ -186,11 +175,13 @@ CREATE FUNCTION memory.feed_page_addresses(p_turn uuid, p_source bigint) RETURNS
 $$;
 
 -- Records what the calling agent proposes from *p_source*, a page it read in *p_turn*. The outcome is added, repeated or
--- the reason of the refusal, which writes nothing; *detail* names what the page does not support. Without *p_link* the
--- link is the page's address.
+-- the reason of the refusal, which writes nothing; *detail* names what the page does not support. *p_address* is the page's
+-- address in the core's one form of it and tells a repeat from a new item. Without *p_link* the link is the page's address
+-- as it was read.
 CREATE FUNCTION memory.feed_contribute(
     p_turn uuid,
     p_source bigint,
+    p_address text,
     p_passage text,
     p_link text,
     p_title text,
@@ -226,6 +217,7 @@ BEGIN
        OR char_length(btrim(p_summary)) BETWEEN 1 AND 1000 IS NOT TRUE
        OR char_length(btrim(p_reason)) BETWEEN 1 AND 500 IS NOT TRUE
        OR char_length(p_link) > 2000
+       OR p_address IS NULL
        OR p_change IN ('announced', 'changed', 'postponed', 'cancelled') IS NOT TRUE THEN
         RETURN QUERY SELECT 'invalid'::text, NULL::bigint, NULL::text;
         RETURN;
@@ -314,7 +306,7 @@ BEGIN
         RETURN;
     END IF;
 
-    v_key := encode(sha256(convert_to(jsonb_build_array(memory.feed_address(held.origin), memory.feed_plain(p_event),
+    v_key := encode(sha256(convert_to(jsonb_build_array(p_address, memory.feed_plain(p_event),
                                                         memory.feed_plain(p_passage))::text, 'UTF8')), 'hex');
     v_span := memory.add_span(held.source_id, v_at - 1, v_at - 1 + char_length(p_passage));
     IF v_span IS NULL THEN
@@ -397,11 +389,11 @@ CREATE TRIGGER withdraw_unread_contributions AFTER UPDATE OF forgotten_at ON tal
     EXECUTE FUNCTION memory.withdraw_unread_contributions();
 
 REVOKE ALL ON FUNCTION memory.feed_plain(text), memory.feed_figures(text), memory.feed_names(text),
-    memory.feed_headings(text), memory.feed_address(text), talk.web_page_read(uuid, bigint, bigint),
-    memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint),
+    memory.feed_headings(text), talk.web_page_read(uuid, bigint, bigint),
+    memory.feed_pages_read(uuid, text), memory.feed_page_addresses(uuid, bigint),
     memory.withdraw_unread_contributions(),
-    memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text),
+    memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text),
     memory.feed_owner_contributions(bigint, integer), memory.feed_withdraw(bigint) FROM PUBLIC, lina_app;
-GRANT EXECUTE ON FUNCTION memory.feed_page_read(uuid, text, text), memory.feed_page_addresses(uuid, bigint),
-    memory.feed_contribute(uuid, bigint, text, text, text, text, text, date, text, text),
+GRANT EXECUTE ON FUNCTION memory.feed_pages_read(uuid, text), memory.feed_page_addresses(uuid, bigint),
+    memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text),
     memory.feed_owner_contributions(bigint, integer), memory.feed_withdraw(bigint) TO lina_app;
