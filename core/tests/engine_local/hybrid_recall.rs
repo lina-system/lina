@@ -1133,7 +1133,8 @@ async fn offline_correction_comparison_reports_lost_corrections_false_certainty_
     owner.batch_execute("RESET lina.agent_id").await.unwrap();
 }
 
-/// Controlled vectors that repeat the distances published in lina#2285, not embeddings of the texts.
+/// Controlled vectors at distances published in lina#2285, not embeddings of the texts. The lowest unrelated distance
+/// published, 0.6909, lies inside the limit and is still returned.
 #[tokio::test]
 async fn calibrated_model_ranks_a_distant_correction_and_returns_nothing_for_an_unrelated_query() {
     const MODEL: &str = "hub/opengateway/sionic-ai/comsat-embed-ko-8b-preview";
