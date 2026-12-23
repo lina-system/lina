@@ -13,7 +13,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
   test("a core of the app's release is supported, the release on either side of it is not", () => {
     const app = "0.1.0-alpha.10";
     for (const core of [app, "0.1.0-alpha.10.dev", "0.1.0-alpha.10.dev.4400+abc1234567", "0.1.0-alpha.10.dev+abc1234567", "0.1.0-alpha.10.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, null]);
-    for (const core of ["0.0.1-alpha.1.1", "0.1.0-alpha.2", "0.1.0-alpha.9", "0.1.0-alpha.9.dev.9999+abc1234567", "0.1.0-alpha.9.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
+    for (const core of ["0.0.1-alpha.1.1", "0.0.1-alpha.1+dev", "0.0.1-alpha.1+dev.abc1234567", "0.0.1-alpha.1.1+dev.900.abc1234567", "0.1.0-alpha.2", "0.1.0-alpha.9", "0.1.0-alpha.9.dev.9999+abc1234567", "0.1.0-alpha.9.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
     for (const core of ["0.1.0-alpha.11", "0.1.0-alpha.11.dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567", "1.0.0", "2.0.0-rc.1"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
     for (const core of ["0.2.0", "0.2.0-dev", "0.2.0-dev.5000+abc1234567", "0.2.0-nightly.20270301", "0.2.0-rc.1"]) expect([core, sideToUpdate("0.2.0-dev.5100+def1234567", core)]).toEqual([core, null]);
     expect([sideToUpdate("0.2.0", "0.1.9"), sideToUpdate("0.2.0", "0.2.1"), sideToUpdate("0.10.0", "0.9.0"), sideToUpdate("1.0.0", "0.9.3"), sideToUpdate("1.0.0", "1.0.0-rc.1"), sideToUpdate("1.2.0", "1.10.0")]).toEqual(["core", "app", "core", "core", null, "app"]);
