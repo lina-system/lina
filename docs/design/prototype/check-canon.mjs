@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'me','profile','notices','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'me','profile','notices','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...monitors.map(m=>'talk/'+m.a+'/monitor'),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -176,6 +176,12 @@ for (const phone of [false, true]) {
   // On a phone home is the root: conversations and goals sit under it, the menu's destinations under the menu.
   assert.deepEqual(up('talk/2'), phone ? ['home'] : [])
   assert.deepEqual(up('goal/1'), phone ? ['home'] : [])
+  // A monitor's card names it with the core's line and opens it above its conversation, which has no composer there.
+  assert.deepEqual(up('talk/4/monitor'), [...(phone ? ['home'] : []), 'talk/4'])
+  assert.match(run(`current=parse('talk/4');screen(current)`), /data-do="go:talk\/4\/monitor"[^]*?설문 응답 수[^]*?응답 86건 \(80건 이상\)[^]*?<\/button>/)
+  assert.match(run(`current=parse('talk/4/monitor');screen(current)`), /data-do="back"[^]*반복 작업<\/h1>[^]*<h2>설문 응답 수<\/h2>[^]*실행 기록/)
+  assert.doesNotMatch(run(`current=parse('talk/4/monitor');screen(current)`), /id="send"/)
+  assert.equal(run(`parse('talk/0/monitor').route`), 'talk/0')
   assert.deepEqual(up('menu'), phone ? ['home'] : [])
   assert.deepEqual(up('feed/0/share'), [...(phone ? ['home', 'menu'] : []), 'feed', 'feed/0'])
   const same = (a, b) => run(`parentOf(parse('${a}'))===parentOf(parse('${b}'))`)
