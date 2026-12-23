@@ -24,6 +24,7 @@ const ADD: &str = "INSERT INTO public.quota_samples (account, window_key, at, pe
     FROM unnest($1::text[], $2::text[], $3::float8[], $4::float8[], $5::float8[])
         AS w(account, window_key, at, percent, reset)
     ON CONFLICT DO NOTHING";
+const FORGET: &str = "DELETE FROM public.quota_samples WHERE account = ANY($1)";
 const PRUNE: &str = "DELETE FROM public.quota_samples WHERE at < to_timestamp($1)";
 const LAST: &str = "SELECT extract(epoch FROM max(at))::float8 FROM public.quota_samples";
 const ALL: &str = "SELECT account, window_key, extract(epoch FROM at)::float8, percent,
@@ -80,12 +81,15 @@ impl History {
     }
 }
 
-/// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`].
+/// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`]. The `uncertain` accounts
+/// lose their whole history: whose samples come next is not known, and a step from the old ones would look like use.
 pub async fn record(
     tx: &Transaction<'_>,
     now: f64,
+    uncertain: &[&str],
     readings: &[Reading<'_>],
 ) -> Result<(), StoreError> {
+    tx.execute(FORGET, &[&uncertain]).await?;
     let accounts: Vec<&str> = readings.iter().map(|r| r.account).collect();
     let windows: Vec<&str> = readings.iter().map(|r| r.window).collect();
     let times: Vec<f64> = readings.iter().map(|r| r.at).collect();

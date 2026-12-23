@@ -195,9 +195,14 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
             }
         };
         let now = now();
+        let uncertain: Vec<&str> = accounts
+            .iter()
+            .filter(|account| account.uncertain)
+            .map(|account| account.id.as_str())
+            .collect();
         let readings: Vec<Reading> = accounts
             .iter()
-            .filter(|account| !account.twin)
+            .filter(|account| !account.uncertain)
             .flat_map(|account| {
                 let at = dates.of(account, now);
                 account
@@ -214,7 +219,7 @@ pub(super) async fn sampling_quota(app: Arc<App>) {
             })
             .collect();
         if let Err(error) = store
-            .shared_quiet(async |tx| quota::record(tx, now, &readings).await)
+            .shared_quiet(async |tx| quota::record(tx, now, &uncertain, &readings).await)
             .await
         {
             crate::store::report(&error);
@@ -278,7 +283,7 @@ struct Paces {
 
 impl Paces {
     fn of(history: &History, account: &Account, window: &Window, now: f64) -> Self {
-        let samples: &[quota::Sample] = if account.twin {
+        let samples: &[quota::Sample] = if account.uncertain {
             &[]
         } else {
             history.of(&account.id, &window.key)
@@ -309,45 +314,68 @@ impl Window {
 struct Account {
     provider: String,
     id: String,
-    /// Another card of the same answer has this id too. Samples of the two would mix in one history, where each step from
-    /// one to the other looks like use, so neither is stored and neither has a rate.
-    twin: bool,
+    /// The windows may be another account's than at the last read. In one history each step from one account to the other
+    /// looks like use, so nothing is stored, what was stored is removed, and there is no rate.
+    uncertain: bool,
     plan: String,
     /// When the gateway read the windows, if it says so.
     read_at: Option<f64>,
     windows: Vec<Window>,
 }
 
+/// An account is uncertain in two cases:
+/// - The gateway names no `pin` for its login: it does not know one account of its own that the card is of. A card from
+///   another gateway (`from`) never has a pin, and a gateway too old for pins names none at all, so neither counts.
+/// - Another card of the same answer has its id too, as two keys of one name on another gateway do.
+///
+/// Two accounts under one login can still pass as one: the gateway lists a login once, so their one card gets a `pin`.
 fn quota_accounts(data: &Value, balances: bool) -> Vec<Account> {
+    let has = |card: &Value, field: &str| nonempty(&card[field]).is_some();
+    let pins = rows(data, "data").any(|card| has(card, "pin"));
     let mut accounts: Vec<Account> = rows(data, "data")
         .filter(|card| balances || card["kind"] != "balance")
-        .map(account)
+        .map(|card| Account {
+            uncertain: pins && login(card).is_some() && !has(card, "pin") && !has(card, "from"),
+            ..account(card)
+        })
         .collect();
     let mut cards: HashMap<String, usize> = HashMap::new();
     for account in &accounts {
         *cards.entry(account.id.clone()).or_default() += 1;
     }
     for account in &mut accounts {
-        account.twin = cards[&account.id] > 1;
+        account.uncertain |= cards[&account.id] > 1;
     }
     accounts
 }
 
+/// A field that names an account, written the one way the gateway compares it.
+fn known(card: &Value, field: &str) -> Option<String> {
+    nonempty(&card[field]).map(|value| value.trim().to_lowercase())
+}
+
+/// The login of a signed-in account's card. A key's `user` is only its name.
+fn login(card: &Value) -> Option<String> {
+    known(card, "user").filter(|_| card["kind"] == "subscription")
+}
+
 /// What names the account of a card for as long as it is the same account. `name` is the product's, so accounts share it.
-/// - A signed-in account goes by its `user`. Its `pin` goes away when a second account makes the match uncertain.
+/// - A signed-in account goes by its login and the last part of the provider path. The gateway takes `codex` and
+///   `office/codex` of one login for one account and serves the copy it read last. The `pin` of a login can go away.
 /// - A key goes by its `pin`, a fingerprint. Its `user` is a name the person can change or give to two keys, and it is
-///   missing while the key is the provider's only one.
+///   missing while the key is the provider's only one. The whole path stays: keys of one name are not one key.
 fn identity(card: &Value) -> String {
-    let known = |field: &str| {
-        nonempty(&card[field]).map(|value| format!("{field}:{}", value.trim().to_lowercase()))
-    };
-    let user = known("user");
-    let own = if card["kind"] == "plan" {
-        known("pin").or(user)
-    } else {
-        user
-    };
-    own.unwrap_or_else(|| card["name"].as_str().unwrap_or_default().to_owned())
+    let provider = card["provider"].as_str().unwrap_or_default();
+    if let Some(login) = login(card) {
+        let provider = provider.rsplit('/').next().unwrap_or_default();
+        return format!("{provider}:login:{login}");
+    }
+    let own = known(card, "pin")
+        .filter(|_| card["kind"] == "plan")
+        .map(|pin| format!("pin:{pin}"))
+        .or_else(|| known(card, "user").map(|user| format!("user:{user}")))
+        .unwrap_or_else(|| card["name"].as_str().unwrap_or_default().to_owned());
+    format!("{provider}:{own}")
 }
 
 fn account(card: &Value) -> Account {
@@ -394,8 +422,8 @@ fn account(card: &Value) -> Account {
     });
     Account {
         provider: provider.to_owned(),
-        id: digest(&format!("magpie:{provider}:{}", identity(card))),
-        twin: false,
+        id: digest(&format!("magpie:{}", identity(card))),
+        uncertain: false,
         plan: nonempty(&card["plan"]).unwrap_or_default().to_owned(),
         // An older reading served in place of a new one may be dated by `asOf` alone.
         read_at: unix_time(&card["readAt"]).or_else(|| unix_time(&card["asOf"])),
@@ -1063,6 +1091,36 @@ mod tests {
     }
 
     #[test]
+    fn a_login_without_a_pin_is_uncertain_only_where_the_gateway_gives_pins() {
+        let pinned = json!({"kind": "plan", "provider": "relay", "pin": "relay/1"});
+        let uncertain = |card: &Value, beside: &[&Value]| {
+            let cards: Vec<&Value> = [card].iter().chain(beside).copied().collect();
+            quota_accounts(&json!({"data": cards}), false)[0].uncertain
+        };
+        let login = json!({"kind": "subscription", "provider": "codex", "user": "a"});
+        assert!(uncertain(&login, &[&pinned]));
+        assert!(!uncertain(&login, &[]), "a gateway too old for pins");
+        let remote = json!({"kind": "subscription", "provider": "office/codex", "user": "a", "from": "office"});
+        assert!(!uncertain(&remote, &[&pinned]), "never has a pin");
+        let key = json!({"kind": "plan", "provider": "zai", "user": "a"});
+        assert!(!uncertain(&key, &[&pinned]), "no login");
+    }
+
+    #[test]
+    fn only_a_login_is_one_account_through_two_gateways() {
+        let id = |kind: &str, provider: &str| {
+            account(&json!({"kind": kind, "provider": provider, "user": "a"})).id
+        };
+        assert_eq!(id("subscription", "zai"), id("subscription", "office/zai"));
+        assert_ne!(id("plan", "zai"), id("plan", "office/zai"), "two keys");
+        assert_ne!(
+            id("plan", "zai"),
+            id("subscription", "zai"),
+            "a key and a login"
+        );
+    }
+
+    #[test]
     fn standing_orders_unknown_reset_behind_known_reset_on_tie() {
         let model = ListedModel {
             provider: "openai".to_owned(),
@@ -1071,7 +1129,7 @@ mod tests {
         let account = |reset| Account {
             provider: "openai".to_owned(),
             id: "acct".to_owned(),
-            twin: false,
+            uncertain: false,
             plan: "pro".to_owned(),
             read_at: None,
             windows: vec![Window {

@@ -1366,7 +1366,7 @@ export interface components {
         PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
-            /** @description A hash that names the account. Accounts the gateway gives no way to tell apart have the same id; the core keeps no samples of them, so their rates are null. */
+            /** @description A hash that names the account. When the gateway does not know whose card it serves, or two cards in one answer have the same id, the core keeps no samples and the rates are null. Two accounts the gateway shows as one, with no sign of it, share one id and one history. */
             id: string;
             mainWindow: string | null;
             number: number;
@@ -1413,7 +1413,7 @@ export interface components {
             ratePerHour5h: number | null;
             /** @description Percent per hour over the last 7 days, measured over the spanHours7d hours up to the last sample. */
             ratePerHour7d: number | null;
-            /** @description When the gateway last read this window, in Unix seconds: the age of percent and of both rates. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core's clock. */
+            /** @description When the gateway last read this window, in Unix seconds: the age of percent. The rates end at the last stored sample, which can be older. A window that has started again since then shows 0 percent, which is no reading. Null when the gateway names no time, or one ahead of the core's clock. */
             readAt: number | null;
             resetAt: number | null;
             /** @description Whether the window is used up before resetAt at the 5-hour rate, which covers spanHours5h. The use is counted on from readAt, or from now when that is null. True for a full window even when the rate is not known. Null when the reset is not known, or the rate of a window that is not full. */
