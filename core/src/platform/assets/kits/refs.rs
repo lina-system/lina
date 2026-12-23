@@ -487,6 +487,7 @@ mod tests {
             ("code", Task::Code, &["arena"][..]),
             (OTHER, Task::Other, &[]),
             (OTHER, Task::Other, &["operations-health"]),
+            ("browser", Task::Other, &["computer-work"]),
             ("operations", Task::Other, &["operations-change"]),
             ("research", Task::Other, &["research-report"]),
             ("image", Task::Other, &["image-generate"]),

@@ -212,6 +212,20 @@ impl Check {
     }
 }
 
+/// The `reasons` a failed check gives, in its own words.
+pub(super) fn reasons(out: &Value) -> Vec<String> {
+    out["reasons"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|reason| {
+            reason
+                .as_str()
+                .map_or_else(|| reason.to_string(), str::to_owned)
+        })
+        .collect()
+}
+
 fn has_executable(name: &str, path: Option<&OsStr>) -> bool {
     let Some(path) = path else {
         return false;
