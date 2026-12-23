@@ -568,7 +568,7 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
         api(&c.core),
         todos[0]["id"].as_str().unwrap()
     );
-    let (status, _) = exchange(client().post(url).json(&json!({"option": "approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 200);
     let t = c.settled(2).await;
     let answered: i64 = c
@@ -594,6 +594,49 @@ async fn a_command_that_asks_is_a_card_whose_approval_lets_it_run_once_after_a_r
     assert_card(&c.stand_in, "c-4");
 }
 
+/// The owner's device approves the card at `url`.
+fn approve(url: &str) -> reqwest::RequestBuilder {
+    client()
+        .post(url)
+        .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
+        .json(&json!({"option": "approve"}))
+}
+
+#[tokio::test]
+async fn a_core_without_an_owner_device_takes_no_answer_to_an_approval() {
+    let c = TurnCtx::with_server("approval_no_owner", &[], |_| {
+        crate::server::NO_OWNER
+            .iter()
+            .map(|arg| (*arg).to_owned())
+            .collect()
+    })
+    .await;
+    c.post(&awaiting(&json!([command(
+        "original",
+        "chmod 777 example"
+    )])))
+    .await;
+    let cards = c.on_person().await;
+    let id = cards[0]["id"].as_str().unwrap();
+    let url = format!("{}/goals/items/{id}/answer", api(&c.core));
+    let token_only = |choice: &str| client().post(&url).json(&json!({"option": choice}));
+    for request in [token_only("approve"), token_only("reject"), approve(&url)] {
+        let (status, body) = exchange(request).await;
+        assert_eq!(
+            (status, body["error"]["code"].as_str()),
+            (403, Some("not_owner_device")),
+            "{body}"
+        );
+    }
+    assert_eq!(c.on_person().await[0]["id"], id);
+    assert_eq!(
+        c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
+            .await,
+        0
+    );
+    assert_eq!(c.turns().await.len(), 1);
+}
+
 #[tokio::test]
 async fn a_stale_approval_view_cannot_issue_a_grant() {
     let c = TurnCtx::new("stale_approval").await;
@@ -609,7 +652,7 @@ async fn a_stale_approval_view_cannot_issue_a_grant() {
         &[&Uuid::parse_str(id).unwrap()],
     ).await.unwrap();
     let url = format!("{}/goals/items/{id}/answer", api(&c.core));
-    let (status, _) = exchange(client().post(url).json(&json!({"option":"approve"}))).await;
+    let (status, _) = exchange(approve(&url)).await;
     assert_eq!(status, 409);
     assert_eq!(
         c.scalar::<i64>("SELECT count(*) FROM permissions.call_grants", &[])
@@ -635,7 +678,7 @@ async fn an_approval_survives_failed_writes_and_lets_only_one_racing_call_throug
         api(&c.core),
         card["id"].as_str().unwrap()
     );
-    let approve = || exchange(client().post(&url).json(&json!({"option": "approve"})));
+    let approve = || exchange(approve(&url));
     c.owner
         .batch_execute(
             "ALTER TABLE permissions.call_grants ADD CONSTRAINT fail_answer CHECK (false)",
