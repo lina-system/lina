@@ -24,7 +24,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 use uuid::Uuid;
 
 use crate::magpie::Magpie;
-use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
+use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args, stand_in};
 use crate::{api_json, api_req, new_todo, open_todo, start_gated, store, support, tmp_dir};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -492,7 +492,12 @@ async fn removing_a_pairing_ends_its_talk_reply_stream_while_the_turn_still_fini
         "Alpha",
     ]);
     let magpie = Magpie::start(Vec::new());
-    let (core, dir) = start_gated(&db, &magpie, "pairing_talk_stream");
+    let dir = tmp_dir("pairing_talk_stream");
+    let mut args = owner_args(&dir);
+    // Only the stand-in reads the `await:` script below.
+    args.extend(["--engine".into(), stand_in().to_str().unwrap().into()]);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &magpie, &args);
     let (phone_id, phone_tok) = pair_device(&core, "phone").await;
 
     let gate = dir.join("release");

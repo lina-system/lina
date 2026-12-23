@@ -29,6 +29,11 @@ async fn numbered_reply_to_an_older_message() {
         .ok()
         .map(|port| port.parse::<u16>().unwrap());
     let mut args = crate::server::owner_args(&crate::tmp_dir("numbered_reply"));
+    // Only the stand-in reads the `await:` scripts below.
+    args.extend([
+        "--engine".into(),
+        crate::server::stand_in().to_str().unwrap().into(),
+    ]);
     if port.is_some() {
         args.extend([
             "--app".into(),

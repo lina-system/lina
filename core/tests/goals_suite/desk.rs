@@ -66,6 +66,9 @@ impl Desk {
             format!("file://{}/{{repo}}.git", forge.display()),
         ];
         args.extend(owner_args(&root));
+        // The tests count the requests that reach the gateway, so no turn may run on the real engine.
+        let engine = crate::server::stand_in();
+        args.extend(["--engine".into(), engine.to_str().unwrap().into()]);
         let refs: Vec<&str> = args.iter().map(String::as_str).collect();
         let core = Core::launch(&db, &m, &[], &refs);
         Self {
