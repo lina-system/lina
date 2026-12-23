@@ -490,49 +490,53 @@ async fn indexing_never_deadlocks_with_a_correction_that_cites_a_line_of_a_remov
     let writer = owner(&db).await;
     let s = store(&db, 1).await;
     let forge = repository(&tmp_dir("impact-index"));
-    let names = ["one", "two"];
-    let files = names.map(|name| {
-        let body = format!("Notes.\n---\n## Timeline\n- Delivery {name}\n");
-        (format!("{name}.md"), body.into_bytes())
-    });
     let commit = async |change: Change<'_>| {
         forge
             .commit(BRAIN, change, &Author::core(), "Notes")
             .await
             .unwrap()
     };
-    commit(Change::Write(&files)).await;
     commit(Change::Write(&[("kept.md".into(), b"Kept.\n".to_vec())])).await;
-    pages::sync(&s, &forge).await.unwrap();
     let page = project(&c, false).await;
-    let mut held = Vec::new();
-    for name in names {
-        let cited: i64 = q1!(
-            c,
-            "SELECT line_id FROM memory.lines WHERE page_slug=$1",
-            name
-        );
-        let id: Uuid = q1!(c, MAKE, page, name, "demo");
-        held.push((id, cited));
-    }
-    correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
-    commit(Change::RemoveExact(&files)).await;
+    // Only a claim on the page that is deleted first makes the index wait before it reaches the other
+    // page's line. The rows' order decides which one that is, so both take a turn.
+    for names in [["one", "two"], ["two", "one"]] {
+        let files = names.map(|name| {
+            let body = format!("Notes.\n---\n## Timeline\n- Delivery {name}\n");
+            (format!("{name}.md"), body.into_bytes())
+        });
+        commit(Change::Write(&files)).await;
+        pages::sync(&s, &forge).await.unwrap();
+        let mut held = Vec::new();
+        for name in names {
+            let cited: i64 = q1!(
+                c,
+                "SELECT line_id FROM memory.lines WHERE page_slug=$1",
+                name
+            );
+            let id: Uuid = q1!(c, MAKE, page, &format!("{name} {names:?}"), "demo");
+            held.push((id, cited));
+        }
+        correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
+        commit(Change::RemoveExact(&files)).await;
 
-    let pid = s
-        .shared(async |tx| {
-            let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
-            Ok(row.get::<_, i32>(0))
-        })
-        .await
-        .unwrap();
-    let index = async { pages::sync(&s, &forge).await.unwrap() };
-    let corrected = correct_during(&c, &writer, index, pid, held[1].0, held[1].1).await;
-    // The line it cites left with its page.
-    assert_eq!(
-        corrected.unwrap_err().code(),
-        Some(&SqlState::INSUFFICIENT_PRIVILEGE)
-    );
-    assert_eq!(cnt!(c, "memory.claims"), 0);
+        let pid = s
+            .shared(async |tx| {
+                let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
+                Ok(row.get::<_, i32>(0))
+            })
+            .await
+            .unwrap();
+        let index = async { pages::sync(&s, &forge).await.unwrap() };
+        let corrected = correct_during(&c, &writer, index, pid, held[1].0, held[1].1).await;
+        // The line it cites left with its page.
+        assert_eq!(
+            corrected.unwrap_err().code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{names:?}"
+        );
+        assert_eq!(cnt!(c, "memory.claims"), 0);
+    }
     assert_numbered(&c).await;
 }
 
