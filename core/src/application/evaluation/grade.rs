@@ -385,7 +385,7 @@ pub async fn grade(g: Grade) -> Result<(), GradeError> {
     let set: Set = read_json(&g.set.join("set.json"))?;
     valid_set(&set)?;
     let runs = read_runs(&g.runs, &set)?;
-    let client = crate::http::client()
+    let client = crate::http_client::builder()
         .timeout(FETCH_LIMIT)
         .build()
         .map_err(|e| GradeError::Invalid(format!("no HTTP client: {e}")))?;

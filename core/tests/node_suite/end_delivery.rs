@@ -530,7 +530,7 @@ async fn a_live_node_recovers_a_check_after_the_claim_and_two_replies_are_lost()
         let failed = Arc::new(Notify::new());
         let resume = Arc::new(Notify::new());
         let attempts = Arc::new(AtomicUsize::new(0));
-        let client = lina_core::http::client().build().unwrap();
+        let client = lina_core::http_client::new();
         let router = Router::new().fallback({
             let (failed, resume, attempts) = (failed.clone(), resume.clone(), attempts.clone());
             let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));

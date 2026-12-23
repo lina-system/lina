@@ -460,7 +460,7 @@ async fn a_runner_asked_for_a_file_by_an_older_core_starts_no_tool_and_writes_no
     c._runner = None;
     let old = OldCore {
         core: c.core.as_ref().unwrap().0.clone(),
-        client: lina_core::http::client().build().unwrap(),
+        client: lina_core::http_client::new(),
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let through = format!("http://{}", listener.local_addr().unwrap());

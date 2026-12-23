@@ -400,7 +400,7 @@ pub async fn read_http(target: &Target) -> ReadResult {
     }
     let result = async {
         let (url, host, addrs) = validate_public_url(&target.url).await?;
-        let mut builder = crate::http::client()
+        let mut builder = crate::http_client::builder()
             .no_proxy()
             .redirect(Policy::none())
             .timeout(GET_TIMEOUT);

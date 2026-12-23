@@ -98,9 +98,7 @@ async fn read_artifacts(core: &Core, run: RunId) -> Vec<Vec<u8>> {
     let base = core.agents.strip_suffix("/agents").unwrap();
     let mut out = Vec::new();
     for (n, _) in FILES {
-        let r = lina_core::http::client()
-            .build()
-            .unwrap()
+        let r = lina_core::http_client::new()
             .get(format!("{base}/runs/{}/artifacts/{n}", run.0))
             .header("x-lina-token", TOKEN)
             .send()

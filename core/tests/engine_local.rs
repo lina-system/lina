@@ -165,7 +165,7 @@ async fn owner_client(db: &Database) -> Client {
 
 #[allow(dead_code)]
 fn client() -> reqwest::Client {
-    lina_core::http::client()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()

@@ -270,7 +270,7 @@ pub(super) async fn dispatcher(app: Arc<App>) {
 
 /// Sweeps once at start, then on `goals` or `outgoing` events (or [`RETRY`] after an incomplete sweep); store commits wake the watch.
 pub(super) async fn sender(app: Arc<App>, vapid: Vapid) {
-    let client = crate::http::client()
+    let client = crate::http_client::builder()
         .timeout(SEND_TIMEOUT)
         .build()
         .expect("the push client builds");

@@ -1208,7 +1208,10 @@ mod tests {
     use axum::routing::{get, post};
     use axum::{Json, Router};
     use lina_core::nodes::outbound::Outbound;
+    use rustls::NamedGroup;
+    use rustls::pki_types::pem::PemObject as _;
     use serde_json::{Value, json};
+    use sha2::{Digest as _, Sha256};
     use tokio::net::TcpListener;
 
     use super::*;
@@ -1361,9 +1364,11 @@ mod tests {
                     }
                     hits.fetch_add(1, Ordering::SeqCst);
                     let body = format!("{}:{}", req.method, req.target);
+                    let group = tls.get_ref().1.negotiated_key_exchange_group().unwrap();
                     let resp = format!(
-                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                        body.len()
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nX-Group: {:?}\r\nConnection: close\r\n\r\n{body}",
+                        body.len(),
+                        group.name()
                     );
                     let _ = tls.write_all(resp.as_bytes()).await;
                     let _ = tls.flush().await;
@@ -1376,7 +1381,7 @@ mod tests {
 
     fn client_via_proxy(proxy_url: &str, ca_pem: &str) -> reqwest::Client {
         let cert = reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap();
-        lina_core::http::client()
+        lina_core::http_client::builder()
             .proxy(reqwest::Proxy::all(proxy_url).unwrap())
             .add_root_certificate(cert)
             .build()
@@ -1436,6 +1441,68 @@ mod tests {
         assert_eq!(upload.status(), StatusCode::FORBIDDEN);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert!(asked.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn both_tls_legs_are_post_quantum_and_the_worker_sees_the_ca_it_pins() {
+        let temp = TempDir::new("outbound-hybrid");
+        let (core, _) = start_mock_core(CoreMode::Allow).await;
+        let url = format!("http://{core}");
+        let upstream_ca = OutboundCa::generate();
+        let (target, _) = start_https_target(&upstream_ca, "read.example").await;
+        let gate = OutboundGate::start_with(
+            Held {
+                run: Uuid::new_v4(),
+                claim: Uuid::nil(),
+            },
+            build_reads(&url).unwrap(),
+            Core::new(&url, "token".into()).unwrap(),
+            temp.path().join("ca.pem"),
+            temp.path().join(AUDIT_LOG_FILE),
+            false,
+            Duration::from_secs(2),
+            build_upstream_tls(Some(upstream_ca.ca_der())).unwrap(),
+            Resolver::Static(Arc::new(HashMap::from([(
+                ("read.example".into(), 443),
+                target,
+            )]))),
+        )
+        .await
+        .unwrap();
+
+        let pinned = CertificateDer::from_pem_file(gate.ca_path()).unwrap();
+        let mut tcp = TcpStream::connect(("127.0.0.1", gate.proxy_port().unwrap()))
+            .await
+            .unwrap();
+        tcp.write_all(b"CONNECT read.example:443 HTTP/1.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut established = [0u8; b"HTTP/1.1 200 Connection Established\r\n\r\n".len()];
+        tcp.read_exact(&mut established).await.unwrap();
+        let mut tls = build_upstream_tls(Some(&pinned))
+            .unwrap()
+            .connect(ServerName::try_from("read.example").unwrap(), tcp)
+            .await
+            .unwrap();
+        let (_, session) = tls.get_ref();
+        assert_eq!(
+            session.negotiated_key_exchange_group().unwrap().name(),
+            NamedGroup::X25519MLKEM768
+        );
+        assert_eq!(
+            Sha256::digest(&session.peer_certificates().unwrap()[1]),
+            Sha256::digest(&pinned)
+        );
+
+        tls.write_all(b"GET /data HTTP/1.1\r\nHost: read.example\r\n\r\n")
+            .await
+            .unwrap();
+        let mut reply = Vec::new();
+        // The gate ends a relayed exchange without close_notify, which reads as an unexpected end.
+        let _ = tls.read_to_end(&mut reply).await;
+        let reply = String::from_utf8(reply).unwrap();
+        assert!(reply.contains("X-Group: X25519MLKEM768\r\n"), "{reply}");
+        assert!(reply.ends_with("GET:/data"), "{reply}");
     }
 
     #[tokio::test]

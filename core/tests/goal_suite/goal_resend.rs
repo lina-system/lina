@@ -560,15 +560,14 @@ async fn running_goal_accepts_a_steer_but_rechecks_the_goal_before_writing() {
     });
     let core = Core::start_with_args(&db, &model, &[]);
     let origin = core.agents.strip_suffix("/agents").unwrap();
-    let post =
-        |text: &str, id: Uuid| {
-            lina_core::http::client().build().unwrap()
+    let post = |text: &str, id: Uuid| {
+        lina_core::http_client::new()
             .post(format!("{origin}/goals/items/{goal}/talk"))
             .header("x-lina-token", TOKEN)
             .header("x-lina-client", "web")
             .json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":text}]}))
             .send()
-        };
+    };
     let first = post("hold1491", Uuid::new_v4()).await.unwrap();
     tokio::time::timeout(std::time::Duration::from_secs(5), started.recv())
         .await

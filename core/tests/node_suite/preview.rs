@@ -88,7 +88,7 @@ struct Owner {
 impl Owner {
     fn of(core: &Core) -> Self {
         Self {
-            client: lina_core::http::client()
+            client: lina_core::http_client::builder()
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .unwrap(),

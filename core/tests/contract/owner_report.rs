@@ -73,9 +73,7 @@ async fn report(db: &support::Database, b: &'static str) {
     let root = f.root.clone();
     let owner_talk = async |phase: &str| {
         let base = root.strip_suffix("/api/lina/notices").unwrap();
-        let reply = lina_core::http::client()
-            .build()
-            .unwrap()
+        let reply = lina_core::http_client::new()
             .get(format!("{base}/api/lina/agents/alpha/talk"))
             .header("x-lina-token", server::TOKEN)
             .header("x-forwarded-for", server::OWNER_ADDRESS)
@@ -106,9 +104,7 @@ async fn report(db: &support::Database, b: &'static str) {
             let advanced=client.execute("UPDATE public.fires SET fired_at=fired_at-interval '16 minutes' WHERE routine_id=$1",&[&id]).await.unwrap();
             assert_eq!(advanced, n as u64 - 1);
         }
-        let res = lina_core::http::client()
-            .build()
-            .unwrap()
+        let res = lina_core::http_client::new()
             .post(&url)
             .header("x-lina-token", server::TOKEN)
             .header("x-forwarded-for", server::OWNER_ADDRESS)
@@ -159,9 +155,7 @@ async fn report(db: &support::Database, b: &'static str) {
     assert_ne!(prior, f.id);
     let request = async |method, id: &str| {
         send(
-            lina_core::http::client()
-                .build()
-                .unwrap()
+            lina_core::http_client::new()
                 .request(method, format!("{root}/{id}/mail-recovery"))
                 .header("x-lina-token", server::TOKEN)
                 .header("x-forwarded-for", server::OWNER_ADDRESS),

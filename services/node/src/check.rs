@@ -924,7 +924,7 @@ fn file(work: &Path, path: &Path) -> Result<Option<Vec<u8>>, &'static str> {
 }
 
 async fn get(url: &str) -> Result<(u16, String), &'static str> {
-    let client = lina_core::http::client()
+    let client = lina_core::http_client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(GET_LIMIT)

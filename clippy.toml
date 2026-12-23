@@ -1,7 +1,6 @@
-# A client built elsewhere would skip the provider that offers X25519MLKEM768 (#1224).
 disallowed-methods = [
-    { path = "reqwest::Client::new", reason = "use lina_storage::http::client() (lina_core::http::client()): it installs the aws-lc-rs TLS provider" },
-    { path = "reqwest::Client::builder", reason = "use lina_storage::http::client() (lina_core::http::client()): it installs the aws-lc-rs TLS provider" },
-    { path = "reqwest::ClientBuilder::new", reason = "use lina_storage::http::client() (lina_core::http::client()): it installs the aws-lc-rs TLS provider" },
-    { path = "reqwest::get", reason = "use lina_storage::http::client() (lina_core::http::client()): it installs the aws-lc-rs TLS provider" },
+    { path = "reqwest::Client::new", reason = "panics without a TLS provider; use http_client::new" },
+    { path = "reqwest::Client::builder", reason = "panics without a TLS provider; use http_client::builder" },
+    { path = "reqwest::ClientBuilder::new", reason = "panics without a TLS provider; use http_client::builder" },
+    { path = "reqwest::get", reason = "panics without a TLS provider; use http_client::new" },
 ]

@@ -73,7 +73,7 @@ async fn numbered_reply_to_an_older_message() {
     assert_eq!(todo_row(&s, evening).await.0, "open");
     if let Some(port) = port {
         let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
-        let response = lina_core::http::client()
+        let response = lina_core::http_client::builder()
             .no_proxy()
             .timeout(std::time::Duration::from_secs(90))
             .build()

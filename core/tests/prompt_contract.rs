@@ -695,7 +695,7 @@ impl StandIn {
 }
 
 fn client() -> reqwest::Client {
-    lina_core::http::client()
+    lina_core::http_client::builder()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()

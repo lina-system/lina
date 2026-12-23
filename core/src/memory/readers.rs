@@ -185,7 +185,7 @@ pub struct PassReport {
 }
 
 pub(crate) fn http_client() -> Result<reqwest::Client, ReadError> {
-    crate::http::client()
+    crate::http_client::builder()
         .timeout(REQUEST_TIMEOUT)
         .build()
         .map_err(ReadError::transport)

@@ -24,7 +24,7 @@ httparse = "1.10.1"
 p256 = { version = "0.14.0", default-features = false, features = ["arithmetic", "ecdh", "ecdsa", "getrandom"] }
 regex = "1.13.2"
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "rustls-tls-webpki-roots-no-provider", "stream"] }
-rustls = { version = "0.23.48", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-pki-types = "1.16.0"
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.149", features = ["arbitrary_precision", "preserve_order"] }
@@ -42,7 +42,7 @@ tokio = { version = "1.49.0", features = [
     "sync",
     "time",
 ] }
-tokio-rustls = { version = "0.26.6", default-features = false, features = ["tls12"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws-lc-rs", "tls12"] }
 url = "2.5.8"
 uuid = { version = "1.20.0", features = ["serde", "v4"] }
 webpki-roots = "1.0.12"

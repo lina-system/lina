@@ -136,7 +136,7 @@ pub async fn carry(
     led: &OnceLock<Pid>,
     secrets: &[Handed],
 ) {
-    let client = lina_core::http::client()
+    let client = lina_core::http_client::builder()
         .no_proxy()
         .redirect(redirect::Policy::none())
         .timeout(RUN_ANSWER)

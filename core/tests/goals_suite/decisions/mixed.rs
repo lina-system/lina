@@ -48,7 +48,10 @@ async fn upload(core: &Core, s: &Store, name: &str) -> Archive {
     let digest = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     let catalog = format!("{}/node/kept", core.agents.strip_suffix("/agents").unwrap());
     let url = format!("{catalog}/{}", handle.id);
-    let client = lina_core::http::client().no_proxy().build().unwrap();
+    let client = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let put = client
         .put(&url)
         .bearer_auth(name)
@@ -155,7 +158,7 @@ async fn retry_pruning(name: &str, fail: bool) {
         assert_eq!(total(), cap);
         assert!(!old.saved.exists());
         assert_eq!(removed(&restarted).await, [old.id]);
-        let response = lina_core::http::client()
+        let response = lina_core::http_client::builder()
             .no_proxy()
             .build()
             .unwrap()
@@ -218,7 +221,7 @@ async fn mixed(name: &str, over: bool) {
     sweep.await.unwrap();
     decision::sweep_within(&s, &dir, 0, Duration::from_secs(3600), cap).await;
     let rows = removed(&s).await;
-    let got = lina_core::http::client()
+    let got = lina_core::http_client::builder()
         .no_proxy()
         .build()
         .unwrap()

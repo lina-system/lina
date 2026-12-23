@@ -1064,7 +1064,7 @@ async fn cancel_during_extraction_and_startup_busy_volume_holds_capacity_until_r
 #[tokio::test]
 async fn preview_requests_through_claim_expiry_return_404_and_never_restart_listener() {
     let h = Harness::with_args("reclaim_preview_expiry", &["--lease", "60"]).await;
-    let client = lina_core::http::client()
+    let client = lina_core::http_client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .unwrap();
@@ -1238,7 +1238,7 @@ async fn cleanup_report_over_authenticated_poll_cannot_submit_run_result() {
             },
         )
         .await;
-    let client = lina_core::http::client().build().unwrap();
+    let client = lina_core::http_client::new();
     let base = lina_node::base(&h.core).to_owned();
     let facts = crate::facts();
 

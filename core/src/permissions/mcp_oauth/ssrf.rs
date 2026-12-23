@@ -164,7 +164,7 @@ pub async fn check_oauth_endpoint(
 
 /// Builds a `reqwest::Client` pinned to the validated addresses with redirects disabled.
 pub fn pinned_client(validated: &ValidatedEndpoint) -> Result<reqwest::Client, String> {
-    let mut builder = crate::http::client()
+    let mut builder = crate::http_client::builder()
         .no_proxy()
         .timeout(OAUTH_HTTP_TIMEOUT)
         .redirect(Policy::none());

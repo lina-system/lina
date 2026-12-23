@@ -623,7 +623,10 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
         assert!(url.starts_with("http://127.0.0.1:"));
         assert!(local.starts_with(env!("CARGO_TARGET_TMPDIR")));
         assert!(!local.exists());
-        let client = lina_core::http::client().no_proxy().build().unwrap();
+        let client = lina_core::http_client::builder()
+            .no_proxy()
+            .build()
+            .unwrap();
         let list = client.get(&url).bearer_auth("north").send().await.unwrap();
         assert_eq!(list.status(), 200);
         let copies: Vec<Value> = list.json().await.unwrap();
@@ -706,7 +709,10 @@ async fn a_node_recovers_its_own_completed_copy_after_losing_its_store() {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
     handle.after = Some(keep::prints(&local, &handle));
     let body = fs::read(keep::stored(&local, handle.id)).unwrap();
-    let client = lina_core::http::client().no_proxy().build().unwrap();
+    let client = lina_core::http_client::builder()
+        .no_proxy()
+        .build()
+        .unwrap();
     let url = format!(
         "{}/node/kept/{}",
         core.agents.strip_suffix("/agents").unwrap(),

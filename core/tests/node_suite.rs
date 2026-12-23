@@ -393,7 +393,7 @@ struct ScriptedRunner {
 impl ScriptedRunner {
     fn of(core: &Core, token: impl Into<String>) -> Self {
         Self {
-            client: lina_core::http::client().build().unwrap(),
+            client: lina_core::http_client::new(),
             base: format!("{}/api/lina/node", lina_node::base(core)),
             token: token.into(),
         }

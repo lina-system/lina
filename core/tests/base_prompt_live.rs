@@ -40,9 +40,7 @@ async fn ask(user_message: &str) -> String {
         .expect("LINA_LIVE_MODEL or MAGPIE_MODEL must be set for real-model check");
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let resp: Value = lina_core::http::client()
-        .build()
-        .unwrap()
+    let resp: Value = lina_core::http_client::new()
         .post(&url)
         .bearer_auth(&api_key)
         .json(&json!({

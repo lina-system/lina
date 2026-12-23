@@ -42,7 +42,10 @@ pub struct OutboundCa {
 
 impl OutboundCa {
     pub fn generate() -> Self {
-        let ca_key = random_signing_key();
+        Self::with_keys(random_signing_key(), random_signing_key())
+    }
+
+    fn with_keys(ca_key: SigningKey, leaf_key: SigningKey) -> Self {
         let ca_pub = uncompressed_point(&ca_key);
         let ca_spki = encode_spki(&ca_pub);
         let ca_ski = key_id(&ca_pub);
@@ -64,7 +67,6 @@ impl OutboundCa {
         );
         let ca_pem = to_pem(&ca_der);
 
-        let leaf_key = random_signing_key();
         let leaf_pub = uncompressed_point(&leaf_key);
         let leaf_spki = encode_spki(&leaf_pub);
         let leaf_key_der = encode_pkcs8(&leaf_key, &leaf_pub);
@@ -365,6 +367,18 @@ mod tests {
             assert_eq!(&reply, b"ping");
             server.await.unwrap();
         }
+    }
+
+    #[test]
+    fn the_tls_provider_keeps_the_leaf_key_fingerprint() {
+        let key = |byte: u8| SigningKey::from_bytes(&[byte; 32].into()).unwrap();
+        let leaf = OutboundCa::with_keys(key(1), key(2)).leaf_for("api.example.com");
+        leaf.keys_match().unwrap();
+        // SHA-256 of the public key `openssl ec -pubout -outform DER` writes for the same private key.
+        assert_eq!(
+            base16ct::lower::encode_string(&Sha256::digest(leaf.key.public_key().unwrap())),
+            "5a07a723c7956830ae2e6be0ef71b3991162f5ea42d2d54b869cf216734d78d3"
+        );
     }
 
     #[derive(Debug)]

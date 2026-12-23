@@ -55,7 +55,7 @@ async fn start_page(initial_body: &str) -> (String, Arc<PageState>, tokio::task:
 
 async fn read_controlled(target: &DeliveryTarget) -> DeliveryReadResult {
     let observed_at = goals::recheck::unix_now();
-    let client = lina_core::http::client()
+    let client = lina_core::http_client::builder()
         .no_proxy()
         .redirect(Policy::none())
         .timeout(std::time::Duration::from_secs(5))

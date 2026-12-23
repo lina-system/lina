@@ -44,10 +44,7 @@ fn film(len: u64) -> (Vec<u8>, String) {
 
 fn signed(core: &Core, method: Method, url: &str) -> reqwest::RequestBuilder {
     assert!(url.starts_with("/api/lina/large-files/"), "{url}");
-    lina_core::http::client()
-        .build()
-        .unwrap()
-        .request(method, format!("{}{url}", lina_node::base(core)))
+    lina_core::http_client::new().request(method, format!("{}{url}", lina_node::base(core)))
 }
 
 async fn put(core: &Core, url: &str, body: Vec<u8>) -> reqwest::Response {
@@ -478,9 +475,7 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
         format!("lina-large-file 1\nsha256 {big_hex}\nsize {BIG_SIZE}")
     );
 
-    let resp = lina_core::http::client()
-        .build()
-        .unwrap()
+    let resp = lina_core::http_client::new()
         .get(format!(
             "{}/api/lina/runs/{}/artifacts/big.mp4",
             lina_node::base(&core),

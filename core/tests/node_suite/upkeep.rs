@@ -129,9 +129,7 @@ async fn tool_entry(store: &Store, name: &str) -> Option<Value> {
 
 /// The nodes screen's own read: the node named `name` as `GET /nodes` answers it.
 async fn on_the_screen(h: &Harness, name: &str) -> Value {
-    let read: Value = lina_core::http::client()
-        .build()
-        .unwrap()
+    let read: Value = lina_core::http_client::new()
         .get(format!("{}/api/lina/nodes", lina_node::base(&h.core)))
         .header("x-lina-token", TOKEN)
         .send()
@@ -159,9 +157,7 @@ async fn asked_of_the_person(h: &Harness) -> (i64, Vec<String>, i64) {
             .get(0))
     })
     .await;
-    let items: Value = lina_core::http::client()
-        .build()
-        .unwrap()
+    let items: Value = lina_core::http_client::new()
         .get(format!("{}/api/lina/goals/items", lina_node::base(&h.core)))
         .header("x-lina-token", TOKEN)
         .send()
