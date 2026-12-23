@@ -66,7 +66,7 @@ test("HTTP has no Feed, Timeline or Scenarios responses or requests", async () =
   expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.empty);
   expect(screen.getByTestId("screen-scenario").textContent).toBe(W.empty + S.start);
   expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
-  expect(screen.container.querySelector("a, img, .feed-post, .scenario-tile")).toBeNull();
+  expect(screen.container.querySelector("a, img, .feed-post, .scenario-list")).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
 });
 
@@ -91,7 +91,7 @@ test("only synthetic serves the Feed and daily posts, keeping scenarios unbuilt 
   expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.empty);
   expect(screen.getByTestId("screen-scenario").textContent).toBe(W.empty + S.start);
   expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
-  expect(screen.container.querySelector("a, img, .scenario-tile")).toBeNull();
+  expect(screen.container.querySelector("a, img, .scenario-list")).toBeNull();
   screen.rerender(wrap(<FeedScreen view="timeline" />));
   await act(async () => {});
   const shares = stories.reduce((sum, item) => sum + item.shares.length, 0);
@@ -331,6 +331,60 @@ test("interleave changes chronology only to separate adjacent daily posts while 
   expect(interleave([], daily)).toEqual(dates(9, 8, 7));
   expect(interleave(dates(10, 1), daily)).toEqual(dates(10, 9, 1, 8, 7));
   expect(daily).toEqual(dates(8, 9, 7));
+});
+
+test("the catalog lists only returned scenarios and tells loading, none saved and no match apart", async () => {
+  const source = new SyntheticSource();
+  const official = [
+    { id: "a/b", name: "주간 정산", mine: false, inputs: ["제작비 Data.csv", "영수증"] },
+    { id: "two", name: "설문 분석", mine: false, inputs: ["설문 응답"] },
+  ];
+  const read = vi.spyOn(source, "readScenarios").mockResolvedValue({ kind: "data", data: official });
+  const screen = render(shell(source)(<ScenarioCatalog />));
+  const catalog = screen.getByTestId("screen-scenarios");
+  expect(catalog.textContent).toBe(W.loading);
+  await act(async () => {});
+  expect(screen.queryByText(W.loading)).toBeNull();
+  expect(screen.getByText(S.none)).toBeTruthy();
+  expect(screen.getByRole("heading").textContent).toBe(`${S.official}2`);
+  const rows = () => screen.queryAllByRole("link").map(row => [row.getAttribute("href"), row.textContent]);
+  expect(rows()).toEqual([
+    ["#/scenarios/a%2Fb", "주간 정산제작비 Data.csv · 영수증"], ["#/scenarios/two", "설문 분석설문 응답"],
+  ]);
+  fireEvent.input(screen.getByRole("searchbox", { name: S.search }), { target: { value: " 영수증 " } });
+  expect(rows()).toHaveLength(1);
+  expect(screen.queryByText(S.none)).toBeNull();
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "data.CSV" } });
+  expect(rows().map(([address]) => address)).toEqual(["#/scenarios/a%2Fb"]);
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "없는 이름" } });
+  expect(catalog.textContent).toBe(W.searchNone + W.searchClear);
+  expect(screen.getByRole("status").textContent).toBe(W.searchNone);
+  fireEvent.click(screen.getByRole("button", { name: W.searchClear }));
+  expect(rows()).toHaveLength(2);
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  screen.unmount();
+
+  read.mockResolvedValue({ kind: "data", data: [...official, { id: "mine", name: "저녁 일정", mine: true, inputs: ["취재 일정"] }] });
+  const saved = render(shell(source)(<ScenarioCatalog />));
+  await act(async () => {});
+  expect(saved.queryByText(S.none)).toBeNull();
+  expect(saved.getAllByRole("heading").map(node => node.textContent)).toEqual([`${S.mine}1`, `${S.official}2`]);
+  saved.unmount();
+
+  read.mockResolvedValue({ kind: "data", data: [] });
+  const empty = render(shell(source)(<ScenarioCatalog />));
+  await act(async () => {});
+  expect(empty.getByTestId("screen-scenarios").textContent).toBe(S.none);
+  expect(empty.queryByRole("searchbox")).toBeNull();
+});
+
+test("a scenario's page says it is loading until its read answers", async () => {
+  const screen = render(shell(new SyntheticSource())(<ScenarioDetail id="id" />));
+  expect(screen.getByRole("status").textContent).toBe(W.loading);
+  expect(screen.queryByText(W.empty)).toBeNull();
+  await act(async () => {});
+  expect(screen.queryByText(W.loading)).toBeNull();
+  expect(screen.getByText(W.empty)).toBeTruthy();
 });
 
 test("scenario links open the catalog from the profile and conversation", () => {
