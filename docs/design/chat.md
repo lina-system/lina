@@ -192,8 +192,8 @@ opens its facts, its controls and its run history.
 - The list, a routine's own page and the count on the first page read one record. A pause or resume changes that record, and
   every place shows it. Who created it is information and does not decide who may change it.
 - The panel pauses and resumes a routine. It has no control that ends one. Only one that is on or paused has a switch.
-- The tastes sentence is shown as the core sends it. The version on the settings page (#159) moves here: that
-  page drops its tastes and relationship lines. It still draws both today.
+- The tastes sentence is shown as the core sends it. The settings page has no tastes line; it keeps its
+  relationship line.
 
 ### Rooms with several agents
 
