@@ -1506,6 +1506,12 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
     Ok(tx.query_opt(LAST, &[&turn.id]).await?.map(|r| r.get(0)))
 }
 
+/// Ends every turn the store still counts as running. Only a caller that holds the core lock may ask for it.
+pub(crate) async fn recover_turns(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute("SELECT talk.recover_turns()", &[]).await?;
+    Ok(())
+}
+
 pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
     tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
     Ok(())

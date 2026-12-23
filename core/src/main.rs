@@ -437,7 +437,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         Ok(())
     })?;
     let (engine, listen) = (engine.ok_or(Error::Usage)?, listen.ok_or(Error::Usage)?);
-    const BACKGROUND_CONNECTIONS: usize = 12;
+    const BACKGROUND_CONNECTIONS: usize = 13;
     const MESSAGE_ADMISSION: usize = 1;
     let required_pool =
         usize::from(engine_limit.get()) + BACKGROUND_CONNECTIONS + MESSAGE_ADMISSION;

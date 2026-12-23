@@ -23,8 +23,11 @@ pub struct TurnContext {
     pub message: String,
     pub routine: bool,
     pub owner_talk: bool,
-    /// True only when `world::context::request_kind` classifies this turn as `EligibleSocial`.
-    pub eligible_social: bool,
+    /// True when the reply must pass the check: an eligible social turn, or an extra turn in the owner's talk, whose
+    /// request carries no private feeling (`world::context::reply_is_checked`).
+    pub checked: bool,
+    /// The held lines this attempt's request carries.
+    pub held_lines: Vec<String>,
     pub attempt: u32,
 }
 

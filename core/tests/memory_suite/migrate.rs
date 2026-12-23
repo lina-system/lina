@@ -1561,7 +1561,7 @@ async fn the_world_events_migration_keeps_existing_world_rows_and_protects_new_t
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest') ORDER BY agent_id) FROM world.agents AS a" };
     let person_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(p)) FROM world.person AS p" };
     eq! { agents_after, agents_before };
     eq! { person_after, person_before };
@@ -1593,7 +1593,7 @@ async fn the_world_friendships_migration_keeps_existing_world_rows_and_protects_
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest') ORDER BY agent_id) FROM world.agents AS a" };
     let events_after: Value =
         q1! { c, "SELECT jsonb_agg(to_jsonb(e) ORDER BY event_id) FROM world.shared_events AS e" };
     eq! { agents_after, agents_before };
@@ -1663,7 +1663,7 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') ORDER BY agent_id) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg((to_jsonb(a) - 'mood_pace' - 'display_reveal' - 'display_covers' - 'display_slip_sentence' - 'display_rule_source' - 'mood_strength_cap' - 'display_rule_digest') ORDER BY agent_id) FROM world.agents AS a" };
     eq! { agents_after, agents_before };
 
     let kinds_count: i64 = q1! { c, "SELECT count(*) FROM world.bond_kinds" };
@@ -1673,11 +1673,10 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname || '.' || c.relname IN (
-            'world.bond_displaced_phrases', 'world.bond_events', 'world.bond_kinds', 'world.bonds'
+            'world.bond_events', 'world.bond_kinds', 'world.bonds'
         )
         ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     eq! { rls_tables, [
-        ("world.bond_displaced_phrases".to_owned(), true),
         ("world.bond_events".to_owned(), true),
         ("world.bond_kinds".to_owned(), true),
         ("world.bonds".to_owned(), true),
@@ -1689,16 +1688,29 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
     let (store, c) = store_below(&number_of("_world_display_rule_reading.sql")).await;
     batch! { c, "INSERT INTO world.agents (agent_id, model, mood_pace, display_reveal, display_covers, display_rule_source)
         VALUES ('alpha', 'test-model', 'slow', 'some', ARRAY['deny'], 'fixed_rule');
-    INSERT INTO world.bonds (agent_id, person_id, affection_step) VALUES ('alpha', 'owner', 'warm');" };
+    INSERT INTO world.bonds (agent_id, person_id, affection_step) VALUES ('alpha', 'owner', 'warm');
+    INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+        VALUES ('person:owner@alpha', 'alpha', 'person', 'owner', 'They cook together.', 'owner');
+    INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+        VALUES ('alpha', 'person:owner@alpha', current_date, 'agent', 'They cooked on Sunday.');" };
+    let memory = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(p)) FROM memory.pages AS p),
+        (SELECT jsonb_agg(to_jsonb(l)) FROM memory.lines AS l))";
+    let memory_before: Value = q1! { c, memory };
     let agents_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
     let bonds_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
 
     store.migrate("lina");
 
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest') FROM world.agents AS a" };
     let bonds_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
+    let memory_after: Value = q1! { c, memory };
     eq! { agents_after, agents_before };
     eq! { bonds_after, bonds_before };
+    eq! { memory_after, memory_before };
+    let policies: Vec<String> = rows! { c, "SELECT p.polname::text FROM pg_policy AS p JOIN pg_class AS r ON r.oid = p.polrelid
+        WHERE r.oid = 'memory.relationship_lines'::regclass AND r.relrowsecurity AND r.relforcerowsecurity
+            AND p.polname IN ('lina_agent_rows', 'lina_holder_select') ORDER BY 1" };
+    eq! { policies, ["lina_agent_rows", "lina_holder_select"] };
 }
 
 #[tokio::test]
@@ -1951,7 +1963,7 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest') FROM world.agents AS a" };
     eq! { msg_after, msg_before };
     eq! { agents_after, agents_before };
     let (rls, forced): (bool, bool) = c

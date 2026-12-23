@@ -48,6 +48,22 @@ impl Provider for FakeWorld {
     }
 }
 
+/// The live provider on a turn that brings heavy news and asks for a reply the agent does not want to give.
+struct HardTalk(LiveInner);
+
+impl Provider for HardTalk {
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async move {
+            let mut snapshot = self.0.snapshot(agent).await?;
+            let feeling = snapshot.private_feeling.as_mut();
+            if let Some(bond) = feeling.and_then(|feeling| feeling.bond.as_mut()) {
+                (bond.heavy_news, bond.reluctant_reply) = (true, true);
+            }
+            Ok(snapshot)
+        })
+    }
+}
+
 async fn owner(db: &support::Database) -> Client {
     let (client, conn) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
         .await
@@ -936,7 +952,8 @@ async fn a_stored_mood_and_note_reach_the_social_request_and_leave_every_other_r
         })
         .await
         .unwrap();
-    let world = LiveInner::new(store.clone(), Arc::new(move || at));
+    let world = HardTalk(LiveInner::new(store.clone(), Arc::new(move || at)));
+    let hard = ["heavy news", "goes against what feels welcome"];
 
     let (app, goal, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     for (conversation, agent, kind) in [
@@ -1022,6 +1039,36 @@ async fn a_stored_mood_and_note_reach_the_social_request_and_leave_every_other_r
         felt.starts_with("BASE") && felt.contains(ABOUT) && felt.contains(FELT),
         "{felt}"
     );
+    assert!(hard.iter().all(|fact| felt.contains(fact)), "{felt}");
+
+    // The brief of a run of the same agent's goal, rendered from the store that holds the mood.
+    let task: Uuid = own
+        .query_one(
+            "WITH goal AS (INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction)
+                 VALUES (gen_random_uuid(), 'alpha', $1, 'Report', 'Check it') RETURNING goal_id)
+             INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief, tool)
+                 SELECT gen_random_uuid(), goal_id, 1, 'Check', 'Checked', 'other', 'Check the report.', 'subagent'
+                 FROM goal RETURNING task_id",
+            &[&goal],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let handed = store
+        .scoped(&alpha, async |tx| {
+            Ok(goals::handoff::Handoff::of(tx, goals::TaskId(task))
+                .await?
+                .brief())
+        })
+        .await
+        .unwrap();
+    assert!(handed.contains("Done when: Checked"), "{handed}");
+    let (brief, system, payload) = goals::test_render_worker("Check the report.", &[]);
+    for text in [handed, brief, system, payload] {
+        for private in [ABOUT, FELT, "Private state", "hurt", hard[0], hard[1]] {
+            assert!(!text.contains(private), "{private} in {text}");
+        }
+    }
 
     for (label, prompt) in [
         (

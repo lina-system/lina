@@ -1175,17 +1175,6 @@ pub async fn withdraw_for_correction(
     Ok(row.get(0))
 }
 
-/// Deletes the phrases kept for the calling agent's displaced moods that have ended by `now`.
-pub async fn drop_ended_phrases(
-    tx: &Transaction<'_>,
-    now: DateTime<Utc>,
-) -> Result<(), StoreError> {
-    let now: std::time::SystemTime = now.into();
-    tx.execute("SELECT world.bond_drop_ended_phrases($1)", &[&now])
-        .await?;
-    Ok(())
-}
-
 /// Sets the calling agent's own pace and display rule on `world.agents`.
 /// Returns `false` if a `persona` read attempted to overwrite an existing `fixed_rule` (#89).
 pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Result<bool, BondError> {
@@ -1276,34 +1265,6 @@ pub async fn set_reading(
             &rule.source.as_str(),
             &strength_cap.map(MoodStrength::as_str),
         ],
-    )
-    .await?;
-    Ok(())
-}
-
-/// The agent's stored relationship sentence with the digest of the memory it was written from.
-pub async fn relationship_line(
-    tx: &Transaction<'_>,
-) -> Result<Option<(String, String)>, StoreError> {
-    Ok(tx
-        .query_opt(
-            "SELECT relationship_line, relationship_digest FROM world.agents
-             WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
-                 AND relationship_line IS NOT NULL AND relationship_digest IS NOT NULL",
-            &[],
-        )
-        .await?
-        .map(|row| (row.get(0), row.get(1))))
-}
-
-pub async fn set_relationship_line(
-    tx: &Transaction<'_>,
-    line: &str,
-    digest: &str,
-) -> Result<(), StoreError> {
-    tx.execute(
-        "SELECT world.bond_set_relationship_line($1, $2)",
-        &[&line, &digest],
     )
     .await?;
     Ok(())

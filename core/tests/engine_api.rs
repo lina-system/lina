@@ -591,6 +591,48 @@ async fn owner_agent_settings_hides_bond_internals_and_updates_relationship_line
 }
 
 #[tokio::test]
+async fn owner_agent_settings_shows_the_fixed_relationship_sentence_while_world_is_off() {
+    use lina_core::application::display_rule::Reading;
+    use lina_core::application::inner_life::Refusals;
+    use lina_core::application::relationship_line;
+
+    const LINE: &str = "We plan small trips together.";
+    let e = Env::owner("agent_settings_world_off", &[], Vec::new(), true);
+    let (owner, connection) = tokio_postgres::connect(&e.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .batch_execute(
+            "UPDATE world.agents SET persona = 'Alpha is brief.' WHERE agent_id = 'alpha';
+             INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
+                 VALUES ('person:owner@alpha', 'alpha', 'person', 'owner', 'They plan trips.', 'owner');
+             SELECT world.set_enabled(true, now());",
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&e.db.app_dsn(), 4).await.unwrap();
+    let writer = Magpie::start(vec![says(LINE)]);
+    let gateway = lina_core::model::Magpie::new(&writer.base_url(), "test-key").unwrap();
+    let alpha = AgentId::new("alpha");
+    let written =
+        relationship_line::write(&store, &gateway, &alpha, &mut Refusals::default()).await;
+    assert_eq!(written.unwrap(), Reading::Stored);
+
+    let shown = async || {
+        let (status, view) = e.ocall(Method::GET, "/agents/alpha", None).await;
+        assert_eq!(status, 200);
+        view["relationship"].clone()
+    };
+    assert_eq!(shown().await, LINE);
+    owner
+        .execute("SELECT world.set_enabled(false, now())", &[])
+        .await
+        .unwrap();
+    assert_eq!(shown().await, "아직 관계 기록이 없어요.");
+}
+
+#[tokio::test]
 async fn a_patch_without_a_model_keeps_the_stored_depth_on_the_owner_view_only() {
     let e = Env::owner("depth_without_model", &[], Vec::new(), false);
     e.db.lina_core(&["agent", "set", "alpha", "--reasoning-effort", "high"]);

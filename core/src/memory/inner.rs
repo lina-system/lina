@@ -385,9 +385,7 @@ fn clean_clause(raw: &str) -> Option<&str> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Block {
     pub text: String,
-    /// The latest feeling and the held lines on their own, as the pre-send check reads them.
-    pub lines: Vec<String>,
-    /// One receipt for each note the text carries.
+    /// One receipt for each note the text carries, its words the lines on their own as the pre-send check reads them.
     pub notes: Vec<InnerNote>,
 }
 
@@ -419,10 +417,8 @@ pub fn render_block(notes: &[InnerNoteRecord]) -> Option<Block> {
         text.extend(held.iter().map(|(_, line)| format!("- {line}")));
     }
 
-    let mut lines = Vec::new();
     let mut used: Vec<InnerNote> = Vec::new();
     for (note, line) in felt.into_iter().chain(held) {
-        lines.push(line.to_owned());
         let id = note.note_id.to_string();
         match used.iter_mut().find(|receipt| receipt.id == id) {
             Some(receipt) => receipt.words = format!("{}\n{line}", receipt.words),
@@ -438,7 +434,6 @@ pub fn render_block(notes: &[InnerNoteRecord]) -> Option<Block> {
     }
     (!text.is_empty()).then(|| Block {
         text: text.join("\n"),
-        lines,
         notes: used,
     })
 }

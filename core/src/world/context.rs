@@ -125,6 +125,34 @@ pub fn request_kind(
     }
 }
 
+/// Whether `bond_reply` must read the reply of this turn before it is sent. An extra turn (`awaiting`) speaks to the
+/// person too, so its reply is checked although its request carries no private feeling.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "takes the same independent gates as request_kind"
+)]
+pub fn reply_is_checked(
+    is_goal: bool,
+    owner_talk: bool,
+    routine: bool,
+    reset_reply: bool,
+    awaiting: bool,
+    final_record: bool,
+    handoff_review: bool,
+    protected_work: bool,
+) -> bool {
+    request_kind(
+        is_goal,
+        owner_talk || awaiting,
+        routine,
+        reset_reply,
+        false,
+        final_record,
+        handoff_review,
+        protected_work,
+    ) == RequestKind::EligibleSocial
+}
+
 pub type SnapshotFuture<'a> =
     Pin<Box<dyn Future<Output = Result<Snapshot, StoreError>> + Send + 'a>>;
 
@@ -221,6 +249,16 @@ pub enum FeelingScope {
     Unchecked,
 }
 
+/// The slot one request carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub text: String,
+    /// The held and inner lines in `text`, so the reply check knows exactly what this request was given.
+    pub held_lines: Vec<String>,
+    /// The inner notes whose words `text` carries.
+    pub inner: Vec<InnerUse>,
+}
+
 /// Renders the ephemeral World slot for `reader` and `request`.
 ///
 /// `is_current` verifies that each referenced original is still live (not forgotten) and matches
@@ -232,15 +270,7 @@ pub fn render_slot(
     request: RequestKind,
     is_current: impl Fn(&SourceRef) -> bool,
 ) -> Option<String> {
-    render_slot_scoped(snapshot, reader, request, FeelingScope::Full, is_current)
-        .map(|slot| slot.text)
-}
-
-/// A rendered World slot and the inner notes whose words it carries.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RenderedSlot {
-    pub text: String,
-    pub inner: Vec<InnerUse>,
+    render_slot_scoped(snapshot, reader, request, FeelingScope::Full, is_current).map(|s| s.text)
 }
 
 /// Renders the ephemeral World slot with the private feeling `scope` allows.
@@ -250,7 +280,7 @@ pub fn render_slot_scoped(
     request: RequestKind,
     scope: FeelingScope,
     is_current: impl Fn(&SourceRef) -> bool,
-) -> Option<RenderedSlot> {
+) -> Option<Slot> {
     if !snapshot.enabled || snapshot.agent != reader {
         return None;
     }
@@ -260,16 +290,21 @@ pub fn render_slot_scoped(
         RequestKind::ProtectedWork | RequestKind::Worker | RequestKind::OtherAgent => return None,
     };
 
-    let mut sections = Vec::new();
-    let mut inner = Vec::new();
+    let (mut sections, mut held_lines, mut inner) = (Vec::new(), Vec::new(), Vec::new());
     if include_feeling
         && let Some(feeling) = &snapshot.private_feeling
         && feeling.sources.iter().all(&is_current)
         && let Some(block) = render_feeling(feeling, scope == FeelingScope::WithoutMood)
     {
         sections.push(block);
+        held_lines = held(feeling).map(str::to_owned).collect();
         if scope == FeelingScope::Full {
             inner.clone_from(&feeling.inner_uses);
+            held_lines.extend(
+                inner
+                    .iter()
+                    .flat_map(|note| note.words.lines().map(str::to_owned)),
+            );
         }
     }
 
@@ -286,8 +321,9 @@ pub fn render_slot_scoped(
         sections.push(render_recall(&recall));
     }
 
-    (!sections.is_empty()).then(|| RenderedSlot {
+    (!sections.is_empty()).then(|| Slot {
         text: sections.join("\n\n"),
+        held_lines,
         inner,
     })
 }
@@ -298,6 +334,14 @@ pub fn append_slot(base_prompt: &str, slot: Option<&str>) -> String {
         Some(slot) if !slot.is_empty() => format!("{base_prompt}\n\n{slot}"),
         _ => base_prompt.to_owned(),
     }
+}
+
+fn held(feeling: &PrivateFeeling) -> impl Iterator<Item = &str> {
+    feeling
+        .held_lines
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
 }
 
 fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
@@ -322,17 +366,9 @@ fn render_feeling(feeling: &PrivateFeeling, omit_mood: bool) -> Option<String> {
     {
         lines.push(format!("Mood: {mood}"));
     }
-    let held: Vec<&str> = feeling
-        .held_lines
-        .iter()
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .collect();
-    if !held.is_empty() {
+    if held(feeling).next().is_some() {
         lines.push("Held:".to_owned());
-        for line in held {
-            lines.push(format!("- {line}"));
-        }
+        lines.extend(held(feeling).map(|line| format!("- {line}")));
     }
     if !omit_mood
         && let Some(inner) = feeling
@@ -442,6 +478,28 @@ mod tests {
             }),
             None
         );
+    }
+
+    #[test]
+    fn a_reply_that_is_not_checked_gets_recall_and_nothing_private() {
+        let snap = planted(true);
+        let slot = |scope| {
+            render_slot_scoped(&snap, "alpha", RequestKind::EligibleSocial, scope, |_| true)
+                .unwrap()
+        };
+        let unchecked = slot(FeelingScope::Unchecked);
+        assert!(unchecked.text.starts_with("## World recall (fictional)"));
+        assert!(!unchecked.text.contains("Private state"));
+        assert_eq!(unchecked.held_lines, [""; 0]);
+
+        // The one retry drops the mood and still carries, and names, the held line.
+        let retry = slot(FeelingScope::WithoutMood);
+        assert!(!retry.text.contains("quietly annoyed"));
+        assert_eq!(
+            retry.held_lines,
+            ["Did not mention the brushed-off warning."]
+        );
+        assert!(retry.text.contains(&retry.held_lines[0]));
     }
 
     #[test]

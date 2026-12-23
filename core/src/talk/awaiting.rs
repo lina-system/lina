@@ -319,10 +319,14 @@ pub(crate) async fn extra(
     let queued = services
         .store
         .scoped(agent, async |tx| {
-            let (still, note) = match owed {
+            let (still, note, awaiting) = match owed {
                 Owed::Nothing => return Ok(None),
-                Owed::Messages => (is_owed(tx, conversation, ended).await?, WORDS),
-                Owed::Rest => (last_reply(tx, conversation, ended).await?.is_some(), REST),
+                Owed::Messages => (is_owed(tx, conversation, ended).await?, WORDS, json!({})),
+                Owed::Rest => (
+                    last_reply(tx, conversation, ended).await?.is_some(),
+                    REST,
+                    json!({"rest": true}),
+                ),
             };
             if !still {
                 return Ok(None);
@@ -330,7 +334,7 @@ pub(crate) async fn extra(
             let Some(row) = super::agent(tx, agent).await? else {
                 return Ok(None);
             };
-            let native = Some(json!({"awaiting": {}}));
+            let native = Some(json!({"awaiting": awaiting}));
             let turn = queue(
                 tx,
                 agent,

@@ -8,7 +8,7 @@ use chrono::TimeDelta;
 
 use crate::memory::inner::{self, InnerState};
 use crate::store::{AgentId, Store, StoreError};
-use crate::talk::bond_guard::{InnerLines, InnerStateReader};
+use crate::talk::bond_guard::InnerStateReader;
 use crate::world::bonds::OWNER_PERSON_ID;
 use crate::world::context::{Clock, InnerUse, Live, Provider, SnapshotFuture};
 
@@ -69,28 +69,25 @@ impl Provider for LiveInner {
     }
 }
 
-/// Reads the lines the pre-send check compares a reply with.
+/// Reads the admitted lines the pre-send check compares a reply with.
 pub struct StoredInner(pub Store);
 
 impl InnerStateReader for StoredInner {
-    fn lines_for<'a>(
+    fn admitted_for<'a>(
         &'a self,
         agent: &'a AgentId,
         person: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<InnerLines, StoreError>> + Send + 'a>> {
+    ) -> Pin<Box<dyn Future<Output = Result<Vec<String>, StoreError>> + Send + 'a>> {
         Box::pin(async move {
             let notes = self
                 .0
                 .scoped(agent, async |tx| inner::list_current(tx, person).await)
                 .await?;
-            Ok(InnerLines {
-                held: inner::render_block(&notes).map_or_else(Vec::new, |block| block.lines),
-                admitted: notes
-                    .into_iter()
-                    .filter(|note| note.state == InnerState::Admitted)
-                    .map(|note| note.held)
-                    .collect(),
-            })
+            Ok(notes
+                .into_iter()
+                .filter(|note| note.state == InnerState::Admitted)
+                .map(|note| note.held)
+                .collect())
         })
     }
 }

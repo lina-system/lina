@@ -4,6 +4,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lina_core::application::inner_deriver::AppraisalConfig;
 use lina_core::application::inner_events;
 use lina_core::application::inner_layer::{LiveInner, StoredInner};
+use lina_core::application::inner_life::{self, Refusals};
 use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNER_PERSON_ID};
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
@@ -386,10 +387,45 @@ async fn a_held_line_the_reply_said_is_admitted_once_and_is_not_held_again() {
         2,
         "the second answer named a line it was not given"
     );
-    let lines = StoredInner(store)
-        .lines_for(&alpha, OWNER_PERSON_ID)
+    let admitted = StoredInner(store)
+        .admitted_for(&alpha, OWNER_PERSON_ID)
         .await
         .unwrap();
-    assert_eq!(lines.admitted, ["the trip I was not asked about"]);
-    assert!(!lines.held.contains(&lines.admitted[0]));
+    assert_eq!(admitted, ["the trip I was not asked about"]);
+    let rendered = inner::render_block(&notes).unwrap().text;
+    assert!(!rendered.contains(&admitted[0]), "{rendered}");
+}
+
+/// The appraisal waits for its model call in the agent runtime (#2185), so the server's own pass must not start it.
+#[tokio::test]
+async fn the_background_pass_of_the_server_appraises_nothing_yet() {
+    let (db, owner) = open_owner("inner_events_not_started").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let now = Utc::now();
+    world_on(&owner, now - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (_, turn) = say(&owner, conversation, "rough", "That was useless.", now).await;
+    reply(&owner, conversation, turn, "rough-reply", "I see.", now).await;
+    let magpie = Magpie::start(vec![answer(json!({})), answer(json!({}))]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    inner_life::pass(&store, &gateway, &mut Refusals::default())
+        .await
+        .unwrap();
+
+    let asked = magpie.requests();
+    assert!(!asked.is_empty(), "the pass did not reach the agent");
+    for request in &asked {
+        let body = request.body.to_string();
+        assert!(!body.contains("That was useless."), "{body}");
+    }
+    for table in [
+        "memory.inner_deriver_jobs",
+        "memory.inner_notes",
+        "world.bond_events",
+    ] {
+        let rows: i64 = count_of(&owner, &format!("SELECT count(*) FROM {table}"), &[]).await;
+        assert_eq!(rows, 0, "{table}");
+    }
 }

@@ -2,7 +2,8 @@
 //! it from its relationship memory alone, so nothing of its mood, affection or their events can reach it.
 
 use crate::application::display_rule::Reading;
-use crate::memory::{briefing, refine};
+use crate::application::inner_life::Refusals;
+use crate::memory::{briefing, refine, relationship};
 use crate::model::{Magpie, Purpose, Request};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::voice::checks;
@@ -18,9 +19,12 @@ async fn card(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
     Ok((!card.is_empty()).then_some(card))
 }
 
-/// The stored sentence, while the relationship memory it was written from is unchanged.
+/// The stored sentence, while World is on and the relationship memory it was written from is unchanged.
 pub async fn current(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
-    let Some((line, digest)) = bonds::relationship_line(tx).await? else {
+    if !friendships::is_enabled(tx).await? {
+        return Ok(None);
+    }
+    let Some((line, digest)) = relationship::line(tx).await? else {
         return Ok(None);
     };
     Ok(card(tx)
@@ -30,7 +34,12 @@ pub async fn current(tx: &Transaction<'_>) -> Result<Option<String>, StoreError>
 }
 
 /// Writes `agent`'s sentence again when its relationship memory changed since the last one.
-pub async fn write(store: &Store, model: &Magpie, agent: &AgentId) -> Result<Reading, StoreError> {
+pub async fn write(
+    store: &Store,
+    model: &Magpie,
+    agent: &AgentId,
+    refusals: &mut Refusals,
+) -> Result<Reading, StoreError> {
     let due = store
         .scoped(agent, async |tx| {
             if !friendships::is_enabled(tx).await? || current(tx).await?.is_some() {
@@ -46,6 +55,10 @@ pub async fn write(store: &Store, model: &Magpie, agent: &AgentId) -> Result<Rea
         return Ok(Reading::NotDue);
     };
     let input = serde_json::json!({"persona": source.persona, "notes": card}).to_string();
+    let asked = refine::digest(SYSTEM, &input);
+    if refusals.spent(agent, &source.model, &asked) {
+        return Ok(Reading::NotDue);
+    }
     let answer = model
         .complete(Request {
             purpose: Purpose::Sentence { agent },
@@ -61,15 +74,24 @@ pub async fn write(store: &Store, model: &Magpie, agent: &AgentId) -> Result<Rea
         Err(error) => return Ok(Reading::Refused(error.into_message())),
     };
     if !checks::sole_sentence(&line) || line.contains("line:") || line.contains("page:") {
+        refusals.count(agent, &source.model, &asked);
         return Ok(Reading::Refused(
             "the answer is not one plain sentence".to_owned(),
         ));
     }
-    let digest = refine::digest(SYSTEM, &card);
-    store
+    // The person may have made the agent forget what the sentence rests on while the model answered.
+    let stored = store
         .scoped(agent, async |tx| {
-            bonds::set_relationship_line(tx, &line, &digest).await
+            if !relationship::hold(tx).await? || self::card(tx).await?.as_ref() != Some(&card) {
+                return Ok(false);
+            }
+            relationship::set_line(tx, &line, &refine::digest(SYSTEM, &card)).await?;
+            Ok(true)
         })
         .await?;
-    Ok(Reading::Stored)
+    Ok(if stored {
+        Reading::Stored
+    } else {
+        Reading::Refused("the relationship memory changed".to_owned())
+    })
 }

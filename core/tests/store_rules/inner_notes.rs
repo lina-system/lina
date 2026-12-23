@@ -3,8 +3,10 @@
 
 use chrono::{DateTime, TimeZone, Utc};
 use lina_core::memory::inner::{
-    self, InnerError, InnerSource, InnerState, MAX_HELD_ITEMS, NewInnerNote, OWNER_PERSON_ID,
+    self, InnerError, InnerSource, InnerState, MAX_ADMITTED_ITEMS, MAX_HELD_ITEMS, NewInnerNote,
+    OWNER_PERSON_ID,
 };
+use lina_core::memory::reads;
 use lina_core::store::{AgentId, Store};
 use lina_core::world::bonds::{
     AffectionStep, BondState, DisplayReveal, DisplayRule, DisplayRuleSource, HeldMood, MoodName,
@@ -910,6 +912,114 @@ async fn inner_notes_withdraw_and_clear_claim_on_same_transaction_message_correc
     .await;
     assert!(!confirmed);
     exec(&owner, "COMMIT").await;
+}
+
+#[tokio::test]
+async fn a_correction_blanks_the_note_and_keeps_its_receipt_and_forgetting_removes_both() {
+    let (db, owner) = open_owner("inner_notes_receipt_words").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let (message_id, revision, turn) =
+        seed_app_msg(&owner, "alpha", "owner", "r-1", "owner", "Not now.").await;
+    store
+        .scoped(&alpha, async |tx| {
+            let note = NewInnerNote {
+                person_id: OWNER_PERSON_ID.to_owned(),
+                source: InnerSource::Message {
+                    message_id,
+                    revision,
+                },
+                felt: "brushed aside".to_owned(),
+                plain_unsaid: "I wanted a minute with you".to_owned(),
+                held: "the walk we never planned".to_owned(),
+                written_at: None,
+            };
+            inner::record(tx, &note).await.unwrap();
+            let notes = inner::list_current(tx, OWNER_PERSON_ID).await?;
+            let block = inner::render_block(&notes).unwrap();
+            reads::record_inner(tx, turn, &block.notes).await
+        })
+        .await
+        .unwrap();
+    let notes = "SELECT state || ':' || felt || plain_unsaid || held FROM memory.inner_notes";
+    let receipts = "SELECT words FROM memory.reads WHERE via = 'inner'";
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'Not today.' WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+    assert_eq!(q1::<String>(&owner, notes, &[]).await, ["withdrawn:"]);
+    assert_eq!(
+        q1::<String>(&owner, receipts, &[]).await,
+        ["brushed aside\nthe walk we never planned"]
+    );
+
+    owner
+        .execute(
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+            &[&message_id],
+        )
+        .await
+        .unwrap();
+    assert!(q1::<String>(&owner, notes, &[]).await.is_empty());
+    assert!(q1::<String>(&owner, receipts, &[]).await.is_empty());
+}
+
+#[tokio::test]
+async fn list_current_returns_the_latest_note_the_latest_held_lines_and_the_latest_admitted_ones() {
+    const ADMITTED: i64 = MAX_ADMITTED_ITEMS + 2;
+    const HELD: i64 = MAX_HELD_ITEMS as i64 + 2;
+    let (db, owner) = open_owner("inner_notes_list_current").await;
+    seed_agent(&owner, "alpha").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let start = ts("2026-12-01T00:00:00Z");
+    let at = |minute: i64| Some(start + chrono::Duration::minutes(minute));
+
+    let (current, admitted, held, latest) = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let record = async |minute: i64, held: &str| {
+                let note = NewInnerNote {
+                    person_id: OWNER_PERSON_ID.to_owned(),
+                    source: InnerSource::Timer(format!("t:{minute}")),
+                    felt: "steady".to_owned(),
+                    plain_unsaid: "Unsaid.".to_owned(),
+                    held: held.to_owned(),
+                    written_at: at(minute),
+                };
+                inner::record(tx, &note).await.unwrap()
+            };
+            let mut admitted = Vec::new();
+            for minute in 0..ADMITTED {
+                admitted.push(record(minute, "said later").await);
+            }
+            // The first written is the last admitted, so the two orders cannot be confused.
+            for (order, note) in (100..).zip(admitted.iter().rev()) {
+                let token = inner::claim_admission(tx, *note, Uuid::new_v4(), at(order))
+                    .await?
+                    .unwrap();
+                assert!(inner::confirm_admission(tx, *note, token, at(order)).await?);
+            }
+            let mut held = Vec::new();
+            for minute in 200..200 + HELD {
+                held.push(record(minute, "still held").await);
+            }
+            let latest = record(300, "").await;
+            let current = inner::list_current(tx, OWNER_PERSON_ID).await?;
+            Ok((current, admitted, held, latest))
+        })
+        .await
+        .unwrap();
+
+    // Newest first: the note with no held line, the newest held ones, then the ones admitted last.
+    let mut expected = vec![latest];
+    expected.extend(held.iter().rev().take(MAX_HELD_ITEMS));
+    expected.extend(admitted[..admitted.len() - 2].iter().rev());
+    let current: Vec<Uuid> = current.iter().map(|note| note.note_id).collect();
+    assert_eq!(current, expected);
 }
 
 #[tokio::test]
