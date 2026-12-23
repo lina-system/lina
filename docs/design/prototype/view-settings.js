@@ -24,6 +24,7 @@ let undoing = false
 let settingQuery = ''
 Object.assign(paths, {
   agents: 'M12 4v4M5 8h14v11H5zM2 13v3M22 13v3M9 12.5v2M15 12.5v2',
+  accounts: 'M6 6h12v12H6zM10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4',
   usage: 'M4 4v16h16M9 16v-5M13 16V8M17 16v-3',
   connections: 'M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5',
   devices: 'M5 5h14v10H5zM2 19h20',
@@ -121,6 +122,16 @@ const settingPages = {
         ]),
       ),
   ],
+  accounts: [
+    '구독 계정',
+    () => '서비스 가, 서비스 나, 서비스 다',
+    () =>
+      setGroup('남은 양', [
+        setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40),
+        setQuota('서비스 나', '다 씀 · 5시간 후', 0),
+        setQuota('서비스 다', '한도 정보 없음'),
+      ]),
+  ],
   usage: [
     '사용량',
     () => '오늘 180 · 이번 달 3,250',
@@ -183,18 +194,13 @@ const settingPages = {
           setRow('그 외 → 도구 가'),
         ]) +
           setGroup('기본값', [setLink('settings/default-runner', '기본 실행 도구', toolNames[0])]),
-        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
-          setGroup('남은 양', [
-            setQuota('서비스 가', '가장 적은 한도 · 남은 양 40% · 2일 후', 40),
-            setQuota('서비스 나', '다 씀 · 5시간 후', 0),
-            setQuota('서비스 다', '한도 정보 없음'),
-          ]),
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${toolNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
       ),
   ],
 }
 const settingGroups = [
   ['사용 환경', ['alerts', 'agents']],
-  ['사용량과 연결', ['usage', 'connections']],
+  ['사용량과 연결', ['accounts', 'usage', 'connections']],
   ['기기와 관리', ['devices', 'nodes', 'history', 'advanced']],
 ]
 const settingTitles = { nodes: '노드' }
@@ -213,6 +219,7 @@ const settingPlaces = () => [
 const settingWords = {
   alerts: '소식 푸시',
   agents: '담당 비서',
+  accounts: '구독 계정 한도 남은 양',
   usage: '토큰 비용',
   connections: '커넥터 mcp 계정 로그인',
   devices: '컴퓨터 노드',
@@ -272,7 +279,7 @@ const setShell = (body, { title, device, nested, end = '', over = '' }) =>
 function settingsView(id) {
   if (id)
     return setPage(settingPages[id][0], settingPages[id][2](), {
-      narrow: ['alerts', 'agents'].includes(id),
+      narrow: ['alerts', 'agents', 'accounts'].includes(id),
       nested: id === 'default-runner' ? 'advanced' : undefined,
       end: id === 'usage' ? usagePeriods() : undefined,
     })
