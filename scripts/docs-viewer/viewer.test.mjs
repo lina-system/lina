@@ -122,6 +122,50 @@ test('supplied passages must account for every edit', () => {
   expect(checkedHunks({ ...doc, hunks })).toHaveLength(2);
 });
 
+test('an omitted indentation change is rejected wherever it falls', () => {
+  const code = '    command',
+    paragraph = 'command';
+  const layouts = {
+    before: (line, word) => [line, word],
+    between: (line, word) => [word, line, word],
+    after: (line, word) => [word, line],
+  };
+  for (const layout of Object.values(layouts)) {
+    const check = (from, to) => {
+      const base = layout(from, 'Old'),
+        review = layout(to, 'New');
+      const hunks = base.flatMap((before, i) =>
+        before === 'Old' ? [{ oldStart: 2 * i + 1, newStart: 2 * i + 1, before, after: 'New' }] : [],
+      );
+      return checkedHunks({ path: 'docs/a.md', base: base.join('\n\n'), review: review.join('\n\n'), hunks });
+    };
+    expect(() => check(code, paragraph)).toThrow('Invalid change ranges');
+    expect(() => check(paragraph, code)).toThrow('Invalid change ranges');
+    expect(() => check(code, code)).not.toThrow();
+  }
+});
+
+test('a supplied indentation change appears at its source line beside the other edit', () => {
+  const path = 'docs/notes.md';
+  const base = '    command\n\nOld';
+  const hunks = [
+    { oldStart: 1, newStart: 1, before: '    command', after: 'command' },
+    { oldStart: 3, newStart: 3, before: 'Old', after: 'New' },
+  ];
+  repository({ [path]: base }, (build) => {
+    const reviews = [{ path, sha256: digest(base), text: 'command\n\nNew', hunks }];
+    const html = build('site', { reviews }).read('doc-docs--notes.html');
+    const changes = html.split('data-mode="changes"')[1].split('</template>')[0].split('class="change"').slice(1);
+    expect(changes).toHaveLength(2);
+    for (const [i, line] of [1, 3].entries()) {
+      expect(changes[i]).toContain(`?view=base#L${line}"`);
+      expect(changes[i]).toContain(`?view=review#L${line}"`);
+    }
+    expect(changes[0]).toMatch(/<pre><code>command\s*<\/code><\/pre>[^]*<p>command<\/p>/);
+    expect(changes[1]).toMatch(/Old[^]*New/);
+  });
+});
+
 test('nested conditions, continuation paragraphs and code stay inside their parent list item', () => {
   const text =
     '1. Begin\n2. Check\n   - First\n   - Second\n\n   More context.\n\n   ```\n   sample\n   ```\n\n3. Finish';
