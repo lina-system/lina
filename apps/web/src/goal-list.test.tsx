@@ -7,15 +7,18 @@ import { openApp } from "./test/helpers";
 afterEach(cleanup);
 
 const check = { kind: "checks", task: "통계: 월별 합계 만들기" } as const, start = { kind: "to_start", task: "통계: 표 나누기" } as const;
-test.each<[GoalItem["state"], GoalItem["goal"]["waits"], string]>([
-  ["waiting", [check], "대기 · 2/3 · 검증 남음"],
-  ["running", [check], "진행 중 · 2/3 · 검증 남음"],
-  ["running", [check, start], "진행 중 · 2/3"],
-])("a %s goal names the check only when nothing else is left (%#)", async (state, waits, label) => {
+test.each<[GoalItem["state"], GoalItem["goal"]["waits"], number, string]>([
+  ["waiting", [check], 2, "검증 남음"],
+  ["running", [check], 2, "검증 남음"],
+  ["running", [check, start], 2, "진행 중 · 2/3"],
+  // The two later tasks wait for the first, so the record does not list them.
+  ["waiting", [check], 0, "대기 · 0/3"],
+  ["stopped", [check], 2, "중단됨 · 2/3"],
+])("a %s goal names the check only when nothing else is left (%#)", async (state, waits, done, label) => {
   const source = new SyntheticSource(), goal = source.scene.rows.find((row) => row.id === "G10");
   if (goal?.kind !== "goal") throw new Error("G10 is a goal");
   goal.state = state;
-  Object.assign(goal.goal, { waits, tasks_planned: 3, tasks_verified: 2 });
+  Object.assign(goal.goal, { waits, tasks_planned: 3, tasks_verified: done });
   await openApp("#/talk/ag-3", { source });
   await waitFor(() => expect(document.querySelector('.goal-row[data-goal="G10"] .state-pill')?.textContent).toBe(label));
 });

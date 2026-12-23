@@ -4,7 +4,7 @@ import { conversationItems } from "../../../client/src/api/client";
 import { readJson, writeJson } from "../../../client/src/data/storage";
 import { sidebarAgents, storedTitle, type Model } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
-import { itemOpen, readingOf, type GoalLine } from "../../../client/src/model/items";
+import { readingOf, type GoalLine } from "../../../client/src/model/items";
 import { openTodos, todoTitle } from "../../../client/src/model/todos";
 import { clockAt } from "../../../client/src/time";
 import { KoreanInput } from "../korean-input";
@@ -56,11 +56,13 @@ export const useGoals = () => useContext(GoalNavigation)!;
 // A finger held this long opens the row's menu, which a mouse opens with a right-click. On a phone a hold peeks at the related work. A pointer that moves further first is scrolling or dragging.
 const HOLD_MS = 360, HOLD_SLOP_PX = 9;
 const toggle = (list: string[], id: string) => list.includes(id) ? list.filter(v => v !== id) : [...list, id];
+/** A goal's state and count, or that only checks are left. The record names no task that waits for another, so the
+    checks must account for every task that is not proved. An open delivery is not in the record and is not named. */
 export function goalProgress(item: GoalLine["item"]) {
   const { tasks_verified: done, tasks_planned: total } = goalCounts(item), waits = item.goal.waits ?? [];
-  // The results are in and only a check is open. An open delivery is not in the record, so it is not named.
-  const checkLeft = itemOpen(item) && waits.length > 0 && waits.every(({ kind }) => kind === "checks");
-  return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null, checkLeft ? T.checkLeft : null].filter(Boolean).join(SEP);
+  const checked = new Set(waits.map(({ task }) => task)).size;
+  if ((item.state === "waiting" || item.state === "running") && checked && total && waits.every(({ kind }) => kind === "checks") && total - (done ?? 0) <= checked) return T.checkLeft;
+  return [STATE_WORD[readingOf(item).state], total ? `${done ?? 0}/${total}` : null].filter(Boolean).join(SEP);
 }
 
 type Held = { readonly id: string; readonly low: boolean };
@@ -77,7 +79,8 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
     window.addEventListener("blur", cancel);
     return () => { cancel(); window.removeEventListener("blur", cancel); };
   }, []);
-  return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}>
+  return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}
+    onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }}>
     <a href={href({ name: "thread", id, agent })} aria-current={active ? "page" : undefined} title={title}
       aria-haspopup={wide ? "menu" : undefined} aria-keyshortcuts={wide ? "Shift+F10" : undefined}
       onPointerDown={e => {
@@ -99,7 +102,7 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
       }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       // WebKit takes the focus off a pressed link, so a blur ends a preview but not the press.
-      onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }} onBlur={() => preview(null)}
+      onBlur={() => preview(null)}
       onKeyDown={e => { if (wide && (e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey))) { e.preventDefault(); openMenu(id); } else if (e.key === " ") { e.preventDefault(); if (!e.repeat) preview(heldAt(id, e.currentTarget)); } }}
       onKeyUp={e => { if (e.key === " ") { e.preventDefault(); release(); } }}
       onClick={e => { if (held.current && e.detail) { e.preventDefault(); held.current = false; } else linkClick(e, "home"); }}>
@@ -277,12 +280,12 @@ export function GoalList({ route }: { route: Route }) {
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
-  const [menu, setMenu] = useState<string | null>(null), [renaming, setRenaming] = useState<{ readonly id: string; readonly text: string | null } | null>(null), renamed = useRef<string | null>(null);
+  const [menu, setMenu] = useState<string | null>(null), [renaming, setRenaming] = useState<Readonly<Record<string, string | null>>>({}), renamed = useRef<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
-  // The field gives its row back, and the focus with it.
+  // One name field per goal: a slow or refused save of one leaves the others alone. A field gives its row back, and the focus with it unless that has moved on.
   useLayoutEffect(() => {
-    if (renaming || !renamed.current) return;
-    [...scroll.current!.querySelectorAll<HTMLElement>("[data-goal]")].find(each => each.dataset.goal === renamed.current)?.querySelector("a")?.focus({ preventScroll: true });
+    if (!renamed.current) return;
+    if (document.activeElement === document.body) [...scroll.current!.querySelectorAll<HTMLElement>("[data-goal]")].find(each => each.dataset.goal === renamed.current)?.querySelector("a")?.focus({ preventScroll: true });
     renamed.current = null;
   }, [renaming]);
   useLayoutEffect(() => { if (wide && scroll.current) scroll.current.scrollTop = nav.top.current; }, [wide, owner]);
@@ -328,7 +331,7 @@ export function GoalList({ route }: { route: Route }) {
     {wide && <PageHeader kind="goals-head"><h2>{W.home}</h2><FoldButton open /></PageHeader>}
     {faces}
     <TodoLink route={route} count={count} />
-    {menuGoal && <GoalMenu key={menuGoal.id} goal={menuGoal} onClose={() => setMenu(null)} onRename={() => { setMenu(null); setRenaming({ id: menuGoal.id, text: null }); }} />}
+    {menuGoal && <GoalMenu key={menuGoal.id} goal={menuGoal} onClose={() => setMenu(null)} onRename={() => { setMenu(null); setRenaming(open => ({ ...open, [menuGoal.id]: null })); }} />}
     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}
       {held && panel(held, true)}
@@ -352,7 +355,7 @@ export function GoalList({ route }: { route: Route }) {
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />
             </a>
           </div>
-          {!folded && <div class="goal-branch">{rows.map(goal => goal.id === renaming?.id ? <RenameRow key={goal.id} goal={goal} typed={renaming.text} onText={text => setRenaming({ id: goal.id, text })} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(null); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} menu={menu === goal.id} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
+          {!folded && <div class="goal-branch">{rows.map(goal => goal.id in renaming ? <RenameRow key={goal.id} goal={goal} typed={renaming[goal.id]} onText={text => setRenaming(open => ({ ...open, [goal.id]: text }))} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(({ [goal.id]: _, ...open }) => open); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} menu={menu === goal.id} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
       {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}

@@ -92,7 +92,7 @@ const goalSidebar = (() => {
     return goals.filter((g) => g.id === id || isAncestor(g.id, id) || isAncestor(id, g.id))
   }
   function clearMarks() {
-    document.querySelectorAll('.g-lit').forEach((n) => n.classList.remove('g-lit'))
+    document.querySelectorAll('.g-lit, .g-linked').forEach((n) => n.classList.remove('g-lit', 'g-linked'))
   }
   function connections(id) {
     const set = relatives(id),
@@ -157,6 +157,7 @@ const goalSidebar = (() => {
       return
     }
     detail.innerHTML = tool('dismiss', 'close', '관련 작업 닫기') + showLinks(id)
+    if (linked !== null) document.querySelector(`#goal-board [data-goal="${linked}"]`)?.classList.add('g-linked')
     detail.scrollTop = 0
     place()
   }

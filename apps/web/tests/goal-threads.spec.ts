@@ -640,6 +640,22 @@ test("on a wide window a right-click on a goal or Shift+F10 opens its menu, whos
   await page.keyboard.press("Enter");
   await expect(panel).toContainText("진행 상황과 결과물");
   await expect(row).toBeFocused();
+  // With only related work open the row stays the chosen one, and its button is there on hover or focus alone.
+  const toggle = whole.getByRole("button", { includeHidden: true });
+  await expect(toggle).toHaveCSS("opacity", "1");
+  await page.getByRole("textbox", { name: "메시지" }).focus();
+  await page.mouse.move(900, 500);
+  await expect(toggle).toHaveCSS("opacity", "0");
+  await expect(whole).toHaveCSS("background-color", tint);
+  await whole.hover();
+  await expect(toggle).toHaveCSS("opacity", "1");
+  // The button is part of the row for a right-click, and a right-click on another row moves the menu there.
+  await toggle.click({ button: "right" });
+  await expect(menu).toBeVisible();
+  await goal(page, "G2").click({ button: "right" });
+  await expect(page.getByTestId("goal-menu")).toHaveAttribute("aria-label", "결제 화면 개편");
+  await page.keyboard.press("Escape");
+  await row.focus();
   // Escape in the menu leaves the related work that is open; a press elsewhere closes the menu too.
   await page.keyboard.press("Shift+F10");
   await expect(entries.nth(0)).toHaveText("관련 작업 닫기");
@@ -743,6 +759,51 @@ test("a refused rename keeps its field, the typed name and the reason in the row
   await list(page).locator(".goal-everyone").click();
   await expect(name).toHaveValue("접어 둔 이름");
   await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+});
+
+test("quoting a goal from its row drops a saved page attached to the draft", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await chatReady(page);
+  await page.getByTestId("talk-quote-open").click();
+  await page.getByTestId("talk-quote-option").first().click();
+  await expect(page.getByTestId("talk-quote")).toBeVisible();
+  await openMenu(page, "G1");
+  await page.getByRole("menuitem", { name: "대화에 인용" }).click();
+  await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
+  await expect(page.getByTestId("talk-quote")).toHaveCount(0);
+});
+
+test("a name still being saved, or refused, leaves another goal's name field alone", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  let answer!: () => void;
+  const held = new Promise<void>(done => { answer = done; });
+  let asked!: () => void;
+  const saving = new Promise<void>(done => { asked = done; });
+  await serveCore(page, { routes: LIST_ROUTES, onApi: async (route, url) => {
+    if (route.request().method() !== "POST" || url.pathname !== titlePath("G1")) return false;
+    asked();
+    await held;
+    await route.fulfill({ status: 403, json: { error: { code: "not_owner_device", message: "refused" } } });
+    return true;
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  await chatReady(page);
+  const field = (id: string) => list(page).locator(`[data-goal="${id}"]`).getByRole("textbox", { name: "목표 이름" });
+  const rename = async (id: string, text: string) => {
+    await goal(page, id).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+    await expect(field(id)).toBeFocused();
+    await field(id).fill(text);
+  };
+  await rename("G1", "늦게 저장될 이름");
+  await rename("G2", "쓰던 이름");
+  await saving;
+  answer();
+  await expect(list(page).locator('[data-goal="G1"]').getByRole("alert")).toHaveText("이 기기에서는 바꿀 수 없음");
+  await expect(field("G1")).toHaveValue("늦게 저장될 이름");
+  await expect(field("G2")).toHaveValue("쓰던 이름");
+  await expect(field("G2")).toBeFocused();
 });
 
 test("Search opened by its shortcut closes a goal's menu for good", async ({ page }) => {

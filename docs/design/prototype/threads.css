@@ -122,7 +122,7 @@ body:has(#goal-board) .workspace > header {
 #goal-board .g-mine.active,
 .g-grouphead:has(.active),
 .g-item.chosen,
-#goal-board .g-item.g-open {
+#goal-board .g-item:is(.g-open, .g-linked) {
   background: var(--flat-select);
   color: var(--flat-ink);
   box-shadow: none;
@@ -565,7 +565,7 @@ body:has(#goal-board) .workspace > header {
   margin: 2px;
 }
 /* Open related work marks what it links by ink alone. */
-#goal-board .g-item.g-lit:not(.chosen) .g-row span,
+#goal-board .g-item.g-lit:not(.chosen, .g-open, .g-linked) .g-row span,
 #goal-board .g-chat.g-lit:not(.active) {
   color: var(--accent);
   font-weight: 650;
@@ -746,8 +746,7 @@ body:has(#goal-board) .workspace > header {
   width: 12px;
   height: 12px;
 }
-/* A held row's menu stands over the list's edge. The entry in hand is the focused one. */
-/* A goal row's menu of actions. */
+/* A goal row's menu stands over the list's edge. The entry in hand is the focused one. */
 .g-menu {
   position: fixed;
   z-index: 2;
@@ -771,10 +770,11 @@ body:has(#goal-board) .workspace > header {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
-#goal-board .g-item.g-open .g-row {
+#goal-board .g-item:is(.chosen, .g-open, .g-linked) .g-row {
   background: none;
   color: var(--flat-ink);
 }
+#goal-board .g-item.g-linked:not(:hover, :focus-within) .g-icon,
 #goal-board .g-item.g-open .g-icon {
   opacity: 0;
 }
