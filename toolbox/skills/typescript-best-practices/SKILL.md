@@ -2,7 +2,7 @@
 name: typescript-best-practices
 description: "TypeScript best practices. Use when reading or editing any .ts or .tsx file."
 paths: ["**/*.ts", "**/*.tsx"]
-disable-model-invocation: true
+session-note: "Before reading or editing any .ts or .tsx file. (TypeScript, 타입스크립트 코드 작성)"
 ---
 
 # TypeScript best practices

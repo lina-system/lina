@@ -69,6 +69,8 @@ def test_reach_check_catches_missing_extra_pos_miss_and_neg_leak(tmp_path: Path)
     assert "Extra cases: ['gamma']" in failures
     assert "POS MISS alpha" in failures
     assert "NEG LEAK alpha" in failures
+    assert "NOTE alpha" in failures
+    assert "NOTE beta" not in failures
 
 
 def test_diagnose_reports_korean_and_dmi_gaps(tmp_path: Path):

@@ -1,6 +1,7 @@
 ---
 name: re0-loop
 description: "Run repeated cycles of build, QA, re0-memo and re0-work while preserving learning and letting code die. Use for long agentic projects where progress must be measured by quality-cleared templates, reusable modules, and eliminated anti-patterns rather than hours spent or features accumulated."
+session-note: "Repeat build, QA, lessons and rework on a long project. (긴 프로젝트 반복 개선)"
 ---
 Run a long project through repeated laps of the coil cycle so learning compounds and code is free to die.
 

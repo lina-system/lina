@@ -1,6 +1,7 @@
 ---
 name: ssotize
 description: "Audit and consolidate a fact that's scattered across places into one canonical source and replace the rest with references. Use when asked to find duplication, check consistency, locate the source of truth, deduplicate, consolidate, unify, or establish SSOT across artifacts or platforms. Starts read-only, reports the map and plan, then carries out what Git can undo and mutates the rest only after explicit approval."
+session-note: "Merge a fact repeated across places into one source. (중복 내용 한곳으로 통합)"
 ---
 Find every copy of one scattered fact, consolidate it into one canonical home, and replace the rest with references.
 

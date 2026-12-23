@@ -1,6 +1,7 @@
 ---
 name: crossthink
 description: "When every option on the table is a variation of one route or waits on the same sign-in, approval, person or dependency, list the options that frame already gives, then map working mechanisms from five or more distant domains onto the problem and report the ones the first list lacked, each with where it breaks. Use when work is stuck inside one frame, when the person asks how another field or industry would solve it, or asks for an analogy that actually transfers. Not for re-reading a decision at a larger scale (macrothink), listing options when no single frame is stuck, or checking claims (factchk)."
+session-note: "All options look alike or wait on one blocker: find other routes. (다른 방법, 막혔을 때)"
 ---
 
 List what the problem's own frame already offers, then borrow working mechanisms from distant domains and keep only the ones that list lacked.

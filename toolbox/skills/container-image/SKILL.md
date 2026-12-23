@@ -1,6 +1,7 @@
 ---
 name: container-image
 description: "Build and test on a LINA node in the right container image: stay in the run's base image when it has the tools, add a thin labelled task layer pinned to the base digest when packages are missing, and end blocked with the machine's needs when it lacks a GPU or memory. Use before writing a Dockerfile, running docker build or run, installing a system package, or using a GPU."
+session-note: "Pick or build the container image for a node run. (Dockerfile, 컨테이너 이미지 빌드)"
 ---
 # Container images on a node
 
