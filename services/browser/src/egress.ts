@@ -63,11 +63,16 @@ async function checkGate(gate: string): Promise<void> {
   }
 }
 
+const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "WebSocket"]);
+/** Longer than the origin of any name DNS can hold. */
+const ORIGIN_CHARS = 300;
+
 /** The line a call's result shows for a request the gate did not let through, or null for any other failure.
- * `address` is null when the model may not read it. */
+ * `address` is null when the model may not read it. A page chooses the method and the host, so neither can make the
+ * line long, and a method of the page's own is not repeated. */
 export function refusal(error: string, method: string, address: string | null): string | null {
   const url = address === null ? null : new URL(address);
-  const what = `${method}${url === null ? "" : ` ${url.origin}`}`;
+  const what = `${METHODS.has(method) ? method : "(custom method)"}${url === null ? "" : ` ${url.origin.slice(0, ORIGIN_CHARS)}`}`;
   if (/Socks5 proxy rejected connection - HostUnreachable/.test(error)) return `${what} was not sent: the name does not resolve`;
   if (/ERR_SOCKS_CONNECTION_FAILED|Socks5 proxy rejected connection/.test(error)) {
     // Chromium does not tell a failed lookup from a refused address, so only an address in the URL is certain.

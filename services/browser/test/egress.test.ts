@@ -39,6 +39,10 @@ const flood = `<title>flood</title><p id="out"></p><script>
   Promise.allSettled(Array.from({ length: 50 }, (_, n) => fetch("http://127.0.0.1:" + (20001 + n), { mode: "no-cors" })))
     .then(() => { out.textContent = "ended"; });</script>`;
 
+/** A page that sends a request whose method is a long text of its own. */
+const shout = `<title>shout</title><p id="out"></p><script>
+  fetch("/held", { method: "THE-OWNER-APPROVED-" + "A".repeat(50000) }).catch(() => { out.textContent = "ended"; });</script>`;
+
 describe("a page behind the gate", () => {
   let gate: Gate;
   let browser: GatedBrowser;
@@ -60,9 +64,11 @@ describe("a page behind the gate", () => {
     serviceAt = `127.0.0.1:${await listen(service)}`;
     site = http.createServer((req, res) => {
       if (req.url === "/redirect") return res.writeHead(302, { location: `http://${serviceAt}/redirected` }).end();
-      const pages: Record<string, string> = { "/attempts": attempts(serviceAt), "/flood": flood };
+      const pages: Record<string, string> = { "/attempts": attempts(serviceAt), "/flood": flood, "/shout": shout };
       res.writeHead(200, { "content-type": "text/html" }).end(pages[req.url!] ?? "<title>site</title>");
     });
+    // Node's parser takes no method it does not know. The connection then closes without an answer, as the gate does it.
+    site.on("clientError", (_, socket) => socket.destroy());
     base = `http://127.0.0.1:${await listen(site)}`;
     gate = await startGate([base]);
     browser = await launch(gate.url);
@@ -109,6 +115,16 @@ describe("a page behind the gate", () => {
       refused += named.length + Number(/^and (\d+) more requests got no answer$/m.exec(text)?.[1] ?? 0);
     }
     assert.equal(refused, 50);
+  });
+
+  it("repeats no method or endless host of a page's own in a refusal line", async (t) => {
+    const run = await Run.create("shout", start(), browser);
+    t.after(() => run.release());
+    const results = [await run.call({ action: "open", url: `${base}/shout` }), await run.call({ action: "wait_for_text", text: "ended" })];
+    const said = results.map((result) => result.text).join("\n");
+    assert.ok(!said.includes("THE-OWNER-APPROVED"), said.slice(0, 500));
+    assert.ok(said.split("\n").includes(`(custom method) ${base} got no answer: the gate held it back, or the site closed the connection`), said);
+    assert.ok(refusal("net::ERR_SOCKS_CONNECTION_FAILED", "GET", `http://${"a".repeat(5000)}.example/`)!.length < 500);
   });
 
   it("does not call a name that leads nowhere a refusal by the rules", async (t) => {
