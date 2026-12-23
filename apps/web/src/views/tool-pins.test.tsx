@@ -1,7 +1,9 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
+import { App } from "../app";
 import { SyntheticSource } from "../data/synthetic-source";
 import { VIEW_EXAMPLES } from "../data/synthetic-views";
+import { navigate } from "../router";
 import { openApp, settle } from "../test/helpers";
 import { W } from "../../../client/src/words";
 
@@ -128,4 +130,64 @@ test("the open menu keeps the focus when the tool in hand goes away", async () =
   await act(async () => app.store.refreshViews(true));
   await waitFor(() => expect(items()).toHaveLength(ids.length - 1));
   expect(document.activeElement).toBe(items()[0]);
+});
+
+test("search does not claim to find nothing when only an older tool list is at hand", async () => {
+  const source = new SyntheticSource();
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify([QUEUE]));
+  const app = await openApp("#/talk", { source });
+  await app.findByTestId("pinned-tools");
+  vi.spyOn(source, "views").mockResolvedValue({ ok: false, status: 0 });
+  await act(async () => { app.store.refreshViews(true); await settle(); });
+  const answers: Promise<unknown>[] = [], work = source.searchWork.bind(source), talk = source.searchTalk.bind(source);
+  source.searchWork = (...args) => { const answer = work(...args); answers.push(answer); return answer; };
+  source.searchTalk = (...args) => { const answer = talk(...args); answers.push(answer); return answer; };
+  fireEvent.click(app.getByTestId("chat-search"));
+  fireEvent.input(app.getByRole("textbox", { name: "검색" }), { target: { value: "qqzzxx" } });
+  await waitFor(() => expect(answers).toHaveLength(2));
+  await act(async () => { await Promise.all(answers); await settle(); });
+  expect(app.queryByTestId("search-none")).toBeNull();
+  expect(app.getByTestId("tool-search-failed").textContent).toBe(W.readFailed("도구"));
+});
+
+test("the open menu keeps the focus when another tool takes the place of the one in hand", async () => {
+  const source = new SyntheticSource(), list = source.viewCore.list.bind(source.viewCore), [first, second] = list(), next = "view_00000000000b";
+  localStorage.setItem("lina-app:tool-pins", JSON.stringify([first.id, second.id, next]));
+  const app = await openApp("#/talk", { source });
+  fireEvent.click(await app.findByTestId("pinned-tools"));
+  const items = () => app.getAllByRole("menuitem");
+  expect(items()).toHaveLength(2);
+  app.getByRole("menuitem", { name: second.title }).focus();
+  source.viewCore.list = () => [first, { ...second, id: next, title: "전시 일정표" }];
+  await act(async () => app.store.refreshViews(true));
+  await app.findByRole("menuitem", { name: "전시 일정표" });
+  expect(items()).toHaveLength(2);
+  expect(document.activeElement).toBe(items()[0]);
+});
+
+test("an answer to a list that was closed does not replace the newer one", async () => {
+  const source = new SyntheticSource(), asks: ((title: string) => void)[] = [];
+  vi.spyOn(source, "views").mockImplementation(() => new Promise((done) => { asks.push((title) => done({ ok: true, views: source.viewCore.list().map((view) => ({ ...view, title })) })); }));
+  const app = await openApp("#/desk", { source });
+  await waitFor(() => expect(asks).toHaveLength(1));
+  await act(async () => { navigate({ name: "talks" }); await settle(); });
+  await waitFor(() => expect(app.queryByTestId("screen-desk")).toBeNull());
+  await act(async () => { navigate({ name: "desk" }); await settle(); });
+  await waitFor(() => expect(asks).toHaveLength(2));
+  await act(async () => { asks[1]("Newer"); await settle(); });
+  await act(async () => { asks[0]("Older"); await settle(); });
+  expect((await app.findByTestId("desk-views")).textContent).toContain("Newer");
+  expect(app.getByTestId("desk-views").textContent).not.toContain("Older");
+});
+
+test("the tool names go when the app closes, so the next sign-in does not see them", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/desk", { source });
+  await app.findByTestId("desk-views");
+  await act(async () => cleanup());
+  const read = vi.spyOn(source, "views").mockImplementation(() => new Promise(() => {}));
+  const again = render(<App store={app.store} />);
+  await again.findByTestId("screen-desk");
+  await waitFor(() => expect(read).toHaveBeenCalled());
+  expect(again.queryByTestId("desk-views")).toBeNull();
 });

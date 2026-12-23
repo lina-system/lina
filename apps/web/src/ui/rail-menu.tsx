@@ -15,7 +15,7 @@ export function RailMenu({ kind, icon, label, testid, menuTestid, disabled, entr
     items()[0].focus({ preventScroll: true });
   }, [open]);
   // The entry in hand can go away while the menu is open.
-  useLayoutEffect(() => { if (open && document.activeElement === document.body) items()[0]?.focus({ preventScroll: true }); }, [entries.length]);
+  useLayoutEffect(() => { if (open && document.activeElement === document.body) items()[0]?.focus({ preventScroll: true }); }, [entries.map((entry) => entry.key).join("\n")]);
   useDismiss(open, () => setOpen(false), { ref: root, preventDefault: true });
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key === "Escape") { e.preventDefault(); setOpen(false); opener.current?.focus({ preventScroll: true }); return; }

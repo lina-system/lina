@@ -119,8 +119,8 @@ function SearchPalette({ current, onClose }: { current?: Route; onClose: () => v
         ) : null}
         {work?.kind === "failed" ? <p class="search-note" role="status" data-testid="work-search-failed">{work.offline ? W.offline : W.readFailed()}</p> : null}
         {remote?.kind === "failed" ? <p class="search-note" role="status" data-testid="search-failed">{remote.offline ? W.offline : W.readFailed()}</p> : null}
-        {text.trim() && chip === 0 && failed && !views ? <p class="search-note" role="status" data-testid="tool-search-failed">{store.offline ? W.offline : W.readFailed(VIEW_WORD.views)}</p> : null}
-        {work?.kind === "found" && remote?.kind === "found" && (chip !== 0 || views) && !rows.length && !tools.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
+        {text.trim() && chip === 0 && failed ? <p class="search-note" role="status" data-testid="tool-search-failed">{store.offline ? W.offline : W.readFailed(VIEW_WORD.views)}</p> : null}
+        {work?.kind === "found" && remote?.kind === "found" && (chip !== 0 || (views && !failed)) && !rows.length && !tools.length && !matches.length && !talks.length ? <NoMatch onClear={() => setText("")} testid="search-none" /> : null}
       </div>
   );
 }
