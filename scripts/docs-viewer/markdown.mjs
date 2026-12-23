@@ -259,41 +259,42 @@ function passage(doc, page, text, line, useKorean) {
 // Neighbouring edits merge into one hunk, which does not say which old passage became which new one.
 // Every pairing is therefore an address, so a link copied before the merge still opens the hunk.
 function changeAddresses(hunks, prefix) {
-  const ids = new Set();
-  const address = (before, after) => `${prefix}change-${digest(JSON.stringify([before, after])).slice(0, 16)}`;
-  const tally = (list, other) => {
-    const counts = new Map(list.length ? [] : [['', other.length || 1]]);
-    for (const raw of list) counts.set(raw, (counts.get(raw) ?? 0) + 1);
-    return counts;
-  };
+  const address = (...key) => `${prefix}change-${digest(JSON.stringify(key)).slice(0, 16)}`;
+  const paired = ({ text, order }, raw) => address('replace', text, order, raw);
+  const placed = ({ text, order }, raw) => address('add', text, order, raw);
+  const edits = hunks.map(({ after, removed, places }) => ({
+    removed,
+    places,
+    added: [...new Set(splitBlocks(after).map(({ raw }) => raw.trimEnd()))],
+  }));
+  const counts = new Map();
+  for (const raw of edits.flatMap(({ added }) => added)) counts.set(raw, (counts.get(raw) ?? 0) + 1);
   // The longest passage is the least likely to be repeated elsewhere, unlike a short heading.
-  const longest = (list) => list.reduce((a, b) => (b.length > a.length ? b : a), '');
-  const edits = hunks.map(({ before, after }) => {
-    const [removed, added] = [before, after].map((text) => splitBlocks(text).map(({ raw }) => raw.trimEnd()));
-    const names = [];
-    const main = address(longest(removed), longest(added));
-    let id;
-    for (const [from, times] of tally(removed, added)) {
-      for (const [to, count] of tally(added, removed)) {
-        const name = address(from, to);
-        for (let i = Math.min(times, count); i > 0; i--) {
-          const next = unique(ids, name);
-          if (name === main) id ??= next;
-          names.push(next);
-        }
-      }
-    }
-    return { id, names, removed, added };
+  const longest = (list, size) => list.reduce((a, b) => (size(b) > size(a) ? b : a), list[0]);
+  const ids = new Set();
+  const mains = edits.map(({ removed, places, added }) => {
+    const from = longest(removed, ({ text }) => text.length);
+    const to = longest(added, (raw) => raw.length) ?? '';
+    // An addition needs its place only when its text is repeated. Otherwise the link outlives edits to that line.
+    return unique(ids, from ? paired(from, to) : counts.get(to) > 1 ? placed(places[0], to) : address('add', to));
   });
-  // A merged hunk may also hold a pure addition or removal, but one that stands alone keeps its address.
-  for (const { names, removed, added } of edits) {
-    for (const name of [...removed.map((raw) => address(raw, '')), ...added.map((raw) => address('', raw))]) {
-      if (ids.has(name)) continue;
-      ids.add(name);
-      names.push(name);
-    }
+  const aliases = edits.map(() => []);
+  const claim = (i, name) => {
+    if (ids.has(name)) return;
+    ids.add(name);
+    aliases[i].push(name);
+  };
+  edits.forEach(({ removed, places, added }, i) => {
+    for (const from of removed) for (const to of [...added, '']) claim(i, paired(from, to));
+    for (const place of places) for (const to of added) claim(i, placed(place, to));
+  });
+  // Beside a removed passage an addition may be a rewording, so a plain addition claims its text first.
+  for (const alone of [true, false]) {
+    edits.forEach(({ removed, added }, i) => {
+      if (!removed.length === alone) for (const to of added) claim(i, address('add', to));
+    });
   }
-  return edits.map(({ id, names }) => ({ id, aliases: names.filter((name) => name !== id) }));
+  return mains.map((id, i) => ({ id, aliases: aliases[i] }));
 }
 
 export function comparison(doc, render, prefix = '', useKorean = true) {

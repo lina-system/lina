@@ -52,6 +52,32 @@ export function splitBlocks(text) {
   return result;
 }
 
+// Repeated passages share their text, so a link also needs their order in the base. An addition has
+// no old passage: its place is the line it follows, and beside removed passages that can be any of several.
+export function origins(base) {
+  const lines = base.split('\n').map((line) => line.trimEnd());
+  function locate(start, end) {
+    const part = lines.slice(start, end);
+    let order = 0;
+    for (let i = 0; i < start; i++) if (part.every((line, k) => lines[i + k] === line)) order++;
+    return { text: part.join('\n'), order };
+  }
+  function place(end) {
+    while (end && !lines[end - 1]) end--;
+    return locate(Math.max(end - 1, 0), end);
+  }
+  return (before, line) => {
+    const ranges = splitBlocks(before).map((block) => {
+      const start = line + block.line - 2;
+      return [start, start + block.raw.split('\n').length];
+    });
+    return {
+      removed: ranges.map(([start, end]) => locate(start, end)),
+      places: [line - 1, ...ranges.map(([, end]) => end)].map(place),
+    };
+  };
+}
+
 export function diff(before, after) {
   const a = splitBlocks(before);
   const b = splitBlocks(after);
@@ -69,6 +95,7 @@ export function diff(before, after) {
   const same = () => a[i] && b[j] && a[i].raw === b[j].raw;
   const oldLines = before.split('\n'),
     newLines = after.split('\n');
+  const origin = origins(before);
   const fragment = (lines, list, start, end) =>
     lines
       .slice(list[start].line - 1, list[end] ? list[end].line - 1 : lines.length)
@@ -86,11 +113,13 @@ export function diff(before, after) {
       if (j === b.length || (i < a.length && lengths[i + 1][j] >= lengths[i][j + 1])) i++;
       else j++;
     }
+    const old = i === left ? '' : fragment(oldLines, a, left, i);
     hunks.push({
       oldStart: (a[left] ?? a.at(-1))?.line ?? 1,
       newStart: (b[right] ?? b.at(-1))?.line ?? 1,
-      before: i === left ? '' : fragment(oldLines, a, left, i),
+      before: old,
       after: j === right ? '' : fragment(newLines, b, right, j),
+      ...origin(old, a[left]?.line ?? oldLines.length + 1),
     });
   }
   return hunks;
@@ -121,5 +150,6 @@ export function checkedHunks({ base, review, hunks, path }) {
     if (before === after || left(oldStart, before) !== right(newStart, after)) invalid();
   }
   if (left(base.split('\n').length + 1, '') !== right(review.split('\n').length + 1, '')) invalid();
-  return hunks;
+  const origin = origins(base);
+  return hunks.map((hunk) => ({ ...hunk, ...origin(hunk.before, hunk.oldStart) }));
 }

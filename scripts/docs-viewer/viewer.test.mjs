@@ -103,16 +103,21 @@ test('a comparison address survives an edit directly beside its own', () => {
   const base = '# Tour\n\nAlpha.\n\nOld.\n\nTail.\n';
   const edits = { reworded: base.replace('Old.', 'New.'), removed: base.replace('Old.\n\n', '') };
   const neighbours = {
-    above: ['Alpha.', 'Alpha two.'],
-    inserted: ['Alpha.', 'Alpha.\n\nInserted.'],
-    below: ['Tail.', 'Tail two.'],
-    around: ['Tail.', 'Inserted.\n\nTail two.'],
-    sametext: ['Tail.', 'New.'],
+    above: [['Alpha.', 'Alpha two.']],
+    inserted: [['Alpha.', 'Alpha.\n\nInserted.']],
+    below: [['Tail.', 'Tail two.']],
+    twobelow: [['Tail.', 'Inserted.\n\nTail two.']],
+    around: [
+      ['Alpha.', 'Alpha two.'],
+      ['Tail.', 'Tail two.'],
+    ],
+    sametext: [['Tail.', 'New.']],
   };
+  const beside = (text, changes) => changes.reduce((result, [from, to]) => result.replace(from, to), text);
   const texts = { ...edits };
-  for (const [place, [from, to]] of Object.entries(neighbours)) {
-    texts[place] = base.replace(from, to);
-    for (const [name, edited] of Object.entries(edits)) texts[`${name}-${place}`] = edited.replace(from, to);
+  for (const [place, changes] of Object.entries(neighbours)) {
+    texts[place] = beside(base, changes);
+    for (const [name, edited] of Object.entries(edits)) texts[`${name}-${place}`] = beside(edited, changes);
   }
   const path = (name) => `docs/${name}.md`;
   repository(Object.fromEntries(Object.keys(texts).map((name) => [path(name), base])), (build) => {
@@ -128,6 +133,55 @@ test('a comparison address survives an edit directly beside its own', () => {
         expect(joined.split(link)).toHaveLength(2);
         expect(changes(place)).not.toContain(link);
       }
+    }
+  });
+});
+
+test('a copied comparison address opens its own edit after the neighbours change', () => {
+  const text = (...passages) => passages.join('\n\n') + '\n';
+  // Each case lists the base, the review when copying, the review after the rebuild, and where each link lands.
+  const cases = {
+    additions: [
+      text('A.', 'K.', 'B.', 'Tail.'),
+      text('A.', 'Note.', 'K.', 'B.', 'Note.', 'Tail.'),
+      text('A2.', 'Note.', 'K.', 'B.', 'Note.', 'Tail.'),
+      [0, 1],
+    ],
+    rewordings: [
+      text('Old.', 'Q.', 'K.', 'Old.', 'Tail.'),
+      text('Old.', 'Q.', 'K.', 'New.', 'Tail.'),
+      text('X.', 'New.', 'K.', 'New.', 'Tail.'),
+      [1],
+    ],
+    withdrawn: [
+      text('Alpha.', 'Old passage.', 'Tail.'),
+      text('Al.', 'New passage.', 'Ta.'),
+      text('Alpha.', 'New passage.', 'Tail.'),
+      [0],
+    ],
+  };
+  const path = (name) => `docs/${name}.md`;
+  repository(Object.fromEntries(Object.entries(cases).map(([name, [base]]) => [path(name), base])), (build) => {
+    const sections = (version) => {
+      const reviews = Object.entries(cases).map(([name, texts]) => ({
+        path: path(name),
+        sha256: digest(texts[0]),
+        text: texts[version],
+      }));
+      const site = build(`site-${version}`, { reviews });
+      return (name) =>
+        site
+          .read(`doc-docs--${name}.html`)
+          .split('data-mode="changes"')[1]
+          .split('</template>')[0]
+          .split('class="change"')
+          .slice(1);
+    };
+    const copied = sections(1);
+    const rebuilt = sections(2);
+    for (const [name, [, , , edits]] of Object.entries(cases)) {
+      const links = copied(name).map((section) => section.match(/<h2 (id="[^"]+")/)[1]);
+      expect(links.map((link) => rebuilt(name).findIndex((section) => section.includes(link)))).toEqual(edits);
     }
   });
 });
