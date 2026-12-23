@@ -139,7 +139,9 @@ test('a comparison address survives an edit directly beside its own', () => {
 
 test('a copied comparison address opens its own edit after the neighbours change', () => {
   const text = (...passages) => passages.join('\n\n') + '\n';
-  // Each case lists the base, the review when copying, the review after the rebuild, and where each link lands.
+  const reworded = (line) => ({ oldStart: line, newStart: line, before: 'Old.', after: 'New.' });
+  // Each case lists the base, the review when copying, the review after the rebuild, where each link lands,
+  // and the declared hunks of both reviews if it has any.
   const cases = {
     additions: [
       text('A.', 'K.', 'B.', 'Tail.'),
@@ -159,6 +161,25 @@ test('a copied comparison address opens its own edit after the neighbours change
       text('Alpha.', 'New passage.', 'Tail.'),
       [0],
     ],
+    joined: [
+      text('Alpha.', 'Tail.'),
+      text('Alpha.', 'Note.', 'Tail.'),
+      text('Alpha two.', 'Note.', 'Tail.'),
+      [0],
+    ],
+    sametext: [
+      text('Alpha.', 'K.', 'Beta.', 'Tail.'),
+      text('Alpha.', 'K.', 'Beta.', 'Note.', 'Tail.'),
+      text('Note.', 'K.', 'Beta.', 'Note.', 'Tail.'),
+      [1],
+    ],
+    declared: [
+      text('Old.', 'K.', 'Old.', 'Tail.'),
+      text('Old.', 'K.', 'New.', 'Tail.'),
+      text('New.', 'K.', 'New.', 'Tail.'),
+      [1],
+      [[reworded(5)], [reworded(1), reworded(5)]],
+    ],
   };
   const path = (name) => `docs/${name}.md`;
   repository(Object.fromEntries(Object.entries(cases).map(([name, [base]]) => [path(name), base])), (build) => {
@@ -167,6 +188,7 @@ test('a copied comparison address opens its own edit after the neighbours change
         path: path(name),
         sha256: digest(texts[0]),
         text: texts[version],
+        hunks: texts[4]?.[version - 1],
       }));
       const site = build(`site-${version}`, { reviews });
       return (name) =>
