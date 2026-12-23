@@ -34,4 +34,4 @@ The maker's documents disagree on whether a text container reports a swipe, so e
 
 The glasses move the highlight by swipe alone and an app cannot set it. To choose another option without a swipe, double press and then press: the next option is now on the first row, where the highlight starts. The option sent is always the one drawn on the highlighted row: until the glasses confirm that they drew the newest page, a press on an option sends nothing. A page they refuse is sent again at the next gesture.
 
-A question that arrives after you moved through the conversation does not open its options by itself, so a press meant to read on cannot answer it. The next press opens them.
+A question that arrives after you moved through the conversation does not open its options by itself. While a question waits and its options are closed, `결정 필요` stands above the conversation. The next press opens the options, and a press after that sends the highlighted one: two presses meant to read on can still answer.

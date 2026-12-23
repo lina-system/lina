@@ -17,9 +17,9 @@ test("the lens shows each kind label above its reply or card and leaves plain an
   ] };
   const view = { conversation: conversationOf(history, [goal, mail]), status: null, end: null };
   const request = `처리하기\n${approval.words.text}`;
-  expect(pageOf({ ...view, options: false }, "나").text).toBe(
-    `원인 찾기\n로그를 확인할게요.\n\n공간이 부족해요.\n\nProceed with operations\n사진 백업\n\n${request}`,
-  );
+  expect(pageOf({ ...view, options: false, end: 2 }, "나").text).toBe("결정 필요\n\n원인 찾기\n로그를 확인할게요.\n\n공간이 부족해요.\n\nProceed with operations\n사진 백업");
+  // The sign that a question waits takes two rows, so the oldest message has no room beside the newest.
+  expect(pageOf({ ...view, options: false }, "나").text).toBe(`결정 필요\n\n공간이 부족해요.\n\nProceed with operations\n사진 백업\n\n${request}`);
   expect(pageOf({ ...view, options: true }, "나")).toEqual({ text: request, options: ["거절", "승인"] });
 });
 

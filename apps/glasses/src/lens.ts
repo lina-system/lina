@@ -3,7 +3,7 @@ import { FINAL_TODOS, type AgentList, type AgentTalkHistory, type Items, type Se
 import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
-import { W } from "../../client/src/words";
+import { PUSH_LINE, W } from "../../client/src/words";
 import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
 
 export interface LensBridge {
@@ -21,8 +21,9 @@ const turned = <T,>(list: readonly T[], first = 0): readonly T[] => [...list.sli
 export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
-  const head = status ? `${status}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   const { lines, question } = conversation;
+  const above = [status, question && !view.options ? PUSH_LINE.ask : null].filter(Boolean).join("\n");
+  const head = above ? `${above}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: turned(question.labels, view.first).map(optionLabel) };
   if (!lines.length) return { text: status || W.empty, options: null };
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };

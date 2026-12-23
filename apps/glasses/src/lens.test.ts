@@ -241,7 +241,7 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
     );
     touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
     await settle();
-    expect(drawn.at(-1)).toBe("Open folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
+    expect(drawn.at(-1)).toBe("결정 필요\n\nOpen folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
   });
 
   test("an answered approval keeps its kind label", async () => {
@@ -557,8 +557,8 @@ describe("moving through the lens (lina#82)", () => {
 
   test("while a question waits, a double press goes back through the messages and a press returns to the options", async () => {
     const { after } = await open(["화요일", "목요일"]);
-    expect((await after(DOUBLE)).text).toBe(`${upTo(3)}\n\n언제가 좋아요?`);
-    expect((await after(DOUBLE)).text).toBe(upTo(3));
+    expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}\n\n언제가 좋아요?`);
+    expect((await after(DOUBLE)).text).toBe(`결정 필요\n\n${upTo(3)}`);
     expect((await after(PRESS)).options).toHaveLength(2);
   });
 
@@ -566,13 +566,13 @@ describe("moving through the lens (lina#82)", () => {
     ["on an older message", [DOUBLE, DOUBLE, PRESS], 2],
     ["back at the newest", [DOUBLE, PRESS], 3],
     ["by swipe", [swipe(1)], 2],
-  ])("a question that arrives while the person reads %s is answered only after a press opened its options", async (_where, gestures, shown) => {
+  ])("a question that arrives while the person reads %s is announced, and is answered only after a press opened its options", async (_where, gestures, shown) => {
     const { sent, after, ask } = await open();
     for (const gesture of gestures) await after(gesture);
     const { text } = await ask(["화요일", "목요일"]);
     await after(LIST);
     expect(sent).toEqual([]);
-    expect(text.startsWith(upTo(shown))).toBe(true);
+    expect(text.startsWith(`결정 필요\n\n${upTo(shown)}`)).toBe(true);
     expect((await after(PRESS)).options).toEqual(["화요일", "목요일"]);
     expect(sent).toEqual([]);
     await after(LIST);
