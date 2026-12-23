@@ -686,6 +686,78 @@ async fn pictures_in_originals_are_named_by_part_reference() {
 }
 
 #[tokio::test]
+async fn the_calls_of_an_original_are_read_with_its_text_and_cut_like_it() {
+    let db = db_init("expand_calls", &["alpha"]);
+    let o = owner(&db).await;
+    let s = store(&db, 1).await;
+    let conv = open_conv(&o, "alpha", "app").await;
+    let call = |name: &str, arguments: &str| json!({"id": name, "type": "function", "function": {"name": name, "arguments": arguments}});
+    let said = [
+        (
+            "",
+            json!([
+                call("find", r#"{"day":"Friday"}"#),
+                call("book", r#"{"seat":"12A"}"#)
+            ]),
+            "\ncall find {\"day\":\"Friday\"}\ncall book {\"seat\":\"12A\"}",
+        ),
+        (
+            "I sent it.\n[image]",
+            json!([call("mail", "{}")]),
+            "I sent it.\n[image: msg:alpha:c1/pictures/0]\ncall mail {}",
+        ),
+    ];
+    let mut ids = Vec::new();
+    let mut turn = 0;
+    for (i, (content, calls, _)) in said.iter().enumerate() {
+        let (seq, id, _) = insert_turn_msg(
+            &o,
+            MsgRow {
+                agent: "alpha",
+                conv,
+                holder: "owner",
+                uid: &format!("alpha:c{i}"),
+                speaker: "agent",
+                content,
+                native: if i == 1 {
+                    json!({"parts": [{"type": "image_url"}]})
+                } else {
+                    json!({})
+                },
+            },
+        )
+        .await;
+        ex!(
+            o,
+            "UPDATE talk.messages SET tool_calls = $2 WHERE message_id = $1",
+            id,
+            calls
+        );
+        ids.push(id);
+        turn = seq;
+    }
+    let sum = summary_over(&o, conv, turn, &ids).await;
+
+    // 5 tokens are 15 characters, so each message is cut inside its calls.
+    let pages = read_pages(
+        &s,
+        "alpha",
+        json!({"ref": format!("sum:{sum}"), "budget_tokens": 5}),
+    )
+    .await;
+    eq!(pages.last().unwrap()["status"], json!(expand::COMPLETE));
+    for (i, (_, _, whole)) in said.iter().enumerate() {
+        let read: String = pages
+            .iter()
+            .flat_map(|p| p["blocks"].as_array().unwrap())
+            .filter(|b| b["ref"] == json!(format!("msg:alpha:c{i}")))
+            .map(|b| b["text"].as_str().unwrap())
+            .collect();
+        eq!(read, *whole);
+    }
+}
+
+#[tokio::test]
 async fn other_agent_and_other_holder_summaries_are_not_returned() {
     let db = db_init("expand_isolation", &["alpha", "beta"]);
     let o = owner(&db).await;

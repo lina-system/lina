@@ -420,7 +420,7 @@ impl EmitCtx {
 fn msg_spec<'a>(stack: &[Frame], orig: &'a SummaryOriginal) -> BlockSpec<'a> {
     let reference = format!("msg:{}", orig.uid);
     let parts = picture_refs(&orig.uid, orig.image_count);
-    let full_text = annotate_pictures(&orig.content, &parts);
+    let full_text = annotate_pictures(&orig.content, &parts) + &orig.calls;
     BlockSpec {
         path: format_path(stack, &reference),
         reference,

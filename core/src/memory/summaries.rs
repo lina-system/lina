@@ -95,7 +95,9 @@ pub(crate) fn roots() -> String {
 }
 
 pub(crate) fn open() -> String {
-    SUMMARY.replace("{messages}", records::SUMMARY_MESSAGES)
+    SUMMARY
+        .replace("{messages}", records::SUMMARY_MESSAGES)
+        .replace("{calls}", records::CALLS)
 }
 
 pub(crate) struct SummaryNode {
