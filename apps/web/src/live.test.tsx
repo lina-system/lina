@@ -346,6 +346,16 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     return core;
   };
 
+  const keptCopies = () => {
+    const items = new Map<string, string>();
+    const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
+      storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
+      origin: "https://hub.test",
+      app: "test-1",
+    });
+    return { items, copyIn };
+  };
+
   test("freshness line counts consistently across shells, shows 방금 then seconds, and hides/shows across settle", async () => {
     const src1 = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const { store: s1, view: v1 } = openUi(src1);
@@ -452,6 +462,25 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(view.queryByTestId("connection-banner")).toBeNull();
   });
 
+  test("a kept copy opened on a core that never answers shows the banner after the settle", async () => {
+    const { copyIn } = keptCopies();
+    const first = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const stop = new Live(new Store(first, { stored: copyIn() })).start();
+    await stepUi(100);
+    stop();
+    setWide(true);
+    window.history.replaceState(null, "", "/app/#/todos");
+    const source = new SyntheticSource({ scene: first.scene });
+    source.changes = () => ({ close() {} });
+    const view = render(<App store={new Store(source, { stored: copyIn() })} />);
+    await stepUi(LIVE_SETTLE_MS - 1);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    await stepUi(1);
+    expect(view.getByTestId("connection-banner").textContent).toContain("실시간 연결을 다시 잇는 중");
+    expect(view.getByTestId("connection-status").textContent).toBe("연결 끊김");
+    expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
+  });
+
   test("an outage is announced once, however often the to-dos are left and reopened", async () => {
     const source = new SyntheticSource();
     const { view } = openUi(source, "#/todos", false);
@@ -473,12 +502,7 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
   });
 
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
-    const items = new Map<string, string>();
-    const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
-      storage: () => ({ getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v), removeItem: (k) => void items.delete(k) }),
-      origin: "https://hub.test",
-      app: "test-1",
-    });
+    const { items, copyIn } = keptCopies();
     const first = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
     const stop = new Live(new Store(first, { stored: copyIn() })).start();
     await stepUi(100);

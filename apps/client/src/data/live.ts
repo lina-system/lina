@@ -70,7 +70,7 @@ export class Live {
     const unsubscribe = this.store.subscribe(() => { this.healLater(); this.reconnectIfTaken(); });
     if (this.store.restored !== null) {
       this.cursor = this.store.restored;
-      if (!this.hidden()) this.connect();
+      if (!this.hidden()) { this.wentDown(); this.connect(); }
       void this.store.invalidate([["settings"]]);
     } else {
       void this.store.refresh();
