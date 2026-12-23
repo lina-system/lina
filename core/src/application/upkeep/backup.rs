@@ -5,10 +5,13 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, NaiveDate, Utc};
 use tokio::process::Command;
+use tokio::sync::{Mutex, oneshot};
 use uuid::Uuid;
 
 use super::withdrawals;
@@ -27,8 +30,14 @@ pub const RETRY: chrono::Duration = chrono::Duration::hours(1);
 pub const REPLACED: &str = "replaced";
 /// Starts each line of `lina-core storage backup`'s output that names what the store names and nothing holds.
 pub const LOST: &str = "lost\t";
-/// How many lost files a notice names.
-const LOST_NAMED: usize = 5;
+/// How many lost files a notice names, the new ones first. An agent reads the notice, so a lost disk must not fill it.
+const LOST_NAMED: usize = 50;
+/// How long the backup folder may take to answer. A disk that sleeps needs some seconds to start.
+const ANSWERS_WITHIN: Duration = Duration::from_secs(20);
+
+const NO_ANSWER: &str =
+    "The folder does not answer, as when its disk or network share has gone away";
+const OTHER_COPY: &str = "The folder has the backups of another copy of this server";
 
 const START: &str =
     "INSERT INTO public.backup_runs (target, started_at) VALUES ($1, $2) RETURNING backup_id";
@@ -56,6 +65,7 @@ pub struct Launch {
     pub large_files: Option<(String, String)>,
 }
 
+#[derive(Clone)]
 struct History {
     last: Option<DateTime<Utc>>,
     failure: Option<String>,
@@ -64,8 +74,47 @@ struct History {
     copy: Uuid,
 }
 
-/// The folders named by a day in a backup folder, oldest first, each with whether its backup never finished. A set that
-/// was to be replaced stands for its day while no other one does.
+/// Work in the backup folder. Each piece has a thread of its own, so a disk that hangs holds no worker of the runtime,
+/// and the end of the core does not wait for it, as it would for `spawn_blocking`.
+#[derive(Default)]
+pub struct Disk(Option<(PathBuf, Arc<Mutex<()>>)>);
+
+impl Disk {
+    /// `None` when `folder` does not answer in time. Until that work ends no other one starts there, so a disk that
+    /// hangs for days holds one thread and not one for each look.
+    pub async fn ask<T: Send + 'static>(
+        &mut self,
+        folder: &Path,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Option<T> {
+        let free = match &self.0 {
+            Some((of, free)) if of == folder => Arc::clone(free),
+            _ => {
+                let free = Arc::default();
+                self.0 = Some((folder.to_owned(), Arc::clone(&free)));
+                free
+            }
+        };
+        let turn = free.try_lock_owned().ok()?;
+        let (tell, told) = oneshot::channel();
+        let run = move || {
+            let said = work();
+            drop(turn);
+            // Nobody listens any more when it took too long.
+            let _ = tell.send(said);
+        };
+        thread::Builder::new()
+            .name("backup-folder".to_owned())
+            .spawn(run)
+            .inspect_err(|e| eprintln!("lina-core: no thread for the backup folder: {e}"))
+            .ok()?;
+        tokio::time::timeout(ANSWERS_WITHIN, told).await.ok()?.ok()
+    }
+}
+
+/// The folders named by a day in a backup folder, oldest first, each with whether its backup never finished. An earlier
+/// set of a day that was kept beside a later one has a number behind the day and comes before it. A set that was to be
+/// replaced stands for its day while no other one does.
 pub fn days(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, bool)>> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder)? {
@@ -73,21 +122,27 @@ pub fn days(folder: &Path) -> io::Result<Vec<(NaiveDate, PathBuf, bool)>> {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        let (day, partial) = match name.split_once('.') {
-            None => (name, false),
-            Some((day, "partial")) => (day, true),
-            Some((day, REPLACED)) if !folder.join(day).exists() => (day, false),
-            Some(_) => continue,
+        let (day, nth, partial) = match name.split_once('.') {
+            None => (name, u32::MAX, false),
+            Some((day, "partial")) => (day, u32::MAX, true),
+            Some((day, REPLACED)) if !folder.join(day).exists() => (day, u32::MAX, false),
+            Some((day, nth)) => match nth.parse() {
+                Ok(nth) => (day, nth, false),
+                Err(_) => continue,
+            },
         };
         if let Ok(date) = day.parse::<NaiveDate>()
             && date.to_string() == day
             && path.is_dir()
         {
-            found.push((date, path, partial));
+            found.push((date, nth, path, partial));
         }
     }
     found.sort();
-    Ok(found)
+    let found = found.into_iter();
+    Ok(found
+        .map(|(date, _, path, partial)| (date, path, partial))
+        .collect())
 }
 
 /// The day of the oldest backup that still holds a database.
@@ -98,10 +153,11 @@ pub(super) fn oldest_dump(folder: &Path) -> io::Result<Option<NaiveDate>> {
         .map(|(day, ..)| day))
 }
 
-/// Takes the backups that come due and keeps the withdrawals beside them, each at its own pace: a long backup never
-/// holds up a withdrawal.
-pub async fn run(store: Store, owner: OwnerStore, launch: Launch) {
-    tokio::join!(backups(&store, &launch), withdrawals_kept(&store, &owner));
+/// Takes the backups that come due and keeps the withdrawals beside them, each in its own task: a long backup or a disk
+/// that hangs in one never holds up the other.
+pub fn run(store: Store, owner: OwnerStore, launch: Launch) {
+    tokio::spawn(withdrawals_kept(store.clone(), owner));
+    tokio::spawn(backups(store, launch));
 }
 
 fn look_every() -> tokio::time::Interval {
@@ -110,19 +166,21 @@ fn look_every() -> tokio::time::Interval {
     every
 }
 
-async fn backups(store: &Store, launch: &Launch) {
-    let mut every = look_every();
+async fn backups(store: Store, launch: Launch) {
+    let (mut every, mut disk) = (look_every(), Disk::default());
     loop {
         every.tick().await;
-        if let Err(error) = pass(store, launch, DateTime::<Utc>::from(SystemTime::now())).await {
+        let now = DateTime::<Utc>::from(SystemTime::now());
+        if let Err(error) = pass(&store, &launch, &mut disk, now).await {
             crate::store::report(&error);
         }
     }
 }
 
 /// Looks when the store changes, and every minute for a change another program made or a folder that was away.
-async fn withdrawals_kept(store: &Store, owner: &OwnerStore) {
-    let (mut changed, mut kept, mut every) = (store.subscribe(), None, look_every());
+async fn withdrawals_kept(store: Store, owner: OwnerStore) {
+    let (mut changed, mut every) = (store.subscribe(), look_every());
+    let (mut kept, mut disk) = (None, Disk::default());
     loop {
         tokio::select! {
             _ = every.tick() => {}
@@ -132,7 +190,7 @@ async fn withdrawals_kept(store: &Store, owner: &OwnerStore) {
                 changed.mark_unchanged();
             }
         }
-        if let Err(error) = keep_withdrawals(store, owner, &mut kept).await {
+        if let Err(error) = keep_withdrawals(&store, &owner, &mut disk, &mut kept).await {
             eprintln!("lina-core: the backup folder's withdrawals are not up to date: {error}");
         }
     }
@@ -142,28 +200,52 @@ async fn withdrawals_kept(store: &Store, owner: &OwnerStore) {
 pub async fn keep_withdrawals(
     store: &Store,
     owner: &OwnerStore,
+    disk: &mut Disk,
     kept: &mut Option<(PathBuf, String)>,
 ) -> Result<(), withdrawals::Error> {
     let Some(plan) = store.shared_quiet(settings::backup).await? else {
         return Ok(());
     };
-    // The failed backup reports it.
-    if history(store, &plan).await?.closed(&plan).is_some() {
+    let mark = {
+        let mut client = owner.client().await?;
+        let tx = client.transaction().await?;
+        let mark = withdrawals::mark(&tx).await?;
+        tx.commit().await?;
+        (plan.target.clone(), mark)
+    };
+    if kept.as_ref() == Some(&mark) {
         return Ok(());
     }
-    let mut client = owner.client().await?;
-    let tx = client.transaction().await?;
-    let mark = (plan.target.clone(), withdrawals::mark(&tx).await?);
-    tx.commit().await?;
-    if kept.as_ref() != Some(&mark) {
-        withdrawals::sync(&mut client, &plan.target).await?;
+    // The failed backup reports a folder that is closed or does not answer.
+    let past = history(store, &plan).await?;
+    if past.closed(disk, &plan.target).await.is_some() {
+        return Ok(());
+    }
+    let folder = plan.target.clone();
+    let Some(beside) = disk
+        .ask(&plan.target, move || withdrawals::open(&folder))
+        .await
+    else {
+        return Ok(());
+    };
+    let beside = beside?;
+    // The owner's connections are few: none waits for the disk.
+    let now = beside.gather(&mut *owner.client().await?).await;
+    let written = disk.ask(&plan.target, move || beside.write(&now?)).await;
+    if let Some(written) = written {
+        written?;
         *kept = Some(mark);
     }
     Ok(())
 }
 
 /// Starts the backup that is due at `now`, if one is, and opens or settles the notice.
-pub async fn pass(store: &Store, launch: &Launch, now: DateTime<Utc>) -> Result<(), StoreError> {
+pub async fn pass(
+    store: &Store,
+    launch: &Launch,
+    disk: &mut Disk,
+    now: DateTime<Utc>,
+) -> Result<(), StoreError> {
     let Some(plan) = store.shared_quiet(settings::backup).await? else {
         return store
             .shared_quiet(async |tx| cards::settle_backup(tx, Backup::Fails).await)
@@ -171,7 +253,7 @@ pub async fn pass(store: &Store, launch: &Launch, now: DateTime<Utc>) -> Result<
     };
     let mut past = history(store, &plan).await?;
     if past.due(&plan, now) {
-        attempt(store, launch, &plan, &past, now).await?;
+        attempt(store, launch, disk, &plan, &past, now).await?;
         past = history(store, &plan).await?;
     }
     if past.failure.is_none() && !past.overdue(&plan, now) {
@@ -207,9 +289,16 @@ pub async fn pass(store: &Store, launch: &Launch, now: DateTime<Utc>) -> Result<
     let why = format!("{last_good} {cause}. The core tries again every hour.");
     // An outage starts with the target or with the last good backup into it.
     let good = past.good.map_or(0, |(id, _)| id);
-    let outage = format!("{}:{good}", plan.since.timestamp_micros());
+    let mut outage = format!("{}:{good}", plan.since.timestamp_micros());
+    let kind = if past.failure.as_deref() == Some(OTHER_COPY) {
+        // The copy can have brought the original's notice of the same outage, with the original's advice.
+        outage += ":copy";
+        Backup::OtherCopy
+    } else {
+        Backup::Fails
+    };
     let opened = store
-        .shared(async |tx| cards::open_backup(tx, Backup::Fails, &outage, &what, &why).await)
+        .shared(async |tx| cards::open_backup(tx, kind, &outage, &what, &why).await)
         .await?;
     if opened {
         eprintln!("lina-core: {what}: {why}");
@@ -246,21 +335,25 @@ impl History {
         })
     }
 
-    /// Why the core must not write into the plan's folder by itself. A backup the person runs opens the folder again.
-    fn closed(&self, plan: &BackupPlan) -> Option<&'static str> {
-        if !plan.target.is_dir() {
+    /// Why the core must not write into `target` by itself. A backup the person runs with `LINA_HOME` set opens the
+    /// folder again.
+    async fn closed(&self, disk: &mut Disk, target: &Path) -> Option<&'static str> {
+        let (past, folder) = (self.clone(), target.to_owned());
+        let found = disk.ask(target, move || past.refuses(&folder)).await;
+        found.unwrap_or(Some(NO_ANSWER))
+    }
+
+    fn refuses(&self, target: &Path) -> Option<&'static str> {
+        if !target.is_dir() {
             return Some("The folder is not there: is its disk mounted?");
         }
-        match withdrawals::read(&plan.target) {
+        match withdrawals::read(target) {
             // Every backup leaves the file, so this is the empty folder a disk is mounted on.
             Ok(None) if self.good.is_some() => {
                 Some("The folder has none of the earlier backups: is its disk mounted?")
             }
             Ok(Some(kept)) if kept.installation == self.installation && kept.copy != self.copy => {
-                Some(
-                    "The folder has the backups of another copy of this server. Choose another folder, or if that \
-                     copy is gone, run the backup by hand to go on in this one",
-                )
+                Some(OTHER_COPY)
             }
             // What cannot be read is the backup's to refuse.
             _ => None,
@@ -276,6 +369,7 @@ impl History {
 async fn attempt(
     store: &Store,
     launch: &Launch,
+    disk: &mut Disk,
     plan: &BackupPlan,
     past: &History,
     now: DateTime<Utc>,
@@ -285,7 +379,7 @@ async fn attempt(
         .shared_quiet(async |tx| Ok(tx.query_one(START, &[&target, &started]).await?.get(0)))
         .await?;
     let clock = tokio::time::Instant::now();
-    let done = match past.closed(plan) {
+    let done = match past.closed(disk, &plan.target).await {
         Some(why) => Err(why.to_owned()),
         None => launch.backup(plan).await,
     };
@@ -305,7 +399,8 @@ async fn attempt(
         .await
 }
 
-/// Opens a notice when a good backup lacks files the one before it did not, and settles it once none is lost.
+/// Opens a notice when a good backup lacks files the one before it did not, and settles it once none is lost. It takes
+/// the place of the one before, so it names what was lost earlier too.
 async fn tell_lost(tx: &Transaction<'_>, id: i64, lost: &[String]) -> Result<(), StoreError> {
     if lost.is_empty() {
         return cards::settle_backup(tx, Backup::Lost).await;
@@ -314,25 +409,24 @@ async fn tell_lost(tx: &Transaction<'_>, id: i64, lost: &[String]) -> Result<(),
         .query_opt(LOST_BEFORE, &[&id])
         .await?
         .map_or_else(Vec::new, |row| row.get(0));
-    let new: Vec<_> = lost
-        .iter()
-        .filter(|line| !before.contains(line))
-        .map(|line| line.replace('\t', " "))
-        .collect();
-    if new.is_empty() {
+    let (known, mut named): (Vec<_>, Vec<_>) = lost.iter().partition(|line| before.contains(line));
+    if named.is_empty() {
         return Ok(());
     }
-    let more = new.len().saturating_sub(LOST_NAMED);
+    named.extend(known);
+    let more = named.len().saturating_sub(LOST_NAMED);
+    named.truncate(LOST_NAMED);
+    let named: Vec<_> = named.iter().map(|line| line.replace('\t', " ")).collect();
     let why = format!(
         "The store names them and nothing holds them: {}{}.",
-        new[..new.len() - more].join("; "),
+        named.join("; "),
         if more == 0 {
             String::new()
         } else {
-            format!(" and {more} more")
+            format!(" and {more} more, which `lina-core storage backup` prints")
         }
     );
-    let what = format!("Files are lost and not in the backup: {}", new.len());
+    let what = format!("Files are lost and not in the backup: {}", lost.len());
     cards::open_backup(tx, Backup::Lost, &id.to_string(), &what, &why).await?;
     Ok(())
 }

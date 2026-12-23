@@ -1,16 +1,16 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
 //! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
-//! pages and the keys of rooms, never the text of anything, and only its owner can read it.
+//! pages and the keys of rooms, never the text of anything or a token, and only its owner can read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use chrono::{DateTime, Days, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use deadpool_postgres::ClientWrapper;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -22,6 +22,7 @@ use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::memory::keep::channels::{self, Room};
 use crate::permissions::withdrawn::{self as access, Revoked, revoke_again, revoked};
+use crate::platform::nodes::withdrawn::{self as nodes, Nodes};
 use crate::store::{StoreError, Transaction};
 
 pub const FILE: &str = "withdrawals.json";
@@ -81,6 +82,16 @@ pub struct Withdrawals {
     pub forgotten: Vec<Forgotten>,
     pub left_out: Vec<Room>,
     pub revoked: Revoked,
+    pub nodes: Nodes,
+}
+
+/// The folder's list while it is brought up to date. No other writer gets in meanwhile. Only [`open`] and
+/// [`Beside::write`] use the disk, and only [`Beside::gather`] the store, so the core can wait for each on its own.
+pub(super) struct Beside {
+    folder: PathBuf,
+    kept: Option<Withdrawals>,
+    oldest_dump: Option<NaiveDate>,
+    _lock: File,
 }
 
 /// chrono is built without serde here.
@@ -124,67 +135,89 @@ pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
 /// Brings the folder's withdrawals up to the store's. One that only the folder knows stays, because a store restored
 /// by hand from an earlier backup lacks it. What every dump in the folder already holds is dropped.
 pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawals, Error> {
-    // Read the store under the lock: of two writers, the later one always knows what the earlier one wrote.
+    let beside = open(folder)?;
+    let now = beside.gather(client).await?;
+    beside.write(&now)?;
+    Ok(now)
+}
+
+/// Read the store only after this: of two writers, the later one then always knows what the earlier one wrote.
+pub(super) fn open(folder: &Path) -> Result<Beside, Error> {
     let lock = File::create(folder.join(LOCK))?;
     lock.lock()?;
-    let tx = client
-        .build_transaction()
-        .isolation_level(IsolationLevel::RepeatableRead)
-        .read_only(true)
-        .start()
-        .await?;
-    let store = tx.query_one(INSTALLATION, &[]).await?;
-    let installation: Uuid = store.get(0);
-    let kept = read(folder)?;
-    if let Some(kept) = &kept
-        && kept.installation != installation
-    {
-        return Err(Error::OtherInstallation(folder.display().to_string()));
+    Ok(Beside {
+        folder: folder.to_owned(),
+        kept: read(folder)?,
+        oldest_dump: backup::oldest_dump(folder)?,
+        _lock: lock,
+    })
+}
+
+impl Beside {
+    pub(super) async fn gather(&self, client: &mut ClientWrapper) -> Result<Withdrawals, Error> {
+        let tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let store = tx.query_one(INSTALLATION, &[]).await?;
+        let installation: Uuid = store.get(0);
+        if let Some(kept) = &self.kept
+            && kept.installation != installation
+        {
+            return Err(Error::OtherInstallation(self.folder.display().to_string()));
+        }
+        let through: SystemTime = tx.query_one("SELECT now()", &[]).await?.get(0);
+        let through = DateTime::<Utc>::from(through);
+        // A withdrawal is dated by the start of its transaction, which a dump can miss although it is later.
+        let since = self
+            .oldest_dump
+            .map_or(through, |day| {
+                day.and_time(chrono::NaiveTime::MIN).and_utc()
+            })
+            .min(through)
+            - Days::new(1);
+        let mut now = Withdrawals {
+            format: FORMAT,
+            installation,
+            copy: store.get(1),
+            through,
+            sequences: tx
+                .query(SEQUENCES, &[])
+                .await?
+                .iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect(),
+            forgotten: withdrawn::ledger(&tx, since.into()).await?,
+            left_out: channels::left_out(&tx).await?,
+            revoked: revoked(&tx, since.into()).await?,
+            nodes: nodes::withdrawn(&tx).await?,
+        };
+        if let Some(kept) = self.kept.clone() {
+            now.keep(&tx, kept, since).await?;
+        }
+        tx.commit().await?;
+        Ok(now)
     }
-    let through: SystemTime = tx.query_one("SELECT now()", &[]).await?.get(0);
-    let through = DateTime::<Utc>::from(through);
-    // A withdrawal is dated by the start of its transaction, which a dump can miss although it is later.
-    let since = backup::oldest_dump(folder)?
-        .map_or(through, |day| {
-            day.and_time(chrono::NaiveTime::MIN).and_utc()
-        })
-        .min(through)
-        - Days::new(1);
-    let mut now = Withdrawals {
-        format: FORMAT,
-        installation,
-        copy: store.get(1),
-        through,
-        sequences: tx
-            .query(SEQUENCES, &[])
-            .await?
-            .iter()
-            .map(|r| (r.get(0), r.get(1)))
-            .collect(),
-        forgotten: withdrawn::ledger(&tx, since.into()).await?,
-        left_out: channels::left_out(&tx).await?,
-        revoked: revoked(&tx, since.into()).await?,
-    };
-    if let Some(kept) = kept {
-        now.keep(&tx, kept, since).await?;
+
+    pub(super) fn write(self, now: &Withdrawals) -> Result<(), Error> {
+        let partial = self.folder.join(format!("{FILE}.partial"));
+        let mut json = serde_json::to_vec_pretty(now).map_err(io::Error::other)?;
+        json.push(b'\n');
+        match fs::remove_file(&partial) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+            _ => {}
+        }
+        let mut file = File::options()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&partial)?;
+        file.write_all(&json)?;
+        file.sync_all()?;
+        Ok(fs::rename(&partial, self.folder.join(FILE))?)
     }
-    tx.commit().await?;
-    let partial = folder.join(format!("{FILE}.partial"));
-    let mut json = serde_json::to_vec_pretty(&now).map_err(io::Error::other)?;
-    json.push(b'\n');
-    match fs::remove_file(&partial) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
-        _ => {}
-    }
-    let mut file = File::options()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&partial)?;
-    file.write_all(&json)?;
-    file.sync_all()?;
-    fs::rename(&partial, folder.join(FILE))?;
-    Ok(now)
 }
 
 /// A value that differs whenever the store has a withdrawal the last look had not.
@@ -192,7 +225,8 @@ pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let forgotten = withdrawn::mark(tx).await?;
     let rooms = channels::left_out(tx).await?.len();
     let access = access::mark(tx).await?;
-    Ok(format!("{forgotten} {rooms} {access}"))
+    let nodes = nodes::mark(tx).await?;
+    Ok(format!("{forgotten} {rooms} {access} {nodes}"))
 }
 
 /// Whether the withdrawal made at `at` can be missing from a dump of the folder.
@@ -234,8 +268,10 @@ impl Withdrawals {
             kept.revoked.mcp_registrations,
         );
         let mut approvals = kept.revoked.approvals;
-        approvals.retain(|one| recent(&one["revoked_at"], since));
+        approvals.retain(|one| recent(&one["ended_at"], since));
         union(&mut self.revoked.approvals, approvals);
+        union(&mut self.nodes.removed, kept.nodes.removed);
+        union(&mut self.nodes.tokens_sha256, kept.nodes.tokens_sha256);
         Ok(())
     }
 
@@ -251,7 +287,8 @@ impl Withdrawals {
         for room in &self.left_out {
             left_out += usize::from(channels::leave_out_again(&tx, room).await?);
         }
-        let revoked = revoke_again(&tx, &self.revoked).await?;
+        let revoked = revoke_again(&tx, &self.revoked).await?
+            + nodes::withdraw_again(&tx, &self.nodes).await?;
         tx.commit().await?;
         Ok(Applied {
             forgotten,

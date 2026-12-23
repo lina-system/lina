@@ -563,7 +563,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         store_container,
         large_files: lf_url.map(|url| (url.to_owned(), region.to_owned())),
     };
-    tokio::spawn(backup::run(store.clone(), owner_store.clone(), launch));
+    backup::run(store.clone(), owner_store.clone(), launch);
     let core = Core {
         app: app.map(PathBuf::from),
         cors,

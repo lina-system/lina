@@ -11,6 +11,8 @@ const QUESTION: &str = "Which of these accounts are the same person?";
 pub(crate) enum Backup {
     /// Backups fail or are overdue.
     Fails,
+    /// They fail because the folder is another copy's of this server. It takes the place of [`Self::Fails`].
+    OtherCopy,
     /// A backup is good, and files the store names were gone before it.
     Lost,
 }
@@ -18,7 +20,7 @@ pub(crate) enum Backup {
 impl Backup {
     fn key(self) -> &'static str {
         match self {
-            Self::Fails => "backup:",
+            Self::Fails | Self::OtherCopy => "backup:",
             Self::Lost => "backup-lost:",
         }
     }
@@ -26,7 +28,12 @@ impl Backup {
     fn fix(self) -> &'static str {
         match self {
             Self::Fails => {
-                "Check that the folder is there and has room, then run `lina-core storage backup` once."
+                "Check that the folder is there and has room, then run `lina-core storage backup` once with the \
+                 settings of the server's `env`, `LINA_HOME` among them."
+            }
+            Self::OtherCopy => {
+                "Choose another folder with `lina-core storage schedule <folder>`. Only if that copy is gone for good, \
+                 run `lina-core storage backup` into this folder once: that replaces its set of today."
             }
             Self::Lost => {
                 "Look for them in an earlier backup (`lina-core storage list`) and copy them back. Each backup keeps \

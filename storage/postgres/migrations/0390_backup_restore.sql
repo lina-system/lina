@@ -1,7 +1,8 @@
 -- Scheduled backups and a restore that keeps newer withdrawals (lina#2225).
 -- Rollback: DROP TABLE public.backup_runs, public.installation;
 --     recreate memory.forget_check_order(bigint, text) as in 0321_forget_source.sql;
---     ALTER TABLE memory.forgotten ALTER COLUMN order_message_id SET NOT NULL, once no replayed row is left.
+--     ALTER TABLE memory.forgotten ALTER COLUMN order_message_id SET NOT NULL, once no replayed row is left;
+--     ALTER TABLE public.nodes DROP COLUMN withdrawn_tokens.
 
 -- Which installation this store is. Ids in a withdrawal name rows of one installation only, so a restore never
 -- replays another installation's.
@@ -26,6 +27,10 @@ CREATE TABLE public.backup_runs (
     CHECK (failure IS NULL OR finished_at IS NOT NULL)
 );
 GRANT SELECT, INSERT, UPDATE ON public.backup_runs TO lina_app;
+
+-- The digest of each token a removal or a renewal took back. The row itself forgets the old token, and a backup made
+-- before still has it in force.
+ALTER TABLE public.nodes ADD COLUMN withdrawn_tokens bytea[] NOT NULL DEFAULT '{}';
 
 -- A withdrawal made after a backup is replayed into the restored store, which lacks the message that ordered it.
 ALTER TABLE memory.forgotten ALTER COLUMN order_message_id DROP NOT NULL;

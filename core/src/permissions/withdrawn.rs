@@ -10,13 +10,14 @@ use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
 
-/// Paired devices that were removed, allowances on Desk files, tool servers and approvals of one act that were revoked.
+/// Paired devices that were removed, allowances on Desk files and tool servers that were revoked, and approvals of one
+/// act that were revoked or used: a used one must not allow the same act a second time.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 pub struct Revoked {
     pub pairings: Vec<Uuid>,
     pub desk_grants: Vec<DeskGrant>,
     pub mcp_registrations: Vec<Uuid>,
-    /// Each with its conversation, the digest of the call it approved and when it was taken back. The person can
+    /// Each with its conversation, the digest of the call it approved and when it ended. The person can
     /// approve the same call again later, and that approval stays.
     pub approvals: Vec<Value>,
 }
@@ -43,26 +44,28 @@ const REVOKE_MCP: &str = "UPDATE permissions.mcp_registrations SET revoked_at = 
     WHERE registration_id = ANY ($1) AND revoked_at IS NULL";
 
 const APPROVALS: &str = "SELECT jsonb_build_object('conversation', conversation_id,
-        'call_sha256', encode(sha256(convert_to(content_version, 'UTF8')), 'hex'), 'revoked_at', revoked_at)
-    FROM permissions.call_grants WHERE revoked_at >= $1 ORDER BY revoked_at, conversation_id";
-const REVOKE_APPROVALS: &str = "UPDATE permissions.call_grants AS g SET revoked_at = w.revoked_at
-    FROM jsonb_to_recordset($1) AS w(conversation uuid, call_sha256 text, revoked_at timestamptz)
+        'call_sha256', encode(sha256(convert_to(content_version, 'UTF8')), 'hex'), 'ended_at', coalesce(revoked_at, used_at))
+    FROM permissions.call_grants WHERE coalesce(revoked_at, used_at) >= $1
+    ORDER BY coalesce(revoked_at, used_at), conversation_id";
+const REVOKE_APPROVALS: &str = "UPDATE permissions.call_grants AS g SET revoked_at = w.ended_at
+    FROM jsonb_to_recordset($1) AS w(conversation uuid, call_sha256 text, ended_at timestamptz)
     WHERE g.conversation_id = w.conversation
         AND encode(sha256(convert_to(g.content_version, 'UTF8')), 'hex') = w.call_sha256
-        AND g.granted_at <= w.revoked_at AND g.used_at IS NULL AND g.revoked_at IS NULL";
-/// Every kind of row above changes one of these when it is revoked.
+        AND g.granted_at <= w.ended_at AND g.used_at IS NULL AND g.revoked_at IS NULL";
+/// Every kind of row above changes one of these when it is revoked or used.
 const MARK: &str = "SELECT concat_ws(' ',
     (SELECT count(*) FROM permissions.pairings WHERE removed_at IS NOT NULL),
     (SELECT count(*) FROM permissions.desk_grants WHERE revoked_at IS NOT NULL),
     (SELECT count(*) FROM permissions.mcp_registrations WHERE revoked_at IS NOT NULL),
-    (SELECT count(*) || ':' || max(revoked_at) FROM permissions.call_grants WHERE revoked_at IS NOT NULL))";
+    (SELECT count(*) || ':' || max(coalesce(revoked_at, used_at)) FROM permissions.call_grants
+        WHERE coalesce(revoked_at, used_at) IS NOT NULL))";
 
-/// A value that differs whenever something was revoked.
+/// A value that differs whenever something was revoked or an approval was used.
 pub(crate) async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     Ok(tx.query_one(MARK, &[]).await?.get(0))
 }
 
-/// What is revoked, approvals only since `since`: most of them are revoked by the core itself, turn after turn.
+/// What is revoked, approvals only since `since`: most of them end by themselves, turn after turn.
 pub(crate) async fn revoked(
     tx: &Transaction<'_>,
     since: SystemTime,
