@@ -56,10 +56,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_machine_that_refuses_the_connection_is_up_and_an_unknown_one_is_not() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // Bound but not listening, so it refuses. A closed listener may not: a process that another test starts can
+        // hold it open for a moment.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let port = socket.local_addr().unwrap().port();
         assert!(check("127.0.0.1", port).await.ok);
-        drop(listener);
+        let _listener = socket.listen(1).unwrap();
         assert!(check("127.0.0.1", port).await.ok);
         let gone = check("tablet.invalid", port).await;
         assert!(!gone.ok, "{gone:?}");
