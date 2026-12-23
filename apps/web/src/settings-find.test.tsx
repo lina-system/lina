@@ -350,6 +350,16 @@ test("a conflict another window settled while it was shown does not come back", 
   expect(edits.held).toBeNull();
 });
 
+test("a change kept after a conflict is not offered to someone else who may sign in", async () => {
+  let view = { writable: true, revision: { id: "r1" }, settings: { devices: { nodes: { a: {} } } } } as unknown as SettingsView;
+  const store = { get: () => view, status: () => "ok", write: async () => ({ ok: false, status: 412, detail: null }), invalidate: async () => { view = { ...view, revision: { ...view.revision, id: "r2" } }; } } as unknown as Store;
+  const edits = new SettingsEdits(store, { note: () => {} }, () => {});
+  edits.change("device:a:off", { devices: { nodes: { a: { off: true } } } });
+  await waitFor(() => expect(edits.held?.mine).toHaveLength(1));
+  edits.forget();
+  expect(edits.held).toBeNull();
+});
+
 test("a lost change that already equals the saved value does not come back later", async () => {
   const node = (off: boolean) => ({ devices: { nodes: { a: off ? { off: true } : {} } } });
   const at = (id: string, off: boolean) => ({ writable: true, revision: { id }, settings: node(off) }) as unknown as SettingsView;
