@@ -353,7 +353,8 @@ describe("a QR that takes the place of a sign-in", () => {
       return url === PAIR ? Response.json({ token: TOKEN, id: "00000000-0000-4000-8000-000000000001", name: NAME }) : new Response(null, { status: 429 });
     });
     if (token === null) localStorage.removeItem(TOKEN_KEY); else localStorage.setItem(TOKEN_KEY, token);
-    setWide(wide);
+    // A wide screen has a mouse and a phone a finger, which decides whether the message field takes the focus.
+    vi.stubGlobal("matchMedia", (query: string) => ({ matches: query.includes("coarse") ? !wide : wide, media: query, addEventListener() {}, removeEventListener() {} }));
     window.history.replaceState(null, "", `/app/${hash}`);
     unbind();
     unbind = bindPairLink();
@@ -593,5 +594,27 @@ describe("a QR that takes the place of a sign-in", () => {
     screen.getByTestId("device-pair").focus();
     title.focus();
     expect(document.activeElement).toBe(screen.getByTestId("device-pair"));
+  });
+
+  test("declining over a wide chat leaves the focus in the message field", async () => {
+    await page("#/talk/ag-1");
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-leave"));
+    await act(settle);
+    expect(document.activeElement).toBe(field());
+  });
+
+  test("declining over a phone's side panel moves the focus into the panel, not to the covered heading", async () => {
+    await page("#/talk/ag-1/me", undefined, false);
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-leave"));
+    await act(settle);
+    expect(screen.getByTestId("screen-title").closest("[inert]")).not.toBeNull();
+    expect(document.activeElement).toBe(within(screen.getByTestId("side-panel")).getAllByRole("heading")[0]);
+  });
+
+  test("a start without a QR moves no focus", async () => {
+    await page("#/settings/devices", undefined, false);
+    expect(document.activeElement).toBe(document.body);
   });
 });
