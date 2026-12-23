@@ -478,7 +478,7 @@ pub async fn replace_session(
 /// - `observed`/`queued` jobs whose `session_epoch` no longer matches or whose origin message was
 ///   forgotten become `stale`;
 /// - remaining `observed` jobs promote to `queued`;
-/// - `queued` jobs whose wake completed become `delivered`, and the others may wake once more;
+/// - `queued` jobs whose turn completed become `delivered`, and the others may wake once more;
 ///
 /// Returns conversations with eligible `queued` notifications to wake once.
 pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
@@ -550,7 +550,7 @@ pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> 
     Ok(ready)
 }
 
-/// Lists all `(agent_id, conversation_id)` pairs with an eligible queued notification that no wake has
+/// Lists all `(agent_id, conversation_id)` pairs with an eligible queued notification that no turn has
 /// carried yet.
 pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
     let agents = agent_ids(store).await?;
@@ -663,6 +663,24 @@ pub async fn mark_delivered(
         .await
 }
 
+const CARRY: &str = "UPDATE talk.background_jobs SET delivery_turn_id = $1 WHERE job_id = ANY($2) AND state = 'queued'";
+
+/// Records the running turn that was given these findings. If it fails or is stopped they do not wake the agent by
+/// themselves; if it completes, a restart before [`mark_delivered`] still counts them as delivered.
+pub(super) async fn mark_carried(
+    store: &Store,
+    agent: &AgentId,
+    turn_id: Uuid,
+    ids: &[Uuid],
+) -> Result<(), StoreError> {
+    store
+        .scoped(agent, async |tx| {
+            tx.execute(CARRY, &[&turn_id, &ids]).await?;
+            Ok(())
+        })
+        .await
+}
+
 /// Reads one stored job record for inspection and tests.
 pub async fn job(
     store: &Store,
@@ -712,7 +730,7 @@ fn format_wake_text(items: &[BackgroundItem]) -> String {
 }
 
 /// Queues a single quiet wake turn coalescing all eligible queued notifications for an idle
-/// conversation. Returns `None` if a turn is already queued/running, nothing is eligible, or an earlier wake carried
+/// conversation. Returns `None` if a turn is already queued/running, nothing is eligible, or an earlier turn carried
 /// every eligible notification: what failed would most likely fail again, so the next ordinary turn delivers those.
 pub(crate) async fn wake_turn(
     services: &Services,
@@ -790,11 +808,7 @@ pub(crate) async fn wake_turn(
                 Some(native),
             )
             .await?;
-            tx.execute(
-                "UPDATE talk.background_jobs SET delivery_turn_id = $1 WHERE job_id = ANY($2)",
-                &[&turn.id, &ids],
-            )
-            .await?;
+            tx.execute(CARRY, &[&turn.id, &ids]).await?;
             Ok(Some(turn))
         })
         .await

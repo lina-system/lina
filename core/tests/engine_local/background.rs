@@ -841,6 +841,119 @@ async fn a_wake_whose_engine_cannot_start_is_not_queued_again() {
 }
 
 #[tokio::test]
+async fn a_finding_given_to_a_stopped_turn_waits_for_the_next_message() {
+    let stand_in = StandIn::new("engine-bg", "stopped-turn");
+    let (db, _magpie, core, store) = start_server("stopped_turn", &stand_in).await;
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let owner = owner_client(&db).await;
+    let (agent, other) = (AgentId::new("alpha"), AgentId::new("beta"));
+    let other_idle = idle_conversation(&owner, &other).await;
+    let go = stand_in.home.join("go");
+    let say = |frames: serde_json::Value| {
+        let (url, text) = (
+            format!("{}/agents/alpha/talk", api(&core)),
+            format!("await:{frames}"),
+        );
+        tokio::spawn(async move {
+            let sent = client()
+                .post(url)
+                .header("x-lina-token", TOKEN)
+                .json(&json!({"parts": [{"type": "text", "text": text}], "after_this": true}))
+                .send()
+                .await
+                .unwrap();
+            sent.text().await.unwrap()
+        })
+    };
+    let first = say(json!([
+        {"type": "wait", "file": go.to_str().unwrap()},
+        answer_frame("a1", Some(1), "First."),
+    ]));
+    wait_until("the first turn runs", async || {
+        (!stand_in.of("say").is_empty()).then_some(())
+    })
+    .await;
+    // The finding comes while the first turn runs and belongs to no message, so stopping the second keeps it.
+    let row = owner
+        .query_one(
+            "SELECT conversation_id, turn_id FROM talk.turns WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let job = found(&store, &agent, (row.get(0), row.get(1)), "c1").await;
+    // The refused request shows that the core has read the receipt before it.
+    let second = say(json!([
+        {"type": "wait", "for": "background_result"},
+        {"type": "detach_task", "id": "d1", "call": "c2", "label": "x", "task": "", "context": ""},
+        {"type": "wait", "for": "detach_accepted"},
+        {"type": "wait", "for": "stop"},
+        {"type": "settled", "says": 1, "outcome": "stopped"},
+    ]));
+    wait_until("the second message is queued", async || {
+        (turns(&owner, &agent, "queued").await == 1).then_some(())
+    })
+    .await;
+    std::fs::write(&go, "go").unwrap();
+    wait_until("the second turn has the finding", async || {
+        (!stand_in.of("detach_accepted").is_empty()).then_some(())
+    })
+    .await;
+    let uid: String = scalar(
+        &owner,
+        "SELECT uid FROM talk.messages WHERE agent_id = 'alpha' AND speaker = 'owner' ORDER BY message_id DESC LIMIT 1",
+        &[],
+    )
+    .await;
+    let stopped = client()
+        .post(format!("{}/agents/alpha/talk/stop", api(&core)))
+        .query(&[("message_id", &uid)])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 204);
+    for told in [first, second] {
+        tokio::time::timeout(super::WAIT, told)
+            .await
+            .expect("the stream ends")
+            .unwrap();
+    }
+    assert_eq!(turns(&owner, &agent, "interrupted").await, 1);
+
+    // Each pass looks at alpha before beta, so a wake of beta shows that alpha was passed over.
+    for round in 1..=2 {
+        stand_in.next(&[answer_frame("b1", Some(1), "Noted.")]);
+        found(&store, &other, other_idle, &format!("o{round}")).await;
+        wait_until("the other agent's wake completes", async || {
+            (turns(&owner, &other, "complete").await > round).then_some(())
+        })
+        .await;
+        let total: i64 = scalar(
+            &owner,
+            "SELECT count(*) FROM talk.turns WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await;
+        assert_eq!(total, 2, "a stop is not followed by a wake, round {round}");
+    }
+
+    let third = say(json!([
+        {"type": "wait", "for": "background_result"},
+        answer_frame("a3", Some(1), "Here is the finding."),
+    ]));
+    tokio::time::timeout(super::WAIT, third)
+        .await
+        .expect("the next message is given the finding")
+        .unwrap();
+    wait_until("the finding is delivered", async || {
+        let rec = background::job(&store, &agent, job).await.unwrap()?;
+        (rec.state == "delivered").then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_finding_whose_wake_is_cut_off_by_a_restart_wakes_once_more() {
     let stand_in = StandIn::new("engine-bg", "wake-restart");
     let (db, magpie, core, store) = start_server("wake_restart", &stand_in).await;

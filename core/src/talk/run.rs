@@ -2833,6 +2833,16 @@ impl<'a> Conversing<'a, '_> {
                             self.held_background
                                 .push((delivered.ids, delivered.delivered_at));
                         } else {
+                            if let Err(err) = super::background::mark_carried(
+                                &self.services.store,
+                                &self.turn.agent,
+                                self.turn.id,
+                                &delivered.ids,
+                            )
+                            .await
+                            {
+                                crate::store::report(&err);
+                            }
                             self.carried_background
                                 .push((delivered.ids, delivered.delivered_at));
                         }
