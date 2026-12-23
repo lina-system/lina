@@ -21,7 +21,7 @@ const HOLDERS: &str = "SELECT table_schema || '.' || table_name FROM information
             false, true, '')))[1]::text <> '0'
     ORDER BY 1";
 
-async fn holders(c: &Client, text: &str) -> Vec<String> {
+pub(crate) async fn holders(c: &Client, text: &str) -> Vec<String> {
     rows!(c, HOLDERS, text)
 }
 

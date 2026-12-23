@@ -243,6 +243,26 @@ pub(crate) async fn without(tx: &Transaction<'_>, text: &str) -> Result<String, 
     Ok(tx.query_one(WITHOUT, &[&text]).await?.get(0))
 }
 
+/// Whether some string inside `doc` states an excluded detail.
+pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool, StoreError> {
+    let mut texts = Vec::new();
+    let mut pending = vec![doc];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::String(text) => texts.push(text.as_str()),
+            Value::Array(items) => pending.extend(items),
+            Value::Object(fields) => pending.extend(fields.values()),
+            _ => {}
+        }
+    }
+    for text in texts {
+        if without(tx, text).await? != text {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Whether `text` adds or releases an exclusion, which only an agent's turn can do.
 pub(crate) fn changes(text: &str) -> bool {
     asked(text).is_some() || asks_release(text)
