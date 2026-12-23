@@ -459,6 +459,26 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Locks the messages `uids` of the calling agent and holder in ascending id order, the order of
+/// [`lock_context_messages`]. `FOR UPDATE`, because [`forget`] rewrites the row and would otherwise upgrade a shared
+/// lock. A row that is missing or out of scope is left to [`forget`], which answers for it.
+pub(crate) async fn lock_to_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+    if uids.is_empty() {
+        return Ok(());
+    }
+    tx.execute(
+        "SELECT FROM talk.messages AS m
+         WHERE m.uid = ANY($1)
+           AND m.agent_id = public.lina_current_agent()
+           AND m.holder = public.lina_current_person()
+         ORDER BY m.message_id
+         FOR UPDATE",
+        &[&uids],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,
