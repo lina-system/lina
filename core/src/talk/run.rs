@@ -2597,7 +2597,8 @@ impl<'a> Conversing<'a, '_> {
                         }
                     }
                     self.deliver(answer, &mut length);
-                    if held_waiting_for_answers && answers.is_empty() {
+                    // A turn that is stopping gets no new engine.
+                    if course == Course::Running && held_waiting_for_answers && answers.is_empty() {
                         held_waiting_for_answers = false;
                         match self.reopen(&host.tools, retries.stripped, &mut stop, None).await {
                             Ok(n) => pending = n,
