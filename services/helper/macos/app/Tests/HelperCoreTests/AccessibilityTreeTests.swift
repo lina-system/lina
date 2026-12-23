@@ -86,6 +86,11 @@ final class AccessibilityTreeTests: XCTestCase {
             XCTAssertEqual(field.valueReads + copy.valueReads, 0)
         }
     }
+    func testAppWithoutAReadableSubroleIsStillWalked() throws {
+        let app = FakeElement("AXApplication", [FakeElement("AXWindow")])
+        app.unreadable = ["subrole"]
+        XCTAssertEqual(try AccessibilityTree.read(app, depth: 8, maxNodes: 100, context: context).count, 2)
+    }
     func testTitleOfASecureFieldIsNotReturned() throws {
         let nodes = try AccessibilityTree.read(FakeElement("AXTextField", subrole: "AXSecureTextField"), depth: 8, maxNodes: 100, context: context)
         XCTAssertEqual(nodes.first?["title"], .null)
@@ -114,14 +119,21 @@ final class AccessibilityTreeTests: XCTestCase {
         }
     }
     func testLabelLeavesOutTheTextOfASecureNamingElement() throws {
-        func label(subrole: String) throws -> String? {
+        func label(subrole: String, parent: AXError = .success, parentSubrole: String = "AXUnknown") throws -> String? {
             let element = SystemAccessibilityElement(element: AXUIElementCreateApplication(getpid()), calls: AXCalls(value: { asked, attribute, value in
-                let isName = CFEqual(asked, AXUIElementCreateSystemWide())
-                switch (isName, attribute) {
-                case (false, kAXTitleUIElementAttribute): value = AXUIElementCreateSystemWide()
-                case (true, kAXRoleAttribute): value = kAXStaticTextRole as CFString
-                case (true, kAXSubroleAttribute): value = subrole as CFString
-                case (true, kAXValueAttribute): value = "Password" as CFString
+                // The naming text, the element around it and the application at the top.
+                let name = AXUIElementCreateSystemWide(), around = AXUIElementCreateApplication(1), app = AXUIElementCreateApplication(2)
+                let level = [name, around, app].firstIndex { CFEqual(asked, $0) }
+                switch (level, attribute) {
+                case (nil, kAXTitleUIElementAttribute): value = name
+                case (0, kAXRoleAttribute): value = kAXStaticTextRole as CFString
+                case (0, kAXSubroleAttribute): value = subrole as CFString
+                case (0, kAXValueAttribute): value = "Password" as CFString
+                case (0, kAXParentAttribute): value = around; return parent
+                case (1, kAXRoleAttribute): value = kAXTextFieldRole as CFString
+                case (1, kAXSubroleAttribute): value = parentSubrole as CFString
+                case (1, kAXParentAttribute): value = app
+                case (2, kAXRoleAttribute): value = kAXApplicationRole as CFString
                 default: return .noValue
                 }
                 return .success
@@ -130,6 +142,8 @@ final class AccessibilityTreeTests: XCTestCase {
         }
         XCTAssertEqual(try label(subrole: "AXUnknown"), "Password")
         XCTAssertNil(try label(subrole: "AXSecureTextField"))
+        XCTAssertNil(try label(subrole: "AXUnknown", parentSubrole: "AXSecureTextField"))
+        XCTAssertNil(try label(subrole: "AXUnknown", parent: .failure), "what is above the text could not be checked")
     }
     func testExpiredWorkDoesNotRead() throws {
         let root = FakeElement("AXButton")

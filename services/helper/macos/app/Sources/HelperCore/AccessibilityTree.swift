@@ -18,6 +18,8 @@ protocol AccessibilityElement {
 enum AccessibilityTree {
     /// True as well when the role or subrole could not be read: the element may be a password field.
     static func isSecure(_ snapshot: [String: JSONValue]) -> Bool {
+        // The application is no field, and nothing could be read at all if its subrole hid it.
+        if snapshot["role"] == .string(kAXApplicationRole) { return false }
         guard let role = snapshot["role"], let subrole = snapshot["subrole"] else { return true }
         let secure = JSONValue.string(kAXSecureTextFieldSubrole)
         return role == secure || subrole == secure
@@ -172,12 +174,29 @@ struct SystemAccessibilityElement: AccessibilityElement {
             // caller could not tell that a plain field asks for a password.
             if let title = try element(kAXTitleUIElementAttribute) {
                 let snapshot = try title.snapshot()
-                if snapshot["role"] == .string(kAXStaticTextRole) { parts.append(try AccessibilityTree.value(of: title, snapshot: snapshot)) }
+                if snapshot["role"] == .string(kAXStaticTextRole), try !title.isBelowSecureField() {
+                    parts.append(try AccessibilityTree.value(of: title, snapshot: snapshot))
+                }
             }
         }
         var seen = Set<String>()
         let label = parts.compactMap { $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " ")
         return label.isEmpty ? nil : label
+    }
+    /// True as well when the way up to the application could not be checked.
+    private func isBelowSecureField() throws -> Bool {
+        var element = self
+        // The parents an app reports could form a loop.
+        for _ in 0..<100 {
+            guard let parent = try element.element(kAXParentAttribute) else { return true }
+            var kinds: [String: JSONValue] = [:]
+            kinds["role"] = try parent.kind(kAXRoleAttribute)
+            kinds["subrole"] = try parent.kind(kAXSubroleAttribute)
+            if AccessibilityTree.isSecure(kinds) { return true }
+            if kinds["role"] == .string(kAXApplicationRole) { return false }
+            element = parent
+        }
+        return true
     }
     func snapshot() throws -> [String: JSONValue] {
         var result: [String: JSONValue] = [:]
