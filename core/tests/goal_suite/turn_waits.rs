@@ -222,7 +222,8 @@ fn assert_steered(stream: &str) {
 async fn a_message_sent_while_a_plan_of_the_turn_is_saved_is_delivered_once_and_the_turn_ends() {
     let t = Scene::start("turn_waits_message", vec![plan()]).await;
     t.go_on(Hold::Plan).await;
-    let (mut turn, mut message) = (pin!(t.say("Go on.")), pin!(t.say(WORDS)));
+    let mut turn = pin!(t.say("Go on."));
+    let mut message = pin!(t.say(WORDS));
     tokio::select! {
         _ = &mut turn => panic!("the turn ends while its plan is held"),
         () = t.reached(Hold::Step) => {}
@@ -250,7 +251,8 @@ async fn a_message_sent_while_a_plan_of_the_turn_is_saved_is_delivered_once_and_
 async fn a_stop_ends_a_turn_whose_message_waits_for_the_turns_own_plan() {
     let t = Scene::start("turn_waits_message_stop", vec![plan()]).await;
     t.go_on(Hold::Plan).await;
-    let (mut turn, mut message) = (pin!(t.say("Go on.")), pin!(t.say(WORDS)));
+    let mut turn = pin!(t.say("Go on."));
+    let mut message = pin!(t.say(WORDS));
     tokio::select! {
         _ = &mut turn => panic!("the turn ends while its plan is held"),
         () = t.reached(Hold::Step) => {}

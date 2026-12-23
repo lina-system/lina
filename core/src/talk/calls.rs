@@ -47,7 +47,8 @@ impl<'a, T> Calls<'a, T> {
         stop: impl Future<Output = ()>,
         work: impl Future<Output = W>,
     ) -> W {
-        let (mut stop, mut work) = (pin!(stop), pin!(work));
+        let mut stop = pin!(stop);
+        let mut work = pin!(work);
         let mut stopped = false;
         loop {
             tokio::select! {
