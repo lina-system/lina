@@ -254,3 +254,32 @@ test.each(["{}", "null", "<html>"])("a large-file answer the app cannot use is a
   expect(read.ok).toBe(false);
   expect(readFailure(read)).toBe("failed");
 });
+
+test("a history or a compare that is read again says so, and the focus stays in the panel", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, take = { repo: "studio", path: "notes/mix/take-1.txt" };
+  const again = async (name: "history" | "diff") => {
+    const read = api[name].bind(api) as (...args: unknown[]) => Promise<unknown>;
+    let answer = () => {};
+    vi.spyOn(api, name).mockResolvedValueOnce({ kind: "failed", offline: false, at: 0 }).mockImplementationOnce(((...args: unknown[]) => new Promise((resolve) => { answer = () => resolve(read(...args)); })) as never);
+    return () => answer();
+  };
+  let answer = await again("history");
+  const view = render(<VersionPanel {...take} file={file} etag={etag} source={source} api={api} onChanged={vi.fn()} />);
+  const retry = async () => {
+    const press = await view.findByRole("button", button("다시 시도"));
+    press.focus();
+    fireEvent.click(press);
+    await waitFor(() => expect(view.getByRole("status").textContent).toContain("불러오는 중"));
+    expect(view.container.contains(document.activeElement)).toBe(true);
+  };
+  await retry();
+  answer();
+  await view.findByRole("button", button("v1"));
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("v3 현재"));
+  answer = await again("diff");
+  fireEvent.click(view.getByRole("button", button("v1")));
+  await retry();
+  answer();
+  await view.findByTestId("version-diff");
+  await waitFor(() => expect(document.activeElement?.textContent).toBe("v1"));
+});

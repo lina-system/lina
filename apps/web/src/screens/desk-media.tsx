@@ -40,17 +40,23 @@ export function fetchContent(content: Content): Promise<Blob | Response> {
   return typeof content === "string" ? download(content) : Promise.resolve(content);
 }
 
+/** Reads the whole answer, so a connection lost halfway is named like one lost at the start. */
 export async function download(url: string, options?: Pick<RequestInit, "headers" | "signal">): Promise<Response> {
-  const response = await fetch(url, { ...options, credentials: "omit" }).catch((error: unknown) => {
+  const lost = (error: unknown): never => {
     // A browser reports a refused address and a lost connection alike, so only a device that is offline is called that.
     throw navigator.onLine || options?.signal?.aborted ? error : Object.assign(new Error(W.offline), { status: 0 });
-  });
+  };
+  const response = await fetch(url, { ...options, credentials: "omit" }).catch(lost);
   if (!response.ok) {
     const code = response.status === 403 ? (await readJsonError(response)).code : null;
     throw Object.assign(new Error(String(response.status)), { status: response.status, code });
   }
-  return response;
+  return new Response(await response.arrayBuffer().catch(lost), response);
 }
+
+/** Why a picture, a sound or a video broke: its element gives no reason, and only one read from an address needs a connection. */
+export const mediaFailure = (content: Content) => (typeof content === "string" && !navigator.onLine ? "offline" : "failed");
+type MediaFailure = ReturnType<typeof mediaFailure>;
 
 export function useAddress(content: Content): string | null {
   const [url, setUrl] = useState<string | null>(typeof content === "string" ? content : null);
@@ -77,7 +83,7 @@ async function peaksOf(blob: Blob): Promise<Float32Array> {
 
 export function AudioPreview({ content }: { content: Content }) {
   const src = useAddress(content), player = useRef<HTMLAudioElement>(null), wave = useRef<HTMLCanvasElement>(null);
-  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0), [failed, setFailed] = useState(false);
+  const [peaks, setPeaks] = useState<Float32Array | null>(null), [played, setPlayed] = useState(0), [failure, setFailure] = useState<MediaFailure | null>(null);
   useEffect(() => {
     setPeaks(null);
     if (typeof content === "string") return;
@@ -99,17 +105,17 @@ export function AudioPreview({ content }: { content: Content }) {
   }, [peaks, played]);
   const seek = (e: MouseEvent) => { const a = player.current!; if (Number.isFinite(a.duration)) a.currentTime = (e.offsetX / (e.currentTarget as HTMLCanvasElement).clientWidth) * a.duration; };
   const progress = () => { const a = player.current!; setPlayed(a.duration ? a.currentTime / a.duration : 0); };
-  if (failed) return <PreviewStatus state="failed" />;
+  if (failure) return <PreviewStatus state={failure} />;
   return (
     <div class="desk-audio">
       {peaks ? <canvas class="desk-wave" ref={wave} aria-hidden="true" onClick={seek} /> : null}
-      {src ? <audio ref={player} controls preload="metadata" src={src} onError={() => setFailed(true)} onTimeUpdate={progress} onSeeked={progress} /> : null}
+      {src ? <audio ref={player} controls preload="metadata" src={src} onError={() => setFailure(mediaFailure(content))} onTimeUpdate={progress} onSeeked={progress} /> : null}
     </div>
   );
 }
 
 export function VideoPreview({ content }: { content: Content }) {
-  const src = useAddress(content), [failed, setFailed] = useState(false);
-  if (failed) return <PreviewStatus state="failed" />;
-  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} onError={() => setFailed(true)} /> : null;
+  const src = useAddress(content), [failure, setFailure] = useState<MediaFailure | null>(null);
+  if (failure) return <PreviewStatus state={failure} />;
+  return src ? <video class="desk-video" controls playsinline preload="metadata" src={src} onError={() => setFailure(mediaFailure(content))} /> : null;
 }
