@@ -282,6 +282,14 @@ impl CallError {
             Self::Address(_) => false,
         }
     }
+
+    /// How the core refuses a file sent to the wrong side of its threshold: 413 `large_file` or 422 `small_file`.
+    pub fn refused_size(&self) -> bool {
+        matches!(
+            self,
+            Self::Status(StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNPROCESSABLE_ENTITY)
+        )
+    }
 }
 
 pub enum Large {
@@ -815,7 +823,7 @@ impl Core {
     }
 
     /// Read before each upload, since the core can come back with another setting while a run works.
-    async fn threshold(&self) -> Result<Threshold, CallError> {
+    pub async fn threshold(&self) -> Result<Threshold, CallError> {
         let url = Url::parse(&format!("{}/large-files", self.base))?;
         match check_status(self.req(Method::GET, url), false).await {
             Err(CallError::Status(StatusCode::NOT_FOUND)) => Ok(Threshold::DEFAULT),
@@ -828,8 +836,9 @@ impl Core {
         held: Held,
         name: &str,
         path: &Path,
+        threshold: Threshold,
     ) -> Result<Large, LargeError> {
-        if tokio::fs::metadata(path).await?.len() <= self.threshold().await?.bytes() {
+        if tokio::fs::metadata(path).await?.len() <= threshold.bytes() {
             return Ok(Large::ByCore);
         }
         let (sha256, size) = hash_file(path).await?;

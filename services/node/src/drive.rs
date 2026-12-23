@@ -23,6 +23,7 @@ use lina_core::goals::contract::node_tools::{
 };
 use lina_core::goals::contract::recovery::{Cause as Failure, classify};
 use lina_core::goals::contract::run_result::{Outcome, RunResult};
+use lina_core::large_files::Threshold;
 use lina_core::permissions::redact::Exact;
 use regex::{Captures, Regex};
 use rustix::process::{self, Pid, Signal};
@@ -592,16 +593,36 @@ where
     }
 }
 
+async fn hand_in(
+    core: &Core,
+    held: Held,
+    name: &str,
+    path: &Path,
+    threshold: Threshold,
+) -> Result<(), LargeError> {
+    if let Large::ByCore = core.upload_large(held, name, path, threshold).await? {
+        let bytes = tokio::fs::read(path).await?;
+        core.upload(held, name, bytes).await?;
+    }
+    Ok(())
+}
+
 async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path) -> bool {
     retry_note(
         &folder.log,
         name,
         || async {
-            if let Large::ByCore = core.upload_large(held, name, path).await? {
-                let bytes = tokio::fs::read(path).await?;
-                core.upload(held, name, bytes).await?;
+            let threshold = core.threshold().await?;
+            let refusal = match hand_in(core, held, name, path, threshold).await {
+                Err(LargeError::Core(e)) if e.refused_size() => e,
+                done => return done,
+            };
+            // The core can have restarted with another threshold since the read.
+            let now = core.threshold().await?;
+            if now == threshold {
+                return Err(refusal.into());
             }
-            Ok::<_, LargeError>(())
+            hand_in(core, held, name, path, now).await
         },
         |e| matches!(e, LargeError::Core(c) if c.away()),
     )
@@ -2313,6 +2334,11 @@ fn mac_account_env(
 #[cfg(test)]
 #[rustfmt::skip]
 mod tests {
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{Method, StatusCode, Uri};
+    use axum::response::{IntoResponse as _, Response};
+    use axum::{Json, Router};
     use uuid::Uuid;
 
     use super::*;
@@ -2392,73 +2418,129 @@ esac
         assert!(!root.join("created").exists());
     }
 
-    #[tokio::test]
-    async fn each_try_to_hand_in_a_file_reads_the_cores_threshold_again() {
-        use axum::body::Body;
-        use axum::extract::State;
-        use axum::http::{Method, StatusCode, Uri};
-        use axum::response::{IntoResponse as _, Response};
-        use axum::{Json, Router};
+    const MIB: u64 = 1024 * 1024;
+    const READ: &str = "GET large-files";
+    const WHOLE: &str = "PUT artifacts";
+    const STORED: &str = "POST large-artifacts";
 
-        /// What the core answers, in order, and what it was asked.
+    fn threshold(bytes: u64) -> Response {
+        Json(json!({"pointer_threshold": bytes})).into_response()
+    }
+
+    /// Hands in a file of `size` bytes to a core that gives `answers` in order: whether it was taken, and what the
+    /// core was asked.
+    async fn handed_in(size: u64, answers: Vec<Response>) -> (bool, Vec<String>) {
         type Script = Arc<Mutex<(Vec<Response>, Vec<String>)>>;
-        const MIB: u64 = 1024 * 1024;
-        let threshold = |bytes: u64| Json(json!({"pointer_threshold": bytes})).into_response();
-        let status = |status: StatusCode| status.into_response();
         let temp = TempDir::new("threshold");
         let folder = Folder::open(temp.path(), Uuid::new_v4()).unwrap();
         let held = Held {
             run: Uuid::new_v4(),
             claim: Uuid::new_v4(),
         };
-        let (read, whole, stored) = ("GET large-files", "PUT artifacts", "POST large-artifacts");
+        let path = temp.path().join("film.bin");
+        File::create(&path).unwrap().set_len(size).unwrap();
+        let script = Script::new(Mutex::new((answers, Vec::new())));
+        let router = Router::new()
+            .fallback(async |State(script): State<Script>, method: Method, uri: Uri, body: Body| {
+                // Read to its end, so the sender never sees a reset instead of the answer.
+                axum::body::to_bytes(body, usize::MAX).await.unwrap();
+                let mut script = script.lock().unwrap();
+                let kind = uri.path().split('/').find(|p| {
+                    matches!(*p, "large-files" | "artifacts" | "large-artifacts")
+                });
+                script.1.push(format!("{method} {}", kind.unwrap()));
+                script.0.remove(0)
+            })
+            .with_state(Arc::clone(&script));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let core = Core::new(&address, "test".into()).unwrap();
+        let sent = send(&core, held, &folder, "film.bin", &path);
+        let taken = time::timeout(Duration::from_secs(60), sent).await.unwrap();
+        server.abort();
+        let asked = script.lock().unwrap().1.clone();
+        (taken, asked)
+    }
+
+    #[tokio::test]
+    async fn each_try_to_hand_in_a_file_reads_the_cores_threshold_again() {
         for (size, answers, asked) in [
             // A core from before the setting has no such route and splits at 8 MiB.
             (
                 8 * MIB,
-                vec![status(StatusCode::NOT_FOUND), status(StatusCode::NO_CONTENT)],
-                vec![read, whole],
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, WHOLE],
             ),
             (
                 8 * MIB + 1,
-                vec![status(StatusCode::NOT_FOUND), status(StatusCode::NO_CONTENT)],
-                vec![read, stored],
+                vec![StatusCode::NOT_FOUND.into_response(), StatusCode::NO_CONTENT.into_response()],
+                vec![READ, STORED],
             ),
             // The core went away before it took the file, and came back with a lower setting.
             (
                 2 * MIB,
                 vec![
                     threshold(2 * MIB),
-                    status(StatusCode::SERVICE_UNAVAILABLE),
+                    StatusCode::SERVICE_UNAVAILABLE.into_response(),
                     threshold(MIB),
-                    status(StatusCode::NO_CONTENT),
+                    StatusCode::NO_CONTENT.into_response(),
                 ],
-                vec![read, whole, read, stored],
+                vec![READ, WHOLE, READ, STORED],
             ),
         ] {
-            let path = temp.path().join("film.bin");
-            File::create(&path).unwrap().set_len(size).unwrap();
-            let script = Script::new(Mutex::new((answers, Vec::new())));
-            let router = Router::new()
-                .fallback(async |State(script): State<Script>, method: Method, uri: Uri, body: Body| {
-                    // Read to its end, so the sender never sees a reset instead of the answer.
-                    axum::body::to_bytes(body, usize::MAX).await.unwrap();
-                    let mut script = script.lock().unwrap();
-                    let kind = uri.path().split('/').find(|p| {
-                        matches!(*p, "large-files" | "artifacts" | "large-artifacts")
-                    });
-                    script.1.push(format!("{method} {}", kind.unwrap()));
-                    script.0.remove(0)
-                })
-                .with_state(Arc::clone(&script));
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let address = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move { axum::serve(listener, router).await });
-            let core = Core::new(&address, "test".into()).unwrap();
-            assert!(send(&core, held, &folder, "film.bin", &path).await, "{size}");
-            assert_eq!(script.lock().unwrap().1, asked, "{size}");
-            server.abort();
+            let (taken, seen) = handed_in(size, answers).await;
+            assert!(taken, "{size}");
+            assert_eq!(seen, asked, "{size}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_lowered_goes_to_the_store() {
+        let answers = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_after_the_threshold_was_raised_goes_to_the_core() {
+        let answers = vec![
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+            threshold(2 * MIB),
+            StatusCode::NO_CONTENT.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, answers).await;
+        assert_eq!(asked, [READ, STORED, READ, WHOLE]);
+        assert!(taken);
+    }
+
+    #[tokio::test]
+    async fn a_file_refused_at_the_same_threshold_or_twice_stays_refused() {
+        let unchanged = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(2 * MIB),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, unchanged).await;
+        assert_eq!(asked, [READ, WHOLE, READ]);
+        assert!(!taken);
+
+        let twice = vec![
+            threshold(2 * MIB),
+            StatusCode::PAYLOAD_TOO_LARGE.into_response(),
+            threshold(MIB),
+            StatusCode::UNPROCESSABLE_ENTITY.into_response(),
+        ];
+        let (taken, asked) = handed_in(2 * MIB, twice).await;
+        assert_eq!(asked, [READ, WHOLE, READ, STORED]);
+        assert!(!taken);
     }
 
     // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
