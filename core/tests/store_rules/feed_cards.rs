@@ -422,7 +422,7 @@ async fn a_split_and_a_join_correct_a_grouping_and_lose_no_report() {
         new.contributors.clone() => ["beta"];
         &new.title => "항구의 밤이 돌아온다";
         new.state => preferences::TargetState::default();
-        rest.linked.iter().map(|l| l.card.clone()).collect::<Vec<_>>() => [split.card.clone()];
+        rest.linked.iter().map(|l| &l.card).collect::<Vec<_>>() => [&split.card];
         count_of(&w.o, "SELECT count(*) FROM memory.feed_contributions WHERE withdrawn_at IS NULL", &[]).await => 4;
     }
 
