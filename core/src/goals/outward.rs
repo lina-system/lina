@@ -318,8 +318,8 @@ pub(super) async fn hold(
             material: row.get(4),
             options: &options,
         };
-        // The person is asked again, so the card's notification goes out again too.
-        revise_with_outgoing(tx, todo, revision, true, false).await?;
+        // A card that comes back is told of again. The person is looking at an open one: they just answered it.
+        revise_with_outgoing(tx, todo, revision, !open, false).await?;
         // A card that still named the withdrawn decision could never be approved.
         if decision_withdrawn {
             let kind = approval["code"].as_str().unwrap_or_default().to_owned();
