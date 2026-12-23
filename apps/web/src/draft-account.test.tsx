@@ -171,6 +171,20 @@ test("a copy is dropped once another token was stored, and a page of the first p
   expect(localStorage.getItem(key)).toBeNull();
 });
 
+test("lists the first person's page stores in the middle of another sign-in are not the next person's", () => {
+  writeToken("token-a");
+  const source = silent(), copy = storedCopy(source)!, set = Storage.prototype.setItem;
+  source.signInAs("token-a");
+  const between = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    set.call(this, key, value);
+    if (key === SIGN_IN_KEY) copy.save(snapshot());
+  });
+  writeToken("token-b");
+  between.mockRestore();
+  expect(localStorage.getItem(TOKEN_KEY)).toBe("token-b");
+  expect(storedCopy(silent())!.load()).toBeNull();
+});
+
 test("words kept while another window is still signing in stay the first person's", async () => {
   await open();
   localStorage.setItem(SIGN_IN_KEY, "of-the-second-person");
