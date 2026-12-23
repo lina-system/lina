@@ -277,7 +277,7 @@ async fn ended_after_eviction(
 async fn an_evicted_code_run_starts_again_on_the_same_node_and_keeps_its_work() {
     let (broken_off, open) = held(Reply::Stream(vec!["Late.".into()], Some(usage(1, 1))));
     let steps = vec![
-        committed("one", "1"),
+        command("one", "echo one-output; printf 1 >> items"),
         broken_off,
         committed("two", "2"),
         command("report", WRITE_REPORT),
