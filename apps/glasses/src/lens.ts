@@ -1,10 +1,10 @@
 import { CreateStartUpPageContainer, ListContainerProperty, ListItemContainerProperty, OsEventTypeList, RebuildPageContainer, TextContainerProperty, type EvenHubEvent, type StartUpPageCreateResult } from "@evenrealities/even_hub_sdk";
-import type { AgentList, AgentTalkHistory, Item, Items, SettingsView } from "../../client/src/api/client";
+import { FINAL_TODOS, type AgentList, type AgentTalkHistory, type Items, type SettingsView } from "../../client/src/api/client";
 import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
 import { W } from "../../client/src/words";
-import { cardIds, conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
+import { conversationOf, cut, optionLabel, ROW_HEIGHT, rowsOf, windowText, type Conversation } from "./conversation";
 
 export interface LensBridge {
   createStartUpPageContainer(container: CreateStartUpPageContainer): Promise<StartUpPageCreateResult>;
@@ -39,16 +39,14 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
   return { type: OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
-interface Kept { agents: AgentList | null; items: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
+interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
 /** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it. */
 interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; }
 export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
-  private kept: Kept = { agents: null, items: null, history: null, settings: null };
-  /** The cards the item list leaves out, since it holds no ended item: each is read by its id, and again only when the stream names it. */
-  private ended = new Map<string, { readonly item: Item | null; stale: boolean }>();
+  private kept: Kept = { agents: null, items: null, ended: null, history: null, settings: null };
   private me = W.me; private loads = 0;
   /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
   private sent: Sent | null = null;
@@ -77,28 +75,16 @@ export class Lens {
     if (!id) return this.set({ conversation: null, status: W.lensNoAgent });
     const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
-    const listed = new Set(items.items.map((item) => item.id));
-    const cards = await Promise.all(cardIds(history).filter((card) => !listed.has(card)).map((card) => this.card(card, newest)));
-    if (cards.includes(undefined) || !newest()) return;
-    const conversation = conversationOf(history, [...items.items, ...cards.filter((item) => item?.kind === "todo")]), sent = this.sent;
+    // Read as a list, since a read by id counts as the person's view of the item and drops its notice, and after the
+    // open items, so that a to-do that ends in between is in one of the two (lina#1683).
+    const ended = await this.read(this.source.read("items", FINAL_TODOS), "ended", newest);
+    if (!newest()) return;
+    const conversation = conversationOf(history, [...((ended ?? this.kept.ended)?.items ?? []), ...items.items]), sent = this.sent;
     if (sent && !sent.out) sent.read = true;
     if (sent && sent.id !== conversation.question?.id) sent.status = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
-    this.set({ conversation, status: sent?.status ?? null, ...(asked ? { options: true } : {}) });
-  }
-
-  /** One item by its id, null when the core has none, undefined when it could not be read. */
-  private async card(id: string, newest: () => boolean): Promise<Item | null | undefined> {
-    const held = this.ended.get(id);
-    if (held && !held.stale) return held.item;
-    const result = await this.source.read("item", id);
-    if (result.kind === "failed" || (result.kind === "unchanged" && !held)) {
-      if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : W.offline });
-      return undefined;
-    }
-    const item = result.kind === "data" ? result.data : result.kind === "unchanged" ? held!.item : null;
-    this.ended.set(id, { item, stale: !newest() || (item !== null && item.state !== "done" && item.state !== "dropped") });
-    return item;
+    // Without the ended to-dos the rest is still shown, under the reason the failed read left.
+    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { options: true } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
@@ -116,8 +102,6 @@ export class Lens {
     this.source.changes(this.cursor, {
       message: (m) => {
         this.attempt = 0; const fresh = first || "resync" in m; first = false; this.cursor = m.cursor;
-        const named = "events" in m ? new Set(m.events.map((e) => e.id)) : null;
-        for (const [id, card] of this.ended) if (!named || named.has(id)) card.stale = true;
         if (fresh || ("events" in m && m.events.some((e) => e.source === "talk" || e.source === "goals"))) void this.load();
       },
       closed: (refused) => { if (refused) return this.set({ status: W.lensTokenRefused }); this.host.setTimeout(() => this.connect(), backoffMs(this.attempt++, this.host.random)); },

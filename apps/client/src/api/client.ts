@@ -79,6 +79,7 @@ export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`, PUSH_SUBSCRIPTIONS_PATH =
 const itemAction = (id: string, action: string) => `${ITEMS_PATH}/${encodeURIComponent(id)}/${action}`;
 export const finalItems = (limit: number = FINAL_LIMIT) => `final:${limit}`, conversationItems = (id: string) => `conversation:${id}`;
 const AGENT_FINAL = "final:agent:";
+export const FINAL_TODOS = "final:todo";
 export const agentFinalItems = (agent: string) => AGENT_FINAL + agent;
 export const agentFinalOf = (id: string) => id.startsWith(AGENT_FINAL) ? id.slice(AGENT_FINAL.length) : null;
 export const automationPath = (agent: string, id: string, action: AutomationAction) => `${BOARD_BASE}/agents/${encodeURIComponent(agent)}/automations/${encodeURIComponent(id)}/${action}`;
@@ -125,6 +126,7 @@ export function routePath(name: RouteName, id?: string): string {
     if (id === undefined) return ITEMS_PATH;
     const scoped = agentFinalOf(id);
     if (scoped) return `${ITEMS_PATH}?agent=${encodeURIComponent(scoped)}&final=true&kind=goal&limit=${FINAL_LIMIT}`;
+    if (id === FINAL_TODOS) return `${ITEMS_PATH}?final=true&kind=todo&limit=${FINAL_LIMIT}`;
     const [filter, value] = id.split(":");
     return filter === "conversation" ? `${ITEMS_PATH}?conversation=${encodeURIComponent(value)}`
       : filter === "final" ? `${ITEMS_PATH}?final=true&limit=${encodeURIComponent(value ?? String(FINAL_LIMIT))}` : ITEMS_PATH;

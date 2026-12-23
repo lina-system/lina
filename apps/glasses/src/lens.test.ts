@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory, ChangeMessage, Item, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
 import { approvalOf } from "../../web/src/fixtures/approvals";
-import { makeTodo } from "../../web/src/test/helpers";
+import { makeGoal, makeTodo } from "../../web/src/test/helpers";
 import { coreSource } from "./core";
 import { Lens, type LensBridge } from "./lens";
 
@@ -18,9 +18,10 @@ const data = <T,>(value: T): ReadResult<T> => ({ kind: "data", data: value, at: 
 function core(items: ReadResult<Items>[], histories: ReadResult<AgentTalkHistory>[]) {
   const streams: ChangeHandlers[] = [];
   const source = {
-    read: async (name: string) => {
+    read: async (name: string, id?: string) => {
       if (name === "agents") return data(AGENTS);
       if (name === "settings") return { kind: "unchanged", at: 0 };
+      if (id) return data(ITEMS);
       return items.shift() ?? { kind: "unchanged", at: 0 };
     },
     agentTalkHistory: async () => histories.shift() ?? failed,
@@ -210,15 +211,17 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
   const approval = (id: string, text: string, state: "waiting" | "done", answer: string | null = null) =>
     makeTodo({ id, title: RULE, state, on_person: state === "waiting", todo: { approval: wordsOf(text), options: ["approve", "reject"], answer } });
 
-  /** A core as it serves items: the list leaves out the ended ones, and each is still read by its id. */
-  async function open(items: Item[], messages: Message[]) {
-    const streams: ChangeHandlers[] = [], reads: string[] = [];
+  /** A core as it serves items: one list of the open ones, one of the ended to-dos, and a read by id that counts as the person's view of the item. */
+  async function open(items: Item[], messages: Message[], endedFails = false) {
+    const streams: ChangeHandlers[] = [], viewed: string[] = [];
     const source = {
       read: async (name: string, id?: string) => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         if (name === "agents") return data(AGENTS);
-        if (name === "items") return data({ items: items.filter((item) => item.state !== "done") });
-        reads.push(id!);
+        if (name === "items" && id === undefined) return data({ items: items.filter((item) => item.state !== "done") });
+        if (name === "item") viewed.push(id!);
+        if (endedFails) return failed;
+        if (name === "items") return data({ items: items.filter((item) => item.state === "done" && item.kind === "todo") });
         const item = items.find((each) => each.id === id);
         return item ? data(item) : { kind: "missing", at: 0 };
       },
@@ -228,7 +231,7 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
     const view = glasses(source);
     view.lens.start();
     await settle();
-    return { ...view, streams, reads };
+    return { ...view, streams, viewed };
   }
 
   test("a withdrawn approval keeps its own words and place while a later one of its rule waits", async () => {
@@ -246,36 +249,82 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
     expect(drawn.at(-1)).toBe("Do it\nOpen folder A\n승인");
   });
 
-  test("is read once, and again when the stream names it; one the core does not know blocks nothing", async () => {
-    const day = (answer: string) => makeTodo({ id: "day", title: "Which day?", state: "done", on_person: false, todo: { options: ["Monday", "Friday"], answer } });
+  const day = (answer: string) => makeTodo({ id: "day", title: "Which day?", state: "done", on_person: false, todo: { options: ["Monday", "Friday"], answer } });
+
+  test("shows the answer the core holds now; one the core does not know blocks nothing", async () => {
     const items: Item[] = [day("Monday")];
-    const { drawn, streams, reads } = await open(items, [card("day"), card("gone"), said("m1", "Noted.")]);
+    const { drawn, streams } = await open(items, [card("day"), card("gone"), said("m1", "Noted.")]);
     expect(drawn.at(-1)).toBe("Which day?\nMonday\n\nNoted.");
-    streams[0].message(batch("c1"));
-    await settle();
-    expect(reads).toEqual(["day", "gone"]);
     items[0] = day("Friday");
-    streams[0].message({ cursor: "c2", events: [{ source: "goals", kind: "todo", id: "day", at: null }] });
+    streams[0].message({ cursor: "c1", events: [{ source: "goals", kind: "todo", id: "day", at: null }] });
     await settle();
     expect(drawn.at(-1)).toBe("Which day?\nFriday\n\nNoted.");
-    expect(reads).toEqual(["day", "gone", "day"]);
+  });
+
+  test("counts as viewed by nobody, so an ended goal keeps the notice of its end", async () => {
+    const goal = makeGoal({ id: "goal", title: "Build a shelf", state: "done" });
+    const { drawn, viewed } = await open([goal, day("Monday")], [card("goal"), card("day")]);
+    expect(drawn.at(-1)).toBe("Which day?\nMonday");
+    expect(viewed).toEqual([]);
+  });
+
+  test("costs only its own line while the ended to-dos cannot be read", async () => {
+    const { drawn } = await open([day("Monday")], [card("day"), said("m1", "Newest words.")], true);
+    expect(drawn.at(-1)).toBe("연결 끊김\n\nNewest words.");
+  });
+
+  test("a 304 that arrives late does not put the answer before a correction back", async () => {
+    let answer = "Monday", tag = '"1"', hold = false;
+    const held: (() => void)[] = [], streams: ChangeHandlers[] = [];
+    const reply = (json: unknown, status = 200, etag?: string) => new Response(status === 304 ? null : JSON.stringify(json), { status, headers: etag ? { ETag: etag } : {} });
+    const hub = (async (input: URL, init?: RequestInit) => {
+      const { pathname, searchParams } = input;
+      if (pathname.endsWith("/agents")) return reply(AGENTS);
+      if (pathname.endsWith("/settings")) return reply({});
+      if (pathname.endsWith("/talk")) return reply({ ...HISTORY, messages: [card("day")] });
+      const one = pathname.endsWith("/goals/items/day");
+      if (!one && !(searchParams.get("final") === "true" && searchParams.get("kind") === "todo")) return reply({ items: [] });
+      if (new Headers(init?.headers).get("If-None-Match") !== tag) return reply(one ? day(answer) : { items: [day(answer)] }, 200, tag);
+      if (hold) await new Promise<void>((settled) => held.push(settled));
+      return reply(null, 304);
+    }) as unknown as typeof fetch;
+    const source = Object.assign(coreSource("https://core.test", hub), { changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }) });
+    const { lens, drawn } = glasses(source);
+    const changed = async (cursor: string, id: string) => {
+      streams[0].message({ cursor, events: [{ source: "goals", kind: "todo", id, at: null }] });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    hold = true;
+    await changed("c1", "day");
+    expect(held).toHaveLength(1);
+    hold = false;
+    [answer, tag] = ["Friday", '"2"'];
+    await changed("c2", "day");
+    expect(drawn.at(-1)).toBe("Which day?\nFriday");
+    held[0]();
+    await settle();
+    await changed("c3", "another");
+    expect(drawn.at(-1)).toBe("Which day?\nFriday");
   });
 });
 
 describe("an answer whose acknowledgement is lost (lina#1683)", () => {
   type Core = { answer: string | null; reachable: boolean; held?: Promise<void> };
 
-  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists no ended item and still reads it by its id. */
+  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists the question among the open items or among the ended to-dos. */
   function lossy(write: (core: Core, option: string) => unknown) {
     const core: Core = { answer: null, reachable: true }, sent: string[] = [], streams: ChangeHandlers[] = [];
     const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { options: ["화요일", "목요일"], answer: core.answer } });
     const source = {
-      read: async (name: string) => {
+      read: async (name: string, id?: string) => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         if (name === "agents") return data(AGENTS);
         await core.held;
         if (!core.reachable) return failed;
-        return data(name === "item" ? item() : { items: core.answer === null ? [item()] : [] });
+        if (name === "item") return data(item());
+        return data({ items: (id === undefined) === (core.answer === null) ? [item()] : [] });
       },
       agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] }),
       answer: async (_id: string, body: { option: string }) => (sent.push(body.option), write(core, body.option)),
@@ -383,7 +432,7 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
       if (init?.method === "POST") return writes.push(JSON.parse(String(init.body)).option), new Promise((_, reject) => (lose = () => reject(new Error("lost"))));
       if (pathname.endsWith("/agents")) return reply(AGENTS);
       if (pathname.endsWith("/settings")) return reply({});
-      if (pathname.endsWith("/goals/items/q1")) return reply(item("화요일"));
+      if (input.searchParams.has("final")) return reply({ items: writes.length ? [item("화요일")] : [] });
       if (!pathname.endsWith("/goals/items")) return historyFails ? reply({}, 500) : reply({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] });
       if (hold) return new Promise((settle) => held.push({ tag: new Headers(init?.headers).get("If-None-Match"), settle }));
       return writes.length ? reply({ items: [] }, 200, '"2"') : reply({ items: [item(null)] });
