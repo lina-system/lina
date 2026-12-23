@@ -17,6 +17,7 @@ import { DeskSearch } from "./desk-search";
 import "./desk.css";
 
 const pinsKey = "lina-app:desk-pins";
+const readPins = (): string[] => { const saved = readJson<unknown>("local", pinsKey, []); return Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []; };
 /** One step of the way to a folder; the group a folder stands in has no key. */
 type Step = { readonly key?: string; readonly name: string };
 type Toggle = (key: string, trail: readonly Step[]) => void;
@@ -132,7 +133,13 @@ function useListPlace(beside: boolean, ready: boolean) {
 }
 
 export function DeskScreen() {
-  const [pins, setPins] = useState(() => readJson<string[]>("local", pinsKey, []));
+  const [pins, setPins] = useState(readPins);
+  // Another window may pin or unpin meanwhile; without its change the next press here would undo it.
+  useEffect(() => {
+    const follow = (e: StorageEvent) => { if (e.key === pinsKey || e.key === null) setPins(readPins()); };
+    window.addEventListener("storage", follow);
+    return () => window.removeEventListener("storage", follow);
+  }, []);
   const [filters, setFilters] = useState(false), [type, setType] = useState(""), [author, setAuthor] = useState("");
   const filterCount = [type, author].filter(Boolean).length;
   const pin = (key: string) => {
