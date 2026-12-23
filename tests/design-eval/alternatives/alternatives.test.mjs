@@ -105,6 +105,8 @@ test('two different pictures can end a request for inspiration, and each has to 
   writeFileSync(join(dir, 'artifacts/other/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   const report = await checkStudy(file);
   assert.deepEqual([report.ends, report.missing], ['labelled studies', []]);
+  const twice = await check(comparing([picture('still'), { ...picture('still'), id: 'again' }]));
+  assert.deepEqual([twice.alternatives[1].sameAs, twice.ends], ['still', 'not finished']);
   await assert.rejects(check(comparing([{ ...picture('still'), picture: undefined }])), /"still" has no artifact.mjs, and names no picture/);
 });
 
@@ -118,7 +120,11 @@ test('an open question needs two approaches, and a picture is none for a result'
 test('a study that could not be compared or attributed is refused', async () => {
   const [first, second] = shipped.interaction.instead;
   await assert.rejects(check({ interaction: { ...shipped.interaction, instead: [first, { ...second, t: 550 }] } }), /same moments/);
+  await assert.rejects(check({ interaction: { ...shipped.interaction, becomes: undefined } }), /"higher" or "lower"/);
   await assert.rejects(check({ choice: { ...shipped.choice, words: '' } }), /exact words/);
+  const tried = { choice: { ...shipped.choice, by: 'Ash Merrow' } };
+  await assert.rejects(check(tried), /"Ash Merrow" chose, but gave no instruction/);
+  assert.equal((await check({ ...tried, triedBy: ['Ash Merrow'] })).ends, 'usable result');
   await assert.rejects(check({ recommendation: undefined, choice: { ...shipped.choice, by: 'agent' } }), /"agent" chose, but gave no instruction/);
 });
 
@@ -171,6 +177,38 @@ export function create({ labels }) {
   const recording = tryOut(record, shipped.interaction, dir);
   assert.deepEqual(recording.answers.paths.asPlayed, asPlayed);
   assert.deepEqual([recording.answers.reason, recording.works], ['missing-observation', false]);
+});
+
+test('a recording that stands still or jumps back on another input does not answer the hand', () => {
+  const { asPlayed } = attempt('follow').answers.paths;
+  for (const otherwise of ['', 'else state.open = 0;']) {
+    const dir = mkdtempSync(join(temp, 'click-through-'));
+    writeFileSync(join(dir, 'artifact.mjs'), `const HAND = ${JSON.stringify(shipped.action.events.map(({ dy }) => dy ?? 0))};
+const OPEN = ${JSON.stringify(asPlayed.slice(1))};
+export function create({ labels }) {
+  const state = { open: 0, labels };
+  let i = 0;
+  return { send({ dy = 0 }) { if (dy === HAND[i]) { state.open = OPEN[i]; i += 1; } ${otherwise} }, observe: () => state };
+}
+`);
+    const recording = tryOut(record, shipped.interaction, dir);
+    assert.deepEqual(recording.answers.paths.asPlayed, asPlayed);
+    assert.deepEqual([recording.answers.reason, recording.works], ['does-not-follow', false], otherwise);
+  }
+  assert.equal(tryOut(record, { ...shipped.interaction, becomes: 'lower' }, artifact('follow')).answers.reason, 'does-not-follow');
+});
+
+test('an approach that does not load or shows nothing is no labelled study', async () => {
+  for (const source of ['export function create() {', 'export const create = () => ({ send() {}, observe: () => ({}) });']) {
+    const { file, dir } = studyWith(comparing(['a', 'b'].map((id) => ({ id, approach: id, dir: `artifacts/${id}` }))));
+    for (const id of ['a', 'b']) {
+      mkdirSync(join(dir, 'artifacts', id));
+      writeFileSync(join(dir, 'artifacts', id, 'artifact.mjs'), source);
+    }
+    const { ends, missing } = await checkStudy(file);
+    assert.equal(ends, 'not finished');
+    assert.match(missing.join('; '), /"a" could not be compared: .+; "b" could not be compared: ./);
+  }
 });
 
 test('an artifact that moves by chance does not pass as answering the hand', () => {
@@ -261,7 +299,7 @@ test('what one artifact does to its input or its starting data reaches no other 
     create: (start) => {
       start.labels.pop();
       const state = { open: 0, labels: start.labels };
-      return { send(event) { event.dy *= 0.5; state.open += event.dy || 0; }, observe: () => state };
+      return { send(event) { assert.equal('mark' in event, false); event.dy *= 0.5; state.open += event.dy || 0; }, observe: () => state };
     },
   };
   const alone = session([{ id: 'follow', ...follow }], START);
@@ -283,6 +321,8 @@ test('a trial does not write through a linked control file', () => {
   rmSync(join(dir, 'controls.json'));
   symlinkSync('../shared.json', join(dir, 'controls.json'));
   const before = readFileSync(shared, 'utf8');
+  symlinkSync(dir, join(dir, '..', 'by-link'));
+  assert.equal(tryOut(record, shipped.interaction, join(dir, '..', 'by-link'), { notch: 80 }).answers.verdict, 'met');
   tryOut(record, shipped.interaction, dir, { notch: 80 });
   keep(dir, { notch: 80 }, join(dir, '..', 'kept'));
   assert.equal(readFileSync(shared, 'utf8'), before);

@@ -39,7 +39,7 @@
       {"t":1900,"type":"up"}
     ]
   },
-  "interaction": {"watch":"open","turn":"turn","instead":[{"t":400,"type":"move","dy":30},{"t":500,"type":"move","dy":30}]},
+  "interaction": {"watch":"open","turn":"turn","becomes":"higher","instead":[{"t":400,"type":"move","dy":40},{"t":500,"type":"move","dy":40}]},
   "original": "artifacts/toggle",
   "alternatives": [
     {"id":"follow","approach":"The drawer is wherever the hand has pulled it.","dir":"artifacts/follow"},

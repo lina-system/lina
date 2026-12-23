@@ -1,5 +1,5 @@
 // Tries an artifact on a private copy: the constraints, and whether it answers the hand at all.
-import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
 import { judge, same } from '../correction/judge.mjs';
@@ -17,7 +17,7 @@ export function keep(dir, values, into) {
   }
   mkdirSync(into);
   try {
-    cpSync(dir, into, { recursive: true });
+    cpSync(realpathSync(dir), into, { recursive: true });
     // A copied link would write through to the original, and the `dereference` of cpSync leaves nested links alone.
     for (const entry of readdirSync(into, { recursive: true, withFileTypes: true })) {
       if (!entry.isSymbolicLink()) continue;
@@ -46,9 +46,10 @@ export function onCopy(dir, values, use) {
 
 /**
  * Plays the action up to `turn`, then something else at the same moments. A picture or a recording shows
- * the same thing both times, however well it matches the action it was made for.
+ * the same thing both times, however well it matches the action it was made for. A fake that stops or breaks off when
+ * the hand does something else differs too, so the watched value also has to go the way the new input pushes it.
  */
-function answersTheHand(dir, action, evidence, { watch, turn, instead }) {
+function answersTheHand(dir, action, evidence, { watch, turn, instead, becomes }) {
   const turnStep = evidence.steps.findIndex(({ mark }) => mark === turn);
   const other = capture(dir, { ...action, events: [...action.events.slice(0, turnStep), ...instead] });
   const shown = ({ steps }) => steps.map(({ state }) => state[watch]);
@@ -60,7 +61,9 @@ function answersTheHand(dir, action, evidence, { watch, turn, instead }) {
   if (error || [...paths.asPlayed, ...paths.instead].some((value) => value === undefined || value === null)) return { ...unmet('missing-observation'), detail: error };
   if (!same(capture(dir, action).steps, evidence.steps)) return unmet('not-repeatable');
   const after = (path) => path.slice(turnStep + 1, turnStep + 1 + instead.length);
-  return same(after(paths.asPlayed), after(paths.instead)) ? unmet('same-either-way') : { verdict: 'met', paths };
+  if (same(after(paths.asPlayed), after(paths.instead))) return unmet('same-either-way');
+  const [was, is] = [paths.instead[turnStep], paths.instead[turnStep + instead.length]];
+  return !same(was, is) && (becomes === 'higher') === (is > was) ? { verdict: 'met', paths } : unmet('does-not-follow');
 }
 
 /** One trial of one version against the record's conditions and the interaction check. */

@@ -21,7 +21,8 @@ export function session(artifacts, start) {
   const events = [];
   const runs = new Map(artifacts.map(({ id, create, controls }) => [id, { create, tuning: tuning(controls) }]));
 
-  function step(run, event) {
+  // Without the mark, as the shared runner sends it.
+  function step(run, { mark, ...event }) {
     // Its own copy: an artifact that changes the event must not change it for the others or for a replay.
     run.artifact.send(structuredClone(event));
     run.trace.push({ t: event.t, state: structuredClone(run.artifact.observe()) });

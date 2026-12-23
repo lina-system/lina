@@ -23,12 +23,15 @@ function validate(study) {
   need(interaction.instead.length > 0 && interaction.instead.every(({ t }, i) => t === action.events[turn + 1 + i]?.t),
     'the other input has to come at the same moments as the action');
 
+  need(['higher', 'lower'].includes(interaction.becomes), 'the interaction check has to say if the other input makes the watched value "higher" or "lower"');
+
   need(!(study.settled && study.choice), 'a direction is either settled beforehand or chosen after comparing');
   const picked = study.settled ?? study.choice;
   if (picked) {
     need(picked.by && picked.words, 'a choice needs the person and their exact words');
     need(picked.by !== recommendation?.by, 'a recommendation is not the person\'s choice');
-    need([study, ...(study.corrections ?? [])].some(({ by }) => by === picked.by), `"${picked.by}" chose, but gave no instruction here`);
+    need([study, ...(study.corrections ?? []), ...(study.triedBy ?? []).map((by) => ({ by }))].some(({ by }) => by === picked.by),
+      `"${picked.by}" chose, but gave no instruction here and is not in triedBy`);
   }
   const ids = alternatives.map(({ id }) => id);
   for (const named of [picked, recommendation, ...(study.experiments ?? []).map(({ on }) => ({ id: on })),
@@ -81,22 +84,28 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     return { works, values, problems: problems({ answers, conditions }), shown: answers.paths, error };
   };
   const answersOf = (key) => results.get(key).answers;
-  const alternatives = compared.map(({ id, approach }, i) => {
+  const bytes = ({ dir, picture }) => readFileSync(join(at(dir), picture));
+  const alternatives = compared.map((alternative, i) => {
+    const { id, approach, picture } = alternative;
     const result = summary(named('alternative', id));
     const { verdict, reason } = answersOf(named('alternative', id));
-    // The same movement for both inputs is the same approach in other colours. What does not move is not compared by movement.
+    // The same movement for both inputs is the same approach in other colours. A picture is compared by its file.
     const earlier = [{ id: 'original', key: 'original' }, ...compared.slice(0, i).map((other) => ({ id: other.id, key: named('alternative', other.id) }))];
-    const twin = reason === 'missing-observation' ? undefined : earlier.find(({ key }) => same(answersOf(key).paths, result.shown));
+    const twin = picture ? compared.slice(0, i).find((other) => other.picture && bytes(other).equals(bytes(alternative)))
+      : reason === 'missing-observation' ? undefined : earlier.find(({ key }) => same(answersOf(key).paths, result.shown));
     const answers = verdict === 'met';
     return {
-      id, approach, label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin?.id, ...result,
+      id, approach, showsNothing: !picture && reason === 'missing-observation', label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin?.id, ...result,
     };
   });
   const left = leftOut.map(({ id, claim, probe, reason }) => ({ id, claim, reason, check: feasibility(probe, probe && at(probe.dir)) }));
 
   const missing = [];
   if (!settled) {
-    for (const { id, sameAs } of alternatives) if (sameAs) missing.push(`"${id}" moves exactly like "${sameAs}", so it is not another approach`);
+    for (const { id, sameAs, showsNothing, error } of alternatives) {
+      if (sameAs) missing.push(`"${id}" shows the same as "${sameAs}" in this action: change the action so that they differ, or leave one out`);
+      if (showsNothing) missing.push(`"${id}" could not be compared: ${error ?? 'it did not show the watched value every time'}`);
+    }
     if (alternatives.filter(({ sameAs, label }) => !sameAs && (ask === 'inspiration' || label === 'working study')).length < 2) {
       missing.push('an open question needs at least two approaches to compare');
     }
