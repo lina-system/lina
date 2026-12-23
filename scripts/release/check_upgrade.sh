@@ -5,7 +5,7 @@
 # each folder holds one lina-server archive for this machine and its SHA256SUMS. It
 #   - installs the previous release with that release's own install.sh and says something to LINA;
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
-#     the running server are the previous release's, untouched;
+#     the running server are the previous release's, untouched, also when a run killed before it had stopped the server;
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
 #     second run of the command during the backup is refused;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
@@ -138,6 +138,26 @@ old "after a failed backup"
 diff "$tmp/programs" <(programs) || fail "a failed backup changed the programs"
 [[ -z $(ls "$root/backups") ]] || fail "a failed backup left a folder behind"
 expect "a failed backup stops the upgrade; programs, store and server are untouched"
+
+mkdir "$tmp/early"
+cat >"$tmp/early/mkdir" <<EOF
+#!/usr/bin/env bash
+if [[ \$* == *"$root/backups/"* ]]; then
+    kill -KILL \$PPID
+    exit 1
+fi
+exec $(command -v mkdir) "\$@"
+EOF
+chmod 755 "$tmp/early/mkdir"
+if PATH=$tmp/early:$PATH install_from "$candidate" >"$tmp/early.out" 2>&1; then
+    fail "the upgrade was not killed before its backup"
+fi
+[[ $(systemctl --user is-active lina-server) != active ]] || fail "the kill did not leave the server stopped"
+if PATH=$tmp/bin:$PATH install_from "$candidate" >"$tmp/failed-again.out" 2>&1; then
+    fail "the upgrade after the killed one went on without a backup"
+fi
+old "after a killed run and a failed backup"
+expect "a failed backup after a killed run starts the server that the killed run had stopped"
 
 # --- the upgrade -----------------------------------------------------------------------------------------------
 

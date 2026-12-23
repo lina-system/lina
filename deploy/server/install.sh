@@ -58,11 +58,17 @@ while (($#)); do
     esac
 done
 
+# Present from the moment an upgrade stops a running server until a release starts it again, so that the run after a
+# killed one knows that it was not the person who stopped it.
+was_running=$root/backups/.was-running
+
 work='' stage='' stopped=0 setting_up=0
 cleanup() {
     local status=$?
     # An upgrade that ends before the new release is in place gives the old one back as it was: running.
-    ((!stopped)) || systemctl --user start lina-server || true
+    if ((stopped)) && systemctl --user start lina-server; then
+        rm -f "$was_running"
+    fi
     [[ -z $stage ]] || rm -rf "$stage"
     [[ -z $work ]] || rm -rf "$work"
     if ((status && setting_up)) && [[ $step == set-up ]]; then
@@ -264,6 +270,7 @@ install -m 644 $root/lina-server.service $unit_dir/lina-server.service
 systemctl --user daemon-reload
 rm $unfinished
 systemctl --user start lina-server
+rm -f $was_running
 echo "restored: lina-server $installed with the store of $backup"
 EOF
     echo "backup: taken before the upgrade from $installed"
@@ -295,6 +302,8 @@ upgrade() {
     fi
     state=$(systemctl --user is-active lina-server || true)
     if [[ $state != inactive && $state != failed ]]; then
+        mkdir -p "$root/backups"
+        touch "$was_running"
         stopped=1
         systemctl --user stop lina-server
     fi
@@ -356,6 +365,7 @@ bootstrap() {
             echo "unpack: lina-server $version is already in $root"
             return 0
         fi
+        [[ ! -e $was_running ]] || stopped=1
         [[ -e $root/install.sh ]] ||
             die "$root holds lina-server $installed, an install this command did not make: upgrading it is described in docs/operations/install.md, nothing was changed"
         in_order "$installed" "$version" ||
@@ -618,6 +628,7 @@ setup() {
     setting_up=1
     read_unfinished
     [[ $step != swap ]] || die "an upgrade was cut short while it replaced the programs: run the install command of docs/operations/install.md again, not this copy"
+    rm -f "$was_running"
     work=$(mktemp -d)
     step_settings
     load_env
