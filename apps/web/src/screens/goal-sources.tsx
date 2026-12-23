@@ -10,22 +10,21 @@ import { SEP, W } from "../../../client/src/words";
 const address = (file: Address) => `${file.repo}/${file.path}`;
 
 /** Reads now and again when files or access may have changed: at once for an urgent change, else at most every 3 s.
- *  A read without an answer after 15 s is given up for a new one. Only the latest read's answer is taken, null when it
- *  threw, and none after the returned stop. */
-function follow<T>(store: Store, read: () => Promise<T>, take: (answer: T | null) => void): () => void {
-  let latest = 0, reading = false, started = 0;
-  const again = async () => {
+ *  A read without an answer after 15 s no longer holds back the next one. An answer is taken unless a later read has
+ *  already answered, null when the read threw, and none after the returned stop. */
+function follow<T>(store: Store, read: (urgent: boolean) => Promise<T>, take: (answer: T | null) => void): () => void {
+  let latest = 0, answered = 0, started = 0;
+  const again = async (urgent: boolean) => {
     const ticket = ++latest;
-    reading = true;
     started = Date.now();
-    const answer = await read().catch(() => null);
-    if (ticket !== latest) return;
-    reading = false;
+    const answer = await read(urgent).catch(() => null);
+    if (ticket <= answered) return;
+    answered = ticket;
     take(answer);
   };
-  void again();
-  const stop = store.watchView((urgent) => { if (urgent || Date.now() - started >= (reading ? 15_000 : 3000)) void again(); });
-  return () => { latest++; stop(); };
+  void again(false);
+  const stop = store.watchView((urgent) => { if (urgent || Date.now() - started >= (answered < latest ? 15_000 : 3000)) void again(urgent); });
+  return () => { answered = Infinity; stop(); };
 }
 
 export function GoalSourcePicker({ agent, target }: { agent: string; target: TalkTarget }) {
@@ -35,9 +34,9 @@ export function GoalSourcePicker({ agent, target }: { agent: string; target: Tal
     .filter((entry) => entry.kind === "file" && (entry.size ?? 0) <= 16384)
     .map(({ path }) => ({ repo, path }))) : [];
   const { id, source } = target;
-  const look = async (file: Address) => {
-    const [access, read] = await Promise.all([store.source.deskAccess(file), store.source.deskFile(file.repo, file.path)]);
-    const version = read.ok && read.kind === "bytes" && read.etag?.match(/^"([a-f0-9]{40}(?:[a-f0-9]{24})?)"$/)?.[1];
+  const look = async (file: Address, contents = true) => {
+    const [access, read] = await Promise.all([store.source.deskAccess(file), contents ? store.source.deskFile(file.repo, file.path) : null]);
+    const version = read?.ok && read.kind === "bytes" && read.etag?.match(/^"([a-f0-9]{40}(?:[a-f0-9]{24})?)"$/)?.[1];
     return { access, read, version, listed: access.ok && access.agents.some((entry) => entry.agent === agent) };
   };
   const readSource = async (file: Address): Promise<GoalSourceResult> => {
@@ -47,13 +46,18 @@ export function GoalSourcePicker({ agent, target }: { agent: string; target: Tal
   useEffect(() => {
     if (source?.kind !== "ready") return;
     const { selection } = source;
-    let { listed } = source;
-    return follow(store, () => look(selection.file), (now) => {
+    let { listed } = source, versionAt = Date.now();
+    return follow(store, (urgent) => {
+      // Reading a file makes the core fetch its whole repository, so its version is checked once a minute.
+      const contents = urgent || Date.now() - versionAt >= 60_000;
+      if (contents) versionAt = Date.now();
+      return look(selection.file, contents);
+    }, (now) => {
       // A read that failed says nothing about the source: the core checks it again when the message is sent.
       if (!now) return;
       const { access, read } = now;
       const lost = (access.ok ? access.file !== selection.identity || (listed && !now.listed) : access.code !== "failed")
-        || (read.ok ? now.version !== selection.version : read.status === 404);
+        || (read !== null && (read.ok ? now.version !== selection.version : read.status === 404));
       listed ||= now.listed;
       if (lost && talkTarget(store, agent) === target) setTalkTarget(store, agent, { ...target, source: { kind: "failed" } });
     });
