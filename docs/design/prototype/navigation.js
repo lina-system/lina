@@ -226,6 +226,7 @@ function boot() {
     stack.push({ route: parse(path) })
   }
   draw(route)
+  offerUpdate()
   window.addEventListener('popstate', sync)
   window.addEventListener('hashchange', sync)
   matchMedia('(max-width:1120px)').addEventListener('change', refresh)
