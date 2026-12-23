@@ -955,6 +955,56 @@ const drivers = {
     });
   },
 
+  // lina#1982: what the agent's page says about the agent, from the records the other screens read.
+  async "agent-panel"(page, step) {
+    const side = page.getByTestId("side-panel");
+    const list = (name) => side.getByRole("list", { name, exact: true });
+    const button = (name) => side.getByRole("button", { name, exact: true });
+    const open = async (hash) => {
+      await openApp(page, hash);
+      await side.getByTestId("side-agent").waitFor();
+    };
+    await step("the panel button shows the running goal and the tastes, with no number or gauge", async () => {
+      await openApp(page, "#/talk/ag-1");
+      await page.getByTestId("talk-panel").click();
+      await list("취향").waitFor();
+      const now = await text(list("지금 하는 일")), tastes = await text(list("취향"));
+      check(now.includes("릴리스 노트 정리") && now.includes("진행 중"), "now reads " + now);
+      check(tastes === "짧은 목록을 좋아해요.", "tastes read " + tastes);
+      check(!/\d/.test(now + tastes) && (await side.locator("meter, progress, [role=meter], [role=progressbar]").count()) === 0, "the agent's state holds a number or a gauge");
+      check((await side.getByText("요즘 사이").count()) === 0, "the page shows the fixed relationship line");
+      return `${now}; ${tastes}`;
+    });
+    await step("the goal it works on opens above the page", async () => {
+      await list("지금 하는 일").getByRole("button").click();
+      await waitHash(page, "#/talk/ag-1/items/G1", "the goal opened " + hashOf(page));
+      await side.getByTestId("side-back").click();
+      await side.getByTestId("side-agent").waitFor();
+      return "items/G1 and back";
+    });
+    await step("a pause on the page shows in the full list, and a resume there shows on the page", async () => {
+      await button("아침 요약 일시 중지").click();
+      await button("아침 요약 재개").waitFor();
+      await side.getByRole("button", { name: /^반복 작업/ }).click();
+      await list("반복 작업").getByRole("button", { name: /아침 요약.*일시 중지됨/ }).click();
+      await button("재개").click();
+      await button("일시 중지").waitFor();
+      await side.getByTestId("side-back").click();
+      await side.getByTestId("side-back").click();
+      await button("아침 요약 일시 중지").waitFor();
+      return "paused on the page, resumed in the list";
+    });
+    await step("an agent without tastes or routines has no section for them", async () => {
+      await open("#/talk/ag-2/me");
+      await side.getByRole("button", { name: /^반복 작업.*없음/ }).waitFor();
+      check((await list("취향").count()) === 0 && (await list("반복 작업과 모니터").count()) === 0, "an empty section is drawn");
+      const shown = await side.getByRole("heading", { level: 3 }).allInnerTexts();
+      await open("#/talk/ag-1/me");
+      await list("취향").waitFor();
+      return shown.join(", ");
+    });
+  },
+
   // lina-app#514: the agent's sidebar, a stack of what the chat opened, beside the chat or on its own page, and the
   // chat list's order and dot. The first agent's chat holds goal cards and a report card (`&cards=demo&reports=demo`).
   async sidebar(page, step) {

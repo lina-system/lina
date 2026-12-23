@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign','talk/'+i+'/state']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -186,6 +186,26 @@ for (const phone of [false, true]) {
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  // The right panel holds one agent's state: beside the chat on a desktop, a page of its own on a phone.
+  const state = (a) => run(`current=parse('talk/${a}/state');screen(current)`)
+  const sections = (html) =>
+    Object.fromEntries([...html.matchAll(/<section class="state-group"><h3>(.*?)<\/h3>([^]*?)<\/section>/g)].map((m) => [m[1], m[2]]))
+  const full = state(0),
+    shown = sections(full)
+  assert.deepEqual(Object.keys(shown), ['지금 하는 일', '오늘 World에서', '요즘 우리', '취향', '반복 작업과 모니터', '목표', '기록과 설정'])
+  assert.equal(full.includes('id="send"'), !phone, 'the chat stays beside the panel on a desktop only')
+  assert.equal((full.match(/data-do="back"/g) || []).length, 1, 'the panel has one way out')
+  assert.deepEqual(up('talk/0/state'), [...(phone ? ['home'] : []), 'talk/0'])
+  for (const a of run('names.map((_,i)=>i)'))
+    for (const title of ['지금 하는 일', '오늘 World에서', '요즘 우리', '취향'])
+      assert(!/\d|%|<(?:meter|progress)/.test((sections(state(a))[title] ?? '').replace(/<svg[^]*?<\/svg>|data-do="[^"]*"/g, '')), title + ' holds a number')
+  // Nothing is drawn for what an agent has no data for.
+  assert.deepEqual(Object.keys(sections(state(3))), ['지금 하는 일', '목표', '기록과 설정'])
+  assert.match(sections(state(3))['지금 하는 일'], /쉬는 중/)
+  assert.match(shown['반복 작업과 모니터'], /만든 이 · 김서연[^]*만든 이 · 리나/)
+  run('actions.pauseRoutine(0)')
+  assert.match(sections(state(0))['반복 작업과 모니터'], /일시 중지됨[^]*재개/)
+  run('actions.pauseRoutine(0)')
   for (const id of run('goals.map(g=>g.id)')) {
     const html = run(`current=parse('goal/${id}');screen(current)`)
     check('goal/' + id, html)

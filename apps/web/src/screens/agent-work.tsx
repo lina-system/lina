@@ -1,30 +1,30 @@
 import type { ComponentChildren } from "preact";
-import { useState } from "preact/hooks";
+import { useEffect, useState } from "preact/hooks";
 import { agentFinalItems, type Automation, type AutomationAction, type GoalItem } from "../../../client/src/api/client";
 import type { Store } from "../../../client/src/data/store";
 import { itemLine, itemWords } from "../../../client/src/model";
+import { plainSchedule } from "../../../client/src/model/schedule";
 import type { SideItem } from "../side";
 import { dateClock } from "../../../client/src/time";
 import { CardMark, useCards } from "../ui/card";
 import { ActivityIcon, NoteIcon, SlidersIcon } from "../ui/icons";
 import { Disclosure, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
-import { AUTOMATION, SEP, W } from "../../../client/src/words";
+import { AUTOMATION, SEP, STATE_WORD, W } from "../../../client/src/words";
+import { useTurnWord } from "./talk";
 import "./agent-work.css";
 
-function schedule(when: string) {
-  const daily = /^(\d{1,2}) (\d{1,2}) \* \* \* (\S+)$/.exec(when);
-  if (!daily) return when;
-  const [, minute, hour, zone] = daily;
-  return `${AUTOMATION.daily} ${hour.padStart(2, "0")}:${minute.padStart(2, "0")} ${zone}`;
-}
+const nextRun = (automation: Automation) => automation.next_run === null ? null : `${AUTOMATION.next}${SEP}${dateClock(automation.next_run)}`;
+const toggleOf = (automation: Automation) => automation.state === "on" ? "pause" : automation.state === "off" ? "resume" : null;
 
-function Summary({ automation, showLast = false }: { automation: Automation; showLast?: boolean }) {
+/** `plain` leaves out a schedule that has no plain words and gives its next run instead. */
+function Summary({ automation, showLast = false, plain = false }: { automation: Automation; showLast?: boolean; plain?: boolean }) {
+  const when = automation.kind === "routine" ? plainSchedule(automation.when) ?? (plain ? nextRun(automation) : automation.when) : automation.when;
   return (
     <span class="lines">
       <span class="title wrap-line">{automation.name}</span>
       <span class="sub wrap-line">{[AUTOMATION[automation.kind], AUTOMATION[automation.state]].join(SEP)}</span>
-      <span class="sub wrap-line">{automation.kind === "monitor" ? automation.when : schedule(automation.when)}</span>
+      {when && <span class="sub wrap-line">{when}</span>}
       {showLast && automation.fires[0] && <span class="sub">{AUTOMATION.last}{SEP}{dateClock(automation.fires[0].at)}</span>}
     </span>
   );
@@ -48,6 +48,74 @@ function automationLine(status: ReturnType<Store["status"]>, automations: readon
   return [on.length ? `${AUTOMATION.on} ${on.length}` : automations.length ? AUTOMATION.off : W.empty, runs.length && `${AUTOMATION.next} ${dateClock(Math.min(...runs))}`].filter(Boolean).join(SEP);
 }
 
+function useAutomationChange(agent: string, id: string) {
+  const { store } = useApp(), [request, setRequest] = useState<"idle" | "pending" | "failed">("idle");
+  async function change(action: AutomationAction) {
+    setRequest("pending");
+    const result = await store.write((source) => source.changeAutomation(agent, id, action), { refresh: false });
+    if (result.ok || result.status === 404) await store.invalidate([["automations", agent]]);
+    setRequest(result.ok ? "idle" : "failed");
+  }
+  return { request, change };
+}
+
+function DoingNow({ agent, goal }: { agent: string; goal: GoalItem | undefined }) {
+  const turn = useTurnWord(agent);
+  return (
+    <section data-testid="agent-now">
+      <h3>{W.doingNow}</h3>
+      <ul class="rows group-card" aria-label={W.doingNow}>
+        {goal ? (
+          <Row item={{ kind: "item", id: goal.id }}><span class="lines"><span class="title wrap-line">{goal.title}</span><span class="sub">{STATE_WORD.in_progress}</span></span></Row>
+        ) : <li class="row"><div class="row-body"><span class="lines title">{turn ?? W.resting}</span></div></li>}
+      </ul>
+    </section>
+  );
+}
+
+// `relationship` stays out: the core writes one of two fixed sentences there, not the agent's own words (docs/design/chat.md, Read model).
+function Tastes({ agent }: { agent: string }) {
+  const { store } = useApp(), [tastes, setTastes] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    void store.source.agentSettings(agent).then((read) => { if (current && read.kind === "data") setTastes(read.data.taste_summary); });
+    return () => { current = false; };
+  }, [agent, store]);
+  if (!tastes) return null;
+  return (
+    <section data-testid="agent-tastes">
+      <h3>{W.tastes}</h3>
+      <ul class="rows group-card" aria-label={W.tastes}><li class="row"><div class="row-body"><span class="lines title wrap-line">{tastes}</span></div></li></ul>
+    </section>
+  );
+}
+
+function LiveRow({ agent, automation }: { agent: string; automation: Automation }) {
+  const open = useOpen(), { request, change } = useAutomationChange(agent, automation.id), toggle = toggleOf(automation);
+  return (
+    <li class="row has-action">
+      <button type="button" class="row-button" onClick={() => open({ kind: "automation", id: automation.id })}><Summary automation={automation} plain /></button>
+      {toggle && <button type="button" class="text-button" aria-label={`${automation.name} ${AUTOMATION[toggle]}`} disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>}
+      {request === "failed" && <span class="sub" role="alert">{W.writeFailed}</span>}
+    </li>
+  );
+}
+
+function LiveAutomations({ agent }: { agent: string }) {
+  const { store } = useApp();
+  if (store.status("automations", agent) !== "ok") return null;
+  const live = (store.get("automations", agent)?.automations ?? []).filter(({ kind, state }) => kind !== "follow_up" && (state === "on" || state === "off" || state === "watching"));
+  if (!live.length) return null;
+  return (
+    <section data-testid="agent-automations">
+      <h3>{AUTOMATION.live}</h3>
+      <ul class="rows group-card" aria-label={AUTOMATION.live}>
+        {live.map((automation) => <LiveRow key={automation.id} agent={agent} automation={automation} />)}
+      </ul>
+    </section>
+  );
+}
+
 export function AgentWork({ agent }: { agent: string }) {
   const { model, store } = useApp(), cardFor = useCards();
   const active = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals.map((line) => line.item) ?? [];
@@ -60,6 +128,9 @@ export function AgentWork({ agent }: { agent: string }) {
   const goalStatus = store.status("items") === "ok" ? store.status("items", recent) : store.status("items");
   return (
     <div class="agent-work">
+      {store.status("items") === "ok" && <DoingNow agent={agent} goal={active.find((goal) => goal.state === "running")} />}
+      <Tastes key={agent} agent={agent} />
+      <LiveAutomations key={`live:${agent}`} agent={agent} />
       <section>
         <h3>{W.goals}</h3>
         <ul class="rows group-card" aria-label={W.goals}>
@@ -100,24 +171,17 @@ export function Automations({ agent }: { agent: string }) {
 }
 
 export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
-  const { store } = useApp();
-  const [request, setRequest] = useState<"idle" | "pending" | "failed">("idle");
+  const { store } = useApp(), { request, change } = useAutomationChange(agent, id);
   const automation = store.get("automations", agent)?.automations.find((entry) => entry.id === id);
   const status = store.status("automations", agent);
   if (!automation || status !== "ok") return <div class="agent-work"><ReadState status={status} empty={W.notFound} /></div>;
-  const toggle = automation.state === "on" ? "pause" : automation.state === "off" ? "resume" : null;
+  const toggle = toggleOf(automation), next = nextRun(automation);
   const canRun = automation.state === "on" || automation.state === "off" || automation.state === "watching";
-  async function change(action: AutomationAction) {
-    setRequest("pending");
-    const result = await store.write((source) => source.changeAutomation(agent, id, action), { refresh: false });
-    if (result.ok || result.status === 404) await store.invalidate([["automations", agent]]);
-    setRequest(result.ok ? "idle" : "failed");
-  }
   return (
     <div class="agent-work" data-testid="automation-detail">
       <section class="automation-summary">
         <Summary automation={automation} />
-        {automation.next_run !== null && <span class="sub">{AUTOMATION.next}{SEP}{dateClock(automation.next_run)}</span>}
+        {next && <span class="sub">{next}</span>}
         <div class="automation-actions">
           {toggle && <button type="button" class={toggle === "resume" ? "is-filled" : undefined} disabled={request === "pending"} onClick={() => void change(toggle)}>{AUTOMATION[toggle]}</button>}
           {canRun && <button type="button" disabled={request === "pending"} onClick={() => void change("run")}>{AUTOMATION.run}</button>}

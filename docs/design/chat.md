@@ -146,6 +146,67 @@ Code and tables keep their own spacing.
   (`기다리는 것 4`). It has no box, only a rule under it. It stays at the top while the thread scrolls and opens to one
   line per item, each of which goes to that item's card.
 
+## Right panel
+
+The right panel shows the state of the open conversation's agent ([#1982](https://github.com/lina-system/lina/issues/1982)).
+It is the bottom page of that agent's side panel; goals, reports and settings open on top of it.
+
+### Opening and size
+
+- The panel button at the right of the chat's header, or the agent's face and name in it, opens the panel. The close
+  button, Escape and the browser's Back close it. Opening and closing keep the thread's place and the draft.
+- The panel stands beside the chat, at the window's right edge. It starts 380 px wide (340 px in a window under 1440 px).
+  Its left edge drags from 320 px up to the width that leaves the chat 360 px, and the width is kept on the device.
+- Its header holds the agent's face and name and one close button. A page opened from the panel has Back, its title and
+  Close.
+- In a window that cannot hold both widths, and on a phone, the panel is a full page over the chat. A phone page enters
+  from the right, and its header has Back in place of Close. The sections keep their order and take the page's width.
+
+### What it shows
+
+Sections stand in this order, each under a small heading on the one card surface.
+
+| Section | Content |
+| --- | --- |
+| `지금 하는 일` | The title of the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. |
+| `오늘 World에서` | One line about the agent's day in World. |
+| `요즘 우리` | One line about how things are lately with the owner, from work done together, in the agent's own voice. |
+| `취향` | A few of the agent's tastes in one sentence. |
+| `반복 작업과 모니터` | The agent's live routines and watches: the name, the kind and state, when it runs or what it watches, who created it, and pause or resume. |
+| `목표`, `기록과 설정` | The agent's goals, then the full list of repeated work, the notebook and the settings. |
+
+- A section with no data is not drawn: no heading, no placeholder, no error. A read that fails, is refused on this device or
+  is still going counts as no data. The goals and the records keep their own empty and failed lines.
+- No number, gauge, step or name of a mood is shown, and a hidden mood is never hinted at. A time or a count that belongs to
+  the work, such as a schedule, may be shown.
+- A schedule is said in plain words (`평일 09:00`). One that has no plain words shows its next run instead.
+- A routine or watch is the same record as in the full list. A pause or resume in either place changes that record, and both
+  places show it. Who created it is information and does not decide who may change it.
+- Ended watches and one-time follow-ups stay in the full list.
+
+### Rooms with several agents
+
+The panel always belongs to one named agent, and its header names that agent. In a room, pressing an agent's face or name
+opens that agent's panel; pressing another's replaces it. The room's header has no panel button of its own, and states of
+several agents are never merged into one panel.
+
+### Read model
+
+| Field | Source | Now |
+| --- | --- | --- |
+| Name and face | `GET /agents`: `name`, `color` | Shown |
+| Doing now | `GET /goals/items`: the agent's goals with `state: running`, their `title` | Shown |
+| Day in World | None | Missing: a line about the agent's day, such as `world_day` on `GET /agents/{agent}` |
+| Lately with the owner | None. `relationship` on `GET /agents/{agent}` is one of two fixed sentences that say whether shared history exists. It is not the agent's voice and says nothing about recent work. | Missing: a line the agent wrote, such as `lately` on `GET /agents/{agent}` |
+| Tastes | `GET /agents/{agent}`: `taste_summary`, absent until a taste is adopted | Shown |
+| Routines and watches | `GET /agents/{agent}/automations`: `kind` `routine` or `monitor`, `state` `on`, `off` or `watching`, `name`, `when`, `next_run`; `POST .../{id}/pause` and `.../resume` | Shown |
+| Who created a routine or watch | None. `volunteered` says that the agent offered a check, not who created it. | Missing: the creator, such as `created_by` on `Automation` |
+
+- The app leaves out what is missing. It never fills a missing field with a guess or a fixed sentence.
+- No payload the panel reads carries an agent-state number, step or mood name, under any field name. The core turns inner
+  state into words before it answers, or leaves it out. A number in these payloads is a time or a count of work.
+- A free sentence cannot be checked by its type. A new one is shown only when the core code that writes it keeps this rule.
+
 ## Goal thread
 
 - A goal's thread uses the same column, spacing and composer. Its header holds the goal's title with the goal's state

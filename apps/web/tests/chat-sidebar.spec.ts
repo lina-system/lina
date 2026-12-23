@@ -461,7 +461,7 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   const state = routine.state === "on" ? "정기 실행 · 사용 중" : "정기 실행 · 일시 중지됨";
   const surfaceLabels: Readonly<Record<string, readonly string[]>> = {
     search: ["에이전트", ...new SyntheticSource({ now }).scene.agents.agents.map((each) => `목표 · ${each.name}`)],
-    agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트"],
+    agent: ["기록과 설정", "반복 작업", `사용 중 2 · 다음 실행 ${stamps[0]}`, "실험 노트", "지금 하는 일", "취향", "짧은 목록을 좋아해요.", "반복 작업과 모니터", routine.name, state, "매일 08:00 Asia/Seoul", monitor.name, monitor.when, "모니터 · 사용 중", "일시 중지"],
     routines: ["반복 작업", routine.name, state, monitor.name, monitor.when, "모니터 · 사용 중", "매일 08:00 Asia/Seoul", ...stamps.slice(1).map((at) => `최근 실행 · ${at}`)],
   };
   const data = new Set([...raw, "도윤", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "금요일까지 정리해서 올릴게요."]);

@@ -1,6 +1,6 @@
 const host = $('#app'),
   stack = [],
-  scrollAreas = ['main', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
+  scrollAreas = ['main', '.agent-state', '.daily .reader', '.rail', '.digest', '.pins', '.scrollX', '.hints', '.faces']
 let current,
   depth = 0,
   drag = null,
@@ -36,7 +36,7 @@ function parse(route) {
     id == null ||
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
-      (p === 'talk' && (['assign', 'attach'].includes(sub) || isRun))
+      (p === 'talk' && (['assign', 'attach', 'state'].includes(sub) || isRun))
     )
   )
     sub = undefined

@@ -7,6 +7,9 @@
 .side-activity { padding-inline: var(--inset); }
 .side-body .agent-work .rows .row > :is(.row-button, .row-body) { gap: var(--control-gap); min-height: 0; padding: var(--control-gap) 0; border-radius: var(--r-block); }
 .agent-work .row > .row-button:hover { background: var(--hover); }
+.agent-work .row.has-action { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--control-gap); }
+.agent-work .row.has-action > .row-button { flex: 1; width: auto; min-width: 0; }
+.agent-work .row.has-action > [role=alert] { flex-basis: 100%; padding-bottom: var(--control-gap); color: var(--error-text); }
 .agent-work .title { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
 .agent-work .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .agent-work .row-button > :first-child:not(.lines) { flex: none; width: 18px; height: 18px; }

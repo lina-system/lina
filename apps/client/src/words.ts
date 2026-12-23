@@ -144,7 +144,7 @@ export const W = {
   notebookSource: { file: "파일", web_page: "웹 페이지", tool_result: "도구 결과", pasted_text: "붙여넣은 글", channel_message: "채널 메시지" },
   notebookRequest: (id: string, reopen: boolean) => `실험 노트에서 이 항목을 ${reopen ? "다시 열어 줘" : "버려 줘"}. (${id})`,
   agentSettings: "에이전트 설정", agentRecords: "기록과 설정", agentName: "이름", faceColor: "얼굴 색", otherColor: "다른 색", specialty: "역할", timezone: "시간대",
-  tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
+  doingNow: "지금 하는 일", resting: "쉬는 중", tastes: "취향", relationship: "요즘 사이", byTalking: "대화로 바꾸기", agentDenied: "설정 접근 권한 없음", agentLoadFailed: "설정을 읽지 못함",
   dnd: "방해 금지", dndOn: "켜짐", dndOff: "꺼짐", dndStart: "시작", dndEnd: "종료", dndClear: "시간 삭제", dndTime: (time: string) => `${time}까지`,
   profile: "프로필", unread: (count: number) => `읽지 않음 ${count}`, theme: "화면 모드", themeLight: "라이트", themeDark: "다크",
   settings: "설정", settingsUse: "사용 환경", settingsData: "모델과 데이터", settingsManage: "기기와 관리", advanced: "고급", dndNoHours: "방해 금지 시간 없음",
@@ -188,10 +188,12 @@ export const W = {
 
 export const AUTOMATION = {
   monitor: "모니터", follow_up: "후속 확인", quiet: "변경 없음", failed: "실패", skipped_by_check: "사전 확인으로 건너뜀", reported: "확인 결과 보고됨",
-  title: "반복 작업", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
+  title: "반복 작업", live: "반복 작업과 모니터", routine: "정기 실행", on: "사용 중", off: "일시 중지됨",
   watching: "감시 중", crossed: "조건 도달", ended: "종료됨", waiting: "대기 중", fired: "실행됨", dropped: "취소됨",
   pause: "일시 중지", resume: "재개", run: "지금 실행",
-  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", missed: (count: number) => `${count}회 건너뜀`,
+  history: "실행 기록", last: "최근 실행", next: "다음 실행", daily: "매일", weekdays: "평일", weekend: "주말", dayNames: "일월화수목금토",
+  weekly: (days: string) => `매주 ${days}`, monthly: (date: number) => `매월 ${date}일`, everyMinutes: (count: number) => `${count}분마다`, everyHours: (count: number) => `${count}시간마다`,
+  missed: (count: number) => `${count}회 건너뜀`,
 };
 
 export const WORK_GROUP = { goal: W.goals, todo: "내 할 일", idea: "아이디어", task: W.cards, card: "카드", result: "작업 결과", file: "파일" } as const;

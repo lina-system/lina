@@ -21,11 +21,13 @@ const views = {
     'scenario-detail': 'scenario/0',
     'studio-a': 'scenario/studio',
     'talk-ref': 'feed/0',
+    'agent-state': 'talk/0/state',
   },
   phone: {
     'menu-desk': 'menu',
     goals: 'home',
     'goal-thread': 'goal/1',
+    'agent-state': 'talk/0/state',
     desk: 'desk',
     'feed-article': 'feed/0',
     'feed-list': 'feed',
