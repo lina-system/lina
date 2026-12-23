@@ -26,10 +26,16 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 1. The source belongs to the calling agent, the current person and this turn (`unknown_source`).
 2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well. **Exception:** a `read` of several addresses in one call keeps only the addresses asked for, so there a redirect to a private address is not noticed.
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
-4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`), does not start or end inside a number, as "55" does in "55,000", or inside a word of Latin letters, as "may 5" does in "dismay 5" (`passage_cut`), and is not forgotten (`passage_forgotten`).
+4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`), does not start or end inside a number, as "55" does in "55,000", or between two Latin letters of one word, as "may 5" does in "dismay 5" (`passage_cut`), and is not forgotten (`passage_forgotten`).
 5. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
 6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. A heading holds from its own line to the next heading of its level or a higher one. If the passage occurs more than once, the first place under a heading that names the event counts.
-7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`). Where the passage gives that month another year, the day is refused. A number from 1900 to 2099 after a date is its year, unless a currency or percent sign or a Korean counter such as `명`, `원` or `개` follows, as in `3월 5일 2000명`. English words after it do not matter: in doubt it is the year, because a wrong year is worse than a refused day.
+7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`). Where the passage gives that month another year, the day is refused. A number from 1900 to 2099 after a date is its year, unless one of these shows that it is a count:
+
+   - directly after it, one of the signs `%`, `‰`, `°`, `€`, `£` and `₩`, but not `$`;
+   - directly after it, `명`, `원`, `석`, `개`, `장` or `대`, also with `여` before it, as in `2000여 명`. The word must end there or with `을`, `를`, `이`, `가`, `은`, `에`, `의`, `만`, `씩`, `까지` or `으로`. `대만` is no counter;
+   - after a space, only `명`, `명을`, `명이`, `명은` or `원`.
+
+   So `3월 5일 2000명` gives March no year, but `2000명에게`, `2000원부터`, `2000만 원` and `2000 개` do. English words after the number do not matter. In doubt it is the year, because a wrong year is worse than a refused day.
 8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
 A day counts for rules 7 and 8 only if it is also a day when the 40 characters after the passage are read with it. So "March 5 - 20", cut from "March 5 - 20% off", gives no March 20.
@@ -75,13 +81,15 @@ The rule compares figures, dates and quoted names. It does not read meaning, and
 - a number directly before a month's name as its day, also in "Ages 8-12 March 5";
 - the number in a range form as its last day, where a counted thing follows in a way the rule does not know: `March 5-12 2000 seats`, `March 5 - 12` with "artists" on the next line, `3월 5일 ~ 14일 무료 체험`;
 - a number or time other than a day in a passage that stops before the words that give it its meaning, such as "오후 7시" from "오후 7시 반";
+- a passage cut inside a word at a letter the store does not know as Latin: some Vietnamese letters such as `ấ`, a letter with a separate combining accent, and full-width letters;
 - a number written as a word, and a name without quotation marks;
-- a year that the page names for something else, where the store finds no year with the passage's own date. It finds none in "5 March (Thu) 2026" or "March 5, Thursday, 2026", because of what stands between, nor in "5 March 1899", because of the range;
+- a year that the page names for something else, where the store finds no year with the passage's own date. It finds none in "5 March (Thu) 2026" or "March 5, Thursday, 2026", because of what stands between, nor in "5 March 1899", because of the range, nor in "5 March 2026 원 데이 행사", because a separate `원` or `명` counts as a counter also where it begins the next phrase;
+- a year that the page names for something else, where the passage stops just before its own: "Harbor opens on 5 March", cut from "Harbor opens on 5 March 2026.", carries 5 March 2027 if the page names 2027. The text after the passage is checked for the day only;
 - the year of another day in the same month: "Held on 5 March 2026. Next on 12 March 2027." carries 5 March 2027;
 - a count from 1900 to 2099 as the year of the date before it: "March 5, 2026 seats are free" carries 5 March 2026;
 - a page on a public address that is itself wrong, or that is LINA served on the person's own domain.
 
-It also refuses some true summaries: a day in `event_on` when a count from 1900 to 2099 after the date is taken for another year, as in "March 5, 2000 people can come", "5 March. 2000 seats are free" or `3월 5일 2000 포인트`, "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
+It also refuses some true summaries: a day in `event_on` when a count from 1900 to 2099 after the date is taken for another year, as in "March 5, 2000 people can come", "5 March. 2000 seats are free" or `3월 5일 2000 포인트`, a summary with such a count directly after the date when the passage gives that month another year ("On March 5, 2000 seats are free." for "On March 5, 2027 there are 2000 seats."), "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). It refuses a passage that starts or ends between a Latin letter and `×` or `÷`, which it takes for letters. The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
 
 ## Replays and removal
 
