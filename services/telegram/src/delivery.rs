@@ -169,10 +169,16 @@ impl Client {
             if delivery.silent {
                 message["disable_notification"] = json!(true);
             }
-            match self.bot_api("sendMessage", message, CALL).await {
+            match self.bot_api_once("sendMessage", &message, CALL).await {
                 Ok(_) => {
                     delivery.passed();
                     save(delivery)?;
+                }
+                // Written down before the wait: a bridge that stops during it makes the send again.
+                Err(Error::Flooded(wait)) => {
+                    delivery.sending = false;
+                    save(delivery)?;
+                    tokio::time::sleep(wait).await;
                 }
                 Err(error) if error.had_no_effect() => {
                     delivery.sending = false;

@@ -1220,6 +1220,7 @@ fn entries(history: &Value) -> Vec<Value> {
         let fields = e.as_object_mut().unwrap();
         fields.remove("timestamp");
         fields.remove("id");
+        fields.remove("turn_id");
         if e["role"] == "user" {
             e["content"] = json!(e["content"].as_str().unwrap().split_once("\n\n").unwrap().1);
         }

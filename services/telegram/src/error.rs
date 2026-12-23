@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use crate::USAGE;
 
 #[derive(Debug, thiserror::Error)]
@@ -24,6 +26,9 @@ pub(crate) enum Error {
         method: &'static str,
         description: String,
     },
+    /// Refused by flood control: the call may be made again after this time.
+    #[error("Telegram asked to wait {0:?}")]
+    Flooded(Duration),
     #[error("Telegram would not hand over the file ({0})")]
     Download(reqwest::StatusCode),
     #[error("{0} took too long")]
@@ -36,6 +41,11 @@ pub(crate) enum Error {
     Store(String),
     #[error("the core refused the message: {0}")]
     Core(String),
+    /// A 5xx, which like no answer leaves open whether the core took the message.
+    #[error("the core failed: {0}")]
+    CoreFailed(String),
+    #[error("the core keeps failing, and it may or may not have your message")]
+    KeepsFailing,
     #[error("the core's answer broke off")]
     CutOff,
     #[error("the core has your message, but its turn ended without an answer")]

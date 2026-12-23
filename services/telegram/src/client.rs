@@ -22,6 +22,8 @@ const MAX_MESSAGE_UTF16: usize = 4096;
 const REFRESH: Duration = Duration::from_secs(5);
 /// The message that stops the replies the bridge is waiting for.
 const STOP: &str = "/stop";
+/// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
+const MAX_CORE_FAILURES: u32 = 30;
 
 type Save<'a> = &'a (dyn Fn(&Delivery) -> Result<(), Error> + Sync);
 
@@ -46,6 +48,7 @@ impl Client {
         eprintln!("lina-telegram: {}: {line}", self.agent);
     }
 
+    /// Calls again after the wait when flood control refuses the call.
     pub(crate) async fn bot_api(
         &self,
         method: &'static str,
@@ -53,37 +56,47 @@ impl Client {
         timeout: Duration,
     ) -> Result<Value, Error> {
         loop {
-            let resp = self
-                .http
-                .post(format!("{}/{method}", self.bot))
-                .json(&body)
-                .timeout(timeout)
-                .send()
-                .await
-                .map_err(Error::http)?;
-            let mut reply: Value = resp.json().await.map_err(Error::http)?;
-            if reply["ok"].as_bool() == Some(true) && !reply["result"].is_null() {
-                return Ok(reply["result"].take());
+            match self.bot_api_once(method, &body, timeout).await {
+                Err(Error::Flooded(wait)) => tokio::time::sleep(wait).await,
+                done => return done,
             }
-            // Retry flood-controlled calls after `retry_after` so no reply part is lost.
-            if let Some(secs) = reply["parameters"]["retry_after"].as_u64() {
-                tokio::time::sleep(Duration::from_secs(secs)).await;
-                continue;
-            }
-            let description = reply["description"].as_str().unwrap_or_default().to_owned();
-            // A server error says nothing about whether the call took effect.
-            return Err(if reply["error_code"].as_u64() >= Some(500) {
-                Error::Failed {
-                    method,
-                    description,
-                }
-            } else {
-                Error::Refused {
-                    method,
-                    description,
-                }
-            });
         }
+    }
+
+    pub(crate) async fn bot_api_once(
+        &self,
+        method: &'static str,
+        body: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let resp = self
+            .http
+            .post(format!("{}/{method}", self.bot))
+            .json(body)
+            .timeout(timeout)
+            .send()
+            .await
+            .map_err(Error::http)?;
+        let mut reply: Value = resp.json().await.map_err(Error::http)?;
+        if reply["ok"].as_bool() == Some(true) && !reply["result"].is_null() {
+            return Ok(reply["result"].take());
+        }
+        if let Some(secs) = reply["parameters"]["retry_after"].as_u64() {
+            return Err(Error::Flooded(Duration::from_secs(secs)));
+        }
+        let description = reply["description"].as_str().unwrap_or_default().to_owned();
+        // A server error says nothing about whether the call took effect.
+        Err(if reply["error_code"].as_u64() >= Some(500) {
+            Error::Failed {
+                method,
+                description,
+            }
+        } else {
+            Error::Refused {
+                method,
+                description,
+            }
+        })
     }
 
     pub(crate) fn core_post(&self, route: &str) -> reqwest::RequestBuilder {
@@ -140,8 +153,9 @@ impl Client {
         uuid::Builder::from_custom_bytes(id).into_uuid()
     }
 
-    /// Asks until the core answers: a lost answer does not say whether it took the message, and `id` makes asking
-    /// again safe. `accepted` is dropped once the core has the message in its place, or will not take it.
+    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and `id` makes
+    /// asking again safe. Gives up only on a core that answers with nothing but 5xx. `accepted` is dropped once the
+    /// core has the message in its place, or will not take it.
     async fn talk(
         &self,
         agent: &str,
@@ -152,12 +166,23 @@ impl Client {
         save: Save<'_>,
     ) -> Result<Vec<String>, Error> {
         let mut accepted = Some(accepted);
+        let mut failures = 0;
         loop {
             match self
                 .ask_core(agent, id, parts, &mut accepted, reply, save)
                 .await
             {
-                Err(error @ (Error::Http(_) | Error::CutOff)) => self.log(&error),
+                Err(error @ Error::CoreFailed(_)) => {
+                    self.log(&error);
+                    failures += 1;
+                    if failures == MAX_CORE_FAILURES {
+                        return Err(Error::KeepsFailing);
+                    }
+                }
+                Err(error @ (Error::Http(_) | Error::CutOff)) => {
+                    self.log(&error);
+                    failures = 0;
+                }
                 answered => return answered,
             }
             tokio::time::sleep(RETRY).await;
@@ -255,23 +280,22 @@ impl Client {
             let history: Value = resp.json().await.map_err(Error::http)?;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
-            let own = entries.find(|entry| entry["id"] == message);
+            let Some(own) = entries.find(|entry| entry["id"] == message) else {
+                return Ok(Vec::new());
+            };
             // The message that opened the turn gets the reply to both.
-            if own.is_some_and(|entry| !entry["steered_into"].is_null()) {
+            if !own["steered_into"].is_null() {
                 return Ok(Vec::new());
             }
-            let state = own.and_then(|entry| entry["state"].as_str());
-            match state {
+            match own["state"].as_str() {
                 Some("queued" | "running") => tokio::time::sleep(RETRY).await,
                 Some(ended @ ("complete" | "interrupted")) => {
-                    // Forwarded text and a correction are user entries of their own inside the turn.
+                    // Not up to the next user entry: the person may have steered this turn, and a turn the core
+                    // opened by itself shows none.
                     let mut texts: Vec<String> = entries
-                        .take_while(|entry| {
-                            entry["role"] != "user"
-                                || !entry["forwarded"].is_null()
-                                || !entry["steered_into"].is_null()
+                        .filter(|entry| {
+                            entry["role"] == "assistant" && entry["turn_id"] == own["turn_id"]
                         })
-                        .filter(|entry| entry["role"] == "assistant")
                         .filter_map(|entry| words(&entry["content"]))
                         .collect();
                     // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
@@ -377,11 +401,17 @@ impl Client {
 }
 
 pub(crate) async fn refusal(resp: reqwest::Response) -> Error {
+    let failed = resp.status().is_server_error();
     let body: Value = resp.json().await.unwrap_or_default();
     let msg = body["error"]["message"]
         .as_str()
-        .unwrap_or("no reason given");
-    Error::Core(msg.to_owned())
+        .unwrap_or("no reason given")
+        .to_owned();
+    if failed {
+        Error::CoreFailed(msg)
+    } else {
+        Error::Core(msg)
+    }
 }
 
 fn event(block: &str) -> Option<(String, Value)> {
