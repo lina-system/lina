@@ -301,9 +301,10 @@ upgrade() {
     } | sort -u)
     # A first run cut short before the store has nothing to back up.
     if [[ -e $root/env ]] && docker volume inspect "$store_volume" >/dev/null 2>&1; then
-        # The core makes inbox as it first starts, and `storage backup` needs it. Without it the first install was cut short,
-        # so that release's own copy of this script goes on from the step it stopped at.
-        if [[ ! -d $root/repos/inbox.git ]]; then
+        # The core makes inbox as it first starts, and `storage backup` needs it. Without it, and with no engine folder from
+        # a first message, the first install was cut short: that release's own copy of this script goes on from the step it
+        # stopped at. A server that was in use and lost its repositories is not one; its backup fails.
+        if [[ ! -d $root/repos/inbox.git && ! -e $root/engine ]]; then
             echo "install: the first install of lina-server $installed was cut short, so it is finished before the upgrade"
             "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name" ||
                 die "the first install of lina-server $installed could not be finished, so nothing was upgraded"

@@ -192,10 +192,17 @@ if PATH=$tmp/early:$PATH install_from "$candidate" >"$tmp/early.out" 2>&1; then
     fail "the upgrade was not killed before its backup"
 fi
 [[ $(systemctl --user is-active lina-server) != active ]] || fail "the kill did not leave the server stopped"
-if PATH=$tmp/bin:$PATH install_from "$candidate" >"$tmp/failed-again.out" 2>&1; then
-    fail "the upgrade after the killed one went on without a backup"
+# This time the backup fails because the repositories are gone. A server in use is no first install cut short, so the
+# command must not make new ones and go on.
+mv "$root/repos" "$tmp/repos"
+if install_from "$candidate" >"$tmp/failed-again.out" 2>&1; then
+    fail "the upgrade after the killed one went on without the repositories"
 fi
 old "after a killed run and a failed backup"
+systemctl --user stop lina-server
+rm -r "$root/repos"
+mv "$tmp/repos" "$root/repos"
+systemctl --user start lina-server
 expect "a failed backup after a killed run starts the server that the killed run had stopped"
 
 # --- the upgrade -----------------------------------------------------------------------------------------------
