@@ -45,6 +45,7 @@ test("a lost live connection shows over the to-dos with the time they last arriv
   await expect(rows).toHaveCount(count);
   expect(await overflow(page)).toEqual(before);
   expect(Math.max(...before)).toBeLessThanOrEqual(0);
+  expect(await banner.locator(".icon").evaluate((icon) => icon.getAnimations().length)).toBe(1);
 
   core.streamDown = false;
   await page.evaluate(() => { window.dispatchEvent(new Event("online")); });
