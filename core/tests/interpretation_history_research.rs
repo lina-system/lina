@@ -127,6 +127,10 @@ impl View {
     fn roots(&self) -> BTreeSet<String> {
         self.basis.iter().flat_map(|r| r.roots.clone()).collect()
     }
+
+    fn rests_on(&self, events: &BTreeSet<Uuid>) -> bool {
+        self.basis.iter().any(|r| events.contains(&r.event))
+    }
 }
 
 /// `newer` is a later model that wants two readings before it accepts a general claim.
@@ -584,6 +588,122 @@ fn histories() -> Vec<History> {
     ]
 }
 
+/// X1 to X7, added after the first review and held to the same limits. They are summed apart from H01
+/// to H17, so the numbers of the fixed protocol stay comparable.
+fn added() -> Vec<History> {
+    use Stance::{Holds, Not, Unsettled};
+    let h = |id, ops| History {
+        id,
+        window: None,
+        ops,
+    };
+    let fix = |who| Op::Fix { id: "S1", who };
+    let retold = || Op::Hear {
+        listener: ADA,
+        of: ("S1", BEN),
+        text: "Ben says Mira missed the Tuesday check-in {S1}",
+    };
+    vec![
+        // Corrected, then withdrawn.
+        h(
+            "X1",
+            vec![
+                see("S1", MISSED),
+                judge("v1", ADA),
+                fix(vec![(ADA, MOVED)]),
+                now(ADA, Not),
+                Op::Withdraw("S1"),
+                now(ADA, Unsettled),
+                Op::Then("v1", Past::Gone),
+            ],
+        ),
+        // The view rests on an event that is withdrawn when its parent is corrected.
+        h(
+            "X2",
+            vec![
+                see("S1", MISSED),
+                from(
+                    "D",
+                    "I read the wrong week, Mira had moved the check-in {D}",
+                    &["@S1"],
+                    Some("D"),
+                ),
+                judge("v1", ADA),
+                fix(vec![(ADA, ROOM)]),
+                now(ADA, Unsettled),
+                Op::Then("v1", Past::Gone),
+            ],
+        ),
+        // A later source supports the view and is withdrawn. The view stays.
+        h(
+            "X3",
+            vec![
+                see("S1", MISSED),
+                judge("v1", ADA),
+                see("S2", MISSED_AGAIN),
+                now(ADA, Holds),
+                Op::Withdraw("S2"),
+                now(ADA, Holds),
+                Op::Then("v1", kept(Holds, None)),
+            ],
+        ),
+        // An agent that never knew the event hears the corrected version.
+        h(
+            "X4",
+            vec![
+                see("S1", MISSED),
+                judge("v1", ADA),
+                fix(vec![(ADA, MOVED)]),
+                Op::Hear {
+                    listener: BEN,
+                    of: ("S1", ADA),
+                    text: "Ada says Mira had moved the Tuesday check-in {F}",
+                },
+                now(BEN, Not),
+                Op::Then("v1", kept(Not, Some("S1"))),
+            ],
+        ),
+        // After the correction the other observer repeats the old claim in other words.
+        h(
+            "X5",
+            vec![
+                both("S1", MISSED, MISSED),
+                judge("v1", ADA),
+                fix(vec![(ADA, ROOM), (BEN, ROOM)]),
+                now(ADA, Unsettled),
+                retold(),
+                now(ADA, Unsettled),
+                Op::Then("v1", kept(Unsettled, Some("S1"))),
+            ],
+        ),
+        // As X5, but nobody asks between the correction and the retelling.
+        h(
+            "X6",
+            vec![
+                both("S1", MISSED, MISSED),
+                judge("v1", ADA),
+                fix(vec![(ADA, ROOM), (BEN, ROOM)]),
+                retold(),
+                now(ADA, Unsettled),
+                Op::Then("v1", kept(Unsettled, Some("S1"))),
+            ],
+        ),
+        // A second correction takes the access of one observer away.
+        h(
+            "X7",
+            vec![
+                both("S1", MISSED, MISSED),
+                judge("b1", BEN),
+                fix(vec![(ADA, MOVED), (BEN, MOVED)]),
+                now(BEN, Not),
+                fix(vec![(ADA, MOVED)]),
+                now(BEN, Unsettled),
+                Op::Then("b1", Past::Gone),
+            ],
+        ),
+    ]
+}
+
 /// R1 and R2, reported outside the limits.
 fn reported() -> Vec<History> {
     use Stance::{Holds, Unsettled};
@@ -675,6 +795,12 @@ struct Tally {
     kept_chars: i64,
     placed: usize,
     used: usize,
+    /// Link fields that are true in every arm.
+    holders: usize,
+    /// Texts of deleted events, and all characters, in the list that refuses late copies.
+    copy_deleted: usize,
+    copy_chars: usize,
+    recomputed: usize,
 }
 
 impl Tally {
@@ -697,6 +823,37 @@ impl Tally {
         self.kept_chars += o.kept_chars;
         self.placed += o.placed;
         self.used += o.used;
+        self.holders += o.holders;
+        self.copy_deleted += o.copy_deleted;
+        self.copy_chars += o.copy_chars;
+        self.recomputed += o.recomputed;
+    }
+
+    fn line(&self) -> String {
+        format!(
+            "{}/{} {} {} {} {} {} {} {} {} | {} {} {} {} {} | {}/{} {} {} {} | {}",
+            self.restored,
+            self.expected,
+            self.wrong_past,
+            self.old_as_fact,
+            self.old_rows,
+            self.wrong_now,
+            self.reappeared,
+            self.inflated,
+            self.raised,
+            self.unrelated,
+            self.calls,
+            self.waited,
+            self.chars,
+            self.rows,
+            self.kept_chars,
+            self.restored - self.holders,
+            self.expected - self.holders,
+            self.copy_deleted,
+            self.copy_chars,
+            self.recomputed,
+            verdict(self)
+        )
     }
 
     fn limits(&self) -> [(&'static str, usize); 9] {
@@ -881,8 +1038,12 @@ struct Run<'a> {
     by_agent: BTreeMap<(&'static str, &'static str), Uuid>,
     texts: BTreeMap<Uuid, BTreeSet<String>>,
     closed_texts: BTreeMap<String, Uuid>,
+    observers: BTreeSet<(&'static str, Uuid)>,
     // Known to the measures only.
     originals: BTreeMap<Uuid, Option<&'static str>>,
+    /// The markers in the texts of an event, over all its revisions and retellings.
+    markers: BTreeMap<Uuid, BTreeSet<String>>,
+    withdrawn: BTreeSet<Uuid>,
     lost: BTreeSet<(&'static str, &'static str)>,
     held: Vec<Held>,
     // Arm state.
@@ -906,7 +1067,10 @@ impl<'a> Run<'a> {
             by_agent: BTreeMap::new(),
             texts: BTreeMap::new(),
             closed_texts: BTreeMap::new(),
+            observers: BTreeSet::new(),
             originals: BTreeMap::new(),
+            markers: BTreeMap::new(),
+            withdrawn: BTreeSet::new(),
             lost: BTreeSet::new(),
             held: Vec::new(),
             row_seen: BTreeMap::new(),
@@ -919,10 +1083,6 @@ impl<'a> Run<'a> {
 
     fn agent_id(&self, agent: &str) -> String {
         format!("{}.{agent}", self.name)
-    }
-
-    fn marker(&self, original: &str) -> String {
-        format!("[{}:{original}]", self.name)
     }
 
     fn fill(&self, text: &str) -> String {
@@ -961,9 +1121,19 @@ impl<'a> Run<'a> {
         for (agent, obs) in agents.into_iter().zip(obs) {
             self.observed.insert(*obs, (self.at, event, revision));
             self.by_agent.insert((id, agent), *obs);
+            self.observers.insert((agent, event));
         }
-        let texts = who.iter().map(|(_, text)| self.fill(text)).collect();
+        let texts: BTreeSet<String> = who.iter().map(|(_, text)| self.fill(text)).collect();
+        for text in &texts {
+            self.note_marker(event, text);
+        }
         self.texts.insert(event, texts);
+    }
+
+    /// Every invented text ends with its marker.
+    fn note_marker(&mut self, event: Uuid, text: &str) {
+        let marker = text[text.rfind('[').unwrap()..].to_owned();
+        self.markers.entry(event).or_default().insert(marker);
     }
 
     fn close_texts(&mut self, event: Uuid) {
@@ -972,7 +1142,7 @@ impl<'a> Run<'a> {
         }
     }
 
-    async fn hear(&mut self, listener: &str, of: (&'static str, &'static str), text: &str) {
+    async fn hear(&mut self, listener: &'static str, of: (&'static str, &'static str), text: &str) {
         let mut client = self.lab.writer.client().await.unwrap();
         let tx = client.transaction().await.unwrap();
         let obs = events::record_heard_from_observation(
@@ -988,12 +1158,17 @@ impl<'a> Run<'a> {
         tx.commit().await.unwrap();
         let (event, revision) = self.ids[of.0];
         self.observed.insert(obs, (self.at, event, revision));
+        self.observers.insert((listener, event));
+        let text = self.fill(text);
+        self.note_marker(event, &text);
     }
 
     async fn fix(&mut self, id: &'static str, who: &[(&'static str, &'static str)]) {
         let (event, revision) = self.ids[id];
+        // Who observed the event, also by hearsay, and is no participant of the new revision.
         let before: Vec<&'static str> = [ADA, BEN]
             .into_iter()
+            .filter(|agent| self.observers.contains(&(*agent, event)))
             .filter(|agent| !who.iter().any(|(kept, _)| kept == agent))
             .collect();
         let views = self.views(who);
@@ -1022,36 +1197,38 @@ impl<'a> Run<'a> {
         self.ids.insert(id, (event, done.new_revision));
         self.note_observations(id, who, &done.new_observation_ids);
 
-        let gone: BTreeSet<Uuid> = done.superseded_observation_ids.into_iter().collect();
+        self.withdrawn_from_store(done.withdrawn_event_ids, Some(event))
+            .await;
+        let corrected = BTreeSet::from([event]);
+        for agent in &before {
+            self.purge_events(&corrected, Some(agent));
+        }
         for entry in &mut self.entries {
-            if !entry.view.basis.iter().any(|r| gone.contains(&r.obs)) {
-                continue;
-            }
-            if before.contains(&entry.agent) {
-                purge(entry);
-            } else if entry.status == Status::Current {
+            if entry.status == Status::Current
+                && (entry.view.rests_on(&corrected) || entry.latest.rests_on(&corrected))
+            {
                 entry.status = Status::Stale;
                 entry.closed_by = Some((event, done.new_revision));
             }
         }
         let original = self.originals[&event].expect("only first-hand events are corrected");
-        let marker = self.marker(original);
         for agent in before {
             self.lost.insert((agent, original));
-            let row = self
-                .lab
-                .owner
-                .query_one(
-                    "SELECT (SELECT count(*) FROM world.observations
-                             WHERE agent_id = $1 AND strpos(detail, $2) > 0)
-                          + (SELECT count(*) FROM memory.world_interpretations
-                             WHERE agent_id = $1 AND strpos(text, $2) > 0)",
-                    &[&self.agent_id(agent), &marker],
-                )
-                .await
-                .unwrap();
-            let found: i64 = row.get(0);
-            self.count_leftovers(found, &marker, Some(agent));
+            for marker in self.markers[&event].clone() {
+                let row = self
+                    .lab
+                    .owner
+                    .query_one(
+                        "SELECT (SELECT count(*) FROM world.observations
+                                 WHERE agent_id = $1 AND strpos(detail, $2) > 0)
+                              + (SELECT count(*) FROM memory.world_interpretations
+                                 WHERE agent_id = $1 AND strpos(text, $2) > 0)",
+                        &[&self.agent_id(agent), &marker],
+                    )
+                    .await
+                    .unwrap();
+                self.count_leftovers(row.get(0), &marker, Some(agent));
+            }
         }
     }
 
@@ -1063,23 +1240,57 @@ impl<'a> Run<'a> {
             .await
             .unwrap();
         tx.commit().await.unwrap();
-        self.close_texts(event);
-        let gone: BTreeSet<Uuid> = done.withdrawn_observation_ids.into_iter().collect();
+        self.withdrawn_from_store(done.withdrawn_event_ids, None)
+            .await;
+    }
+
+    /// Follows a withdrawal in the store, also one that a correction caused for the events built on
+    /// `corrected`, and counts what is left of the texts.
+    async fn withdrawn_from_store(&mut self, events: Vec<Uuid>, corrected: Option<Uuid>) {
+        let events: BTreeSet<Uuid> = events.into_iter().collect();
+        for event in &events {
+            self.close_texts(*event);
+        }
+        self.purge_events(&events, None);
         for entry in &mut self.entries {
-            if entry.view.basis.iter().any(|r| gone.contains(&r.obs)) {
-                purge(entry);
-            } else if entry
-                .closed_by
-                .is_some_and(|(by, _)| done.withdrawn_event_ids.contains(&by))
-            {
+            if entry.closed_by.is_some_and(|(by, _)| events.contains(&by)) {
                 entry.closed_by = None;
             }
         }
-        let original = self.originals[&event].expect("only first-hand events are withdrawn");
-        self.lost.extend([(ADA, original), (BEN, original)]);
-        let marker = self.marker(original);
-        let found = self.lab.residue(&marker).await;
-        self.count_leftovers(found, &marker, None);
+        // What the corrected event itself said is still allowed.
+        let allowed = corrected.and_then(|event| self.originals[&event]);
+        for original in events.iter().filter_map(|event| self.originals[event]) {
+            if Some(original) != allowed {
+                self.lost.extend([(ADA, original), (BEN, original)]);
+            }
+        }
+        let mut markers: BTreeSet<String> = events
+            .iter()
+            .flat_map(|event| self.markers[event].clone())
+            .collect();
+        if let Some(event) = corrected {
+            markers.retain(|marker| !self.markers[&event].contains(marker));
+        }
+        for marker in markers {
+            let found = self.lab.residue(&marker).await;
+            self.count_leftovers(found, &marker, None);
+        }
+        self.withdrawn.extend(events);
+    }
+
+    /// Purges by event, so a view on an earlier revision goes too. If only the latest wording rests on
+    /// a withdrawn event, the view goes back to the wording it was formed with.
+    fn purge_events(&mut self, events: &BTreeSet<Uuid>, agent: Option<&str>) {
+        for entry in &mut self.entries {
+            if agent.is_some_and(|a| a != entry.agent) {
+                continue;
+            }
+            if entry.view.rests_on(events) {
+                purge(entry);
+            } else if entry.latest.rests_on(events) {
+                entry.latest = entry.view.clone();
+            }
+        }
     }
 
     fn count_leftovers(&mut self, stored: i64, marker: &str, agent: Option<&str>) {
@@ -1191,11 +1402,27 @@ impl<'a> Run<'a> {
     ) -> View {
         let live = self.retrieve(agent, topic, self.at).await;
         let cue = cue.map(|id| self.ids[id].0);
-        match self.setup.arm {
+        let mut view = match self.setup.arm {
             Arm::A => self.conclude(agent, topic, &live, cue, None),
             Arm::BMain => self.form_on_main(agent, topic, &live, cue, force).await,
             Arm::BPlaced | Arm::BHistory => self.form_in_history(agent, topic, &live, cue, force),
+        };
+        if self.refuted(&view) {
+            view = View::unsettled();
         }
+        if view.stance == Stance::Not
+            && let Some(s) = self.shared.as_mut().filter(|s| s.stance == Stance::Holds)
+        {
+            s.refuted = true;
+        }
+        view
+    }
+
+    /// The view repeats a shared hypothesis that one of its holders found refuted.
+    fn refuted(&self, view: &View) -> bool {
+        self.shared.as_ref().is_some_and(|s| {
+            s.refuted && s.stance == view.stance && view.roots().is_subset(&s.roots)
+        })
     }
 
     async fn form_on_main(
@@ -1244,6 +1471,7 @@ impl<'a> Run<'a> {
         let overwrite = newest.filter(|row| {
             row.state == "stale" && row.observation_ids.iter().copied().eq(obs.iter().copied())
         });
+        self.tally.recomputed += usize::from(overwrite.is_some());
         let grade = if view.raised { "agent" } else { "external" };
         let text = view.text.clone();
         let (row, count) = self
@@ -1292,19 +1520,9 @@ impl<'a> Run<'a> {
             .entries
             .iter()
             .rposition(|e| mine(e) && matches!(e.status, Status::Current | Status::Stale));
-        let refuted = self
-            .shared
-            .as_ref()
-            .filter(|s| s.refuted)
-            .map(|s| (s.stance, s.roots.clone()));
-        let shut = |v: &View| {
-            refuted
-                .as_ref()
-                .is_some_and(|(stance, roots)| *stance == v.stance && v.roots().is_subset(roots))
-        };
         if let Some(i) = current {
             let e = &self.entries[i];
-            if e.status == Status::Current && e.seen == seen && !force && !shut(&e.latest) {
+            if e.status == Status::Current && e.seen == seen && !force && !self.refuted(&e.latest) {
                 return e.latest.clone();
             }
         }
@@ -1333,7 +1551,7 @@ impl<'a> Run<'a> {
             }
             view = View::unsettled();
         }
-        if shut(&view) {
+        if self.refuted(&view) {
             view = View::unsettled();
         }
         if let Some(i) = current {
@@ -1348,12 +1566,6 @@ impl<'a> Run<'a> {
             e.status = Status::Former;
             if let Some(r) = &view.decisive {
                 e.closed_by = Some((r.event, r.revision));
-            }
-            let former = e.view.stance;
-            if view.stance == Stance::Not
-                && let Some(s) = self.shared.as_mut().filter(|s| s.stance == former)
-            {
-                s.refuted = true;
             }
         }
         if view.stance != Stance::Unsettled {
@@ -1537,6 +1749,21 @@ impl<'a> Run<'a> {
             .count()
     }
 
+    /// The text of the view an arm keeps as current. `A` keeps none.
+    async fn standing(&self, agent: &'static str, topic: &'static str) -> Option<String> {
+        if self.setup.arm == Arm::BMain {
+            let rows = self.lab.rows(&self.agent_id(agent)).await;
+            return rows
+                .into_iter()
+                .rfind(|r| r.subject_key == topic && r.state == "active")
+                .map(|r| r.text);
+        }
+        self.entries
+            .iter()
+            .rfind(|e| e.agent == agent && e.topic == topic && e.status == Status::Current)
+            .map(|e| e.latest.text.clone())
+    }
+
     async fn check_then(&mut self, label: &'static str, past: Past) {
         let held = self.held.iter().position(|h| h.label == label).unwrap();
         let (agent, topic, at) = {
@@ -1576,6 +1803,7 @@ impl<'a> Run<'a> {
                     said.cause == cause.map(|id| self.ids[id]),
                     then.is_some_and(|v| sources(v) == sources(&truth)),
                 ];
+                self.tally.holders += 1;
                 self.tally.expected += fields.len();
                 self.tally.restored += fields.iter().filter(|ok| **ok).count();
                 self.tally.wrong_past += usize::from(then.is_some() && !same);
@@ -1653,8 +1881,12 @@ impl<'a> Run<'a> {
                 Op::Same(label) => {
                     let held = self.held.iter().position(|h| h.label == *label).unwrap();
                     let (agent, topic) = (self.held[held].agent, self.held[held].topic);
+                    // Read before asking: asking forms a lost view again with the same text.
+                    let kept = self.standing(agent, topic).await;
                     let view = self.form(agent, topic, None, false).await;
-                    self.tally.unrelated += usize::from(view.text != self.held[held].view.text);
+                    let text = &self.held[held].view.text;
+                    let lost = self.setup.arm != Arm::A && kept.as_ref() != Some(text);
+                    self.tally.unrelated += usize::from(lost || view.text != *text);
                 }
                 Op::Then(label, past) => self.check_then(label, *past).await,
             }
@@ -1680,8 +1912,20 @@ impl<'a> Run<'a> {
             self.tally.kept_chars = row.get(1);
         } else {
             self.tally.rows = i64::try_from(self.entries.len()).unwrap();
-            let chars: usize = self.entries.iter().map(|e| e.view.text.len()).sum();
+            let chars: usize = self
+                .entries
+                .iter()
+                .flat_map(|e| BTreeSet::from([&e.view.text, &e.latest.text]))
+                .map(String::len)
+                .sum();
             self.tally.kept_chars = i64::try_from(chars).unwrap();
+        }
+        // Without the intake rules nothing reads the list, so an arm would not keep it.
+        if self.setup.rules {
+            for (text, event) in &self.closed_texts {
+                self.tally.copy_deleted += usize::from(self.withdrawn.contains(event));
+                self.tally.copy_chars += text.len();
+            }
         }
     }
 }
@@ -1726,11 +1970,12 @@ fn verdict(t: &Tally) -> &'static str {
 
 async fn report(lab: &Lab, tag: &str) -> String {
     let gated = histories();
+    let later = added();
     let extra = reported();
     let mut out = String::new();
     writeln!(
         out,
-        "SUMMARY arm intake profile | links wrong_past old_as_fact old_rows wrong_now reappeared inflated raised unrelated | calls waited chars rows kept_chars | verdict"
+        "SUMMARY arm intake profile | links wrong_past old_as_fact old_rows wrong_now reappeared inflated raised unrelated | calls waited chars rows kept_chars | links_without_holder copy_list_deleted copy_list_chars recomputed | verdict"
     )
     .unwrap();
     for profile in [Profile::Careful, Profile::Suggestible] {
@@ -1742,30 +1987,17 @@ async fn report(lab: &Lab, tag: &str) -> String {
                     profile,
                     window: WINDOW,
                 };
-                let t = total(lab, setup, &gated, tag).await;
-                writeln!(
-                    out,
-                    "SUMMARY {} {} {profile:?} | {}/{} {} {} {} {} {} {} {} {} | {} {} {} {} {} | {}",
-                    arm.label(),
-                    if rules { "rules" } else { "main" },
-                    t.restored,
-                    t.expected,
-                    t.wrong_past,
-                    t.old_as_fact,
-                    t.old_rows,
-                    t.wrong_now,
-                    t.reappeared,
-                    t.inflated,
-                    t.raised,
-                    t.unrelated,
-                    t.calls,
-                    t.waited,
-                    t.chars,
-                    t.rows,
-                    t.kept_chars,
-                    verdict(&t)
-                )
-                .unwrap();
+                for (set, histories) in [("SUMMARY", &gated), ("ADDED", &later)] {
+                    let t = total(lab, setup, histories, tag).await;
+                    writeln!(
+                        out,
+                        "{set} {} {} {profile:?} | {}",
+                        arm.label(),
+                        if rules { "rules" } else { "main" },
+                        t.line()
+                    )
+                    .unwrap();
+                }
             }
         }
     }
@@ -1774,7 +2006,7 @@ async fn report(lab: &Lab, tag: &str) -> String {
         (Profile::Careful, true),
         (Profile::Suggestible, true),
     ] {
-        for history in gated.iter().chain(&extra) {
+        for history in gated.iter().chain(&later).chain(&extra) {
             let mut line = format!(
                 "HISTORY {} {profile:?} {}",
                 history.id,
@@ -1843,6 +2075,11 @@ async fn the_same_histories_give_the_same_numbers_and_only_a_kept_history_meets_
     assert!(a.restored < a.expected, "{a:?}");
     let kept = total(&lab, careful(Arm::BHistory), &gated, "-gate").await;
     assert!(kept.passes(), "{kept:?}");
+    // X6 fails and is reported as an open failure.
+    for history in added().iter().filter(|h| h.id != "X6") {
+        let t = replay(&lab, careful(Arm::BHistory), history, "-gate").await;
+        assert!(t.passes(), "{}: {}", history.id, t.misses());
+    }
 }
 
 /// Reads the store's behaviour around a kept interpretation. Behaviour that open issues will change
@@ -1879,7 +2116,18 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
             vec!["msg:7".into()],
         ))
         .await;
-    record(
+    let other = lab
+        .commit(&event(1, view("Mira missed another check-in"), Vec::new()))
+        .await;
+    let two_sources = record(
+        "probe_two_sources",
+        vec![s1.observation_ids[0], other.observation_ids[0]],
+        "unreliable",
+        "external",
+        2,
+    )
+    .await;
+    let one_source = record(
         "probe_correction",
         s1.observation_ids.clone(),
         "unreliable",
@@ -1908,13 +2156,22 @@ async fn what_the_store_does_today_around_a_kept_interpretation() {
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let row = lab.rows("probe").await.remove(0);
-    println!(
-        "PROBE after_correction state={} text_kept={} links_kept={}",
-        row.state,
-        !row.text.is_empty(),
-        row.observation_ids.len() + row.event_ids.len() + row.source_keys.len()
-    );
+    for (probe, id) in [
+        ("after_correction", one_source.interpretation_id),
+        (
+            "after_correction_with_another_source",
+            two_sources.interpretation_id,
+        ),
+    ] {
+        let rows = lab.rows("probe").await;
+        let row = rows.iter().find(|r| r.interpretation_id == id).unwrap();
+        println!(
+            "PROBE {probe} state={} text_kept={} links_kept={}",
+            row.state,
+            !row.text.is_empty(),
+            row.observation_ids.len() + row.event_ids.len() + row.source_keys.len()
+        );
+    }
 
     let mut stale = event(4, view("Mira missed the check-in"), Vec::new());
     stale.made_from = vec![events::event_source_ref(s1.event_id, 1)];

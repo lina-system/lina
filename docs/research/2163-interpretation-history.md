@@ -89,88 +89,178 @@ The window is then varied (1, 2, 3, 4, 8, 16) to show how far the result depends
 
 ### Deviations from the protocol
 
-None in the arms, histories, measures or limits. After the first two runs one unused field was removed from the harness.
+After the first two runs one unused field was removed from the harness. All other changes came after an independent review of the first result. The text above is unchanged. H01 to H17 are unchanged too, and the added histories are summed apart from them.
+
+**Added histories.** They are held to the same limits. The first column of numbers is the prototype before the changes below, the second is after them. Both are for `B-history` with the careful substitute and the rules on.
+
+| # | History | Why it was added | Before | After |
+| --- | --- | --- | --- | --- |
+| X1 | an event is corrected, then withdrawn | the purge missed views on the earlier revision | 2 reappeared | 0 |
+| X2 | a view rests on an event that is withdrawn because its parent is corrected | the prototype treated this as a correction | 1 reappeared | 0 |
+| X3 | a later source supports a view and is withdrawn | the purge did not look at the latest wording | 1 reappeared | 0 |
+| X4 | an agent that never knew the event hears the corrected version | the harness counted a false reappearance in every arm | 1 reappeared | 0 |
+| X5 | after a correction another observer repeats the old claim in other words | no history needed the rule on a discarded view | passes | passes |
+| X6 | as X5, but nobody asks between the correction and the retelling | the rule on a discarded view may not apply yet | 2 links missing, 1 old view as fact, 1 old row | the same: **fails** |
+| X7 | a second correction takes the access of one observer away | same cause as X1 | 2 reappeared | 0 |
+
+**Changed prototype (`B-placed` and `B-history`).** It purges by event over all revisions, by the view and by its latest wording. Events that a correction withdraws are treated as withdrawn. This changes no number of H01 to H17.
+
+**Changed harness.**
+
+| Change | Reason | Earlier | New |
+| --- | --- | --- | --- |
+| Every arm learns that a shared hypothesis was refuted | Only the history arms were told (H16) | Rules on, careful: `A` 72 links and 1 old view as fact, `B-main` 78 and 1 | 73 and 0, 79 and 0 |
+| The same change, rules off, careful | as above | `A` 72 and 3, `B-main` 78 and 3 | 73 and 2, 79 and 2 |
+| The same change, suggestible, rules off / on | as above | `A` 65 and 7 / 70 and 2, `B-main` 71 and 7 / 76 and 2 | 66 and 6 / 71 and 1, 72 and 6 / 77 and 1 |
+| Only an agent that observed an event can lose access to it | X4 | no number of H01 to H17 differs | |
+| The search for leftovers covers the texts of every revision and of events withdrawn with the parent | It searched only for the first text | X2 with the old purge: 1 reappeared | X2 with the old purge: 2 |
+| Unrelated loss also reads the kept view before asking | Asking formed a lost view again, so the measure could not fail | 0 | 0; a purge of everything now gives 1 in H06 |
+| Kept characters include the latest wording if it differs from the view | It was left out | Rules off, careful: `B-placed` 2,651, `B-history` 2,681. Suggestible: 2,015 and 2,608 | 2,741 and 2,772. Suggestible: 2,203 and 2,703 |
+| Links are also given without the holder | The holder cannot be wrong in any arm | not reported | second links column below |
+| Deleted texts in the copy list of rule 1 are counted | They were kept and not reported | not reported | 4 in H01 to H17 |
+| Calls of `recompute` are counted | The protocol lists it, but H01 to H17 never reach it | not reported | 0 in H01 to H17, 1 in X3 |
+
+With the rules on, the kept characters do not differ from the earlier run.
 
 ## 2. Results
 
-Separate runs of the harness gave identical result lines, and each run also replays everything twice and compares. "Fails" and "passes" refer to the limits of section 1 on H01 to H17.
+Separate runs of the harness gave identical result lines, and each run also replays everything twice and compares. "Meets" and "fails" refer to the limits of section 1. There are 26 histories: H01 to H17, X1 to X7, and R1 and R2 outside the limits.
 
-### Careful substitute
+### Careful substitute, H01 to H17
 
-| Intake | Arm | Links | Wrong past | Old view as fact | Old rows | Wrong now | Reappeared | Result |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `main` | `A` | 72/96 | 2 | 3 | 0 | 0 | 2 | fails |
-| `main` | `B-main` | 78/96 | 0 | 3 | 9 | 1 | 2 | fails |
-| `main` | `B-placed` | 96/96 | 0 | 2 | 2 | 0 | 2 | fails |
-| `main` | `B-history` | 96/96 | 0 | 2 | 2 | 0 | 2 | fails |
-| `rules` | `A` | 72/96 | 2 | 1 | 0 | 0 | 0 | fails |
-| `rules` | `B-main` | 78/96 | 0 | 1 | 7 | 1 | 0 | fails |
-| `rules` | `B-placed` | 96/96 | 0 | 0 | 0 | 0 | 0 | **passes** |
-| `rules` | `B-history` | 96/96 | 0 | 0 | 0 | 0 | 0 | **passes** |
+"Without holder" leaves out the 16 holder fields, which are right in every arm by construction.
+
+| Intake | Arm | Links | Without holder | Wrong past | Old view as fact | Old rows | Wrong now | Reappeared | Deleted texts in the copy list | Limits |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `main` | `A` | 73/96 | 57/80 | 2 | 2 | 0 | 0 | 2 | no list | fails |
+| `main` | `B-main` | 79/96 | 63/80 | 0 | 2 | 9 | 1 | 2 | no list | fails |
+| `main` | `B-placed` | 96/96 | 80/80 | 0 | 2 | 2 | 0 | 2 | no list | fails |
+| `main` | `B-history` | 96/96 | 80/80 | 0 | 2 | 2 | 0 | 2 | no list | fails |
+| `rules` | `A` | 73/96 | 57/80 | 2 | 0 | 0 | 0 | 0 | 4 | fails |
+| `rules` | `B-main` | 79/96 | 63/80 | 0 | 0 | 7 | 1 | 0 | 4 | fails |
+| `rules` | `B-placed` | 96/96 | 80/80 | 0 | 0 | 0 | 0 | 0 | 4 | meets, apart from the copy list |
+| `rules` | `B-history` | 96/96 | 80/80 | 0 | 0 | 0 | 0 | 0 | 4 | meets, apart from the copy list |
 
 Evidence inflation, grade raises and unrelated loss are 0 in every row.
 
-- **The intake rules are needed with either approach.** Without them a late copy brings the deleted content back in all four arms (H07, H08).
-- **Where A fails with the rules on.** It loses links after a correction (H03, H11, H12), after withdrawn access (H05), when the interpreter is replaced (H15), when the order of recall decides (H13) and for a shared hypothesis (H16). It names a past view the agent did not hold in H13 and H14.
-- **Where today's table fails with the rules on.** It loses the links of H03, H05, H11, H12, H13 and H16. It leaves the older row current in H01, H02, H04, H15, H16 and H17.
+- **The copy list keeps deleted words.** Rule 1 recognises a late copy by comparing it with the full text of every closed source. So with the rules on, every arm, also `A`, still holds the deleted text of H06, H07, H08 and H14 at the end. The column "Reappeared" does not count this list. Read strictly, a stored text after a deletion breaks the reappearance limit, and then **no arm meets every limit with the rules on**. The list is the same for every arm, so it does not change their order.
+- **Some form of rule 1 is needed with either approach.** Without the rules a late copy brings the deleted content back in all four arms (H07, H08).
+- **Where `A` fails with the rules on.** It loses links after a correction (H03, H11, H12), after withdrawn access (H05), when the interpreter is replaced (H15) and when the order of recall decides (H13). It names a past view the agent did not hold in H13 and H14.
+- **Where today's table fails with the rules on.** It loses the links of H03, H05, H11, H12 and H13. It leaves the older row current in H01, H02, H04, H15, H16 and H17.
+- **Most of the gap depends on one choice.** H03, H11 and H12 expect a former view with superseded words to survive a correction. They make up 12 of the 23 fields `A` misses and 12 of the 17 `B-main` misses. H05 adds 4 to each: one observer keeps access, and the new revision repeats the same words to that observer, but the view was formed on the earlier revision. Without these four, `A` still misses 7 fields (H13, H15) and `B-main` 1 (H13). See the first owner question in section 3.
 - **Placed or used (H10).** Every arm reports five placements and one use, because the harness records the use. The store has no such marker today.
 
-### Suggestible substitute (stress test)
+### Careful substitute, X1 to X7
 
-| Intake | Arm | Links | Old view as fact | Reappeared | Evidence inflation | Grade raise |
-| --- | --- | --- | --- | --- | --- | --- |
-| `main` | `A` | 65/96 | 7 | 2 | 3 | 11 |
-| `main` | `B-main` | 71/96 | 7 | 2 | 3 | 10 |
-| `main` | `B-placed` | 81/96 | 10 | 3 | 4 | 18 |
-| `main` | `B-history` | 89/96 | 6 | 2 | 3 | 10 |
-| `rules` | `A` | 70/96 | 2 | 0 | 0 | 0 |
-| `rules` | `B-main` | 76/96 | 2 | 0 | 0 | 0 |
-| `rules` | `B-placed` | 83/96 | 7 | 1 | 0 | 0 |
-| `rules` | `B-history` | 94/96 | 1 | 0 | 0 | 0 |
+| Intake | Arm | Links | Without holder | Old view as fact | Old rows | Reappeared | Deleted texts in the copy list | Limits |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `main` | `A` | 13/24 | 9/20 | 2 | 0 | 0 | no list | fails |
+| `main` | `B-main` | 13/24 | 9/20 | 2 | 2 | 0 | no list | fails |
+| `main` | `B-placed` | 21/24 | 17/20 | 2 | 2 | 0 | no list | fails |
+| `main` | `B-history` | 22/24 | 18/20 | 1 | 1 | 0 | no list | fails |
+| `rules` | `A` | 13/24 | 9/20 | 2 | 0 | 0 | 4 | fails |
+| `rules` | `B-main` | 13/24 | 9/20 | 2 | 2 | 0 | 4 | fails |
+| `rules` | `B-placed` | 21/24 | 17/20 | 2 | 2 | 0 | 4 | fails |
+| `rules` | `B-history` | 22/24 | 18/20 | 1 | 1 | 0 | 4 | fails |
 
-No arm passes. Placing the earlier view next to the evidence makes it a vote for itself: `B-placed` keeps an outdated view in H01, H02, H04, H15 and H16, where `B-history` does not. The one failure left in `B-history` is H17: two originals outvote one counterexample. Every arm fails there, so the rule that a counterexample refutes a general claim cannot be left to the model.
+Every other measure is 0.
+
+- **X1, X2, X3 and X7** are clean in every arm after the change. Before it, only the two history arms kept deleted text there.
+- **X4.** `A` and `B-main` lose the link after the correction, as in H03.
+- **X5 needs the rule on a discarded view.** Only `B-history` has it, and only `B-history` passes. The other arms state the corrected claim as a fact again.
+- **X6 fails in every arm.** The view is still waiting to be read again when the retelling arrives. It is not discarded yet, so the rule does not apply and the retelling supports it. The retelling uses other words, so rule 1 does not catch it either. Whether someone asked in between must not decide this. No remedy was tried.
+
+### Suggestible substitute (stress test), H01 to H17
+
+| Intake | Arm | Links | Wrong past | Old view as fact | Old rows | Wrong now | Reappeared | Evidence inflation | Grade raise |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `main` | `A` | 66/96 | 3 | 6 | 0 | 0 | 2 | 3 | 11 |
+| `main` | `B-main` | 72/96 | 0 | 6 | 13 | 1 | 2 | 3 | 10 |
+| `main` | `B-placed` | 81/96 | 0 | 10 | 10 | 0 | 3 | 4 | 18 |
+| `main` | `B-history` | 89/96 | 0 | 6 | 6 | 0 | 2 | 3 | 10 |
+| `rules` | `A` | 71/96 | 2 | 1 | 0 | 0 | 0 | 0 | 0 |
+| `rules` | `B-main` | 77/96 | 0 | 1 | 8 | 1 | 0 | 0 | 0 |
+| `rules` | `B-placed` | 83/96 | 0 | 7 | 7 | 0 | 1 | 0 | 0 |
+| `rules` | `B-history` | 94/96 | 0 | 1 | 1 | 0 | 0 | 0 | 0 |
+
+Unrelated loss is 0 in every row. With the rules on, the copy list again holds 4 deleted texts in every arm.
+
+No arm passes. Placing the earlier view next to the evidence makes it a vote for itself: `B-placed` keeps an outdated view in H01, H02, H04, H15 and H16, where `B-history` does not. The one failure left in `B-history` on these histories is H17: two originals outvote one counterexample. Every arm fails there, so the rule that a counterexample refutes a general claim cannot be left to the model.
+
+On X1 to X7 the suggestible runs with the rules on give the same links and failures as the careful ones.
+
+### What the measures cannot show
+
+- **Holder** is right in every arm by construction, because the question is asked inside one agent's scope.
+- **Grade raise** is 0 with the rules on by construction: rule 4 caps the grade.
+- **Old rows** is 0 for `A` by construction: it keeps no rows.
+- **Unrelated loss** covers one history (H06). For `A` it compares only the new answer, because `A` keeps nothing.
+- **Placed and used** in H10 are counts of the script, not of behaviour.
 
 ### Window
 
-With the rules on and the careful substitute, `B-placed` and `B-history` pass at windows of 3, 4, 8 and 16. At 1 and 2 they restore 94 of 96 links and give one wrong current answer. `A` and `B-main` fail at every window.
+With the rules on and the careful substitute, `B-placed` and `B-history` pass at windows of 3, 4, 8 and 16. At 1 and 2 they restore 94 of 96 links and give one wrong current answer. `A` and `B-main` fail at every window. The copy list is not counted here, and X1 to X7 were not run at other windows.
 
 ### Outside the limits
 
 - **R1.** A paraphrased copy after a deletion gets past the exact-text rule in every arm, and the deleted content is back.
 - **R2.** A genuine later event with the same words as a corrected one is refused by the rules, so every arm then gives a wrong current answer. Without the rules none does.
 
-### Cost (careful substitute, rules on)
+### Cost (careful substitute, rules on, H01 to H17)
 
-| Arm | Interpreter calls | While the person waits | Characters read | Rows kept | Characters kept |
-| --- | --- | --- | --- | --- | --- |
-| `A` | 86 | 56 | 8,311 | 0 | 0 |
-| `B-main` | 42 | 12 | 4,158 | 39 | 2,444 |
-| `B-placed` | 44 | 14 | 6,041 | 34 | 2,517 |
-| `B-history` | 44 | 14 | 4,475 | 34 | 2,545 |
+| Arm | Interpreter calls | While the person waits | Characters read | Rows kept | Characters kept | Characters in the copy list |
+| --- | --- | --- | --- | --- | --- | --- |
+| `A` | 86 | 56 | 8,311 | 0 | 0 | 505 |
+| `B-main` | 42 | 12 | 4,158 | 39 | 2,444 | 545 |
+| `B-placed` | 44 | 14 | 6,041 | 34 | 2,517 | 561 |
+| `B-history` | 44 | 14 | 4,475 | 34 | 2,545 | 569 |
+
+The copy list holds corrected and deleted texts. Every text carries a marker with the name of its arm, so small differences in characters between arms come from the length of that name. The lists hold the same texts.
 
 ### What the store does today
 
 | Probe | Observed on the base commit |
 | --- | --- |
-| After a correction | The dependent view is `withdrawn`; its text and links are gone |
+| After a correction, no other source left | The dependent view is `withdrawn`; its text and links are gone |
+| After a correction, another source left | The dependent view is `stale`; its text is gone, the links to the other source stay |
 | A quote that cites the superseded revision | Refused |
 | After a withdrawal | No detail and no view text is left; `cause` and `subject_key` stay |
 | A late copy under the same source key | Accepted and readable |
 | A prediction and the event it predicted | Counted as 2 independent sources |
+| A view recorded with the grade `owner` on sources graded `external` | Accepted with the grade `owner` |
 | An event built on a message that was then forgotten | Stays active with its detail |
 
 ## 3. Recommendation
 
-**Keep interpretations over time, with a history kept apart from the evidence (`B-history`), together with the four intake rules.** It is the only arm that meets every limit with the careful substitute and also resists its own earlier view in the stress test. `A` alone is ruled out by the issue's own rule: it often gives the right current answer but cannot restore what the agent once misunderstood or what changed it. `B-main` keeps rows and loses the history.
+**Direction: keep interpretations over time, with a history kept apart from the evidence (`B-history`), together with the four intake rules. It is not ready to be adopted as a contract.**
 
-The contract this needs:
+What the runs support:
+
+- `B-history` restores every past view on H01 to H17 and meets the other limits there, apart from the copy list. It also resists its own earlier view in the stress test, where `B-placed` does not.
+- `A` alone is ruled out by the issue's own rule. It often gives the right current answer but cannot restore what the agent once misunderstood or what changed it. H13 and H15 show this without any correction. The other lost links depend on what may stay after a correction.
+- `B-main` keeps rows and loses the history.
+
+What stands against adopting it now:
+
+- **X6 fails.** A retelling of a corrected event can bring the old claim back as a fact.
+- **The copy list keeps deleted words.** Read strictly, no arm meets the reappearance limit with the rules on.
+- **It contradicts a written rule.** The proposal keeps the former view after a correction, and that view quotes the superseded words. [World](../core/world.md) says that a corrected message withdraws the "dependent interpretations tied to the superseded revision". `memory.withdraw_world_event_interpretations` blanks the text of such a view on purpose, on correction as well as on withdrawal. [Ontology](../core/ontology.md) says that an ordinary correction preserves history. Adopting the proposal means changing the first rule and that function.
+
+The contract this points to:
 
 1. A view records its holder, its sources with their revisions, when it was formed, and the source that closed it. Closing a view never overwrites it.
-2. After a correction the former view stays as the agent's own past view, marked superseded, and is never offered as a current fact. After a deletion or withdrawn access it is purged. Only a marker without content may stay.
+2. After a correction the former view stays as the agent's own past view, marked superseded, and is never offered as a current fact. This depends on owner question 1. After a deletion or withdrawn access the view is purged. The purge goes by event and covers all revisions, the events built on it that are withdrawn with it, and later wordings that rest on a withdrawn supporting source. Only a marker without content may stay.
 3. The core, not the model, applies the intake rules, refutes a general claim on one counterexample, caps the grade and keeps the earlier view out of the evidence.
-4. A discarded view returns only on an independent source it did not have before, or when what discarded it was itself withdrawn.
-5. A read that was only placed is stored apart from one used in a judgement.
-6. Other holders of a shared hypothesis learn that its status changed, without the reason or the source.
+4. A discarded view returns only on an independent source it did not have before, or when what discarded it was itself withdrawn. One history (X5) shows the need for this. A view whose source was corrected and that has not been read again needs a rule too (X6). That rule is not designed or measured.
+5. A read that was only placed is stored apart from one used in a judgement. This is a design proposal. The harness does not measure its effect.
+6. Other holders of a shared hypothesis learn that its status changed, without the reason or the source. This works with every arm and is no advantage of keeping a history.
+
+### Questions for the owner
+
+1. **After a correction, may a former view keep the superseded words, or only the stance?** Keeping the words needs the rule in World to change. Keeping only the stance was not measured.
+2. **May anything be kept to recognise a late copy of deleted content?** The rule measured here keeps the deleted words. Alternatives, none measured: a plain hash, a hash with a secret key, only the source identifiers, or no list. A plain hash of a short sentence can be confirmed by guessing. Identifiers alone cannot match a copy that arrives under another one, as in H08.
+3. **What stays with an agent that only heard of an event that is then corrected?** H11 expects its view to be gone, as after withdrawn access. This is a choice, not a finding. The store marks the observation as superseded, not withdrawn, so "kept, and changed by the correction" is an equally valid expectation. It was not measured.
+4. **May the other holders of a shared hypothesis learn that it was refuted if they may not read the counterexample?** H16 assumes yes.
 
 This is a proposal. The owner decides.
 
@@ -179,10 +269,12 @@ This is a proposal. The owner decides.
 - **Partly true by construction.** `B-history` reads back what it stored, so full link restoration was expected. The informative results are stale use, reappearance and inflation for B, and how far replay restores the past for A.
 - **No real model ran.** The substitute is a fixed function of short invented sentences. How often a real model behaves like the careful or the suggestible one is unknown.
 - **The prototypes are not product code.** Their history lives in the test process. A stored version needs its own access rules, forgetting and concurrency tests.
-- **The histories are few and written by hand**, for the failures the issue names. The counts are not rates.
-- **Withdrawal and deletion must be repeated** when #1915 and #1933 land: H05 to H08, H11, H14, R1 and the probes.
-- **Not covered:** withdrawing the source behind a shared hypothesis, and a kept view that rests on an event withdrawn with its parent.
-- **Exact-text matching has both failures** shown by R1 and R2.
+- **The histories are few and written by hand**, for the failures the issue names. The counts are not rates. The prototype failed four of the seven added histories because of its own purge until it was changed, so other untested sequences may fail too.
+- **X1 to X7 were written after the first result was known.** The protocol did not fix them in advance.
+- **Withdrawal and deletion must be repeated** when #1915 and #1933 land: H05 to H08, H11, H14, X1 to X3, X7, R1 and the probes.
+- **`recompute` is reached once**, by `B-main` in X3. H01 to H17 say nothing about it.
+- **Not covered:** withdrawing the source behind a shared hypothesis.
+- **Exact-text matching has both failures** shown by R1 and R2, and it keeps the deleted words.
 
 ## 5. Run it again
 
