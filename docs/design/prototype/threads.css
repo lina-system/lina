@@ -786,6 +786,9 @@ body:has(#goal-board) .workspace > header {
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.g-menu > button {
+  font-weight: 400;
+}
 .g-menu > button:is(:hover, :focus) {
   background: color-mix(in srgb, var(--label) 7%, transparent);
 }
