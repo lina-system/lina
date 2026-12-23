@@ -1141,7 +1141,7 @@ components:
       additionalProperties: false
       required: [who, when, what, source_id]
       properties:
-        who: {type: string, minLength: 1}
+        who: {type: string, minLength: 1, description: 'Who sent it. For later replies to be linked to the to-do (lina#1595), the key, name or mail address alone of the account the channel stored as its sender, in any letter case. A mail header such as `Name <address>` is accepted but matches no account.'}
         when: {type: string, format: date-time}
         what: {type: string, minLength: 1}
         source_id: {type: string, minLength: 1}

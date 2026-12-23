@@ -1101,6 +1101,7 @@ export interface components {
             what: string;
             /** Format: date-time */
             when: string;
+            /** @description Who sent it. For later replies to be linked to the to-do (lina#1595), the key, name or mail address alone of the account the channel stored as its sender, in any letter case. A mail header such as `Name <address>` is accepted but matches no account. */
             who: string;
         };
         IntakeRequest: {
