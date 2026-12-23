@@ -250,7 +250,7 @@ describe("views from the #26 examples", () => {
   });
 
   test("typed input is gone for good once the view may no longer be opened, and stays when a read only failed", async () => {
-    const reopened = async (code: "failed" | "not_allowed", testId: string) => {
+    const reopened = async (code: "failed" | "not_allowed" | "unknown_view", testId: string) => {
       render(<ViewScreen id={QUEUE.id} io={{ ...host(queueCore()), open: async () => ({ ok: false, code }) }} />);
       await screen.findByTestId(testId);
       cleanup();
@@ -262,6 +262,27 @@ describe("views from the #26 examples", () => {
     await typed();
     expect(await reopened("failed", "view-unread")).toBe("half done");
     expect(await reopened("not_allowed", "view-gone")).toBe("");
+    // The core answers a caller without access as if there were no such view.
+    await typed();
+    expect(await reopened("unknown_view", "view-gone")).toBe("");
+  });
+
+  test("text typed after access returned is saved over the version shown then, not over the one before", async () => {
+    const core = queueCore();
+    let tell = (_: boolean) => {};
+    render(<ViewScreen id={QUEUE.id} io={{ ...host(core), watch: (listener) => { tell = listener; return () => {}; } }} />);
+    await screen.findByRole("heading", { name: QUEUE.title });
+    const field = () => within(part("new_item")).getByLabelText<HTMLInputElement>("What to review");
+    fireEvent.input(field(), { target: { value: "Old" } });
+    core.revoke(QUEUE.id, "items", []);
+    await act(async () => tell(true));
+    await waitFor(() => expect(states()).toContain("new_item:no-access"));
+    core.put(QUEUE, { items: { state: "ok", version: "v9", records: [] } });
+    await act(async () => tell(true));
+    await waitFor(() => expect(field().value).toBe(""));
+    fireEvent.input(field(), { target: { value: "New" } });
+    fireEvent.click(within(part("new_item")).getByRole("button", { name: VIEW_WORD.add }));
+    await waitFor(() => expect(core.edits.map((edit) => edit.base)).toEqual(["v9"]));
   });
 });
 

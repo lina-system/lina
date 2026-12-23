@@ -85,7 +85,8 @@ export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?
     if (!result?.ok) {
       const code = result?.code ?? "failed", retry = code === "failed" || (code === "unreadable" && shownOnce.current);
       setUnread(retry);
-      if (code === "not_allowed") forget();
+      // The core does not tell a refused view from a removed one.
+      if (code === "not_allowed" || code === "unknown_view") forget();
       if (!retry) setGone(code === "not_allowed" ? VIEW_WORD.noAccess : VIEW_WORD.gone);
       return null;
     }
