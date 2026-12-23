@@ -755,7 +755,32 @@ impl Client {
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
     /// so Telegram obeys the same notification switch and pacing as every other channel.
     /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
+    /// Asks the core again before every message, because the person may have turned notifications off, or seen or
+    /// answered the item, while the one before it was on its way.
     async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<usize, Error> {
+        let mut delivered = 0;
+        while let Some(item) = self.next_released(cursor).await? {
+            if !item.text.is_empty() {
+                for part in split(&item.text) {
+                    let mut msg = json!({"chat_id": self.config.owner, "text": part});
+                    if item.silent {
+                        msg["disable_notification"] = json!(true);
+                    }
+                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
+                        .await?;
+                }
+                delivered += 1;
+            }
+            let Some(pos) = item.cursor else { break };
+            cursor.advance(pos.after, pos.after_id)?;
+        }
+        Ok(delivered)
+    }
+
+    async fn next_released(
+        &self,
+        cursor: &ReleasedCursor,
+    ) -> Result<Option<OutgoingDelivery>, Error> {
         let mut req = self.core_get("outgoing/released").query(&[
             ("agent", self.config.agent.as_str()),
             ("after", cursor.pos.after.as_str()),
@@ -768,27 +793,9 @@ impl Client {
             return Err(refusal(resp).await);
         }
         let payload: Value = resp.json().await.map_err(Error::http)?;
-        let Some(rows) = payload["released"].as_array() else {
-            return Ok(0);
-        };
-        let mut delivered = 0;
-        for item in build_outgoing_deliveries(rows) {
-            if !item.text.is_empty() {
-                for part in split(&item.text) {
-                    let mut msg = json!({"chat_id": self.config.owner, "text": part});
-                    if item.silent {
-                        msg["disable_notification"] = json!(true);
-                    }
-                    self.bot_api("sendMessage", msg, Duration::from_secs(30))
-                        .await?;
-                }
-                delivered += 1;
-            }
-            if let Some(pos) = item.cursor {
-                cursor.advance(pos.after, pos.after_id)?;
-            }
-        }
-        Ok(delivered)
+        Ok(payload["released"]
+            .as_array()
+            .and_then(|rows| build_outgoing_deliveries(rows).into_iter().next()))
     }
 
     async fn talk(&self, parts: &[Value]) -> Result<Vec<String>, Error> {
@@ -973,6 +980,93 @@ mod tests {
 
         let _ = fs::remove_file(&cursor_file);
         let _ = fs::remove_dir(&dir);
+    }
+
+    /// Runs one delivery against a core and a Bot API that both answer at one address, and returns the texts sent. The
+    /// core releases two notifications; with `turned_off`, the person turns notifications off during the first message.
+    async fn delivered(name: &str, turned_off: bool) -> Vec<String> {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let sent = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let taken = std::sync::Arc::clone(&sent);
+        let server = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let (head, body) = loop {
+                    let mut chunk = [0; 4096];
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "the request ended early");
+                    request.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8(request.clone()).unwrap();
+                    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                        continue;
+                    };
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length: "))
+                        .map_or(0, |n| n.parse().unwrap());
+                    if body.len() == length {
+                        break (head.to_owned(), body.to_owned());
+                    }
+                };
+                let reply = if head.starts_with("POST /bottest/sendMessage") {
+                    let message: Value = serde_json::from_str(&body).unwrap();
+                    let text = message["text"].as_str().unwrap().to_owned();
+                    taken.lock().unwrap().push(text);
+                    json!({"ok": true, "result": {}})
+                } else {
+                    let row = |n: u8| {
+                        json!({"id": format!("id-{n}"), "title": format!("Alert {n}"), "body": "",
+                            "delivery_kind": "single", "sent_at_rfc3339": "2026-12-14T12:00:00.000000Z"})
+                    };
+                    let off = turned_off && !taken.lock().unwrap().is_empty();
+                    let rows = match (off, head.lines().next().unwrap()) {
+                        (true, _) => vec![],
+                        (_, line) if line.contains("after_id=id-2") => vec![],
+                        (_, line) if line.contains("after_id=id-1") => vec![row(2)],
+                        _ => vec![row(1), row(2)],
+                    };
+                    json!({ "released": rows })
+                }
+                .to_string();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+                socket.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let dir = env::temp_dir().join(format!("lina-tg-{name}-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let client = Client {
+            http: reqwest::Client::new(),
+            bot: format!("{origin}/bottest"),
+            files: String::new(),
+            app_token: "test".to_owned(),
+            config: Config {
+                agent: "alpha".to_owned(),
+                bot_api: origin.clone(),
+                core: origin,
+                owner: 1,
+                receipts: dir.join("receipts.json"),
+            },
+        };
+        let mut cursor = ReleasedCursor::load_or_init(&client.config.receipts).unwrap();
+        let count = client.deliver_released(&mut cursor).await.unwrap();
+        server.abort();
+        fs::remove_dir_all(&dir).unwrap();
+        let sent = sent.lock().unwrap().clone();
+        assert_eq!(sent.len(), count);
+        sent
+    }
+
+    #[tokio::test]
+    async fn notifications_turned_off_between_two_messages_stop_the_second() {
+        assert_eq!(delivered("on", false).await, ["Alert 1", "Alert 2"]);
+        assert_eq!(delivered("off", true).await, ["Alert 1"]);
     }
 
     #[test]
