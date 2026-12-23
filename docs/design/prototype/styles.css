@@ -693,6 +693,39 @@ main,
   margin: auto;
   padding: 24px 32px 48px;
 }
+/* The side to update, above every screen while the core is of another release than the app. */
+.core-notice {
+  flex: none;
+  box-sizing: border-box;
+  width: min(100%, 824px);
+  margin: 0 auto;
+  padding: 20px 32px 0;
+}
+.core-notice:has(+ main > .page:is(.feed, .scenario, .desk)) {
+  width: min(100%, 1140px);
+}
+.core-notice:has(+ main > .page.world) {
+  width: min(100%, 660px);
+}
+.core-notice:has(+ main > .page.settings) {
+  width: min(100%, var(--page));
+  padding-inline: 20px;
+}
+.core-notice:has(+ main > .page.settings.is-index) {
+  width: min(100%, var(--page-wide));
+}
+.core-notice .banner {
+  gap: 12px;
+  margin: 0;
+  padding: 14px 14px 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--edge) 60%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--orange) 14%, var(--card-raised));
+  color: var(--orange-text);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
 .page:is(.feed, .scenario, .desk) {
   width: min(100%, 1140px);
 }
@@ -1656,6 +1689,10 @@ mark {
   .page,
   .wide {
     padding: 16px;
+  }
+  .core-notice,
+  .core-notice:has(+ main > .page.settings) {
+    padding: 12px 16px 0;
   }
   .dock {
     padding: 6px 16px 10px;
