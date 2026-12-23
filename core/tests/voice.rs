@@ -1011,6 +1011,92 @@ async fn a_turn_that_asks_for_several_tools_at_once_never_runs_out_of_store_conn
     );
 }
 
+/// A turn that never ends and a scorer that never answers each cost one answer; the rest are asked and
+/// scored, the next message of the same conversation included.
+#[test]
+fn an_answer_that_never_comes_fails_its_own_situation_and_says_why() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let script = vec![
+        Reply::Hold(vec!["Keeper,".into()]),
+        said(ANSWER),
+        Reply::Hold(vec!["{".into()]),
+        said(ANSWER),
+        said(VERDICT_OK),
+        said(ANSWER),
+        Reply::Hold(vec!["Keeper,".into()]),
+        said(ANSWER),
+        said(VERDICT_OK),
+        said(ANSWER),
+        said(VERDICT_OK),
+    ];
+    let e = Env::new("voice_call_limit", script);
+    let sits = [("dark", ANSWER), ("dim", ANSWER), ("bright", ANSWER)];
+    write_tern(&e.set, json!([]), json!([TERN_Q]), tern_sits(&sits));
+    let mut set = jp(&e.set.join("set.json"));
+    set["long"] = json!({"context_window": 200_000, "turns": ["How is the lamp?"]});
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+    let ran = e.run_at(&["--call-limit", "10"], &e.out, &[]);
+    let said_why = String::from_utf8_lossy(&ran.stderr).into_owned();
+    ok(ran);
+    assert!(said_why.contains("a turn of dark failed: the turn did not end within 10 seconds"));
+    assert!(said_why.contains("an answer of dim was not scored: a call to the comparing model did not end within 10 seconds"));
+    let scores = jp(&e.out.join("tern.json"));
+    let sits = scores["situations"].as_array().unwrap();
+    assert!(
+        sits[0]["failed"] == true && sits[1]["failed"] == true,
+        "{scores}"
+    );
+    assert!(
+        sits[2]["score"].is_f64() && scores.get("unfinished").is_none(),
+        "{scores}"
+    );
+    assert!(
+        sits[0]["after"]["failed"] == true
+            && sits[1]["after"]["score"].is_f64()
+            && sits[2]["after"]["score"].is_f64(),
+        "{scores}"
+    );
+}
+
+/// The check ends in the long conversation, after its situations were scored.
+#[test]
+fn a_check_that_ends_early_keeps_the_scores_it_has_and_marks_them_unfinished() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let script = vec![
+        said(ANSWER),
+        said(VERDICT_OK),
+        Reply::Status(
+            400,
+            r#"{"error":{"message":"the lamp model broke"}}"#.into(),
+        ),
+    ];
+    let e = Env::new("voice_ends_early", script);
+    write_tern(
+        &e.set,
+        json!([]),
+        json!([TERN_Q]),
+        tern_sits(&[("dark", ANSWER)]),
+    );
+    let mut set = jp(&e.set.join("set.json"));
+    set["long"] = json!({"context_window": 200_000, "turns": ["How is the lamp?"]});
+    fs::write(e.set.join("set.json"), set.to_string()).unwrap();
+    let ran = e.run_at(&["--transcripts"], &e.out, &[]);
+    let said_why = String::from_utf8_lossy(&ran.stderr);
+    assert!(
+        !ran.status.success() && said_why.contains("turn 1 of the long conversation"),
+        "{said_why}"
+    );
+    let scores = jp(&e.out.join("tern.json"));
+    assert!(
+        scores["unfinished"] == true && scores["situations"][0]["score"].is_f64(),
+        "{scores}"
+    );
+    assert_eq!(
+        jp(&e.out.join("tern.turns.json")).as_array().unwrap().len(),
+        2
+    );
+}
+
 #[test]
 fn failed_and_unparsed_replies_retry_once_and_only_fail_when_none_score() {
     let (ans, bad) = ("Keeper, the lamp is lit.", "The lamp is fine.");
