@@ -153,10 +153,11 @@ const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
-/// A question that loses its recommendation loses its wait and its hold too: it never goes ahead by itself any more.
+/// A question that loses its recommendation loses its wait too. Only a judgement ends its hold (lina#607): the agent could
+/// otherwise drop the recommendation, ask again with one, and go ahead against the person's word.
 const REVISE: &str = "UPDATE goals.todos SET what = $2, why = $3, recommend = $4, material = $5, options = $6,
         auto_at = CASE WHEN $4 = '' THEN NULL ELSE auto_at END,
-        on_hold_since = CASE WHEN $4 = '' THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
+        on_hold_since = CASE WHEN $4 = '' AND judgement THEN NULL ELSE on_hold_since END, state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, state_at = now()
     WHERE todo_id = $1 RETURNING goal_id, keeper, to_char(due, 'YYYY-MM-DD'), on_hold_since IS NOT NULL";
 /// A card that asks for a write outside a task's folder (lina#403) holds an approval and is never asked again in place.
 const ASKED: &str = "SELECT todo_id FROM goals.todos
@@ -925,7 +926,7 @@ pub enum HoldSet {
 }
 
 /// The person puts an open question on hold, or lifts the hold (lina#607). While it stands the question never goes ahead
-/// on its recommendation; only an answer or lifting it ends it. A lifted question waits again from now, or goes on where
+/// on its recommendation; only an answer, lifting it, or asking it as a judgement ends it. A lifted question waits again from now, or goes on where
 /// its goal's session had gone ahead.
 pub async fn todo_hold(
     tx: &Transaction<'_>,

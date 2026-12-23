@@ -2736,9 +2736,79 @@ async fn a_question_on_hold_asked_again_as_a_judgement_is_off_hold_and_notifies_
         out.get("on_hold").is_none() && out.get("go_on_with").is_none(),
         "the agent is told to wait for a lifted hold: {out}"
     );
+    // Reading the item counts as seeing it and ends its notification, so this comes first.
+    assert_eq!(owed(&s).await, [todo.0.to_string()]);
     let item = read_item(&c, todo.0).await;
     assert!(item["todo"].get("on_hold").is_none(), "{item}");
-    assert_eq!(owed(&s).await, [todo.0.to_string()]);
+}
+
+#[tokio::test]
+async fn an_agent_that_asks_again_without_and_then_with_a_recommendation_does_not_end_the_hold() {
+    let (db, s) = store("todo_hold_two_calls").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let mut wood = new_todo(Some(goal), None, "Which wood?", &woods);
+    (wood.why, wood.recommend) = ("The order waits on it.", "Oak");
+    let todo = insert_todo(&s, wood).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await?;
+        goals::todo_hold(tx, todo, true).await
+    })
+    .await;
+
+    let bare = json!({"what": "Which wood?", "why": "Still open."});
+    let again = json!({"what": "Which wood?", "why": "The order waits on it.", "options": ["Oak", "Pine"], "recommend": "Oak"});
+    let replies = vec![
+        ("goal", call("call-bare", "todo_open", bare)),
+        says("Waiting."),
+        ("goal", call("call-again", "todo_open", again)),
+        says("Waiting."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start(&db, &m);
+    for id in ["call-bare", "call-again"] {
+        post_goal(&c, goal, "What do you need from me?").await;
+        let out = tool_result(asked(&m, "goal").last().unwrap(), id);
+        assert_eq!(out["todo"], json!(todo.0), "{out}");
+        assert!(
+            out.get("go_on_with").is_none() && out["on_hold"].is_string(),
+            "the agent ended the person's hold: {id}: {out}"
+        );
+    }
+    let item = read_item(&c, todo.0).await;
+    assert_eq!(
+        (&item["todo"]["on_hold"], &item["on_person"]),
+        (&json!(true), &json!(true)),
+        "{item}"
+    );
+}
+
+#[tokio::test]
+async fn a_judgement_asked_again_with_a_recommendation_does_not_count_as_gone_ahead() {
+    let (_db, s) = store("todo_judgement_ahead").await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let ask = |recommend, judgement| NewTodo {
+        why: "The order waits on it.",
+        recommend,
+        judgement,
+        ..new_todo(Some(goal), None, "Which wood?", &woods)
+    };
+    let todo = insert_todo(&s, ask("Oak", false)).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await?;
+        for new in [ask("", true), ask("Oak", false)] {
+            let again = goals::todo_ask_again(tx, &AgentId::new(AGENT), new).await?;
+            assert_eq!(again, Some(todo));
+        }
+        Ok(())
+    })
+    .await;
+    let ahead = "SELECT goals.went_ahead($1)";
+    assert!(
+        !one_id::<bool>(&s, ahead, todo.0).await,
+        "a judgement counts as gone ahead"
+    );
 }
 
 #[tokio::test]
