@@ -1684,6 +1684,23 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
 }
 
 #[tokio::test]
+async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
+    let (store, c) = store_below(&number_of("_world_display_rule_reading.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model, mood_pace, display_reveal, display_covers, display_rule_source)
+        VALUES ('alpha', 'test-model', 'slow', 'some', ARRAY['deny'], 'fixed_rule');
+    INSERT INTO world.bonds (agent_id, person_id, affection_step) VALUES ('alpha', 'owner', 'warm');" };
+    let agents_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
+    let bonds_before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
+
+    store.migrate("lina");
+
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') FROM world.agents AS a" };
+    let bonds_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b" };
+    eq! { agents_after, agents_before };
+    eq! { bonds_after, bonds_before };
+}
+
+#[tokio::test]
 async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
     let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
     batch! { c, &format!("

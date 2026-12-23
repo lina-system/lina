@@ -1009,6 +1009,71 @@ async fn display_rule_fixed_rule_override_withdrawal_replay_and_privacy_hold() {
 }
 
 #[tokio::test]
+async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
+    let (db, owner) = open_owner("world_bonds_stronger_stays").await;
+    seed_agent(&owner, "alpha", "Alpha speaks calmly.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-01T10:00:00Z");
+    let put_off = |key: &str, at: DateTime<Utc>| {
+        let mut event =
+            BondEventInput::record_fact(EventKind::PromisePutOff, key, at.date_naive(), at);
+        event.about_phrase = Some("the review moved again".to_owned());
+        event
+    };
+    store
+        .scoped(&alpha, async |tx| {
+            let mut rough = BondEventInput::deriver_reading(
+                EventKind::RoughWords,
+                "rough",
+                day(2026, 12, 1),
+                t0,
+            );
+            rough.about_phrase = Some("harsh remark during review".to_owned());
+            bonds::apply(tx, &rough).await.unwrap();
+
+            let soon = t0 + TimeDelta::hours(1);
+            let held = bonds::apply(tx, &put_off("put-off-1", soon)).await.unwrap();
+            assert_eq!(held.outcome, ApplyOutcome::Applied);
+            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, soon)
+                .await
+                .unwrap()
+                .mood
+                .unwrap();
+            assert_eq!(
+                (mood.name, mood.strength, mood.about.as_deref()),
+                (
+                    MoodName::Hurt,
+                    MoodStrength::Strong,
+                    Some("harsh remark during review")
+                )
+            );
+
+            // Two steps of 12 hours leave the hurt mild, so a new mild cause takes over.
+            let later = t0 + TimeDelta::hours(25);
+            bonds::apply(tx, &put_off("put-off-2", later))
+                .await
+                .unwrap();
+            let mood = bonds::read(tx, &alpha, OWNER_PERSON_ID, later)
+                .await
+                .unwrap()
+                .mood
+                .unwrap();
+            assert_eq!(
+                (mood.name, mood.strength, mood.about.as_deref()),
+                (
+                    MoodName::Annoyed,
+                    MoodStrength::Mild,
+                    Some("the review moved again")
+                )
+            );
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
     let (db, owner) = open_owner("world_bonds_habituation_all").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
