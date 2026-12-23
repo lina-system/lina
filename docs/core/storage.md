@@ -168,7 +168,7 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
    on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 
-After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. This cleanup runs when the command runs. The [planned server schedule and retention](#recovery-and-forgetting-design) are separate from this flag and from retention of undo copies.
+After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. This cleanup runs when the command runs. It sees only its own folder: the install command removes the [backups it took before upgrades](../operations/install.md#upgrade) when it runs. The [planned server schedule and retention](#recovery-and-forgetting-design) are separate from this flag and from retention of undo copies.
 
 ## `lina-core storage check`
 

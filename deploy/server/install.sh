@@ -616,7 +616,7 @@ step_answer() {
 # the last step because, until an upgrade finishes, an older backup may hold the last release that worked.
 step_old_backups() {
     local old
-    [[ $step == set-up ]] || return 0
+    [[ -d $root/backups ]] || return 0
     old=$(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' ! -path "$folder" -mtime +30)
     [[ -n $old ]] || return 0
     xargs -d '\n' rm -rf <<<"$old"

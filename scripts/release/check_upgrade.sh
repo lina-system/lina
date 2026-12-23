@@ -14,7 +14,8 @@
 #     command each of the two runs printed gives back the whole previous release with its data;
 #   - upgrades with a migration that fails, and asserts that a second failing run prints that same backup and restore
 #     command again, that a later release's failing upgrade keeps that backup however old it is, and that the run which
-#     then finishes prints the later one's again and removes the old one.
+#     then finishes prints the later one's again and removes the old one;
+#   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago.
 set -euo pipefail
 
 if (($# != 3)); then
@@ -252,8 +253,9 @@ install_from "$candidate" >"$tmp/finished.out" 2>&1 || fail "the run after the f
 again "$tmp/finished.out" "the run that finishes"
 heard || fail "the finished upgrade lost what was said"
 [[ ! -e $worked ]] || fail "the finished upgrade kept a backup of more than 30 days ago"
+touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"
-[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 4 ]] || fail "the upgrades did not keep one backup each"
+[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 3 ]] || fail "the backups left are not those of the last 30 days"
 expect "runs after a failed migration print its backup and restore command until the upgrade finishes"
 echo "check_upgrade: passed from $old_version to $new_version"

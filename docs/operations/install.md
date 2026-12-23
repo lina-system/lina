@@ -112,9 +112,11 @@ If a run is cut short or fails after the backup, run the command again. A run th
 puts the old ones back from the backup, then upgrades with a backup of its own. A run that finds only the set-up
 unfinished goes on, and prints the same backup and restore command again.
 
-An install cut short before it had a store has nothing to back up; the command says so and goes on. An upgrade that
-finishes removes the backups of upgrades more than 30 days ago, as `storage backup` does with its own; until one finishes,
-all of them stay, because an older one may hold the last release that worked. A backup leaves out large files
+An install cut short before it had a store has nothing to back up; the command says so and goes on. A run of the
+command that gets to its end removes the backups of upgrades more than 30 days ago, whether or not it upgraded, as
+`storage backup` does with its own. An upgrade that has not finished keeps them all, because an older one may hold the
+last release that worked. Nothing removes them between runs (#587): to have what you made LINA forget leave them by its
+30-day deadline, run the command again or delete the folder. A backup leaves out large files
 ([docs/core/storage.md](../core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
 `lina-node` on each node afterwards.
 
