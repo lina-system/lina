@@ -38,6 +38,7 @@ mod mail_recovery;
 
 const NOT_YET: &[(&str, &str, u32)] = &[];
 const LENS: &str = "synthetic-token-lens";
+const PASSKEY_ORIGIN: &str = "https://lina.example.com";
 const PUSH_KEY: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE";
 
 fn operations() -> BTreeSet<(String, String)> {
@@ -414,7 +415,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let magpie = Magpie::start(rs);
     let mut cmd = server::command(&database, &magpie);
     seq! {
-        cmd.args(server::owner_args(&out)).args(["--forge", &forge.url, "--hold", "0", "--large-files", &large_files]);
+        cmd.args(server::owner_args(&out)).args(["--passkey-origin", PASSKEY_ORIGIN]).args(["--forge", &forge.url, "--hold", "0", "--large-files", &large_files]);
         cmd.env("LINA_LARGE_FILES_KEY_ID", "synthetic-key-id").env("LINA_LARGE_FILES_SECRET", "synthetic-secret");
         cmd.env("LINA_HOME", &home).env("LINA_PUSH_VAPID_PRIVATE_KEY", PUSH_KEY);
         cmd.stdout(File::create(&stdout).unwrap()).stderr(File::create(&stderr).unwrap());
@@ -629,6 +630,14 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
+    let passkey = permissions::passkey::stand_in::StandIn::new(PASSKEY_ORIGIN);
+    let (secret, code) = ([7u8; 32], "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc");
+    sh! { store, |tx|
+        tx.execute("INSERT INTO permissions.passkey_challenges (challenge, purpose, device, expires_at) VALUES ($1, 'register', 'owner@example.com/phone', now() + interval '5 minutes')", &[&secret.as_slice()]).await?;
+        Ok(())
+    };
+    let add = json!({"name": "phone", "created": passkey.create(code)});
+    let lose = format!("/passkeys/{}/remove", passkey.credential());
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -718,6 +727,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /settings/rollback" => to("/settings/rollback").on_newest(), to("/settings/rollback");
         "permissions" "GET /pairings" => to("/pairings");
         "permissions" "GET /connections" => to("/connections");
+        "permissions" "POST /passkeys/challenge" => with("/passkeys/challenge", json!({"purpose": "register"})), with("/passkeys/challenge", json!({"purpose": "lunch"}));
+        "permissions" "POST /passkeys" => with("/passkeys", add.clone()), with("/passkeys", add);
+        "permissions" "GET /passkeys" => to("/passkeys"), to("/passkeys").other_device();
+        "platform" "PUT /settings/approvals/passkey" => with("/settings/approvals/passkey", json!({"on": false})).on_newest(), with("/settings/approvals/passkey", json!({"on": false}));
+        "permissions" "POST /passkeys/{id}/remove" => to(&lose), to(&lose).other_device();
         "permissions" "POST /pairings" => with("/pairings", json!({"name": "laptop"})), with("/pairings", json!({"name": " "}));
         "permissions" "POST /pair" => with("/pair", json!({"code": "abcde-fghjk"})).open(), with("/pair", json!({"code": "abcde-fghjk"})).open();
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));

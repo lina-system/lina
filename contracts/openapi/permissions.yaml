@@ -95,6 +95,28 @@ paths:
       operationId: removePairing
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PairingRemoved'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /passkeys:
+    get:
+      operationId: getPasskeys
+      description: The owner's registered passkeys, whether approvals need one, and the address they are for. From an owner device.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PasskeysView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '500': {$ref: '#/components/responses/StoreError'}}
+    post:
+      operationId: registerPasskey
+      description: 'Registers an ES256 passkey from an owner device. created is what navigator.credentials.create returned for a challenge with purpose register, with user verification required. While approvals need a passkey, a registered passkey signs the same challenge in passkey. Codes: passkey_required, passkey_invalid (403), passkey_known, no_passkey_origin (409).'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewPasskey'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyAdded'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /passkeys/challenge:
+    post:
+      operationId: issuePasskeyChallenge
+      description: 'Issues a challenge to this owner device for one purpose. It counts once and for 5 minutes. One for approve holds for the card as it is now: a card that asks for something else since needs a new one. Codes: unknown_approval (404), not_open, no_passkey_origin (409).'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyPurpose'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyChallenge'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
+  /passkeys/{id}/remove:
+    post:
+      operationId: removePasskey
+      description: 'Removes a passkey from an owner device; removed is false when none has this ID. Code last_passkey (409): approvals need a passkey and this is the only one.'
+      parameters: [{name: id, in: path, required: true, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyRemoved'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /desk/access:
     get:
       operationId: getDeskAccess
@@ -143,6 +165,57 @@ components:
     OAuthCompleted: {type: object, required: [flow_id, status, grant_id, generation], properties: {flow_id: {type: string}, status: {type: string, enum: [completed]}, grant_id: {type: string}, generation: {type: integer}}}
     OAuthCancelled: {type: object, required: [flow_id, status], properties: {flow_id: {type: string}, status: {type: string}}}
     OAuthRevoked: {type: object, required: [grant_id, revoked], properties: {grant_id: {type: string}, revoked: {type: boolean}}}
+    PasskeyAssertion:
+      type: object
+      description: 'What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature.'
+      additionalProperties: false
+      required: [credential_id, authenticator_data, client_data, signature]
+      properties:
+        credential_id: {type: string}
+        authenticator_data: {type: string}
+        client_data: {type: string}
+        signature: {type: string}
+    PasskeyCreation:
+      type: object
+      description: 'What navigator.credentials.create returned. Each field is base64url without padding: response.getAuthenticatorData() and response.clientDataJSON.'
+      additionalProperties: false
+      required: [authenticator_data, client_data]
+      properties:
+        authenticator_data: {type: string}
+        client_data: {type: string}
+    NewPasskey: {type: object, additionalProperties: false, required: [name, created], properties: {name: {type: string, minLength: 1, maxLength: 100}, created: {$ref: '#/components/schemas/PasskeyCreation'}, passkey: {$ref: '#/components/schemas/PasskeyAssertion'}}}
+    PasskeyAdded: {type: object, additionalProperties: false, required: [id], properties: {id: {type: string, description: The credential ID.}}}
+    PasskeyRemoved: {type: object, additionalProperties: false, required: [removed], properties: {removed: {type: boolean}}}
+    PasskeyPurpose:
+      oneOf:
+        - {type: object, additionalProperties: false, required: [purpose], properties: {purpose: {type: string, enum: [register, turn_off]}}}
+        - {type: object, additionalProperties: false, required: [purpose, item], properties: {purpose: {type: string, enum: [approve]}, item: {type: string, format: uuid}}}
+    PasskeyChallenge:
+      type: object
+      additionalProperties: false
+      required: [challenge, rp_id, expires_at]
+      properties:
+        challenge: {type: string, description: 32 random bytes as base64url without padding.}
+        rp_id: {type: string}
+        expires_at: {type: integer}
+    PasskeysView:
+      type: object
+      additionalProperties: false
+      required: ['on', origin, passkeys]
+      properties:
+        'on': {type: boolean, description: The setting approvals.passkey.}
+        origin: {type: string, nullable: true, description: 'Where passkeys count, as --passkey-origin gave it. Null when the core was started without it.'}
+        passkeys: {type: array, items: {$ref: '#/components/schemas/Passkey'}}
+    Passkey:
+      type: object
+      additionalProperties: false
+      required: [id, name, registered_by, created_at, last_used_at]
+      properties:
+        id: {type: string, description: The credential ID.}
+        name: {type: string}
+        registered_by: {type: object, additionalProperties: false, required: [kind, principal, device], properties: {kind: {type: string, enum: [app]}, principal: {type: string}, device: {type: string}}}
+        created_at: {type: integer}
+        last_used_at: {type: integer, nullable: true}
     Undone: {type: object, additionalProperties: false, required: [decision, undone_by], properties: {decision: {type: integer, format: int64}, undone_by: {type: integer, format: int64}}}
     Decision:
       type: object

@@ -17,6 +17,7 @@ use tokio::process::Command;
 
 use super::{App, Refusal};
 use crate::forge::Author;
+use crate::permissions::passkey::Site;
 use crate::talk::input::Client;
 
 const WHOIS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -26,6 +27,8 @@ pub struct Owner {
     devices: Vec<String>,
     login: String,
     tailscale: String,
+    /// Where the owner's passkeys count (lina#84). Unset, no passkey is registered or asked for.
+    passkey_site: Option<Site>,
 }
 
 /// `--owner-login` without `--owner-devices`, or the other way round: a gate that would admit nobody or anybody. It
@@ -41,6 +44,7 @@ impl Owner {
             devices: Vec::new(),
             login: String::new(),
             tailscale: "tailscale".into(),
+            passkey_site: None,
         }
     }
 
@@ -53,7 +57,20 @@ impl Owner {
             devices,
             login,
             tailscale,
+            passkey_site: None,
         })
+    }
+
+    #[must_use]
+    pub fn with_passkeys(self, passkey_site: Option<Site>) -> Self {
+        Self {
+            passkey_site,
+            ..self
+        }
+    }
+
+    pub(super) fn passkey_site(&self) -> Option<&Site> {
+        self.passkey_site.as_ref()
     }
 
     pub(super) fn anybody(&self) -> bool {

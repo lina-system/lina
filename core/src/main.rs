@@ -22,11 +22,13 @@ use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
+use lina_core::permissions::passkey::Site;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
 use lina_core::scheduler::cron::{self as routine, RoutineError};
 use lina_core::serve::{Core, Origin, Owner};
+use lina_core::settings::{self, SettingsWrite};
 use lina_core::store::{AgentId, CoreLock, OwnerStore, Store, StoreError};
 use lina_core::talk::{before, lines};
 use lina_core::voice::{self, VoiceError};
@@ -61,6 +63,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep channels failed <channel> <machine> <at> <code>
        lina-core keep channels held <channel> <machine>
        lina-core keep channels lift <channel> <machine>
+       lina-core passkey off
        lina-core person show
        lina-core person set [--lina-agent <id>] [--watch-agent <id>] [--name <text>]
        lina-core responsibility list
@@ -96,7 +99,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--app <web app folder>] [--forge <git url with {repo}>]
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
-                       [--owner-devices <a,b>] [--owner-login <login>]
+                       [--owner-devices <a,b>] [--owner-login <login>] [--passkey-origin <origin>]
                        [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
@@ -151,6 +154,8 @@ enum Error {
     MigrationBelow(&'static str, String),
     #[error("{0}")]
     Storage(String),
+    #[error("the settings are not valid: {0:?}")]
+    Settings(Vec<(String, String)>),
     #[error("the check found rows or pointers with nothing behind them")]
     CheckFound,
     #[error("cannot offer the requested skills for work kind {0}")]
@@ -385,6 +390,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let mut stall = lina_core::goals::STALL;
     let (mut owner_login, mut owner_devices) = (String::new(), Vec::new());
     let mut tailscale = "tailscale".to_owned();
+    let mut passkey_site = None;
     let mut cache_lives = Vec::new();
     let (mut sync_url, mut sync_repos) = (None, Vec::new());
     let secs = |v: &str| v.parse().map(Duration::from_secs).map_err(|_| Error::Usage);
@@ -422,6 +428,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--listen" => listen = Some(value),
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
+            "--passkey-origin" => passkey_site = Some(Site::parse(value).ok_or(Error::Usage)?),
             "--preview-life" => preview_life = secs(value)?,
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
@@ -452,7 +459,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         return Err(Error::Usage);
     }
     let local = owner_login.is_empty() && owner_devices.is_empty();
-    let owner = Owner::new(owner_login, owner_devices, tailscale)?;
+    let owner = Owner::new(owner_login, owner_devices, tailscale)?.with_passkeys(passkey_site);
     let forge_sync = OutsideSync::new(sync_url, sync_repos, forge.is_some())?;
     // A wrong path would otherwise show as a 404 on every request.
     if let Some(folder) = app
@@ -868,6 +875,21 @@ async fn migrate_run(client: &mut Client) -> Result<(), Error> {
         // Reset session state such as search_path so migrations match separate psql runs.
         client.batch_execute("RESET ALL").await?;
         println!("Applied store migration {name}.");
+    }
+    Ok(())
+}
+
+/// The way back when every passkey is lost: whoever runs commands on the server may turn the check off without one.
+async fn passkey_off() -> Result<(), Error> {
+    let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
+    let by = serde_json::json!({"kind": "cli", "principal": "owner", "device": "local"});
+    let written = store
+        .shared(async |tx| settings::passkey_approvals_off(tx, &by).await)
+        .await?;
+    match written {
+        SettingsWrite::Written { .. } => println!("approvals need no passkey"),
+        SettingsWrite::Stale { .. } => unreachable!("the settings are read under their lock"),
+        SettingsWrite::Invalid(faults) => return Err(Error::Settings(faults)),
     }
     Ok(())
 }
@@ -1956,6 +1978,7 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         ["korean", "eval", args @ ..] => korean_eval(args),
         ["library", args @ ..] => library(args),
         ["keep", spool] => Ok(keep::keep(&mut owner_client().await?, spool).await?),
+        ["passkey", "off"] => passkey_off().await,
         ["person", "show"] => person_show(&owner_client().await?).await,
         ["person", "set", flags @ ..] => person_set(&mut owner_client().await?, flags).await,
         ["responsibility", "list"] => {

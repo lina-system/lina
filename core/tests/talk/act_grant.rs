@@ -259,6 +259,24 @@ async fn a_yes_to_a_question_grants_its_act_once_and_nothing_else() {
 }
 
 #[tokio::test]
+async fn a_yes_grants_no_act_while_an_approval_needs_a_passkey() {
+    let open = r#"mkdir -p "$TMPDIR/open" && chmod 777 "$TMPDIR/open" && echo opened"#;
+    let (db, m, core, _fakes) = guarded("act_grant_passkey", replies(open, "true")).await;
+    let on = r#"INSERT INTO public.settings (rev, by, base, settings)
+        VALUES (1, '{"kind": "cli", "principal": "owner", "device": "local"}', 0, '{"approvals": {"passkey": true}}')"#;
+    db_batch(&db, on).await;
+    let asked = on_person(&core).await;
+    ans_ok(&core, vs(&asked[0], "id"), json!({"option": "Yes, run it"})).await;
+    assert_eq!(ended_turns(&db, 2).await, ["complete", "complete"]);
+    assert_eq!(result(&m, "call_act"), CARD_FULL);
+    let cards = on_person(&core).await;
+    assert!(
+        cards.len() == 1 && vs(&cards[0], "title") == "world/other-writable permissions",
+        "{cards:?}"
+    );
+}
+
+#[tokio::test]
 async fn a_yes_does_not_carry_to_an_act_on_the_approval_floor() {
     let mail = "printf 'done' | mail -s report ops@example.com";
     let (db, m, core, fakes) = answered("act_grant_floor", mail, "true").await;

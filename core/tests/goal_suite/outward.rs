@@ -168,6 +168,39 @@ async fn an_outward_answer_names_its_device_and_the_grant_it_made() {
 }
 
 #[tokio::test]
+async fn an_outward_act_waits_for_a_signed_passkey_while_the_check_is_on() {
+    use crate::passkey::{FLAG, approve, assert_refused, sign, turned_on};
+    let (db, s) = store("outward_passkey").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
+    let m = keyed(vec![]);
+    let core = owner_core_with(&db, &m, "outward-passkey", false, &FLAG);
+    let passkey = turned_on(&core).await;
+    let todo = card(ask(&s, run, claim, &draft()).await);
+    let other = card(ask(&s, run, claim, &red()).await);
+    let elsewhere = sign(&core, &passkey, other).await;
+    for (signed, code) in [
+        (None, "passkey_required"),
+        (Some(&elsewhere), "passkey_invalid"),
+    ] {
+        assert_refused(&approve(&core, todo, signed).await, 403, code);
+        let begun = ask(&s, run, claim, &draft()).await;
+        assert_eq!(card(begun), todo, "the act still waits on its card");
+    }
+    let granted = "SELECT count(*) FROM permissions.call_grants";
+    assert_eq!(sq1::<i64>(&s, "alpha", granted, &[]).await, 0);
+
+    let signed = sign(&core, &passkey, todo).await;
+    let (status, said) = approve(&core, todo, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
+    let method = "SELECT d.evidence->>'method' FROM permissions.call_grants g
+        JOIN permissions.decisions d ON d.decision_id = g.answer_id";
+    assert_eq!(sq1::<String>(&s, "alpha", method, &[]).await, "passkey");
+    assert_eq!(ask(&s, run, claim, &draft()).await, Some(Begun::Go));
+    assert_eq!(spent(&s).await, 1);
+}
+
+#[tokio::test]
 async fn an_approval_holds_for_its_draft_key_and_claim_alone() {
     let (_db, s) = store("outward_bound").await;
     let (_, _, task) = one_task(&s).await;

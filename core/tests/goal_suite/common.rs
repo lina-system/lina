@@ -721,6 +721,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core {
+    owner_core_with(db, m, tag, driver_on, &[])
+}
+pub fn owner_core_with(
+    db: &Database,
+    m: &Magpie,
+    tag: &str,
+    driver_on: bool,
+    more: &[&str],
+) -> Core {
     let dir = temp_dir(&format!("{tag}-{}", process::id()));
     let owner = owner_args(&dir);
     let mut args = if driver_on {
@@ -729,6 +738,7 @@ pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core
         Vec::new()
     };
     args.extend(owner.iter().map(String::as_str));
+    args.extend(more);
     Core::start_with_args(db, m, &args)
 }
 pub fn stand_in_engine(home: &Path) -> PathBuf {

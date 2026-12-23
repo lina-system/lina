@@ -431,7 +431,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let db = alpha_db(name);
     db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     let dir = home(name);
-    let args = owner_args(&dir);
+    let mut args = owner_args(&dir);
+    args.extend(crate::passkey::FLAG.map(str::to_owned));
     let config = dir.join("mcp.json");
     let mut existing: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
     existing["mcpServers"]["work"] =
@@ -1132,13 +1133,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     assert_eq!(cards.len(), 1);
     let fresh = vs(&cards[0], "id");
     assert_ne!(fresh, id);
-    auth(&restarted, &format!("/goals/items/{fresh}/answer"))
-        .json(&json!({"option":"approve"}))
-        .send()
-        .await
-        .unwrap()
-        .error_for_status()
-        .unwrap();
+    // The agent hears of the new connection after an approve signed with a passkey too (lina#84).
+    let passkey = crate::passkey::turned_on(&restarted).await;
+    let card = uuid::Uuid::parse_str(fresh).unwrap();
+    let signed = crate::passkey::sign(&restarted, &passkey, card).await;
+    let (status, said) = crate::passkey::approve(&restarted, card, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
     ended_turns(&db, ids.len() + 7).await;
     assert_eq!(
         db_cnt(

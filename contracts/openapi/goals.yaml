@@ -97,7 +97,7 @@ paths:
   /goals/items/{id}/answer:
     post:
       operationId: answerItem
-      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`."
+      description: "An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. While the setting `approvals.passkey` is on, an answer to an approval card other than `reject` also needs `passkey`, which signed a challenge issued for this item with purpose approve: without it the answer is 403 `passkey_required`, and with one that does not hold 403 `passkey_invalid`. The card stays open. While the setting is off, `passkey` is ignored."
       parameters: [{$ref: '#/components/parameters/Id'}, {$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Answer'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Items'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
@@ -652,8 +652,18 @@ components:
         artifacts: {type: array, items: {type: string}}
     NewTitle: {type: object, additionalProperties: false, required: [title], properties: {title: {type: string}}}
     NewArea: {type: object, additionalProperties: false, required: [area], properties: {area: {type: string}}}
+    PasskeyAssertion:
+      type: object
+      description: 'What navigator.credentials.get returned for a challenge of POST /passkeys/challenge. Each field is base64url without padding: rawId, response.authenticatorData, response.clientDataJSON and response.signature.'
+      additionalProperties: false
+      required: [credential_id, authenticator_data, client_data, signature]
+      properties:
+        credential_id: {type: string}
+        authenticator_data: {type: string}
+        client_data: {type: string}
+        signature: {type: string}
     Answer:
-      oneOf: [{type: object, additionalProperties: false, required: [option], properties: {option: {type: string}, action: {type: string}, target: {type: string}, revision: {type: string}, decision_id: {type: integer, format: int64}}}, {type: object, additionalProperties: false, required: [text], properties: {text: {type: string}}}, {type: object, additionalProperties: false, required: [rest], properties: {rest: {type: string, enum: [as_recommended]}}}]
+      oneOf: [{type: object, additionalProperties: false, required: [option], properties: {option: {type: string}, action: {type: string}, target: {type: string}, revision: {type: string}, decision_id: {type: integer, format: int64}, passkey: {$ref: '#/components/schemas/PasskeyAssertion'}}}, {type: object, additionalProperties: false, required: [text], properties: {text: {type: string}}}, {type: object, additionalProperties: false, required: [rest], properties: {rest: {type: string, enum: [as_recommended]}}}]
     Item: {oneOf: [{$ref: '#/components/schemas/GoalItem'}, {$ref: '#/components/schemas/TaskItem'}, {$ref: '#/components/schemas/TodoItem'}], discriminator: {propertyName: kind, mapping: {goal: '#/components/schemas/GoalItem', task: '#/components/schemas/TaskItem', todo: '#/components/schemas/TodoItem'}}}
     GoalItem:
       type: object

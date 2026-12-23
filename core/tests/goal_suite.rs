@@ -4,6 +4,9 @@ use lina_mock_magpie as magpie;
 #[allow(dead_code)]
 mod lina_node;
 mod opening;
+#[allow(dead_code, reason = "each suite uses the calls it needs")]
+#[path = "support/passkey.rs"]
+mod passkey;
 mod runner;
 mod server;
 mod support;

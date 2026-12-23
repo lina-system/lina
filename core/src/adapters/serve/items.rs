@@ -21,8 +21,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    App, AppState, JsonRes, Refusal, Res, gate::Device, json_trimmed, parse_uuid, query, tagged,
-    talk,
+    App, AppState, JsonRes, Refusal, Res, gate::Device, json_trimmed, parse_uuid, passkeys, query,
+    tagged, talk,
 };
 use crate::{
     goals::{
@@ -32,9 +32,12 @@ use crate::{
         handoff::{self, Handed},
         node_tools,
     },
-    permissions::ask::{
-        grant,
-        todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting},
+    permissions::{
+        ask::{
+            grant,
+            todo::{APPROVE, KEEP, Key, Kind, REJECT, Setting, is_approval},
+        },
+        passkey::{self, Assertion, Method, Purpose},
     },
     store::{AgentId, StoreError, Transaction},
     talk::{
@@ -299,6 +302,9 @@ struct OptionBody {
     revision: Option<String>,
     #[serde(default)]
     decision_id: Option<i64>,
+    /// The passkey's answer to the card's challenge. Read only while an approval needs one (lina#84).
+    #[serde(default)]
+    passkey: Option<Assertion>,
 }
 #[derive(Clone, Debug, Default)]
 struct ExpectedBinding {
@@ -338,6 +344,7 @@ enum AsRecommended {
 struct Given<'a> {
     kept: Answer<'a>,
     typed: &'a str,
+    passkey: Option<&'a Assertion>,
 }
 
 async fn add(State(app): AppState, client: Client, body: Bytes) -> Res {
@@ -563,6 +570,7 @@ async fn answer(
             Given {
                 kept: Answer::Option(&b.option),
                 typed: "",
+                passkey: b.passkey.as_ref(),
             },
             ExpectedBinding {
                 action: b.action.clone(),
@@ -575,6 +583,7 @@ async fn answer(
             Given {
                 kept: Answer::Text(""),
                 typed: "",
+                passkey: None,
             },
             ExpectedBinding::default(),
         ),
@@ -584,6 +593,7 @@ async fn answer(
                 Given {
                     kept: Answer::Text(words.words()),
                     typed: &b.text,
+                    passkey: None,
                 },
                 ExpectedBinding::default(),
             )
@@ -594,6 +604,7 @@ async fn answer(
             Given {
                 kept: Answer::Rest,
                 typed: "",
+                passkey: None,
             },
             ExpectedBinding::default(),
         ),
@@ -624,6 +635,11 @@ async fn answer(
             if let Some(refusal) = misbound(tx, told.as_ref(), &expected, given.kept).await? {
                 return Ok(Err(refusal));
             }
+            let method =
+                match confirmed(tx, &app, todo, told.as_ref(), given, device.as_ref()).await? {
+                    Ok(method) => method,
+                    Err(refusal) => return Ok(Err(refusal)),
+                };
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
@@ -636,7 +652,8 @@ async fn answer(
                 {
                     let by = device.as_ref().map(Device::by);
                     crate::store::within(tx, keeper, async || {
-                        grant::record_card(tx, keeper, todo.0, None, choice, by.as_ref()).await
+                        grant::record_card(tx, keeper, todo.0, None, choice, by.as_ref(), &method)
+                            .await
                     })
                     .await?;
                 }
@@ -937,7 +954,7 @@ async fn deliver_registration(
         JOIN world.agents a ON a.agent_id=r.agent_id AND a.deleted_at IS NULL AND r.route=ANY(a.mcp_servers)
         JOIN goals.todos w ON w.todo_id=r.registration_id AND w.keeper=d.agent_id
         WHERE d.decision_id=$2 AND d.kind='approval_answer' AND d.choice='approve' AND d.agent_id=$3
-          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method'='button'
+          AND d.evidence->>'card'=$1::uuid::text AND d.evidence->>'method' IN ('button','passkey')
           AND w.state='done' AND w.ended_by='person' AND w.answer='approve' AND w.approval->>'code'='mcp_connect'
           AND w.once_key='question:'||d.conversation_id::text||':approval:'||(d.evidence->>'version')
           AND w.approval#>>'{data,route}'=r.route AND w.approval#>>'{data,account}'=r.account
@@ -1113,6 +1130,40 @@ async fn misbound(
     Ok(None)
 }
 
+fn asks_approval(told: &goals::Told) -> bool {
+    is_approval(told.approval.as_ref(), told.once_key.as_deref())
+}
+
+/// How the owner confirmed this answer. While the option is on (lina#84), any answer to an approval card but a reject
+/// needs a passkey that signed what the card asks for now.
+async fn confirmed(
+    tx: &Transaction<'_>,
+    app: &App,
+    todo: TodoId,
+    told: Option<&goals::Told>,
+    given: Given<'_>,
+    device: Option<&Device>,
+) -> Result<Result<Method, Refusal>, StoreError> {
+    let Some(told) = told.filter(|told| asks_approval(told)) else {
+        return Ok(Ok(Method::Button));
+    };
+    if matches!(given.kept, Answer::Option(REJECT)) {
+        return Ok(Ok(Method::Button));
+    }
+    let digest = passkey::digest(&told.what, told.once_key.as_deref(), told.approval.as_ref());
+    let purpose = Purpose::Approve {
+        todo: todo.0,
+        digest: &digest,
+    };
+    let device = device.map(Device::owner_identity);
+    let site = app.owner.passkey_site();
+    Ok(
+        passkey::check(tx, site, purpose, device.as_deref(), given.passkey)
+            .await?
+            .map_err(passkeys::refused),
+    )
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -1127,6 +1178,7 @@ async fn answer_todo(
     let Given {
         kept: answer,
         typed,
+        ..
     } = given;
     let mut waiting = app.waiting.lock().await;
     let (items, mut turns, settings, registration) = app
@@ -1144,20 +1196,7 @@ async fn answer_todo(
             }
             // Any to-do, since a goal's card that asks for a write in a folder has no once key.
             let pre_told = goals::todo_went(tx, todo).await?;
-            let is_approval = pre_told.as_ref().is_some_and(|told| {
-                told.approval.is_some()
-                    || told.once_key.as_deref().is_some_and(|k| {
-                        k.starts_with("outward:")
-                            || matches!(
-                                Key::parse(k),
-                                Some(Key::Question {
-                                    kind: Kind::Approval,
-                                    ..
-                                })
-                            )
-                    })
-            });
-            if app.owner.anybody() && is_approval && device.is_none() {
+            if app.owner.anybody() && pre_told.as_ref().is_some_and(asks_approval) && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
@@ -1167,6 +1206,10 @@ async fn answer_todo(
             if let Some(refusal) = misbound(tx, pre_told.as_ref(), &expected, answer).await? {
                 return Ok(Err(refusal));
             }
+            let method = match confirmed(tx, app, todo, pre_told.as_ref(), given, device.as_ref()).await? {
+                Ok(method) => method,
+                Err(refusal) => return Ok(Err(refusal)),
+            };
             let mut registration = None;
             if let Answer::Text(_) = answer
                 && let Some(told) = &pre_told
@@ -1193,7 +1236,7 @@ async fn answer_todo(
                 && !matches!(told.once_key.as_deref().and_then(Key::parse), Some(Key::Question { .. }))
             {
                 let by = device.as_ref().map(Device::by);
-                grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref()).await?;
+                grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref(), &method).await?;
             }
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
@@ -1224,10 +1267,10 @@ async fn answer_todo(
                     }
                     let (request_turn, forget) = crate::talk::approval::origin(tx, *conversation, todo.0, content_version).await?;
                     let forget = forget || told.approval.as_ref().and_then(|a| a.pointer("/data/action")).and_then(Value::as_str) == Some("forget");
-                    let id = grant::record(tx, *conversation, choice, json!({
+                    let id = grant::record(tx, *conversation, choice, method.record(json!({
                         "card": todo.0, "version": content_version, "by": device.as_ref().map(Device::by),
-                        "method": "button", "request_turn": request_turn, "forget": forget
-                    })).await?;
+                        "request_turn": request_turn, "forget": forget
+                    }))).await?;
                     reply["approval_answer_id"] = json!(id);
                     if choice == REJECT {
                         crate::memory::corrections::declined(tx, *conversation, id, told.approval.as_ref(), &told.what).await?;

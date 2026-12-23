@@ -279,6 +279,88 @@ async fn pending_approval_carries_binding_checks_owner_auth_and_proves_one_effec
 }
 
 #[tokio::test]
+async fn a_chat_approval_signed_with_a_passkey_grants_once_and_names_it() {
+    use crate::passkey::{FLAG, approve, assert_refused, sign, turned_on};
+    use lina_core::permissions::ApprovalRef;
+    use lina_core::store::{AgentId, Store};
+    use lina_core::talk::take_approval;
+
+    let mut c = TurnCtx::new("approval_passkey").await;
+    c.core.terminate();
+    let args = crate::server::owner_args(&c.stand_in.home);
+    let mut flags: Vec<&str> = args.iter().map(String::as_str).collect();
+    flags.extend(FLAG);
+    c.core = c.stand_in.core(&c.database, &c.magpie, &flags);
+    let passkey = turned_on(&c.core).await;
+
+    let cmd = "chmod 777 synthetic-path";
+    c.post(&awaiting(&json!([command("question", cmd)]))).await;
+    let card = c.on_person().await.remove(0);
+    let id = Uuid::parse_str(card["id"].as_str().unwrap()).unwrap();
+    // An approval whose words are not kept is spent by another statement, which reads the method too.
+    let forget = "UPDATE goals.todos SET approval = approval || '{\"data\": {\"action\": \"forget\"}}' WHERE todo_id = $1";
+    c.owner.execute(forget, &[&id]).await.unwrap();
+
+    let grants = "SELECT count(*) FROM permissions.call_grants";
+    assert_refused(&approve(&c.core, id, None).await, 403, "passkey_required");
+    let mut unseen = passkey.clone();
+    unseen.flags = 0;
+    let unseen = sign(&c.core, &unseen, id).await;
+    let answer = approve(&c.core, id, Some(&unseen)).await;
+    assert_refused(&answer, 403, "passkey_invalid");
+    assert_eq!(c.on_person().await.len(), 1);
+    assert_eq!(c.scalar::<i64>(grants, &[]).await, 0);
+
+    c.stand_in.next(&[answer_frame("ok", None, "Noted.")]);
+    let signed = sign(&c.core, &passkey, id).await;
+    let (status, said) = approve(&c.core, id, Some(&signed)).await;
+    assert_eq!(status, 200, "{said}");
+    c.settled(2).await;
+    let row = c
+        .owner
+        .query_one(
+            "SELECT d.decision_id, d.evidence, g.conversation_id, g.content_version
+             FROM permissions.call_grants g JOIN permissions.decisions d ON d.decision_id = g.answer_id",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (answer_id, evidence): (i64, Value) = (row.get(0), row.get(1));
+    assert_eq!(evidence["method"], "passkey");
+    assert_eq!(evidence["passkey"], passkey.credential());
+    assert_eq!(evidence["by"]["device"], "phone");
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let title = card["title"].as_str().unwrap();
+    let current = ApprovalRef {
+        answer_id,
+        card_id: id,
+        request_turn: c.turns().await[0].0,
+    };
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            tx.batch_execute("SAVEPOINT spent").await?;
+            let (conversation, version): (Uuid, &str) = (row.get(2), row.get(3));
+            assert!(take_approval(tx, conversation, version, title, Some(current)).await?);
+            tx.batch_execute("ROLLBACK TO SAVEPOINT spent").await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+
+    let approval = &card["todo"]["approval"];
+    let check = json!({
+        "card_id": id, "answer_id": answer_id, "action": approval["action"], "target": approval["target"],
+        "revision": approval["revision"], "consume": true
+    });
+    let effects = Arc::new(AtomicUsize::new(0));
+    let (status, said) = check_with_stand_in(&c.core, &effects, &check).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(check_with_stand_in(&c.core, &effects, &check).await.0, 409);
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
 async fn withdrawn_standing_decision_and_rejection_block_approval_with_no_effect() {
     let mut c = TurnCtx::new("approval_withdrawn_reject").await;
     c.core.terminate();

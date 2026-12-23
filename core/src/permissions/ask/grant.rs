@@ -7,7 +7,9 @@ use uuid::Uuid;
 use crate::permissions::ask::Act;
 use crate::permissions::ask::todo::{Key, Kind};
 use crate::permissions::decision;
+use crate::permissions::passkey::Method;
 use crate::permissions::policy::AllowRule;
+use crate::settings;
 use crate::store::{AgentId, StoreError, Transaction};
 
 #[derive(Clone, Copy, Debug)]
@@ -71,9 +73,10 @@ pub(crate) async fn record_card(
     once_key: Option<&str>,
     choice: &str,
     by: Option<&Value>,
+    method: &Method,
 ) -> Result<(), StoreError> {
     let evidence =
-        json!({"card": card, "version": once_key, "by": by, "method": "button", "forget": false});
+        method.record(json!({"card": card, "version": once_key, "by": by, "forget": false}));
     let id: i64 = tx
         .query_one(
             "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
@@ -113,7 +116,7 @@ const TAKE_WITH_ANSWER: &str = "UPDATE permissions.call_grants g SET used_at = c
             (d.evidence->'forget'='false'::jsonb AND $4 IS NULL) OR
             (d.evidence->'forget'='true'::jsonb AND d.decision_id=$4 AND d.evidence->'card'=to_jsonb($5::uuid)
               AND d.evidence->'request_turn'=to_jsonb($6::uuid) AND d.evidence #>> '{by,device}' IS NOT NULL
-              AND d.evidence->>'method'='button')
+              AND d.evidence->>'method' IN ('button','passkey'))
           )))
     RETURNING g.answer_id";
 
@@ -242,7 +245,7 @@ where
             "the answer did not approve the request",
         )));
     }
-    if evidence["method"].as_str() != Some("button") {
+    if !matches!(evidence["method"].as_str(), Some("button" | "passkey")) {
         return Ok(Err(GrantRefusal::Unauthenticated(
             "the approval was not given by an explicit owner action",
         )));
@@ -417,7 +420,8 @@ pub async fn interrupted(
     Ok(())
 }
 
-/// Only an explicit answer that closed a clarification can grant its named act.
+/// Only an explicit answer that closed a clarification can grant its named act. While an approval needs a passkey
+/// (lina#84) the answer still counts, but the act asks on its own card.
 pub(crate) async fn grant_act(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -433,6 +437,7 @@ pub(crate) async fn grant_act(
     }) = key
         && let Some(act) = act
         && act.approves(answer)
+        && !settings::passkey_approvals(tx).await?
     {
         grant(tx, agent, *conversation, &act.key, &act.what, None).await?;
     }
