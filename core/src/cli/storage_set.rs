@@ -7,7 +7,7 @@ use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Component, Path, PathBuf};
 
-use lina_core::backup::days;
+use lina_core::backup::{REPLACED, days};
 use lina_core::{forge, goals, large_files};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
@@ -146,6 +146,19 @@ pub fn read(set: &Path) -> Result<Option<Manifest>, Error> {
         ))),
         None => Ok(Some(manifest)),
     }
+}
+
+/// Whether `new` can take the place of the earlier set in `folder`: it can be restored if that one can, and it lacks no
+/// file that one did not lack. A manifest that cannot be read promises nothing.
+pub fn covers(new: Option<&Manifest>, folder: &Path) -> bool {
+    let Ok(Some(had)) = read(folder) else {
+        return true;
+    };
+    let known = had.lost_before.as_deref().unwrap_or_default();
+    new.is_some_and(|new| match &new.lost_before {
+        Some(lost) => lost.iter().all(|line| known.contains(line)),
+        None => had.lost_before.is_none(),
+    })
 }
 
 /// Whether `name` can be a repository of LINA's, and so a part of a path.
@@ -495,12 +508,17 @@ impl Manifest {
                 }
             }
         }
-        // Last and from the inside out, because a folder can be read-only.
+        // Only a folder its owner can write moves to another one, and the restore still moves these.
+        self.set_folders(home, 0o700)
+    }
+
+    /// Gives every folder its mode and `also` these rights, from the inside out, because a folder can be read-only.
+    pub fn set_folders(&self, home: &Path, also: u32) -> Result<(), Error> {
         for entry in self.files.iter().rev() {
             if matches!(entry.is, Is::Folder) {
                 fs::set_permissions(
                     home.join(&entry.path),
-                    fs::Permissions::from_mode(entry.mode),
+                    fs::Permissions::from_mode(entry.mode | also),
                 )?;
             }
         }
@@ -536,7 +554,12 @@ pub fn list(folder: &Path) -> Result<(), Error> {
             }
             Ok(None) => "Desk repositories only: its database is past its 30 days".to_owned(),
         };
-        println!("{day}\t{holds}");
+        // An earlier set of a day that was kept has its own name to restore it by.
+        let kept = set.extension().is_some_and(|e| !partial && e != REPLACED);
+        match set.file_name().filter(|_| kept) {
+            Some(name) => println!("{}\t{holds}", name.display()),
+            None => println!("{day}\t{holds}"),
+        }
     }
     Ok(())
 }

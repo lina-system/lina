@@ -2,6 +2,8 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::Path;
 use std::process::Stdio;
 use std::{fs, io};
 
@@ -135,9 +137,18 @@ pub fn absent_is_removed(removed: io::Result<()>) -> io::Result<()> {
     }
 }
 
-pub fn remove(path: &std::path::Path) -> io::Result<()> {
+/// Removes what a restore made, read-only folders of the set included.
+pub fn remove(path: &Path) -> io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(found) if found.is_dir() => fs::remove_dir_all(path),
+        Ok(found) if found.is_dir() => {
+            if found.permissions().mode() & 0o700 != 0o700 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+            }
+            for entry in fs::read_dir(path)? {
+                remove(&entry?.path())?;
+            }
+            fs::remove_dir(path)
+        }
         Ok(_) => fs::remove_file(path),
         Err(e) => absent_is_removed(Err(e)),
     }

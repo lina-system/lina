@@ -91,9 +91,7 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     };
 
     to_disk(&partial)?;
-    publish(&partial, &folder.join(today.to_string()))?;
-    // The new name first, then the removal of the earlier set.
-    File::open(folder)?.sync_all()?;
+    publish(folder, &partial, today)?;
     prune(folder, today, keep)?;
     if keeps_withdrawals {
         // The set does not know what was withdrawn while it was taken.
@@ -137,14 +135,45 @@ fn to_disk(path: &Path) -> io::Result<()> {
 }
 
 /// Gives the finished set its day's name. An earlier set of that day keeps a name [`days`] knows until then, so a stop
-/// between any two steps leaves a set to restore. [`prune`] removes it.
-fn publish(partial: &Path, day: &Path) -> io::Result<()> {
+/// between any two steps leaves a set to restore. [`prune`] removes it. One that has what the new set lacks stays under
+/// a number, until a later set of that day has it all or its days are over.
+fn publish(folder: &Path, partial: &Path, today: NaiveDate) -> Result<(), Error> {
+    let day = folder.join(today.to_string());
+    let new = storage_set::read(partial)?;
+    let (mut next, mut covered) = (1, Vec::new());
+    for (_, set, unfinished) in days(folder)?.into_iter().filter(|(d, ..)| *d == today) {
+        if unfinished {
+            continue;
+        }
+        let number = set
+            .extension()
+            .and_then(|n| n.to_str()?.parse::<u32>().ok());
+        let covers = storage_set::covers(new.as_ref(), &set);
+        if let Some(number) = number {
+            next = number + 1;
+            if covers {
+                covered.push(set);
+            }
+        } else if !covers {
+            let kept = format!("{today}.{next}");
+            fs::rename(set, folder.join(&kept))?;
+            eprintln!(
+                "lina-core: an earlier backup of today has what this one lacks, so it stays: restore it as {kept}"
+            );
+        }
+    }
     if day.exists() {
         let replaced = day.with_extension(REPLACED);
         absent_is_removed(fs::remove_dir_all(&replaced))?;
-        fs::rename(day, replaced)?;
+        fs::rename(&day, replaced)?;
     }
-    fs::rename(partial, day)
+    fs::rename(partial, day)?;
+    // The new name first, then the removal of the earlier sets.
+    File::open(folder)?.sync_all()?;
+    for set in covered {
+        fs::remove_dir_all(set)?;
+    }
+    Ok(())
 }
 
 fn empty(partial: &Path) -> io::Result<()> {

@@ -34,14 +34,23 @@ use crate::{
 
 /// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
 const STAGE: &str = ".restoring";
-/// Everything this restore makes outside the database, written before it makes any of it.
+/// What this restore makes outside the database, written before it makes any of it.
 const MADE: &str = "made.json";
 /// The list until all of it is written.
 const MADE_PARTIAL: &str = "made.json.partial";
 
 #[derive(Default, Deserialize, Serialize)]
 struct Made {
+    /// What starting over removes.
     paths: Vec<PathBuf>,
+    /// The folders above the repositories that were not there, the inner ones first. Somebody else can use them
+    /// meanwhile, so they go only when they are empty.
+    #[serde(default)]
+    folders: Vec<PathBuf>,
+    /// Each file and repository with the place it gets, from just before the first one moves. One that is still where it
+    /// was made has not moved, so what is in its place then is somebody else's.
+    #[serde(default)]
+    moves: Vec<(PathBuf, PathBuf)>,
     /// Set just before the database gets its name. From then on a missing staging database means that the restore was
     /// finished, and that `paths` are the files of a store in use.
     #[serde(default)]
@@ -79,7 +88,7 @@ pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
     })?;
     let (folder, forge) = (Path::new(folder), forge.ok_or(Error::Usage)?);
     let mut set = folder.join(day);
-    let replaced = set.with_extension(REPLACED);
+    let replaced = folder.join(format!("{day}.{REPLACED}"));
     if !set.exists() && replaced.is_dir() {
         set = replaced;
     }
@@ -303,18 +312,31 @@ impl Restore<'_> {
             }
             other => other?,
         };
-        let made: Made = serde_json::from_str(&text)
+        let mut made: Made = serde_json::from_str(&text)
             .map_err(|e| Error::Storage(format!("{}: {e}", list.display())))?;
         if made.opening && !self.exists(server, &self.staging).await? {
             // The folder check speaks for the files.
             return self.clear_stage();
         }
         println!("starting over a restore that stopped half way");
+        // Written down before anything goes: without the one that was made, a place would look like the restore's.
+        for (from, to) in std::mem::take(&mut made.moves) {
+            if fs::symlink_metadata(from).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+                made.paths.push(to);
+            }
+        }
+        self.write_made(&made)?;
         let staging = ident(&self.staging);
         let drop = format!("DROP DATABASE IF EXISTS {staging} WITH (FORCE)");
         server.batch_execute(&drop).await?;
         for path in &made.paths {
             remove(path)?;
+        }
+        for folder in &made.folders {
+            match fs::remove_dir(folder) {
+                Err(e) if e.kind() == io::ErrorKind::DirectoryNotEmpty => {}
+                removed => absent_is_removed(removed)?,
+            }
         }
         self.clear_stage()
     }
@@ -338,9 +360,11 @@ impl Restore<'_> {
             )));
         }
         for repo in &self.manifest.repositories {
-            let folder = self.folder_of(self.forge, &repo.name)?;
-            if folder.exists() {
-                return Err(refused(&format!("{} is already there", folder.display())));
+            for url in [self.forge, &self.staged_forge()] {
+                let folder = self.folder_of(url, &repo.name)?;
+                if folder.exists() {
+                    return Err(refused(&format!("{} is already there", folder.display())));
+                }
             }
         }
         Ok(())
@@ -360,15 +384,12 @@ impl Restore<'_> {
         fs::create_dir_all(&self.home)?;
         let mut made = Made::default();
         for repo in &self.manifest.repositories {
-            for url in [self.forge, &self.staged_forge()] {
-                // git makes the folders above a repository too.
-                let folder = self.folder_of(url, &repo.name)?;
-                let above = folder.ancestors().take_while(|path| !path.exists());
-                made.paths.extend(above.last().map(Path::to_owned));
-            }
+            let folder = self.folder_of(&self.staged_forge(), &repo.name)?;
+            // git makes the folders above a repository too.
+            let above = folder.ancestors().skip(1).take_while(|path| !path.exists());
+            made.folders.extend(above.map(Path::to_owned));
+            made.paths.push(folder);
         }
-        made.paths
-            .extend(self.tops().map(|top| self.home.join(top)));
         Ok(made)
     }
 
@@ -578,11 +599,26 @@ impl Restore<'_> {
     async fn publish(&self, server: &Client, files: &Path, made: &mut Made) -> Result<(), Error> {
         for repo in &self.manifest.repositories {
             let from = self.folder_of(&self.staged_forge(), &repo.name)?;
-            fs::rename(from, self.folder_of(self.forge, &repo.name)?)?;
+            let to = self.folder_of(self.forge, &repo.name)?;
+            made.moves.push((from, to));
         }
-        for top in self.tops() {
-            fs::rename(files.join(top), self.home.join(top))?;
+        let tops = self
+            .tops()
+            .map(|top| (files.join(top), self.home.join(top)));
+        made.moves.extend(tops);
+        self.write_made(made)?;
+        for (from, to) in &made.moves {
+            let failed = |why: &str| {
+                let (to, name) = (to.display(), &self.database);
+                Error::Storage(format!("{to} {why}, so {name} was not opened"))
+            };
+            // A rename would take the place of a file.
+            if fs::symlink_metadata(to).is_ok() {
+                return Err(failed("came to be while the restore ran"));
+            }
+            fs::rename(from, to).map_err(|e| failed(&format!("could not be put in place: {e}")))?;
         }
+        self.manifest.set_folders(&self.home, 0)?;
         // Somebody may have started an install here since the first look.
         self.check_store(server).await?;
         let (name, staging) = (ident(&self.database), ident(&self.staging));

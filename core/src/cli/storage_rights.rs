@@ -77,7 +77,7 @@ const OBJECTS: &str = "WITH RECURSIVE objects AS (
     ), grants AS (
         SELECT o.name, g.grantee, g.privilege_type, g.is_grantable FROM own o, LATERAL aclexplode(o.acl) AS g
     ), named AS (
-        SELECT owner AS oid FROM own UNION SELECT grantee FROM grants
+        SELECT owner AS oid FROM own UNION SELECT grantee FROM grants UNION SELECT unnest(polroles) FROM pg_policy
         UNION SELECT m.roleid FROM pg_auth_members m JOIN named n ON n.oid = m.member
     )";
 const HELD: &str = "SELECT name || ' owner ' || owner::regrole AS line FROM own
