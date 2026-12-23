@@ -105,6 +105,7 @@ describe("a press on an option", () => {
   /** A core that holds each answer until the test settles it, and whose open question the test sets. */
   function asked() {
     const answers: { id: string; settle: (result: unknown) => void }[] = [];
+    const log: string[] = [];
     const streams: ChangeHandlers[] = [];
     let open = "q1";
     const source = {
@@ -112,8 +113,8 @@ describe("a press on an option", () => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         return data(name === "agents" ? AGENTS : { items: [question(open, open === "q1" ? "첫 질문" : "다음 질문")] });
       },
-      agentTalkHistory: async () => data(asking(open)),
-      answer: (id: string) => new Promise((settle) => answers.push({ id, settle })),
+      agentTalkHistory: async () => (log.push("read"), data(asking(open))),
+      answer: (id: string) => (log.push(`write ${id}`), new Promise((settle) => answers.push({ id, settle }))),
       changes: (_since: string | null, handlers: ChangeHandlers) => {
         streams.push(handlers);
         return { close: () => {} };
@@ -128,7 +129,7 @@ describe("a press on an option", () => {
     };
     const lens = new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 });
     const press = () => touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: 0 } });
-    return { lens, drawn, answers, streams, press, next: () => (open = "q2") };
+    return { lens, drawn, answers, log, streams, press, next: () => (open = "q2") };
   }
 
   test("sends one answer while the first is still on its way", async () => {
@@ -155,6 +156,23 @@ describe("a press on an option", () => {
     answers[0].settle({ ok: false, status: 409, detail: "not_open" });
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
+  });
+
+  test("a reply lost after the next question is drawn is still read back before that question is answered", async () => {
+    const { lens, answers, log, streams, press, next } = asked();
+    lens.start();
+    await settle();
+    press();
+    await settle();
+    next();
+    streams[0].message(batch("c1"));
+    await settle();
+    const before = log.length;
+    answers[0].settle({ ok: false, status: 0, detail: null });
+    await settle();
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read", "write q2"]);
   });
 });
 

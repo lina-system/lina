@@ -45,7 +45,10 @@ export interface LensHost { setTimeout(handler: () => void, ms: number): unknown
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
   private kept: Kept = { agents: null, items: null, history: null, settings: null };
-  private me = W.me; private loads = 0; private answering = false; private unread = false; private drawn: string | null = null;
+  private me = W.me; private loads = 0; private answering = false;
+  /** An answer whose reply was lost, until the core is read again: it may be recorded, so nothing is written before that (lina#1683). */
+  private unsure: { readonly id: string; readonly status: string } | null = null;
+  private drawn: string | null = null;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
   start(): void { this.bridge.onEvenHubEvent((e) => this.touch(e)); this.draw(); void this.load(); this.connect(); }
@@ -70,10 +73,10 @@ export class Lens {
     if (!id) return this.set({ conversation: null, status: W.lensNoAgent });
     const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
-    this.unread = false;
-    const conversation = conversationOf(history, items.items);
+    const conversation = conversationOf(history, items.items), unsure = this.unsure;
+    this.unsure = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
-    this.set({ conversation, status: null, ...(asked ? { options: true } : {}) });
+    this.set({ conversation, status: unsure && conversation.question?.id === unsure.id ? unsure.status : null, ...(asked ? { options: true } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
@@ -113,20 +116,15 @@ export class Lens {
 
   private async answer(id: string, option: string | undefined): Promise<void> {
     if (option === undefined) return;
+    if (this.unsure) return this.load();
     this.answering = true;
-    const waits = () => this.view.conversation?.question?.id === id;
-    try {
-      // An answer whose reply was lost may be recorded: the core's record is read before anything is sent again (lina#1683).
-      if (this.unread) await this.load();
-      if (this.unread || !waits()) return;
-      const result = await this.source.answer(id, { option });
-      const unsure = !result.ok && (result.status === 0 || result.status === 409 || result.status >= 500);
-      if (!waits()) return;
-      if (result.ok || unsure) {
-        this.unread = unsure;
-        await this.load();
-      }
-      if (!result.ok && !this.unread && waits()) this.set({ status: result.detail ?? W.writeFailed });
-    } finally { this.answering = false; }
+    const result = await this.source.answer(id, { option }).finally(() => { this.answering = false; });
+    const status = result.ok ? null : (result.detail ?? W.writeFailed);
+    if (!result.ok && result.status !== 0 && result.status !== 409 && result.status < 500) {
+      if (this.view.conversation?.question?.id === id) this.set({ status });
+      return;
+    }
+    if (status !== null) this.unsure = { id, status };
+    await this.load();
   }
 }

@@ -61,4 +61,12 @@ describe("a to-do a call asked (lina#1683)", () => {
     // The item list keeps no ended item forever; the history alone says the same.
     expect(shown(history, [])).toEqual({ lines, question: undefined });
   });
+
+  test("adds no line for a reply still being written or a message to a goal that holds only a picture", () => {
+    const goal = makeGoal({ id: "g1", title: "사진 백업" });
+    const sent: Message = { ...said("u2", "user", ""), text: "", to_goal: true, ref: { kind: "item", id: "g1" }, parts: [{ type: "image" }] };
+    const messages = [said("a1", "assistant", "one"), sent, said("a2", "assistant", "two"), { ...said("u3", "user", "hello"), state: "running" as const }];
+    const { lines } = conversationOf({ agent: "ag", session_id: "s", messages, reply: [{ id: "r1", content: "Let me che" }] }, [goal]);
+    expect(lines).toEqual([{ mine: false, text: "one" }, { mine: false, text: "two" }, { mine: true, text: "hello" }]);
+  });
 });

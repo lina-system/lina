@@ -36,9 +36,11 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
   const lines: Line[] = [];
   let question: Question | null = null;
   for (const line of lapsedInPlace(keptLines(history), (id) => byId.get(id))) {
+    // The lens lists what was said, not the part of a reply still being written.
+    if (line.state === "streaming") continue;
     const said = line.text.trim();
     // The person's side also holds the card of an answer whose question this page of the history does not list.
-    if (line.mine && (said || line.ref === undefined)) {
+    if (line.mine && (said || line.ref === undefined || line.toGoal)) {
       lines.push({ mine: true, text: said });
       continue;
     }
