@@ -9,7 +9,10 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::frame::{McpServer, ToolLoadMode, Transport};
-use crate::permissions::mcp_oauth::{GrantKey, McpOAuthRuntime, checks, store::SignIn};
+use crate::permissions::mcp_oauth::{
+    GrantKey, McpOAuthRuntime, checks,
+    store::{SignIn, switched_off},
+};
 
 /// Legacy seeded web search entries; web search is now the engine's own `web_search`.
 const SEEDED: [(&str, &str); 2] = [
@@ -164,6 +167,9 @@ async fn server_for_agent(
     runtime: Option<&McpOAuthRuntime>,
     registration: Option<uuid::Uuid>,
 ) -> Result<(McpServer, Access), String> {
+    if switched_off(&entry) {
+        return Err("it is switched off".to_owned());
+    }
     for key in NOT_CARRIED.iter().filter(|k| entry.get(**k).is_some()) {
         eprintln!("lina-core: mcp server '{name}': {key} is not applied to a turn on the engine");
     }
@@ -340,8 +346,9 @@ mod tests {
             "calm": {"command": "prog", "trust": "FULL"},
             "both": {"command": "prog", "url": "https://example.test/mcp"},
             "neither": {}, "broken": {"command": 7}, "unnamed": {"command": "prog"},
+            "off": {"command": "prog", "disabled": true}, "unset": {"url": "https://example.test/off", "enabled": false},
         }));
-        let (servers, allowed) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "gone"]).await;
+        let (servers, allowed) = home.sent(&["files", "web", "odd", "loud", "calm", "both", "neither", "broken", "off", "unset", "gone"]).await;
         assert_eq!(servers, json!([
             {"name": "calm", "command": "prog", "load_mode": "discoverable"},
             {"name": "files", "command": "prog", "args": ["-v"], "env": {"A": "1"}, "timeout_ms": 1500, "load_mode": "discoverable"},

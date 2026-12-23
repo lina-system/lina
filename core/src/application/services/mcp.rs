@@ -1,7 +1,7 @@
 use crate::permissions::mcp_oauth::{
     GrantKey, McpOAuthRuntime, checks,
     registration::{self, CONFLICT, FAILED, Registration},
-    store::Source,
+    store::{Source, switched_off},
 };
 use crate::store::{AgentId, OwnerStore, Store, StoreError};
 use crate::wire::servers::seeded;
@@ -123,7 +123,7 @@ pub(crate) async fn connections(
             let url = entry["url"].as_str();
             let unusable = if entry.is_null() {
                 Some("not_defined")
-            } else if entry["disabled"] == true || entry["enabled"] == false {
+            } else if switched_off(&entry) {
                 Some("disabled")
             } else if url.is_some() == entry["command"].is_string() {
                 Some("malformed")

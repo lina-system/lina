@@ -12,6 +12,7 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
 - **OAuth**. Set `auth` to `"oauth"` and give each account a stable `account` label (default `default`). The [owner signs in](#remote-sign-in) once per agent, exact server name and account. The core supplies a local URL and a session bearer to the engine. Configured HTTP headers stay in the core for these servers.
 - **Secret masking**. Put credentials in environment variables or HTTP headers. The core masks their values in tool output, model requests, session records, approval cards and engine diagnostics. [OAuth masks](secrets.md#mcp-oauth-grants) include encoded values and follow token rotation.
 - **`timeout`:** optional positive number in seconds, converted with `ceil(timeout * 1000)` to `timeout_ms` and capped at `2,147,483,646` ms (`i32::MAX - 1`). Values `<= 0` are ignored.
+- **`disabled: true` or `enabled: false`:** the server is switched off. No turn gets it, and no one can sign in to it.
 - **Ignored legacy keys:** `trust`, `connect_timeout`, `tool_costs`, `spend_limit`, and `cost_unit` log a warning and are not applied.
 - **Built-in web search:** legacy seeded `exa` (`https://mcp.exa.ai/mcp`) and `parallel` (`https://search.parallel.ai/mcp`) entries are skipped because web search runs through `lina-agent-runtime`'s built-in `web_search`.
 

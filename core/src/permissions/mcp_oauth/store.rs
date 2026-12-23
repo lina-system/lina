@@ -105,6 +105,11 @@ pub struct GrantStore {
     write_hook: Mutex<Option<WriteHook>>,
 }
 
+/// Whether the owner switched this entry of `mcp.json` off: no turn gets it and no one signs in to it.
+pub(crate) fn switched_off(entry: &serde_json::Value) -> bool {
+    entry["disabled"] == true || entry["enabled"] == false
+}
+
 pub(crate) enum Source {
     File,
     Chat(Uuid, serde_json::Value),
@@ -182,11 +187,8 @@ impl GrantStore {
     pub(super) fn manual(&self, route: &str) -> Option<serde_json::Value> {
         let file = self.manual_file().ok()?;
         let item = file.get("mcpServers")?.get(route)?;
-        (item["auth"] == "oauth"
-            && item["disabled"] != true
-            && item["enabled"] != false
-            && item.get("command").is_none())
-        .then(|| item.clone())
+        (item["auth"] == "oauth" && !switched_off(item) && item.get("command").is_none())
+            .then(|| item.clone())
     }
     pub(super) async fn active_config(&self, record: &GrantRecord) -> Option<serde_json::Value> {
         self.config(&record.key).await.filter(|c| {
