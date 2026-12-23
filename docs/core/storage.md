@@ -216,7 +216,7 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
    on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
 
-Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can replace a backup while it is made. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`.
+Only the user who runs the command can open the day's folder, also when others can open `<folder>`: a dump holds the whole store without its row security. This needs a disk with Unix permissions. Use a folder that only you can write, because an account that can write there can read or replace a backup while it is made, and run commands as you. Backups made before lina#2602 keep the permissions they had. Close them with `chmod -R go-rwx <folder>/20??-??-??*`, which also follows a link with such a name.
 
 After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. This cleanup runs when the command runs. The [planned server schedule and retention](#recovery-and-forgetting-design) are separate from this flag and from retention of undo copies.
 

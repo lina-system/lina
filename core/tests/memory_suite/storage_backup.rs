@@ -142,7 +142,9 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
     eq! { names(&backups), [format!("{}.partial", today())] };
 }
 
-/// What a backup looks like to others each time it starts `pg_dump` or `git` and once it is complete.
+/// What a backup looks like to others each time it starts `pg_dump` or `git` and once it is complete. The listing needs GNU
+/// find, and the ACL is Linux's own.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
     let db = support::database("storage_backup_private");
@@ -185,6 +187,10 @@ async fn a_backup_is_never_open_to_others_even_in_a_folder_that_is() {
             .arg(format!("file://{}/{{repo}}.git", forge.display()))
             .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
             .env("PATH", format!("{}:{path}", bin.display()))
+            // The person's git may share what it writes.
+            .env("GIT_CONFIG_COUNT", "1")
+            .env("GIT_CONFIG_KEY_0", "core.sharedRepository")
+            .env("GIT_CONFIG_VALUE_0", "world")
             .output()
             .unwrap();
         cli_ok(&out);
