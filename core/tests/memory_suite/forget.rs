@@ -8,6 +8,7 @@ use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
 use lina_core::store::AgentId;
+use lina_core::talk::background::{self, Background};
 use lina_core::talk::{self, TestServices, Turn, presend};
 use serde_json::json;
 use tokio_postgres::Client;
@@ -2732,4 +2733,93 @@ async fn a_forget_never_deadlocks_with_a_turn_that_replaces_its_line_or_withdraw
         let left: String = q1!(c, "SELECT content FROM talk.messages WHERE uid=$1", uid);
         assert!(!left.contains("attic"), "{left}");
     }
+}
+
+#[tokio::test]
+async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
+    let db = db_init("forget_ends", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let app = open_conv(&c, "a", "app").await;
+    let (said, _, _) = insert_turn_msg(&c, app, "a", "complete", "said", who, "Look it up.").await;
+    let job = background::start_job(&s, &agent, app, said, None, "call", "Look up")
+        .await
+        .unwrap();
+    let (goal, conv) = (Uuid::new_v4(), open_conv(&c, "a", "goal").await);
+    ex!(
+        c,
+        "INSERT INTO goals.goals(goal_id,agent,conversation_id,title,direction) VALUES ($1,'a',$2,'Goal','Do it')",
+        goal,
+        conv
+    );
+    let (id, _, _) = insert_turn_msg(&c, conv, "a", "running", "goal", who, "Go on.").await;
+    let turn = Turn::test_new(
+        agent.clone(),
+        conv,
+        id,
+        "goal".into(),
+        "Go on.".into(),
+        false,
+    );
+    let source: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources(agent_id,turn_id,message_id,kind,origin,sha256,bytes,body)
+         SELECT 'a',$1,message_id,'file','notes',content_sha256,6,content FROM talk.messages WHERE uid='goal'
+         RETURNING source_id",
+        id
+    );
+    let ordering = open_conv(&c, "a", "app").await;
+    let targets = [TargetRef::Message("said".into()), TargetRef::Source(source)];
+    for (target, held) in targets.iter().zip([
+        format!("SELECT FROM talk.conversations WHERE conversation_id='{app}' FOR UPDATE"),
+        format!("SELECT FROM goals.goals WHERE goal_id='{goal}' FOR UPDATE"),
+    ]) {
+        let named = target.display();
+        let words = format!("Forget {named}.");
+        let (order, _, _) =
+            insert_turn_msg(&c, ordering, "a", "running", &named, who, &words).await;
+        // The end of the job or turn gets the row first. It must not wait for the events lock after that.
+        batch!(c, &format!("BEGIN; {held}"));
+        let ((), forgotten, ()) = tokio::join!(
+            async {
+                match target {
+                    TargetRef::Message(_) => {
+                        let found = Ok("Found.".into());
+                        let queued = background::observe_and_queue(
+                            &s,
+                            &Background::default(),
+                            &agent,
+                            job,
+                            found,
+                        );
+                        assert!(queued.await.unwrap());
+                    }
+                    _ => talk::test_rounds_spent(&s, &turn).await.unwrap(),
+                }
+            },
+            async {
+                waiting(&c, 1).await;
+                let only = std::slice::from_ref(target);
+                forget::run(&s, None, &agent, order, only, Scope::Item).await
+            },
+            async {
+                waiting(&c, 2).await;
+                batch!(c, "COMMIT");
+            }
+        );
+        assert_eq!(forgotten.unwrap().forgotten, [named]);
+        ex!(
+            c,
+            "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
+            order
+        );
+    }
+    let limit: String = q1!(
+        c,
+        "SELECT limit_reason FROM goals.goals WHERE goal_id=$1",
+        goal
+    );
+    assert_eq!(limit, "rounds");
 }
