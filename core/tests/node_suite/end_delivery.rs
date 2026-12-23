@@ -189,6 +189,51 @@ async fn an_expired_lease_takes_an_end_only_while_its_claim_stands() {
     }
 }
 
+/// A push needs a live lease, so a code run's report taken without one could name work that never left the node.
+#[tokio::test]
+async fn a_code_run_reports_its_end_only_while_it_may_push() {
+    let h = Harness::new("code_end_after_lease").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let kind = TaskKind::Code {
+        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, _, run) = h
+        .queue_one(
+            "code",
+            TaskOpts {
+                kind,
+                ..Default::default()
+            },
+        )
+        .await;
+    let given = node.poll(1, &[]).await;
+    let claim = given["run"]["claim"].as_str().unwrap();
+    let body = json!({"claim":claim,"checks":false,"cause":"exit","exit_code":0});
+    let push = async || {
+        node.client
+            .post(format!("{}/runs/{}/push", node.base, run.0))
+            .bearer_auth(&node.token)
+            .json(&json!({"claim":claim,"pushing":"a".repeat(40)}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    expire_lease(&h, run).await;
+    assert_eq!(push().await, StatusCode::CONFLICT);
+    let reply = send(&node, run, &body).await;
+    assert_eq!(reply.status(), StatusCode::CONFLICT);
+    let refusal: Value = reply.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "stale_claim");
+    assert_eq!(h.run_state(run).await, "running");
+
+    node.poll(0, &[(&run.0.to_string(), claim)]).await;
+    assert_eq!(push().await, StatusCode::NO_CONTENT);
+    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+}
+
 #[tokio::test]
 async fn a_restarted_node_delivers_its_saved_end_after_the_lease_expired() {
     let mut h = Harness::new("saved_end_after_lease").await;
