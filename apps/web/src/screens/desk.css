@@ -225,7 +225,7 @@
 .desk .desk-files + .list-section .desk-row[aria-current] { background: var(--flat-select); color: var(--flat-ink); }
 
 .detail-pane:has(> .detail-frame > .is-framed) { padding: 0; }
-.detail-pane:has(> .detail-frame > .is-framed:is([data-preview=pdf], [data-preview=markdown])) { background: var(--bg-2); }
+.detail-pane:has(> .detail-frame > .is-framed:is([data-preview=pdf], [data-preview=markdown], .run-pictures)) { background: var(--bg-2); }
 .detail.desk-file.is-framed { max-width: none; padding: 0; }
 /* A long name wraps before the size beside it gives up its one line, and the folders above add nothing to either column. */
 .desk-file-bar { position: sticky; z-index: 2; top: 0; display: grid; grid-template-columns: minmax(0, auto) 1fr auto auto; align-items: center; column-gap: 10px; min-height: var(--toolbar); padding: 7px 8px 7px 28px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
@@ -255,6 +255,8 @@
 .is-framed .file-actions .icon { width: 16px; height: 16px; }
 .is-framed .file-actions > :is(button, a, label):hover { background: var(--hover); }
 .is-framed .file-actions > .is-main:enabled { border-color: var(--accent-fill); background: var(--accent-fill); }
+.run-pictures.is-framed > .desk-file-body { padding-top: 28px; }
+.run-pictures.is-framed .picture-stage { max-width: 760px; margin-inline: auto; }
 .is-framed .desk-preview .desk-pdf { padding: 0 24px; background: none; }
 .desk-file.is-framed[data-preview=pdf] > .desk-file-body { padding-top: 24px; }
 .is-framed .desk-preview .desk-pdf canvas { border-color: transparent; max-width: 794px; border-radius: 0; box-shadow: var(--card-shadow); }

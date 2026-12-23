@@ -15,7 +15,8 @@ import { useOpen, useSideNav } from "../ui/side-nav";
 import { FILE_WORDS, REPORT_WORD, runWord, SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { DeskFileScreen } from "./desk-file";
 import { fetchContent, readFailure, useAddress, type Content } from "./desk-media";
-import { Header } from "./details";
+import { FrameClose, Header } from "./details";
+import { DownloadIcon } from "./desk-icons";
 import { useResultSource } from "./file-context";
 import { GoalSourceLinks } from "./goal-sources";
 
@@ -189,7 +190,7 @@ function StagePicture({ content, name, onBroken }: { content: Content; name: str
   return src ? <img alt={name} src={src} onError={onBroken} /> : null;
 }
 
-function SavePicture({ content, name }: { content: Content | null; name: string }) {
+function SavePicture({ content, name, framed }: { content: Content | null; name: string; framed: boolean }) {
   const [state, setState] = useState<"idle" | "busy" | "failed">("idle");
   const save = async (from: Content) => {
     setState("busy");
@@ -202,8 +203,8 @@ function SavePicture({ content, name }: { content: Content | null; name: string 
       setState("idle");
     } catch { setState("failed"); }
   };
-  return <div class="picture-save">
-    <button type="button" class="choice" disabled={!content || state === "busy"} onClick={() => content && void save(content)}>{FILE_WORDS.download}</button>
+  return <div class={framed ? "file-actions" : "picture-save"}>
+    <button type="button" class={framed ? undefined : "choice"} disabled={!content || state === "busy"} onClick={() => content && void save(content)}>{framed && <DownloadIcon />}{FILE_WORDS.download}</button>
     <ErrorLine line={state === "failed" ? W.readFailed() : undefined} />
   </div>;
 }
@@ -240,12 +241,10 @@ function RunPictures({ run, path, agent, images, head = true }: { run: string; p
   const close = nav.agent ? () => nav.stackOf(nav.agent!).length > 2 ? nav.back(nav.agent!) : nav.close(nav.agent!)
     : wide ? undefined : () => currentPath().length > 1 ? back() : navigate(defaultListFor({ name: "result", run, path }), { replace: true });
   usePictureKeys({ at, count: images.length, onMove: move, onClose: close, skip: (e) => Boolean((e.target as Element | null)?.closest?.("input, textarea, select, [role=separator], [role=tablist]") || document.querySelector(".popover, dialog[open], [data-testid=search-palette]")) });
-  return <article class="detail desk-file run-pictures" data-testid="screen-file" ref={viewer} tabIndex={-1}>
-    <div class="picture-head">
-      <Header title={head && wide ? name : null} above={<p class="file-path">{[[agentName(model, agent), REPORT_WORD.workResult].filter(Boolean).join(" "), images.length > 1 ? REPORT_WORD.imageTotal(images.length) : ""].filter(Boolean).join(SEP)}</p>}
-        line={file?.ok && !error ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null} />
-      <SavePicture content={error ? null : content} name={name} />
-    </div>
+  const framed = head && wide, save = <SavePicture content={error ? null : content} name={name} framed={framed} />;
+  const above = <p class="file-path">{[[agentName(model, agent), REPORT_WORD.workResult].filter(Boolean).join(" "), images.length > 1 ? REPORT_WORD.imageTotal(images.length) : ""].filter(Boolean).join(SEP)}</p>;
+  const line = error?.word === REPORT_WORD.imageMissing ? W.notFound : file?.ok && !error ? [sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP) : null;
+  const body = <>
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
     <PictureStage at={at} onMove={move} name={name} pictures={images.map((image) => ({ name: image, thumb: store.denied ? <FileIcon /> : <StripThumb key={image === path ? revision : 0} run={run} path={image} /> }))}>
       {error ? <div class="picture-lost" role="alert">
@@ -259,6 +258,14 @@ function RunPictures({ run, path, agent, images, head = true }: { run: string; p
     {origin && file?.ok && <footer class="file-actions file-foot">
       <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
     </footer>}
+  </>;
+  if (framed) return <article class="detail desk-file run-pictures is-framed" data-testid="screen-file" ref={viewer} tabIndex={-1}>
+    <header class="desk-file-bar">{above}<h1 class="detail-title">{name}</h1>{line && <p class="head-line" data-testid="head-line">{line}</p>}{save}<FrameClose /></header>
+    <div class="desk-file-body">{body}</div>
+  </article>;
+  return <article class="detail desk-file run-pictures" data-testid="screen-file" ref={viewer} tabIndex={-1}>
+    <div class="picture-head"><Header title={null} above={above} line={error ? null : line} />{save}</div>
+    {body}
   </article>;
 }
 

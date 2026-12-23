@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { DeskFile } from "../../client/src/data/source";
-import { REPORT_WORD, VIEW_WORD, W } from "../../client/src/words";
+import { FILE_WORDS, REPORT_WORD, VIEW_WORD, W } from "../../client/src/words";
 import { SyntheticSource } from "./data/synthetic-source";
 import { readingMinutes } from "./report/reading";
 import { openApp } from "./test/helpers";
@@ -76,6 +76,22 @@ test.each([
   expect(lost.getByText(word)).toBeTruthy();
   expect(lost.queryAllByRole("button", { name: W.retry })).toHaveLength(again ? 1 : 0);
   expect(screen.queryByRole("img", { name: "one.png" })).toBeNull();
+});
+
+test("in a window a picture's one bar holds its name, size, download and Close, and a lost one offers no download", async () => {
+  const { source, at } = scene({ "two.png": () => ({ ok: false, status: 404 }) });
+  const bar = async (name: string) => {
+    const view = await openApp(at(name).replace("/talk/ag-1", ""), { source, wide: true }), heading = await view.findByRole("heading", { level: 1, name });
+    return within(heading.closest("header")!);
+  };
+  const shown = await bar("one.png");
+  expect(await shown.findByText("2.0 KB · PNG")).toBeTruthy();
+  expect((shown.getByRole("button", { name: FILE_WORDS.download }) as HTMLButtonElement).disabled).toBe(false);
+  shown.getByTestId("frame-close");
+  cleanup();
+  const lost = await bar("two.png");
+  expect(await lost.findByText(W.notFound)).toBeTruthy();
+  expect((lost.getByRole("button", { name: FILE_WORDS.download }) as HTMLButtonElement).disabled).toBe(true);
 });
 
 test("the reading time counts the words a report shows, not a diagram's source or a link's address", () => {
