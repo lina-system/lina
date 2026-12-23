@@ -1650,7 +1650,7 @@ const drivers = {
       check(hash() === "#/scenarios", "the address is " + hash());
       check((await catalog.locator("a, input").count()) === 0, "the catalog has a row or a search field");
       const box = await empty.boundingBox();
-      check(page.viewportSize().width > 900 ? box.width === 420 : box.height === 44, "the empty state measures " + JSON.stringify(box));
+      check(box.width === (page.viewportSize().width > 900 ? 520 : 358), "the empty state measures " + JSON.stringify(box));
       return hash() + " " + (await catalog.innerText()).trim();
     });
     await step("a scenario's address says 없음 and its start button is off", async () => {

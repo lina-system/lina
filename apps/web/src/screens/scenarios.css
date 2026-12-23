@@ -10,12 +10,15 @@
 .scenario-entry:hover { background: var(--hover); }
 .scenario-catalog, .scenario-detail { overflow-wrap: anywhere; }
 .scenario-loading { min-height: var(--row); padding: var(--gap) var(--inset); color: var(--label-2); }
-.scenario-detail > :is(.empty, .scenario-loading) { padding: 0; }
-.scenario-catalog .empty-row { padding-inline: var(--group-inset); }
-.scenario-catalog input + .empty { margin-top: var(--list-start); }
+.scenario-detail > .scenario-loading { padding: 0; }
+.scenario-empty.empty { display: flex; flex-direction: column; align-items: center; gap: 18px; padding: 36px 32px 32px; border: var(--line) solid transparent; border-radius: var(--r-item); color: var(--label); font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.scenario-empty.is-framed { border-color: var(--edge); background: var(--card-raised); box-shadow: var(--card-shadow); }
+.scenario-catalog input + .scenario-empty { margin-top: var(--inset); }
 .scenario-catalog input { width: 100%; min-height: var(--touch-min); border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); padding-inline: var(--gap); background: var(--card-raised); color: var(--label); font: inherit; font-size: var(--t-body); }
 .scenario-catalog input::placeholder { color: var(--placeholder); }
-.scenario-mark { display: none; }
+.scenario-mark { display: grid; place-items: center; width: 68px; height: 68px; border-radius: var(--r-card); background: var(--soft); box-shadow: var(--card-shadow); color: var(--accent); }
+.scenario-mark > .icon { width: 30px; height: 30px; }
+:is(.scenario-list, .scenario-example, .scenario-agent) { border: var(--line) solid var(--edge); }
 .scenario-catalog h2 { display: flex; align-items: center; gap: 8px; min-height: var(--touch-min); margin-block: var(--inset); font-size: var(--t-body); line-height: var(--lh-body); }
 .scenario-count { color: var(--accent); font-size: var(--t-label); font-variant-numeric: tabular-nums; }
 .scenario-catalog .scenario-list { padding-block: 4px; }
@@ -36,8 +39,4 @@
   /* One 520 px column, and the page title on its edge. The list pane already gives the first part of the top gap. */
   .split .list-pane > :is(.scenario-catalog, .scenario-detail) { width: 520px; padding: calc(var(--heading-before) - var(--control-gap)) 0 0; }
   .split .page-header:has(+ .panes.is-folded > .list-pane > :is(.scenario-catalog, .scenario-detail)) { --column-width: calc(520px + 2 * var(--inset)); }
-  .scenario-catalog .scenario-empty { flex-direction: column; gap: 18px; width: 420px; margin-inline: auto; padding: 36px 32px 32px; border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); color: var(--label); font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
-  .scenario-catalog input + .scenario-empty { margin-top: var(--heading-before); }
-  .scenario-mark { display: grid; place-items: center; width: 68px; height: 68px; border-radius: var(--r-card); background: var(--soft); color: var(--accent); }
-  .scenario-mark > .icon { width: 30px; height: 30px; }
 }

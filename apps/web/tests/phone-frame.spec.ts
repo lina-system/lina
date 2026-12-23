@@ -427,9 +427,10 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   expect(starts).toEqual([16, 16, 16]);
   expect(await emptyCard.evaluate(el => {
     const range = document.createRange();
-    range.selectNodeContents(el);
-    return range.getBoundingClientRect().left - el.getBoundingClientRect().left;
-  })).toBe(16);
+    range.selectNode(el.lastChild!);
+    const title = range.getBoundingClientRect(), card = el.getBoundingClientRect();
+    return Math.abs(title.left + title.width / 2 - card.left - card.width / 2);
+  })).toBeLessThanOrEqual(1);
 });
 
 test("list tabs paint the accent over the bottom rule", async ({ page }) => {
@@ -562,7 +563,7 @@ for (const width of [390, 768, 1024, 1440]) {
     await open("scenarios");
     await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
     await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");
-    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", phone ? "44px" : "176px");
+    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", phone ? "180px" : "178px");
     await open("talk/ag-1/me");
     if (!phone) {
       const face = (await page.locator(".side-head .side-agent .mark").boundingBox())!;

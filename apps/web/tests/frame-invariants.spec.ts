@@ -23,12 +23,6 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        if (route === "scenarios" && page.viewportSize()!.width < 900) {
-          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-          await expect(section).toHaveCSS("border-radius", "0px");
-          await expect(section).toHaveCSS("box-shadow", "none");
-          continue;
-        }
         await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
@@ -98,7 +92,7 @@ for (const width of [390, 768, 1440]) {
         const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
-        if (route === "scenarios" && width >= 900) {
+        if (route === "scenarios") {
           const centers = await labels.evaluateAll(nodes => nodes.map(node => {
             const range = document.createRange();
             range.selectNode(node.lastChild!);

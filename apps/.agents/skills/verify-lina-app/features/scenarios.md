@@ -11,8 +11,8 @@ The scenario catalog lists saved and official scenarios and opens one scenario's
 ## Intended behavior
 
 - The catalog is `#/scenarios`. While the read is open it says `불러오는 중`. Without a service it says `없음` and shows no search field, no row and no example.
-- From 900 px wide the empty state is one raised card, 420 px wide, in a centered 520 px column, and the page title stands on that column's edge. On a phone it is one flat line.
-- When a service returns scenarios, `내 시나리오` comes before `공식`. Each heading carries its count, and each row shows the name, the inputs on one line and a chevron. With no saved scenario the card says `저장한 시나리오 없음` above the official list. A search with no match says `결과 없음`.
+- The empty state is one raised card with an icon and a centered title. From 900 px wide it fills a centered 520 px column, and the page title stands on that column's edge. On a phone it fills the page column.
+- When a service returns scenarios, `내 시나리오` comes before `공식`. Each heading carries its count, and each row shows the name, the inputs on one line and a chevron. With no saved scenario the card says `저장한 시나리오 없음` above the official list. A search with no match says `결과 없음` under a search icon, without a card.
 - One scenario is `#/scenarios/<id>`. Without a service it says `없음` and `대화로 시작` stays off.
 - Back from the catalog opens `나`. Back from a scenario opens the catalog.
 
@@ -36,7 +36,7 @@ Preconditions:
 - The page is `/app/?source=synthetic`, which has no scenario service either.
 
 - **Open.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive scenarios`. On `#/me` press `시나리오`: the address is `#/scenarios`.
-- **Unbuilt.** `screen-scenarios` reads `없음` and holds no link and no search field. At 1280 the card is 420 px wide; at 390 it is a 44 px line.
+- **Unbuilt.** `screen-scenarios` reads `없음` and holds no link and no search field. The card is 520 px wide at 1280 and 358 px at 390.
 - **Detail.** `#/scenarios/one` reads `없음`, and `대화로 시작` is disabled.
 - **Back.** `뒤로` opens `#/scenarios`, and `뒤로` again opens `나`.
 - **Proof.** `verify-runs/$VERIFY_RUN_ID/evidence/scenarios/scenarios-1280.{png,aria.yml,json}` and `scenarios-390.{png,aria.yml,json}`.
