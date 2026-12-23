@@ -91,7 +91,7 @@ const ruled = async (tools: Record<string, unknown>[], read: SyntheticSource["ca
   const steps = await waitFor(() => within(view.getByTestId("agent-talk")).getByTestId("tool-steps"));
   return { asked, steps: within(steps) };
 };
-const verdict = (id: number, more: Record<string, unknown>) => ({ kind: "data", at: 0, data: { id, agent: "ag-1", conversation_id: null, kind: "allowed", what: "", choice: "", evidence: {}, standing: false, at: 0, spent_by: null, undone_by: null, ...more } }) as Awaited<ReturnType<SyntheticSource["callDecision"]>>;
+const verdict = (id: number, more: Record<string, unknown>) => ({ kind: "data", at: 0, data: { id, agent: "ag-1", conversation_id: null, kind: "allowed", what: "", choice: "", evidence: {}, standing: false, at: 0, spent_by: null, ...more } }) as Awaited<ReturnType<SyntheticSource["callDecision"]>>;
 
 test("a call's rule is read when the owner opens that call, and says whether the call ran", async () => {
   const { asked, steps } = await ruled([{ decision: 7 }, { decision: 8, state: "failed" }, {}], async (id) => verdict(id, id === 7 ? { label: "읽기만 하는 명령" } : { kind: "blocked", label: "폴더째 삭제" }));
@@ -106,6 +106,18 @@ test("a call's rule is read when the owner opens that call, and says whether the
   expect(steps.queryByTestId("step-rule")).toBeNull();
   fireEvent.click(second);
   await waitFor(() => expect(steps.getByTestId("step-rule").textContent).toBe("실행 안 함 · 폴더째 삭제"));
+});
+
+test.each([
+  ["allowed", {}, "허용"],
+  ["kept", {}, "허용"],
+  ["blocked", {}, "실행 안 함"],
+  ["refused", {}, "실행 안 함"],
+  ["allowed", { guard: "규칙" }, "실행 안 함"],
+])("a %s decision with %o reads as %s", async (kind, more, word) => {
+  const { steps } = await ruled([{ decision: 5 }], async (id) => verdict(id, { kind, label: "규칙", ...more }));
+  fireEvent.click(steps.getByRole("button"));
+  await waitFor(() => expect(steps.getByTestId("step-rule").textContent).toBe(`${word} · 규칙`));
 });
 
 test("one call alone opens straight to its rule, and a failed read says so", async () => {
