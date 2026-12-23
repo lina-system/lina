@@ -181,6 +181,71 @@ describe("a form field that points to files", () => {
     expect([...form.getByRole<HTMLSelectElement>("combobox", { name: "Mix" }).options].map((o) => o.textContent)).toEqual(["", "1", "2", "3"]);
     expect(within(form.getByRole("group", { name: "Against" })).getAllByRole("checkbox").map((box) => box.closest("label")!.textContent)).toEqual(["1", "2", "3"]);
   });
+
+  /** A form with both file fields, whose files change under it as a refresh brings them. */
+  async function changing(id: string) {
+    const notes = COMPARE.sources.notes as Extract<ViewDefinition["sources"][string], { kind: "records" }>, mixes = COMPARE.sources.mixes as Extract<ViewDefinition["sources"][string], { kind: "files" }>;
+    const listing = (files: typeof mixes.files): ViewDefinition => ({
+      ...COMPARE, id,
+      sources: { ...COMPARE.sources, mixes: { ...mixes, files }, notes: { ...notes, fields: { ...notes.fields, against: { type: "items", of: "mixes" }, note: { type: "text" } } } },
+      layout: [...COMPARE.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)), { id: "new_note", kind: "input", source: "notes", fields: [{ key: "against", label: "Against" }, { key: "item", label: "Mix" }, { key: "note", label: "Note" }] }],
+    });
+    const read = (gone: string[]) => ({ ...VIEW_EXAMPLE_DATA, mixes: { state: "ok" as const, files: mixes.files.map((f) => ({ ...f, version: gone.includes(f.id) ? null : "v1:0001" })) } });
+    const core = new SyntheticViews().put(listing(mixes.files), read([]));
+    let heard: (urgent: boolean) => void = () => {};
+    await open(listing(mixes.files), host(core, { watch: (listener) => { heard = listener; return () => {}; } }));
+    const form = () => within(part("new_note"));
+    return {
+      core, form, read, listing, files: mixes.files,
+      box: (name: string) => form().getByRole<HTMLInputElement>("checkbox", { name }), mix: () => form().getByRole<HTMLSelectElement>("combobox", { name: "Mix" }),
+      add: () => fireEvent.click(form().getByRole("button", { name: VIEW_WORD.add })),
+      change: async (def: ViewDefinition, data: Parameters<SyntheticViews["put"]>[1]) => { core.put(def, data); await act(async () => { heard(true); }); },
+    };
+  }
+
+  test("a picked file that is gone is no longer marked and is not sent", async () => {
+    const v = await changing("view_0000000000c1");
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(v.box(name));
+    fireEvent.change(v.mix(), { target: { value: "f_b2" } });
+    await v.change(v.listing(v.files), v.read(["f_b2"]));
+    await waitFor(() => expect(v.box("mix-b").disabled).toBe(true));
+    expect([v.box("mix-a").checked, v.box("mix-b").checked, v.mix().value]).toEqual([true, false, ""]);
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { against: ["f_a1"] } } });
+  });
+
+  test("a picked file that left the view is not sent", async () => {
+    const v = await changing("view_0000000000c2");
+    for (const name of ["mix-a", "mix-b"]) fireEvent.click(v.box(name));
+    await v.change(v.listing(v.files.filter((f) => f.id !== "f_b2")), { ...VIEW_EXAMPLE_DATA, mixes: { state: "ok", files: v.read([]).mixes.files.filter((f) => f.id !== "f_b2") } });
+    await waitFor(() => expect(v.form().queryByRole("checkbox", { name: "mix-b" })).toBeNull());
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { against: ["f_a1"] } } });
+  });
+
+  test("an empty Add leads past a file that is gone to the first field that can be filled", async () => {
+    const v = await changing("view_0000000000c3");
+    await v.change(v.listing(v.files), v.read(["f_a1"]));
+    await waitFor(() => expect(v.box("mix-a").disabled).toBe(true));
+    v.add();
+    expect(document.activeElement).toBe(v.box("mix-b"));
+    expect(v.core.edits).toHaveLength(0);
+  });
+
+  test.each([["denied", VIEW_WORD.noAccess], ["missing", VIEW_WORD.gone]] as const)("file fields say why there is nothing to choose when their files are %s", async (state, word) => {
+    const v = await changing(`view_0000000000d${state.length}`);
+    fireEvent.click(v.box("mix-a"));
+    await v.change(v.listing(v.files), { ...VIEW_EXAMPLE_DATA, mixes: { state } });
+    await waitFor(() => expect(v.form().queryByRole("checkbox")).toBeNull());
+    expect(v.form().getByRole("group", { name: "Against" }).textContent).toBe("Against" + word);
+    expect([v.mix().disabled, v.mix().selectedOptions[0].textContent]).toEqual([true, word]);
+    fireEvent.input(v.form().getByRole("textbox", { name: "Note" }), { target: { value: "typed" } });
+    v.add();
+    await waitFor(() => expect(v.core.edits).toHaveLength(1));
+    expect(v.core.edits[0].change).toEqual({ add: { values: { note: "typed" } } });
+  });
 });
 
 describe("audio takes", () => {

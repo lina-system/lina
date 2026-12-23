@@ -256,7 +256,7 @@ function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx:
     </div>
   );
 }
-const focusFirst = (within: HTMLElement | undefined) => within?.querySelector<HTMLElement>("input, select")?.focus();
+const focusFirst = (within: HTMLElement | undefined) => within?.querySelector<HTMLElement>("input:enabled, select:enabled")?.focus();
 
 function Status({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const source = part.source ?? "", key = part.key ?? "", field = fieldOf(ctx.def, source, key), rows = rowsOf(ctx.view.sources[source]), target = part.of ?? "";
@@ -310,7 +310,15 @@ function Choice({ part, readOnly, ctx }: { part: LayoutPart; readOnly: boolean; 
 }
 
 function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart; source: string; slot: string; readOnly: boolean; ctx: Ctx; extra?: Readonly<Record<string, unknown>> }) {
-  const values = ctx.draft(slot) ?? {}, fields = part.fields ?? [];
+  const fields = part.fields ?? [];
+  // A pick outlives its file: only the files the form still offers count as chosen, so it sends what it shows.
+  const offered = (key: string, value: string) => {
+    const f = fieldOf(ctx.def, source, key);
+    if (f?.type !== "item" && f?.type !== "items") return value;
+    const ids = rowsOf(ctx.view.sources[f.of ?? ""]).filter(usable).map((it) => it.id);
+    return value.split("\n").filter((id) => ids.includes(id)).join("\n");
+  };
+  const values: Record<string, string> = Object.fromEntries(Object.entries(ctx.draft(slot) ?? {}).map(([key, value]) => [key, offered(key, value)]));
   const submit = async (e: Event) => {
     e.preventDefault();
     if (!Object.values(values).some((v) => v.trim())) return focusFirst(e.currentTarget as HTMLFormElement);
@@ -324,16 +332,17 @@ function Fields({ part, source, slot, readOnly, ctx, extra }: { part: LayoutPart
     <form class="view-input" onSubmit={(e) => void submit(e)}>
       {fields.map(({ key, label: name }) => {
         const f = fieldOf(ctx.def, source, key), set = (v: string) => ctx.setDraft(slot, { ...values, [key]: v }, ctx.view.sources[source]?.version), value = values[key] ?? "";
-        const of = f?.of ?? "", files = rowsOf(ctx.view.sources[of]), picked = value ? value.split("\n") : [];
+        const of = f?.of ?? "", read = ctx.view.sources[of]?.state, files = rowsOf(ctx.view.sources[of]), lost = read === "ok" ? null : STATE_WORD[read === "missing" ? "missing" : "no-access"], picked = value ? value.split("\n") : [];
         if (f?.type === "items") return (
           <fieldset key={key} class="view-field view-files" disabled={readOnly}><legend>{name}</legend>
+            {lost ? <span class="sub">{lost}</span> : null}
             {files.map((it) => <label key={it.id}><input type="checkbox" name={key} value={it.id} checked={picked.includes(it.id)} disabled={!usable(it)} onChange={(e) => set((e.currentTarget.checked ? [...picked, it.id] : picked.filter((id) => id !== it.id)).join("\n"))} />{label(ctx, of, it)}</label>)}
           </fieldset>
         );
         return (
           <label key={key} class="view-field"><span>{name}</span>
             {f?.type === "choice" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{f.options?.map(optionOf).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
-              : f?.type === "item" ? <select name={key} value={value} disabled={readOnly} onChange={(e) => set(e.currentTarget.value)}><option value="" />{files.map((it) => <option key={it.id} value={it.id} disabled={!usable(it)}>{label(ctx, of, it)}</option>)}</select>
+              : f?.type === "item" ? <select name={key} value={value} disabled={readOnly || lost !== null} onChange={(e) => set(e.currentTarget.value)}><option value="">{lost}</option>{files.map((it) => <option key={it.id} value={it.id} disabled={!usable(it)}>{label(ctx, of, it)}</option>)}</select>
               : f?.type === "bool" ? <input type="checkbox" name={key} checked={value === "true"} disabled={readOnly} onChange={(e) => set(String(e.currentTarget.checked))} />
               : f?.type === "number" ? <input type="number" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />
               : f?.type === "date" ? <input type="date" name={key} value={value} disabled={readOnly} onInput={(e) => set(e.currentTarget.value)} />
