@@ -88,6 +88,15 @@ The install command never rewrites `env`, so the line stays through later runs.
 
 ## Upgrade
 
+If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
+you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
+refused with `403`, so no approval card can be answered until both are set.
+
+A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
+for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
+stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one named command or
+tool call has no time limit: whichever device gave it, it stays valid until that call has run once.
+
 Upgrade a server that the install command made with the same command. It needs no input:
 
 ```sh
@@ -148,15 +157,6 @@ since; run `storage check` as in step 4 below to compare them with the database.
 These steps are for an install that the command did not make, and for checking the data around an upgrade
 ([docs/core/storage.md](../core/storage.md), [docs/core/engine.md](../core/engine.md#cut-over-a-database),
 [docs/core/README.md](../core/README.md)). Nothing takes the backup here but you.
-
-If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
-you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
-refused with `403`, so no approval card can be answered until both are set.
-
-A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
-for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
-stays approved for that one call, until 24 hours after the answer. A yes to an agent's question about one named command or
-tool call has no time limit: whichever device gave it, it stays valid until that call has run once.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
