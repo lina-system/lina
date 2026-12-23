@@ -56,7 +56,7 @@ fn invalid_route() -> Refusal {
     )
 }
 
-fn invalid_settings(faults: &[(String, String)]) -> Refusal {
+pub(super) fn invalid_settings(faults: &[(String, String)]) -> Refusal {
     let mut message = match faults.first() {
         Some((path, fault)) if path.is_empty() => fault.clone(),
         Some((path, fault)) => format!("{path}: {fault}"),

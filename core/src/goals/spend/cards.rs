@@ -295,17 +295,18 @@ pub(crate) async fn is_card(tx: &Transaction<'_>, todo: TodoId) -> Result<bool, 
         .is_some())
 }
 
-/// `by` is the owner device that answered. Approved caps become the settings' spending limits, attributed to it.
+/// `by` is the owner device that answered. Approved caps become the settings' spending limits, attributed to it. When
+/// the settings refuse them, their faults come back and the caller rolls the answer back.
 pub(crate) async fn answered(
     tx: &Transaction<'_>,
     todo: TodoId,
     by: &Value,
-) -> Result<(), StoreError> {
+) -> Result<Result<(), Vec<(String, String)>>, StoreError> {
     let row = tx.query_one("UPDATE goals.spend_cards c SET approved = t.answer = 'approve', answered_at = clock_timestamp()
         FROM goals.todos t WHERE c.todo_id = $1 AND t.todo_id = c.todo_id AND c.approved IS NULL
         AND t.ended_by = 'person' AND t.answer IN ('approve','reject') RETURNING c.goal_id, c.kind, c.approved, c.day_cap, c.month_cap, c.margin", &[&todo.0]).await?;
     if !row.get::<_, bool>(2) {
-        return Ok(());
+        return Ok(Ok(()));
     }
     match row.get(1) {
         "review" => {
@@ -317,9 +318,9 @@ pub(crate) async fn answered(
                 month: row.get(4),
                 margin_percent: row.get(5),
             };
-            crate::settings::write_spending(tx, &caps, by).await?;
+            return crate::settings::write_spending(tx, &caps, by).await;
         }
         _ => {}
     }
-    Ok(())
+    Ok(Ok(()))
 }

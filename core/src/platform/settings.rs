@@ -445,24 +445,22 @@ pub async fn write_day_start_hour_for(
     write_over(tx, &current, &patch, by).await
 }
 
-/// Writes the limits of a caps card an owner device approved. Every other change of them is an owner's `PATCH /settings`.
+/// Writes the limits of a caps card an owner device approved, or returns why the settings refuse them. Every other
+/// change of them is an owner's `PATCH /settings`.
 pub(crate) async fn write_spending(
     tx: &Transaction<'_>,
     caps: &Caps,
     by: &Value,
-) -> Result<(), StoreError> {
+) -> Result<Result<(), Vec<(String, String)>>, StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     let current = newest(tx).await?;
-    let fault = match write_over(tx, &current, &json!({ "spending": caps }), by).await? {
-        SettingsWrite::Written { .. } => return Ok(()),
-        SettingsWrite::Stale { .. } => "the settings changed under the lock".to_owned(),
-        SettingsWrite::Invalid(faults) => faults
-            .iter()
-            .map(|(path, fault)| format!("{path}: {fault}"))
-            .collect::<Vec<_>>()
-            .join("; "),
-    };
-    Err(StoreError::InvalidSpending(fault))
+    Ok(
+        match write_over(tx, &current, &json!({ "spending": caps }), by).await? {
+            SettingsWrite::Written { .. } => Ok(()),
+            SettingsWrite::Invalid(faults) => Err(faults),
+            SettingsWrite::Stale { .. } => unreachable!("the lock is held since the ETag was read"),
+        },
+    )
 }
 
 async fn write_over(
@@ -505,6 +503,11 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .iter()
         .map(|row| row.get(0))
         .collect())
+}
+
+/// The author of a revision that a migration appends.
+fn upgrade() -> Value {
+    json!({"kind": "cli", "principal": "lina-core", "device": "migrate"})
 }
 
 pub async fn settings_write(
@@ -554,6 +557,15 @@ pub async fn settings_write(
             return Ok(SettingsWrite::Invalid(vec![(
                 String::new(),
                 "no revision to roll back yet".to_owned(),
+            )]));
+        }
+        // The revision before an upgrade's lacks what the upgrade moved into the settings, such as the approved
+        // spending limits, so going back to it would put the defaults in force.
+        SettingsEdit::Rollback if newest.by == Some(upgrade()) => {
+            return Ok(SettingsWrite::Invalid(vec![(
+                String::new(),
+                "an upgrade made the newest revision, which cannot be rolled back; change the settings instead"
+                    .to_owned(),
             )]));
         }
         SettingsEdit::Rollback => {

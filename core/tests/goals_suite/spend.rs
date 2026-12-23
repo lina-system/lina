@@ -501,6 +501,39 @@ async fn only_an_owner_device_s_approval_makes_a_caps_card_the_saved_limits() {
 }
 
 #[tokio::test]
+async fn approving_limits_the_settings_refuse_says_why_and_leaves_the_card_to_reject() {
+    let db = db_init("spend_caps_refused", &["alpha"]);
+    let m = Magpie::start(vec![]);
+    let (core, _) = start_gated(&db, &m, "spend_caps_refused");
+    let s = store(&db, 3).await;
+    let g = open_goal(&s, "alpha", "Album", None).await;
+    let before = json!({"day": 2 * UNIT, "month": 20 * UNIT, "margin_percent": 10});
+    revise_settings(&s, &json!({"spending": before})).await;
+    let card = propose(&s, g, Proposal::Caps(Caps::default())).await;
+    // A card opened before the limits moved into the settings can hold more than they accept.
+    shared(&s, async |tx| {
+        let sql = "UPDATE goals.spend_cards SET day_cap = 9007199254740992 WHERE todo_id = $1";
+        Ok(tx.execute(sql, &[&card.0]).await?)
+    })
+    .await;
+    let (status, body) = api_json(
+        &core,
+        Method::POST,
+        &format!("/goals/items/{}/answer", card.0),
+        Some(OWNER_ADDRESS),
+        Some(&json!({"option": "approve"})),
+    )
+    .await;
+    assert_eq!(status, 422, "{body}");
+    assert_eq!(
+        body["error"],
+        json!({"code": "invalid_settings", "message": "spending.day: must be a whole number from 0 to 9007199254740991"})
+    );
+    assert_eq!(read_settings(&core).await.1["spending"], before);
+    answer(&core, card, "reject").await;
+}
+
+#[tokio::test]
 async fn a_stall_stops_the_adapter_and_an_overrun_stops_the_goal_once() {
     let db = db_init("spend_pause", &["alpha"]);
     let m = Magpie::start(vec![]);

@@ -30,7 +30,9 @@ The day cap, the month cap and the overrun margin are the `spending` entry of th
 {"spending": {"day": 120000000, "month": 600000000, "margin_percent": 50}}
 ```
 
-The saved entry always holds all three values, and `null` returns to the defaults. An invalid value, a stale ETag or a device that is not the owner's changes nothing. An approved caps card writes the same entry, so both ways share one history and one rollback. Each paid call reads the entry under the lock that settings writes take, so a saved change applies to the next call.
+The saved entry always holds all three values, and `null` returns to the defaults. An invalid value, a stale ETag or a device that is not the owner's changes nothing. An approved caps card writes the same entry, so both ways share one history and one rollback. When the settings cannot save its limits, approving it answers `422 invalid_settings` with the reason, and the card stays open. Each paid call reads the entry under the lock that settings writes take, so a saved change applies to the next call.
+
+Limits approved before they moved into the settings carry over as one settings revision that the upgrade adds. While it is the newest, a rollback answers `422 invalid_settings`, because the revision before it does not hold them.
 
 ## Metered core judgments
 

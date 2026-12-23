@@ -9,6 +9,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_core::goals::{self, NewTodo, OpenedBy};
+use lina_core::settings::{SettingsEdit, SettingsWrite, settings_revision, settings_write};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
@@ -2268,8 +2269,11 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     ] };
 }
 
-/// Caps cards of one goal, oldest answer first: `(day_cap, month_cap, margin, approved)`.
-async fn migrated_with_caps_cards(cards: &str) -> Vec<(i32, i32, Value, Value)> {
+/// A migrated store and its settings revisions. `cards` are caps cards of one goal, oldest answer first:
+/// `(n, day_cap, month_cap, margin, approved)`.
+async fn migrated_with_caps_cards(
+    cards: &str,
+) -> (support::Unmigrated, Vec<(i32, i32, Value, Value)>) {
     let (store, c) = store_below(&number_of("_spending_limits.sql")).await;
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
     INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
@@ -2290,15 +2294,16 @@ async fn migrated_with_caps_cards(cards: &str) -> Vec<(i32, i32, Value, Value)> 
     SELECT todo_id, '00000000-0000-0000-0000-0000000000a1', 'caps', day_cap, month_cap, margin, approved,
         now() + n * interval '1 minute' FROM cards JOIN todos USING (todo_id)") };
     store.migrate("lina");
-    rows! { c, "SELECT rev, base, settings, changes FROM public.settings ORDER BY rev"
-    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) }
+    let revisions = rows! { c, "SELECT rev, base, settings, changes FROM public.settings ORDER BY rev"
+    => |r| (r.get(0), r.get(1), r.get(2), r.get(3)) };
+    (store, revisions)
 }
 
 #[tokio::test]
 async fn the_spending_limits_migration_keeps_the_newest_approved_caps_and_every_other_setting() {
     let first = (1, 0, json!({"todos": {"ceiling": 3}}), json!([]));
     eq! {
-        migrated_with_caps_cards("(1, 10, 20, 5, true), (2, 3000000, 40000000, 0, true), (3, 900, 900, 900, false)").await,
+        migrated_with_caps_cards("(1, 10, 20, 5, true), (2, 3000000, 40000000, 0, true), (3, 900, 900, 900, false)").await.1,
         [
             first.clone(),
             (
@@ -2313,5 +2318,29 @@ async fn the_spending_limits_migration_keeps_the_newest_approved_caps_and_every_
             ),
         ]
     };
-    eq! { migrated_with_caps_cards("(1, 900, 900, 900, false)").await, [first] };
+    eq! { migrated_with_caps_cards("(1, 900, 900, 900, false)").await.1, [first] };
+}
+
+#[tokio::test]
+async fn an_undo_after_the_upgrade_never_drops_the_spending_limits_it_carried_over() {
+    let (db, _) = migrated_with_caps_cards("(1, 3000000, 40000000, 0, true)").await;
+    let s = Store::connect(&db.app_dsn("lina"), 1).await.unwrap();
+    let edit = async |edit: SettingsEdit<'_>| {
+        let by = json!({"kind": "app", "principal": "owner", "device": "phone"});
+        sh! { &s, |tx| {
+            let etag = settings_revision(tx, None).await?.unwrap().etag();
+            settings_write(tx, &etag, edit, &by, false).await
+        } }
+    };
+    let newest = async || {
+        let newest = sh! { &s, |tx| settings_revision(tx, None).await }.unwrap();
+        (newest.rev, newest.settings)
+    };
+    let carried = json!({"todos": {"ceiling": 3}, "spending": {"day": 3_000_000, "month": 40_000_000, "margin_percent": 0}});
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Invalid(_)) };
+    eq! { newest().await, (2, carried.clone()) };
+    let change = json!({"todos": {"ceiling": 4}});
+    ok! { matches!(edit(SettingsEdit::Patch(&change)).await, SettingsWrite::Written { .. }) };
+    ok! { matches!(edit(SettingsEdit::Rollback).await, SettingsWrite::Written { .. }) };
+    eq! { newest().await, (4, carried) };
 }
