@@ -18,6 +18,8 @@ use crate::permissions::spend;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Manifest {
     pub kind: Name,
+    /// Why no run may use the kit yet. The core refuses its tasks and queued runs with this.
+    pub unavailable: Option<Unavailable>,
     pub skills: Skills,
     pub tools: Vec<Name>,
     pub machine: Needs,
@@ -34,6 +36,14 @@ pub struct Manifest {
     pub checks: Checks,
     pub result: ResultShape,
     pub origin: Origin,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Unavailable {
+    /// What a caller tells one cause from another by, such as `permission_unconfirmed`.
+    pub code: Name,
+    pub reason: String,
 }
 
 /// Operations implemented by trusted adapters. A worker cannot supply an operation label.
@@ -377,6 +387,8 @@ pub enum Error {
 #[serde(deny_unknown_fields)]
 struct Declared {
     kind: Name,
+    #[serde(default)]
+    unavailable: Option<Unavailable>,
     skills: Skills,
     tools: Vec<Name>,
     machine: Needs,
@@ -454,6 +466,7 @@ pub fn parse(kind: &str, manifest: &str) -> Result<Manifest, Error> {
     }
     Ok(Manifest {
         kind: declared.kind,
+        unavailable: declared.unavailable,
         skills: declared.skills,
         tools: declared.tools,
         machine: declared.machine,

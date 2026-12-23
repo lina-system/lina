@@ -15,7 +15,7 @@ A kit changes only through a pull request. Nothing creates or edits one at runti
 
 ## The manifest
 
-`kits::parse` (`core/src/kits.rs`) reads a manifest from the text the build holds and opens no file. Every key is required and an unknown key is refused, so a kit states what it does not use with an empty value.
+`kits::parse` (`core/src/kits.rs`) reads a manifest from the text the build holds and opens no file. Every key is required except `writes` and `unavailable`, and an unknown key is refused, so a kit states what it does not use with an empty value.
 
 ```yaml
 kind: sample
@@ -43,6 +43,7 @@ origin: {source: lina, commit: lina, approval: merge, sandbox: true}
 | Key | Meaning |
 | --- | --- |
 | `kind` | The kind of work. It equals the folder name. |
+| `unavailable` | Optional `{code, reason}` for a kit no run may use yet, such as one whose service terms are not confirmed. The core refuses its tasks and its queued runs with both values. Without the key the kit is available. |
 | `skills.entry` | Skills that are always on, through the worker prompt. At least one. |
 | `skills.listed` | Skills in the run's skill list: names, or `all` for every skill the core ships except the entry skills of the other kits. |
 | `skills.on_request` | Skills given only to a run whose task names them. |

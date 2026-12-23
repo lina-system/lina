@@ -53,6 +53,12 @@ pub enum GatherError {
     Role(String),
     #[error("the skill {0} is for a machine's human user and is never given to a run")]
     Withheld(String),
+    #[error("the {kind} kit is unavailable: {code}: {reason}")]
+    Unavailable {
+        kind: String,
+        code: String,
+        reason: String,
+    },
     #[error("the core's skills folder holds more than one skill {0}")]
     Ambiguous(String),
     #[error("the core's skills folder was not read: {0}")]

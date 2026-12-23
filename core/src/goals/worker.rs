@@ -99,6 +99,7 @@ pub(crate) fn kit_with_config(
     operations: Option<&kit::operations::Config>,
 ) -> Result<Kit, GatherError> {
     if let Some(selected) = kit::selected(task, requested) {
+        kit::check_available(selected)?;
         return match selected.kind.as_str() {
             "code" => kit::code(folder, requested),
             "research" => {
