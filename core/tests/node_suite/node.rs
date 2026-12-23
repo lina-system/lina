@@ -2569,6 +2569,52 @@ async fn an_unconfirmed_revision_cannot_relay_a_request_or_claim_success() {
 }
 
 #[tokio::test]
+async fn a_restoration_unconfirmed_when_the_lease_ends_is_queued_again() {
+    let h = Harness::with_args("late_confirm", &["--lease", "90"]).await;
+    let (_, task, run) = h
+        .queue_one(
+            "ship",
+            TaskOpts {
+                tool: Some("lina-engine"),
+                ..Default::default()
+            },
+        )
+        .await;
+    let (_, token) = h.join("first").await;
+    let node = h.scripted(&token);
+    let first = engine_run(&node).await;
+    assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    let again = engine_run(&node).await;
+    assert_eq!(again["run"], json!(run.0));
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET lease_until=now()-interval '1 minute' WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&run.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let point = &again["checkpoint"];
+    let ack = json!({"claim":again["claim"],"lines":[],"restored":{"revision":point["revision"],"digest":point["restore"]["digest"]}});
+    let failure = json!({"claim":again["claim"],"checks":false,"cause":"exit","exit_code":null,"resume_error":goals::resume::Failure::Confirmation});
+    for (route, body) in [("activity", ack), ("end-report", failure)] {
+        let reply = node
+            .client
+            .post(format!("{}/runs/{}/{route}", node.base, run.0))
+            .bearer_auth(&token)
+            .header("x-lina-claim", again["claim"].as_str().unwrap())
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), StatusCode::CONFLICT, "{route}");
+    }
+    assert!(
+        h.shared(async |tx| goals::run_cancel_silent(tx, run, Duration::from_secs(30)).await)
+            .await
+    );
+    assert!(second_attempt(&h.store, task).await.is_some());
+}
+
+#[tokio::test]
 async fn a_rejected_snapshot_does_not_replace_the_previous_pair() {
     let h = Harness::with_args("pair_rejected", &["--lease", "90"]).await;
     let (_, _, run) = h

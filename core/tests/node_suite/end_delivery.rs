@@ -236,6 +236,99 @@ async fn an_expired_lease_takes_finished_work_only_while_its_claim_stands() {
     }
 }
 
+#[tokio::test]
+async fn a_late_code_report_without_a_push_leaves_the_run_to_recovery() {
+    let h = Harness::new("late_unpushed").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let kind = TaskKind::Code {
+        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, run) = h
+        .queue_one(
+            "code",
+            TaskOpts {
+                kind,
+                ..Default::default()
+            },
+        )
+        .await;
+    let given = node.poll(1, &[]).await;
+    assert_eq!(given["run"]["run"], json!(run.0));
+    let mut body = json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0,"result":"result: done\nstands: Written.\nnext: Read.\n"});
+    expire_lease(&h, run).await;
+    assert_stale(send(&node, run, &body).await, "unpushed").await;
+    body["exit_code"] = Value::Null;
+    assert_stale(send(&node, run, &body).await, "failed").await;
+    let runs = h
+        .shared(async |tx| {
+            assert!(goals::run_cancel_silent(tx, run, Duration::from_secs(30)).await?);
+            let sql = "SELECT state FROM goals.runs WHERE task_id=$1 ORDER BY attempt";
+            let rows = tx.query(sql, &[&task.0]).await?;
+            Ok(rows.iter().map(|r| r.get(0)).collect::<Vec<String>>())
+        })
+        .await;
+    assert_eq!(runs, ["cancelled", "queued"]);
+}
+
+#[tokio::test]
+async fn a_late_hand_back_takes_the_branch_only_at_the_persons_commit() {
+    let h = Harness::new("late_hand_back").await;
+    let (_, token) = h.join("worker").await;
+    let node = h.scripted(&token);
+    let kind = TaskKind::Code {
+        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+        base: None,
+    };
+    let (_, task, _) = h
+        .queue_one(
+            "code",
+            TaskOpts {
+                kind,
+                ..Default::default()
+            },
+        )
+        .await;
+    let theirs = "b".repeat(40);
+    h.shared(async |tx| {
+        assert_eq!(
+            goals::branch_take_over(tx, task).await?,
+            goals::Moved::Moved
+        );
+        assert_eq!(
+            goals::branch_hand_back(tx, task, &theirs).await?,
+            goals::Moved::Moved
+        );
+        Ok(())
+    })
+    .await;
+    let given = node.poll(1, &[]).await;
+    let run = RunId(serde_json::from_value(given["run"]["run"].clone()).unwrap());
+    expire_lease(&h, run).await;
+    for (head, status, holder) in [
+        ("a".repeat(40), StatusCode::CONFLICT, "owner"),
+        (theirs, StatusCode::NO_CONTENT, "run"),
+    ] {
+        let reply = node
+            .client
+            .post(format!("{}/runs/{}/push", node.base, run.0))
+            .bearer_auth(&token)
+            .json(&json!({"claim":given["run"]["claim"],"head":head}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), status, "{head}");
+        let held: String = h
+            .shared(async |tx| {
+                let sql = "SELECT branch_holder FROM goals.tasks WHERE task_id=$1";
+                Ok(tx.query_one(sql, &[&task.0]).await?.get(0))
+            })
+            .await;
+        assert_eq!(held, holder);
+    }
+}
+
 /// Stands between a node and the core, and answers 502 to every path that contains one of the fragments in `refused`.
 #[derive(Clone)]
 struct Relay {

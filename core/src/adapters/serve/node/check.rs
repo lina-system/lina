@@ -12,7 +12,8 @@ use super::Refusal;
 use super::{App, AppState, Cause, KIND, Machine, Report, Res, recorded_cause, stale_claim};
 use crate::goals::check::Submission;
 use crate::goals::check::record::{self, Ended};
-use crate::goals::delivery::{self, Identity, Receipt};
+use crate::goals::delivery::{self, Identity, Late, Receipt};
+use crate::goals::run_result::{Outcome, RunResult};
 use crate::goals::{self, Claim, End, RunId, Wait, verify};
 use crate::nodes::MachineId;
 use crate::store::{self, StoreError, Transaction};
@@ -114,6 +115,27 @@ async fn record_end(
     })
 }
 
+/// A run that failed, or a code run that pushed nothing, may have done so only because the core was away. A node that
+/// does not repeat its last push reports the second.
+fn late(report: &Report) -> Late {
+    if report.limit_until.is_some() || report.leak.is_some() {
+        return Late::Counts;
+    }
+    if report.cause != Cause::Exit || report.exit_code != Some(0) {
+        return Late::Refused;
+    }
+    let blocked = report
+        .result
+        .as_deref()
+        .and_then(RunResult::parse)
+        .is_some_and(|r| r.result == Outcome::Blocked);
+    if report.head.is_some() || blocked {
+        Late::Counts
+    } else {
+        Late::UnlessCode
+    }
+}
+
 fn unavailable() -> Refusal {
     Refusal::unavailable(
         "end_store_unavailable",
@@ -189,9 +211,10 @@ async fn deliver(
             "Send a nonblank class key of at most 256 bytes, nonnegative memory and CPU time, and positive wall time.",
         ));
     }
+    let late = report.as_ref().map_or(Late::Refused, late);
     let result = app
         .shared(async |tx| {
-            let receipt = id.receive(tx, payload, registered).await?;
+            let receipt = id.receive(tx, payload, registered, late).await?;
             match receipt {
                 Receipt::Stale | Receipt::Registered | Receipt::Unknown | Receipt::Conflict => {
                     return Ok((receipt, Ended::Skipped));
