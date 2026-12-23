@@ -38,8 +38,8 @@ or could not run.
 | `id`, `artifact` | Its name, and the revision of the artifact it shows. |
 | `permission` | `by`, `project`, the span `from` and `to`, and the `withheld` spans inside it. |
 | `start` | What the artifact was started with. |
-| `frames` | `{t, event, state}`: the input at that time and the visible state after it. The first frame has no event. |
-| `speech` | `{id, speaker, from, to, text}`. An `inaudible` segment has no text. A segment may lack times. |
+| `frames` | `{t, event, state}`: the input at that time and the visible state after it. The first frame has no event. Frames are in order of time. |
+| `speech` | `{id, speaker, from, to, text}`. An `inaudible` segment has no text. A segment may lack both times, but not one. |
 
 Times are milliseconds. A drag runs from a `down` event to an `up` event. The visible state needs `held` (what is being
 dragged) and `over` (what the pointer is on). The project keeps only the permitted part, and `version` identifies the

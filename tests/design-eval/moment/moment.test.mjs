@@ -417,6 +417,19 @@ test('a span that ends before it starts is refused, when supplied and later', ()
   assert.throws(() => restrict(file, nell, 'shelf-session', backwards), /needs a start and an end/);
 });
 
+test('a frame or a comment whose times cannot be compared with a withheld span is refused', () => {
+  const plain = inventRecording(shelf);
+  const framesWith = (index, t) => ({ ...plain, frames: plain.frames.map((frame, i) => (i === index ? { ...frame, t } : frame)) });
+  const file = join(mkdtempSync(join(temp, 'project-')), 'project.json');
+  start(file, nell);
+  for (const t of [undefined, null, '2300', plain.frames[5].t - 1]) assert.throws(() => supply(file, nell, framesWith(6, t)), /every frame needs a time, in order/);
+  assert.throws(() => supply(file, nell, framesWith(0, undefined)), /every frame needs a time, in order/);
+  for (const times of [{ from: 5000, to: 3900 }, { from: 3900, to: null }, { from: undefined, to: 5000 }, { from: '3900', to: '5000' }]) {
+    assert.throws(() => supply(file, nell, { ...plain, speech: speechWith('jumped', times) }), /a start and an end in that order, or no time at all/);
+  }
+  supply(file, nell, { ...plain, speech: speechWith('jumped', { from: undefined, to: undefined }) });
+});
+
 test('words without a time are withheld when only other words lie outside the permission', () => {
   const speech = speechWith('jumped', { from: null, to: null });
   const file = projectWith(inventRecording(shelf, { speech, to: 6200 }));

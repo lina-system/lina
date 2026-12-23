@@ -58,6 +58,9 @@ export function supply(file, session, recording) {
     const { id, artifact, permission, start: startedWith, frames, speech } = recording;
     need(permission.project === project.id, 'this recording is not permitted for this project');
     need([permission, ...permission.withheld].every(isSpan), 'a permission needs the times it covers, from start to end');
+    need(frames.every(({ t }, i) => Number.isFinite(t) && (i === 0 || t >= frames[i - 1].t)), 'every frame needs a time, in order');
+    need(speech.every((segment) => isSpan(segment) || (segment.from ?? segment.to ?? null) === null),
+      'a comment has a start and an end in that order, or no time at all');
     need(!project.recordings.some((other) => other.id === id), `"${id}" is already here`);
     // A moment keeps the name of a removed recording, and would show the new one as its source.
     need(!project.moments.some((moment) => moment.recording === id), `"${id}" is the name of a recording that moments refer to; supply this one under another`);
