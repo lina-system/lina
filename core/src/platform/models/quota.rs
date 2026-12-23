@@ -258,7 +258,13 @@ mod tests {
         let week = pace_at(268.0, SEVEN_DAYS).unwrap();
         // The climb from 47 back to 50 is not above the highest value, which came before the span.
         assert_eq!((week.per_hour, week.hours), (10.0 / 168.0, 168.0));
-        assert!(pace_at(268.0, FIVE_HOURS).is_none(), "one sample shows no rise");
-        assert!(pace_at(500.0, SEVEN_DAYS).is_none(), "no sample is that recent");
+        assert!(
+            pace_at(268.0, FIVE_HOURS).is_none(),
+            "one sample shows no rise"
+        );
+        assert!(
+            pace_at(500.0, SEVEN_DAYS).is_none(),
+            "no sample is that recent"
+        );
     }
 }

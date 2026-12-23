@@ -415,7 +415,11 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
             let percents: Vec<f64> = mains.iter().map(|(percent, _)| *percent).collect();
             // An account whose pace is not known yet is left out of the average, not counted as zero.
             let rate = |of: fn(&Paces) -> Option<Pace>| {
-                let known: Vec<f64> = mains.iter().filter_map(|(_, p)| of(p)).map(|p| p.per_hour).collect();
+                let known: Vec<f64> = mains
+                    .iter()
+                    .filter_map(|(_, p)| of(p))
+                    .map(|p| p.per_hour)
+                    .collect();
                 mean(&known)
             };
             let (five_hours, seven_days) = (rate(|p| p.five_hours), rate(|p| p.seven_days));
@@ -608,12 +612,7 @@ async fn models(State(app): AppState, headers: HeaderMap) -> Res {
         .await?
         .map(|r| r.settings)
         .unwrap_or_default();
-    let read = async {
-        Ok((
-            fetch(&app, "/models").await?,
-            fetch(&app, QUOTAS).await?,
-        ))
-    };
+    let read = async { Ok((fetch(&app, "/models").await?, fetch(&app, QUOTAS).await?)) };
     let (magpie, errors) = match read.await {
         Ok((listing, cards)) => (
             MagpieState {

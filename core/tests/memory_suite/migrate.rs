@@ -2272,7 +2272,7 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
 async fn the_quota_samples_migration_keeps_every_call_and_starts_with_no_sample() {
     let (store, c) = store_below(&number_of("_quota_samples.sql")).await;
     batch! { c, "INSERT INTO public.model_calls (agent_id, purpose, model, started_at, duration_ms, failed)
-        VALUES ('alpha', 'turn', 'test-model', now(), 10, true)" };
+    VALUES ('alpha', 'turn', 'test-model', now(), 10, true)" };
     let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM public.model_calls AS m" };
 
     store.migrate("lina");
@@ -2282,6 +2282,6 @@ async fn the_quota_samples_migration_keeps_every_call_and_starts_with_no_sample(
     let samples: i64 = q1! { c, "SELECT count(*) FROM public.quota_samples" };
     eq! { samples, 0 };
     let granted: Vec<String> = rows! { c, "SELECT privilege_type::text FROM information_schema.role_table_grants
-        WHERE grantee = 'lina_app' AND table_schema = 'public' AND table_name = 'quota_samples' ORDER BY 1" };
+    WHERE grantee = 'lina_app' AND table_schema = 'public' AND table_name = 'quota_samples' ORDER BY 1" };
     eq! { granted, ["DELETE", "INSERT", "SELECT"] };
 }

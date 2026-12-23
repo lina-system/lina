@@ -1,8 +1,8 @@
 //! The stored samples of every account window and the rates `GET /quota` reads from them (lina#64).
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use chrono::{TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use reqwest::Method;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -40,7 +40,9 @@ async fn quota(core: &Core) -> Value {
 }
 
 fn close(value: &Value, want: f64) {
-    let got = value.as_f64().unwrap_or_else(|| panic!("no number, not {want}"));
+    let got = value
+        .as_f64()
+        .unwrap_or_else(|| panic!("no number, not {want}"));
     // The samples of one window are seeded by separate statements, milliseconds apart.
     assert!((got - want).abs() < 1e-3, "{got} is not {want}");
 }
@@ -87,7 +89,8 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
     ];
     seed(&o, &short, "weekly", &young).await;
 
-    let resets = |hours| (Utc::now() + TimeDelta::hours(hours)).to_rfc3339();
+    let resets =
+        |hours| (DateTime::<Utc>::from(SystemTime::now()) + TimeDelta::hours(hours)).to_rfc3339();
     let magpie = Magpie::start(vec![]);
     magpie.quotas(json!({"data": [
         {"provider": "claude", "name": "main", "windows": [
@@ -183,7 +186,10 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut rows = stored().await;
     while !rows.iter().any(|(account, ..)| account != "gone") {
-        assert!(Instant::now() < deadline, "the core took no sample: {rows:?}");
+        assert!(
+            Instant::now() < deadline,
+            "the core took no sample: {rows:?}"
+        );
         tokio::time::sleep(Duration::from_millis(20)).await;
         rows = stored().await;
     }
@@ -192,7 +198,12 @@ async fn the_core_samples_every_window_and_keeps_fourteen_days() {
         rows,
         [
             ("gone".to_owned(), "weekly".to_owned(), 4.0, None),
-            (main.clone(), "fiveHour".to_owned(), 12.0, Some(1_798_779_600.0)),
+            (
+                main.clone(),
+                "fiveHour".to_owned(),
+                12.0,
+                Some(1_798_779_600.0)
+            ),
             (main, "weekly".to_owned(), 40.0, None),
         ]
     );
