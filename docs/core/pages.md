@@ -232,6 +232,8 @@ Each request that goes out leaves one row in `public.model_calls` with its purpo
   4. count of distinct independent sources.
 - **Briefing, search, and answers:** `briefing`, `search`, and `open` carry the trusted side and its reason for every contested line. An answer that uses a contested fact states both versions and names the trusted one with its reason. A disagreement opens no to-do in `goals.todos`, whether on the person's own ground or elsewhere.
 
+A replaced line opens with its own text, date and sources. `replaced_by` names its immediate successor. `open` follows up to 64 corrections. When the last line is current, `current` names it and `now` gives its text, which is left out when the line is `external`. Otherwise `current` is null, and `last` with `last_state` name the last line reached (`ended`, `contested`, or `replaced` when the next one is missing, not readable, or past the limit). No earlier value takes its place. Forgetting the `current` line also removes `now` from earlier results.
+
 ## Search
 
 `search` returns up to six matching memory records per call. A message, page or line can take up to 2,400 characters and a summary up to 500. The complete JSON result, including quotes, references and any partial search notice, fits in 9,000 characters and stays below the tool output limit of 32,000 UTF-8 bytes. Records that do not fit are skipped.

@@ -24,6 +24,8 @@ mod approval_check;
 mod figure_checks;
 #[path = "turn/learned_findings.rs"]
 mod learned_findings;
+#[path = "turn/line_chain.rs"]
+mod line_chain;
 #[path = "turn/node_undo.rs"]
 mod node_undo;
 #[path = "notebook.rs"]

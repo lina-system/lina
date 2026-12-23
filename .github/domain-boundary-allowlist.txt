@@ -157,15 +157,13 @@ core/src/adapters/tools/goal_set.rs read goals.goals 2
 core/src/adapters/tools/goal_set.rs read goals.runs 2
 core/src/adapters/tools/goal_set.rs read goals.tasks 2
 core/src/adapters/tools/goal_tell.rs read goals.goals 2
-core/src/adapters/tools/open.rs call memory.line_channel_refs
 core/src/adapters/tools/open.rs call memory.open_channel_message
 core/src/adapters/tools/open.rs call memory.read_span
 core/src/adapters/tools/open.rs call memory.span_readable
 core/src/adapters/tools/open.rs read goals.decisions
 core/src/adapters/tools/open.rs read goals.goals 2
 core/src/adapters/tools/open.rs read goals.todos
-core/src/adapters/tools/open.rs read memory.line_sources
-core/src/adapters/tools/open.rs read memory.lines 2
+core/src/adapters/tools/open.rs read memory.lines
 core/src/adapters/tools/open.rs read memory.pages
 core/src/adapters/tools/open.rs read memory.sources
 core/src/adapters/tools/open.rs read memory.spans
