@@ -501,6 +501,266 @@ async fn an_exclusion_and_its_undo_name_the_follows_they_stop_and_start() {
     assert_eq!(due(&s, "beta").await, [news, "https://example.org"]);
 }
 
+/// Every wrong answer of a test, so that one run shows them all.
+#[derive(Default)]
+struct Wrong(Vec<String>);
+
+impl Wrong {
+    fn names(&mut self, case: &str, said: &str, facts: &[&str]) {
+        for fact in facts.iter().filter(|fact| !said.contains(**fact)) {
+            self.0.push(format!("{case}: {fact:?} is not in {said:?}"));
+        }
+    }
+
+    fn lists(&mut self, case: &str, stops: &[String], want: &[&str]) {
+        if stops != want {
+            self.0.push(format!("{case}: {stops:?}, not {want:?}"));
+        }
+    }
+
+    fn none(self) {
+        assert!(self.0.is_empty(), "{:#?}", self.0);
+    }
+}
+
+const CLUB: &str = "https://example.com/club";
+const SITE: &str = "\"example.com\"";
+
+async fn pause(s: &Store, held: &Follow) {
+    as_person(s, "owner", async |tx| {
+        feed::change(
+            tx,
+            Uuid::new_v4(),
+            held.id,
+            held.revision,
+            Action::Pause,
+            &names(),
+        )
+        .await
+    })
+    .await
+    .unwrap();
+}
+
+async fn explained(s: &Store, names: &Names) -> String {
+    let held = as_person(s, "owner", async |tx| feed::settings(tx).await).await;
+    held.follows[0].explanation(names)
+}
+
+#[tokio::test]
+async fn an_explanation_names_every_step_that_a_stopped_follow_waits_for() {
+    let (db, o) = open_owner("feed_steps").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    let retired: Names = [("beta".to_owned(), "beta".to_owned())].into();
+    let club = follow(&s, Subject::Source, CLUB, &["alpha"]).await;
+
+    let site = say(&s, Signal::Exclude, Target::Source, "example.com").await;
+    let said = explained(&s, &names()).await;
+    wrong.names("a wider exclusion", &said, &[SITE, "alpha"]);
+    let said = explained(&s, &retired).await;
+    wrong.names("retired and excluded", &said, &[SITE, "another agent"]);
+    let fewer = say(&s, Signal::Fewer, Target::Source, CLUB).await;
+    wrong.names("fewer of an excluded source", &fewer.explanation(), &[SITE]);
+    let both = say(&s, Signal::Exclude, Target::Source, CLUB).await;
+    wrong.names("a second exclusion", &both.explanation(), &[SITE]);
+    let said = explained(&s, &names()).await;
+    wrong.names(
+        "two exclusions",
+        &said,
+        &[SITE, "and \"https://example.com/club\""],
+    );
+    let one = take_back(&s, both.feedback.id).await;
+    wrong.names("the undo of one of two", &one.explanation(), &[SITE]);
+    take_back(&s, site.feedback.id).await;
+
+    pause(&s, &club).await;
+    let said = explained(&s, &retired).await;
+    wrong.names("retired and paused", &said, &["resume", "another agent"]);
+    let out = say(&s, Signal::Exclude, Target::Source, CLUB).await;
+    wrong.names("paused, then excluded", &out.explanation(), &["resume"]);
+    let said = explained(&s, &names()).await;
+    wrong.names("paused and excluded", &said, &["resume", "exclusion"]);
+    let back = take_back(&s, out.feedback.id).await;
+    wrong.names(
+        "the undo for a paused follow",
+        &back.explanation(),
+        &["resume"],
+    );
+    wrong.none();
+}
+
+#[tokio::test]
+async fn an_exclusion_lists_only_the_follows_it_changes() {
+    let (db, o) = open_owner("feed_changes").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    let club = follow(&s, Subject::Source, CLUB, &["alpha"]).await;
+    let site = async || say(&s, Signal::Exclude, Target::Source, "example.com").await;
+
+    let out = site().await;
+    wrong.lists("a new exclusion", &out.stops, &[CLUB]);
+    wrong.lists("the same again", &site().await.stops, &[]);
+    let back = take_back(&s, out.feedback.id).await;
+    wrong.lists("its undo", &back.stops, &[CLUB]);
+    let back = take_back(&s, out.feedback.id).await;
+    wrong.lists("its undo again", &back.stops, &[]);
+
+    let own = say(&s, Signal::Exclude, Target::Source, CLUB).await;
+    let out = site().await;
+    wrong.lists("a follow excluded before", &out.stops, &[]);
+    take_back(&s, out.feedback.id).await;
+    take_back(&s, own.feedback.id).await;
+
+    pause(&s, &club).await;
+    let out = site().await;
+    wrong.lists("a paused follow", &out.stops, &[]);
+    let back = take_back(&s, out.feedback.id).await;
+    wrong.lists("the undo for a paused follow", &back.stops, &[]);
+    wrong.none();
+}
+
+#[tokio::test]
+async fn an_exclusion_shows_how_its_name_was_understood() {
+    let (db, _o) = open_owner("feed_understood").await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    for (given, understood) in [
+        ("Node.js", "pages at node.js"),
+        (
+            "https://www.Example.com:443/Club/",
+            "pages at example.com/Club",
+        ),
+        ("example.com/소식", "pages at example.com/소식"),
+        ("Example News", "\"Example News\""),
+    ] {
+        let out = say(&s, Signal::Exclude, Target::Source, given).await;
+        wrong.names(given, &out.explanation(), &[understood]);
+        let back = take_back(&s, out.feedback.id).await;
+        wrong.names(given, &back.explanation(), &[understood]);
+    }
+    wrong.none();
+}
+
+#[tokio::test]
+async fn an_invisible_character_around_a_name_does_not_change_it() {
+    let (db, o) = open_owner("feed_invisible").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    for given in [
+        "example.com/club\u{200b}",
+        "\u{200b}https://example.com/club",
+        "\u{feff}https://example.com/club",
+        "\u{200e} https://example.com/club \u{2060}\u{200b}",
+    ] {
+        let out = say(&s, Signal::Exclude, Target::Source, given).await;
+        if !excluded(&s, "alpha", &[], &["https://example.com/club/42"]).await {
+            wrong.0.push(format!("{given:?} does not cover the club"));
+        }
+        take_back(&s, out.feedback.id).await;
+    }
+    say(&s, Signal::Exclude, Target::Topic, "\u{feff}Chess\u{200b}").await;
+    if !excluded(&s, "alpha", &["chess"], &[]).await {
+        wrong.0.push("the topic".to_owned());
+    }
+    wrong.none();
+    assert!(!excluded(&s, "alpha", &["che\u{200b}ss"], &[]).await);
+    let refused = as_person(&s, "owner", async |tx| {
+        feed::signal(
+            tx,
+            Uuid::new_v4(),
+            Signal::Exclude,
+            Target::Topic,
+            "\u{200b}\u{feff}",
+        )
+        .await
+    })
+    .await;
+    assert_eq!(refused, Err(Refused::Name));
+}
+
+#[tokio::test]
+async fn every_invisible_character_is_left_out_at_the_ends_of_a_name() {
+    let (db, o) = open_owner("feed_every_invisible").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let mut wrong = Wrong::default();
+    let chess = follow(&s, Subject::Topic, "Chess", &["alpha"]).await;
+    let alpha = ["alpha".to_owned()];
+    let ranges = [
+        '\u{ad}'..='\u{ad}',
+        '\u{34f}'..='\u{34f}',
+        '\u{115f}'..='\u{1160}',
+        '\u{180e}'..='\u{180e}',
+        '\u{200b}'..='\u{200f}',
+        '\u{202a}'..='\u{202e}',
+        '\u{2060}'..='\u{206f}',
+        '\u{2800}'..='\u{2800}',
+        '\u{3164}'..='\u{3164}',
+        '\u{fe00}'..='\u{fe0f}',
+        '\u{feff}'..='\u{feff}',
+        '\u{ffa0}'..='\u{ffa0}',
+    ];
+    for c in ranges.into_iter().flatten() {
+        let club = "https://example.com/club/42".to_owned();
+        // At the end of an address a variation selector can belong to an emoji, so it names another page.
+        let ended = match c {
+            '\u{fe00}'..='\u{fe0f}' => format!("https://example.com/club{c}/42"),
+            _ => club.clone(),
+        };
+        for (given, page) in [
+            (format!("example.com/club{c}"), &ended),
+            (format!("{c}example.com/club"), &club),
+            (format!("{c}https://example.com/club"), &club),
+        ] {
+            let out = say(&s, Signal::Exclude, Target::Source, &given).await;
+            if !excluded(&s, "alpha", &[], &[page]).await {
+                wrong.0.push(format!("{given:?} does not cover {page:?}"));
+            }
+            take_back(&s, out.feedback.id).await;
+        }
+        for given in [format!("Chess{c}"), format!("{c}Chess")] {
+            let again = as_person(&s, "owner", async |tx| {
+                let request = Uuid::new_v4();
+                let every = Interval::Default;
+                feed::follow(tx, request, Subject::Topic, &given, &alpha, every, &names()).await
+            })
+            .await;
+            if !matches!(&again, Err(Refused::AlreadyFollowed(held)) if held.id == chess.id) {
+                wrong.0.push(format!("{given:?} is a second follow"));
+            }
+        }
+        let alone = format!("{c}{c}");
+        let refused = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Topic, &alone).await
+        })
+        .await;
+        if refused != Err(Refused::Name) {
+            wrong.0.push(format!("{alone:?} is a topic"));
+        }
+    }
+    wrong.none();
+}
+
+#[tokio::test]
+async fn a_topic_may_be_a_symbol_but_not_punctuation_alone() {
+    let (db, o) = open_owner("feed_symbol").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    for name in ["?!", "- -"] {
+        let refused = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Topic, name).await
+        })
+        .await;
+        assert_eq!(refused, Err(Refused::Name), "{name}");
+    }
+    follow(&s, Subject::Topic, "\u{26bd}", &["alpha"]).await;
+    assert_eq!(due(&s, "alpha").await, ["\u{26bd}"]);
+}
+
 #[tokio::test]
 async fn a_second_persons_settings_and_feedback_never_mix_with_the_owners() {
     let (db, o) = open_owner("feed_people").await;

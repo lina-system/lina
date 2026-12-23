@@ -2,8 +2,8 @@
 -- each is a range of the source that shows it, with the identifier, address and dates the feed states. A feed is many
 -- announcements, so its source has no publication date of its own. memory.source_reads holds how each address
 -- the `read` tool was given answered, so a failed read or an image is told apart from a page that says nothing.
--- memory.sources gets the address a page was at after redirects. lina_app writes these rows and never changes one; they go with their source
--- or their message.
+-- memory.sources gets the address a page was at after redirects. lina_app writes these rows and never changes one; they
+-- go with their source or their message.
 -- Rollback: DROP TRIGGER forget_source_reads ON talk.messages; DROP FUNCTION memory.forget_source_reads();
 --     DROP TABLE memory.source_reads, memory.source_entries;
 --     ALTER TABLE memory.sources DROP CONSTRAINT sources_owner, DROP COLUMN final_url.

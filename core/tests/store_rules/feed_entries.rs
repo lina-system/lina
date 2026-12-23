@@ -607,6 +607,106 @@ async fn a_first_exclusion_is_confirmed_only_after_the_proposal_it_came_too_late
 }
 
 #[tokio::test]
+async fn a_passage_cut_short_in_an_entry_supports_no_more_than_the_entry() {
+    let w = World::new("feed_entry_cut").await;
+    let entry = |key: &'static str, words: &'static str| Entry {
+        key,
+        title: "Harbor Festival",
+        words,
+        ..FESTIVAL
+    };
+    let (turn, source) = w
+        .new_feed(
+            "alpha",
+            &[
+                entry("urn:price", "Harbor Festival seats cost 55,000 won."),
+                entry(
+                    "urn:word",
+                    "Harbor critics dismay 5 singers on opening day.",
+                ),
+                entry(
+                    "urn:range",
+                    "In 2027 the hall opens March 5 - 20% off all seats.",
+                ),
+                entry(
+                    "urn:year",
+                    "On 5 March 2026 tickets went on sale. The show of 2027 is new.",
+                ),
+                entry(
+                    "urn:whole",
+                    "Harbor guests may 5 singers on opening day greet.",
+                ),
+            ],
+        )
+        .await;
+    let about = |passage: &'static str, event_on| Proposal {
+        event_on,
+        ..plain(passage, "Harbor Festival", "It is news.")
+    };
+    let until = Proposal {
+        summary: "It is open until March 20.",
+        ..about("the hall opens March 5 - 20", None)
+    };
+    let sold = "On 5 March 2026 tickets went on sale.";
+    let word = "may 5 singers on opening day";
+    let mut answers = Vec::new();
+    for (case, p) in [
+        (
+            "inside a number",
+            about("Harbor Festival seats cost 55", None),
+        ),
+        (
+            "inside a word",
+            Proposal {
+                entry: Some(1),
+                ..about(word, None)
+            },
+        ),
+        (
+            "a percentage as a day",
+            about(until.passage, day(2027, 3, 20)),
+        ),
+        ("a percentage in the summary", until),
+        ("another year of the entry", about(sold, day(2027, 3, 5))),
+        (
+            "whole in another entry",
+            Proposal {
+                entry: Some(4),
+                ..about(word, None)
+            },
+        ),
+        (
+            "the day before the percentage",
+            about(until.passage, day(2027, 3, 5)),
+        ),
+        ("the passage's own year", about(sold, day(2026, 3, 5))),
+    ] {
+        let answer = match w.propose("alpha", turn, source, &p).await {
+            Ok(Contributed::Added(_)) => "added".to_owned(),
+            other => format!("{other:?}"),
+        };
+        answers.push((case, answer));
+    }
+    let expected = [
+        ("inside a number", "Err(PassageCut)"),
+        ("inside a word", "Err(PassageCut)"),
+        ("a percentage as a day", "Err(UnsupportedEventDate)"),
+        (
+            "a percentage in the summary",
+            "Err(UnsupportedText(\"3-20\"))",
+        ),
+        ("another year of the entry", "Err(UnsupportedEventDate)"),
+        ("whole in another entry", "added"),
+        ("the day before the percentage", "added"),
+        ("the passage's own year", "added"),
+    ];
+    assert_eq!(
+        answers,
+        expected.map(|(case, answer)| (case, answer.to_owned()))
+    );
+}
+
+#[tokio::test]
 async fn the_source_of_a_feed_is_no_page() {
     let w = World::new("feed_entry_raw").await;
     let turn = w.turn("alpha", "owner").await;

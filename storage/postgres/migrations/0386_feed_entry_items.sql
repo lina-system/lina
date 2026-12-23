@@ -20,8 +20,8 @@ CREATE INDEX source_reads_feeds ON memory.source_reads (agent_id, holder, addres
 
 -- The entries of the caller's *p_source* that say *p_passage* in their title or their quoted words; with *p_entry* only
 -- that one. What the reader wrote around them, such as "Undated", "Read more" or "Untitled" for a missing title, is no
--- one's statement. *shown* is the title as a heading and the words, each at its place in the source, with blank lines for the rest. *link* is the
--- entry's link if its text shows it: the stored link may hold what the text hides.
+-- one's statement. *shown* is the title as a heading and the words, each at its place in the source, with blank lines
+-- for the rest. *link* is the entry's link if its text shows it: the stored link may hold what the text hides.
 CREATE FUNCTION memory.feed_entries_quoted(p_source bigint, p_passage text, p_entry integer)
     RETURNS TABLE (n integer, entry_key text, revision text, published_on date, link text, shown text)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -77,11 +77,13 @@ DECLARE
     first_read memory.source_reads%ROWTYPE;
     v_known_entry boolean;
     v_link text;
+    v_places integer[];
     v_at integer;
-    v_next integer;
-    v_places integer := 1;
     v_span bigint;
     v_key text;
+    -- How much of the page after the passage shows what a number at its end means.
+    beyond constant integer := 40;
+    v_beyond text[];
     v_known text[];
     v_said text;
     v_figures text[];
@@ -166,9 +168,13 @@ BEGIN
         RETURN QUERY SELECT 'no_entries'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    v_at := strpos(held.body, p_passage);
-    IF v_at = 0 THEN
+    IF strpos(held.body, p_passage) = 0 THEN
         RETURN QUERY SELECT 'passage_missing'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+    v_places := memory.feed_places(held.body, p_passage);
+    IF cardinality(v_places) = 0 THEN
+        RETURN QUERY SELECT 'passage_cut'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
 
@@ -178,22 +184,24 @@ BEGIN
         RETURN QUERY SELECT 'unsupported_link'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    -- A page may repeat the passage under several headings. Each place reads the page again, so only the first 20 count.
-    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) = 0 THEN
-        WHILE coalesce(strpos(memory.feed_plain(memory.feed_headings(left(held.body, v_at - 1))),
-                              memory.feed_plain(p_event)), 0) = 0 LOOP
-            v_next := strpos(substr(held.body, v_at + 1), p_passage);
-            IF v_next = 0 OR v_places = 20 THEN
-                RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
-                RETURN;
-            END IF;
-            v_at := v_at + v_next;
-            v_places := v_places + 1;
-        END LOOP;
+    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) > 0 THEN
+        v_at := v_places[1];
+    ELSE
+        v_at := memory.feed_under_heading(held.body, v_places, p_event);
+        IF v_at IS NULL THEN
+            RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
     END IF;
 
+    -- A day must also be one with the text after the passage: "March 5 - 20" may be cut from "March 5 - 20% off". The text
+    -- before it stays out: "Updated March 2" on the line above "March 5" would take the month for its own day.
+    v_beyond := memory.feed_figures(substr(held.body, v_at, char_length(p_passage) + beyond));
     -- "7 pm" also supports a plain "7".
-    v_known := memory.feed_figures(p_passage) || ARRAY(
+    v_known := ARRAY(
+        SELECT k.figure FROM unnest(memory.feed_figures(p_passage)) AS k(figure)
+        WHERE k.figure !~ '^~\d+-[1-9]' OR k.figure = ANY (v_beyond)
+    ) || ARRAY(
         SELECT regexp_replace(c.clock, '^0(?=\d)', '')
         FROM regexp_matches(memory.feed_plain(p_passage),
             '(\d{1,2}(?::\d{2})?)\s*[ap]\.?m|오[전후]\s*(\d{1,2}(?::\d{2})?)(?:\s*시\s*(\d{1,2})\s*분)?', 'g') AS h(m)
@@ -201,7 +209,11 @@ BEGIN
         WHERE c.clock IS NOT NULL);
     IF p_event_on IS NOT NULL
        AND (('~' || extract(month FROM p_event_on) || '-' || extract(day FROM p_event_on) || '~') <> ALL (v_known)
-            OR held.body !~ ('(?:^|\D)' || extract(year FROM p_event_on) || '(?:\D|$)')) THEN
+            OR held.body !~ ('(?:^|\D)' || extract(year FROM p_event_on) || '(?:\D|$)')
+            -- The passage gives this month another year.
+            OR ('~' || extract(month FROM p_event_on) || '-0-' || extract(year FROM p_event_on) || '~' <> ALL (v_known)
+                AND EXISTS (SELECT FROM unnest(v_known) AS k(dated)
+                            WHERE starts_with(k.dated, '~' || extract(month FROM p_event_on) || '-0-')))) THEN
         RETURN QUERY SELECT 'unsupported_event_date'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -210,9 +222,14 @@ BEGIN
     SELECT array_agg(m.missing ORDER BY m.missing) INTO v_missing
     FROM (
         SELECT CASE WHEN f.figure LIKE '~%-0~' THEN 'month ' || split_part(btrim(f.figure, '~'), '-', 1)
+                    WHEN f.figure ~ '^~\d+-0-' THEN split_part(btrim(f.figure, '~'), '-', 3)
                     ELSE btrim(f.figure, '~') END AS missing
         FROM unnest(v_figures) AS f(figure)
-        WHERE f.figure <> ALL (v_known) AND f.figure !~ '^~\d+-0-'
+        WHERE f.figure <> ALL (v_known)
+            -- A month with a year is missing only where the passage gives the month another one.
+            AND (f.figure !~ '^~\d+-0-'
+                 OR EXISTS (SELECT FROM unnest(v_known) AS k(dated)
+                            WHERE starts_with(k.dated, substring(f.figure FROM '^~\d+-0-'))))
             -- A date of the passage that has no year may get one the page names.
             AND NOT (EXISTS (SELECT FROM unnest(v_figures) AS d(dated)
                              WHERE d.dated ~ ('^~\d+-0-' || f.figure || '~$')

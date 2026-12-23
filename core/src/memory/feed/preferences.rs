@@ -125,6 +125,9 @@ pub struct Follow {
     pub state: State,
     /// An exclusion covers it, so it is not checked whatever its state.
     pub excluded: bool,
+    /// The names of the exclusions that cover it, for the explanation.
+    #[serde(skip_serializing)]
+    pub excluded_by: Vec<String>,
     pub revision: i64,
     pub changed_at: String,
 }
@@ -171,14 +174,20 @@ pub struct FeedbackChange {
     /// The signal stood already, or was undone already. Nothing was recorded.
     pub repeated: bool,
     pub state: TargetState,
-    /// The follows below an excluded source that it stops. After an undo, those that apply again.
+    /// The state of the follow of the same name.
+    pub follow: Option<State>,
+    /// The names of the other exclusions that cover the target.
+    pub excluded_by: Vec<String>,
+    /// The active follows below an excluded source that it stops. After an undo, those that apply again.
     pub stops: Vec<String>,
     pub settings_revision: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
-    #[error("name the topic or source in one line of 1 to {MOST_CHARS} characters")]
+    #[error(
+        "name the topic or source in one line of 1 to {MOST_CHARS} characters, not in punctuation alone"
+    )]
     Name,
     #[error("the name holds a password, key or token; leave it out")]
     Secret,
@@ -288,14 +297,28 @@ impl<T> Answer<T> {
     }
 }
 
+/// White space and the invisible characters that come along with pasted text.
+fn is_blank(c: char) -> bool {
+    c.is_whitespace()
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}')
+}
+
+/// An address without the blanks around it. A variation selector at its end can belong to an emoji, so it stays.
+fn trim_address(name: &str) -> &str {
+    name.trim_start_matches(is_blank)
+        .trim_end_matches(|c| is_blank(c) && !matches!(c, '\u{fe00}'..='\u{fe0f}'))
+}
+
 /// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
 /// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
 pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
     if kind == Target::Item {
         return Some(name.to_owned());
     }
-    let name = name.trim();
     if kind == Target::Source {
+        let name = trim_address(name);
         let schemed = ["http://", "https://"].iter().any(|scheme| {
             name.get(..scheme.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
@@ -312,6 +335,7 @@ pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
             return Some(address);
         }
     }
+    let name = name.trim_matches(is_blank);
     let mut words = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if kind == Target::Source && words.starts_with('/') {
         // A path that is nothing but a fragment, such as "/#top".
@@ -320,7 +344,9 @@ pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
         }
         words = words.trim_start_matches('/').to_owned();
     }
-    words.contains(char::is_alphanumeric).then_some(words)
+    words
+        .contains(|c: char| c != ' ' && !c.is_ascii_punctuation())
+        .then_some(words)
 }
 
 fn all_compared(kind: Target, names: &[String]) -> Vec<String> {
@@ -582,48 +608,88 @@ pub fn guide(default_minutes: i32) -> String {
     )
 }
 
+/// "exclusion of" what *names* name.
+fn exclusions(names: &[String]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("\"{name}\"")).collect();
+    let plural = if names.len() == 1 { "" } else { "s" };
+    format!("exclusion{plural} of {}", joined(&quoted))
+}
+
+fn cover(names: &[String]) -> &'static str {
+    if names.len() == 1 { "covers" } else { "cover" }
+}
+
+/// The pages an excluded *source* keeps out, as its address was understood. None: it is named in words.
+fn pages(source: &str) -> Option<String> {
+    let address = compared(Target::Source, source)?;
+    let address = address.strip_prefix("//")?;
+    // An escaped address is hard to read, so the person sees their own spelling.
+    let escaped = address.contains('%') || address.contains("xn--");
+    let shown = if escaped {
+        trim_address(source)
+    } else {
+        address
+    };
+    Some(format!("pages at {shown}"))
+}
+
 impl Follow {
-    /// Who checks it and when, or why nobody does. An agent that is not among `names` checks nothing.
+    /// Who checks it and when, or why nobody does and every step until somebody does. An agent that is not among
+    /// `names` checks nothing.
     pub fn explanation(&self, names: &Names) -> String {
         let what = format!("the {} \"{}\"", self.kind.as_str(), self.subject);
-        let who: Vec<&String> = self.agents.iter().filter_map(|id| names.get(id)).collect();
-        let gone: Vec<&String> = self
-            .agents
-            .iter()
-            .filter(|id| !names.contains_key(*id))
-            .collect();
+        if self.state == State::Removed {
+            return format!("You no longer follow {what}. No agent checks it for you.");
+        }
+        let (who, gone): (Vec<&String>, Vec<&String>) =
+            self.agents.iter().partition(|id| names.contains_key(*id));
+        let who: Vec<&String> = who.into_iter().map(|id| &names[id]).collect();
         let are = if gone.len() == 1 { "is" } else { "are" };
         let gone = match gone.as_slice() {
             [] => String::new(),
             gone => format!(" {} {are} no longer among your agents.", joined(gone)),
         };
-        let checks = if who.len() == 1 { "checks" } else { "check" };
         let when = every(self.check_minutes);
-        match self.state {
-            State::Removed => format!("You no longer follow {what}. No agent checks it for you."),
-            _ if who.is_empty() => {
-                format!("No agent checks {what}.{gone} Choose another agent to check it.")
-            }
-            _ if self.excluded => format!(
-                "You excluded {what}, so no agent checks it. Undo the exclusion to let {} check it again.{gone}",
-                joined(&who)
-            ),
-            State::Paused => format!(
-                "Paused. No agent checks {what} until you resume it. Then {} {checks} it {when}.{gone}",
-                joined(&who)
-            ),
-            State::Active => {
-                let default = if self.interval_chosen {
-                    ""
-                } else {
-                    " This is the default interval."
-                };
-                format!(
-                    "{} {checks} {what} {when}, at any hour.{default}{gone}",
-                    joined(&who)
-                )
-            }
+
+        let mut why = String::new();
+        let mut steps = Vec::new();
+        if !self.excluded_by.is_empty() {
+            let exclusions = exclusions(&self.excluded_by);
+            why = format!(" Your {exclusions} {} it.", cover(&self.excluded_by));
+            steps.push(format!("undo your {exclusions}"));
         }
+        if self.state == State::Paused {
+            steps.push("resume it".to_owned());
+        }
+        if who.is_empty() {
+            steps.push("choose another agent".to_owned());
+        }
+        if steps.is_empty() {
+            let checks = if who.len() == 1 { "checks" } else { "check" };
+            let default = if self.interval_chosen {
+                ""
+            } else {
+                " This is the default interval."
+            };
+            return format!(
+                "{} {checks} {what} {when}, at any hour.{default}{gone}",
+                joined(&who)
+            );
+        }
+        let paused = if self.state == State::Paused {
+            "Paused. "
+        } else {
+            ""
+        };
+        let goal = if who.is_empty() {
+            "have it checked".to_owned()
+        } else {
+            format!("let {} check it", joined(&who))
+        };
+        format!(
+            "{paused}No agent checks {what}.{why}{gone} To {goal} {when}, {}.",
+            joined(&steps)
+        )
     }
 }
 
@@ -640,58 +706,75 @@ impl FeedbackChange {
             Target::Item => "this item".to_owned(),
             Target::Topic | Target::Source => format!("the {} \"{target}\"", target_kind.as_str()),
         };
-        // The feed's list names addresses. A topic or a source named in words is only kept from being checked.
-        let address = *target_kind == Target::Source
-            && compared(*target_kind, target).is_some_and(|name| name.starts_with('/'));
-        let mut said = match (signal, self.undone) {
-            (Signal::Read, false) => {
+        // The feed's list names addresses. A topic or a source named in words is kept from being checked, and from being
+        // proposed under that name.
+        let pages = match target_kind {
+            Target::Source => pages(target),
+            Target::Item | Target::Topic => None,
+        };
+        let others = exclusions(&self.excluded_by);
+        let mut said = match (signal, self.undone, &pages) {
+            (Signal::Read, false, _) => {
                 "Marked as read. It changes nothing you follow and gives no permission.".to_owned()
             }
-            (Signal::Read, true) => "Marked as unread.".to_owned(),
-            (Signal::Save, false) => "Saved. Nothing else in your feed changes.".to_owned(),
-            (Signal::Save, true) => "No longer saved.".to_owned(),
-            (Signal::Hide, false) => {
+            (Signal::Read, true, _) => "Marked as unread.".to_owned(),
+            (Signal::Save, false, _) => "Saved. Nothing else in your feed changes.".to_owned(),
+            (Signal::Save, true, _) => "No longer saved.".to_owned(),
+            (Signal::Hide, false, _) => {
                 "Marked as hidden, also after a refresh. The list of what agents proposed can still show it. Other items \
                  are not affected."
                     .to_owned()
             }
-            (Signal::Hide, true) => "No longer marked as hidden.".to_owned(),
-            (Signal::Fewer, false) => {
-                format!("You asked for fewer items like {what}. None are blocked.")
+            (Signal::Hide, true, _) => "No longer marked as hidden.".to_owned(),
+            (Signal::Fewer, false, _) => {
+                format!("You asked for fewer items like {what}. That alone blocks none.")
             }
-            (Signal::Fewer, true) => format!("You no longer ask for fewer items like {what}."),
-            (Signal::Exclude, false) if address => {
-                format!("Nothing from {what} enters your feed, whichever agent finds it.")
+            (Signal::Fewer, true, _) => format!("You no longer ask for fewer items like {what}."),
+            (Signal::Exclude, false, Some(pages)) => {
+                format!("Nothing from {pages} enters your feed, whichever agent finds it.")
             }
-            (Signal::Exclude, false) if *target_kind == Target::Source => format!(
+            (Signal::Exclude, false, None) if *target_kind == Target::Source => format!(
                 "No agent checks {what}. Items from its pages can still appear until you exclude its address too."
             ),
-            (Signal::Exclude, false) => format!(
+            (Signal::Exclude, false, None) => format!(
                 "No agent checks {what}. Items already proposed or found another way can still appear."
             ),
-            (Signal::Exclude, true) if self.state.excluded => {
-                format!("Undone, but another exclusion still covers {what}.")
+            (Signal::Exclude, true, _) if self.state.excluded => format!(
+                "Undone, but your {others} still {} {}.",
+                cover(&self.excluded_by),
+                pages.as_ref().unwrap_or(&what)
+            ),
+            (Signal::Exclude, true, Some(pages)) => {
+                format!("Items from {pages} can enter your feed again.")
             }
-            (Signal::Exclude, true) if address => {
-                format!("Items from {what} can enter your feed again.")
-            }
-            (Signal::Exclude, true) => format!("Agents can check {what} again."),
+            (Signal::Exclude, true, None) => format!("You no longer exclude {what}."),
         };
         if self.state.hidden && *signal != Signal::Hide {
             said.push_str(" The item stays hidden until you undo hiding it.");
         }
         if self.state.excluded && *signal == Signal::Fewer {
-            said.push_str(" It stays excluded until you undo the exclusion.");
+            said.push_str(&format!(" It stays excluded until you undo your {others}."));
         }
-        if *signal == Signal::Exclude && self.state.followed {
-            said.push_str(match (self.state.excluded, self.undone) {
-                (true, false) => {
-                    " You still follow it, but no agent checks it until you undo this."
-                }
-                (true, true) => {
-                    " You still follow it, but no agent checks it until you undo that one too."
-                }
-                (false, _) => " Your follow applies again as you left it.",
+        if *signal == Signal::Exclude
+            && let Some(follow) = self.follow
+        {
+            let mut steps = Vec::new();
+            if !self.undone {
+                steps.push("undo this".to_owned());
+            }
+            if !self.excluded_by.is_empty() {
+                steps.push(format!("undo your {others}"));
+            }
+            if follow == State::Paused {
+                steps.push("resume it".to_owned());
+            }
+            said.push_str(&if steps.is_empty() {
+                " Your follow applies again as you left it.".to_owned()
+            } else {
+                format!(
+                    " You still follow it. No agent checks it before you {}.",
+                    joined(&steps)
+                )
             });
         }
         if !self.stops.is_empty() {
@@ -703,9 +786,9 @@ impl FeedbackChange {
             };
             let names = joined(&names);
             said.push_str(&if self.undone {
-                format!(" No exclusion stops your {follows} of {names} any more.")
+                format!(" No exclusion covers your {follows} of {names} any more.")
             } else {
-                format!(" This also stops your {follows} of {names} until you undo it.")
+                format!(" This also covers your {follows} of {names}, until you undo it.")
             });
         }
         said

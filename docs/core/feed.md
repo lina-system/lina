@@ -29,19 +29,33 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
 4. The person excluded neither the topics and the event the agent names, nor the publisher, the page, the link or the feed entry's own link (`excluded`, see [below](#signals-and-how-they-combine)).
 5. The body is not the source of an RSS, Atom or RSS 1.0 feed, as `read` returns it with `:raw` (`feed_source`). The rules for [entries](#entries-of-a-feed) could not be applied to it, so the agent is told to read the address without `:raw`. A byte order mark, blanks, an XML declaration, other processing instructions, comments and a document type may stand before the feed's first element. If one turn read an address both ways, the feed's entries are used.
-6. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`). It is not just a menu, that is two links or more and no word beside them (`Navigation` in the core).
+6. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`), does not start or end inside a number, as "55" does in "55,000", or between two Latin letters of one word, as "may 5" does in "dismay 5" (`passage_cut`), and is not forgotten (`passage_forgotten`). It is not just a menu, that is two links or more and no word beside them (`Navigation` in the core).
 7. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
-8. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
-9. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
+8. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. A heading holds from its own line to the next heading of its level or a higher one. If the passage occurs more than once, the first place under a heading that names the event counts.
+9. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`). Where the passage gives that month another year, the day is refused. A number from 1900 to 2099 after a date is its year, unless one of these shows that it is a count:
+
+   - directly after it, one of the signs `%`, `‰`, `°`, `€`, `£` and `₩`, but not `$`;
+   - directly after it, `명`, `원`, `석`, `개`, `장` or `대`, also with `여` before it, as in `2000여 명`. The word must end there or with `을`, `를`, `이`, `가`, `은`, `에`, `의`, `만`, `씩`, `까지` or `으로`. `대만` is no counter;
+   - after a space, only `명`, `명을`, `명이`, `명은` or `원`.
+
+   So `3월 5일 2000명` gives March no year, but `2000명에게`, `2000원부터`, `2000만 원` and `2000 개` do. English words after the number do not matter. In doubt it is the year, because a wrong year is worse than a refused day.
 10. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
-The title, event, summary and reason must hold more than blanks, line breaks and no-break spaces among them, and stay within their length (`invalid`).
+A day counts for rules 9 and 10 only if it is also a day when the 40 characters after the passage are read with it. So "March 5 - 20", cut from "March 5 - 20% off", gives no March 20.
+
+The title, event, summary and reason must hold more than blanks and stay within their length (`invalid`). Line breaks, no-break spaces, zero width spaces, word joiners, Hangul fillers and braille blanks count as blanks here.
 
 The agent can name a page by the address it passed to `read` or by the one a redirect led to, which `memory.source_reads` keeps for each address of a call. Both are compared in the form that [replays](#replays-and-removal) use.
 
 ### Entries of a feed
 
-A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0386`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing.
+A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0386`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing. Rules 6 to 10 and the [limits](#what-the-support-rule-cannot-catch) below hold for entries too, with "the page" read as the entry's title and quoted words:
+
+- A year counts only if the entry names it, not if another entry, the feed's title or the `Published:` line does.
+- The 40 characters after the passage end with the title or the quoted words. The reader cuts both after 500 characters and writes `...`, so a passage that ends at that cut can stop inside a number or before the words that give a number its meaning.
+- The one heading is the title.
+
+What is different for a feed:
 
 - Only the title and the quoted words are evidence. The lines the reader writes around them, such as `Published:`, `Undated` and `[Read more]`, are not (`not_in_entry`). Neither is the `Untitled` the reader writes for an entry without a title, though a title of that word is. A passage lies in one of the two, not across them.
 - If several entries say the passage, the agent names one in `entry` (`entry_unclear`).
@@ -71,21 +85,22 @@ These forms count as equal, so a summary can be in another language than its pag
 | `March 5-7`, `1-3 October`, `3월 5일~7일`, `2027. 3. 5.부터 3. 12.까지` | The first and the last day. The days between are not |
 | `19:00`, `19시` | `7 pm`, `오후 7시`; `noon` for `12:00` and `midnight` for `0:00` |
 | `오후 7시 반` | `19:30`, `7:30 pm`. `오후 3시간` is a length and gives no time |
-| `September 9`, with `2027` elsewhere on the page | `September 9, 2027`, unless the passage dates something with a year itself |
+| `September 9`, with `2027` elsewhere on the page | `September 9, 2027`, unless the store finds a year with any date in the passage |
 | `55,000` | `55000` |
 
-A number after a day is the last day of a range only where nothing else can be meant. The range stands on one line, and within one month its days are in order.
+A number after a day is the last day of a range only in the forms below. They leave out the common cases in which the number is a price, a count, a length or a time, but not every one ([limits](#what-the-support-rule-cannot-catch)). The range stands on one line. Where it names its month once, its days are in order.
 
 | Written as | Counts as a range |
 | --- | --- |
-| `March 5-7`, `March 5 to 7` | Before the end of the statement, a year, a mark or a word such as "at" or "from". Not in `March 5-20% off`, `March 5-12 artists` or `March 5 until 7 in the evening` |
+| `March 5-7`, `March 5 to 7` | Before the end of the statement, a year, a mark or a word such as "at" or "from". Not in `March 5-20% off`, `March 5-12 artists`, `March 5-10 in stock` or `March 5 to 16 and 17 year olds`, and so not in `Open March 5-7 in Seoul` either. `until` never joins days: `March 5 until 7` may be a time |
 | `March 5 - 7`, `3월 5일 - 7일` | Only before the end of the statement or a year, and in Korean also before `까지` |
-| `5-7 March`, `5 to 7 March` | Yes. `5 - 7 March` does not |
-| `3월 5일~7일` | Yes, unless a word such as `간`, `동안` or `이내` follows |
+| `5-7 March`, `5 to 7 March` | Yes, unless a day follows, as in `Ages 8-12 March 5`. `5 - 7 March` does not |
+| `3월 5일~7일` | Yes, unless a word such as `간`, `동안`, `이내`, `이상` or `남음` follows |
 | `3월 5일부터 7일까지` | Only with `까지` |
-| `2027.3.5~3.7`, `2027.3.5-3.7` | Yes, unless a sign of a time such as `Uhr` follows. `2027.3.5 - 3.7` does not |
+| `2027.3.5~3.7`, `2027.3.5-3.7` | Yes, unless `%`, a unit or any Latin letter follows, as in `3.7%`, `3.7km` or `10.30 Uhr`. `2027.3.5 - 3.7` and `2027-03-05-10-30` do not |
+| `2027.12.28~1.3` | Yes, but January 3 gets no year: `event_on` and "January 3, 2027" are refused |
 
-Otherwise the number stays a plain number: the passage supports "20% off" and no March 20. A range the rule does not recognize can still be repeated as the page writes it.
+Otherwise the number stays a plain number: the passage supports "20% off" and no March 20. A summary can repeat a range the rule does not recognize only together with the words that follow it. For "Open March 5 - 7 at the main hall." it can say "open March 5 - 7 at the main hall". "Open March 5 - 7." is refused, because there the full stop makes 7 a day.
 
 ### What the support rule cannot catch
 
@@ -96,12 +111,18 @@ The rule compares figures, dates and quoted names. It does not read meaning, and
 - a `change` that does not fit the passage, or an event name that is a common word;
 - a number that is in the passage but belongs to something else, or has another unit or currency;
 - a number directly after a month's name as its day, also in "in March 12 artists perform" or on the next line;
-- a passage that stops before the words that give a number its meaning, such as "March 5 - 20" from "March 5 - 20% off";
+- a number directly before a month's name as its day, also in "Ages 8-12 March 5";
+- the number in a range form as its last day, where a counted thing follows in a way the rule does not know: `March 5-12 2000 seats`, `March 5 - 12` with "artists" on the next line, `3월 5일 ~ 14일 무료 체험`;
+- a number or time other than a day in a passage that stops before the words that give it its meaning, such as "오후 7시" from "오후 7시 반";
+- a passage cut inside a word at a letter the store does not know as Latin: some Vietnamese letters such as `ấ`, a letter with a separate combining accent, and full-width letters;
 - a number written as a word, and a name without quotation marks;
-- a year in `event_on` that the page names for something else;
+- a year that the page names for something else, where the store finds no year with the passage's own date. It finds none in "5 March (Thu) 2026" or "March 5, Thursday, 2026", because of what stands between, nor in "5 March 1899", because of the range, nor in "5 March 2026 원 데이 행사", because a separate `원` or `명` counts as a counter also where it begins the next phrase;
+- a year that the page names for something else, where the passage stops just before its own: "Harbor opens on 5 March", cut from "Harbor opens on 5 March 2026.", carries 5 March 2027 if the page names 2027. The text after the passage is checked for the day only;
+- the year of another day in the same month: "Held on 5 March 2026. Next on 12 March 2027." carries 5 March 2027;
+- a count from 1900 to 2099 as the year of the date before it: "March 5, 2026 seats are free" carries 5 March 2026;
 - a page on a public address that is itself wrong, or that is LINA served on the person's own domain.
 
-It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
+It also refuses some true summaries: a day in `event_on` when a count from 1900 to 2099 after the date is taken for another year, as in "March 5, 2000 people can come", "5 March. 2000 seats are free" or `3월 5일 2000 포인트`, a summary with such a count directly after the date when the passage gives that month another year ("On March 5, 2000 seats are free." for "On March 5, 2027 there are 2000 seats."), "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). It refuses a passage that starts or ends between a Latin letter and `×` or `÷`, which it takes for letters. The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
 
 ## Replays and removal
 
@@ -111,7 +132,7 @@ A feed that corrects only an entry's link therefore adds no item, and the item k
 
 For a page, the agent, the holder, the page's address, the event and the passage identify it. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
 
-On a page the agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it, still adds a row. So does a page that changed at the same address, if the quoted words changed. The store does not guess that two passages mean the same item. [#818](https://github.com/lina-system/lina/issues/818) groups items.
+On a page the agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it or with another filter in `?q=`, still adds a row. So does a page that changed at the same address, if the quoted words changed. The store does not guess that two passages mean the same item. [#818](https://github.com/lina-system/lina/issues/818) groups items.
 
 Two agents that cite the same announcement keep a row each. `memory.feed_withdraw` takes one back. An agent can take back its own. The person, outside an agent scope, can take back any row they hold. The row is then hidden from every read, and a replay does not bring it back.
 
@@ -183,13 +204,13 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
 
-Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`.
+Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`. So "Node.js" is the address `node.js`, and the answer to an exclusion says "pages at node.js". White space and common invisible characters around a name are left out. A variation selector at the end of an address stays, because it can belong to an emoji. Any other form, such as `//example.com/club` or `<https://example.com>`, is a name in words.
 
-An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only.
+An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only. `*.example.com` covers no subdomain either. An address with a doubled slash, an escaped slash or another query is another address: excluding `example.com/club?id=1` does not cover `example.com/club?id=1&page=2`.
 
-A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name in `publisher`, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
+A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name in `publisher`, not the addresses of its site. A name that says nothing, such as `/#top` or punctuation alone, is refused.
 
-`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. A row from before migration `0381` gets them when the person next excludes a source. The row stays, so an undo shows it again.
+`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to, the link or the feed entry's own link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There is one exception. A row from before migration `0381` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
 
 A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on new proposals and on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 
@@ -219,6 +240,6 @@ The settings revision rises with every change to a follow and with each new or u
 The routes under `/api/lina/feed` ([memory.yaml](../../contracts/openapi/memory.yaml)) answer an [owner device](README.md#owner-client-gate) only.
 
 - `GET /feed/settings` returns the follows, the feedback in effect, the agents that can check something and `guide`, the words for a person who follows nothing yet.
-- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. It names an agent that is no longer there as one that checks nothing.
+- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. The explanation of a follow that no agent checks names each reason: the exclusions that cover it, a pause, and agents that are no longer there. The answer to a signal or an undo does not name agents that are no longer there. A follow that is paused, or that another exclusion already covers, is not listed as stopped.
 - Each change carries a `request_id` the client makes once. A retry sends the same one and gets the change it made, also when an agent it names is gone since. Only the explanation follows the agents there are now. Another change with that id gets `409 request_reused`.
 - A change to a follow carries the `revision` read last. `409 stale` returns the follow as it is now in `current`.

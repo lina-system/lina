@@ -117,6 +117,8 @@ pub enum Error {
     SourceChanged,
     #[error("the passage is not on the page; copy it exactly as it was read")]
     PassageMissing,
+    #[error("the passage starts or ends inside a number or a word; quote it whole")]
+    PassageCut,
     #[error("the passage was forgotten")]
     PassageForgotten,
     #[error("the link is neither the page's address nor a public link written out on the page")]
@@ -445,6 +447,7 @@ pub async fn contribute(
         "not_held" => Error::NotHeld,
         "source_changed" => Error::SourceChanged,
         "passage_missing" => Error::PassageMissing,
+        "passage_cut" => Error::PassageCut,
         "passage_forgotten" => Error::PassageForgotten,
         "unsupported_link" => Error::UnsupportedLink,
         "unsupported_event" => Error::UnsupportedEvent,
