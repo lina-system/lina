@@ -39,7 +39,7 @@ async fn a_cancelled_read_resumes_from_the_last_confirmed_place() {
     let token = Secret::from("fixture".to_owned());
     let progress = Progress::default();
     let read = || async {
-        Mailbox::open(&root, &token, &[])
+        Mailbox::open(&root, &token)
             .await
             .unwrap()
             .count(
