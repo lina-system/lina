@@ -1429,9 +1429,9 @@ async fn the_attempts_migration_ends_an_open_question_that_names_no_attempt_and_
 /// What waits when do-not-disturb goes: an urgent question the person opened, one its summary named, one that is over,
 /// and a greeting it held.
 const BEFORE_THE_SWITCH: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
-    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by) VALUES
-        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Opened', '', 'agent'),
-        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Named', '', 'agent');
+    INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at) VALUES
+        ('00000000-0000-0000-0000-000000000f01', 'alpha', 'Opened', '', 'agent', now()),
+        ('00000000-0000-0000-0000-000000000f02', 'alpha', 'Named', '', 'agent', now());
     INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, state, answer, ended_by, state_at) VALUES
         ('00000000-0000-0000-0000-000000000f03', 'alpha', 'Over', '', 'agent', 'done', 'yes', 'person', now());
     INSERT INTO public.outgoing (id, agent, kind, purpose, item_kind, item_id, class, state, title, sent_at, resolved_at, delivery_kind, delivery_tag) VALUES
