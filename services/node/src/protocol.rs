@@ -533,7 +533,7 @@ impl Core {
         let url = Url::parse(&format!("{}/poll", self.base))?;
         let req = self
             .req(Method::POST, url)
-            .header("x-lina-write-policy", "1")
+            .header("x-lina-write-policy", "2")
             .timeout(POLL_TIMEOUT)
             .json(&body);
         Ok(check_status(req, false).await?.json::<Answer>().await?.run)

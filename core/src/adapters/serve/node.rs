@@ -1821,11 +1821,19 @@ async fn poll(
         }
         None => (None, Vec::new()),
     };
-    // Older nodes treat a host alone as permission for every write.
-    if headers.get("x-lina-write-policy").is_none_or(|v| v != "1")
-        && let Some(given) = &mut run
-    {
-        given.outbound.hosts.clear();
+    // Without a policy a node treats a host alone as permission for every write. Policy 1 allows a host the writes of
+    // the bundled kit that names it, and does not read the fewer writes a private kit may declare; policy 2 does.
+    if let Some(given) = &mut run {
+        let policy = headers
+            .get("x-lina-write-policy")
+            .and_then(|v| v.to_str().ok());
+        let holds = match given.outbound.writes {
+            None => matches!(policy, Some("1" | "2")),
+            Some(_) => policy == Some("2"),
+        };
+        if !holds {
+            given.outbound.hosts.clear();
+        }
     }
     if let Some(given) = &mut run
         && given.tool.as_deref() != Some(goals::node_tools::SHELL)

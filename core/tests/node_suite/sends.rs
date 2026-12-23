@@ -96,6 +96,79 @@ async fn a_run_gets_the_outbound_host_of_its_selected_work_kit() {
     }
 }
 
+/// A node of write policy 1 would allow the private kit's host every write of the bundled kit that names it too.
+#[tokio::test]
+async fn a_private_kits_host_goes_only_to_a_node_that_reads_the_kits_own_writes() {
+    use lina_core::goals::private_kits;
+    use lina_core::goals::run_skills::{Skill, SkillFile};
+    let h = Harness::with_args("send_private", &["--lease", LEASE]).await;
+    let (_, token) = h.join("box").await;
+    let node = h.scripted(&token);
+    let manifest = "kind: quiet-kit\n\
+        skills: {entry: [workflow], listed: [], on_request: [], never: []}\n\
+        tools: [read]\n\
+        machine: {}\n\
+        outbound: [rental.example]\n\
+        writes: []\n\
+        secrets: []\n\
+        spend_limit: none\n\
+        paid_tools: []\n\
+        ask_first: []\n\
+        checks: {proof: [{rerun: workflow/scripts/check.mjs}], judged: []}\n\
+        result: {artifacts: [out.txt]}\n\
+        origin: {source: private, commit: private, approval: owner, sandbox: true}\n";
+    let file = |path: &str, text: &str| SkillFile {
+        path: path.to_owned(),
+        executable: false,
+        content: text.as_bytes().to_vec(),
+    };
+    let skills = [Skill {
+        name: "workflow".to_owned(),
+        files: vec![
+            file("SKILL.md", "---\nname: workflow\n---\n# Workflow\n"),
+            file("scripts/check.mjs", "process.exit(0);\n"),
+        ],
+    }];
+    let owner = super::AgentId::new("alpha");
+    let kit = h
+        .store
+        .scoped(&owner, async |tx| {
+            Ok(private_kits::create_kit(tx, "quiet-kit", manifest, &skills)
+                .await
+                .unwrap())
+        })
+        .await
+        .unwrap();
+    for (policy, hosts) in [("1", json!([])), ("2", json!(["rental.example"]))] {
+        let engine = TaskOpts {
+            tool: Some("lina-engine"),
+            ..Default::default()
+        };
+        let (goal, _, run) = h.queue_one("quiet", engine).await;
+        h.store
+            .scoped(&owner, async |tx| {
+                private_kits::pin_run(tx, run, kit.kit_id, None)
+                    .await
+                    .unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let poll = node
+            .client
+            .post(format!("{}/poll", node.base))
+            .bearer_auth(&token)
+            .header("x-lina-write-policy", policy);
+        let offer = json!({"room":1,"tools":["lina-engine"],"claims":[],"facts":super::facts()});
+        let given = super::runner::poll_and_start(poll, offer).await;
+        assert_eq!(given["run"]["run"], json!(run.0), "{given}");
+        assert_eq!(given["run"]["outbound"]["writes"], json!([]));
+        assert_eq!(given["run"]["outbound"]["hosts"], hosts, "policy {policy}");
+        h.shared(async |tx| super::goals::goal_stop(tx, goal, "person").await)
+            .await;
+    }
+}
+
 #[tokio::test]
 async fn an_unlisted_send_is_refused_with_a_decision_row_and_only_under_the_claim_that_holds_the_run()
  {
