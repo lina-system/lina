@@ -52,6 +52,7 @@ export class HttpSource implements Source {
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
+  private signedIn: string | null = null;
   private readonly webSocket: (url: string) => WebSocket;
   private readonly href: () => string;
 
@@ -85,8 +86,11 @@ export class HttpSource implements Source {
   }
 
   read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
+  /** From here on a request goes out only while the stored token is this one: another window may store someone else's (lina#832). */
+  signInAs(token: string): void { this.signedIn = token; }
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
+    if (this.signedIn !== null && token !== this.signedIn) return null;
     if (!token) return headers;
     if (!headerToken(token)) return null;
     headers["X-Lina-Token"] = token;
