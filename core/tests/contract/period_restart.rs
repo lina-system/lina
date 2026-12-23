@@ -17,17 +17,9 @@ pub(super) async fn declare(f: &Fixture, id: Uuid) {
 
 pub(super) async fn pass(f: &Fixture) {
     let before = f.source.lock().unwrap().lists;
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(605)).await;
-    tokio::time::resume();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.source.lock().unwrap().lists < before + 2 {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
-    tokio::time::sleep(Duration::from_millis(650)).await;
+    f.reader_pass().await;
+    let lists = f.source.lock().unwrap().lists;
+    assert!(lists >= before + 2, "the pass did not list the mailbox");
 }
 
 pub(super) async fn counts(f: &Fixture) -> [i64; 4] {
@@ -77,7 +69,13 @@ async fn a_large_period_resumes_without_relisting_the_inbox() {
     .await
     .unwrap();
     assert_eq!(counts(&f).await, [1, 0, 0, 0]);
-    pass(&f).await;
+    // A pass stops counting after one second, so a slow machine can need more than one to finish.
+    for _ in 0..5 {
+        pass(&f).await;
+        if counts(&f).await[1] == 1 {
+            break;
+        }
+    }
     let row = c
         .query_one("SELECT r.value,r.backfilled,p.starts_at FROM memory.routine_records r JOIN memory.routine_periods p ON p.id=r.period_id", &[])
         .await

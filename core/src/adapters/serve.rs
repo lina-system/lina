@@ -265,14 +265,23 @@ pub async fn serve_with_readers(
     core: Core,
     endpoints: crate::memory::readers::Endpoints,
 ) -> io::Result<()> {
-    serve_with_routine_clock(listener, core, endpoints, SystemTime::now).await
+    serve_with_routine_clock(
+        listener,
+        core,
+        endpoints,
+        SystemTime::now,
+        watch::Sender::new(0),
+    )
+    .await
 }
 
+/// `reader_passes` counts the channel reader passes that have finished, their mail backfills included.
 pub async fn serve_with_routine_clock(
     listener: TcpListener,
     mut core: Core,
     endpoints: crate::memory::readers::Endpoints,
     routine_now: impl Fn() -> SystemTime + Send + Sync + 'static,
+    reader_passes: watch::Sender<u64>,
 ) -> io::Result<()> {
     for agent in crate::world::folders::adopt(&core.home)? {
         eprintln!(
@@ -493,6 +502,7 @@ pub async fn serve_with_routine_clock(
             if reports.iter().any(|r| r.written > 0) {
                 reading.services.refine.notify_one();
             }
+            reader_passes.send_modify(|passes| *passes += 1);
         }
     });
     let removing = Arc::clone(&app);

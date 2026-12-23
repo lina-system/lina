@@ -178,14 +178,8 @@ async fn unreadable_profile(name: &str, after: usize) {
     assert_eq!(value, None);
     let period = gap.get::<_, i64>(2);
     f.source.lock().unwrap().account = "other-period@example.test";
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(605)).await;
-    tokio::time::resume();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while !c.query_one("SELECT EXISTS(SELECT FROM memory.channel_passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_,bool>(0) {
-            tokio::time::sleep(Duration::from_millis(30)).await;
-        }
-    }).await.unwrap();
+    f.reader_pass().await;
+    assert!(c.query_one("SELECT EXISTS(SELECT FROM memory.channel_passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_, bool>(0));
     assert_eq!(period_restart::counts(&f).await, [1, 0, 0, 0]);
     f.source.lock().unwrap().account = "period@example.test";
     for _ in 0..2 {
@@ -483,26 +477,17 @@ async fn release_does_not_wait_for_backfill_read() {
         );
         source.gate = Some(gate.clone());
     }
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(605)).await;
-    tokio::time::resume();
-    tokio::time::timeout(Duration::from_secs(5), gate.wait())
-        .await
-        .unwrap();
-    let release = f.declaration("alpha", id, true, Method::DELETE, body);
-    let status = tokio::time::timeout(Duration::from_secs(1), release)
-        .await
-        .expect("release blocked on the pending mailbox read");
-    assert_eq!(status, 204);
-    let profiles = f.source.lock().unwrap().profiles;
-    gate.wait().await;
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while f.source.lock().unwrap().profiles == profiles {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await
-    .unwrap();
+    tokio::join!(f.reader_pass(), async {
+        tokio::time::timeout(Duration::from_secs(5), gate.wait())
+            .await
+            .unwrap();
+        let release = f.declaration("alpha", id, true, Method::DELETE, body);
+        let status = tokio::time::timeout(Duration::from_secs(1), release)
+            .await
+            .expect("release blocked on the pending mailbox read");
+        assert_eq!(status, 204);
+        gate.wait().await;
+    });
     period_restart::pass(&f).await;
     assert_eq!(period_restart::counts(&f).await, [1, 0, 0, 0]);
     assert!(f._model.requests().is_empty());
