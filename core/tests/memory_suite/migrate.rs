@@ -1935,7 +1935,7 @@ async fn the_memory_inner_notes_migration_preserves_existing_rows_and_forces_rls
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a)) FROM world.agents AS a" };
+    let agents_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(a) - 'mood_strength_cap' - 'display_rule_digest' - 'relationship_line' - 'relationship_digest') FROM world.agents AS a" };
     eq! { msg_after, msg_before };
     eq! { agents_after, agents_before };
     let (rls, forced): (bool, bool) = c

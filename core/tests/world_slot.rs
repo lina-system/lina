@@ -942,7 +942,7 @@ async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request
         None,
     )
     .await;
-    let work = insert_turn(&own, "alpha", app, "running").await;
+    let work = insert_turn(&own, "alpha", app, "complete").await;
     let item = json!({"ref": {"kind": "item", "id": "todo-1"}});
     insert_msg(
         &own,
