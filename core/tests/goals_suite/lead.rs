@@ -544,15 +544,14 @@ async fn a_change_across_a_local_midnight_keeps_the_persons_days_and_every_sched
     let dir = tmp_dir("lead_midnight_engine");
     team.with_engine(&dir);
     let day = today(EAST);
-    team.told("beta", "Which day is tomorrow?").await;
+    team.told("beta", &kept_by_stand_in(saturday)).await;
     let days = [day, today(EAST)];
     let sent = fs::read_to_string(dir.join("record.sent")).unwrap();
     ok! { days.iter().any(|d| sent.contains(&format!("Today is {} ({EAST})", d.format("%A %Y-%m-%d")))), "{sent}" };
-    let first: String = sc! { &team.s, "beta", |tx| Ok(tx.query_one("SELECT split_part(content, E'\\n', 1) FROM talk.messages WHERE speaker = 'owner' AND content LIKE '%Which day is tomorrow?'", &[]).await?.get(0)) };
+    let first: String = sc! { &team.s, "beta", |tx| Ok(tx.query_one("SELECT split_part(content, E'\\n', 1) FROM talk.messages WHERE speaker = 'owner' AND content LIKE '%starts on Saturday%'", &[]).await?.get(0)) };
     ok! { first.ends_with(EAST) && days.iter().any(|d| first.contains(&d.to_string())), "{first}" };
 
-    // A correction told to the new lead is kept under the person's day, so it stands beside what the earlier lead kept.
-    team.told("beta", &kept_by_stand_in(saturday)).await;
+    // That correction is kept under the person's day too, so it stands beside what the earlier lead kept.
     let sql =
         "SELECT l.text, l.at::text, to_char(m.ts AT TIME ZONE $1::text, 'YYYY-MM-DD'), l.state
         FROM memory.lines AS l JOIN memory.line_sources AS s ON s.line_id = l.line_id
