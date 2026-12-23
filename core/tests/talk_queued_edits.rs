@@ -1229,14 +1229,19 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         })
         .await
         .unwrap();
-    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connection);
+    let connect = async || {
+        let (client, connection) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+            .await
+            .unwrap();
+        tokio::spawn(connection);
+        client
+    };
+    // A transaction sees one frozen pg_stat_activity, so the lock is held on a second connection.
+    let (owner, events) = (connect().await, connect().await);
     let line: i64 = owner
         .query_one(
-            "INSERT INTO memory.lines (agent_id, at, grade, text)
-             VALUES ('alpha', current_date, 'agent', 'Lives at a private address.') RETURNING line_id",
+            "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+             VALUES ('*', current_date, 'owner', 'Lives at a private address.', 'person:owner') RETURNING line_id",
             &[],
         )
         .await
@@ -1308,38 +1313,44 @@ async fn saving_goal_edit_while_a_forget_withdraws_a_quoted_summary_settles_both
         .unwrap();
 
     // The forget is first in line for the events lock, which it needs before it reaches the digest. The save starts then.
-    owner
+    events
         .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
         .await
         .unwrap();
-    let blocked = async |sessions: i64| {
+    let blocked = async |session: &str| {
+        let waiting = format!(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity AS a
+             WHERE datname = current_database() AND wait_event_type = 'Lock' AND ({session}))"
+        );
         timeout(Duration::from_secs(5), async {
-            let waiting = "SELECT count(*) FROM pg_locks JOIN pg_stat_activity USING (pid)
-                WHERE NOT granted AND datname = current_database()";
-            while owner
-                .query_one(waiting, &[])
+            while !owner
+                .query_one(&waiting, &[])
                 .await
                 .unwrap()
-                .get::<_, i64>(0)
-                != sessions
+                .get::<_, bool>(0)
             {
                 tokio::task::yield_now().await;
             }
         })
         .await
-        .expect("no session waited for the lock");
+        .expect("the session never waited for a lock");
     };
+    let forget = "query LIKE '%memory.forget_line(%'";
+    // Kept out by the forget, or already past the edit's row. Other loops of the core may wait for the events lock too.
+    let save =
+        "query LIKE '%lock_shared%forget_quoted_results%' OR EXISTS (SELECT FROM pg_locks AS l
+        WHERE l.pid = a.pid AND l.relation = 'talk.queued_edits'::regclass)";
     let target = [TargetRef::Line(line)];
     let forgetting = forget::run(&store, None, &alpha, order, &target, Scope::Item);
     let saving = async {
-        blocked(1).await;
+        blocked(forget).await;
         let body =
             json!({"edit_id": held["edit_id"], "parts": [{"type": "text", "text": "Updated A"}]});
         post_edit(&core, "alpha", &edited, "save", body).await
     };
     let release = async {
-        blocked(2).await;
-        owner.batch_execute("COMMIT").await.unwrap();
+        blocked(save).await;
+        events.batch_execute("COMMIT").await.unwrap();
     };
     let (forgotten, saved, ()) = tokio::join!(forgetting, saving, release);
     assert_eq!(forgotten.unwrap().forgotten, [format!("line:{line}")]);
