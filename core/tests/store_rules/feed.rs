@@ -1330,6 +1330,102 @@ async fn a_number_after_a_day_is_a_day_only_where_it_can_be_nothing_else() {
             day(2027, 10, 30),
             "It opens on March 5, 2027 at 10.30.",
         ),
+        (
+            "Open March 5 until 7 in the evening.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "It is open on March 5 until 7.",
+        ),
+        (
+            "The club opens on March 5 to 16 and 17 year olds.",
+            "It opens on March 16.",
+            day(2027, 3, 16),
+            "Those aged 16 and 17 can join from March 5.",
+        ),
+        (
+            "Sales open March 5 to 18 and over.",
+            "It is on March 18.",
+            day(2027, 3, 18),
+            "From March 5 those over 18 can buy.",
+        ),
+        (
+            "Open March 5 until 8 and March 6 until 9.",
+            "It is open on March 8.",
+            day(2027, 3, 8),
+            "It closes at 8 on March 5 and at 9 on March 6.",
+        ),
+        (
+            "Open March 5 until 9 on weekdays.",
+            "It is on March 9.",
+            day(2027, 3, 9),
+            "It closes at 9 from March 5.",
+        ),
+        (
+            "Issues of March 5-10 in stock.",
+            "It is on March 10.",
+            day(2027, 3, 10),
+            "There are 10 issues of March 5.",
+        ),
+        (
+            "Open March 5-12 1500 seats.",
+            "It is on March 12.",
+            day(2027, 3, 12),
+            "From March 5 there are 12 rows and 1500 seats.",
+        ),
+        (
+            "Ages 8-12 March 5.",
+            "It is on March 8.",
+            day(2027, 3, 8),
+            "It is for children from 8.",
+        ),
+        (
+            "Lots of March 20-12 at the hall.",
+            "It is on March 12.",
+            day(2027, 3, 12),
+            "There are 12 lots on March 20.",
+        ),
+        (
+            "신청은 3월 5일-10일 남음.",
+            "It is on March 10.",
+            day(2027, 3, 10),
+            "As of March 5, 10 days are left.",
+        ),
+        (
+            "행사는 3월 5일~10일 이상 걸립니다.",
+            "It is on March 10.",
+            day(2027, 3, 10),
+            "From March 5 it takes 10 days or more.",
+        ),
+        (
+            "가격은 2027.3.5-3.7% 인하합니다.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "From March 5 it costs 3.7% less.",
+        ),
+        (
+            "코스는 2027.3.5~3.7km입니다.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "The course of March 5 is 3.7 km long.",
+        ),
+        (
+            "모금은 2027.3.5~3.7만 명이 참여했습니다.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "On March 5, 3.7만 people took part.",
+        ),
+        (
+            "가격은 2027.3.5-3.7 퍼센트 인하합니다.",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            "From March 5 it costs 3.7 percent less.",
+        ),
+        (
+            "Saved 2027-03-05-10-30 by the hall.",
+            "It is on October 30.",
+            day(2027, 10, 30),
+            "It was saved on March 5, 2027.",
+        ),
     ] {
         let answer = said(passage, unsaid, None).await;
         if !matches!(answer, Err(Error::UnsupportedText(_))) {
@@ -1343,6 +1439,15 @@ async fn a_number_after_a_day_is_a_day_only_where_it_can_be_nothing_else() {
         if !matches!(answer, Ok(Contributed::Added(_))) {
             wrong.push(format!("{passage:?}: {honest:?}: {answer:?}"));
         }
+    }
+    let lots = said(
+        "Lots of March 5-40 at the hall.",
+        "There are 40 lots.",
+        None,
+    )
+    .await;
+    if !matches!(lots, Ok(Contributed::Added(_))) {
+        wrong.push(format!("March has no day 40: {lots:?}"));
     }
     for (passage, first, last) in [
         ("Open March 5-7 at the main hall.", "March 5", "March 7"),
@@ -1360,6 +1465,7 @@ async fn a_number_after_a_day_is_a_day_only_where_it_can_be_nothing_else() {
             "March 5",
             "March 12",
         ),
+        ("축제는 2027.3.5~4.2입니다.", "March 5", "April 2, 2027"),
     ] {
         let honest = format!("It runs from {first} to {last}.");
         let answer = said(passage, &honest, None).await;
@@ -1412,6 +1518,11 @@ async fn a_korean_time_keeps_its_half_hour_and_a_length_is_no_time() {
             true,
         ),
         (
+            "축제는 오후 7시 반이고 무료입니다.",
+            "It starts at 7 pm.",
+            false,
+        ),
+        (
             "축제는 오후 7시 반려견과 함께합니다.",
             "It starts at 7 pm.",
             true,
@@ -1450,7 +1561,15 @@ async fn a_field_of_blanks_is_empty_whatever_blanks_it_holds() {
         "The Harbor Festival is cancelled.",
     );
     let mut wrong = Vec::new();
-    for blank in ["\u{a0}\u{a0}", "\u{2003}\u{2003}", "\n\n"] {
+    for blank in [
+        "\u{a0}\u{a0}",
+        "\u{2003}\u{2003}",
+        "\n\n",
+        "\u{200b}\u{200b}",
+        "\u{2060}\u{2060}",
+        "\u{3164}\u{3164}",
+        "\u{2800}\u{2800}",
+    ] {
         for (field, p) in [
             (
                 "event",
@@ -1598,6 +1717,414 @@ async fn addresses_of_different_pages_stay_different_items() {
         let answer = w.propose("alpha", turn, source, &p).await;
         if !matches!(answer, Ok(Contributed::Added(_))) {
             wrong.push(format!("{address}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_last_day_in_an_earlier_month_has_no_year() {
+    let w = World::new("feed_new_year").await;
+    let turn = w.turn("alpha", "owner").await;
+    let passage = "휴관은 2027.12.28~1.3입니다.";
+    let source = w
+        .page(turn, NEWS, &format!("# Harbor Hall 2027\n{passage}\n"))
+        .await;
+    let mut wrong = Vec::new();
+    for (summary, event_on, want) in [
+        ("The closure ends on January 3, 2027.", None, Some("2027")),
+        ("The closure ends.", day(2027, 1, 3), Some("day")),
+        ("The closure ends on January 3.", None, None),
+        ("The closure begins.", day(2027, 12, 28), None),
+    ] {
+        let p = Proposal {
+            event_on,
+            ..plain(passage, "Harbor Hall", summary)
+        };
+        let answer = w.propose("alpha", turn, source, &p).await;
+        if !match (&answer, want) {
+            (Ok(_), None) | (Err(Error::UnsupportedEventDate), Some("day")) => true,
+            (Err(Error::UnsupportedText(what)), Some(year)) => what == year,
+            _ => false,
+        } {
+            wrong.push(format!("{summary} {event_on:?}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_passage_cut_short_supports_no_more_than_its_page() {
+    let w = World::new("feed_cut").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut n = 0;
+    let mut wrong = Vec::new();
+    let mut said = async |page: &str, passage: &str, summary: &str, event_on| {
+        n += 1;
+        let body = format!("# Harbor Festival 2027\n{page}\n");
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), &body)
+            .await;
+        let p = Proposal {
+            event_on,
+            ..plain(passage, "Harbor Festival", summary)
+        };
+        let answer = w.propose("alpha", turn, source, &p).await;
+        answer.map_err(|error| error.to_string())
+    };
+    let inside = "the passage starts or ends inside a number or a word; quote it whole";
+    for (page, passage, summary, event_on, why) in [
+        (
+            "It opens March 5 - 20% off all tickets.",
+            "It opens March 5 - 20",
+            "It is on March 20.",
+            day(2027, 3, 20),
+            None,
+        ),
+        (
+            "It opens March 5-12 artists perform.",
+            "It opens March 5-12",
+            "It is on March 12.",
+            day(2027, 3, 12),
+            None,
+        ),
+        (
+            "신청은 3월 5일~7일 동안 받습니다.",
+            "신청은 3월 5일~7일",
+            "It is on March 7.",
+            day(2027, 3, 7),
+            None,
+        ),
+        (
+            "The fair opens on March 25.",
+            "The fair opens on March 2",
+            "It is on March 2.",
+            day(2027, 3, 2),
+            Some(inside),
+        ),
+        (
+            "Opening day: 15 March 2027.",
+            "5 March 2027.",
+            "It is on March 5.",
+            day(2027, 3, 5),
+            Some(inside),
+        ),
+        (
+            "Tickets cost 55,000 won.",
+            "Tickets cost 55",
+            "Tickets cost 55.",
+            None,
+            Some(inside),
+        ),
+        (
+            "Tickets cost 55,000 won.",
+            "Tickets cost 55,",
+            "Tickets cost 55.",
+            None,
+            Some(inside),
+        ),
+        (
+            "Seats: 55,000 in the hall.",
+            ",000 in the hall.",
+            "It is open.",
+            None,
+            Some(inside),
+        ),
+        (
+            "To their dismay 5 people came to see it.",
+            "may 5 people came to see it.",
+            "It is on May 5.",
+            day(2027, 5, 5),
+            Some(inside),
+        ),
+        (
+            "The hall opens on 5 Marching Band St.",
+            "The hall opens on 5 March",
+            "It is on March 5.",
+            day(2027, 3, 5),
+            Some(inside),
+        ),
+        (
+            "The café opens on 5 March.",
+            "é opens on 5 March.",
+            "It is on March 5.",
+            day(2027, 3, 5),
+            Some(inside),
+        ),
+    ] {
+        let answer = said(page, passage, summary, None).await;
+        let missing = "the passage does not support this in the title or summary: ";
+        if !matches!(&answer, Err(e) if why.map_or(e.starts_with(missing), |why| e == why)) {
+            wrong.push(format!("{passage:?}: {summary}: {answer:?}"));
+        }
+        if event_on.is_some() {
+            let answer = said(page, passage, "It takes place.", event_on).await;
+            let unnamed = "the passage does not name this day";
+            if !matches!(&answer, Err(e) if why.map_or(e.starts_with(unnamed), |why| e == why)) {
+                wrong.push(format!("{passage:?}: {event_on:?}: {answer:?}"));
+            }
+        }
+    }
+    for (page, passage, summary) in [
+        (
+            "Open March 5-7 at the main hall.",
+            "Open March 5-7",
+            "It is open from March 5 to March 7.",
+        ),
+        (
+            "It opens on 5 March. 12 artists perform.",
+            "It opens on 5 March.",
+            "It opens on March 5.",
+        ),
+        (
+            "신청은 2027. 3. 5.부터 받습니다.",
+            "신청은 2027. 3. 5.",
+            "It opens on March 5, 2027.",
+        ),
+        (
+            "The fair opens on March 5th.",
+            "The fair opens on March 5",
+            "It opens on March 5.",
+        ),
+        (
+            "축제 입장은 3월 5일에 시작합니다.",
+            "축제 입장은 3월 5일",
+            "It opens on March 5.",
+        ),
+    ] {
+        let answer = said(page, passage, summary, day(2027, 3, 5)).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: {summary}: {answer:?}"));
+        }
+    }
+    let page = "It opens on March 25. It opens on March 2.";
+    let source = w
+        .page(turn, NEWS, &format!("# Harbor Festival 2027\n{page}"))
+        .await;
+    let p = plain(
+        "It opens on March 2",
+        "Harbor Festival",
+        "It opens on March 2.",
+    );
+    let answer = w.propose("alpha", turn, source, &p).await;
+    let start = q1::<i32>(
+        &w.o,
+        "SELECT start_char FROM memory.spans WHERE source_id = $1",
+        &[&source],
+    )
+    .await;
+    if start != [23 + 22] {
+        wrong.push(format!("the whole place: {start:?} {answer:?}"));
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn any_place_of_the_passage_counts_and_each_heading_ends_its_own_level() {
+    let w = World::new("feed_places").await;
+    let turn = w.turn("alpha", "owner").await;
+    let passage = "Seats are free tonight.";
+    let many = format!("# News\n{passage}\n").repeat(200);
+    let mut wrong = Vec::new();
+    for (n, (page, found)) in [
+        (format!("{many}# Harbor Festival\r\n{passage}\n"), true),
+        (
+            format!("# Harbor Festival\n### Seats\n## Hall\n{passage}\n"),
+            true,
+        ),
+        (
+            format!("## Harbor Festival\n### Harbor Festival\n### Hall\n{passage}\n"),
+            true,
+        ),
+        (format!("### Harbor Festival\n## Hall\n{passage}\n"), false),
+        (
+            format!("## Harbor Festival\n### Harbor Festival\n## Hall\n{passage}\n"),
+            false,
+        ),
+        (format!("{passage}\n# Harbor Festival\n"), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), &page)
+            .await;
+        let p = plain(passage, "Harbor Festival", "Seats are free.");
+        let answer = w.propose("alpha", turn, source, &p).await;
+        let start = q1::<i32>(
+            &w.o,
+            "SELECT start_char FROM memory.spans WHERE source_id = $1",
+            &[&source],
+        )
+        .await;
+        let want = Vec::from_iter(found.then(|| page.rfind(passage).unwrap() as i32));
+        if start != want || !(found || matches!(answer, Err(Error::UnsupportedEvent))) {
+            wrong.push(format!("page {n}: {start:?}, wanted {want:?}: {answer:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn a_text_that_looks_like_the_rule_s_own_marks_is_read_and_not_an_error() {
+    let w = World::new("feed_marks").await;
+    let mut wrong = Vec::new();
+    for text in [
+        "~1-99999999999<5~",
+        "~p99999999999:~",
+        "~1-0-2027<99999999999~",
+        "99999999999월 99999999999일",
+    ] {
+        let read = "SELECT memory.feed_figures($1)";
+        if let Err(error) = w.o.query_one(read, &[&text]).await {
+            wrong.push(format!("{text}: {:?}", error.code()));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let turn = w.turn("alpha", "owner").await;
+    let passage = "Harbor Festival ~1-99999999999<5~ opens.";
+    let source = w.page(turn, NEWS, passage).await;
+    let p = plain(passage, "Harbor Festival", "It opens at 9.");
+    let answer = w.propose("alpha", turn, source, &p).await;
+    assert!(
+        matches!(answer, Err(Error::UnsupportedText(_))),
+        "{answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_number_beside_a_date_neither_hides_it_nor_gives_it_a_year() {
+    let w = World::new("feed_beside").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut n = 0;
+    let mut wrong = Vec::new();
+    let mut said = async |page: &str, passage: &str, summary: &str, event_on| {
+        n += 1;
+        let body = format!("# Harbor Festival 2027\n{page}\n");
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), &body)
+            .await;
+        let p = Proposal {
+            event_on,
+            ..plain(passage, "Harbor Festival", summary)
+        };
+        w.propose("alpha", turn, source, &p).await
+    };
+    let opens = "March 5: the hall opens its doors.";
+    for (above, passage, summary) in [
+        ("Updated March 2\n", opens, "It opens on March 5."),
+        ("Seats: 20\n", opens, "It opens on March 5."),
+        (
+            "",
+            "3월 5일 1000명 선착순 모집합니다.",
+            "3월 5일 1000명 모집.",
+        ),
+        (
+            "",
+            "3월 5일 2000명 선착순 모집합니다.",
+            "3월 5일 2000명 모집.",
+        ),
+        ("", "3월 5일 2000 명을 모집합니다.", "3월 5일 2000명 모집."),
+        ("", "3월 5일 1,500원에 판매합니다.", "3월 5일에 1500원."),
+        (
+            "",
+            "It opens March 5, 1500 seats in all.",
+            "From March 5 there are 1500 seats.",
+        ),
+        ("", "3월 5일 2000원에 판매합니다.", "3월 5일에 2000원."),
+        (
+            "",
+            "3월 5일 2000대 한정 판매합니다.",
+            "3월 5일 2000대 판매.",
+        ),
+        ("", "3월 5일 2000개를 나눠 줍니다.", "3월 5일 2000개."),
+        ("", "3월 5일 2000여 명이 옵니다.", "3월 5일 2000여 명."),
+        (
+            "",
+            "The hall opens on March 5.",
+            "On March 5, 2027 tickets go on sale.",
+        ),
+        (
+            "",
+            "2027년 3월 5일에 1000명을 모집합니다.",
+            "3월 5일 1000명 모집.",
+        ),
+        (
+            "",
+            "2027년 3월 5일에 2000명을 모집합니다.",
+            "3월 5일 2000명 모집.",
+        ),
+    ] {
+        let page = format!("{above}{passage}");
+        for (summary, event_on) in [(summary, None), ("It takes place.", day(2027, 3, 5))] {
+            let answer = said(&page, passage, summary, event_on).await;
+            if !matches!(answer, Ok(Contributed::Added(_))) {
+                wrong.push(format!("{page:?}: {summary} {event_on:?}: {answer:?}"));
+            }
+        }
+    }
+    for passage in [
+        "It opened on 5 March 2026.",
+        "It opened on 5 Mar. 2026.",
+        "On 5 March 2026 tickets went on sale.",
+        "On March 5, 2026 tickets went on sale.",
+        "On 5 March 2026 doors open at 7.",
+        "The 5 March 2026 concerts were free.",
+        "The fair of 5 March 2026 starts at 7.",
+        "The 5 March 2026 Paris concert was free.",
+        "It ran on 5 March 2026 across the city.",
+        "On 5 March 2026 people came to the hall.",
+        "It ran March 5-7, 2026 tickets included.",
+        "The show of 5 March 2026 $20 at the door.",
+        "공연은 5 March 2026입니다.",
+        "공연은 5 March 2026이며 무료입니다.",
+        "공연은 5 March 2026과 같습니다.",
+        "공연은 5 March 2026 개막했습니다.",
+        "공연은 5 March 2026 개막 예정입니다.",
+        "공연은 5 March 2026 대전 공연입니다.",
+        "공연은 5 March 2026 대만 공연입니다.",
+        "공연은 5 March 2026 명동에서 열렸습니다.",
+        "공연은 5 March 2026 장에 갔습니다.",
+        "It opened on March 5, 2026 at the hall.",
+        "The concert of 5 March 2026 was free.",
+        "The 5 March 2026 concert was free.",
+        "It opened on 5 March 2026 and closed at 7.",
+        "공연은 5 March 2026에 열렸습니다.",
+        "공연은 5 March 2026 서울에서 열렸습니다.",
+        "공연은 2026년 3월 5일 2000명이 봤습니다.",
+    ] {
+        let answer = said(passage, passage, "It takes place.", day(2027, 3, 5)).await;
+        if !matches!(answer, Err(Error::UnsupportedEventDate)) {
+            wrong.push(format!("{passage:?}: 2027: {answer:?}"));
+        }
+        let answer = said(passage, passage, "It is on March 5, 2027.", None).await;
+        if !matches!(&answer, Err(Error::UnsupportedText(what)) if what.contains("2027")) {
+            wrong.push(format!("{passage:?}: March 5, 2027: {answer:?}"));
+        }
+        let body = format!("{passage} See you in 2027.");
+        let answer = said(&body, passage, "It was on March 5, 2026.", day(2026, 3, 5)).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: 2026: {answer:?}"));
+        }
+    }
+    // In doubt a number from 1900 to 2099 is the year: a refused day costs less than a wrong year.
+    for (passage, summary) in [
+        (
+            "It opens on 5 March. 2000 seats are free.",
+            "On March 5, 2000 seats are free.",
+        ),
+        (
+            "It opens on March 5, 2000 people can come.",
+            "On March 5, 2000 people can come.",
+        ),
+    ] {
+        let answer = said(passage, passage, "It takes place.", day(2027, 3, 5)).await;
+        if !matches!(answer, Err(Error::UnsupportedEventDate)) {
+            wrong.push(format!("{passage:?}: in doubt: {answer:?}"));
+        }
+        let answer = said(passage, passage, summary, None).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: {summary}: {answer:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
