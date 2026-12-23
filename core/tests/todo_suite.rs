@@ -2610,35 +2610,44 @@ async fn a_judgement_asked_again_with_a_recommendation_does_not_go_ahead_on_its_
     assert_eq!(read, waits, "{item}");
 }
 
-/// An older card can be a judgement that still carries the recommendation it went ahead on. A judgement merged into it
-/// clears that, so the card waits on the person again (lina#2033).
+/// An older card can be a judgement that still carries the recommendation it went ahead on. Merging a judgement or an
+/// ordinary question into it clears that, so the card waits on the person again (lina#2033).
 #[tokio::test]
-async fn a_judgement_merged_into_a_card_that_went_ahead_clears_its_old_default() {
+async fn an_older_judgement_that_went_ahead_waits_again_once_a_question_is_merged_into_it() {
     let (_db, s) = store("todo_same_old_default").await;
     let (goal, _, _) = desk(&s, &[]).await;
     let opts = ["Oak".to_owned(), "Pine".to_owned()];
-    let mut new = new_todo(Some(goal), None, "Which wood?", &opts);
-    (new.why, new.recommend) = ("The cut waits on it.", "Oak");
-    let todo = insert_todo(&s, new).await;
-    shared(&s, async |tx| {
-        goals::went_ahead(tx, goal, todo, "Which wood?", "Oak").await
-    })
-    .await;
-    let judged = "UPDATE goals.todos SET judgement = true WHERE todo_id = $1";
-    exec(&s, judged, &[&todo.0]).await;
-    let read = async || {
-        let item = shared(&s, async |tx| goals::item(tx, todo.0, Duration::ZERO).await).await;
-        let item = serde_json::to_value(item.unwrap()).unwrap();
-        json!([item["todo"]["went_ahead"], item["on_person"]])
-    };
-    assert_eq!(read().await, json!([true, false]));
-    (new.recommend, new.judgement) = ("", true);
-    let merged = shared(&s, async |tx| {
-        goals::todo_same(tx, &AgentId::new(AGENT), todo, new).await
-    })
-    .await;
-    assert!(matches!(merged, Same::Merged(kept) if kept == todo));
-    assert_eq!(read().await, json!([false, true]));
+    for (what, judgement) in [("Which wood?", true), ("Which stain?", false)] {
+        let mut new = new_todo(Some(goal), None, what, &opts);
+        (new.why, new.recommend) = ("The cut waits on it.", "Oak");
+        let todo = insert_todo(&s, new).await;
+        shared(&s, async |tx| {
+            goals::went_ahead(tx, goal, todo, what, "Oak").await
+        })
+        .await;
+        let judged = "UPDATE goals.todos SET judgement = true WHERE todo_id = $1";
+        exec(&s, judged, &[&todo.0]).await;
+        let read = async || {
+            let item = shared(&s, async |tx| goals::item(tx, todo.0, Duration::ZERO).await).await;
+            let item = serde_json::to_value(item.unwrap()).unwrap();
+            json!([
+                item["todo"]["judgement"],
+                item["todo"]["went_ahead"],
+                item["on_person"]
+            ])
+        };
+        assert_eq!(read().await, json!([true, true, false]), "{what}");
+        new.judgement = judgement;
+        if judgement {
+            new.recommend = "";
+        }
+        let merged = shared(&s, async |tx| {
+            goals::todo_same(tx, &AgentId::new(AGENT), todo, new).await
+        })
+        .await;
+        assert!(matches!(merged, Same::Merged(kept) if kept == todo));
+        assert_eq!(read().await, json!([true, false, true]), "{what}");
+    }
 }
 
 #[tokio::test]
