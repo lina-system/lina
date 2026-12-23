@@ -17,7 +17,7 @@ use crate::permissions::mcp_oauth::relay::{
     CompleteFlowRequest, CompleteFlowResponse, RedirectMode, RelayError, SERVER_CALLBACK, SIGN_IN,
     StartFlowRequest, StartFlowResponse,
 };
-use crate::services::mcp::Installation;
+use crate::services::mcp::{Installation, Unlisted};
 
 const DONE: &str = "/oauth/done";
 const SIGNED_IN: &str = "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\">\
@@ -120,7 +120,14 @@ fn runtime(app: &App) -> Result<&Arc<crate::permissions::mcp_oauth::McpOAuthRunt
 async fn connections(State(app): AppState) -> JsonRes {
     let rows = crate::services::mcp::connections(runtime(&app)?, &app.services.store)
         .await
-        .map_err(Refusal::store)?;
+        .map_err(|why| match why {
+            Unlisted::Store(error) => Refusal::store(error),
+            Unlisted::Unreadable(what) => Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "connections_unreadable",
+                what,
+            ),
+        })?;
     Ok(Json(json!({"connections": rows})))
 }
 

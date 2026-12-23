@@ -144,7 +144,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in is null. The account is the owner's label: a provider does not say which account was used. */
+        /** @description Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server's entry, is null. The account is the owner's label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`. */
         get: operations["getMcpConnections"];
         put?: never;
         post?: never;
@@ -414,6 +414,7 @@ export interface components {
                 at: number;
                 ok: boolean;
                 ok_at: number | null;
+                /** @description The name the agent calls the tool by, such as `mcp__fixture_look`. It is not the name in `tools`. */
                 tool: string;
             } | null;
             /** Format: uuid */
@@ -428,6 +429,7 @@ export interface components {
                 items: {
                     /** @enum {string} */
                     access: "runs" | "asks";
+                    /** @description The server's own name for the tool, such as `look`. */
                     name: string;
                 }[];
                 ok: boolean;

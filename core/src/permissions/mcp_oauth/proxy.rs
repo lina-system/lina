@@ -256,6 +256,21 @@ impl McpOAuthProxy {
         self.store.revoke(grant_id)
     }
 
+    /// Whether nothing ended this sign-in since the core started. A refusal is not saved, so after a restart the
+    /// sign-in stands until the provider refuses it again.
+    pub(crate) async fn stands(&self, grant_id: GrantId) -> bool {
+        let coord = self
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&grant_id)
+            .cloned();
+        match coord {
+            Some(coord) => coord.pub_lock.lock().await.active,
+            None => true,
+        }
+    }
+
     fn coordinator_for(&self, record: &GrantRecord) -> Arc<GrantCoordinator> {
         let mut guard = self.grants.lock().expect("grants lock");
         Arc::clone(guard.entry(record.grant_id).or_insert_with(|| {

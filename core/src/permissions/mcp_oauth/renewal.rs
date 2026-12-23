@@ -287,6 +287,7 @@ async fn only_a_reply_that_refuses_ends_the_grant() {
         } else {
             assert_eq!(code(&route).await, None, "{first}");
         }
+        assert_eq!(p.rt.proxy.stands(p.record.grant_id).await, !ends, "{first}");
     }
     fs::remove_dir_all(p.home).unwrap();
 }

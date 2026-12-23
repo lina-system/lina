@@ -79,7 +79,7 @@ paths:
   /mcp/connections:
     get:
       operationId: getMcpConnections
-      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in is null. The account is the owner''s label: a provider does not say which account was used.'
+      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server''s entry, is null. The account is the owner''s label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`.'
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
   /pairings:
     get:
@@ -223,13 +223,13 @@ components:
           nullable: true
           additionalProperties: false
           required: [ok, at, items]
-          properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string}, access: {type: string, enum: [runs, asks]}}}}}
+          properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string, description: 'The server''s own name for the tool, such as `look`.'}, access: {type: string, enum: [runs, asks]}}}}}
         read:
           type: object
           nullable: true
           additionalProperties: false
           required: [ok, at, ok_at, tool]
-          properties: {ok: {type: boolean}, at: {type: integer}, ok_at: {type: integer, nullable: true}, tool: {type: string}}
+          properties: {ok: {type: boolean}, at: {type: integer}, ok_at: {type: integer, nullable: true}, tool: {type: string, description: 'The name the agent calls the tool by, such as `mcp__fixture_look`. It is not the name in `tools`.'}}
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}

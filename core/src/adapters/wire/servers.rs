@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::frame::{McpServer, ToolLoadMode, Transport};
-use crate::permissions::mcp_oauth::{GrantKey, McpOAuthRuntime};
+use crate::permissions::mcp_oauth::{GrantKey, McpOAuthRuntime, checks, store::SignIn};
 
 /// Legacy seeded web search entries; web search is now the engine's own `web_search`.
 const SEEDED: [(&str, &str); 2] = [
@@ -17,13 +17,23 @@ const SEEDED: [(&str, &str); 2] = [
     ("parallel", "https://search.parallel.ai/mcp"),
 ];
 
+/// Whether this entry of `mcp.json` is a seeded one, which no turn connects to.
+pub(crate) fn seeded(name: &str, entry: &Value) -> bool {
+    entry.get("command").is_none()
+        && SEEDED
+            .iter()
+            .any(|(seed, url)| name == *seed && entry["url"] == *url)
+}
+
 #[derive(Clone)]
 pub struct Access {
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,
     pub session: Option<std::sync::Arc<crate::permissions::mcp_oauth::SecretMasker>>,
+    /// The [`checks::fingerprint`] of the entry it was opened with.
+    pub(crate) entry: String,
     /// The sign-in its requests use; none for a server without OAuth.
-    pub sign_in: Option<uuid::Uuid>,
+    pub(crate) sign_in: Option<SignIn>,
 }
 impl Access {
     pub fn card(&self, text: &str) -> String {
@@ -131,10 +141,7 @@ fn load_mcp_file(home: &Path) -> Option<(File, BTreeSet<String>)> {
     };
     let mut seeds = BTreeSet::new();
     file.servers.retain(|name, entry| {
-        let seeded = entry.get("command").is_none()
-            && SEEDED
-                .iter()
-                .any(|(seed, url)| name == seed && entry["url"] == *url);
+        let seeded = seeded(name, entry);
         if seeded {
             seeds.insert(name.clone());
         }
@@ -160,6 +167,7 @@ async fn server_for_agent(
     for key in NOT_CARRIED.iter().filter(|k| entry.get(**k).is_some()) {
         eprintln!("lina-core: mcp server '{name}': {key} is not applied to a turn on the engine");
     }
+    let fingerprint = checks::fingerprint(&entry);
     let entry: Entry =
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
     let mut secrets: Vec<String> = Vec::new();
@@ -211,7 +219,11 @@ async fn server_for_agent(
                     format!("Bearer {}", route_grant.bearer),
                 );
                 session = Some(route_grant.masks);
-                sign_in = grant.sign_in;
+                sign_in = Some(SignIn {
+                    store: std::sync::Arc::clone(&rt.store),
+                    grant_id: grant.grant_id,
+                    id: grant.sign_in,
+                });
             }
             Transport::Http {
                 url: effective_url,
@@ -237,6 +249,7 @@ async fn server_for_agent(
         Access {
             secrets: hidden(secrets),
             session,
+            entry: fingerprint,
             sign_in,
         },
     ))

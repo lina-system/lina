@@ -83,7 +83,9 @@ A connection made in chat belongs to one agent. To use one account from several 
 - which tools the server listed the last time a session opened;
 - whether a read the agent was allowed to make worked, and when one last did.
 
-`permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in is `null`. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used.
+`permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in, or before the server's entry in `mcp.json` changed, is `null`. The table keeps a hash of the entry, not the entry. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used. The built-in web search entries that no turn connects to are left out. If `mcp.json` or a saved sign-in cannot be read, the answer is an error, not a list without them.
+
+After a provider refuses a refresh, `sign_in` is `needed`. The refusal is not saved. After a core restart, the row says `signed_in` and shows that sign-in's last checks until the next request, which the provider refuses again.
 
 ### Flow API
 

@@ -4,6 +4,7 @@ use crate::permissions::mcp_oauth::{
     store::Source,
 };
 use crate::store::{AgentId, OwnerStore, Store, StoreError};
+use crate::wire::servers::seeded;
 use crate::world::agent;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -48,42 +49,74 @@ async fn lock_agent_settings(
     Ok(tx)
 }
 
+/// Why the connections cannot be listed. A file that cannot be read is an error, never a server or a sign-in shown as
+/// missing.
+pub(crate) enum Unlisted {
+    Store(StoreError),
+    Unreadable(&'static str),
+}
+
+impl From<StoreError> for Unlisted {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
 /// One row for each agent and server on its list. Being listed, signed in, seen with tools and read from are separate
-/// facts: a check made under an earlier sign-in says nothing about the current one, so it reads as null.
+/// facts: a check made with an earlier sign-in or server entry says nothing about the current one, so it reads as null.
 pub(crate) async fn connections(
     runtime: &McpOAuthRuntime,
     store: &Store,
-) -> Result<Vec<Value>, StoreError> {
+) -> Result<Vec<Value>, Unlisted> {
     let (lists, checks) = store
         .shared(async |tx| Ok((agent::mcp_lists(tx).await?, checks::all(tx).await?)))
         .await?;
-    let file = runtime.store.manual_file().unwrap_or_default();
+    let file = runtime
+        .store
+        .manual_file()
+        .map_err(|_| Unlisted::Unreadable("mcp.json cannot be read"))?;
     let mut rows = Vec::new();
     for (agent, routes) in lists {
         for route in routes {
             let (registration, entry) = match runtime.store.source(&agent, &route).await? {
                 Source::Chat(id, entry) => (Some(id), entry),
-                Source::File => (None, file["mcpServers"][&route].clone()),
+                Source::File => {
+                    let entry = &file["mcpServers"][&route];
+                    if seeded(&route, entry) {
+                        continue;
+                    }
+                    (None, entry.clone())
+                }
                 Source::Disabled => continue,
             };
             let oauth = entry["auth"] == "oauth";
             let account = entry["account"].as_str().unwrap_or("default");
-            let grant = oauth
-                .then(|| {
-                    let mut key = GrantKey::new(&agent, &route, account);
-                    key.registration = registration;
-                    runtime.store.get_by_key(&key).ok().flatten()
-                })
-                .flatten()
-                .filter(|grant| grant.active);
+            let mut grant = None;
+            if oauth {
+                let mut key = GrantKey::new(&agent, &route, account);
+                key.registration = registration;
+                let saved = runtime
+                    .store
+                    .get_by_key(&key)
+                    .map_err(|_| Unlisted::Unreadable("a saved MCP sign-in cannot be read"))?;
+                if let Some(saved) = saved
+                    && saved.active
+                    && entry["url"] == saved.upstream_url
+                    && runtime.proxy.stands(saved.grant_id).await
+                {
+                    grant = Some(saved);
+                }
+            }
             let sign_in = json!(grant.as_ref().and_then(|grant| grant.sign_in));
             let current = !oauth || grant.is_some();
+            let fingerprint = checks::fingerprint(&entry);
             let check = |kind: &str| {
                 checks.iter().find(|check| {
                     current
                         && check["agent"] == agent
                         && check["route"] == route
                         && check["kind"] == kind
+                        && check["entry"] == fingerprint
                         && check["sign_in"] == sign_in
                 })
             };

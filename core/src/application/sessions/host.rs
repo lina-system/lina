@@ -31,7 +31,8 @@ use crate::permissions::keep::{
     self, Place, Unkept,
     remote::{Operation, Outcome},
 };
-use crate::permissions::mcp_oauth::checks::{self, Kind};
+use crate::permissions::mcp_oauth::checks::{self, Check, Kind};
+use crate::permissions::mcp_oauth::store::SignIn;
 use crate::permissions::policy::{self, AllowRule, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
@@ -309,15 +310,24 @@ impl Host<'_> {
             .await;
     }
 
-    /// Records a check of an MCP server under the sign-in this turn was given.
+    /// Records a check of an MCP server with the entry and the sign-in this turn was given. A result that comes after a
+    /// newer sign-in is dropped, so it cannot replace what that one showed.
     async fn checked(&self, server: &str, kind: Kind, ok: bool, detail: &Value) {
         let Some(access) = self.servers.get(server) else {
             return;
         };
+        if access.sign_in.as_ref().is_some_and(SignIn::replaced) {
+            return;
+        }
+        let check = Check {
+            kind,
+            entry: &access.entry,
+            sign_in: access.sign_in.as_ref().and_then(|sign_in| sign_in.id),
+            ok,
+            detail,
+        };
         if let Err(error) = self
-            .scoped(async |tx| {
-                checks::record(tx, self.agent, server, kind, access.sign_in, ok, detail).await
-            })
+            .scoped(async |tx| checks::record(tx, self.agent, server, &check).await)
             .await
         {
             report(&error);

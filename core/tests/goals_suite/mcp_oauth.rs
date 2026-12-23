@@ -590,6 +590,66 @@ async fn a_page_closed_during_the_exchange_still_finishes_the_sign_in() {
 }
 
 #[tokio::test]
+async fn a_connection_is_signed_in_only_at_the_address_its_account_signed_in_to() {
+    let (db, dir) = signing_in("mcp_rows");
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "exa,mail"]);
+    let _provider = Provider::start(&dir).await;
+    let config = dir.join("mcp.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&config).unwrap()).unwrap();
+    // No turn connects to this built-in search entry, so it is no connection.
+    file["mcpServers"]["exa"] = json!({"url":"https://mcp.exa.ai/mcp"});
+    fs::write(&config, file.to_string()).unwrap();
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    let call =
+        |method, path: &str| api_req(method, &core, path, Some(TOKEN), Some(OWNER_ADDRESS)).send();
+    let sign_in = async || {
+        let reply = call(Method::GET, "/mcp/connections").await.unwrap();
+        assert_eq!(reply.status(), StatusCode::OK);
+        let view = reply.json::<Value>().await.unwrap();
+        let rows = view["connections"].as_array().unwrap();
+        assert_eq!(rows.len(), 1, "{view}");
+        assert_eq!(rows[0]["route"], "mail");
+        rows[0]["sign_in"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(sign_in().await, "needed");
+    let flow = api_req(
+        Method::POST,
+        &core,
+        "/oauth/flows",
+        Some(TOKEN),
+        Some(OWNER_ADDRESS),
+    )
+    .json(&json!({"agent":"alpha","route":"mail"}))
+    .send()
+    .await
+    .unwrap()
+    .error_for_status()
+    .unwrap()
+    .json::<Value>()
+    .await
+    .unwrap();
+    let state = flow["state"].as_str().unwrap();
+    let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
+    let target = format!("/oauth/callback?state={state}&code=sample-code");
+    let done = browser(origin, &target, OWNER_ADDRESS).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
+    assert_eq!(sign_in().await, "signed_in");
+
+    let mut moved = file.clone();
+    moved["mcpServers"]["mail"]["url"] = json!("https://other.example.org/mcp");
+    fs::write(&config, moved.to_string()).unwrap();
+    assert_eq!(sign_in().await, "needed");
+    fs::write(&config, file.to_string()).unwrap();
+    assert_eq!(sign_in().await, "signed_in");
+
+    // A file that cannot be read is an error, not a list of servers nobody defined.
+    fs::write(&config, "{").unwrap();
+    let reply = call(Method::GET, "/mcp/connections").await.unwrap();
+    assert_eq!(refusal(reply).await, (500, "connections_unreadable".into()));
+}
+
+#[tokio::test]
 async fn each_redirect_mode_registers_its_own_address() {
     let (db, dir) = signing_in("mcp_modes");
     let provider = Provider::start(&dir).await;
