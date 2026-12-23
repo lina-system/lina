@@ -183,6 +183,17 @@ describe("audio takes", () => {
     expect(audio.playbackRate).toBe(1.25);
   });
 
+  test("a take that reports its place after another was chosen raises nothing", () => {
+    const raised: unknown[] = [], hear = (e: ErrorEvent) => { e.preventDefault(); raised.push(e.error); };
+    window.addEventListener("error", hear);
+    const { unmount } = render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
+    const audio = document.querySelector("audio")!;
+    unmount();
+    audio.dispatchEvent(new Event("timeupdate"));
+    window.removeEventListener("error", hear);
+    expect(raised).toEqual([]);
+  });
+
   test("a take that cannot be played says so and offers no controls", async () => {
     render(<AudioTake content="https://core.example/take.wav" name="Take" about={null} />);
     fireEvent(document.querySelector("audio")!, new Event("error"));

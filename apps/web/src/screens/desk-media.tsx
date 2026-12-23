@@ -90,7 +90,8 @@ export function AudioPreview({ content, bars = BARS }: { content: Content; bars?
     });
   }, [peaks, played]);
   const seek = (e: MouseEvent) => { const a = player.current!; if (Number.isFinite(a.duration)) a.currentTime = (e.offsetX / (e.currentTarget as HTMLCanvasElement).clientWidth) * a.duration; };
-  const progress = () => { const a = player.current!; setPlayed(a.duration ? a.currentTime / a.duration : 0); };
+  // A playing element still reports its place once after it left the page, when the ref no longer holds it.
+  const progress = (e: { readonly currentTarget: HTMLAudioElement }) => { const a = e.currentTarget; setPlayed(a.duration ? a.currentTime / a.duration : 0); };
   if (failed) return <PreviewStatus state="failed" />;
   return (
     <div class="desk-audio">
