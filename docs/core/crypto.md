@@ -1,4 +1,4 @@
-# Domain strings and hybrid signatures
+# Domain strings, hybrid signatures and data at rest
 
 > Architecture: [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
@@ -15,8 +15,8 @@ A string has the form `lina.<purpose>.v<N>`. The four `lina-<purpose>-v<N>` stri
 | `lina.vault-checkpoint.v1` | Message prefix and ML-DSA context | The signed head of the vault's record chain (#2151) |
 | `lina.vault-record.v1` | Hash prefix | Each record of the vault's chain (#2137) |
 | `lina.vault-record-anchor.v1` | Hash prefix | The rows that were there before the chain began (#2137) |
-| `lina.envelope-body.v1` | AAD | The body of data encrypted at rest (#2147) |
-| `lina.envelope-key.v1` | AAD | The wrapped data key of data encrypted at rest (#2147) |
+| `lina.envelope-body.v1` | AAD | The body of an [envelope](#data-at-rest) |
+| `lina.envelope-key.v1` | AAD | The wrapped data key of an [envelope](#data-at-rest) |
 | `lina.key-delivery.v1` | HPKE info | A key or sign-in value sealed to another device (#2150) |
 | `lina.large-file-address.v1` | HMAC prefix | Addresses of the [built-in large-file store](storage.md#built-in-transfers) |
 | `lina.mcp-bearer.v1` | HMAC prefix | The bearer an engine sends to the local [MCP sign-in](mcp.md) proxy |
@@ -41,6 +41,39 @@ To add a context:
 - **Format.** In JSON a signature is an array of exactly two entries, `ed25519` and then `ml-dsa-65`. Each entry is `{"alg", "key_id", "bytes"}`, with `bytes` in padded base64. A missing, extra, repeated, reordered or unknown entry or field is refused, and so is a key id other than the verifier's.
 - **Keys.** A signer takes PKCS#8 private keys and a verifier takes raw public keys. The caller names each key's id and decides which keys to trust.
 - **Library.** The context functions need the `unstable` feature of `aws-lc-rs`, so their API can change in a minor release. `Cargo.lock` fixes the version.
+
+## Data at rest
+
+`core/src/platform/crypto/envelope.rs` seals bytes into one versioned envelope. Nothing stored uses it yet: the vault store (#2140), OAuth grant files, node state and end reports move to it in #2147.
+
+| Part | Bytes | Content |
+| --- | --- | --- |
+| `version` | 1 | `1`. Never `0x7b`, the first byte of the older JSON files |
+| `suite` | 1 | `1`: AES-256-GCM for the body and the data key |
+| `key_id` | 16 | The key-encryption key's random id |
+| `epoch` | 4 | Which generation of that key |
+| `nonce` | 12 | For the body |
+| `wrapped_dek` | 60 | A nonce of its own (12), the encrypted data key (32) and its tag (16) |
+| `ciphertext` | as long as the body | |
+| `tag` | 16 | For the body |
+
+Numbers are big endian. Each seal makes a new random data key and new nonces.
+
+- **Body AAD:** `lina.envelope-body.v1`, NUL, version, suite, then the place.
+- **Data key AAD:** `lina.envelope-key.v1`, NUL, version, suite, key id, epoch, then the place.
+- **The place:** the area's number (1 byte), the owner and the object, each after its length (8 bytes), and the revision (8 bytes). The envelope does not hold it. Whoever opens an envelope names the place they expect, so a copy elsewhere is refused.
+
+The body's AAD leaves out the key id and epoch. A rotation can therefore replace the header and leave the body's nonce, ciphertext and tag as they are.
+
+**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use.
+
+What it does not do:
+
+- An older envelope put back whole opens for a caller that asks for its revision. The current revision has to be known from outside the envelope.
+- The key id, the epoch and the body's length are readable without a key.
+- It neither makes nor stores a key-encryption key. A missing key store is an error of its own. A key on the same disk as the data does not protect against someone who can read that disk.
+- A backup from before a rotation needs the older key. Whoever keeps the keys decides how long that one is kept.
+- One key-encryption key may wrap at most 2^32 data keys (NIST SP 800-38D, random 96-bit nonces). Nothing counts them.
 
 ## Contexts without a LINA string
 
