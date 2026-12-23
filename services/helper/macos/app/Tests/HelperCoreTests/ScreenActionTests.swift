@@ -130,6 +130,15 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(try f.next()["settle"], .string("window"))
     }
 
+    func testClientThatLeavesDuringTheFactReadLeavesTheSettle() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        f.windowID = 8
+        let before = f.frontReads
+        _ = try f.next(abandoned: { f.frontReads > before })
+        XCTAssertEqual(try f.next()["settle"], .string("window"))
+    }
+
     func testRequestsThatWaitTogetherGetTheSameSettle() throws {
         let f = ScreenFixture()
         _ = try f.next()
@@ -162,6 +171,32 @@ final class ScreenActionTests: XCTestCase {
         gone.withLock { $0 = true }
         for _ in 0..<4 { release.signal() }
         XCTAssertEqual(waiting.wait(timeout: .now() + 5), .success)
+    }
+
+    func testHungCapturesLeaveTheOtherActionsAvailable() {
+        let f = ScreenFixture()
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        f.onPicture = { started.signal(); release.wait(); throw HelperError(.timeout, "released") }
+        let dispatcher = ActionDispatcher(actions: ["screen.text": f.actions.text, "status": Action { _ in [:] }])
+        let policy = parsePolicy(#"{"actions":{"screen.text":{}}}"#)
+        let request = Request(action: "screen.text", args: f.approved)
+        let hanging = DispatchGroup()
+        for _ in 0..<4 {
+            DispatchQueue.global().async(group: hanging) { _ = dispatcher.dispatch(request, policy: policy) }
+            XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        }
+        XCTAssertNil(dispatcher.dispatch(Request(action: "status"), policy: policy).error)
+        XCTAssertEqual(dispatcher.dispatch(request, policy: policy).error?.code, .busy, "abandoned captures cannot pile up")
+        for _ in 0..<4 { release.signal() }
+        XCTAssertEqual(hanging.wait(timeout: .now() + 5), .success)
+    }
+
+    func testClientWaitsLongerThanAScreenActionMayTake() {
+        let f = ScreenFixture()
+        for (name, action) in ["screen.next": f.actions.next, "screen.outline": f.actions.outline,
+                               "screen.values": f.actions.values, "screen.text": f.actions.text] {
+            XCTAssertGreaterThanOrEqual(Transport.answerTimeout(name), action.timeout + Transport.ioTimeout, name)
+        }
     }
 
     func testHardTypingNeedsEightOfTenSeconds() {

@@ -12,12 +12,19 @@ public struct ActionContext: Sendable {
 }
 
 public struct Action: Sendable {
+    /// What an action can be stuck on. Each kind has its own capacity, so one cannot block the others.
+    public enum Slots: CaseIterable, Sendable {
+        case work
+        /// Mostly waits for the person.
+        case waiting
+        /// Waits for a picture, which macOS may never give.
+        case capture
+    }
     public let timeout: TimeInterval
-    /// Mostly waits for the person. It takes no slot from the actions that do work.
-    let waits: Bool
+    let slots: Slots
     public let run: @Sendable (ActionContext) throws -> [String: JSONValue]
-    public init(timeout: TimeInterval = 10, waits: Bool = false, run: @escaping @Sendable (ActionContext) throws -> [String: JSONValue]) {
-        self.timeout = timeout; self.waits = waits; self.run = run
+    public init(timeout: TimeInterval = 10, slots: Slots = .work, run: @escaping @Sendable (ActionContext) throws -> [String: JSONValue]) {
+        self.timeout = timeout; self.slots = slots; self.run = run
     }
 }
 
@@ -26,11 +33,10 @@ public struct Action: Sendable {
 /// unlimited abandoned workers. Handlers must check deadlines before side effects.
 public final class ActionDispatcher: Sendable {
     private let actions: [String: Action]
-    private let slots: DispatchSemaphore
-    private let waitingSlots: DispatchSemaphore
+    private let slots: [Action.Slots: DispatchSemaphore]
     public init(actions: [String: Action], capacity: Int = 4) {
-        self.actions = actions; slots = DispatchSemaphore(value: capacity)
-        waitingSlots = DispatchSemaphore(value: capacity)
+        self.actions = actions
+        slots = Dictionary(uniqueKeysWithValues: Action.Slots.allCases.map { ($0, DispatchSemaphore(value: capacity)) })
     }
     public func dispatch(_ request: Request, policy: Policy, abandoned: @escaping @Sendable () -> Bool = { false }) -> Response {
         guard let action = actions[request.action] else {
@@ -48,7 +54,7 @@ public final class ActionDispatcher: Sendable {
             // Policy can tighten the action's built-in upper bound, never widen it.
             timeout = min(timeout, seconds)
         }
-        let slots = action.waits ? waitingSlots : slots
+        let slots = slots[action.slots]!
         guard slots.wait(timeout: .now()) == .success else {
             return .failure(id: request.id, HelperError(.busy, "action capacity reached"))
         }

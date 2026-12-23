@@ -97,7 +97,7 @@ final class ScreenActions: Sendable {
     }
 
     var next: Action {
-        Action(timeout: Self.wait + 2, waits: true) { [self] context in
+        Action(timeout: Self.wait + 2, slots: .waiting) { [self] context in
             try ActionArguments.grant("accessibility", probe: probe)
             try ActionArguments.keys(context, [])
             // A tighter policy timeout shortens the wait, so the facts still arrive in time.
@@ -213,7 +213,7 @@ final class ScreenActions: Sendable {
     }
 
     var text: Action {
-        Action(timeout: 15) { [self] context in
+        Action(timeout: 15, slots: .capture) { [self] context in
             try ActionArguments.grant("screen_recording", probe: probe)
             try ActionArguments.grant("accessibility", probe: probe)
             try ActionArguments.keys(context, ["window", "address"])

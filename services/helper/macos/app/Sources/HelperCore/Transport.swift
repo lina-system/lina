@@ -100,20 +100,22 @@ public enum Transport {
         } catch { close(fd); throw error }
     }
 
+    /// Includes the server's action deadline and its 3-second response write budget.
+    static func answerTimeout(_ action: String) -> TimeInterval {
+        switch action {
+        case "screen.next": return 30
+        case "screenshot", "screen.text": return 18
+        default: return 13
+        }
+    }
+
     public static func exchange(_ request: Request, path: String) throws -> Response {
         let fd = try connect(path: path)
         defer { close(fd) }
         let line = try WireJSON.encode(request)
         guard line.count <= LineFrame.limit else { throw HelperError(.badRequest, "request exceeds 64 KiB") }
         try write(line, to: fd)
-        // Includes the server's action deadline and its 3-second response write budget.
-        let timeout: TimeInterval
-        switch request.action {
-        case "screen.next": timeout = 30
-        case "screenshot", "screen.text": timeout = 18
-        default: timeout = 13
-        }
-        let data = try readLine(fd, timeout: timeout, maximumBytes: responseLimit)
+        let data = try readLine(fd, timeout: answerTimeout(request.action), maximumBytes: responseLimit)
         guard let response = try? JSONDecoder().decode(Response.self, from: data), response.v == 1,
               response.id == request.id || (!response.ok && response.id.isEmpty),
               response.ok ? (response.result != nil && response.error == nil) : response.error != nil else {
