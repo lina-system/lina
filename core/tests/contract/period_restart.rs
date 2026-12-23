@@ -273,7 +273,7 @@ fn owner_mail_count_lifecycle() {
         assert_eq!(call(Method::DELETE,first,A).await,409);
         let action=async |agent:&str,op:&str| {
             let url=format!("{}/agents/{agent}/automations/{id}/{op}",f.root.strip_suffix("/notices").unwrap());
-            let response=send(reqwest::Client::new().post(url).header("x-lina-token",server::TOKEN).header("x-forwarded-for",server::OWNER_ADDRESS)).await;
+            let response=send(lina_core::http::client().build().unwrap().post(url).header("x-lina-token",server::TOKEN).header("x-forwarded-for",server::OWNER_ADDRESS)).await;
             response.conforms("platform",&format!("POST /agents/{{agent}}/automations/{{id}}/{op}"));
             response
         };

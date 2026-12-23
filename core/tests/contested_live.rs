@@ -159,7 +159,9 @@ async fn real_model_names_both_versions_and_trusted_reason_without_opening_todo(
         .join("\n\n");
 
     let url = format!("{}/chat/completions", base_url.trim_end_matches('/'));
-    let resp: Value = reqwest::Client::new()
+    let resp: Value = lina_core::http::client()
+        .build()
+        .unwrap()
         .post(&url)
         .bearer_auth(&api_key)
         .json(&json!({

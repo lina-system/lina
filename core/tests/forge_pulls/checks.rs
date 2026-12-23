@@ -144,7 +144,7 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     let core = c.reviewer(&magpie);
     let base = core.agents.strip_suffix("/agents").unwrap();
     let poll = async || {
-        reqwest::Client::new().post(format!("{base}/node/poll"))
+        lina_core::http::client().build().unwrap().post(format!("{base}/node/poll"))
         .bearer_auth("synthetic-token-box")
         .json(&serde_json::json!({
             "build":lina_core::VERSION,"room":0,"claims":[],"tools":["claude"],

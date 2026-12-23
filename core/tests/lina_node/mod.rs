@@ -233,7 +233,7 @@ impl Gate {
             idle: watch::Sender::new(()),
             poll: std::sync::Mutex::new(None),
             core: base(core).to_owned(),
-            client: reqwest::Client::new(),
+            client: lina_core::http::client().build().unwrap(),
             open: watch::Sender::new(false),
             waiting: watch::Sender::new(false),
             pause_after: std::sync::Mutex::new(None),

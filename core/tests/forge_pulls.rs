@@ -1310,7 +1310,10 @@ async fn a_verdict_worked_out_before_the_person_took_the_branch_over_never_lands
 }
 
 async fn get(base: &str, path: &str, token: bool) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new().get(format!("{base}{path}"));
+    let mut request = lina_core::http::client()
+        .build()
+        .unwrap()
+        .get(format!("{base}{path}"));
     if token {
         request = request.header("x-lina-token", TOKEN);
     }
@@ -1484,7 +1487,9 @@ impl Ctx {
 
 async fn decision(core: &Core, link: &str, body: Value) {
     let base = core.agents.strip_suffix("/agents").unwrap();
-    let response = reqwest::Client::new()
+    let response = lina_core::http::client()
+        .build()
+        .unwrap()
         .post(format!("{base}{link}/decision"))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", server::OWNER_ADDRESS)

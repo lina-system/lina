@@ -147,7 +147,7 @@ async fn engine_routes_and_refresh_lifetime() {
     let b = wire[1]["url"].as_str().unwrap();
     let auth = wire[0]["headers"]["Authorization"].as_str().unwrap();
     assert!(auth.starts_with("Bearer lina_mcp_"));
-    let http = reqwest::Client::builder()
+    let http = crate::http::client()
         .no_proxy()
         .default_headers(HeaderMap::from_iter([(
             ACCEPT_ENCODING,
@@ -461,7 +461,7 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
     .unwrap();
     assert!(status.starts_with("HTTP/1.1 403"));
     assert!(received.lock().unwrap().is_empty());
-    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let client = crate::http::client().no_proxy().build().unwrap();
     let mut expected = Vec::new();
     for size in [(2 << 20) + 1, (64 << 20) + 1] {
         let mut bytes = br#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"inspect","arguments":{"document":""#.to_vec();

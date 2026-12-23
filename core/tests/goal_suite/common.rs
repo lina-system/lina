@@ -507,7 +507,7 @@ pub fn api(core: &Core) -> &str {
     core.agents.strip_suffix("/agents").unwrap()
 }
 pub fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http::client()
         .no_proxy()
         .default_headers(crate::support::client_headers("web"))
         .build()

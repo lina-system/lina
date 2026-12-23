@@ -30,7 +30,9 @@ pub(super) async fn api(
     path: &str,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
-    let mut request = reqwest::Client::new()
+    let mut request = lina_core::http::client()
+        .build()
+        .unwrap()
         .request(
             method,
             format!("{}/api/lina{path}", lina_node::base(&h.core)),

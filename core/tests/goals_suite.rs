@@ -280,7 +280,7 @@ mod helpers {
         tok: Option<&str>,
         from: Option<&str>,
     ) -> RequestBuilder {
-        let mut r = reqwest::Client::builder()
+        let mut r = lina_core::http::client()
             .no_proxy()
             .default_headers(crate::support::client_headers("web"))
             .build()

@@ -91,7 +91,7 @@ impl McpOAuthProxy {
     pub fn with_resolver(store: Arc<GrantStore>, resolver: Arc<dyn DnsResolver>) -> Self {
         let mut hmac_key = [0u8; 32];
         getrandom::fill(&mut hmac_key).expect("OS randomness for MCP proxy HMAC key");
-        let http = reqwest::Client::builder()
+        let http = crate::http::client()
             .no_proxy()
             .connect_timeout(UPSTREAM_CONNECT_TIMEOUT)
             .redirect(reqwest::redirect::Policy::none())

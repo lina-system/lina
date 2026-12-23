@@ -10,7 +10,7 @@ pub(super) async fn observe(
     name: &str,
     producer: &str,
 ) -> Option<String> {
-    let http = reqwest::Client::builder()
+    let http = crate::http::client()
         .user_agent("lina-forge")
         .timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none())

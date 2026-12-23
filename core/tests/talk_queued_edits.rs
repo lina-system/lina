@@ -29,7 +29,7 @@ use support::Database;
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 fn client() -> reqwest::Client {
-    reqwest::Client::builder()
+    lina_core::http::client()
         .no_proxy()
         .default_headers(support::client_headers("web"))
         .build()

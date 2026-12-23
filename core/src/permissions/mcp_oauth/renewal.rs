@@ -103,7 +103,7 @@ impl Provider {
 }
 
 fn read(route: &proxy::ProxyRouteGrant, id: u64) -> reqwest::RequestBuilder {
-    reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(10)).build().unwrap()
+    crate::http::client().no_proxy().timeout(Duration::from_secs(10)).build().unwrap()
         .post(&route.proxy_url).bearer_auth(&route.bearer)
         .json(&json!({"jsonrpc":"2.0","id":id,"method":"resources/list","params":{"cursor":"saved-position"}}))
 }

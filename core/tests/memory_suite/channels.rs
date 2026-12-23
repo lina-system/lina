@@ -158,7 +158,7 @@ async fn helper_intake_deduplicates_two_macs_sharing_a_room_and_records_empty_an
         "{}/channels/intake",
         core.agents.strip_suffix("/agents").unwrap()
     );
-    let http = reqwest::Client::new();
+    let http = lina_core::http::client().build().unwrap();
     let post_as = |addr: &'static str, body: Value| {
         http.post(&url)
             .header("x-lina-token", TOKEN)

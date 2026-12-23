@@ -66,7 +66,7 @@ async fn fresh_delivery_and_lost_ack_follow_the_original_goal() {
     let core = Core::start_with_args(&db, &m, &["--engine", script.to_str().unwrap()]);
     let origin = core.agents.strip_suffix("/agents").unwrap();
     let post = |target: Uuid, id: Uuid| {
-        reqwest::Client::new().post(format!("{origin}/goals/items/{target}/talk")).header("x-lina-token",TOKEN).header("x-lina-client","web").json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":"probe1491"}]}))
+        lina_core::http::client().build().unwrap().post(format!("{origin}/goals/items/{target}/talk")).header("x-lina-token",TOKEN).header("x-lina-client","web").json(&json!({"id":id,"expected_agent":"alpha","parts":[{"type":"text","text":"probe1491"}]}))
     };
     let check = |req: reqwest::RequestBuilder, code: u16, word: &'static str| async move {
         let r = req.send().await.unwrap();

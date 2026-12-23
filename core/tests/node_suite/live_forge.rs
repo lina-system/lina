@@ -245,7 +245,7 @@ impl Live {
     }
 
     fn web() -> reqwest::Client {
-        reqwest::Client::builder()
+        lina_core::http::client()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()

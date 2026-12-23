@@ -1376,7 +1376,7 @@ mod tests {
 
     fn client_via_proxy(proxy_url: &str, ca_pem: &str) -> reqwest::Client {
         let cert = reqwest::Certificate::from_pem(ca_pem.as_bytes()).unwrap();
-        reqwest::Client::builder()
+        lina_core::http::client()
             .proxy(reqwest::Proxy::all(proxy_url).unwrap())
             .add_root_certificate(cert)
             .build()

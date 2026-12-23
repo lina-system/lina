@@ -126,7 +126,9 @@ pub(super) fn sizes(folder: &Path) -> Vec<u64> {
 
 /// A Desk write that makes a new file.
 pub(super) fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::RequestBuilder {
-    reqwest::Client::new()
+    lina_core::http::client()
+        .build()
+        .unwrap()
         .request(method, format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
         .header("x-forwarded-for", OWNER_ADDRESS)
@@ -134,7 +136,9 @@ pub(super) fn desk_write(core: &Core, method: Method, path: &str) -> reqwest::Re
 }
 
 pub(super) async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
-    let r = reqwest::Client::new()
+    let r = lina_core::http::client()
+        .build()
+        .unwrap()
         .get(format!("{}/api/lina{path}", lina_node::base(core)))
         .header("x-lina-token", TOKEN)
         .send()
@@ -145,7 +149,9 @@ pub(super) async fn desk_read(core: &Core, path: &str) -> reqwest::Response {
 }
 
 async fn put_signed(answer: &Value, body: &[u8]) -> StatusCode {
-    let mut req = reqwest::Client::new()
+    let mut req = lina_core::http::client()
+        .build()
+        .unwrap()
         .put(answer["url"].as_str().unwrap())
         .body(body.to_vec());
     for (h, v) in answer["headers"].as_object().unwrap() {
@@ -186,7 +192,13 @@ async fn assert_large_read(
     if let Some(prefix) = url_prefix {
         assert!(url.starts_with(prefix), "{answer}");
     }
-    let fetched = reqwest::get(url).await.unwrap();
+    let fetched = lina_core::http::client()
+        .build()
+        .unwrap()
+        .get(url)
+        .send()
+        .await
+        .unwrap();
     assert_eq!(fetched.status(), StatusCode::OK);
     assert_eq!(fetched.bytes().await.unwrap().as_ref(), expected);
 }
@@ -260,7 +272,9 @@ async fn a_runs_file_over_8_mib_goes_to_the_store_and_the_forge_holds_its_pointe
     );
     assert_eq!(shown("notes.md"), small);
 
-    let resp = reqwest::Client::new()
+    let resp = lina_core::http::client()
+        .build()
+        .unwrap()
         .get(format!(
             "{}/api/lina/runs/{}/artifacts/big.mp4",
             lina_node::base(&core),
@@ -583,7 +597,13 @@ async fn a_brain_pointer_is_refused_on_a_runners_download_path() {
             format!("/files/{sha256}")
         );
         assert!(!url.contains("files-brain"), "{url}");
-        reqwest::get(url).await.unwrap()
+        lina_core::http::client()
+            .build()
+            .unwrap()
+            .get(url)
+            .send()
+            .await
+            .unwrap()
     };
     assert_eq!(fetch(&brain_hex).await.status(), StatusCode::NOT_FOUND);
     let fetched = fetch(&film_hex).await;
@@ -615,7 +635,11 @@ async fn the_core_lists_a_bucket_across_its_pages_and_deletes_an_object() {
             bytes.len() as u64,
             "application/octet-stream",
         );
-        let mut req = reqwest::Client::new().put(up.url).body(bytes);
+        let mut req = lina_core::http::client()
+            .build()
+            .unwrap()
+            .put(up.url)
+            .body(bytes);
         for (h, v) in up.headers {
             req = req.header(h, v);
         }
@@ -920,7 +944,7 @@ async fn a_real_stores_cors_answer_lets_the_app_upload_and_download() {
         bytes.len() as u64,
         "text/plain",
     );
-    let client = reqwest::Client::new();
+    let client = lina_core::http::client().build().unwrap();
     let allowed = |resp: &reqwest::Response| {
         assert!(resp.status().is_success(), "{}", resp.status());
         let allow = resp

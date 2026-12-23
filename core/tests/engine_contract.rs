@@ -237,7 +237,7 @@ impl Served {
         db.lina_core(&["agent", "set", "alpha", "--model", "test-model"]);
         let core = server::Core::start_with_args(&db, &m, extra);
         let owner = owner_of(&db).await;
-        let http = Http::builder()
+        let http = lina_core::http::client()
             .no_proxy()
             .default_headers(support::client_headers("web"))
             .build()

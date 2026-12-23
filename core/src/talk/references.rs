@@ -9,7 +9,7 @@ use std::sync::LazyLock;
 use std::time::Duration;
 
 use regex::Regex;
-use reqwest::{Client, header::LOCATION, redirect::Policy};
+use reqwest::{header::LOCATION, redirect::Policy};
 use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
@@ -351,7 +351,7 @@ async fn url(target: &str, most: usize) -> Result<String, Missed> {
         if !matches!(address.scheme(), "http" | "https") {
             return refused("only http and https addresses are fetched");
         }
-        let mut client = Client::builder().redirect(Policy::none());
+        let mut client = crate::http::client().redirect(Policy::none());
         if address.host_str() != asked.as_deref() {
             let (domain, at) = public(&address).await?;
             // The connection goes to the addresses judged, so the name cannot lead elsewhere in between.

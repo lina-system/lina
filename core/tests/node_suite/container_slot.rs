@@ -1208,7 +1208,7 @@ mod real_linux_container {
             ],
         );
 
-        let client = reqwest::Client::builder()
+        let client = lina_core::http::client()
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .unwrap();

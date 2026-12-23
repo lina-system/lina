@@ -377,7 +377,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
         .await
         .unwrap()
         .get(0);
-    let http = reqwest::Client::new();
+    let http = lina_core::http::client().build().unwrap();
     let request = |method, id: &str, addr: &str| {
         http.request(method, format!("{root}/{id}/mail-recovery"))
             .header("X-Lina-Token", server::TOKEN)
@@ -459,7 +459,7 @@ async fn only_the_owner_can_retry_the_held_mail_read_once_per_answer() {
 impl Fixture {
     async fn call(&self, answer: Option<&Value>) -> crate::Answer {
         let url = format!("{}/{}/mail-recovery", self.root, self.id);
-        let client = reqwest::Client::new();
+        let client = lina_core::http::client().build().unwrap();
         let request = match answer {
             None => client.get(url),
             Some(body) => client.post(url).json(body),
@@ -586,7 +586,9 @@ impl Fixture {
             self.root.strip_suffix("/notices").unwrap()
         );
         let response = send(
-            reqwest::Client::new()
+            lina_core::http::client()
+                .build()
+                .unwrap()
                 .get(url)
                 .header("x-lina-token", server::TOKEN),
         )
@@ -615,7 +617,9 @@ impl Fixture {
             "{}/agents/{agent}/automations/{id}/mail-count",
             self.root.strip_suffix("/notices").unwrap()
         );
-        let req = reqwest::Client::new()
+        let req = lina_core::http::client()
+            .build()
+            .unwrap()
             .request(method, url)
             .header("x-lina-token", server::TOKEN)
             .json(&body);

@@ -136,7 +136,7 @@ pub async fn carry(
     led: &OnceLock<Pid>,
     secrets: &[Handed],
 ) {
-    let client = reqwest::Client::builder()
+    let client = lina_core::http::client()
         .no_proxy()
         .redirect(redirect::Policy::none())
         .timeout(RUN_ANSWER)

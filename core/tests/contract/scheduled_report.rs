@@ -75,7 +75,9 @@ async fn run(f: &Fixture, id: Uuid, n: i64, phase: &str) -> [i64; 5] {
     let r=c.query_one("SELECT count(*),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE quiet AND outcome='failed'),(SELECT count(*) FROM talk.notices WHERE kind='channel_failing'),(SELECT count(*) FROM public.outgoing WHERE kind='question') FROM public.fires WHERE routine_id=$1 AND dispatch='ended'",&[&id]).await.unwrap();
     let stats = [0, 1, 2, 3, 4].map(|i| r.get::<_, i64>(i));
     let base = f.root.strip_suffix("/api/lina/notices").unwrap();
-    let reply = reqwest::Client::new()
+    let reply = lina_core::http::client()
+        .build()
+        .unwrap()
         .get(format!("{base}/api/lina/agents/alpha/talk"))
         .header("x-lina-token", server::TOKEN)
         .header("x-forwarded-for", server::OWNER_ADDRESS)
