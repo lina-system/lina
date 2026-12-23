@@ -1,5 +1,11 @@
-//! One local original that a summary, a line, a page and a goal digest were built on is withdrawn: its words leave every
-//! stored row and every reader, also after the derived records are built again (lina#2216).
+//! One local original that a summary, a line, a page and a goal digest were built on is withdrawn. Its words leave those
+//! records, search, the expansion of the summary and the history, also after the records are built again (lina#2216).
+//!
+//! Not covered, and still open:
+//! - a search or open result stored before the withdrawal (lina#2505);
+//! - a line that rests on the original and on a second source that stays (lina#1915);
+//! - a later line that quotes the original: only the quote should go, and words not marked as a quote cannot be found;
+//! - a goal digest that quotes the original itself instead of its summary.
 
 use std::collections::BTreeSet;
 
@@ -102,6 +108,22 @@ async fn found(s: &Store, word: &str) -> BTreeSet<String> {
     refs.into_iter().collect()
 }
 
+/// The references search gives for a word of the message `a:<name>`: every record built on it, and the digest `wake`.
+async fn built_on(c: &Client, name: &str, line: i64, summary: i64, wake: &str) -> BTreeSet<String> {
+    let digest: String = q1!(
+        c,
+        "SELECT 'msg:' || uid FROM talk.messages WHERE content = $1",
+        wake
+    );
+    BTreeSet::from([
+        format!("line:{line}"),
+        format!("msg:a:{name}"),
+        format!("sum:{summary}"),
+        "page:crates".to_owned(),
+        digest,
+    ])
+}
+
 async fn expanded(s: &Store, args: Value) -> Value {
     let max = RESULT_MAX.min(expand::EXPAND_MAX_BYTES);
     expand::run(s, &AgentId::new("a"), &args, max)
@@ -127,7 +149,8 @@ async fn wake(s: &Store, conv: Uuid) -> String {
 }
 
 #[tokio::test]
-async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_with_a_rebuild() {
+async fn a_withdrawn_original_leaves_its_summary_line_page_and_digest_and_does_not_return_with_a_rebuild()
+ {
     let db = db_init("withdraw_original", &["a", "b"]);
     let (c, s) = (owner(&db).await, store(&db, 1).await);
     let conv = open_conv(&c, "a", "goal").await;
@@ -270,12 +293,15 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
         "memory.summaries.text",
         "talk.messages.content",
     ];
-    for word in [GONE, KEPT] {
+    for (word, name, line) in [(GONE, "gone", lines[0]), (KEPT, "kept", lines[1])] {
         let held = holding(&c, word).await;
         for place in places {
             assert!(held.contains(place), "{place} never held {word}: {held:?}");
         }
-        eq!(found(&s, word).await.len(), 3, "message, line and summary");
+        eq!(
+            found(&s, word).await,
+            built_on(&c, name, line, summary, &digest).await
+        );
     }
     let page = json!({"ref": format!("sum:{summary}"), "budget_tokens": 15});
     let page = expanded(&s, page).await;
@@ -346,7 +372,7 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
     let asked = mock.requests()[0].body.to_string();
     assert!(asked.contains(KEPT) && !asked.contains(GONE), "{asked}");
     let digest = wake(&s, conv).await;
-    assert!(!digest.contains(GONE), "{digest}");
+    assert!(digest.contains(KEPT) && !digest.contains(GONE), "{digest}");
 
     eq!(holding(&c, GONE).await, BTreeSet::new());
     let held = holding(&c, KEPT).await;
@@ -359,14 +385,13 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
     let understood = "memory.lines WHERE state = 'current' AND text = 'Likes labelled crates.'";
     eq!(cnt!(c, understood), 1);
     eq!(found(&s, GONE).await, BTreeSet::new());
-    eq!(
-        found(&s, KEPT).await.len(),
-        3,
-        "message, line and new summary"
-    );
     let rebuilt: i64 = q1!(
         c,
         "SELECT summary_id FROM memory.summaries WHERE agent_id = 'a'"
+    );
+    eq!(
+        found(&s, KEPT).await,
+        built_on(&c, "kept", lines[1], rebuilt, &digest).await
     );
     let shown = expanded(&s, json!({"ref": format!("sum:{rebuilt}")})).await;
     assert!(shown.to_string().contains(&kept_text), "{shown}");
