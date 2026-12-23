@@ -5,7 +5,7 @@ use lina_core::memory::rhythm::{Ask, rhythm};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
 
-use crate::{EXPORT, cli_err, db_init, lina_cli, owner, support};
+use crate::{EXPORT, cli_err, db_init, owner, owner_cli, support};
 
 const NOW: &str = "2026-12-21T00:00:00Z";
 
@@ -153,6 +153,6 @@ async fn rooms_of_one_person_are_summed_only_after_the_owner_confirms() {
             .unwrap();
     eq! { printed["rooms"], 2 };
     db.lina_core(&["keep", "channels", "leave-out", "talk", "t-rin", "r-mira"]);
-    let gone = cli_err(&lina_cli(&db, &["messages", "rhythm", "talk:r-mira"]));
+    let gone = cli_err(&owner_cli(&db, &["messages", "rhythm", "talk:r-mira"]));
     ok! { gone.contains("no room that is read is named talk:r-mira"), "{gone}" };
 }
