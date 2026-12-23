@@ -29,7 +29,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "feed_propose",
         "Propose one announcement for the person's information feed, from a public web page you read in this turn. Reading a page proposes nothing by itself. Call once for each announcement; a page may hold several. Every number, date and quoted name in the title and summary must be in the passage. Proposing the same announcement again changes nothing. Never propose a file, a chat, a message, another tool's result or a World post.",
         obj!({
-            "page": {"type": "string", "maxLength": 2000, "description": "The address of the page, as you passed it to read or as its result shows it"},
+            "page": {"type": "string", "maxLength": 2000, "description": "The address of the page as you passed it to read. The one its result shows after a redirect works too, unless that read had several addresses"},
             "passage": {"type": "string", "minLength": 10, "maxLength": 2000, "description": "The part of the page that states the announcement, copied exactly"},
             "link": {"type": "string", "maxLength": 2000, "description": "The announcement's own link if the page writes it out in full; omit it for the page's address"},
             "title": {"type": "string", "maxLength": 300},
