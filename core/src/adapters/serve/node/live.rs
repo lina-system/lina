@@ -137,6 +137,10 @@ impl Reports {
         self.refused.get(&machine.0).map(String::as_str) != refusal
     }
 
+    pub(super) fn refuses(&self, machine: MachineId) -> bool {
+        self.refused.contains_key(&machine.0)
+    }
+
     /// Stores the latest cleanup status reported by an authenticated node without touching any run result.
     pub(super) fn record_reclaims(&mut self, machine: MachineId, reports: &[CleanupReport]) {
         for report in reports {

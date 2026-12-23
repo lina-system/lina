@@ -4,6 +4,8 @@
 use lina_mock_magpie as magpie;
 #[path = "forge_pulls/checks.rs"]
 mod checks;
+#[path = "support/releases.rs"]
+mod releases;
 #[allow(dead_code)]
 mod server;
 mod support;

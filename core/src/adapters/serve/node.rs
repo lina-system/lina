@@ -1304,6 +1304,10 @@ async fn forge_check(
     let token = bearer(&headers)?;
     if let crate::forge::jobs::Request::Offer { live, .. } = &request {
         live.validate()?;
+        // A check is new work. The offer names no version, so the last poll decides; a running check can still end.
+        if app.reports.lock().await.refuses(machine) {
+            return Ok(Json(None));
+        }
     }
     app.shared(async |tx| {
         if !nodes::poll_authorized(tx, machine, token).await? {
