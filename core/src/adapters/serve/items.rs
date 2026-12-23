@@ -1157,11 +1157,15 @@ async fn answer_todo(
                             )
                     })
             });
-            if app.owner.anybody() && is_approval && device.is_none() {
+            if is_approval && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
-                    "Only an owner device can answer an approval request.",
+                    if app.owner.anybody() {
+                        "Only an owner device can answer an approval request."
+                    } else {
+                        "Only an owner device can answer an approval request, and none is set: start lina-core serve with --owner-login and --owner-devices."
+                    },
                 )));
             }
             if let Some(refusal) = misbound(tx, pre_told.as_ref(), &expected, answer).await? {

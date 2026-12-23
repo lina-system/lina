@@ -274,7 +274,7 @@ async fn a_refusal_cancels_the_run_and_the_goal_session_reads_why_in_its_next_di
     let core = driver(&db, &m);
     let url = format!("/goals/items/{todo}/answer");
     assert_eq!(
-        post_json(&core, &url, Some(&json!({"option": "reject"})), false)
+        post_json(&core, &url, Some(&json!({"option": "reject"})), true)
             .await
             .0,
         200
