@@ -1,6 +1,6 @@
 //! Forgetting what an open goal had read is noted on the goal (lina#2560): for each reader, in the transaction of the
 //! request, whichever kind of item it names, and when a channel room is left out. A line that goes or changes in any
-//! other way leaves no note.
+//! other way leaves no note, and neither does one that another source keeps.
 
 use serde_json::json;
 use tokio_postgres::Client;
@@ -195,6 +195,77 @@ async fn each_kind_of_request_to_forget_is_noted() {
     assert_eq!(noted(&o, &mut seen).await, ["session"]);
 
     assert_eq!(receipts(&o).await, 0);
+    let named = "SELECT count(*) FROM goals.withdrawn_grounds WHERE lines IS NOT NULL OR findings IS NOT NULL";
+    assert_eq!(count_of(&o, named, &[]).await, 0, "a note names its source");
+}
+
+#[tokio::test]
+async fn a_line_that_another_source_keeps_is_still_a_ground() {
+    let (db, o) = open_owner("grounds_kept").await;
+    exec(&o, WORK).await;
+    exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
+    // Today a line goes with the first of its sources. Here it outlives one, as it will once that rule changes.
+    exec(
+        &o,
+        "ALTER TABLE memory.line_sources DISABLE TRIGGER line_sources_drop_line;
+        ALTER TABLE memory.line_channel_sources DISABLE TRIGGER line_channel_sources_drop_line",
+    )
+    .await;
+    let a = agent(&db, "a").await;
+    let order = message(&o, "order").await;
+    let (told, other) = (message(&o, "told").await, message(&o, "turn").await);
+    let forgotten = async |call: &str, id: i64| {
+        let sql = format!("SELECT outcome FROM {call}");
+        let outcome: String = one(&a, &sql, &[&id, &order]).await;
+        assert_eq!(outcome, "forgotten", "{call}");
+    };
+    let mut seen = 0;
+
+    let chairs = line(&a, "person:orchard", "Blue chairs", &[told, other], &[]).await;
+    read(&a, SESSION, "open", "line_id", chairs).await;
+    forgotten(
+        "talk.forget_message((SELECT uid FROM talk.messages WHERE message_id = $1), $2, 'owner')",
+        told,
+    )
+    .await;
+    assert!(
+        noted(&o, &mut seen).await.is_empty(),
+        "a kept line was noted with its message"
+    );
+
+    let (source, span, _, _) = passages(&o, &a, "page").await;
+    let apples = line(&a, "person:orchard", "Many apples", &[other], &[span]).await;
+    read(&a, RUN, "open", "line_id", apples).await;
+    forgotten("memory.forget_source($1, $2, 'owner')", source).await;
+    assert!(
+        noted(&o, &mut seen).await.is_empty(),
+        "a kept line was noted with its passage"
+    );
+
+    let ferry = channel_line(&o, &a, "1", "Ferry at nine").await;
+    let link = "INSERT INTO memory.line_sources (line_id, message_id) VALUES ($1, $2)";
+    run(&o, link, &[&ferry, &other]).await;
+    read(&a, SESSION, "search", "line_id", ferry).await;
+    db.lina_core(&["keep", "channels", "leave-out", "sample", "self", "a"]);
+    assert!(
+        noted(&o, &mut seen).await.is_empty(),
+        "a kept line was noted with its room"
+    );
+
+    let kept = "SELECT count(*) FROM memory.lines WHERE line_id = ANY($1)";
+    assert_eq!(count_of(&o, kept, &[&vec![chairs, apples, ferry]]).await, 3);
+
+    // Who read the forgotten passage itself lost a ground, whatever became of the line.
+    let (_, span, _, _) = passages(&o, &a, "list").await;
+    let pears = line(&a, "person:orchard", "Many pears", &[other], &[span]).await;
+    read(&a, RUN, "open", "line_id", pears).await;
+    read(&a, RUN, "open", "span_id", span).await;
+    forgotten("memory.forget_span($1, $2, 'owner')", span).await;
+    assert_eq!(
+        noted(&o, &mut seen).await,
+        ["run 1"],
+        "a passage that was read and went was not noted"
+    );
 }
 
 #[tokio::test]
