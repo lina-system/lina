@@ -70,7 +70,7 @@ impl Item {
             return None;
         };
         let open = !matches!(self.state, ItemState::Done | ItemState::Dropped);
-        (open && self.on_person && todo.shown && !todo.went_ahead).then_some(todo)
+        (open && self.on_person && todo.shown && !todo.went_ahead).then_some(&**todo)
     }
 }
 
@@ -111,7 +111,7 @@ pub enum ItemDetail {
     /// Something only the owner can do or decide.
     Todo {
         /// Its details.
-        todo: Todo,
+        todo: Box<Todo>,
     },
     /// A kind this build does not know.
     #[serde(other)]

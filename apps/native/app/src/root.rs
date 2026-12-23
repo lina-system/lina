@@ -159,6 +159,26 @@ impl Root {
             .children(rows)
     }
 
+    fn notice(&self, notice: SharedString, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = Theme::of(cx);
+        let sub = theme.scale(narrow).sub;
+        div()
+            .id("notice")
+            .role(Role::Status)
+            .aria_label(notice.clone())
+            .debug_selector(|| "notice".into())
+            .flex_none()
+            .w_full()
+            .px(px(20.))
+            .py(px(8.))
+            .border_b_1()
+            .border_color(theme.color.divider)
+            .bg(theme.color.accent_soft)
+            .text_size(sub.size)
+            .line_height(sub.line)
+            .child(notice)
+    }
+
     fn conversation(
         &mut self,
         conversation: &Conversation,
@@ -166,6 +186,7 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let thread = self.thread(conversation, cx);
+        self.feed.update(cx, |feed, _| feed.open(&conversation.id));
         let theme = Theme::of(cx);
         let narrow = is_narrow(window);
         let title = theme.scale(narrow).title;
@@ -232,9 +253,15 @@ impl Render for Root {
         });
         let conversation = shown.map(|conversation| self.conversation(&conversation, window, cx));
         let edges = window.insets().effective();
+        let notice = self
+            .feed
+            .read(cx)
+            .notice()
+            .map(|notice| self.notice(notice, narrow, cx));
         let color = &Theme::of(cx).color;
         div()
             .flex()
+            .flex_col()
             .size_full()
             .pt(edges.top)
             .pr(edges.right)
@@ -247,8 +274,16 @@ impl Render for Root {
             })
             .text_color(color.text)
             .when_some(self.font_family.clone(), |root, family| root.font_family(family))
-            .children(list)
-            .children(conversation)
+            .children(notice)
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .children(list)
+                    .children(conversation),
+            )
     }
 }
 

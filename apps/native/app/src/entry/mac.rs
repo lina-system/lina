@@ -4,13 +4,14 @@
 #[cfg(target_os = "macos")]
 fn main() {
     use gpui::{px, size};
-    use lina_ui::{LaunchOptions, conversation_argument, launch, synthetic::SyntheticSource};
+    use lina_native_client::ClientName;
+    use lina_ui::{LaunchOptions, conversation_argument, launch, startup::source_from_environment};
 
     gpui_platform::application().run(|cx| {
         launch(
             cx,
             LaunchOptions {
-                source: Box::new(SyntheticSource::default()),
+                source: source_from_environment(ClientName::Desktop),
                 open: conversation_argument(),
                 window_size: Some(size(px(1120.), px(760.))),
                 font_family: None,

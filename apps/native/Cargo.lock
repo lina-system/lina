@@ -2965,8 +2965,12 @@ dependencies = [
  "futures",
  "gpui",
  "gpui_platform",
+ "jiff",
+ "lina-native-client",
+ "lina-native-fake-core",
  "serde",
  "serde_json",
+ "tokio",
  "unicode-segmentation",
 ]
 
@@ -2974,8 +2978,8 @@ dependencies = [
 name = "lina-native-client"
 version = "0.0.1"
 dependencies = [
- "axum",
  "futures-util",
+ "lina-native-fake-core",
  "lina-native-state",
  "reqwest",
  "serde",
@@ -2985,6 +2989,16 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "uuid",
+]
+
+[[package]]
+name = "lina-native-fake-core"
+version = "0.0.1"
+dependencies = [
+ "axum",
+ "lina-native-client",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

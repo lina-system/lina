@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! An in-memory source with invented data, for tests and captures only.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, future::ready, rc::Rc};
 
 use futures::{
     StreamExt,
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
+    future::LocalBoxFuture,
     stream::LocalBoxStream,
 };
 use gpui::SharedString;
 
-use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId};
+use crate::source::{Author, Conversation, ConversationId, ConversationSource, Message, MessageId, NotSent};
 
 /// Clones share one state, so a test keeps a handle to the source it gave to the screens.
 #[derive(Clone)]
@@ -19,6 +20,8 @@ pub struct SyntheticSource(Rc<RefCell<State>>);
 struct State {
     threads: Vec<Thread>,
     next_id: usize,
+    /// Why sending fails, while it does.
+    refusal: Option<SharedString>,
     changed: UnboundedSender<()>,
     changes: Option<UnboundedReceiver<()>>,
 }
@@ -35,6 +38,7 @@ impl Default for SyntheticSource {
         let source = Self(Rc::new(RefCell::new(State {
             threads: Vec::new(),
             next_id: 0,
+            refusal: None,
             changed,
             changes: Some(changes),
         })));
@@ -90,6 +94,12 @@ impl SyntheticSource {
         });
     }
 
+    /// Makes sending fail for this reason, or work again.
+    #[cfg(test)]
+    pub fn refuse(&self, reason: Option<&'static str>) {
+        self.0.borrow_mut().refusal = reason.map(Into::into);
+    }
+
     fn edit(
         &self,
         conversation: &ConversationId,
@@ -121,6 +131,10 @@ impl SyntheticSource {
 }
 
 impl ConversationSource for SyntheticSource {
+    fn notice(&self) -> Option<SharedString> {
+        None
+    }
+
     fn conversations(&self) -> Vec<Conversation> {
         let state = self.0.borrow();
         state
@@ -138,14 +152,20 @@ impl ConversationSource for SyntheticSource {
             .collect()
     }
 
-    fn messages(&self, conversation: &ConversationId) -> Vec<Message> {
+    fn open(&mut self, _: &ConversationId) {}
+
+    fn messages(&self, conversation: &ConversationId) -> Option<Vec<Message>> {
         let state = self.0.borrow();
         let thread = state.threads.iter().find(|thread| thread.id == *conversation);
-        thread.map(|thread| thread.messages.clone()).unwrap_or_default()
+        thread.map(|thread| thread.messages.clone())
     }
 
-    fn send(&mut self, conversation: &ConversationId, text: String) {
-        self.receive(conversation, Author::Owner, text);
+    fn send(&mut self, conversation: &ConversationId, text: String) -> LocalBoxFuture<'static, Result<(), NotSent>> {
+        let refusal = self.0.borrow().refusal.clone();
+        if refusal.is_none() {
+            self.receive(conversation, Author::Owner, text);
+        }
+        Box::pin(ready(refusal.map_or(Ok(()), |reason| Err(NotSent(reason)))))
     }
 
     fn changes(&mut self) -> LocalBoxStream<'static, ()> {

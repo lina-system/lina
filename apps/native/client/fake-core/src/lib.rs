@@ -14,6 +14,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::serve::ListenerExt;
 use axum::{Json, Router};
 use lina_native_client::{Api, ClientName, ClientState, ServerUrl, Session, Timing, Token};
 use serde_json::{Value, json};
@@ -45,6 +46,7 @@ struct Records {
     items: Vec<Value>,
     talk: HashMap<String, Vec<Value>>,
     refuse_sends: bool,
+    lose_answers: bool,
     requests: Vec<String>,
 }
 
@@ -96,6 +98,8 @@ impl FakeCore {
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
         let server = ServerUrl::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
         let router = router(Arc::clone(&core));
+        // Else Linux holds the first message back for about 40 ms, until the client confirms the upgrade answer.
+        let listener = listener.tap_io(|connection| connection.set_nodelay(true).unwrap());
         tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let fake = Self { server, core, opened };
         fake.core.records().agents.push(agent("alpha"));
@@ -143,6 +147,11 @@ impl FakeCore {
 
     pub fn refuse_sends(&self) {
         self.core.records().refuse_sends = true;
+    }
+
+    /// While set, a message is taken but its sender is not told.
+    pub fn lose_answers(&self, lose: bool) {
+        self.core.records().lose_answers = lose;
     }
 
     /// Cuts every socket. `change` runs first, so nothing can connect in between.
@@ -365,8 +374,12 @@ async fn talk(
         messages.push(json!({"id": id, "role": "user", "content": text, "text": text, "timestamp": 2.0}));
         records.event("talk", "message", &agent);
     }
+    let lost = records.lose_answers;
     drop(records);
     core.signal.send_modify(|signal| signal.changes += 1);
+    if lost {
+        return Ok(([(header::CONTENT_TYPE, "text/event-stream")], ": keepalive\n\n").into_response());
+    }
     let body = format!(": keepalive\n\nevent: talk.started\ndata: {started}\n\nevent: done\ndata: {{}}\n\n");
     Ok(([(header::CONTENT_TYPE, "text/event-stream")], body).into_response())
 }

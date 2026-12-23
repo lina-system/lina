@@ -32,5 +32,15 @@ serde.workspace = true
 serde_json.workspace = true
 unicode-segmentation.workspace = true
 
+# A browser page has no sockets or threads for the client library. The web build shows invented data.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+jiff.workspace = true
+lina-native-client.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+lina-native-fake-core.workspace = true
+tokio = { workspace = true, features = ["time"] }

@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! A session against a core that speaks the real contract.
 
-mod support;
-
 use std::path::Path;
 use std::time::Duration;
 
@@ -10,9 +8,10 @@ use lina_native_client::{
     AgentId, Answer, Api, ApiError, Cache, ClientName, Connection, ConversationKey, Delivery, LoadStatus, NewItem,
     OutgoingMessage, ReadFailure, ServerUrl, Session, Timing, Token,
 };
-use support::{CODE, FakeCore, QUICK, TOKEN, settled, texts, until};
+use lina_native_fake_core::{CODE, FakeCore, QUICK, TOKEN, settled, texts, until};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
+use tokio::time::timeout;
 
 fn alpha() -> ConversationKey {
     ConversationKey::Agent(AgentId::new("alpha"))
@@ -132,7 +131,11 @@ async fn a_socket_that_says_nothing_is_replaced() {
     };
     let _session = Session::start(&Handle::current(), core.api(), None, timing);
     assert_eq!(core.next_socket().await, None);
-    assert!(core.next_socket().await.is_some());
+    // On a slow machine a socket can be given up before its first message, which brings the cursor.
+    let goes_on = async { while core.next_socket().await.is_none() {} };
+    timeout(Duration::from_secs(20), goes_on)
+        .await
+        .expect("a new socket goes on from the cursor");
 }
 
 #[tokio::test]

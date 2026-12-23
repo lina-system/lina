@@ -3,7 +3,7 @@
 
 [workspace]
 resolver = "3"
-members = ["client", "client/state", "app"]
+members = ["client", "client/fake-core", "client/state", "app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -19,10 +19,13 @@ gpui = { version = "=0.3.0", default-features = false }
 # toolchain. Leaving out the default "multithreaded" lets the web build use stable Rust.
 gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
 futures = "0.3.34"
+jiff = "0.2.46"
 lina-native-client = { path = "client" }
+lina-native-fake-core = { path = "client/fake-core" }
 lina-native-state = { path = "client/state" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
+tokio = "1.49.0"
 unicode-segmentation = "1.13.3"
 
 [profile.release]

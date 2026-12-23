@@ -4,8 +4,12 @@
 
 mod draft;
 mod field;
+#[cfg(not(target_family = "wasm"))]
+pub mod live;
 mod root;
 pub mod source;
+#[cfg(not(target_family = "wasm"))]
+pub mod startup;
 pub mod synthetic;
 mod theme;
 mod thread;

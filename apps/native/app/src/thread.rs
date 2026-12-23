@@ -8,7 +8,7 @@ use gpui::{
 
 use crate::{
     field::{MessageField, Submit},
-    source::{Author, Conversation, ConversationId, Feed, Message},
+    source::{Author, Conversation, ConversationId, Feed, Message, NotSent},
     theme::{COLUMN_MAX, RADIUS_BUBBLE, RADIUS_CARD, TOUCH, TWO_COLUMNS_FROM, Theme},
     transcript,
 };
@@ -22,6 +22,8 @@ pub struct Thread {
     list: ListState,
     /// Messages that arrived while the reader was further up.
     unseen: usize,
+    /// Messages that failed, and why. They stay here until the owner sends them again.
+    not_sent: Vec<(String, SharedString)>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -29,18 +31,16 @@ impl Thread {
     pub fn new(conversation: &Conversation, feed: Entity<Feed>, cx: &mut Context<Self>) -> Self {
         let placeholder = format!("{}에게 메시지", conversation.agent);
         let field = cx.new(|cx| MessageField::new(placeholder.into(), cx));
-        let messages = feed.read(cx).messages(&conversation.id);
+        let messages = feed.read(cx).messages(&conversation.id).unwrap_or_default();
         let list = ListState::new(messages.len(), ListAlignment::Top, px(400.));
         list.set_follow_mode(FollowMode::Tail);
         let _subscriptions = [
             cx.observe(&feed, |this, feed, cx| {
-                let messages = feed.read(cx).messages(&this.id);
-                this.show(messages, cx);
+                if let Some(messages) = feed.read(cx).messages(&this.id) {
+                    this.show(messages, cx);
+                }
             }),
-            cx.subscribe(&field, |this, _, Submit(text), cx| {
-                this.feed.update(cx, |feed, _| feed.send(&this.id, text.clone()));
-                this.back_to_latest(cx);
-            }),
+            cx.subscribe(&field, |this, _, Submit(text), cx| this.send(text.clone(), cx)),
         ];
         Self {
             id: conversation.id.clone(),
@@ -50,12 +50,34 @@ impl Thread {
             messages,
             list,
             unseen: 0,
+            not_sent: Vec::new(),
             _subscriptions,
         }
     }
 
     pub fn focus_field(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.field.focus_handle(cx), cx);
+    }
+
+    fn send(&mut self, text: String, cx: &mut Context<Self>) {
+        let sent = self.feed.update(cx, |feed, _| feed.send(&self.id, text.clone()));
+        self.back_to_latest(cx);
+        cx.spawn(async move |this, cx| {
+            if let Err(NotSent(reason)) = sent.await {
+                this.update(cx, |this, cx| {
+                    this.not_sent.push((text, reason));
+                    cx.notify();
+                })
+                // The window closed meanwhile.
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    fn send_again(&mut self, row: usize, cx: &mut Context<Self>) {
+        let (text, _) = self.not_sent.remove(row);
+        self.send(text, cx);
     }
 
     /// The list holds its place by row, so rows that stay keep their identity and only new ones are
@@ -177,6 +199,46 @@ impl Thread {
             .on_click(cx.listener(|this, _, _, cx| this.back_to_latest(cx)))
     }
 
+    fn not_sent(&self, narrow: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let theme = Theme::of(cx);
+        let sub = theme.scale(narrow).sub;
+        let rows = self.not_sent.iter().enumerate();
+        rows.map(|(row, (text, reason))| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(16.))
+                .text_size(sub.size)
+                .line_height(sub.line)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().truncate().child(text.clone()))
+                        .child(div().text_color(theme.color.muted).child(reason.clone())),
+                )
+                .child(
+                    div()
+                        .id(("send-again", row))
+                        .role(Role::Button)
+                        .aria_label(format!("다시 보내기: {text}"))
+                        .debug_selector(move || format!("send-again-{row}"))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .h(TOUCH)
+                        .px(px(12.))
+                        .text_color(theme.color.accent)
+                        .cursor_pointer()
+                        .child("다시 보내기")
+                        .on_click(cx.listener(move |this, _, _, cx| this.send_again(row, cx))),
+                )
+                .into_any_element()
+        })
+        .collect()
+    }
+
     fn composer(&self, narrow: bool, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = Theme::of(cx);
         let color = &theme.color;
@@ -249,6 +311,13 @@ impl Render for Thread {
                     .px(gutter)
                     .pt(px(8.))
                     .pb(px(if narrow { 8. } else { 22. }))
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(COLUMN_MAX)
+                            .mx_auto()
+                            .children(self.not_sent(narrow, cx)),
+                    )
                     .child(
                         div()
                             .relative()
@@ -372,7 +441,7 @@ mod tests {
     fn enter_that_ends_a_composition_sends_nothing_and_the_next_sends_once(cx: &mut TestAppContext) {
         let (source, id, thread, mut cx) = open_long_thread(cx);
         let sent = || {
-            let messages = source.messages(&id).into_iter();
+            let messages = source.messages(&id).unwrap().into_iter();
             let mine = messages.filter(|message| message.author == Author::Owner);
             mine.map(|message| message.text.to_string()).collect::<Vec<_>>()
         };
@@ -397,5 +466,24 @@ mod tests {
         assert_eq!(sent(), ["네"]);
         cx.simulate_keystrokes("enter");
         assert_eq!(sent(), ["네"]);
+    }
+
+    #[gpui::test]
+    fn a_message_that_fails_stays_until_it_is_sent_again(cx: &mut TestAppContext) {
+        let (source, id, thread, mut cx) = open_long_thread(cx);
+        source.refuse(Some("offline"));
+        cx.update(|window, cx| thread.update(cx, |thread, cx| thread.focus_field(window, cx)));
+        cx.simulate_input("good morning");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let last = |source: &SyntheticSource| source.messages(&id).unwrap().pop().unwrap().text;
+        assert_ne!(last(&source), "good morning");
+
+        source.refuse(None);
+        let again = cx.debug_bounds("send-again-0").expect("a way to send it again");
+        cx.simulate_click(again.center(), Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(last(&source), "good morning");
+        assert!(cx.debug_bounds("send-again-0").is_none());
     }
 }

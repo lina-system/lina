@@ -79,7 +79,7 @@ impl Draft {
         self.selection = match selected_utf16 {
             Some(selected) => {
                 let start = to_utf16(&self.text, inserted.start);
-                let selected = self.from_utf16_range(&(start + selected.start..start + selected.end));
+                let selected = self.utf8_range(&(start + selected.start..start + selected.end));
                 selected.start.min(inserted.end)..selected.end.min(inserted.end)
             }
             None => inserted.end..inserted.end,
@@ -167,7 +167,7 @@ impl Draft {
 
     /// The input method moved the selection; marked text stays marked.
     pub fn select_utf16(&mut self, range: Range<usize>) {
-        self.selection = self.from_utf16_range(&range);
+        self.selection = self.utf8_range(&range);
         self.reversed = false;
     }
 
@@ -181,14 +181,14 @@ impl Draft {
 
     /// An offset inside a surrogate pair moves to the end of its character, one past the end of the
     /// text to that end.
-    pub fn from_utf16_range(&self, range: &Range<usize>) -> Range<usize> {
+    pub fn utf8_range(&self, range: &Range<usize>) -> Range<usize> {
         let start = from_utf16(&self.text, range.start);
         start..from_utf16(&self.text, range.end).max(start)
     }
 
     fn replace(&mut self, range_utf16: Option<Range<usize>>, text: &str) -> Range<usize> {
         let range = match range_utf16 {
-            Some(range) => self.from_utf16_range(&range),
+            Some(range) => self.utf8_range(&range),
             None => self.marked().unwrap_or_else(|| self.selection()),
         };
         // One line only: pasted line breaks become spaces.
@@ -379,10 +379,10 @@ mod tests {
         let mut draft = Draft::default();
         draft.insert(None, "e🙂한");
         assert_eq!(draft.utf16_len(), 4);
-        assert_eq!(draft.from_utf16_range(&(1..3)), 1..5);
+        assert_eq!(draft.utf8_range(&(1..3)), 1..5);
         assert_eq!(draft.to_utf16_range(&(5..8)), 3..4);
         // Inside the surrogate pair, and past the end.
-        assert_eq!(draft.from_utf16_range(&(2..99)), 5..8);
+        assert_eq!(draft.utf8_range(&(2..99)), 5..8);
         draft.mark(Some(1..3), "é🙂", Some(1..3));
         assert_eq!(draft.text(), "eé🙂한");
         assert_eq!(draft.marked(), Some(1..7));

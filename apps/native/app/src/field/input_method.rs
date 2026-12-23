@@ -30,7 +30,7 @@ impl EntityInputHandler for MessageField {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<String> {
-        let range = self.draft.from_utf16_range(&range);
+        let range = self.draft.utf8_range(&range);
         *adjusted = Some(self.draft.to_utf16_range(&range));
         Some(self.draft.text()[range].to_owned())
     }
@@ -105,7 +105,7 @@ impl EntityInputHandler for MessageField {
             // The placeholder is what is drawn, but the caret already has a place.
             return Some(Bounds::new(bounds.origin, size(Pixels::ZERO, bounds.size.height)));
         }
-        let range = self.draft.from_utf16_range(&range);
+        let range = self.draft.utf8_range(&range);
         let line = &self.drawn_text()?.line;
         let x = |offset| bounds.left() + line.x_for_index(offset) - self.scroll;
         Some(Bounds::from_corners(
