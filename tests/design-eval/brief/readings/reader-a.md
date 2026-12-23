@@ -53,7 +53,7 @@ The last tool set every gap over half a second to half a second. Teo sounded lik
 - proportional scaling: Every gap shrinks by the same share. At half length, gaps of 1.2 and 0.4 seconds become 0.6 and 0.2. The first is still three times the second. It is like making a photo smaller, where everything in it shrinks together. Here one gap must stay full size, and a photo cannot do that.
 
 ## A limit that was tested
-Gaps cannot be shortened without flattening the speaker's rhythm. The same time was taken out of the same stretch in two ways: one limit for all gaps, and the same share from each gap. The limit made different gaps equal. The equal share kept their order. The limit caused the flattening, not the shortening.
+Gaps cannot be shortened without flattening the speaker's rhythm. The gap before the answer about his brother was left alone. From the other gaps of the same stretch, the same time was taken out in two ways: one limit for all of them, and the same share from each. The limit made different gaps equal. The equal share kept their order. The limit caused the flattening, not the shortening.
 
 ## Questions for the person
 - None

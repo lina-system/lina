@@ -153,7 +153,7 @@ Brief:
   ],
   "limit": {
     "supposed": "Gaps cannot be shortened without flattening the speaker's rhythm.",
-    "tried": "The same time was taken out of the same stretch in two ways: one limit for all gaps, and the same share from each gap.",
+    "tried": "The gap before the answer about his brother was left alone. From the other gaps of the same stretch, the same time was taken out in two ways: one limit for all of them, and the same share from each.",
     "found": "The limit made different gaps equal. The equal share kept their order. The limit caused the flattening, not the shortening."
   },
   "questions": []
