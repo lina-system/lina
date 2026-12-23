@@ -1664,7 +1664,7 @@ pub async fn confirm_exit_at(
     {
         emit(tx, Kind::Run, run.0, Some(row.get(0))).await?;
     } else {
-        // An expired lease can reject the end report before cancellation. Keep the
+        // The exit can be confirmed while the run is still running, before its cancellation. Keep the
         // receipt on the current offer, which is discarded on release or requeue.
         tx.execute(
             "UPDATE goals.runs SET runtime_offer = runtime_offer || jsonb_build_object('exited', true)

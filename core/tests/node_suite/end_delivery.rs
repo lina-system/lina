@@ -1,4 +1,8 @@
 use super::*;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::http::{HeaderMap, Method, Uri};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 async fn send(node: &ScriptedRunner, run: RunId, body: &Value) -> reqwest::Response {
@@ -147,91 +151,246 @@ async fn expire_lease(h: &Harness, run: RunId) {
     .await;
 }
 
+async fn assert_stale(reply: reqwest::Response, what: &str) {
+    assert_eq!(reply.status(), StatusCode::CONFLICT, "{what}");
+    let refusal: Value = reply.json().await.unwrap();
+    assert_eq!(refusal["error"]["code"], "stale_claim", "{what}");
+}
+
 #[tokio::test]
-async fn an_expired_lease_takes_an_end_only_while_its_claim_stands() {
+async fn an_expired_lease_takes_finished_work_only_while_its_claim_stands() {
     let h = Harness::new("end_after_lease").await;
     let (_, token) = h.join("worker").await;
     let node = h.scripted(&token);
-    for fate in ["held", "cancelled", "reassigned"] {
-        let (_, _, run) = h.queue_one(fate, TaskOpts::default()).await;
+    let origin = lina_node::origin(&h.scratch.0);
+    let head = "a".repeat(40);
+    for fate in ["held", "cancelled", "taken", "reassigned"] {
+        let kind = TaskKind::Code {
+            repo: origin.to_str().unwrap().into(),
+            base: None,
+        };
+        let (_, task, run) = h
+            .queue_one(
+                fate,
+                TaskOpts {
+                    kind,
+                    ..Default::default()
+                },
+            )
+            .await;
         let given = node.poll(1, &[]).await;
         assert_eq!(given["run"]["run"], json!(run.0));
-        let body =
-            json!({"claim":given["run"]["claim"],"checks":false,"cause":"exit","exit_code":0});
+        let claim = given["run"]["claim"].as_str().unwrap();
         expire_lease(&h, run).await;
         let revoked = h
             .shared(async |tx| match fate {
                 "cancelled" => goals::run_cancel(tx, run).await,
+                "taken" => Ok(goals::branch_take_over(tx, task).await? == goals::Moved::Moved),
                 "reassigned" => goals::run_cancel_silent(tx, run, Duration::from_secs(30)).await,
                 _ => Ok(false),
             })
             .await;
         assert_eq!(revoked, fate != "held");
+        let push = node
+            .client
+            .post(format!("{}/runs/{}/push", node.base, run.0))
+            .bearer_auth(&token)
+            .json(&json!({"claim":claim,"pushing":head}))
+            .send()
+            .await
+            .unwrap();
+        let upload = node
+            .client
+            .put(format!("{}/runs/{}/artifacts/notes.md", node.base, run.0))
+            .bearer_auth(&token)
+            .header("x-lina-claim", claim)
+            .header("x-lina-sha256", goals::resume::hash(b"notes"))
+            .body("notes")
+            .send()
+            .await
+            .unwrap();
+        let body = json!({"claim":claim,"checks":false,"cause":"exit","exit_code":0,"head":head});
         let reply = send(&node, run, &body).await;
         if revoked {
-            assert_eq!(reply.status(), StatusCode::CONFLICT, "{fate}");
-            let refusal: Value = reply.json().await.unwrap();
-            assert_eq!(refusal["error"]["code"], "stale_claim", "{fate}");
+            assert_stale(push, fate).await;
+            assert_stale(upload, fate).await;
+            assert_stale(reply, fate).await;
             assert_eq!(h.run_state(run).await, "cancelled");
         } else {
-            assert_eq!(reply.status(), StatusCode::ACCEPTED, "{fate}");
+            assert_eq!(push.status(), StatusCode::NO_CONTENT);
+            assert_eq!(upload.status(), StatusCode::NO_CONTENT);
+            assert_eq!(reply.status(), StatusCode::ACCEPTED);
             let reply = send(&node, run, &body).await;
             assert_eq!(reply.status(), StatusCode::NO_CONTENT);
             assert_eq!(reply.headers()["x-lina-end-outcome"], "recorded");
         }
-        let reports: i64 = h
+        let (reports, files): (i64, i64) = h
             .shared(async |tx| {
-                let sql = "SELECT count(*) FROM goals.end_reports WHERE run_id=$1";
-                Ok(tx.query_one(sql, &[&run.0]).await?.get(0))
+                let sql = "SELECT (SELECT count(*) FROM goals.end_reports WHERE run_id=$1), (SELECT count(*) FROM goals.artifacts WHERE run_id=$1 AND name='notes.md')";
+                let row = tx.query_one(sql, &[&run.0]).await?;
+                Ok((row.get(0), row.get(1)))
             })
             .await;
-        assert_eq!(reports, i64::from(!revoked), "{fate}");
+        let kept = i64::from(!revoked);
+        assert_eq!((reports, files), (kept, kept), "{fate}");
     }
 }
 
-/// A push needs a live lease, so a code run's report taken without one could name work that never left the node.
-#[tokio::test]
-async fn a_code_run_reports_its_end_only_while_it_may_push() {
-    let h = Harness::new("code_end_after_lease").await;
-    let (_, token) = h.join("worker").await;
-    let node = h.scripted(&token);
-    let kind = TaskKind::Code {
-        repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
-        base: None,
+/// Stands between a node and the core, and answers 502 to every path that contains one of the fragments in `refused`.
+#[derive(Clone)]
+struct Relay {
+    core: String,
+    client: reqwest::Client,
+    refused: Arc<Mutex<&'static [&'static str]>>,
+    /// The last part of each path asked for, and the status the node got.
+    seen: Arc<Mutex<Vec<(String, StatusCode)>>>,
+}
+
+impl Relay {
+    async fn start(core: &Core) -> (Self, String) {
+        let relay = Self {
+            core: lina_node::base(core).to_owned(),
+            client: reqwest::Client::new(),
+            refused: Arc::default(),
+            seen: Arc::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let router = axum::Router::new()
+            .fallback(relayed)
+            .with_state(relay.clone());
+        tokio::spawn(async move { axum::serve(listener, router).await });
+        (relay, url)
+    }
+
+    fn refuse(&self, paths: &'static [&'static str]) {
+        *self.refused.lock().unwrap() = paths;
+    }
+
+    async fn refused_once(&self, name: &str) {
+        eventually("the node did not ask while the core was away", async || {
+            let seen = self.seen.lock().unwrap();
+            seen.iter()
+                .any(|(n, s)| n == name && *s == StatusCode::BAD_GATEWAY)
+                .then_some(())
+        })
+        .await;
+    }
+}
+
+async fn relayed(
+    State(relay): State<Relay>,
+    method: Method,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> (StatusCode, HeaderMap, Bytes) {
+    let path = uri.path();
+    let refused = *relay.refused.lock().unwrap();
+    let answer = if refused.iter().any(|part| path.contains(part)) {
+        (StatusCode::BAD_GATEWAY, HeaderMap::new(), Bytes::new())
+    } else {
+        let request = relay
+            .client
+            .request(method, format!("{}{uri}", relay.core))
+            .headers(headers)
+            .body(body);
+        let mut reply = request.send().await.unwrap();
+        let (status, headers) = (reply.status(), std::mem::take(reply.headers_mut()));
+        (status, headers, reply.bytes().await.unwrap())
     };
-    let (_, _, run) = h
+    let name = path.rsplit('/').next().unwrap().to_owned();
+    relay.seen.lock().unwrap().push((name, answer.0));
+    answer
+}
+
+const COMMITS: &str = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; rm proceed; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\n' > RESULT.md; git add work-count; git commit -qm done";
+const NAMES_A_FILE: &str = "echo once >> work-count; until test -f proceed; do sleep 0.1; done; echo notes > notes.md; printf 'result: done\\nstands: It is written.\\nnext: Read it.\\nartifacts: notes.md\\n\\nSee it.\\n' > RESULT.md";
+
+/// A real node behind a relay, with its run at work until `proceed` is written to the returned folder.
+async fn working(h: &Harness, code: bool) -> (Relay, lina_node::Runner, TaskId, RunId, PathBuf) {
+    let (_, token) = h.join("worker").await;
+    let kind = if code {
+        TaskKind::Code {
+            repo: lina_node::origin(&h.scratch.0).to_str().unwrap().into(),
+            base: None,
+        }
+    } else {
+        TaskKind::Other { doer: None }
+    };
+    let brief = if code { COMMITS } else { NAMES_A_FILE };
+    let (_, task, run) = h
         .queue_one(
-            "code",
+            "work",
             TaskOpts {
                 kind,
+                brief,
                 ..Default::default()
             },
         )
         .await;
-    let given = node.poll(1, &[]).await;
-    let claim = given["run"]["claim"].as_str().unwrap();
-    let body = json!({"claim":claim,"checks":false,"cause":"exit","exit_code":0});
-    let push = async || {
-        node.client
-            .post(format!("{}/runs/{}/push", node.base, run.0))
-            .bearer_auth(&node.token)
-            .json(&json!({"claim":claim,"pushing":"a".repeat(40)}))
-            .send()
-            .await
-            .unwrap()
-            .status()
-    };
-    expire_lease(&h, run).await;
-    assert_eq!(push().await, StatusCode::CONFLICT);
-    let reply = send(&node, run, &body).await;
-    assert_eq!(reply.status(), StatusCode::CONFLICT);
-    let refusal: Value = reply.json().await.unwrap();
-    assert_eq!(refusal["error"]["code"], "stale_claim");
-    assert_eq!(h.run_state(run).await, "running");
+    let (relay, url) = Relay::start(&h.core).await;
+    let runner = lina_node::Runner::start_at(&h.dir("worker"), &url, &token, 1, &h.bin, &[]);
+    let work = h.task_dir("worker", task).join("work");
+    eventually("worker did not start", async || {
+        work.join("work-count").is_file().then_some(())
+    })
+    .await;
+    (relay, runner, task, run, work)
+}
 
-    node.poll(0, &[(&run.0.to_string(), claim)]).await;
-    assert_eq!(push().await, StatusCode::NO_CONTENT);
-    assert_eq!(send(&node, run, &body).await.status(), StatusCode::ACCEPTED);
+#[tokio::test]
+async fn work_finished_while_the_core_is_away_counts_after_the_lease() {
+    for (code, name, asked) in [
+        (true, "away_push", "push"),
+        (false, "away_file", "notes.md"),
+    ] {
+        let h = Harness::new(name).await;
+        let (relay, _runner, task, run, work) = working(&h, code).await;
+        relay.refuse(&["/"]);
+        fs::write(work.join("proceed"), b"").unwrap();
+        relay.refused_once(asked).await;
+        expire_lease(&h, run).await;
+        // A poll would renew the lease.
+        relay.refuse(&["/poll"]);
+        let (.., head) = h.reaches(run, "unverified").await;
+        if code {
+            let branch = format!("lina/{}", task.0);
+            let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+            assert!(head.is_some() && head == pushed, "{head:?} {pushed:?}");
+        }
+        assert_eq!(
+            fs::read_to_string(work.join("work-count")).unwrap(),
+            "once\n"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stop_ends_the_wait_for_the_last_push() {
+    let h = Harness::new("stop_last_push").await;
+    let (relay, _runner, task, run, work) = working(&h, true).await;
+    relay.refuse(&["/push"]);
+    fs::write(work.join("proceed"), b"").unwrap();
+    relay.refused_once("push").await;
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    eventually("the node did not end the run", async || {
+        h.shared(async |tx| {
+            let sql = "SELECT exit_confirmed FROM goals.runs WHERE run_id=$1";
+            Ok(tx
+                .query_one(sql, &[&run.0])
+                .await?
+                .get::<_, Option<bool>>(0))
+        })
+        .await
+        .filter(|confirmed| *confirmed)
+    })
+    .await;
+    let seen = relay.seen.lock().unwrap().clone();
+    assert!(!seen.iter().any(|(n, _)| n == "end-report"), "{seen:?}");
+    let branch = format!("lina/{}", task.0);
+    let pushed = lina_node::tip(&h.scratch.0.join("origin.git"), &branch);
+    assert_eq!(pushed, None);
 }
 
 #[tokio::test]

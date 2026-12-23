@@ -134,14 +134,10 @@ impl Identity {
                 Receipt::Legacy
             });
         };
-        // The claim is the fence. An expired lease still takes the report until the claim is revoked, except for a code
-        // run: its push needs a live lease, so the report could name work that never left the node.
+        // The claim is the fence. An expired lease still takes the report until the claim is revoked.
         let inserted=tx.execute("INSERT INTO goals.end_reports(run_id,node_id,claim,generation,digest,payload,state)
             SELECT run_id,node_id,claim,claim_generation,$4,$5,'pending' FROM goals.runs
-            WHERE run_id=$1 AND node_id=$2 AND claim=$3 AND state='running' AND start_accepted
-              AND (lease_until>clock_timestamp()
-                OR EXISTS (SELECT FROM goals.tasks t WHERE t.task_id=runs.task_id AND t.kind<>'code'))
-            FOR UPDATE",
+            WHERE run_id=$1 AND node_id=$2 AND claim=$3 AND state='running' AND start_accepted FOR UPDATE",
             &[&r,&n,&c,&self.digest,&payload]).await?;
         Ok(if inserted == 1 {
             Receipt::Registered
