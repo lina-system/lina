@@ -1140,6 +1140,23 @@ async fn forget_obeys_korean_requests_only_and_no_statement_with_the_same_ending
             ("남편이 벌레 없애줘요", &["남편이 벌레를 무서워한다."]),
             ("얼룩을 세탁소가 지워줘요", &["세탁소가 얼룩을 잘 뺀다."]),
             ("음식 남기지 마", &["음식을 자주 남긴다."]),
+            (
+                "할머니가 얼룩을 지워 주세요",
+                &["할머니가 얼룩을 잘 빼신다."],
+            ),
+            (
+                "비서님이 매일 일정을 삭제해 주세요",
+                &["비서님이 매일 일정을 정리하신다."],
+            ),
+            (
+                "어머니께서 벌레를 없애 주세요",
+                &["어머니께서 벌레를 무서워하신다."],
+            ),
+            (
+                "남편은 내 실수를 잊어줘요",
+                &["남편은 내 실수를 자주 놀린다."],
+            ),
+            ("이사하면 주소를 잊어줘", &["이사하면 주소를 바꿔야 한다."]),
         ],
     )
     .await;
@@ -1161,6 +1178,17 @@ async fn forget_obeys_korean_words_only_for_the_line_they_surely_mean() {
             ("자라 잊어줘", &["토마토가 잘 자라는 화분이 있다."]),
             ("가지 잊어줘", &["관심을 가지는 분야는 음악이다."]),
             ("Forget lina", &["lina를 좋아한다."]),
+            ("튤립도 잊어줘", &["튤립도 좋아한다.", "튤립을 옮겼다."]),
+            (
+                "엄마와 여행을 잊어줘",
+                &["엄마와 여행을 갔다.", "엄마랑 여행을 예약했다."],
+            ),
+            ("수국 잊어줘", &["수국을 심었다.", "흰수국을 선물받았다."]),
+            ("자라는 잊어줘", &["토마토가 잘 자라는 화분이 있다."]),
+            // These could also open a statement, so they ask. With an object particle they are obeyed.
+            ("해바라기는 잊어줘", &["해바라기를 심었다."]),
+            ("김철은 생일 잊어줘", &["김철은 생일을 챙긴다."]),
+            ("고양이 사료를 잊어줘", &["고양이 사료를 주문했다."]),
         ],
     )
     .await;
@@ -1173,9 +1201,11 @@ async fn forget_obeys_korean_requests_that_leave_no_doubt() {
         "ko_clear",
         true,
         &[
-            ("해바라기는 잊어줘", &["해바라기를 심었다."]),
-            ("김철은 생일 잊어줘", &["김철은 생일을 챙긴다."]),
-            ("고양이 사료를 잊어줘", &["고양이 사료를 주문했다."]),
+            ("해바라기를 잊어줘", &["해바라기를 심었다."]),
+            ("고양이를 잊어줘", &["고양이를 키운다."]),
+            ("서랍 안 여권을 잊어줘", &["서랍 안 여권을 챙겼다."]),
+            ("line:{} 기억 지워줘", &["작약을 심었다."]),
+            ("line:{} 이제 잊어줘", &["모란을 심었다."]),
             ("휴가 계획을 지워 주세요", &["휴가 계획을 세웠다."]),
             ("line:{} 지워", &["민들레를 심었다."]),
             ("line:{} 삭제하세요", &["수선화를 심었다."]),
@@ -1197,11 +1227,14 @@ async fn forget_takes_a_korean_page_name_as_written_when_that_page_exists() {
     batch!(
         c,
         "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
-         VALUES ('나', '*', 'concept', '나', ''), ('나는', '*', 'concept', '나는', ''), ('회의', '*', 'concept', '회의', '')"
+         VALUES ('나', '*', 'concept', '나', ''), ('나는', '*', 'concept', '나는', ''), ('너는', '*', 'concept', '너는', ''), ('회의', '*', 'concept', '회의', '')"
     );
     for (n, (words, page, deletes)) in [
         ("page:나는 지워줘", "나", false),
-        ("page:나는을 지워줘", "나는", true),
+        ("page:나는 지워줘", "나는", true),
+        // Repeating it after the page is gone does not reach the shorter name.
+        ("page:나는 지워줘", "나", false),
+        ("page:너는을 지워줘", "너는", true),
         ("page:회의는 지워줘", "회의", true),
     ]
     .into_iter()
