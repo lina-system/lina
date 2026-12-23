@@ -3030,6 +3030,8 @@ struct HeldCover {
     own: Client,
     locker: Client,
     svc: TestServices,
+    /// Its folder, where the running turn has its home, is removed with it.
+    _eng: ScriptedEngine,
     turn: Turn,
     running: JoinHandle<()>,
     stop: Option<oneshot::Sender<()>>,
@@ -3107,6 +3109,7 @@ impl HeldCover {
             own,
             locker,
             svc,
+            _eng: eng,
             turn,
             running,
             stop: Some(stop),
@@ -3237,9 +3240,9 @@ impl EndedSearch {
     }
 
     /// Lets the loop go on, and gives the final state of the turn.
-    async fn end(self) -> String {
+    async fn end(&mut self) -> String {
         self.eng.touch("pause");
-        tokio::time::timeout(WAIT, self.running)
+        tokio::time::timeout(WAIT, &mut self.running)
             .await
             .expect("the turn ends once its loop goes on")
             .unwrap();
@@ -3261,19 +3264,18 @@ async fn let_one_read_the_mark(own: &Client, gate: &Client) {
 
 #[tokio::test]
 async fn a_search_that_a_forget_overtook_while_it_waited_hides_nothing_from_the_next() {
-    let t = EndedSearch::start("turn_search_again").await;
+    let mut t = EndedSearch::start("turn_search_again").await;
     assert_eq!(
         forget_line(&t.gate, t.gone, t.order).await.unwrap(),
         "forgotten"
     );
     t.gate.batch_execute("COMMIT").await.unwrap();
     unlock(&t.locker, EndedSearch::USAGE).await;
-    let (first, second) = (t.eng.path("tool-c1.json"), t.eng.path("tool-c2.json"));
     assert_eq!(t.end().await, "complete");
 
-    let first = fs::read_to_string(first).unwrap();
+    let first = fs::read_to_string(t.eng.path("tool-c1.json")).unwrap();
     assert!(first.contains(SCRUBBED), "{first}");
-    let second = fs::read_to_string(second).unwrap();
+    let second = fs::read_to_string(t.eng.path("tool-c2.json")).unwrap();
     assert!(
         second.contains(EndedSearch::LEFT),
         "the next search leaves out what was not forgotten: {second}"
@@ -3283,7 +3285,7 @@ async fn a_search_that_a_forget_overtook_while_it_waited_hides_nothing_from_the_
 
 #[tokio::test]
 async fn a_search_whose_second_check_fails_is_answered_and_the_turn_goes_on() {
-    let t = EndedSearch::start("turn_search_unverified").await;
+    let mut t = EndedSearch::start("turn_search_unverified").await;
     t.gate
         .batch_execute("ALTER TABLE memory.shared_forget_marks RENAME TO marks_away; COMMIT")
         .await
