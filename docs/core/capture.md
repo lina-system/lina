@@ -55,7 +55,7 @@ A source is one row of `capture.sources`. A new source of an existing kind needs
 
 ### One writer for each kind
 
-`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one.
+`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one. An id of digits alone is taken as a counter and is not checked.
 
 The mask covers passwords and credentials, card numbers, bank account numbers and national ID numbers (Korean resident and foreigner registration numbers, US social security numbers). Names and phone numbers stay. An account number is recognized by its label, a bank's name or the IBAN check digits. One that stands alone without any of them is not recognized.
 
@@ -169,7 +169,7 @@ This restates "The source contract" of the [design on #90](https://github.com/li
 | Forgetting | It starts in the domain that owns the original. Everything derived cites its originals, so it can be found and removed. |
 | Collection only | No step on the collection path sends, replies or marks anything read. |
 
-**Masking (required, not built).** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Names and phone numbers stay, so memory can still know people ([#2035](https://github.com/lina-system/lina/issues/2035)).
+**Masking.** It runs once, before the original is recorded, so every later step reads masked text. It covers passwords and credentials, and card, account and national ID numbers. Names and phone numbers stay, so memory can still know people ([#2035](https://github.com/lina-system/lina/issues/2035)).
 
 Masking covers text. Bytes of an imported photo or file are not text, so the writer does not mask them. A picture the owner attaches in a conversation follows [the rule of `talk`](talk.md#owner-input) and goes to the model as sent.
 
@@ -262,7 +262,7 @@ No other domain call to or from `capture` is allowed.
 | Reference | Capture originals have the shape above. `talk` and `channels` originals do not yet. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
-| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. Captured text also goes through `redact::captured`, which masks card, account and national ID numbers. Owner input and messages keep those numbers. Run activity has its own rules for card and account numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
+| Masking | `permissions::redact` masks credentials in the text of owner input and imported messages. Captured text goes through `redact::captured`, which also masks card, account and national ID numbers. Owner input and messages keep those numbers. Run activity has its own rules for card and account numbers (`core/src/goals/activity/privacy.rs`). Pictures and files that are not text are not masked. |
 | Coverage | Capture sources have [intervals](#coverage). For messengers, `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
