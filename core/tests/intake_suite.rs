@@ -1211,13 +1211,16 @@ async fn intake_work_plan_applies_kit_size_and_node_pin_to_runnable_work() {
 
     let node_fit = uuid::Uuid::new_v4();
     let node_other = uuid::Uuid::new_v4();
+    // By size and name the first choice, but its version gets no new work until it is upgraded.
+    let node_behind = uuid::Uuid::new_v4();
     store
         .shared(async |tx| {
             tx.execute(
                 "INSERT INTO public.nodes (node_id, name, keeper, token_sha256, seen_at, facts, tools)
                  VALUES ($1, 'slot-fit', 'alpha', 'tok-fit', now(), '{\"os\": \"linux\", \"slots\": 2}'::jsonb, '{\"codex\": {}}'::jsonb),
-                        ($2, 'slot-other', 'alpha', 'tok-other', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb, '{\"codex\": {}}'::jsonb)",
-                &[&node_fit, &node_other],
+                        ($2, 'slot-other', 'alpha', 'tok-other', now(), '{\"os\": \"linux\", \"slots\": 4}'::jsonb, '{\"codex\": {}}'::jsonb),
+                        ($3, 'slot-behind', 'alpha', 'tok-behind', now(), '{\"os\": \"linux\", \"slots\": 2, \"no_new_work\": true}'::jsonb, '{\"codex\": {}}'::jsonb)",
+                &[&node_fit, &node_other, &node_behind],
             )
             .await?;
             Ok(())

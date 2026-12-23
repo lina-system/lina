@@ -431,7 +431,7 @@ pub async fn machine_seen(
     tools: &[String],
     facts: &Facts,
 ) -> Result<(), StoreError> {
-    machine_report(tx, machine, tools, facts, true, false).await
+    machine_report(tx, machine, tools, facts, true, true, false).await
 }
 
 pub(crate) async fn machine_report(
@@ -440,10 +440,14 @@ pub(crate) async fn machine_report(
     tools: &[String],
     facts: &Facts,
     legacy: bool,
+    takes: bool,
     news: bool,
 ) -> Result<(), StoreError> {
     lock(tx).await?;
-    let facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    let mut facts = serde_json::to_value(facts).expect("facts are strings, numbers and booleans");
+    if !takes {
+        facts["no_new_work"] = json!(true);
+    }
     tx.execute(SEEN, &[&machine.0, &tools, &legacy]).await?;
     // A renewed machine can report identical facts, and so can one that gets no new work after an upgrade. Clients
     // still need a refresh.
@@ -1136,6 +1140,11 @@ pub(crate) async fn machines_with_contacts(
 /// Registry projection for matching authenticated offers with eligible tasks.
 pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
     FROM public.nodes WHERE removed_at IS NULL AND token_sha256 IS NOT NULL)";
+
+/// Whether the last poll of a node with `facts` had a version that gets new work (`window`).
+pub(crate) fn takes_new_work_sql(facts: &str) -> String {
+    format!("({facts}->'no_new_work' IS NULL)")
+}
 
 /// Registry projection for claiming or taking over a run for a specific node id (including unjoined test nodes).
 pub(crate) const REGISTRY_FACTS: &str = "(SELECT node_id, facts, os_only FROM public.nodes)";

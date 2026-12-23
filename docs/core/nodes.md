@@ -25,7 +25,7 @@ The planning agent sets the task's `needs`. Each skill can supply `needs` in its
 
 For `memory` (RAM) and `gpu_memory` (one GPU), the core takes the highest minimum in MiB across all sources. It combines all named `permissions`, requires each of `steady` and `fast_link` requested by any source, and rejects conflicting `os` or `gpu_vendor` (`nvidia`, `amd`, or `apple`) values. A batch GPU tool always requires `steady`. Use `steady` for work that takes hours and `fast_link` for large transfers. These are hard requirements. A short task without them can start on an unsteady machine with a slow link without waiting for a better one.
 
-If no joined node offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
+If no joined node that takes new work offers both the proven tool and a matching allocation, the run stays queued. The [item read](../../contracts/openapi/goals.yaml) sets `no_node` and the goal shows `no machine can take this run`. Recheck on each change. Once a node qualifies, the message clears even if its matching slot is busy.
 
 ### Join proposal and fixed limits
 
@@ -197,7 +197,7 @@ A node of the previous release finishes the runs and the check it has, and the c
 
 A started run resumes only on a node of the version it started on, not necessarily the same node. So a run that waits for a usage limit can still continue on a node of the previous release, but no longer once every node of that version is upgraded.
 
-A run with an approved write waits for the one node the approval names, so it starts after that node's upgrade.
+A new run that only such nodes fit shows `no_node`. A run with an approved write waits for the one node the approval names, so it starts after that node's upgrade.
 
 A refused node that is two or more releases behind is told to upgrade the node, a node ahead of the core to upgrade the core.
 

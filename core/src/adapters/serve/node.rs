@@ -1603,6 +1603,7 @@ async fn poll(
                 &poll.tools,
                 &poll.facts,
                 poll.live.is_none(),
+                limit.is_none(),
                 !reports.has_report(machine) || reports.changes(machine, limited),
             )
             .await?;
