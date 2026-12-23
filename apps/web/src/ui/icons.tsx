@@ -37,6 +37,7 @@ export const ChatIcon = () => <Icon><path d="M4 5h16v11h-8.5L7 20v-4H4z" /></Ico
 export const NoteIcon = () => <Icon><path d="M6 3.5h12v17H6zM9.5 3.5v17M12.5 8h3M12.5 11.5h3" /></Icon>;
 export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;
+export const WarningIcon = () => <Icon><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3M12 9v4M12 17h.01" /></Icon>;
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;
 export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;

@@ -14,6 +14,8 @@ The `나` tab and the owner's profile menu both offer the light or dark choice a
 
 Settings opens one page at a time in the main column. At both widths, Back before the title returns to the parent page. `알림` holds the push switch of this device. The push switch is always drawn. Where it cannot be turned on it is disabled, with the reason in one short line. On `모델` the goal and subagent rows allow an owner device to choose a model and effort, and one `저장` under them sends every change. The embedding row has no control. Usage shows totals and agent rows for three periods. Connections show only names and status. On `기록`, `한 단계 되돌리기` asks in its own row. `취소` or Escape leaves the settings as they are. On `고급` each assignment rule has `삭제`, every rule but the first has `위로`, and a new rule is added on the same page.
 
+The app supports a core of its own release, whatever build of it runs. With a core of an older release a banner under the head of every screen, in the full app and the work-only build, shows `코어 업데이트 필요`, and with a newer one `앱 업데이트 필요`. On a phone, a page that opens over a screen, such as an agent's page or the post composer, covers the banner until the page closes. A core whose version is not read yet or is no LINA version shows neither.
+
 ## Sub-features
 
 - `notifications` checks the switch in the profile menu.
@@ -21,6 +23,7 @@ Settings opens one page at a time in the main column. At both widths, Back befor
 - `models` checks the gateway, choices and read-only embedding name.
 - `thinking` checks that the runner keeps its model when thinking is set to none or maximum.
 - `usage` checks totals and the connections group.
+- `core-version` checks the notice that names which side to update.
 
 ## How to get to it (user POV)
 
@@ -34,6 +37,7 @@ Preconditions: disposable synthetic instance, full app.
 - **Scheme.** In the same menu choose `다크`, then `라이트`. Check the page's scheme after each.
 - **Models and usage.** Follow the profile's `설정` row. Open `모델`, `사용량` and `연결` in turn, using Back to return to `설정` between pages. Check the goal choices, read-only embedding name, totals and connections at both widths.
 - **Thinking.** Open `#/settings/runner/claude/effort`. Choose `없음`, then `최대`. Check each choice stays selected. Use Back before the title to return to the runner and check that it shows `model-a` and `최대`.
+- **Core version.** Add `&core=0.0.1-alpha.1.1` to the query and open `#/settings/advanced`: `코어 업데이트 필요` shows. With `&core=0.99.0`, `앱 업데이트 필요` shows. With a nightly of the app's own release, or `&core=unknown`, neither shows.
 
 ## Gotchas
 
