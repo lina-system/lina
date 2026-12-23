@@ -109,6 +109,7 @@ fn open(magpie: &Magpie) -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
     }
 }
 fn session(name: &str, magpie: &Magpie) -> (Handle, UnboundedReceiver<Report>, Duration) {

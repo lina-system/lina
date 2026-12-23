@@ -168,6 +168,11 @@ export interface BashExecutorOptions {
 	/** Mask captured output before previews or spill files expose it. */
 	sanitizeOutput?: (text: string) => string;
 	/**
+	 * The program stays for the session (a code kernel), so once it is started the host's command guard treats it as a
+	 * process a command left in the background rather than as a command that runs.
+	 */
+	resident?: boolean;
+	/**
 	 * Invoked when the native minimizer rewrote the command's output, giving
 	 * the caller a chance to persist the lossless original capture (typically
 	 * via the session's `ArtifactManager`). The returned spill id is spliced
@@ -1003,6 +1008,7 @@ export async function executeBash(command: string, options?: BashExecutorOptions
 				},
 			);
 			options?.onStart?.(() => executionShell.pids());
+			if (options?.resident) commandGuardLease?.release();
 			const onProcessObserved = options?.onProcessObserved;
 			if (onProcessObserved) {
 				const remaining = options.deadline?.remainingMs() ?? deadlineTimeoutMs;

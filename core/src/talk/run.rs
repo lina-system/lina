@@ -1701,6 +1701,7 @@ async fn launch(
             && !setup.final_record
             && !super::transfer_show::review(turn)
             && setup.background_ids.is_empty(),
+        code_kernel: None,
     };
     fs::create_dir_all(&setup.folder).map_err(|e| {
         eprintln!("lina-core: making {}: {e}", setup.folder.display());

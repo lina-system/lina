@@ -96,6 +96,7 @@ impl Fx {
             browser: None,
             request_ids: false,
             async_jobs: false,
+            code_kernel: None,
         };
         let (h, r) = kept::start(&self.store, self.sess.clone(), None, open, launch)
             .await

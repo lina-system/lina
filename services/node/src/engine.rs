@@ -11,7 +11,7 @@ use lina_core::goals::contract::handoff;
 use lina_core::goals::contract::progress;
 use lina_core::goals::contract::recovery::{Cause as Kind, classify};
 use lina_core::goals::contract::run_result::RunResult;
-use lina_core::wire::frame::{Call, CommandEnv, Open, Outcome, Verdict, When};
+use lina_core::wire::frame::{Call, CodeKernel, CommandEnv, Open, Outcome, Verdict, When};
 use lina_core::wire::pump::{Report as Frame, WORKER_PATH, runtime_env};
 use lina_core::wire::session::{End, Event};
 use lina_core::wire::worker::{Journal, Start, Worker};
@@ -43,6 +43,18 @@ fn verdict(server: Option<&str>) -> Verdict {
         Some(_) => Verdict::Block {
             reason: "This server is not in the worker package.".into(),
         },
+    }
+}
+
+/// The limits of a run's code kernels, for a slot of this much memory. A kernel gets half of it, so a cell that asks for
+/// too much fails on its own before the slot's limit ends the whole run. Processor time bounds a program that keeps
+/// running unseen; a cell's own time limit ends the usual long one (docs/core/engine.md#code-kernel). Bun does not start
+/// under a limit much below 512 MiB.
+fn code_kernel(slot_mib: u64) -> CodeKernel {
+    CodeKernel {
+        memory_mib: (slot_mib / 2).max(512),
+        cpu_seconds: 4 * 60 * 60,
+        detach_ms: 30_000,
     }
 }
 
@@ -192,6 +204,10 @@ impl Session {
             browser: None,
             request_ids: true,
             async_jobs: false,
+            code_kernel: dirs.container.map(|container| {
+                let reserved = given.reservation.map(|size| size.limit_mib);
+                code_kernel(reserved.unwrap_or(container.memory_mib))
+            }),
             models: config.models,
             model: config.model,
             effort: config.effort,
@@ -887,6 +903,12 @@ mod tests {
             (report.cause, report.limit_until, report.exit_code),
             (Cause::Exit, None, Some(1))
         );
+    }
+
+    #[test]
+    fn a_kernel_gets_half_of_its_slot_and_never_less_than_it_needs_to_start() {
+        let memory = |slot| code_kernel(slot).memory_mib;
+        assert_eq!((memory(8192), memory(4096), memory(512)), (4096, 2048, 512));
     }
 
     #[test]

@@ -8,6 +8,7 @@ export const ESSENTIAL_BUILTIN_TOOL_NAMES: Record<string, true> = {
 	read: true,
 	write: true,
 	bash: true,
+	kernel: true,
 	edit: true,
 	glob: true,
 	task: true,

@@ -517,6 +517,7 @@ function applyMCPEnvironment(result: { exaApiKeys: string[] }): void {
 // Types
 export interface CreateAgentSessionOptions {
 	onCommandStarted?: ToolSession["onCommandStarted"];
+	deliverBackground?: ToolSession["deliverBackground"];
 	/** Working directory for project-local discovery. Default: getProjectDir() */
 	cwd?: string;
 	/** Additional workspace directories beyond cwd (multi-root), absolute or cwd-relative. */
@@ -2237,6 +2238,7 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 		};
 		const toolSession: ToolSession = {
 			onCommandStarted: options.onCommandStarted,
+			deliverBackground: options.deliverBackground,
 			get cwd() {
 				return sessionManager.getCwd();
 			},

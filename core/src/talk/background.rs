@@ -1055,6 +1055,7 @@ async fn run_detached(
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
     };
     let Some(place) = acquire_or_cancel(&host_env.engines, cancel_rx).await else {
         return Err("cancelled".to_owned());

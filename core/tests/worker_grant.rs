@@ -79,6 +79,7 @@ fn open(write: Option<&Path>) -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
         write: write.map(|p| p.to_str().unwrap().to_owned()),
     }
 }

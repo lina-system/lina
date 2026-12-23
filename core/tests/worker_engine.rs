@@ -60,6 +60,7 @@ fn open() -> Open {
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
     }
 }
 

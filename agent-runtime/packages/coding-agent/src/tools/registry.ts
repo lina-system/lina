@@ -46,6 +46,7 @@ import { GlobTool } from "./glob";
 import { GrepTool } from "./grep";
 import { isSessionIrcEnabled } from "../irc/messaging";
 import { wrapToolWithMetaNotice } from "./output-meta";
+import { KernelTool } from "./kernel";
 import { ReadTool } from "./read";
 import { TodoTool } from "./todo";
 import { WriteTool } from "./write";
@@ -56,6 +57,7 @@ import {
 	cfgAsyncEnabled,
 	cfgGlobEnabled,
 	cfgGrepEnabled,
+	cfgKernelEnabled,
 	cfgLaunchEnabled,
 	cfgTodoEnabled,
 	cfgToolsCommands,
@@ -120,9 +122,28 @@ export interface FileChangeReport {
 	agent?: { agent: string; parent?: string };
 }
 
+/** The result of work a tool call left running, on its way to the model ({@link ToolSession.deliverBackground}). */
+export interface BackgroundDelivery {
+	id: string;
+	/** Results that reach the model together come in this order. */
+	order: number;
+	label: string;
+	status: "completed" | "failed";
+	text: string;
+	/** When the work ended, in ms since the epoch. */
+	observedAt: number;
+	/** The model got the result another way meanwhile. */
+	isStale(): boolean;
+}
+
 /** Session context for tool factories */
 export interface ToolSession {
 	onCommandStarted?: ((call: string, until: number | null) => void) | undefined;
+	/**
+	 * Hands the model a background result at the next tool boundary; settles once it has it, and rejects when the turn
+	 * ended first. Absent where the host has no such way.
+	 */
+	deliverBackground?: ((result: BackgroundDelivery) => Promise<void>) | undefined;
 	/** Current working directory */
 	cwd: string;
 	/** Cost gate of the session tree, forwarded to subagents. */
@@ -494,6 +515,7 @@ export type ToolFactory = (session: ToolSession) => Tool | null | Promise<Tool |
 export const BUILTIN_TOOLS: Record<BuiltinToolName, ToolFactory> = {
 	read: s => new ReadTool(s),
 	bash: s => new BashTool(s),
+	kernel: s => new KernelTool(s),
 	edit: s => new EditTool(s),
 	glob: s => new GlobTool(s, { rootPathAlias: true }),
 	grep: s => new GrepTool(s),
@@ -566,6 +588,7 @@ async function buildBuiltinToolPlan(
 	const isToolAllowed = (name: string) => {
 		if (name === "edit") return !editDisabled;
 		if (name === "bash") return editDisabled || cfgBashEnabled.get(session.settings);
+		if (name === "kernel") return cfgKernelEnabled.get(session.settings);
 		if (name === "todo")
 			return (!includeYield || session.prewalkArmed === true) && cfgTodoEnabled.get(session.settings);
 		if (name === "glob") return cfgGlobEnabled.get(session.settings);

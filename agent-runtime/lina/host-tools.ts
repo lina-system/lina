@@ -266,7 +266,7 @@ export function createSearchGate(verdicts: Replies<VerdictFrame>, searched: Map<
 // Shorter than the 30s tool_result handler timeout so unredacted results are suppressed instead of leaked.
 const MASK_WAIT_MS = 20_000,
 	SAVED_MAX_BYTES = 24 << 20;
-const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
+export const NOT_MASKED = "The result of this call is not shown: the core did not redact it.";
 const NOT_SAVED = "This output is not kept: the core did not redact it.\n";
 const NOT_WRITTEN = "This file is not written: the core did not redact its text.";
 const NOT_KEPT = "This value is not kept: the core did not redact it.";
@@ -591,8 +591,8 @@ function withStrings(value: unknown, next: () => string): unknown {
 const PAST_THE_LIMIT = pastTheLimit.trim(),
 	SCRATCH_ONLY = scratchOnly;
 
-export function limitedTimeout(asked: unknown, limit: number): number | undefined {
-	if (asked === undefined) return TOOL_TIMEOUTS.bash.default > limit ? limit : undefined;
+export function limitedTimeout(asked: unknown, limit: number, tool: "bash" | "kernel" = "bash"): number | undefined {
+	if (asked === undefined) return TOOL_TIMEOUTS[tool].default > limit ? limit : undefined;
 	return typeof asked === "number" && (asked === 0 || asked > limit) ? limit : undefined;
 }
 
@@ -600,12 +600,12 @@ export function createToolLimitExtension(limit: number, workerCommands = false, 
 	return pi => {
 		if (limit === 0) return;
 		pi.on("tool_call", (event, ctx) => {
-			if (event.toolName !== "bash") return undefined;
-			if (workerCommands && event.input.timeout === 0) {
+			if (event.toolName !== "bash" && event.toolName !== "kernel") return undefined;
+			if (event.toolName === "bash" && workerCommands && event.input.timeout === 0) {
 				if (ctx.agent.kind === "sub") parts?.declared(ctx.agent.id, event.toolCallId, limit);
 				else sendFrame({ type: "command_declared", call: event.toolCallId });
 			}
-			const timeout = limitedTimeout(event.input.timeout, limit);
+			const timeout = limitedTimeout(event.input.timeout, limit, event.toolName);
 			return timeout === undefined ? undefined : { input: { ...event.input, timeout } };
 		});
 		pi.on("tool_result", event => {

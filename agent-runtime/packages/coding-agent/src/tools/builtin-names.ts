@@ -3,6 +3,7 @@ import type { AgentTool } from "@lina-agent-runtime/agent-core";
 export const BUILTIN_TOOL_NAMES = [
 	"read",
 	"bash",
+	"kernel",
 	"edit",
 	"glob",
 	"grep",
@@ -26,6 +27,7 @@ export const BUILTIN_TOOL_HELP: Record<BuiltinToolName, BuiltinToolHelp> = {
 	edit: { summary: "Edit files in place", defaultState: "on" },
 	write: { summary: "Create or overwrite files", defaultState: "on" },
 	bash: { summary: "Execute shell commands", defaultState: "on" },
+	kernel: { summary: "Run code cells that keep their objects between calls", defaultState: "off" },
 	grep: { summary: "Search file contents by regex", defaultState: "on" },
 	glob: { summary: "Find files by glob pattern", defaultState: "on" },
 	task: { summary: "Launch subagents for parallel work", defaultState: "on" },

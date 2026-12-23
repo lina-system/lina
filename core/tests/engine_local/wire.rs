@@ -107,7 +107,7 @@ fn core_frame(kind: &str) -> ToEngine {
                 edit: Default::default(),
                 compaction: false,
                 worker_activity: false,
-                worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+                worker_commands: false, browser: None, request_ids: false, async_jobs: false, code_kernel: None,
             }),
         },
         "note" => ToEngine::Note {

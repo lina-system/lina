@@ -194,6 +194,7 @@ read -r closing || exit 0
         browser: None,
         request_ids: false,
         async_jobs: false,
+        code_kernel: None,
     };
     let mut worker =
         Worker::start(&root.join(file), &root, spec.clone(), Start::First("Check")).unwrap();
