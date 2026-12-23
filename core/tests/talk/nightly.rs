@@ -470,3 +470,102 @@ async fn nightly_validation_and_standing_lines() {
         assert_eq!(compiled(&db, &gone).await, "");
     }
 }
+
+#[tokio::test]
+async fn a_forget_during_promotion_withdraws_what_the_message_confirms() {
+    use lina_core::memory::forget::{self, Scope, TargetRef};
+
+    const RED: &str = "Juniper Vale's sailboat is red.";
+    let msgs = [(
+        "room-a",
+        "1",
+        "Heads up from Juniper Vale: the Elm Street bakery shuts its doors in May.",
+    )];
+    let items = rs! { item(&uid("room-a", "1"), "Juniper Vale", "2026-01-02", BAKERY) };
+    let (db, sp, _m, s, core) = seed_juniper("nightly_forget_race", &msgs, items).await;
+    extracted(&db).await;
+    say(
+        &core,
+        "Juniper Vale told me the Elm Street bakery closes in May and that her sailboat is red.",
+    )
+    .await;
+    let q = "SELECT uid FROM talk.messages WHERE agent_id = 'alpha' AND speaker = 'owner'";
+    let said: String = db_one(&db, q).await;
+
+    // The first night confirms one line by the message, and the second is about to confirm another on the same page.
+    pj(&s, K::Pro, json!({"confirm": [{"line": 1, "by": [2]}]}));
+    night(&db, &core).await;
+    assert_eq!(confirmed_by(&db, BAKERY).await, Some(said.clone()));
+    push(
+        &s,
+        K::Ext,
+        &json!({"who": "Juniper Vale", "when": "2026-01-03", "what": RED, "source_id": format!("msg:messages:{}", uid("room-b", "2"))})
+            .to_string(),
+    );
+    append(
+        &sp,
+        2,
+        in_room("room-b", "2", "Saw the boat at the marina, freshly painted."),
+    );
+    keep(&db, &sp);
+    pj(&s, K::Pro, json!({"confirm": [{"line": 2, "by": [3]}]}));
+
+    let (turn, order) = (uuid::Uuid::new_v4(), format!("Delete msg:{said} from memory."));
+    db_exec(
+        &db,
+        "WITH t AS (
+             INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             SELECT $1, agent_id, conversation_id, 'running', model, reasoning_effort
+             FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq LIMIT 1
+             RETURNING conversation_id
+         )
+         INSERT INTO talk.messages (uid, source, agent_id, conversation_id, role, speaker, grade, content, content_sha256, ts, turn_id)
+         SELECT 'alpha:forget-order', 'agent', 'alpha', conversation_id::text, 'user', 'owner', 'owner', $2, 'x', now(), $1 FROM t",
+        &[&turn, &order],
+    )
+    .await;
+    // Named to stop the promotion after it locked the page and before it checks the message.
+    let own = owner(&db).await;
+    own.batch_execute(
+        "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_advisory_xact_lock(1924); RETURN NEW; END $$;
+         CREATE TRIGGER d_hold BEFORE UPDATE OF confirmed_by ON memory.lines
+             FOR EACH ROW WHEN (NEW.confirmed_by IS NOT NULL) EXECUTE FUNCTION memory.hold();
+         SELECT pg_advisory_lock(1924);",
+    )
+    .await
+    .unwrap();
+    let (store, alpha) = (store(&db).await, AgentId::new("alpha"));
+    let refs = [TargetRef::Message(said)];
+    let forgotten = async {
+        held(&own).await;
+        let waits = until("the forget waits for the promotion", || async {
+            let q = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+            let waiting: i64 = own.query_one(q, &[]).await.unwrap().get(0);
+            (waiting >= 2).then_some(())
+        });
+        let forget = forget::run(&store, None, &alpha, turn, &refs, Scope::Item);
+        tokio::pin!(forget);
+        tokio::select! {
+            early = &mut forget => panic!("the forget did not wait for the promotion: {early:?}"),
+            () = waits => {}
+        }
+        own.batch_execute("SELECT pg_advisory_unlock(1924)")
+            .await
+            .unwrap();
+        forget.await
+    };
+    let (_, forgotten) = tokio::join!(night(&db, &core), forgotten);
+    forgotten.unwrap();
+    for text in [BAKERY, RED] {
+        let q = "SELECT e.kind FROM memory.line_events AS e JOIN memory.lines AS l USING (line_id)
+            WHERE l.text = $1 AND e.kind IN ('confirmed', 'unconfirmed') ORDER BY e.kind";
+        let kinds: Vec<String> = qrows(&db, q, &[&text])
+            .await
+            .iter()
+            .map(|r| r.get(0))
+            .collect();
+        assert_eq!(kinds, ["confirmed", "unconfirmed"], "{text}");
+        assert_eq!(confirmed_by(&db, text).await, None);
+    }
+}
