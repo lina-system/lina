@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
+use crate::support::Database;
 use crate::{
     api_get, api_json, close_todo, db_init, events_after, new_task, new_todo, open_goal, open_todo,
     owner, plan, start_gated, store,
@@ -614,6 +615,74 @@ async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itsel
     eq! { on_hold, [false, true] };
 }
 
+/// Writes on the goal what an accepted hand-over to beta does, and gives beta's conversation for it. Its questions stay
+/// with the agent that asked them.
+async fn hand_to_beta(db: &Database, s: &Store, goal: cg::GoalId) -> Uuid {
+    let opened = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES (gen_random_uuid(), 'beta', 'goal', 'You are a LINA agent.') RETURNING conversation_id";
+    let conversation: Uuid = sc! { s, "beta", |tx| Ok(tx.query_one(opened, &[]).await?.get(0)) };
+    let handed = "UPDATE goals.goals SET agent = 'beta', conversation_id = $2 WHERE goal_id = $1";
+    let writer = owner(db).await;
+    let moved = writer.execute(handed, &[&goal.0, &conversation]).await;
+    eq! { moved.unwrap(), 1 };
+    conversation
+}
+/// How many messages of beta's `conversation` say `words`.
+async fn told_beta(s: &Store, conversation: Uuid, words: &str) -> i64 {
+    let told =
+        "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND strpos(content, $2) > 0";
+    let place = conversation.to_string();
+    sc! { s, "beta", |tx| Ok(tx.query_one(told, &[&place, &words]).await?.get(0)) }
+}
+/// The wait of `todo` is over: the clock ends it once and tells beta once, and its next pass does nothing.
+async fn goes_ahead_once_with_beta(s: &Store, todo: TodoId, conversation: Uuid) {
+    let at = std::time::SystemTime::now();
+    ex! { s, "UPDATE goals.todos SET auto_at = $2 WHERE todo_id = $1", todo.0, at };
+    for (pass, turns) in [("first", 1), ("second", 0)] {
+        let went = cg::go_ahead(s, at.into()).await;
+        eq! { went.len(), turns, "turns of the {pass} pass after a hand-over" };
+        eq! { todo_row(s, todo).await, ("done".into(), Some("Oak".into()), Some("core".into())) };
+        eq! { told_beta(s, conversation, "Why you are woken: Nobody answered").await, 1 };
+    }
+}
+
+#[tokio::test]
+async fn a_question_whose_goal_changed_hands_goes_ahead_once_and_tells_the_new_agent() {
+    let db = db_init("wait_handed_over", &["alpha", "beta"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let todo = wood(&s, Some(goal), "Which wood?", None).await;
+    let conversation = hand_to_beta(&db, &s, goal).await;
+    goes_ahead_once_with_beta(&s, todo, conversation).await;
+}
+
+#[tokio::test]
+async fn a_card_opened_on_hold_and_lifted_after_a_hand_over_goes_ahead_once() {
+    let db = db_init("hold_lifted_over", &["alpha", "beta"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let other = open_goal(&s, "alpha", "Build the shelf", None).await;
+    let first = wood(&s, Some(other), "Which wood?", None).await;
+    sh! { &s, |tx| cg::went_ahead(tx, other, first, "Which wood?", "Oak").await };
+    eq! { set_hold(&s, first, true).await, cg::HoldSet::Changed(Some(other)) };
+    let options = OAK_OR_PINE.map(str::to_owned);
+    let asked = NewTodo {
+        why: "The cut waits on it.",
+        recommend: "Oak",
+        options: &options,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(Some(goal), None, "Which wood for the table?")
+    };
+    let opened = sh! { &s, |tx| cg::todo_same(tx, &AgentId::new("alpha"), first, asked).await };
+    let cg::Same::Opened(todo) = opened else {
+        panic!("{opened:?}")
+    };
+    let conversation = hand_to_beta(&db, &s, goal).await;
+    // It never went ahead, so lifting its hold starts the wait and tells nobody yet.
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(None) };
+    goes_ahead_once_with_beta(&s, todo, conversation).await;
+}
+
 #[tokio::test]
 async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
     let db = db_init("hold_handed_over", &["alpha", "beta"]);
@@ -621,18 +690,9 @@ async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
     let goal = open_goal(&s, "alpha", "Build the table", None).await;
     let todo = wood(&s, Some(goal), "Which wood?", None).await;
     sh! { &s, |tx| cg::went_ahead(tx, goal, todo, "Which wood?", "Oak").await };
-    // What an accepted hand-over writes on the goal. The question stays with the agent that asked it.
-    let opened = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-        VALUES (gen_random_uuid(), 'beta', 'goal', 'You are a LINA agent.') RETURNING conversation_id";
-    let conversation: Uuid = sc! { &s, "beta", |tx| Ok(tx.query_one(opened, &[]).await?.get(0)) };
-    let handed = "UPDATE goals.goals SET agent = 'beta', conversation_id = $2 WHERE goal_id = $1";
-    let writer = owner(&db).await;
-    let moved = writer.execute(handed, &[&goal.0, &conversation]).await;
-    eq! { moved.unwrap(), 1 };
+    let conversation = hand_to_beta(&db, &s, goal).await;
 
     let (core, _) = start_gated(&db, &magpie, "hold-handed-over");
-    let told =
-        "SELECT count(*) FROM talk.messages WHERE conversation_id = $1 AND strpos(content, $2) > 0";
     for (hold, words) in [
         (
             true,
@@ -647,9 +707,7 @@ async fn a_hold_set_or_lifted_after_a_hand_over_tells_the_goals_new_agent() {
         let (st, item) = post_hold(&core, todo.0, Some(OWNER_ADDRESS), body).await;
         eq! { st, 200, "{item}" };
         eq! { item["todo"]["on_hold"] == true, hold, "{item}" };
-        let place = conversation.to_string();
-        let turns: i64 =
-            sc! { &s, "beta", |tx| Ok(tx.query_one(told, &[&place, &words]).await?.get(0)) };
+        let turns = told_beta(&s, conversation, words).await;
         eq! { turns, 1, "the new agent's session was not told: {words}" };
     }
 }
