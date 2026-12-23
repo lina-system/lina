@@ -161,7 +161,7 @@ async fn wanted(tx: &Transaction<'_>) -> Result<(Vec<String>, Vec<String>), Stor
 
     // Add every unresolved notification released by the single outgoing dispatcher, using
     // `payload_for_released` so DND holding, summaries, digests, interruption levels, and badge
-    // counts flow through Web Push identically to other channels.
+    // counts are the same in Web Push as in every other delivery.
     let released_rows = tx.query(OUTGOING_RELEASED, &[]).await?;
     if !released_rows.is_empty() {
         let badge_count = outgoing::open_now_badge_count(tx).await?;
