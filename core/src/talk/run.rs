@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
 use chrono::NaiveDate;
-use futures_util::future::{BoxFuture, maybe_done};
+use futures_util::future::{BoxFuture, FutureExt as _};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -2417,14 +2417,6 @@ struct Conversing<'a, 's> {
     racy_held_tools: Vec<RacyHeldTool>,
 }
 
-/// When a wait of the loop ends the turn's calls: at the person's stop, or once a stopping engine's time is over.
-async fn calls_end(stop: impl Future<Output = ()>, course: Course) {
-    match course {
-        Course::Running => stop.await,
-        Course::Stopping(by) => tokio::time::sleep_until(by).await,
-    }
-}
-
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -2438,9 +2430,28 @@ fn line_is_user_message(line: &str) -> bool {
 }
 
 impl<'a> Conversing<'a, '_> {
-    async fn converse(&mut self, host: &Host<'_>, stop: impl Future<Output = ()> + Unpin) -> Ended {
-        // Stays ready once it is, so a stop during a wait of the loop is still there for the loop's next round.
-        let mut stop = maybe_done(stop);
+    /// Runs the turn's loop, and its tool calls beside it, so they go on whatever the loop waits for.
+    async fn converse(&mut self, host: &Host<'_>, stop: impl Future<Output = ()>) -> Ended {
+        let answers = Calls::new();
+        let stop = stop.shared();
+        let stopped = stop.clone();
+        let calls_end = async move {
+            stopped.await;
+            tokio::time::sleep(SETTLE).await;
+        };
+        let turn = self.listen(host, &answers, stop);
+        answers.during(calls_end, turn).await
+    }
+
+    async fn listen<'h>(
+        &mut self,
+        host: &'h Host<'h>,
+        answers: &Calls<'h, PendingAnswer>,
+        mut stop: impl Future<Output = ()> + Unpin,
+    ) -> Ended
+    where
+        'a: 'h,
+    {
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut bg_pushes = self.services.background.subscribe();
@@ -2448,7 +2459,6 @@ impl<'a> Conversing<'a, '_> {
             self.sent_background
                 .extend(self.setup.background_ids.iter().copied());
         }
-        let mut answers: Calls<'_, PendingAnswer> = Calls::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered { count, reopened }) => {
@@ -2470,21 +2480,17 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => {
-                    let in_flight = !answers.is_empty();
-                    let steers = self.steers(&host.tools, in_flight, &mut length);
-                    match answers.during(&mut stop, steers).await {
-                        Ok(Steered { count, reopened }) if count > 0 => {
-                            self.stream.end_drafts(DraftEnd::Steered);
-                            pending = if reopened { count } else { pending + count };
-                            let refused = matches!(length, Length::Refused { .. });
-                            if refused { length = Length::Idle; }
-                            if again.take().is_some() || refused { retries.tried = 0; }
-                        }
-                        Ok(_) => {}
-                        Err(failure) => return Ended::Failed(failure),
+                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
+                    Ok(Steered { count, reopened }) if count > 0 => {
+                        self.stream.end_drafts(DraftEnd::Steered);
+                        pending = if reopened { count } else { pending + count };
+                        let refused = matches!(length, Length::Refused { .. });
+                        if refused { length = Length::Idle; }
+                        if again.take().is_some() || refused { retries.tried = 0; }
                     }
-                }
+                    Ok(_) => {}
+                    Err(failure) => return Ended::Failed(failure),
+                },
                 Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
                     self.push_background().await;
                 }
@@ -2512,10 +2518,9 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((answer, waited)) = answers.next() => {
+                (answer, waited) = answers.next() => {
                     let answer = if waited {
-                        let again = check_again(self.services, self.turn, self.world_recheck(), answer);
-                        answers.during(calls_end(&mut stop, course), again).await
+                        check_again(self.services, self.turn, self.world_recheck(), answer).await
                     } else {
                         answer
                     };
@@ -2597,7 +2602,7 @@ impl<'a> Conversing<'a, '_> {
                         match gate {
                             Gate::Open(_) if self.stream.interrupted_report(&call, course) => {
                                 let text = "Skipped because the person interrupted the report.".to_owned();
-                                self.push_answer(&mut answers, &mut length, async move {
+                                self.push_answer(answers, &mut length, async move {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
@@ -2607,7 +2612,7 @@ impl<'a> Conversing<'a, '_> {
                                         .then(|| (host.tools.recall(), call.call.clone())),
                                 );
                                 self.push_revalidated_answer(
-                                    &mut answers,
+                                    answers,
                                     &mut length,
                                     host,
                                     call,
@@ -2617,7 +2622,7 @@ impl<'a> Conversing<'a, '_> {
                             }
                             Gate::Open(note) => {
                                 let hold_for_term = self.setup.term_slot_sent.is_some();
-                                self.push_answer(&mut answers, &mut length, async move {
+                                self.push_answer(answers, &mut length, async move {
                                     let (text, is_error) = host.tool_call(&call).await;
                                     // Hold after rule(end) or rule(correct) commits a scoped term
                                     // change so the continuation drops or replaces it without
@@ -2642,7 +2647,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text: reason, is_error: true, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
-                                    self.push_answer(&mut answers, &mut length, async move { answer });
+                                    self.push_answer(answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -2659,7 +2664,7 @@ impl<'a> Conversing<'a, '_> {
                         let hosted = host.tools.hosts(&ask.tool);
                         let gate = if ask.search && !self.setup.final_record && !self.setup.reset_reply { Gate::Open(None) } else { self.gate(&ask.tool, &ask.arguments, course) };
                         match gate {
-                            Gate::Open(note) => self.push_answer(&mut answers, &mut length, async move {
+                            Gate::Open(note) => self.push_answer(answers, &mut length, async move {
                                 let verdict = match refused {
                                     Some(reason) => frame::Verdict::Block { reason: reason.to_owned() },
                                     None if hosted => frame::Verdict::Allow,
@@ -2671,7 +2676,7 @@ impl<'a> Conversing<'a, '_> {
                             Gate::Shut { reason, ends } => {
                                 let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
-                                    self.push_answer(&mut answers, &mut length, async move { answer });
+                                    self.push_answer(answers, &mut length, async move { answer });
                                 }
                             }
                         }
@@ -2742,16 +2747,16 @@ impl<'a> Conversing<'a, '_> {
                                     racy_scrubbed = true;
                                 }
                             } else if !fresh {
-                                let scrub = scrub_racy_tool_result(
+                                if let Err(failure) = scrub_racy_tool_result(
                                     &self.services.store,
                                     self.turn,
                                     &uid,
                                     &entry_id,
                                     &call_id,
                                     self.setup.kind == Kind::App,
-                                );
-                                let calls_end = calls_end(&mut stop, course);
-                                if let Err(failure) = answers.during(calls_end, scrub).await {
+                                )
+                                .await
+                                {
                                     return Ended::Failed(failure);
                                 }
                                 if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE)
@@ -3086,7 +3091,7 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_answer(
         &self,
-        answers: &mut Calls<'a, PendingAnswer>,
+        answers: &Calls<'a, PendingAnswer>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
@@ -3115,7 +3120,7 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_revalidated_answer<'h>(
         &self,
-        answers: &mut Calls<'h, PendingAnswer>,
+        answers: &Calls<'h, PendingAnswer>,
         length: &mut Length<'a>,
         host: &'h Host<'h>,
         call: frame::Call,
