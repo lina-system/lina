@@ -193,7 +193,7 @@ async fn a_node_refused_a_namespace_reports_it_unless_its_checks_run_in_containe
     let (h, _gate) = gated("probe_refused", &["--lease", LEASE]).await;
     let state = h.dir("runtime");
     let runtime =
-        super::container_slot::fake_container_runtime(&state, &state, &h.dir("runtime.log"));
+        crate::container_slot::fake_container_runtime(&state, &state, &h.dir("runtime.log"));
     let container = [
         "--container-image",
         "lina-slot:test",
