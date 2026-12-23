@@ -1237,10 +1237,11 @@ const drivers = {
       check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the same four tabs reach the nodes list through settings", async () => {
+    await step("the destinations reach the nodes list through settings", async () => {
       await openApp(page, "#/talk");
       const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", "nav-settings"]), "unexpected tabs " + order);
+      const rail = page.viewportSize().width >= 900 ? ["chat-search", "nav-preferences"] : [];
+      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
