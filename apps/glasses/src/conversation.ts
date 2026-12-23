@@ -31,6 +31,11 @@ function askedText({ approval, question, answer }: NonNullable<ThreadLine["asked
   return label ? `${question}\n${label}` : question;
 }
 
+/** The items the history shows as cards: those the agent's side points at, and those the person's side answered. */
+export function cardIds(history: AgentTalkHistory): string[] {
+  return [...new Set(history.messages.flatMap((m) => m.answers ?? (m.role !== "user" && m.ref?.kind === "item" ? m.ref.id : [])))];
+}
+
 export function conversationOf(history: AgentTalkHistory, items: readonly Item[]): Conversation {
   const byId = new Map(items.map((item) => [item.id, item]));
   const lines: Line[] = [];
@@ -40,7 +45,7 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     if (line.state === "streaming") continue;
     const said = line.text.trim();
     // The person's side also holds the card of an answer whose question this page of the history does not list.
-    if (line.mine && (said || line.ref === undefined || line.toGoal)) {
+    if (line.mine && (said || line.attached || line.ref === undefined || line.toGoal)) {
       lines.push({ mine: true, text: said });
       continue;
     }

@@ -1,6 +1,9 @@
+import { OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { describe, expect, test } from "vitest";
-import type { AgentTalkHistory, ChangeMessage, Items } from "../../client/src/api/client";
+import type { AgentTalkHistory, ChangeMessage, Item, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
+import { approvalOf } from "../../web/src/fixtures/approvals";
+import { makeTodo } from "../../web/src/test/helpers";
 import { coreSource } from "./core";
 import { Lens, type LensBridge } from "./lens";
 
@@ -31,13 +34,14 @@ function core(items: ReadResult<Items>[], histories: ReadResult<AgentTalkHistory
 
 function glasses(source: Source) {
   const drawn: string[] = [];
+  let touch: (event: unknown) => void = () => {};
   const bridge: LensBridge = {
     createStartUpPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), 0),
     rebuildPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), true),
-    onEvenHubEvent: () => () => {},
+    onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
   };
   const lens = new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 });
-  return { lens, drawn };
+  return { lens, drawn, touch: (event: unknown) => touch(event) };
 }
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -176,22 +180,89 @@ describe("a press on an option", () => {
   });
 });
 
-describe("an answer whose acknowledgement is lost (lina#1683)", () => {
-  type Core = { answer: string | null; reachable: boolean; refuse?: { status: number; detail: string } };
+describe("a card whose item the core no longer lists (lina#1683)", () => {
+  type Message = AgentTalkHistory["messages"][number];
+  const RULE = "world/other-writable permissions";
+  const said = (id: string, content: string): Message => ({ id, role: "assistant", content, timestamp: 1 });
+  const card = (id: string, label?: string): Message => ({ ...said(`card-${id}`, ""), ref: { kind: "item", id }, ...(label ? { kind_label: label } : {}) });
+  const wordsOf = (text: string) => ({ ...approvalOf("family-mail"), words: { ...approvalOf("family-mail").words, text } });
+  const entry = (id: string, text: string, state: "open" | "unanswered" | "answered", answer: string | null): Message => ({
+    ...said(id, RULE), role: "approval", words: wordsOf(text).words,
+    question: { options: ["approve", "reject"], recommend: null, state, answer, answered_by: answer === null ? null : "person", answered_at: answer === null ? null : 1 },
+  });
+  const approval = (id: string, text: string, state: "waiting" | "done", answer: string | null = null) =>
+    makeTodo({ id, title: RULE, state, on_person: state === "waiting", todo: { approval: wordsOf(text), options: ["approve", "reject"], answer } });
 
-  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. */
+  /** A core as it serves items: the list leaves out the ended ones, and each is still read by its id. */
+  async function open(items: Item[], messages: Message[]) {
+    const streams: ChangeHandlers[] = [], reads: string[] = [];
+    const source = {
+      read: async (name: string, id?: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        if (name === "agents") return data(AGENTS);
+        if (name === "items") return data({ items: items.filter((item) => item.state !== "done") });
+        reads.push(id!);
+        const item = items.find((each) => each.id === id);
+        return item ? data(item) : { kind: "missing", at: 0 };
+      },
+      agentTalkHistory: async () => data({ ...HISTORY, messages }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }),
+    } as unknown as Source;
+    const view = glasses(source);
+    view.lens.start();
+    await settle();
+    return { ...view, streams, reads };
+  }
+
+  test("a withdrawn approval keeps its own words and place while a later one of its rule waits", async () => {
+    const { drawn, touch } = await open(
+      [approval("a", "Open folder A", "done"), approval("b", "Open folder B", "waiting")],
+      [card("a"), entry("c1", "Open folder A", "unanswered", null), said("m1", "First."), card("b"), entry("c2", "Open folder B", "open", null), said("m2", "Second.")],
+    );
+    touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe("Open folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
+  });
+
+  test("an answered approval keeps its kind label", async () => {
+    const { drawn } = await open([approval("a", "Open folder A", "done", "approve")], [card("a", "Do it"), entry("c1", "Open folder A", "answered", "approve")]);
+    expect(drawn.at(-1)).toBe("Do it\nOpen folder A\n승인");
+  });
+
+  test("is read once, and again when the stream names it; one the core does not know blocks nothing", async () => {
+    const day = (answer: string) => makeTodo({ id: "day", title: "Which day?", state: "done", on_person: false, todo: { options: ["Monday", "Friday"], answer } });
+    const items: Item[] = [day("Monday")];
+    const { drawn, streams, reads } = await open(items, [card("day"), card("gone"), said("m1", "Noted.")]);
+    expect(drawn.at(-1)).toBe("Which day?\nMonday\n\nNoted.");
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(reads).toEqual(["day", "gone"]);
+    items[0] = day("Friday");
+    streams[0].message({ cursor: "c2", events: [{ source: "goals", kind: "todo", id: "day", at: null }] });
+    await settle();
+    expect(drawn.at(-1)).toBe("Which day?\nFriday\n\nNoted.");
+    expect(reads).toEqual(["day", "gone", "day"]);
+  });
+});
+
+describe("an answer whose acknowledgement is lost (lina#1683)", () => {
+  type Core = { answer: string | null; reachable: boolean; held?: Promise<void> };
+
+  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. As the real one, it lists no ended item and still reads it by its id. */
   function lossy(write: (core: Core, option: string) => unknown) {
-    const core: Core = { answer: null, reachable: true }, sent: string[] = [];
+    const core: Core = { answer: null, reachable: true }, sent: string[] = [], streams: ChangeHandlers[] = [];
     const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { options: ["화요일", "목요일"], answer: core.answer } });
     const source = {
       read: async (name: string) => {
         if (name === "settings") return { kind: "unchanged", at: 0 };
         if (name === "agents") return data(AGENTS);
-        return core.reachable ? data({ items: [item()] }) : failed;
+        await core.held;
+        if (!core.reachable) return failed;
+        return data(name === "item" ? item() : { items: core.answer === null ? [item()] : [] });
       },
       agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] }),
       answer: async (_id: string, body: { option: string }) => (sent.push(body.option), write(core, body.option)),
-      changes: () => ({ close() {} }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
     } as unknown as Source;
     let touch: (event: unknown) => void = () => {};
     const drawn: string[] = [];
@@ -205,7 +276,7 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
       touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: index } });
       await settle();
     };
-    return { core, sent, drawn, press };
+    return { core, sent, drawn, press, streams };
   }
   const LOST = { ok: false, status: 0, detail: null };
 
