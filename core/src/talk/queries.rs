@@ -164,8 +164,10 @@ const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\
       AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
     ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
 
+const DATABASE_NOW: &str = "SELECT clock_timestamp()";
+
 const STANDS_ALONE: &str =
-    "SELECT greatest(coalesce(m.ts, m.observed_at), (SELECT max(e.finished_at)
+    "SELECT greatest(coalesce((m.native ->> 'received_at')::timestamptz, m.ts, m.observed_at), (SELECT max(e.finished_at)
         FROM talk.queued_edits e
         WHERE e.agent_id = m.agent_id AND e.message_uid = m.uid AND e.state = 'saved'))
     FROM talk.messages m
@@ -524,8 +526,13 @@ pub(crate) async fn rule_source_message(
         .map(|r| (r.get(0), r.get(1), r.get(2))))
 }
 
-/// When the person last wrote message `uid`, a saved edit included. `None` when it answers a message or an item, or
-/// tries an earlier message again: its words alone do not say what they are about.
+/// The database's clock, which stamps every stored time.
+pub(crate) async fn database_now(tx: &Transaction<'_>) -> Result<SystemTime, StoreError> {
+    Ok(tx.query_one(DATABASE_NOW, &[]).await?.get(0))
+}
+
+/// When the core received message `uid`, or its last saved edit. `None` when it answers a message or an item, or tries
+/// an earlier message again: its words alone do not say what they are about.
 pub(crate) async fn stands_alone_since(
     tx: &Transaction<'_>,
     uid: &str,

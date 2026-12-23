@@ -47,7 +47,7 @@ const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
     FROM public.settings ORDER BY rev DESC LIMIT $1";
 
 const CHANGED_SINCE: &str = "SELECT EXISTS (SELECT 1 FROM public.settings
-    WHERE at > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))";
+    WHERE coalesce((by ->> 'ordered_at')::timestamptz, at) > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))";
 
 pub struct SettingsRevision {
     pub rev: i32,
@@ -483,7 +483,8 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .collect())
 }
 
-/// Whether a revision after `since` changed the setting at `path`. It waits for a write in progress, and no other
+/// Whether a revision after `since` changed the setting at `path`. A revision that carries out an order from chat counts
+/// from when the person gave it (`by.ordered_at`), so a correction sent before it was carried out is newer. It waits for a write in progress, and no other
 /// write lands before this transaction ends.
 pub(crate) async fn changed_since(
     tx: &Transaction<'_>,

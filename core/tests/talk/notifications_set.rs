@@ -215,9 +215,11 @@ async fn an_order_changes_the_switch_once_for_every_client_and_survives_a_restar
     );
     assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
     assert_eq!(
-        db_one::<Value>(&db, "SELECT by FROM public.settings").await,
+        db_one::<Value>(&db, "SELECT by - 'ordered_at' FROM public.settings").await,
         json!({"kind": "app", "principal": "owner", "device": "alpha"})
     );
+    let ordered = "SELECT (by ->> 'ordered_at')::timestamptz < at FROM public.settings";
+    assert!(db_one::<bool>(&db, ordered).await);
 
     say_from(&core, owner, typed("알림 꺼줘.")).await;
     assert_eq!(
@@ -540,4 +542,192 @@ async fn an_order_does_not_undo_a_change_made_after_it() {
         json!({"enabled": false, "changed": true})
     );
     assert_eq!(switch(&db, &core).await, (json!(false), 5, 5));
+}
+
+#[tokio::test]
+async fn an_order_that_waits_for_a_routine_does_not_undo_a_change_made_meanwhile() {
+    let name = "notifications_waiting";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    replies.extend(calls_it("late", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    let change = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some("Say hello."),
+        ..Default::default()
+    };
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let agent = AgentId::new("alpha");
+    let routine = cron::set(&store(&db).await, &agent, "yearly", change, now)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = client()
+        .post(format!(
+            "{}/agents/alpha/automations/{}/run",
+            api(&core),
+            routine.0
+        ))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run.status(), 200);
+    until_requests(&m, 1).await;
+
+    let order = send_from(&core, Some(OWNER_ADDRESS), typed(OFF)).await;
+    switch_in_app(&core, false).await;
+    switch_in_app(&core, true).await;
+    let stored = db_cnt(&db, "talk.messages WHERE speaker = 'owner'").await;
+    assert_eq!(stored, 0, "the order still waits in memory");
+    release.send(()).unwrap();
+    done(&frames(&whole(order).await));
+
+    let answer = told(&m, "late");
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(switch(&db, &core).await, (json!(true), 2, 2));
+}
+
+/// Each correction arrives before the order it corrects is carried out, so it is older than that write.
+#[tokio::test]
+async fn the_last_of_several_waiting_orders_wins() {
+    let name = "notifications_corrected";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    let orders = [
+        ("first", OFF, false),
+        ("corrected", "Turn notifications on", true),
+        ("corrected_again", OFF, false),
+    ];
+    for (id, _, enabled) in orders {
+        replies.extend(calls_it(id, enabled));
+    }
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    let mut running = send_from(&core, Some(OWNER_ADDRESS), typed("How was your day?")).await;
+    let mut body = String::new();
+    read(&mut running, &mut body, Some("event: assistant.delta")).await;
+
+    let mut waiting = Vec::new();
+    for (_, words, _) in orders {
+        let mut order = send_from(&core, Some(OWNER_ADDRESS), typed_after(words)).await;
+        let mut body = String::new();
+        read(&mut order, &mut body, Some("event: talk.started")).await;
+        waiting.push((order, body));
+    }
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+    release.send(()).unwrap();
+    for (mut order, mut body) in waiting {
+        read(&mut order, &mut body, None).await;
+        done(&frames(&body));
+    }
+
+    for (id, _, enabled) in orders {
+        assert_eq!(
+            told(&m, id),
+            json!({"enabled": enabled, "changed": true}),
+            "{id}"
+        );
+    }
+    assert_eq!(switch(&db, &core).await, (json!(false), 3, 3));
+
+    let contract: Value =
+        serde_norway::from_str(include_str!("../../../contracts/openapi/platform.yaml")).unwrap();
+    let by = jsonschema::draft7::new(&contract["components"]["schemas"]["By"]).unwrap();
+    let history = get_json(&core, "/settings/history").await;
+    for line in arr(&history["revisions"]) {
+        by.validate(&line["by"]).unwrap();
+        assert!(line["by"]["ordered_at"].is_string(), "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_reply_changes_nothing_when_the_message_it_answers_is_not_found() {
+    let name = "notifications_lost_reply";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let mut replies = vec![says("Here is the 10:00 report.")];
+    replies.extend(calls_it("unknown", false));
+    replies.extend(calls_it("forgotten", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    say_from(&core, Some(OWNER_ADDRESS), typed("Send me the report.")).await;
+    let report: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE role = 'assistant' ORDER BY message_id DESC LIMIT 1",
+    )
+    .await;
+
+    let unknown = format!("agent:alpha:{}", uuid::Uuid::new_v4().simple());
+    let mut taken = Vec::new();
+    for (id, target) in [("unknown", unknown), ("forgotten", report.clone())] {
+        if id == "forgotten" {
+            let forget = "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1";
+            assert_eq!(db_exec(&db, forget, &[&report]).await, 1);
+        }
+        let mut reply = typed(OFF);
+        reply["reply_to"] = json!(target);
+        say_from(&core, Some(OWNER_ADDRESS), reply).await;
+        if !told(&m, id)["error"].is_string() {
+            taken.push(id);
+        }
+    }
+    assert!(taken.is_empty(), "taken as orders: {taken:?}");
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+    let history = get_json(&core, "/agents/alpha/talk").await;
+    let shown = arr(&history["messages"]);
+    assert!(shown.iter().any(|m| m["role"] == "user"), "{history}");
+    assert!(
+        shown.iter().all(|m| m.get("reply_to").is_none()),
+        "{history}"
+    );
+}
+
+/// `goal_open` holds the events' lock when it writes to the person's message, and the calls of one turn run at once.
+#[tokio::test]
+async fn an_order_and_a_goal_opened_beside_it_do_not_block_each_other() {
+    let name = "notifications_beside_goal";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let [find, ..] = calls_it("order", false);
+    let order = (
+        "order".into(),
+        "notifications_set".into(),
+        json!({"enabled": false}),
+    );
+    let m = scripted_turns(vec![
+        find,
+        Reply::GatedCalls(vec![order], gate),
+        says("Noted."),
+    ]);
+    let core = owned(&db, &m, &dir);
+    let turn = send_from(&core, Some(OWNER_ADDRESS), typed(OFF)).await;
+    until_requests(&m, 2).await;
+
+    let goal = owner(&db).await;
+    goal.batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
+        .await
+        .unwrap();
+    release.send(()).unwrap();
+    held(&goal).await;
+    goal.batch_execute(
+        "UPDATE talk.messages SET native = native || '{\"opened\": []}' WHERE speaker = 'owner'; COMMIT",
+    )
+    .await
+    .expect("the order does not hold the message while it waits");
+
+    done(&frames(&whole(turn).await));
+    assert_eq!(
+        told(&m, "order"),
+        json!({"enabled": false, "changed": true})
+    );
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
 }

@@ -1,6 +1,7 @@
 //! notifications_set: turns every notification on or off when the person's newest message orders exactly that
 //! (lina#1588). The model only asks for the change: the core reads the order from the stored words.
 
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization as _;
@@ -9,9 +10,9 @@ use super::{Ctx, Needs, Step, ToolErr, Tools, err, parse_args};
 use crate::outgoing::{self, OutgoingError};
 use crate::store::Transaction;
 
-const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
+const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices as a new message and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
 
-const OUTDATED: &str = "Nothing was changed. The switch was changed after the person wrote this order, and the newer change stands. If they still want the other setting, they can say so again.";
+const OUTDATED: &str = "Nothing was changed. The switch was changed after this order arrived, and that change stands. If they still want the other setting, they can say so again.";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -84,6 +85,8 @@ fn korean(words: &str) -> Option<bool> {
 
 async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, ToolErr> {
     let refused = || ToolErr::from(err(REFUSED));
+    // Before the message's row, as goal_open takes them: the calls of one turn run at once.
+    tx.execute(crate::events::LOCK, &[]).await?;
     // The newest message, not the one that opened the turn: a later one may have joined it.
     let (uid, ..) = crate::talk::queries::rule_source_message(tx, ctx.turn)
         .await?
@@ -101,8 +104,12 @@ async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, To
         !outdated || outgoing::read_notifications_enabled(tx).await? == enabled,
         OUTDATED
     );
-    let by =
-        json!({"kind": "app", "principal": crate::day::OWNER_PERSON, "device": ctx.agent.as_str()});
+    let by = json!({
+        "kind": "app",
+        "principal": crate::day::OWNER_PERSON,
+        "device": ctx.agent.as_str(),
+        "ordered_at": DateTime::<Utc>::from(written).to_rfc3339(),
+    });
     match outgoing::write_notifications_enabled(tx, enabled, &by, outgoing::now_utc()).await {
         Ok(changed) => Ok(json!({"enabled": enabled, "changed": changed})),
         Err(OutgoingError::Store(e)) => Err(e.into()),

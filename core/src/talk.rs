@@ -1198,16 +1198,17 @@ pub(crate) async fn admit_with(
             if let Some(earlier) = retried {
                 native.get_or_insert_with(|| json!({}))["retry_of"] = json!(earlier);
             }
-            if let Some(replied) = reply_to
-                && tx
+            if let Some(replied) = reply_to {
+                let found = tx
                     .query_opt(
                         REPLIED,
                         &[&agent.as_str(), &conversation.to_string(), &replied],
                     )
                     .await?
-                    .is_some()
-            {
-                native.get_or_insert_with(|| json!({}))["reply_to"] = json!(replied);
+                    .is_some();
+                // Null when its target is forgotten or not in this conversation: it is still a reply.
+                native.get_or_insert_with(|| json!({}))["reply_to"] =
+                    json!(found.then_some(replied));
             }
             if target.clarification
                 && let Some(item) = target.item

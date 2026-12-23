@@ -325,6 +325,8 @@ async fn said(
     }
     // Before the input is taken, so the turn hears a stop sent once its request began.
     let stops = app.stops.subscribe();
+    // Before anything the message can wait for: intake, the queue's lock, a running turn.
+    let received_at = app.shared(talk::queries::database_now).await?;
 
     enum FastPath {
         Duplicate(Uuid),
@@ -403,6 +405,7 @@ async fn said(
             let (mut input, pin) = Input::take(client, request.parts, &scope, &app.large_files)
                 .await
                 .map_err(refusal)?;
+            input.received_at = Some(received_at);
             if let Some(selection) = request.goal_source {
                 input.source = Some(selection.pin(app, &agent).await?);
             }
