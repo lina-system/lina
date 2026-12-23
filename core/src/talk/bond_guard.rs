@@ -20,7 +20,8 @@ use crate::store::{AgentId, Store};
 use crate::world::bonds::{self, OWNER_PERSON_ID};
 use crate::world::context::{self, Clock};
 
-/// Snapshot of held and already-admitted inner lines supplied by `#567` once wired.
+/// Held and already-admitted lines of the inner layer, supplied by `#567` once wired. `held` is only what the inner
+/// text of the request carries; held lines rendered outside it come with the attempt ([`TurnContext::held_lines`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InnerLines {
     pub held: Vec<String>,
@@ -50,7 +51,7 @@ impl InnerStateReader for EmptyInner {
     }
 }
 
-/// Pre-send guard checking eligible social replies at `Point::BondReply`.
+/// Pre-send guard checking replies to the person at `Point::BondReply`.
 pub struct BondReplyBoundary {
     store: Store,
     gateway: Arc<Magpie>,
@@ -76,12 +77,12 @@ impl BondReplyBoundary {
 
 impl Boundary for BondReplyBoundary {
     fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
-        // Check only eligible social requests (matching `world::context::request_kind`), even when
-        // no mood holds, so protected work turns are never blocked and unprovoked upset replies on
-        // social turns are still caught by `bond_reply`. An unheld attempt gets no private feeling
+        // Check only social replies and extra turns (`world::context::reply_is_checked`), even when
+        // no mood holds, so protected work turns are never blocked and unprovoked upset replies
+        // are still caught by `bond_reply`. An unheld attempt gets no private feeling
         // (`FeelingScope::Unchecked`), so a failed read here streams a reply without any.
         Box::pin(async move {
-            turn.eligible_social
+            turn.checked
                 && self
                     .store
                     .scoped(&turn.agent, async |tx| context::feeling_is_live(tx).await)
@@ -123,10 +124,14 @@ impl Boundary for BondReplyBoundary {
                     None => serde_json::Value::Null,
                 }
             };
+            let mut held = turn.held_lines.clone();
+            if turn.eligible_social {
+                held.extend(inner.held);
+            }
             let facts = json!({
                 "reply": draft.joined(),
                 "mood": mood_json,
-                "inner": inner.held,
+                "inner": held,
                 "admitted": inner.admitted,
             });
             let Ok(case) = Case::fixed(Point::BondReply, facts) else {
