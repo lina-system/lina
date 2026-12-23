@@ -291,23 +291,6 @@ aside {
 [data-do='profile'] {
   position: relative;
 }
-.quiet-mark {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 18px;
-  height: 18px;
-  margin-left: auto;
-  border-radius: 50%;
-  background: var(--accent-fill);
-  color: var(--on-accent);
-}
-[data-do='profile'] .quiet-mark .icon {
-  width: 12px;
-  height: 12px;
-  stroke-width: 2;
-}
 @media (max-width: 900px) {
   #profile-menu::backdrop {
     background: var(--scrim);
@@ -445,9 +428,6 @@ button:is(.set-row, .node-row):hover {
 }
 .set-form.lines {
   grid-template-columns: minmax(0, 1.65fr) minmax(112px, 1fr);
-}
-.set-form.hours {
-  grid-template-columns: 1fr 1fr auto;
 }
 .set-form label {
   display: grid;

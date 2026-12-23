@@ -455,12 +455,6 @@
   background: var(--accent-fill);
   color: var(--on-accent);
 }
-#goal-board .g-mini .quiet-mark {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
-  box-shadow: 0 0 0 2px var(--bg-2);
-}
 .g-detail.g-peek {
   z-index: 1;
 }
