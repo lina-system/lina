@@ -85,7 +85,8 @@ test("a pending request and a change of screen leave the original conversation i
   const source = await photo.evaluate((img: HTMLImageElement) => img.src);
   const turns = page.locator(".agent-talk-turns");
   await settledAnimations(page);
-  await turns.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 700; });
+  // Read up to a to-do's card, cut by the top edge: a phone words that row in its own way.
+  await turns.evaluate((el) => { el.scrollTop += el.querySelector('li:has([data-item="c-todo"])')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 10; });
   await expect(page.getByTestId("talk-jump")).toBeVisible();
   const position = (region = turns) => region.evaluate((el) => {
     const edge = el.getBoundingClientRect().top;
@@ -94,7 +95,7 @@ test("a pending request and a change of screen leave the original conversation i
   });
   const before = await position();
   expect(before.key).toBeTruthy();
-  expect(before.title).toBeTruthy();
+  expect(before.title).toBe("세탁소 옷 찾기");
   await agent("Quenna").click();
   await expect(page.getByTestId("agent-talk-name")).toHaveText("Quenna");
   await expect(field).toHaveValue("");
