@@ -147,7 +147,7 @@ describe("a press on an option", () => {
     expect(answers.map((answer) => answer.id)).toEqual(["q1"]);
   });
 
-  test("a late refusal of a question no longer open draws nothing over the next one", async () => {
+  test.each([[409, "not_open"], [403, "not_owner_device"]])("a late refusal (%i) of a question no longer open draws nothing over the next one", async (status, detail) => {
     const { lens, drawn, answers, streams, press, next } = asked();
     lens.start();
     await settle();
@@ -158,7 +158,7 @@ describe("a press on an option", () => {
     streams[0].message(batch("c1"));
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
-    answers[0].settle({ ok: false, status: 409, detail: "not_open" });
+    answers[0].settle({ ok: false, status, detail });
     await settle();
     expect(drawn.at(-1)).toBe("다음 질문");
   });
@@ -355,8 +355,8 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     expect(sent).toEqual(["화요일"]);
   });
 
-  test("while the core cannot be read, a press reads before it writes, and an answer from the phone stands", async () => {
-    const { core, sent, drawn, press } = lossy((held) => ((held.reachable = false), LOST));
+  test.each([0, 409, 500])("while the core cannot be read after a reply of %i, a press reads before it writes, and an answer from the phone stands", async (status) => {
+    const { core, sent, drawn, press } = lossy((held) => ((held.reachable = false), { ok: false, status, detail: null }));
     await settle();
     await press(0);
     await press(0);
@@ -367,6 +367,19 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     await press(0);
     expect(sent).toEqual(["화요일"]);
     expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("a reply that comes after a press gave it up asks for a new read before another answer", async () => {
+    let reply: (result: unknown) => void = () => {};
+    const { core, sent, press } = lossy(() => new Promise((resolve) => (reply = resolve)));
+    await settle();
+    await press(0);
+    await press(0);
+    core.reachable = false;
+    reply(LOST);
+    await settle();
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
   });
 
   test("a recorded approval whose connection was not saved says so until the person reads on", async () => {
