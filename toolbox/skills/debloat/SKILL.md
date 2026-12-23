@@ -1,7 +1,7 @@
 ---
 name: debloat
 description: "Cut an artifact that has accreted into bloat, prose or code, to its load-bearing density, meaning and behavior preserved. In prose: padding, over-qualification, fused sentences, walls of enumeration, adjacent restatement. In code, behind green tests: comments that restate the code, commented-out code, vague TODOs, dead code, debug leftovers, guards on guaranteed values, pass-through wrappers, single-use helpers, and nesting a guard clause flattens. Use when the person names an artifact, section, file list, or diff that is correct and current but verbose, patched-over, or slop-filled and wants it tight without a full rewrite; when they ask to clean up, deslop, or remove AI slop from code or recent changes; or when a pipeline the person invoked passes that scope on. Acts only inside that scope."
-session-note: "Shorten bloated prose or code without changing its meaning. (군더더기 줄이기, 간결하게)"
+session-note: "Before cutting down a long, repetitive text or code: keep its meaning. (군더더기 줄이기, 간결하게)"
 ---
 Cut a bloated artifact, prose or code, to its load-bearing minimum: same meaning, same behavior, less text.
 
