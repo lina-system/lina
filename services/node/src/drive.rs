@@ -624,7 +624,16 @@ async fn send(core: &Core, held: Held, folder: &Folder, name: &str, path: &Path)
             }
             hand_in(core, held, name, path, now).await
         },
-        |e| matches!(e, LargeError::Core(c) if c.away()),
+        // A 4xx that arrives is final. A store that refuses before it reads the whole body can break the connection first,
+        // which loses its answer: that is reported as `Unreachable`, like a dropped transfer, and tried again.
+        // A local read that fails during the send is also reported as `Unreachable`. The next try hashes the file first,
+        // so a file that stays unreadable ends there as `Read`.
+        |e| match e {
+            LargeError::Core(error) => error.away(),
+            LargeError::Unreachable(_) => true,
+            LargeError::Status(status) => status.is_server_error(),
+            LargeError::Read(_) => false,
+        },
     )
     .await
     .is_some()
