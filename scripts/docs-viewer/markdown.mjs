@@ -256,16 +256,50 @@ function passage(doc, page, text, line, useKorean) {
   };
 }
 
+// Neighbouring edits merge into one hunk, which does not say which old passage became which new one.
+// Every pairing is therefore an address, so a link copied before the merge still opens the hunk.
+function changeAddresses(hunks, prefix) {
+  const ids = new Set();
+  const address = (before, after) => `${prefix}change-${digest(JSON.stringify([before, after])).slice(0, 16)}`;
+  const tally = (list, other) => {
+    const counts = new Map(list.length ? [] : [['', other.length || 1]]);
+    for (const raw of list) counts.set(raw, (counts.get(raw) ?? 0) + 1);
+    return counts;
+  };
+  // The longest passage is the least likely to be repeated elsewhere, unlike a short heading.
+  const longest = (list) => list.reduce((a, b) => (b.length > a.length ? b : a), '');
+  const edits = hunks.map(({ before, after }) => {
+    const [removed, added] = [before, after].map((text) => splitBlocks(text).map(({ raw }) => raw.trimEnd()));
+    const names = [];
+    const main = address(longest(removed), longest(added));
+    let id;
+    for (const [from, times] of tally(removed, added)) {
+      for (const [to, count] of tally(added, removed)) {
+        const name = address(from, to);
+        for (let i = Math.min(times, count); i > 0; i--) {
+          const next = unique(ids, name);
+          if (name === main) id ??= next;
+          names.push(next);
+        }
+      }
+    }
+    return { id, names, removed, added };
+  });
+  // A merged hunk may also hold a pure addition or removal, but one that stands alone keeps its address.
+  for (const { names, removed, added } of edits) {
+    for (const name of [...removed.map((raw) => address(raw, '')), ...added.map((raw) => address('', raw))]) {
+      if (ids.has(name)) continue;
+      ids.add(name);
+      names.push(name);
+    }
+  }
+  return edits.map(({ id, names }) => ({ id, aliases: names.filter((name) => name !== id) }));
+}
+
 export function comparison(doc, render, prefix = '', useKorean = true) {
   const base = doc.pages.get('base'),
     review = doc.pages.get('review');
-  const ids = new Set();
-  // Neighbouring edits merge into one hunk, so every changed passage keeps an address of its own.
-  const addresses = (side, text) =>
-    splitBlocks(text).map(({ raw }) => ({
-      id: unique(ids, `${prefix}change-${digest(JSON.stringify([side, raw.trimEnd()])).slice(0, 16)}`),
-      size: raw.length,
-    }));
+  const addresses = changeAddresses(doc.hunks, prefix);
   const title = `<h1>${esc(doc.title)}</h1><p class="count">${doc.hunks.length}곳</p>`;
   const part = (key, label, page, line, body) => {
     const target = page?.lines.findLast((start) => start <= line) ?? page?.lines[0];
@@ -284,17 +318,9 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
         );
         const heading = (review ?? base)?.heads.findLast((h) => h.line <= (review ? newStart : oldStart));
         const operation = !before ? '추가' : !after ? '삭제' : '수정';
-        const added = addresses('after', after),
-          removed = addresses('before', before);
-        // The longest passage is the least likely to be repeated elsewhere, unlike a short heading.
-        const [{ id } = { id: unique(ids, `${prefix}change-blank`) }] = (added.length ? added : removed).toSorted(
-          (x, y) => y.size - x.size,
-        );
-        const aliases = [...added, ...removed]
-          .filter((address) => address.id !== id)
-          .map((address) => `<span id="${address.id}" class="heading-alias"></span>`)
-          .join('');
-        return `<section class="change">${aliases}<h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
+        const { id, aliases } = addresses[i];
+        const markers = aliases.map((alias) => `<span id="${alias}" class="heading-alias"></span>`).join('');
+        return `<section class="change">${markers}<h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
       ${part('before', a.page !== base ? '기준 번역' : '기준', a.page, a.line, left)}${part('after', b.page !== review ? '검토안 번역' : '검토안', b.page, b.line, right)}</section>`;
       })
       .join('')
