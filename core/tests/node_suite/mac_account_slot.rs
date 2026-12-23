@@ -298,7 +298,9 @@ async fn mac_account_slot_reclaims_detached_process_and_home_on_exit_and_stop() 
 /// machine user when the run is an external agent's.
 #[tokio::test]
 async fn an_agent_in_an_account_slot_sees_no_variable_of_the_machine_user() {
-    let h = Harness::with_args("mac_slot_agent", &["--lease", LEASE]).await;
+    // The stand-in helper's `kill` reads every process of the host, which on a busy one outlasts the short LEASE; a
+    // report sent after the lease is stale and the run never ends.
+    let h = Harness::with_args("mac_slot_agent", &["--lease", "30"]).await;
     let scratch = Scratch::new("mac_slot_agent_helper");
     let homes_dir = scratch.0.join("homes");
     fs::create_dir_all(&homes_dir).unwrap();
