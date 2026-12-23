@@ -160,7 +160,8 @@ for (const phone of [false, true]) {
   check('profile', profile)
   assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
   assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
-  run('notifyAll=true')
+  assert.doesNotMatch(run(`notifyAll=null;notifyWhy='읽기 실패';profileRows()`), /role="switch"|aria-checked|켜짐|꺼짐/)
+  run(`notifyAll=true;notifyWhy=''`)
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

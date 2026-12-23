@@ -25,6 +25,11 @@
 .profile-row > .switch { width: 34px; height: 20px; }
 .profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
 .profile-row[role="switch"][aria-checked="true"] > .switch::after { transform: translateX(14px); }
+.profile-row > .switch.is-unknown::after { transform: translateX(7px); }
+/* Why a row's setting was not read or saved, under the row, so a long reason moves neither the name nor the switch. */
+.profile-reason { display: flex; align-items: center; gap: 11px; padding: 0 12px 6px; }
+.profile-reason > small { flex: 1; min-width: 0; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
+.profile-reason > .text-button { min-width: var(--touch-min); min-height: var(--touch-min); }
 .me-screen { --row-tall: calc(var(--touch-min) + 2 * var(--control-gap)); }
 .me-controls .profile-row { min-height: var(--row-tall); padding: var(--control-gap) 0; }
 .me-screen .me-controls + .settings-group { margin-top: var(--list-start); }

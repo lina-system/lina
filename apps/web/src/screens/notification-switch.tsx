@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from "preact/hooks";
 import { SETTINGS_ROUTES } from "../../../client/src/data/live";
 import { W } from "../../../client/src/words";
 import { BellIcon } from "../ui/icons";
@@ -6,14 +7,25 @@ import { useSettingsEdits } from "../ui/settings-edits";
 
 /** The person's one notification setting, shared by every client. The core sends alerts until it is turned off. */
 export function NotificationSwitch() {
-  const { store } = useApp(), edits = useSettingsEdits();
+  const { store } = useApp(), edits = useSettingsEdits(), toggle = useRef<HTMLButtonElement>(null), retry = useRef<HTMLButtonElement>(null), asked = useRef(false);
   const status = store.status("settings"), on = edits.settings().notifications?.enabled ?? true, error = edits.error("notifications");
   // After a refused save the last value read still stands, so a press sends the choice again.
-  const failed = (status === "failed" || status === "missing") && !(error && edits.view);
-  const line = error ?? (failed ? W.readFailed() : !edits.view ? W.loading : on ? W.switchOn : W.switchOff), wrong = Boolean(error) || failed;
-  return <button type="button" role="switch" class="profile-row" data-testid="notification-switch" aria-label={failed ? `${W.notifyAll} ${W.retry}` : W.notifyAll} aria-checked={!failed && Boolean(edits.view) && on}
-    disabled={!failed && !edits.writable} onClick={() => failed ? void store.invalidate(SETTINGS_ROUTES) : edits.change("notifications", { notifications: { enabled: !on } })}>
-    <BellIcon /><span>{W.notifyAll}</span><small class={wrong ? "is-red" : undefined} role={error ? "alert" : undefined}>{line}</small>
-    <span class="switch" aria-hidden="true" />
-  </button>;
+  const failed = (status === "failed" || status === "missing") && !(error && edits.view), known = !failed && Boolean(edits.view);
+  const reason = error ?? (failed ? W.readFailed() : null);
+  // The keyboard stays on this setting when the switch is disabled under it and when the retry it pressed goes away.
+  useLayoutEffect(() => {
+    if (failed && document.activeElement === toggle.current) retry.current?.focus({ preventScroll: true });
+    if (!failed && asked.current && document.activeElement === document.body) toggle.current?.focus({ preventScroll: true });
+    asked.current = false;
+  }, [failed]);
+  return <>
+    {/* A switch without a value is announced as off, so an unknown setting is a plain disabled button. */}
+    <button ref={toggle} type="button" role={known ? "switch" : undefined} class="profile-row" data-testid="notification-switch" aria-label={W.notifyAll} aria-checked={known ? on : undefined} aria-describedby={reason ? "notification-reason" : undefined}
+      disabled={!known || !edits.writable} onClick={() => edits.change("notifications", { notifications: { enabled: !on } })}>
+      <BellIcon /><span>{W.notifyAll}</span>{failed ? null : <small>{!known ? W.loading : on ? W.switchOn : W.switchOff}</small>}
+      <span class={known ? "switch" : "switch is-unknown"} aria-hidden="true" />
+    </button>
+    {reason && <div class="profile-reason"><small id="notification-reason" class="is-red" role="alert">{reason}</small>
+      {failed && <button ref={retry} type="button" class="text-button" onClick={() => { asked.current = true; void store.invalidate(SETTINGS_ROUTES); }}>{W.retry}</button>}</div>}
+  </>;
 }

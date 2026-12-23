@@ -2,7 +2,9 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  notifyAll = true,
+  // null is a setting that could not be read. ?notify=unknown and ?notify=refused show the two failures.
+  notifyAll = options.get('notify') === 'unknown' ? null : true,
+  notifyWhy = { unknown: '읽기 실패', refused: '이 설정은 등록된 기기에서만 바꿀 수 있어서 저장하지 않음. 기기 목록에서 이 기기를 확인해야 함' }[options.get('notify')] ?? '',
   noticeTimer,
   search = ''
 function notify(s) {
@@ -38,7 +40,8 @@ function profileRows(page = false) {
     ['dark', '다크'],
   ]
   return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
-    <button type="button" role="switch" aria-checked="${notifyAll}" data-do="notifyAll">${icon('bell')}모든 기기 알림<small>${notifyAll ? '켜짐' : '꺼짐'}</small><i class="switch ${notifyAll ? 'on' : ''}"></i></button>
+    <button type="button" ${notifyAll === null ? 'disabled' : `role="switch" aria-checked="${notifyAll}"`} data-do="notifyAll"${notifyWhy ? ' aria-describedby="notifyWhy"' : ''}>${icon('bell')}모든 기기 알림${notifyAll === null ? '' : `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`}<i class="switch ${notifyAll === null ? 'unknown' : notifyAll ? 'on' : ''}"></i></button>
+    ${notifyWhy ? `<div class="pm-why"><small id="notifyWhy" role="alert">${notifyWhy}</small>${notifyAll === null ? btn('notifyRetry', '다시 시도') : ''}</div>` : ''}
     <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
     ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
 }
@@ -207,7 +210,14 @@ const actions = {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  notifyAll: () => (notifyAll = !notifyAll),
+  notifyAll: () => {
+    notifyAll = !notifyAll
+    notifyWhy = ''
+  },
+  notifyRetry: () => {
+    notifyAll = true
+    notifyWhy = ''
+  },
   undo: (step) => (undoing = step === 'ask'),
   rule: () => {},
   flag: () => {},
@@ -327,7 +337,7 @@ document.addEventListener('click', (e) => {
     return
   }
   if (dialog.open) dialog.close()
-  if (profileMenu.open && !['notifyAll', 'theme'].includes(k)) profileMenu.close()
+  if (profileMenu.open && !['notifyAll', 'notifyRetry', 'theme'].includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {

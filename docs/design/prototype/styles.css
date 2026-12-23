@@ -260,8 +260,28 @@ aside {
   flex: none;
   color: var(--label-2);
 }
-:is(#profile-menu, .menuPage) :is(.pm-top button:first-child, button[data-do^='go'], [role='switch']) > :last-child {
+:is(#profile-menu, .menuPage) :is(.pm-top button:first-child, button[data-do^='go'], [data-do='notifyAll']) > :last-child {
   margin-left: auto;
+}
+:is(#profile-menu, .menuPage) [data-do='notifyAll']:disabled {
+  opacity: 0.5;
+}
+/* Why the setting was not read or saved, under its row, so a long reason moves neither the name nor the switch. */
+.pm-why {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 12px 6px;
+}
+.pm-why > small {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--error-text);
+}
+:is(#profile-menu, .menuPage) .pm-why > button {
+  padding: 0 8px;
+  color: var(--accent);
 }
 #profile-menu .pm-mode {
   padding: 3px 10px 3px 12px;
@@ -660,6 +680,9 @@ header {
 }
 .on:after {
   margin-left: auto;
+}
+.switch.unknown:after {
+  margin-inline: auto;
 }
 main,
 .inside {

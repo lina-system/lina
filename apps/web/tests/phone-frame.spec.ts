@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { gotoSynthetic, serveCore, settledAnimations } from "./helpers";
+import { drawnContrast, findClippedText, gotoSynthetic, LIST_ROUTES, serveCore, settledAnimations, withToken } from "./helpers";
 import { SYNTHETIC_OWNER } from "../src/fixtures/synthetic";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
@@ -597,3 +597,45 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.search-heading h2", ".search-heading + li .search-row", "heading-after");
   });
 }
+
+test("a notification setting that failed says why in red and keeps its name and switch in place", async ({ page }) => {
+  const refusal = "This setting can only be changed from a registered device, so nothing was saved. Check this device in the list of devices. " + "reference".repeat(12);
+  let unreadable = false;
+  await serveCore(page, { routes: [...LIST_ROUTES, ["settings"]], onApi: async (route, url) => {
+    if (url.pathname !== "/api/lina/settings") return false;
+    if (route.request().method() === "PATCH") await route.fulfill({ status: 422, json: { error: { code: "invalid", message: refusal } } });
+    else if (unreadable) await route.fulfill({ status: 500, json: {} });
+    else return false;
+    return true;
+  } });
+  await withToken(page, "token", "/app/#/me");
+  const menu = page.getByTestId("profile-menu"), toggle = page.getByTestId("notification-switch");
+  const places = () => toggle.evaluate((row) => [...row.querySelectorAll("span")].map((part) => { const box = part.getBoundingClientRect(), at = row.getBoundingClientRect(); return [box.x - at.x, box.y - at.y, box.width, box.height].map(Math.round); }));
+  const reasonIsRed = async (text: string) => {
+    const reason = menu.getByText(text);
+    await expect(reason).toBeVisible();
+    expect(await reason.evaluate((el) => { const red = el.parentElement!.appendChild(document.createElement("i")); red.style.color = "var(--red-text)"; const same = getComputedStyle(red).color === getComputedStyle(el).color; red.remove(); return same; })).toBe(true);
+    expect(await drawnContrast(reason, { bare: true })).toBeGreaterThanOrEqual(4.5);
+    expect(await findClippedText(menu)).toEqual([]);
+    expect(await menu.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  };
+  await page.getByTestId("person").click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  const before = await places();
+  await toggle.click();
+  await reasonIsRed(refusal);
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+  expect(await places()).toEqual(before);
+
+  unreadable = true;
+  await page.goto("/app/#/me");
+  await page.reload();
+  await page.getByTestId("person").click();
+  await reasonIsRed("읽기 실패");
+  await expect(toggle).toBeDisabled();
+  await expect(menu.getByRole("switch")).toHaveCount(0);
+  expect((await places()).map(([x, , width]) => [x, width])).toEqual(before.map(([x, , width]) => [x, width]));
+  unreadable = false;
+  await menu.getByRole("button", { name: "다시 시도" }).click();
+  await expect(toggle).toHaveAttribute("aria-checked", "true");
+});

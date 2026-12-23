@@ -11,6 +11,22 @@ const openSwitch = async (source: SyntheticSource) => {
   return { view, toggle: await within(openProfile(view)).findByRole("switch", { name: W.notifyAll }) };
 };
 
+// A switch without a value is announced as off, so an unknown setting carries no switch role at all.
+const expectUnknown = (view: Awaited<ReturnType<typeof openApp>>, toggle: HTMLElement) => {
+  expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), (toggle as HTMLButtonElement).disabled]).toEqual([null, null, true]);
+  expect(toggle.textContent).toBe(W.notifyAll);
+  expect(document.getElementById(toggle.getAttribute("aria-describedby")!)).toBe(within(view.getByTestId("profile-menu")).getByText(W.readFailed()));
+};
+
+test("a setting that was never read is neither on nor off", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  source.read = (async (name, id) => name === "settings" ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  const view = await openApp("#/me", { source });
+  openProfile(view);
+  await within(view.getByTestId("profile-menu")).findByText(W.readFailed());
+  expectUnknown(view, view.getByTestId("notification-switch"));
+});
+
 test("one tap turns notifications off for every client, and a reload keeps the choice", async () => {
   const source = new SyntheticSource(), write = vi.spyOn(source, "patchSettings");
   const { toggle } = await openSwitch(source);
@@ -36,21 +52,25 @@ test("a refused save returns to the confirmed setting, and a change made elsewhe
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
 });
 
-test("a saved choice whose new setting cannot be read says so instead of showing the old one, and a press reads it again", async () => {
+test("a saved choice whose new setting cannot be read shows neither on nor off, and a retry reads it again", async () => {
   const source = new SyntheticSource(), read = source.read.bind(source), write = vi.spyOn(source, "patchSettings");
   const { view, toggle } = await openSwitch(source);
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
   let down = true;
   source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  toggle.focus();
   fireEvent.click(toggle);
-  await waitFor(() => expect(toggle.textContent).toContain(W.readFailed()));
+  await within(view.getByTestId("profile-menu")).findByText(W.readFailed());
   // Reads run in turn, so once this one is over the reads after the save are too and the press itself no longer shows.
   await act(() => view.store.invalidate([["settings"]]));
-  expect([toggle.getAttribute("aria-checked"), toggle.getAttribute("aria-label")]).toEqual(["false", `${W.notifyAll} ${W.retry}`]);
+  expectUnknown(view, toggle);
+  const retry = within(view.getByTestId("profile-menu")).getByRole("button", { name: W.retry });
+  expect(document.activeElement).toBe(retry);
   down = false;
-  fireEvent.click(toggle);
+  fireEvent.click(retry);
   await waitFor(() => expect(toggle.textContent).toContain(W.switchOff));
-  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), within(view.getByTestId("profile-menu")).queryByText(W.readFailed())]).toEqual(["switch", "false", null]);
+  expect(document.activeElement).toBe(toggle);
   expect(write).toHaveBeenCalledTimes(1);
 });
 

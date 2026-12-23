@@ -58,7 +58,7 @@ test("the shared notification switch, a refused save and settings after reopenin
   const failed = page.waitForResponse((r) => r.url().endsWith(api) && r.request().method() === "PATCH");
   await toggle.click();
   expect((await failed).status()).toBe(422);
-  await expect(toggle.getByRole("alert")).toBeVisible();
+  await expect(page.getByTestId("profile-menu").getByRole("alert")).toBeVisible();
   await expect(toggle).toHaveAttribute("aria-checked", "true");
   expect(await enabled()).toBe(true);
   await page.unroute("**/api/lina/settings");
