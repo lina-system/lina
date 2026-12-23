@@ -70,7 +70,7 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 - a resident registration number with neither a hyphen nor a label, and the national ID numbers of countries other than Korea and the US
 - a password nothing marks as one, and any number spoken as words
 
-The mask can also hide too much. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. So can any 16-digit number, and a phone number with spaces that is followed by more four-digit numbers. A row of only years from 2000 to 2199 cannot.
+The mask can also hide too much. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. So can a number of 16 digits that starts like a card (22 to 27, or 3, 4, 5, 6, 8 or 9), one of 15 digits that starts with 34 or 37, and a phone number with spaces that is followed by more four-digit numbers. A row of only years from 2000 to 2199 cannot. A number in the shape of a Korean or US national ID, such as `261224-1234567`, is always masked. So is one of 10 or more digits right after a word that is also a bank's name, such as `우리` or `하나`, unless it is shaped like a phone number.
 
 | Outcome | When |
 | --- | --- |
@@ -108,7 +108,7 @@ The current state is `not_recorded` once the last report is older than `stall_af
 
 ### Another tool's screen summaries
 
-`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. **It is off by default** (provisional), and the program does not run until the owner switches the source on with `PATCH /capture/sources/{id}`. The reason is a gap: a summary names no app, so app and site exclusions, password managers and banking included, cannot be enforced on it. Masking before storage still applies, but it covers only the [credentials and numbers it recognizes](#one-writer-for-each-kind). No pass switches the source on by itself.
+`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. **It is off by default**, and the program does not run until the owner switches the source on with `PATCH /capture/sources/{id}`. The reason is a gap: a summary names no app, so app and site exclusions, password managers and banking included, cannot be enforced on it. Masking before storage still applies, but it covers only the [credentials and numbers it recognizes](#one-writer-for-each-kind). No pass switches the source on by itself.
 
 While it is on, every ten minutes the core runs `<program> <from> <until>` with two RFC 3339 times. The program wraps the tool's own command and prints one JSON object a line:
 
