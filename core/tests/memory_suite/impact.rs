@@ -87,7 +87,7 @@ async fn blocked(c: &Client, pid: i32) {
 }
 
 /// Waits until `n` backends of this database wait for a lock.
-async fn waiting(c: &Client, n: i64) {
+pub(crate) async fn waiting(c: &Client, n: i64) {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             // A transaction keeps the first list of backends it read.
