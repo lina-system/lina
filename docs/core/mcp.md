@@ -20,7 +20,7 @@ MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITEC
 
 Remove `trust` from existing entries. No value changes access or how the core treats a response. The core quotes every line of connector text as untrusted `<external-data>`, including errors and search results that contain a connector name, description or schema. Searches that return only host tools stay unquoted.
 
-A lookup grants no permission. The engine asks the core about every call. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
+A lookup grants no permission. The engine asks the core about every call. The core reads the agent's list again for each one: a server taken off the list is refused at the next call, also in a turn that is already running, and so is every call while the list cannot be read. A call that the core has already allowed is not stopped, even if it has not reached the server yet. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
 
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 

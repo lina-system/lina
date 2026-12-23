@@ -33,6 +33,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       attached: params.get("attached") === "demo",
       layout: params.get("chat") === "layout" || params.get("chat") === "long",
       long: params.get("chat") === "long",
+      core: params.get("core") ?? undefined,
     });
 
     if (typeof window !== "undefined") {
