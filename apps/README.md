@@ -32,6 +32,6 @@ The maker's documents disagree on whether a text container reports a swipe, so e
 | The conversation while a question waits | Returns to the options, with the next option on the first row | One message back; from the first, to the newest | One message back | One message forward |
 | The conversation with no question | One message forward | One message back; from the first, to the newest | One message back | One message forward |
 
-The glasses move the highlight by swipe alone and an app cannot set it. To choose another option without a swipe, double press and then press: the next option is now on the first row, where the highlight starts. The option sent is always the one drawn on the highlighted row.
+The glasses move the highlight by swipe alone and an app cannot set it. To choose another option without a swipe, double press and then press: the next option is now on the first row, where the highlight starts. The option sent is always the one drawn on the highlighted row: until the glasses confirm that they drew the newest page, a press on an option sends nothing. A page they refuse is sent again at the next gesture.
 
 A question that arrives after you moved through the conversation does not open its options by itself, so a press meant to read on cannot answer it. The next press opens them.

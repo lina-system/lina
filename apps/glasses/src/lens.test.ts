@@ -511,7 +511,13 @@ describe("moving through the lens (lina#82)", () => {
     } as unknown as Source;
     let touch: (event: unknown) => void = () => {};
     const pages: { text: string; options: readonly string[] }[] = [];
-    const keep: LensBridge["rebuildPageContainer"] = async (page) => (pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] }), true);
+    /** What the glasses do with a page: `pages` holds only those they drew. */
+    const glasses: { accept: () => boolean | Promise<boolean> } = { accept: () => true };
+    const keep: LensBridge["rebuildPageContainer"] = async (page) => {
+      const drawn = await glasses.accept();
+      if (drawn) pages.push({ text: page.textObject?.[0]?.content ?? "", options: page.listObject?.[0]?.itemContainer?.itemName ?? [] });
+      return drawn;
+    };
     const bridge: LensBridge = {
       createStartUpPageContainer: async (page) => (await keep(page), 0),
       rebuildPageContainer: keep,
@@ -531,7 +537,7 @@ describe("moving through the lens (lina#82)", () => {
       await settle();
       return pages.at(-1)!;
     };
-    return { sent, after, ask };
+    return { sent, after, ask, glasses };
   }
 
   test("a double press goes one message back and from the first to the newest, and a press goes one forward", async () => {
@@ -571,6 +577,39 @@ describe("moving through the lens (lina#82)", () => {
     expect(sent).toEqual([]);
     await after(LIST);
     expect(sent).toEqual(["화요일"]);
+  });
+
+  test("while a redraw is on its way, a press on the list still drawn sends no other option", async () => {
+    const { sent, after, glasses } = await open(["화요일", "목요일", "금요일"]);
+    const held: ((drawn: boolean) => void)[] = [];
+    glasses.accept = () => new Promise((settled) => held.push(settled));
+    await after(DOUBLE);
+    expect((await after(LIST)).options[0]).toBe("화요일");
+    await after(LIST);
+    expect(sent).toEqual([]);
+    glasses.accept = () => true;
+    for (const settled of held) settled(true);
+    const { options } = await after(PRESS);
+    await after(LIST);
+    expect(sent).toEqual([options[0]]);
+  });
+
+  test("a page the glasses refuse is sent again at the next gesture, and until then no press answers from it", async () => {
+    const { sent, after, glasses } = await open(["화요일", "목요일", "금요일"]);
+    glasses.accept = () => false;
+    await after(DOUBLE);
+    expect((await after(LIST)).options[0]).toBe("화요일");
+    await after(LIST);
+    expect(sent).toEqual([]);
+    glasses.accept = () => true;
+    expect((await after(LIST)).options).toEqual([]);
+    glasses.accept = () => false;
+    await after(PRESS);
+    glasses.accept = () => true;
+    const { options } = await after(PRESS);
+    expect(options).toHaveLength(3);
+    await after(LIST);
+    expect(sent).toEqual([options[0]]);
   });
 
   test("every option can be sent with the highlight left on the first row, and the row pressed is the option sent", async () => {

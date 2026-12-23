@@ -52,7 +52,9 @@ export class Lens {
   private me = W.me; private loads = 0;
   /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
   private sent: Sent | null = null;
-  private drawn: string | null = null;
+  private drawn: string | null = null; private draws = 0;
+  /** Whether the glasses confirmed the newest page. Until then the lens may show an older one, and a press on its list answers nothing (lina#82). */
+  private shown = false;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
   start(): void { this.bridge.onEvenHubEvent((e) => this.touch(e)); this.draw(); void this.load(); this.connect(); }
@@ -63,9 +65,15 @@ export class Lens {
     const page = pageOf(this.view, this.me), key = JSON.stringify(page);
     if (key === this.drawn) return;
     this.drawn = key;
-    const first = !this.started;
+    this.shown = false;
+    const run = ++this.draws, first = !this.started;
     this.started = true;
-    this.drawing = this.drawing.catch(() => undefined).then((): Promise<unknown> => (first ? this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page))) : this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page)))));
+    const send = async () => (first ? (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page)))) === 0 : this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page))));
+    this.drawing = this.drawing.then(send).catch(() => false).then((shown) => {
+      if (run !== this.draws) return;
+      this.shown = shown;
+      if (!shown) this.drawn = null;
+    });
   }
 
   private async load(): Promise<void> {
@@ -111,12 +119,17 @@ export class Lens {
   }
 
   private touch(event: EvenHubEvent): void {
+    // Sends a refused page again; any other is on the lens or on its way.
+    this.draw();
     const touch = touchOf(event), conversation = this.view.conversation;
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
+    if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) {
+      if (question && this.view.options && this.shown) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
+      return;
+    }
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
-      else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
+      if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
     if (this.sent?.unmet && this.sent.status) this.set({ status: (this.sent.status = null) });
