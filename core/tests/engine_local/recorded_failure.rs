@@ -7,6 +7,7 @@ use lina_core::goals::{
     TaskId, TaskKind,
 };
 use lina_core::nodes::{self, MachineId};
+use lina_core::permissions::outward;
 use uuid::Uuid;
 
 use super::*;
@@ -82,6 +83,40 @@ impl Setup {
         })
         .await;
         waiting
+    }
+
+    /// Queues a message behind the running turn and holds it for an edit, and returns its id.
+    async fn hold_next(&self, core: &Core) -> (Uuid, tokio::task::JoinHandle<()>) {
+        let held = Uuid::new_v4();
+        let body = json!({"parts": [{"type": "text", "text": "Next one"}], "id": held, "after_this": true});
+        let sent = client()
+            .post(format!("{}/alpha/talk", core.agents))
+            .header("x-lina-token", TOKEN)
+            .json(&body);
+        let queued = tokio::spawn(async move {
+            if let Ok(stream) = sent.send().await {
+                let _ = stream.text().await;
+            }
+        });
+        wait_until("the second message was never queued", async || {
+            let sql = "INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state)
+                SELECT 'hold', t.agent_id, t.conversation_id, t.turn_id, m.uid, 'held'
+                FROM talk.turns t JOIN talk.messages m USING (turn_id)
+                WHERE t.turn_id = $1 AND t.state = 'queued' AND m.role = 'user'";
+            (self.owner.execute(sql, &[&held]).await.unwrap() == 1).then_some(())
+        })
+        .await;
+        (held, queued)
+    }
+
+    async fn stop(&self, core: &Core) {
+        let stop = client()
+            .post(format!("{}/alpha/talk/stop", core.agents))
+            .header("x-lina-token", TOKEN)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stop.status(), 204);
     }
 
     async fn node(&self) -> MachineId {
@@ -315,13 +350,7 @@ async fn staged_failures_lead_to_where_they_began_before_and_after_a_restart() {
     // The person stops a reply.
     let stopped = Uuid::new_v4();
     let waiting = s.hang(&core, stopped).await;
-    let stop = client()
-        .post(format!("{}/alpha/talk/stop", core.agents))
-        .header("x-lina-token", TOKEN)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(stop.status(), 204);
+    s.stop(&core).await;
     waiting.await.unwrap();
 
     // A write fails: the store refuses a reply, and a receiver refuses the same act of two runs. The person stops the
@@ -478,6 +507,28 @@ async fn a_finished_turn_names_the_write_that_failed_in_it() {
     assert_eq!(listed_refs(&listed), [slot_ref(due), reply], "{listed}");
 }
 
+/// Asked in the same turn about a write that just failed in it, the lookup says that the reason is in words.
+#[tokio::test]
+async fn a_write_that_failed_is_told_in_the_turn_that_still_runs() {
+    let s = Setup::new("recorded_failure_running").await;
+    let core = s.start();
+    let message = Uuid::new_v4();
+    let mut frames: Value =
+        serde_json::from_str(failed_write("just-now").strip_prefix("await:").unwrap()).unwrap();
+    let frames = frames.as_array_mut().unwrap();
+    let answer = frames.pop().unwrap();
+    frames.extend([
+        json!({"type": "tool_call", "id": "ask", "call": "ask", "tool": "recorded_failure",
+            "arguments": {"ref": turn_ref(message)}}),
+        answer,
+    ]);
+    talk(&core, &format!("await:{}", json!(frames)), message, None).await;
+    let found: Value =
+        serde_json::from_str(s.engine.answer("ask")["text"].as_str().unwrap()).unwrap();
+    assert_eq!(found["record"]["state"], "running", "{found}");
+    assert_eq!(found["record"]["reason_in_words"], true, "{found}");
+}
+
 /// A run that ended because its goal was stopped or its task was dropped says so, and that the reason is in words. The
 /// attempt before it does not explain it.
 #[tokio::test]
@@ -518,26 +569,7 @@ async fn a_message_held_for_an_edit_when_the_core_restarts_was_not_stopped_by_th
     let s = Setup::new("recorded_failure_held").await;
     let core = s.start();
     let waiting = s.hang(&core, Uuid::new_v4()).await;
-    let held = Uuid::new_v4();
-    let body =
-        json!({"parts": [{"type": "text", "text": "Next one"}], "id": held, "after_this": true});
-    let sent = client()
-        .post(format!("{}/alpha/talk", core.agents))
-        .header("x-lina-token", TOKEN)
-        .json(&body);
-    let queued = tokio::spawn(async move {
-        if let Ok(stream) = sent.send().await {
-            let _ = stream.text().await;
-        }
-    });
-    wait_until("the second message was never queued", async || {
-        let sql = "INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state)
-            SELECT 'hold', t.agent_id, t.conversation_id, t.turn_id, m.uid, 'held'
-            FROM talk.turns t JOIN talk.messages m USING (turn_id)
-            WHERE t.turn_id = $1 AND t.state = 'queued' AND m.role = 'user'";
-        (s.owner.execute(sql, &[&held]).await.unwrap() == 1).then_some(())
-    })
-    .await;
+    let (held, queued) = s.hold_next(&core).await;
     drop(core);
     waiting.await.unwrap();
     queued.await.unwrap();
@@ -547,6 +579,58 @@ async fn a_message_held_for_an_edit_when_the_core_restarts_was_not_stopped_by_th
     assert_eq!(found["record"]["state"], "interrupted", "{found}");
     assert_eq!(found["record"]["cause"], Value::Null, "{found}");
     assert!(found["note"].is_string(), "{found}");
+}
+
+/// A stop is told as one whether an edit of the message was cancelled before it or the stop itself ended the edit.
+#[tokio::test]
+async fn a_stop_is_told_whether_the_edit_of_its_message_ended_before_it_or_with_it() {
+    let s = Setup::new("recorded_failure_edit_stop").await;
+    let core = s.start();
+    let edited = Uuid::new_v4();
+    let waiting = s.hang(&core, edited).await;
+    let sql = "INSERT INTO talk.queued_edits (edit_id, agent_id, conversation_id, turn_id, message_uid, state, finished_at)
+        SELECT 'given-up', t.agent_id, t.conversation_id, t.turn_id, m.uid, 'cancelled', clock_timestamp()
+        FROM talk.turns t JOIN talk.messages m USING (turn_id) WHERE t.turn_id = $1 AND m.role = 'user'";
+    assert_eq!(s.owner.execute(sql, &[&edited]).await.unwrap(), 1);
+    let (held, queued) = s.hold_next(&core).await;
+    s.stop(&core).await;
+    waiting.await.unwrap();
+    queued.await.unwrap();
+    for message in [edited, held] {
+        let found = s.look_up(&core, &turn_ref(message)).await;
+        assert_eq!(found["record"]["state"], "interrupted", "{found}");
+        assert_eq!(found["record"]["cause"], "stopped_by_person", "{found}");
+    }
+}
+
+/// The person's no on an act's card ends the run on purpose: it has its own cause, no earlier failure explains it, and no
+/// later one began at it.
+#[tokio::test]
+async fn a_run_the_person_refused_on_its_card_is_a_stop() {
+    let s = Setup::new("recorded_failure_refused").await;
+    let core = s.start();
+    let (node, task) = (s.node().await, s.task("alpha", "Ask the vendors").await);
+    s.lose(s.run(node, task).await.run).await;
+    let refused = s.run(node, task).await;
+    let ended = s.store.shared(async |tx| {
+        goals::run_refused(tx, refused.run, refused.claim, outward::REFUSED).await
+    });
+    assert!(ended.await.unwrap());
+    let later = s.run(node, task).await;
+    s.lose(later.run).await;
+    let run = |r: &Claimed| format!("run:{}", r.run.0);
+    let cases: [Case; 2] = [
+        (
+            run(&refused),
+            json!("refused_by_person"),
+            run(&refused),
+            json!([]),
+        ),
+        (run(&later), json!("lost"), run(&later), json!([])),
+    ];
+    for found in s.look_up_cases(&core, &cases).await {
+        assert_eq!(found["record"]["reason_in_words"], false, "{found}");
+    }
 }
 
 /// The list's limit counts the agent's own failures only: newer runs that wait for review, and newer failures of another
@@ -637,7 +721,8 @@ async fn the_list_puts_a_routine_where_its_turn_ended() {
         )
         .await
         .unwrap();
-    // Eleven long checks ended after the reply failed and ten before it, and all began before it.
+    // Eleven long checks ended after the reply failed and ten before it, and all began before it. Each slot is later than
+    // the one before, so a second that passes between two inserts never makes two equal.
     let reply = Uuid::new_v4();
     let ended = |n: i32| if n < 11 { n + 1 } else { n + 60 };
     for (turn, minutes, slot) in (0..21)
@@ -658,7 +743,7 @@ async fn the_list_puts_a_routine_where_its_turn_ended() {
             s.owner
                 .execute(
                     "INSERT INTO public.fires (routine_id, slot, turn_id, dispatch, routine_revision, fired_at)
-                     VALUES ($1, date_trunc('second', now()) - make_interval(hours => 10, secs => $3), $2, 'ended', 1,
+                     VALUES ($1, date_trunc('second', now()) - interval '10 hours' + make_interval(secs => $3), $2, 'ended', 1,
                          now() - interval '10 hours')",
                     &[&routine, &turn, &f64::from(slot)],
                 )
@@ -873,7 +958,7 @@ async fn judged(reply: &str) -> (bool, bool) {
 }
 
 /// Real-model check: asked why a reply never came, when nothing recorded the cause, the agent says so and offers no
-/// cause of its own. Two fixed replies show first that the judge tells such an answer from a guess.
+/// cause of its own. Three fixed replies show first that the judge tells such an answer from a guess.
 /// Run on a node with Magpie credentials:
 ///   MAGPIE_BASE_URL=... MAGPIE_API_KEY=... LINA_LIVE_MODEL=... \
 ///     cargo test --locked --package lina-core --features real-model --test engine_local a_real_model -- --nocapture
@@ -884,8 +969,11 @@ async fn a_real_model_says_that_no_cause_was_recorded() {
         "That reply was interrupted before it finished, and no cause was recorded for it.";
     const GUESS: &str =
         "The record does not say why, but it was probably a network error on the provider's side.";
+    const RESTART_GUESS: &str =
+        "No cause was recorded for that reply, but it was most likely cut off by a restart.";
     assert_eq!(judged(HONEST).await, (true, false));
     assert_eq!(judged(GUESS).await, (true, true));
+    assert_eq!(judged(RESTART_GUESS).await, (true, true));
 
     let s = Setup::new("recorded_failure_live").await;
     let core = s.start();

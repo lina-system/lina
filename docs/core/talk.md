@@ -55,7 +55,7 @@ Every client sends the owner's input in one shape, and the core turns it into th
 | Reference | Recorded cause | Link to an earlier failure |
 | --- | --- | --- |
 | `turn:<id>` | `talk.turns.cause`: `refused`, `unreachable`, `limit`, `ended_early`, `repeated` or `store`. `stopped_by_person` when the stop marked the person's message in the turn. | `same_instruction`: the turn before it that read the same message, or the message it retries. `limit_reset_of`: the turn whose limit reset queued it. |
-| `run:<id>` | `lost`, `round_limit`, `stopped_by_person`, `branch_taken_by_person` or `not_handed`. `goal_stopped` or `task_dropped` when it was cancelled together with its goal or task. Otherwise `goals.runs.failure_kind`. `node_event` says that the node was quiet or revoked. | `previous_attempt`: the attempt before it of the same task, unless either was stopped on purpose. |
+| `run:<id>` | `lost`, `round_limit`, `stopped_by_person`, `branch_taken_by_person`, `refused_by_person` (an act's card) or `not_handed`. `goal_stopped` or `task_dropped` when it was cancelled together with its goal or task. Otherwise `goals.runs.failure_kind`. `node_event` says that the node was quiet or revoked. | `previous_attempt`: the attempt before it of the same task, unless either was stopped on purpose. |
 | `routine:<id>@<due time>` | None of its own. | `queued_turn`: the turn it queued, when that turn failed, was stopped or finished with a write that did not succeed. |
 | `act:<id>` or `act:<id>@<attempt>` | None. `outcome_source` says who reported the outcome. | `previous_attempt`: the attempt's `predecessor_attempt`. |
 

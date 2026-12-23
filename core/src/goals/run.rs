@@ -17,7 +17,7 @@ use crate::goals::recovery::Cause;
 use crate::goals::run_result::{Outcome as ReportOutcome, RunResult};
 use crate::goals::{self, EndedBy, NewTodo, OpenedBy, RunAnswer, TodoId, node_tools};
 use crate::nodes::{self, MachineId};
-use crate::permissions::{secrets, write_grant};
+use crate::permissions::{outward, secrets, write_grant};
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::world::agent::requested_model;
 
@@ -647,6 +647,7 @@ pub(super) fn recorded_cause(cause: &str) -> Option<&'static str> {
         ROUNDS => Some("round_limit"),
         STOPPED_BY_PERSON => Some("stopped_by_person"),
         BRANCH_TAKEN => Some("branch_taken_by_person"),
+        outward::REFUSED => Some("refused_by_person"),
         NOT_HANDED => Some("not_handed"),
         _ => None,
     }
@@ -654,7 +655,7 @@ pub(super) fn recorded_cause(cause: &str) -> Option<&'static str> {
 
 /// Whether the person ended a run with this cause.
 pub(super) fn by_person(cause: &str) -> bool {
-    matches!(cause, STOPPED_BY_PERSON | BRANCH_TAKEN)
+    matches!(cause, STOPPED_BY_PERSON | BRANCH_TAKEN | outward::REFUSED)
 }
 
 /// What the cause of an unverified run holds when its execution failed, and what it holds when the run only waits for the

@@ -71,7 +71,7 @@ pub(crate) struct RecordedTurn {
     pub(crate) state: String,
     pub(crate) cause: Option<String>,
     pub(crate) stopped: bool,
-    /// Why it failed is only in words: its own, or the result of a write that failed in a turn that finished.
+    /// Why it failed is only in words: its own, or the result of a write that failed in a turn that finished or still runs.
     pub(crate) words: bool,
     pub(crate) resets: Option<SystemTime>,
     pub(crate) at: SystemTime,
@@ -112,7 +112,8 @@ pub(crate) async fn turn(
     let calls = tx.query(CALLS, &[&conversation, &turn]).await?;
     let calls: Vec<(Option<String>, String)> = calls.iter().map(|r| (r.get(0), r.get(1))).collect();
     let state: String = row.get(3);
-    let refused = state == "complete" && calls.iter().any(|(_, ended)| ended == "failed");
+    let ended_early = matches!(state.as_str(), "failed" | "interrupted");
+    let refused = !ended_early && calls.iter().any(|(_, ended)| ended == "failed");
     Ok(Some(RecordedTurn {
         turn,
         conversation,
