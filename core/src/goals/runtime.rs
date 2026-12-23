@@ -296,8 +296,10 @@ pub(crate) async fn accept(
     }
     // Ended, not released: the queue would hand the run to the same program again (lina#2036).
     if !row.get::<_, bool>("start_accepted")
-        && let Some(why) =
-            tool.and_then(|t| super::node_tools::off_pin(t, start.observed.tool_version.as_deref()))
+        && let Some(why) = tool.and_then(|t| {
+            let first = expected.as_ref().and_then(|e| e["tool_version"].as_str());
+            super::node_tools::off_pin(t, first, start.observed.tool_version.as_deref())
+        })
     {
         super::run_unstarted(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
         return Ok(None);

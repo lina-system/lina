@@ -495,7 +495,6 @@ fn fake_container_runtime_preserves_claim_generation_across_sweep() {
     assert!(state_dir.join(format!("{cname}.meta")).is_file());
 }
 
-/// The script of a run that copies its answers file, named by the last line of its brief, into notes.md.
 /// The image's own copy of the pinned stand-in: its version is a file, and its first run leaves another version behind
 /// and stops at a usage limit that is already over.
 const IMAGE_AGENT: &str = r#"#!/bin/sh
@@ -605,6 +604,7 @@ async fn a_version_that_changes_between_start_and_resume_ends_the_run() {
     );
 }
 
+/// The script of a run that copies its answers file, named by the last line of its brief, into notes.md.
 const READ_ANSWERS: &str = "f=$(tail -n 1 ../brief.md | sed 's/^Answers file: //')\n\
     cat \"$f\" > notes.md\n\
     printf 'result: done\\nstands: ok\\nnext: none\\nartifacts: notes.md\\n\\nDone.\\n' > RESULT.md\n";

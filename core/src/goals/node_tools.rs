@@ -429,25 +429,33 @@ impl Tool {
 
     /// Why the tool may not run at the version `found` (`None` when it could not be read), or `None` when it may.
     pub fn off_pin(&self, found: Option<&str>) -> Option<String> {
-        let pin = self.pin.filter(|&pin| found != Some(pin))?;
-        Some(match found {
-            Some(found) => {
-                // The line is whatever the program printed: an owner reads it, and the store takes no NUL.
-                let shown: String = found
-                    .chars()
-                    .take(200)
-                    .map(|c| if c.is_control() { ' ' } else { c })
-                    .collect();
-                format!("installed {shown}, pinned {pin}")
-            }
-            None => format!("installed version unknown, pinned {pin}"),
-        })
+        differs(self.pin?, found)
     }
 }
 
-/// [`Tool::off_pin`] of the tool a run names, with that name; a tool with no pin runs at any version.
-pub(super) fn off_pin(name: &str, found: Option<&str>) -> Option<String> {
-    let why = lookup(name)?.off_pin(found)?;
+fn differs(pin: &str, found: Option<&str>) -> Option<String> {
+    if found == Some(pin) {
+        return None;
+    }
+    Some(match found {
+        Some(found) => {
+            // The line is whatever the program printed: an owner reads it, and the store takes no NUL.
+            let shown: String = found
+                .chars()
+                .take(200)
+                .map(|c| if c.is_control() { ' ' } else { c })
+                .collect();
+            format!("installed {shown}, pinned {pin}")
+        }
+        None => format!("installed version unknown, pinned {pin}"),
+    })
+}
+
+/// [`Tool::off_pin`] of the tool a run names, with that name; a tool with no pin runs at any version. A run keeps the
+/// version its first start recorded (`first`), so a pin that moved since applies to new runs only.
+pub(super) fn off_pin(name: &str, first: Option<&str>, found: Option<&str>) -> Option<String> {
+    let pin = lookup(name)?.pin?;
+    let why = differs(first.unwrap_or(pin), found)?;
     Some(format!("{name}: {why}"))
 }
 

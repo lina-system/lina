@@ -31,6 +31,9 @@ use crate::slot::SlotGpu;
 
 const UPDATE_LIMIT: Duration = Duration::from_secs(10 * 60);
 const VERSION_LIMIT: Duration = Duration::from_secs(30);
+/// The longest `--version` output taken as a version. Provisional: far above any real one, far below the core's limit
+/// for a poll, which carries it.
+const VERSION_MAX: usize = 64 * 1024;
 const PROOF_LIMIT: Duration = Duration::from_secs(5 * 60);
 const PROBE_LIMIT: Duration = Duration::from_secs(10);
 const TAIL_MAX: usize = 2000;
@@ -753,6 +756,10 @@ pub(crate) async fn read_version(cmd: Command) -> Result<String, Option<Failure>
             tail(msg.trim()),
         )));
     }
+    if out.stdout.len() > VERSION_MAX {
+        let why = format!("printed {} bytes as its version", out.stdout.len());
+        return Err(Some(fail(FailureKind::Version, None, why)));
+    }
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
@@ -1159,6 +1166,23 @@ mod tests {
             AssignedGpu { index: 0, device_index: 0, vendor: Some(GpuVendor::Apple) }.container_slot_gpu(),
             None
         );
+    }
+
+    // lina#2036: the core cannot take a poll that carries more, and the run would go back to the queue again and again.
+    #[tokio::test]
+    async fn an_output_too_long_for_a_version_is_no_version() {
+        let temp = TempDir::new("long_version");
+        for (bytes, taken) in [(VERSION_MAX, true), (VERSION_MAX + 1, false)] {
+            let body = format!("head -c {bytes} /dev/zero | tr '\\0' x\n");
+            let read = read_version(stand_in_cmd(temp.path(), "long", &body)).await;
+            match read {
+                Ok(line) => assert!(taken && line.len() == bytes, "{bytes}"),
+                Err(why) => assert!(
+                    !taken && why.is_some_and(|f| f.kind == FailureKind::Version),
+                    "{bytes}"
+                ),
+            }
+        }
     }
 
     #[tokio::test]
