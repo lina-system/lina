@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
@@ -251,7 +251,7 @@ fn build_outgoing_deliveries(rows: &[Value]) -> Vec<OutgoingDelivery> {
 
 impl Client {
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
-    /// so Telegram obeys the same do-not-disturb and pacing state as every other channel.
+    /// so Telegram obeys the same do-not-disturb and pacing state as every other outside channel.
     /// The cursor moves past a notification in the same write that says its message is on its way, so a restart goes on
     /// with that message and never starts it over.
     pub(crate) async fn deliver_released(&self, cursor: &mut ReleasedCursor) -> Result<(), Error> {
