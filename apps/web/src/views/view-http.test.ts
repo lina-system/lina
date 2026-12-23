@@ -31,6 +31,8 @@ describe("views over HTTP", () => {
     expect(await code(() => answer(400, { error: { code: "invalid_edit", message: "x" } }))).toBe("unreadable");
     expect(await code(() => answer(422, { error: { code: "unsupported", message: "x" } }))).toBe("unreadable");
     expect(await code(() => answer(401, {}))).toBe("not_allowed");
+    // Only the core's own word that there is no such view may clear what was typed.
+    expect(await code(() => new Response("<h1>Not found</h1>", { status: 404 }))).toBe("failed");
   });
 
   test("each refusal is read apart, and a conflict carries the current data", async () => {
