@@ -22,6 +22,8 @@ pub struct Access {
     /// Env, header, and stored OAuth values masked in cards, longest first.
     pub secrets: Vec<String>,
     pub session: Option<std::sync::Arc<crate::permissions::mcp_oauth::SecretMasker>>,
+    /// The sign-in its requests use; none for a server without OAuth.
+    pub sign_in: Option<uuid::Uuid>,
 }
 impl Access {
     pub fn card(&self, text: &str) -> String {
@@ -162,6 +164,7 @@ async fn server_for_agent(
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
     let mut secrets: Vec<String> = Vec::new();
     let mut session = None;
+    let mut sign_in = None;
     let transport = match (entry.command, entry.url) {
         (Some(command), None) => Transport::Stdio {
             command,
@@ -208,6 +211,7 @@ async fn server_for_agent(
                     format!("Bearer {}", route_grant.bearer),
                 );
                 session = Some(route_grant.masks);
+                sign_in = grant.sign_in;
             }
             Transport::Http {
                 url: effective_url,
@@ -233,6 +237,7 @@ async fn server_for_agent(
         Access {
             secrets: hidden(secrets),
             session,
+            sign_in,
         },
     ))
 }

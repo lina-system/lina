@@ -129,6 +129,7 @@ async fn engine_routes_and_refresh_lifetime() {
                 token_endpoint: Some(format!("{base}/token")),
                 client_id: None,
                 client_secret: None,
+                sign_in: None,
                 generation: 1,
                 tokens: TokenPair {
                     access_token: "first-access".into(),
@@ -332,6 +333,7 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
             token_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "old/secret+\"key".into(),
@@ -433,6 +435,7 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
         token_endpoint: Some(format!("{base}/token")),
         client_id: None,
         client_secret: None,
+        sign_in: None,
         generation: 1,
         active: true,
         tokens: TokenPair {
@@ -519,6 +522,7 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
         token_endpoint: None,
         client_id: None,
         client_secret: None,
+        sign_in: None,
         generation: 1,
         active: true,
         tokens: TokenPair {

@@ -407,6 +407,8 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
     let meta = base.clone();
     let auth = base.clone();
     let reads = Arc::new(AtomicUsize::new(0));
+    let failing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let fails = failing.clone();
     let anonymous = |headers: &HeaderMap| {
         for name in ["authorization", "cookie", "x-lina-token"] {
             assert!(!headers.contains_key(name));
@@ -434,7 +436,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         .route("/register",route(move || async move { clients.fetch_add(1,SeqCst); Json(json!({"client_id":"test"})) }))
         .route("/token", route(|| async { Json(json!({"access_token":"fixture-grant-16"})) }))
         .route("/mcp", route(move |headers: HeaderMap, Json(msg): Json<Value>| {
-            let seen = seen.clone();
+            let (seen, fails) = (seen.clone(), fails.clone());
             async move {
                 assert_eq!(headers["authorization"], "Bearer fixture-grant-16");
                 let result = match msg["method"].as_str() {
@@ -443,7 +445,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                     Some("tools/call") => {
                         assert_eq!(msg["params"]["name"], "look");
                         seen.fetch_add(1, SeqCst);
-                        json!({"content":[{"type":"text","text":"sample-row-16"}]})
+                        json!({"content":[{"type":"text","text":"sample-row-16"}], "isError":fails.load(SeqCst)})
                     }
                     _ => json!({}),
                 };
@@ -510,6 +512,10 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         search("after16"), call1("look16", tool, json!({})), says("Read."),
         search("other16"), says("Unavailable."),
     };
+    if matches!(reply, RegistrationCase::SecondDevice) {
+        replies.truncate(replies.len() - 2);
+        replies.extend([call1("look17", tool, json!({})), says("It failed.")]);
+    }
     for i in 0..refused.len() {
         replies.extend([remove(&format!("denied{i}")), says("Unchanged.")]);
     }
@@ -935,6 +941,18 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 refused(&denied, OTHER_ADDRESS).await,
                 (400, "oauth_error".into())
             );
+            // Added, signed in, seen with tools and read from are separate facts.
+            let facts = async || {
+                let rows = get_json(&core, "/mcp/connections").await["connections"].clone();
+                assert_eq!(arr(&rows).len(), 1, "{rows}");
+                assert_eq!(rows[0]["registration_id"], json!(approved));
+                rows[0].clone()
+            };
+            let unverified = |row: &Value, sign_in: &str| {
+                assert_eq!(row["sign_in"], sign_in, "{row}");
+                assert!(row["tools"].is_null() && row["read"].is_null(), "{row}");
+            };
+            unverified(&facts().await, "needed");
             let grants = || fs::read_dir(dir.join("mcp-tokens/grants")).into_iter().flatten();
             assert!(
                 !grants().any(|file| fs::read_to_string(file.unwrap().path())
@@ -947,9 +965,30 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             assert_eq!(done.status(), 303);
             assert_eq!(done.headers()["location"], "/oauth/done");
             assert_eq!(calls.load(SeqCst), 0);
+            unverified(&facts().await, "signed_in");
             say_ok(&core, "Read one sample.").await;
             assert!(result(&m, "look16").contains("> sample-row-16"));
             assert_eq!(calls.load(SeqCst), 1);
+            let row = facts().await;
+            assert_eq!(row["tools"]["ok"], true, "{row}");
+            assert_eq!(
+                row["tools"]["items"],
+                json!([{"name":"look","access":"runs"}])
+            );
+            assert_eq!((&row["read"]["ok"], &row["read"]["tool"]), (&json!(true), &json!(tool)));
+            // A failed read is not a check, and the time of the last good one stays.
+            failing.store(true, SeqCst);
+            say_ok(&core, "Read it again.").await;
+            assert_eq!(calls.load(SeqCst), 2);
+            let failed = facts().await;
+            assert_eq!(failed["read"]["ok"], false, "{failed}");
+            assert_eq!(failed["read"]["ok_at"], row["read"]["ok_at"]);
+            // A new sign-in may be another account, so it starts unverified.
+            let again = sign_in().await;
+            let accepted = format!("/oauth/callback?state={again}&code=sample-code-16");
+            let done = open_page(&core, &accepted, OTHER_ADDRESS).await;
+            assert_eq!(done.status(), 303);
+            unverified(&facts().await, "signed_in");
             // A server taken off the agent's list cannot be signed in to again.
             db_batch(&db, "UPDATE world.agents SET mcp_servers='{}' WHERE agent_id='alpha'").await;
             assert_eq!(

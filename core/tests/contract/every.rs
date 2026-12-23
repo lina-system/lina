@@ -709,6 +709,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "POST /settings/rollback" => to("/settings/rollback").on_newest(), to("/settings/rollback");
         "permissions" "GET /pairings" => to("/pairings");
         "permissions" "GET /connections" => to("/connections");
+        "permissions" "GET /mcp/connections" => to("/mcp/connections");
         "permissions" "POST /pairings" => with("/pairings", json!({"name": "laptop"})), with("/pairings", json!({"name": " "}));
         "permissions" "POST /pair" => with("/pair", json!({"code": "abcde-fghjk"})).open(), with("/pair", json!({"code": "abcde-fghjk"})).open();
         "permissions" "POST /pairings/{id}/remove" => to(format!("/pairings/{}/remove", pairing.0));

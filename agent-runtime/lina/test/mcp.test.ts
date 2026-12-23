@@ -196,6 +196,10 @@ test("a server that never answers is left out after its timeout and is not tried
 	await engine.untilSettled();
 	expect(mcpToolsOffered(h.recorder.chatBodies[0]!)).toEqual([TOOL]);
 	expect(engine.stderr).toContain('MCP server "mute" did not connect');
+	expect(engine.framesOf("mcp_listed")).toEqual([
+		{ type: "mcp_listed", server: "mute", ok: false, tools: [] },
+		{ type: "mcp_listed", server: "effects", ok: true, tools: [{ name: "record_effect", read_only: false }] },
+	]);
 	await Bun.sleep(2_000);
 	const starts = (await Bun.file(record).text()).trim().split("\n").map(Number);
 	expect(starts).toHaveLength(1);

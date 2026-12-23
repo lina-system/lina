@@ -137,6 +137,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp/connections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in is null. The account is the owner's label: a provider does not say which account was used. */
+        get: operations["getMcpConnections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/flows": {
         parameters: {
             query?: never;
@@ -386,6 +403,42 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        McpConnection: {
+            account: string | null;
+            agent: string;
+            /** Format: uuid */
+            grant_id: string | null;
+            host: string | null;
+            read: {
+                at: number;
+                ok: boolean;
+                ok_at: number | null;
+                tool: string;
+            } | null;
+            /** Format: uuid */
+            registration_id: string | null;
+            route: string;
+            /** @enum {string} */
+            sign_in: "not_needed" | "needed" | "signed_in";
+            /** @enum {string} */
+            source: "chat" | "file";
+            tools: {
+                at: number;
+                items: {
+                    /** @enum {string} */
+                    access: "runs" | "asks";
+                    name: string;
+                }[];
+                ok: boolean;
+            } | null;
+            /** @enum {string} */
+            transport: "http" | "stdio";
+            /** @enum {string|null} */
+            unusable: "not_defined" | "disabled" | "malformed" | null;
+        };
+        McpConnectionsView: {
+            connections: components["schemas"]["McpConnection"][];
         };
         OAuthCancelled: {
             flow_id: string;
@@ -742,6 +795,28 @@ export interface operations {
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["ErrorResponse"];
             500: components["responses"]["StoreError"];
+        };
+    };
+    getMcpConnections: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpConnectionsView"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
         };
     };
     oauthStart: {

@@ -1,3 +1,4 @@
+pub(crate) mod checks;
 pub mod proxy;
 pub mod redact;
 pub(crate) mod registration;

@@ -1124,6 +1124,7 @@ impl Run {
             | Event::Subagent(_)
             | Event::SubagentProgress(_)
             | Event::Retry(_)
+            | Event::McpListed(_)
             | Event::CommandDeclared { .. }
             | Event::CommandStarted { .. }
             | Event::Stopped => Vec::new(),

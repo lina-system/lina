@@ -2860,6 +2860,7 @@ impl<'a> Conversing<'a, '_> {
                             crate::store::report(&err);
                         }
                     }
+                    Some(Report::Event(Event::McpListed(listed))) => host.listed(&listed).await,
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
                     Some(Report::Event(Event::Noted { .. } | Event::Steered { .. } | Event::Subagent(_) | Event::SubagentProgress(_) | Event::Retry(_) | Event::CommandDeclared { .. } | Event::CommandStarted { .. })) => {}
                     Some(Report::Event(Event::Held)) => {

@@ -380,6 +380,7 @@ async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
             token_endpoint: None,
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
             tokens: TokenPair {

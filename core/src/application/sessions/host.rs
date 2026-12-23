@@ -31,14 +31,15 @@ use crate::permissions::keep::{
     self, Place, Unkept,
     remote::{Operation, Outcome},
 };
-use crate::permissions::policy::{self, Roots, Rule, command, write};
+use crate::permissions::mcp_oauth::checks::{self, Kind};
+use crate::permissions::policy::{self, AllowRule, Roots, Rule, command, write};
 use crate::permissions::redact;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
 use crate::talk::subagent;
 use crate::tools::Tools;
-use crate::wire::frame::{Ask, Call, Tier, Verdict};
+use crate::wire::frame::{Ask, Call, McpListed, Tier, Verdict};
 use crate::wire::landlock;
 use crate::wire::servers::Access;
 
@@ -109,7 +110,15 @@ enum Pending {
     Granted(String, bool),
     Kept(i64, keep::Handle),
     Remote(i64, decision::Remote),
-    Held { command: String, folder: PathBuf },
+    Held {
+        command: String,
+        folder: PathBuf,
+    },
+    /// A read of an MCP server: its server and tool.
+    Read {
+        server: String,
+        tool: String,
+    },
 }
 
 enum Staged {
@@ -284,8 +293,35 @@ impl Host<'_> {
     pub async fn close_detached(&self) {
         let mut rest =
             std::mem::take(&mut *self.settling.lock().expect("settling is never poisoned"));
-        rest.retain(|s| !matches!(s.pending, Pending::Granted(..) | Pending::Held { .. }));
-        self.settle(rest, None).await;
+        rest.retain(|s| {
+            !matches!(
+                s.pending,
+                Pending::Granted(..) | Pending::Held { .. } | Pending::Read { .. }
+            )
+        });
+        self.settle(rest, None, false).await;
+    }
+
+    /// Keeps which tools a server listed to this agent.
+    pub async fn listed(&self, listed: &McpListed) {
+        let detail = json!({"tools": listed.tools});
+        self.checked(&listed.server, Kind::Tools, listed.ok, &detail)
+            .await;
+    }
+
+    /// Records a check of an MCP server under the sign-in this turn was given.
+    async fn checked(&self, server: &str, kind: Kind, ok: bool, detail: &Value) {
+        let Some(access) = self.servers.get(server) else {
+            return;
+        };
+        if let Err(error) = self
+            .scoped(async |tx| {
+                checks::record(tx, self.agent, server, kind, access.sign_in, ok, detail).await
+            })
+            .await
+        {
+            report(&error);
+        }
     }
 
     /// Records the engine's result and the final state of any paths the call changed.
@@ -336,14 +372,26 @@ impl Host<'_> {
             *settling = wait;
             due
         };
-        self.settle(due, refused_content).await;
+        let failed = serde_json::from_str::<Value>(line)
+            .is_ok_and(|entry| entry["message"]["isError"] == Value::Bool(true));
+        self.settle(due, refused_content, failed).await;
     }
 
-    async fn settle(&self, due: Vec<Settling>, scratch_refused: Option<(&str, &str)>) {
+    async fn settle(
+        &self,
+        due: Vec<Settling>,
+        scratch_refused: Option<(&str, &str)>,
+        failed: bool,
+    ) {
         for s in due {
             let (decision, after) = match s.pending {
                 Pending::Granted(record, mutating) => {
                     self.finish_call(&record, mutating).await;
+                    continue;
+                }
+                Pending::Read { server, tool } => {
+                    self.checked(&server, Kind::Read, !failed, &json!({"tool": tool}))
+                        .await;
                     continue;
                 }
                 Pending::Held { command, folder } => {
@@ -779,6 +827,21 @@ impl Host<'_> {
                         } else {
                             format!("{} {}", ask.tool, targets.join(" "))
                         };
+                        if matches!(allowed, AllowRule::McpRead)
+                            && !ask.subagent
+                            && let Some(server) = &ask.server
+                        {
+                            self.settling
+                                .lock()
+                                .expect("settling is never poisoned")
+                                .push(Settling {
+                                    call: ask.call.clone(),
+                                    pending: Pending::Read {
+                                        server: server.clone(),
+                                        tool: ask.tool.clone(),
+                                    },
+                                });
+                        }
                         self.record_allowed(ask, &what, allowed).await;
                     }
                     verdict

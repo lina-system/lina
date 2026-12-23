@@ -76,6 +76,11 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ApprovalCheckResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}}
   /connections:
     get: {operationId: getConnections, responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/ConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}}
+  /mcp/connections:
+    get:
+      operationId: getMcpConnections
+      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in is null. The account is the owner''s label: a provider does not say which account was used.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
   /pairings:
     get:
       operationId: getPairings
@@ -197,6 +202,34 @@ components:
     PairRequest: {type: object, required: [code], properties: {code: {type: string}}}
     Paired: {type: object, additionalProperties: false, required: [token, id, name], properties: {token: {type: string}, id: {type: string, format: uuid}, name: {type: string}}}
     Pairing: {type: object, additionalProperties: false, required: [id, name, paired_at], properties: {id: {type: string, format: uuid}, name: {type: string}, paired_at: {type: integer}}}
+    McpConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpConnection'}}}}
+    McpConnection:
+      type: object
+      additionalProperties: false
+      required: [agent, route, account, host, source, transport, registration_id, grant_id, unusable, sign_in, tools, read]
+      properties:
+        agent: {type: string}
+        route: {type: string}
+        account: {type: string, nullable: true}
+        host: {type: string, nullable: true}
+        source: {type: string, enum: [chat, file]}
+        transport: {type: string, enum: [http, stdio]}
+        registration_id: {type: string, format: uuid, nullable: true}
+        grant_id: {type: string, format: uuid, nullable: true}
+        unusable: {type: string, nullable: true, enum: [not_defined, disabled, malformed, null]}
+        sign_in: {type: string, enum: [not_needed, needed, signed_in]}
+        tools:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [ok, at, items]
+          properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string}, access: {type: string, enum: [runs, asks]}}}}}
+        read:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [ok, at, ok_at, tool]
+          properties: {ok: {type: boolean}, at: {type: integer}, ok_at: {type: integer, nullable: true}, tool: {type: string}}
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}

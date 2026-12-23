@@ -75,6 +75,16 @@ With `--public-url` set, the core hands the agent a link after you approve a [co
 
 A connection made in chat belongs to one agent. To use one account from several agents, [configure the server](#configure-a-connection) in `mcp.json`. Each agent then signs in separately.
 
+### What each connection can do
+
+`GET /mcp/connections` lists every agent with each MCP server on its list. It keeps apart three facts that a sign-in alone does not prove (lina#856):
+
+- whether the agent is signed in, and to which account label;
+- which tools the server listed the last time a session opened;
+- whether a read the agent was allowed to make worked, and when one last did.
+
+`permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in is `null`. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used.
+
 ### Flow API
 
 The [owner API](../../contracts/openapi/permissions.yaml) starts a flow at `POST /oauth/flows`. Read its status with `GET /oauth/flows/{flow_id}`. Post to its `/complete` or `/cancel` path within ten minutes. Completion consumes the flow before exchange. A failed exchange requires a fresh sign-in. The core selects the destination and keeps the PKCE verifier. Restarting the core ends pending flows.

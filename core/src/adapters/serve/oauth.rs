@@ -102,6 +102,7 @@ async fn finish(
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
+        .route("/mcp/connections", get(connections))
         .route("/oauth/flows", post(start_flow))
         .route("/oauth/flows/{flow_id}", get(flow_status))
         .route("/oauth/flows/{flow_id}/complete", post(complete_flow))
@@ -114,6 +115,13 @@ fn runtime(app: &App) -> Result<&Arc<crate::permissions::mcp_oauth::McpOAuthRunt
         .mcp_oauth
         .as_ref()
         .ok_or_else(|| Refusal::unavailable("oauth_unavailable", "MCP OAuth runtime is not active"))
+}
+
+async fn connections(State(app): AppState) -> JsonRes {
+    let rows = crate::services::mcp::connections(runtime(&app)?, &app.services.store)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(Json(json!({"connections": rows})))
 }
 
 fn relay_err(err: RelayError) -> Refusal {

@@ -797,6 +797,7 @@ impl OAuthRelay {
             token_endpoint: Some(exchange.token_endpoint),
             client_id: exchange.client_id,
             client_secret: exchange.client_secret,
+            sign_in: Some(flow_id),
             generation: next_gen,
             tokens: TokenPair {
                 access_token,

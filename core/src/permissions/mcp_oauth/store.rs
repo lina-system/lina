@@ -60,6 +60,9 @@ pub struct GrantRecord {
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret: Option<String>,
+    /// The flow that signed this account in. A refresh keeps it and a new sign-in replaces it, unlike `generation`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in: Option<Uuid>,
     pub generation: u64,
     pub tokens: TokenPair,
     pub active: bool,
@@ -144,7 +147,7 @@ impl GrantStore {
         self.manual(&key.route)
     }
 
-    pub(super) fn manual_file(&self) -> io::Result<serde_json::Value> {
+    pub(crate) fn manual_file(&self) -> io::Result<serde_json::Value> {
         let path = self
             .grants_dir
             .parent()
@@ -432,6 +435,7 @@ mod tests {
             token_endpoint: Some("https://auth.example.test/token".into()),
             client_id: Some("cid".into()),
             client_secret: None,
+            sign_in: None,
             generation: 1,
             tokens: TokenPair {
                 access_token: "acc-gen-1".into(),
@@ -498,6 +502,7 @@ mod tests {
                     token_endpoint: None,
                     client_id: None,
                     client_secret: None,
+                    sign_in: None,
                     generation: 1,
                     tokens: TokenPair {
                         access_token: tok.into(),

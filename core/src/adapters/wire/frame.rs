@@ -478,6 +478,21 @@ pub struct Ask {
     pub search: bool,
 }
 
+/// What a server of `open` listed when the session connected to it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct McpListed {
+    pub server: String,
+    /// False when the server did not connect.
+    pub ok: bool,
+    pub tools: Vec<ListedTool>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct ListedTool {
+    pub name: String,
+    pub read_only: bool,
+}
+
 /// A call that failed before any gate asked about it (an unknown tool, arguments its schema refused).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Unasked {
@@ -815,6 +830,7 @@ pub enum FromEngine {
     Subagent(Subagent),
     SubagentProgress(SubagentProgress),
     Retry(Retry),
+    McpListed(McpListed),
     CommandDeclared { call: String },
     CommandStarted { call: String, until: Option<i64> },
     DetachTask(DetachTask),

@@ -1,11 +1,11 @@
 use crate::permissions::mcp_oauth::{
-    GrantKey, McpOAuthRuntime,
+    GrantKey, McpOAuthRuntime, checks,
     registration::{self, CONFLICT, FAILED, Registration},
     store::Source,
 };
 use crate::store::{AgentId, OwnerStore, Store, StoreError};
 use crate::world::agent;
-use serde_json::json;
+use serde_json::{Value, json};
 use uuid::Uuid;
 
 pub(crate) struct Registry(pub(crate) Store);
@@ -46,6 +46,91 @@ async fn lock_agent_settings(
         .await
         .map_err(|_| FAILED)?;
     Ok(tx)
+}
+
+/// One row for each agent and server on its list. Being listed, signed in, seen with tools and read from are separate
+/// facts: a check made under an earlier sign-in says nothing about the current one, so it reads as null.
+pub(crate) async fn connections(
+    runtime: &McpOAuthRuntime,
+    store: &Store,
+) -> Result<Vec<Value>, StoreError> {
+    let (lists, checks) = store
+        .shared(async |tx| Ok((agent::mcp_lists(tx).await?, checks::all(tx).await?)))
+        .await?;
+    let file = runtime.store.manual_file().unwrap_or_default();
+    let mut rows = Vec::new();
+    for (agent, routes) in lists {
+        for route in routes {
+            let (registration, entry) = match runtime.store.source(&agent, &route).await? {
+                Source::Chat(id, entry) => (Some(id), entry),
+                Source::File => (None, file["mcpServers"][&route].clone()),
+                Source::Disabled => continue,
+            };
+            let oauth = entry["auth"] == "oauth";
+            let account = entry["account"].as_str().unwrap_or("default");
+            let grant = oauth
+                .then(|| {
+                    let mut key = GrantKey::new(&agent, &route, account);
+                    key.registration = registration;
+                    runtime.store.get_by_key(&key).ok().flatten()
+                })
+                .flatten()
+                .filter(|grant| grant.active);
+            let sign_in = json!(grant.as_ref().and_then(|grant| grant.sign_in));
+            let current = !oauth || grant.is_some();
+            let check = |kind: &str| {
+                checks.iter().find(|check| {
+                    current
+                        && check["agent"] == agent
+                        && check["route"] == route
+                        && check["kind"] == kind
+                        && check["sign_in"] == sign_in
+                })
+            };
+            let url = entry["url"].as_str();
+            let unusable = if entry.is_null() {
+                Some("not_defined")
+            } else if entry["disabled"] == true || entry["enabled"] == false {
+                Some("disabled")
+            } else if url.is_some() == entry["command"].is_string() {
+                Some("malformed")
+            } else {
+                None
+            };
+            rows.push(json!({
+                "agent": agent,
+                "route": route,
+                "account": oauth.then_some(account),
+                "host": url.and_then(|url| url::Url::parse(url).ok()?.host_str().map(str::to_owned)),
+                "source": if registration.is_some() { "chat" } else { "file" },
+                "transport": if url.is_some() { "http" } else { "stdio" },
+                "registration_id": registration,
+                "grant_id": grant.as_ref().map(|grant| grant.grant_id),
+                "unusable": unusable,
+                "sign_in": match (oauth, &grant) {
+                    (false, _) => "not_needed",
+                    (true, None) => "needed",
+                    (true, Some(_)) => "signed_in",
+                },
+                "tools": check("tools").map(|check| {
+                    let items: Vec<Value> = check["detail"]["tools"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|tool| {
+                            let access = if tool["read_only"] == true { "runs" } else { "asks" };
+                            json!({"name": tool["name"], "access": access})
+                        })
+                        .collect();
+                    json!({"ok": check["ok"], "at": check["at"], "items": items})
+                }),
+                "read": check("read").map(|check| json!({
+                    "ok": check["ok"], "at": check["at"], "ok_at": check["ok_at"], "tool": check["detail"]["tool"]
+                })),
+            }));
+        }
+    }
+    Ok(rows)
 }
 
 pub(crate) enum Installation {

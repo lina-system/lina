@@ -342,6 +342,16 @@ pub async fn list(client: &Client, levels: &Levels) -> Result<(), tokio_postgres
     Ok(())
 }
 
+/// Each agent with the MCP servers on its list.
+pub(crate) async fn mcp_lists(
+    tx: &Transaction<'_>,
+) -> Result<Vec<(String, Vec<String>)>, StoreError> {
+    let sql = "SELECT agent_id, mcp_servers FROM world.agents
+        WHERE deleted_at IS NULL AND cardinality(mcp_servers) > 0 ORDER BY agent_id";
+    let rows = tx.query(sql, &[]).await?;
+    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+}
+
 pub(crate) async fn add_mcp_server(
     tx: &Transaction<'_>,
     agent: &AgentId,

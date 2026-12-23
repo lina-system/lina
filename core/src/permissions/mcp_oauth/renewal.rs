@@ -87,6 +87,7 @@ impl Provider {
             token_endpoint: Some(format!("{base}/token")),
             client_id: None,
             client_secret: None,
+            sign_in: None,
             generation: 1,
             active: true,
             tokens: TokenPair {
