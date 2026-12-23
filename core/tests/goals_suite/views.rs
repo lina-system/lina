@@ -245,12 +245,17 @@ async fn a_file_renamed_over_an_allowed_one_has_no_allowance() {
     let owner = Some(OWNER_ADDRESS);
     let shown = d.who().await;
     let (st, answer) = d
-        .post("/desk/access/allow", owner, &d.allow(&shown, "beta", "read"))
+        .post(
+            "/desk/access/allow",
+            owner,
+            &d.allow(&shown, "beta", "read"),
+        )
         .await;
     eq! { st, StatusCode::OK, "{answer}" };
     let agents = |who: &Value| -> Vec<String> {
         let rows = who["agents"].as_array().unwrap().iter();
-        rows.map(|a| a["agent"].as_str().unwrap().to_owned()).collect()
+        rows.map(|a| a["agent"].as_str().unwrap().to_owned())
+            .collect()
     };
     eq! { agents(&d.who().await).contains(&"beta".to_owned()), true };
 
