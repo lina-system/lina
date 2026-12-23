@@ -26,6 +26,36 @@ test("an agent's notebook shares the detail frame and prepares a request in the 
   await expect(field).toHaveValue("Draft");
 });
 
+test("an agent's faces in its activity are rounded squares", async ({ page }) => {
+  await gotoSynthetic(page, "#/talk/ag-1/activity");
+  const faces = page.getByTestId("side-activity").locator(".mark");
+  await expect(faces).toHaveCount(2);
+  for (const [radius, half] of await faces.evaluateAll((marks) => marks.map((mark) => {
+    const corner = getComputedStyle(mark).borderTopLeftRadius, width = mark.getBoundingClientRect().width;
+    return [corner.endsWith("%") ? (parseFloat(corner) / 100) * width : parseFloat(corner), width / 2];
+  }))) {
+    expect(radius).toBeGreaterThan(0);
+    expect(radius).toBeLessThan(half);
+  }
+});
+
+test("a note's heading stands a line above its text and further from the section before it", async ({ page }) => {
+  for (const id of [1, 3]) {
+    await gotoSynthetic(page, `#/talk/ag-1/notebook/00000000-0000-4000-8000-00000000000${id}`);
+    const note = page.locator(".note-page");
+    await expect(note).toBeVisible();
+    const gaps = await note.evaluate((el) => [...el.querySelectorAll("h4")].map((heading) => {
+      const box = heading.getBoundingClientRect(), text = heading.nextElementSibling!, first = text.querySelector("li > *") ?? text;
+      return { above: box.top - heading.previousElementSibling!.getBoundingClientRect().bottom, below: first.getBoundingClientRect().top - box.bottom, line: box.height };
+    }));
+    expect(gaps).toHaveLength(2);
+    for (const { above, below, line } of gaps) {
+      expect(below).toBeGreaterThanOrEqual(line);
+      expect(above).toBeGreaterThan(below);
+    }
+  }
+});
+
 test("the activity and the notes fit a panel 320 px wide", async ({ page }) => {
   await page.setViewportSize({ width: 320, height: 844 });
   for (const [route, content] of [["activity", ".side-activity"], ["notebook", ".note-list"], ["notebook/00000000-0000-4000-8000-000000000001", ".note-page"]]) {
