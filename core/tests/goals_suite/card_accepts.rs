@@ -233,11 +233,16 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
     let (_, added) = api_json(&core, Method::POST, path, Some(OTHER_ADDRESS), Some(&new)).await;
     eq! { added["todo"]["accepts"], json!({"options": [], "reason": null}), "added: {added}" };
 
-    // With no owner devices set no device answers a gated card.
+    // With no owner devices set no device answers or reopens a gated card.
     drop(core);
     let plain = Core::start_with_args(&db, &m, NO_OWNER);
-    eq! { accepts(&plain, gated[1], OWNER_ADDRESS).await, none };
-    eq! { accepts(&plain, gated[2], OWNER_ADDRESS).await, none };
+    for card in [gated[1], gated[2]] {
+        eq! { accepts(&plain, card, OWNER_ADDRESS).await, none };
+        let path = format!("/goals/items/{}/reopen", card.0);
+        let (status, refused) =
+            api_json(&plain, Method::POST, &path, Some(OWNER_ADDRESS), None).await;
+        eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
+    }
 }
 
 #[tokio::test]
