@@ -40,7 +40,7 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     if (line.state === "streaming") continue;
     const said = line.text.trim();
     // The person's side also holds the card of an answer whose question this page of the history does not list.
-    if (line.mine && (said || line.ref === undefined || line.toGoal)) {
+    if (line.mine && (said || line.attached || line.ref === undefined || line.toGoal)) {
       lines.push({ mine: true, text: said });
       continue;
     }

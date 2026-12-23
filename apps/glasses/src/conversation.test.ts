@@ -62,6 +62,11 @@ describe("a to-do a call asked (lina#1683)", () => {
     expect(shown(history, [])).toEqual({ lines, question: undefined });
   });
 
+  test("adds no line for the person's picture that points at an item", () => {
+    const picture: Message = { ...said("u1", "user", ""), text: "", ref: { kind: "item", id: "day" }, parts: [{ type: "image" }] };
+    expect(shown([cardOf("day"), picture], [day(null)]).lines).toEqual(["agent: Which day?"]);
+  });
+
   test("adds no line for a reply still being written or a message to a goal that holds only a picture", () => {
     const goal = makeGoal({ id: "g1", title: "사진 백업" });
     const sent: Message = { ...said("u2", "user", ""), text: "", to_goal: true, ref: { kind: "item", id: "g1" }, parts: [{ type: "image" }] };

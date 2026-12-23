@@ -1,5 +1,5 @@
 import { CreateStartUpPageContainer, ListContainerProperty, ListItemContainerProperty, OsEventTypeList, RebuildPageContainer, TextContainerProperty, type EvenHubEvent, type StartUpPageCreateResult } from "@evenrealities/even_hub_sdk";
-import type { AgentList, AgentTalkHistory, Items, SettingsView } from "../../client/src/api/client";
+import { FINAL_TODOS, type AgentList, type AgentTalkHistory, type Items, type SettingsView } from "../../client/src/api/client";
 import { backoffMs } from "../../client/src/data/live";
 import type { ReadResult, Source } from "../../client/src/data/source";
 import { firstChat } from "../../client/src/model";
@@ -41,15 +41,17 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
   return { type: OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
-interface Kept { agents: AgentList | null; items: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
+interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
+/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it, `unmet` when it is recorded and what it approved failed. */
+interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; unmet: boolean; }
 export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
   private view: View = { conversation: null, status: null, end: null, options: true };
-  private kept: Kept = { agents: null, items: null, history: null, settings: null };
-  private me = W.me; private loads = 0; private answering = false;
-  /** An answer whose reply was lost, until the core is read again: it may be recorded, so nothing is written before that (lina#1683). */
-  private unsure: { readonly id: string; readonly status: string } | null = null;
+  private kept: Kept = { agents: null, items: null, ended: null, history: null, settings: null };
+  private me = W.me; private loads = 0;
+  /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
+  private sent: Sent | null = null;
   private drawn: string | null = null;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
@@ -75,17 +77,24 @@ export class Lens {
     if (!id) return this.set({ conversation: null, status: W.lensNoAgent });
     const [items, history] = await Promise.all([this.read(this.source.read("items"), "items", newest), this.read(this.source.agentTalkHistory(id), "history", newest, W.historyFailed)]);
     if (!items || !history || !newest()) return;
-    const conversation = conversationOf(history, items.items), unsure = this.unsure;
-    this.unsure = null;
+    // Read as a list, since a read by id counts as the person's view of the item and drops its notice, and after the
+    // open items, so that a to-do that ends in between is in one of the two (lina#1683).
+    const ended = await this.read(this.source.read("items", FINAL_TODOS), "ended", newest);
+    if (!newest()) return;
+    const conversation = conversationOf(history, [...((ended ?? this.kept.ended)?.items ?? []), ...items.items]), sent = this.sent;
+    if (sent && !sent.out) sent.read = true;
+    if (sent && !sent.unmet && sent.id !== conversation.question?.id) sent.status = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
-    this.set({ conversation, status: unsure && conversation.question?.id === unsure.id ? unsure.status : null, ...(asked ? { options: true, first: 0 } : {}) });
+    // Without the ended to-dos the rest is still shown, under the reason the failed read left.
+    this.set({ conversation, status: sent?.status ?? (ended ? null : this.view.status), ...(asked ? { options: true, first: 0 } : {}) });
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
-    const result = await pending;
+    // "Unchanged" speaks of what was kept when the read was sent: an older read can end in between and keep its own (lina#1683).
+    const held = this.kept[key], result = await pending;
     if (result.kind === "data") return (this.kept[key] = result.data);
+    if (result.kind === "unchanged" && held) return held;
     if (keepOld) return this.kept[key];
-    if (result.kind === "unchanged" && this.kept[key]) return this.kept[key];
     if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
     return null;
   }
@@ -106,10 +115,11 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question.id, turned(question.options, this.view.first)[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
+    if (this.sent?.unmet && this.sent.status) this.set({ status: (this.sent.status = null) });
     const end = Math.min(this.view.end ?? last, last);
     if (touch.type === OsEventTypeList.SCROLL_TOP_EVENT) this.set({ end: Math.max(0, end - 1) });
     // The maker's documents disagree on whether text reports a swipe, so a double press and a press reach all a swipe does (lina#82).
@@ -121,15 +131,21 @@ export class Lens {
 
   private async answer(id: string, option: string | undefined): Promise<void> {
     if (option === undefined) return;
-    if (this.unsure) return this.load();
-    this.answering = true;
-    const result = await this.source.answer(id, { option }).finally(() => { this.answering = false; });
-    const status = result.ok ? null : (result.detail ?? W.writeFailed);
-    if (!result.ok && result.status !== 0 && result.status !== 409 && result.status < 500) {
-      if (this.view.conversation?.question?.id === id) this.set({ status });
-      return;
+    if (this.sent && !this.sent.read) {
+      // A reply may never come: the press stops waiting for it and reads what became of the answer.
+      this.sent.out = false;
+      return this.load();
     }
-    if (status !== null) this.unsure = { id, status };
-    await this.load();
+    const sent: Sent = (this.sent = { id, status: null, out: true, read: false, unmet: false });
+    const result = await this.source.answer(id, { option });
+    sent.out = false;
+    sent.status = result.ok ? null : (result.detail ?? W.writeFailed);
+    // The core connects only after it recorded the approval, so this refusal is still news when its question is gone.
+    sent.unmet = !result.ok && (result.code?.startsWith("connection_") ?? false);
+    const refused = !result.ok && result.status !== 0 && result.status !== 409 && result.status < 500;
+    // A reply can come after a press gave it up and the core was read: what it says is newer than that read.
+    sent.read = refused;
+    if ((result.ok || refused) && this.sent === sent && this.view.conversation?.question?.id === id) this.set({ status: sent.status });
+    if (!refused) await this.load();
   }
 }
