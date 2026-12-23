@@ -2826,6 +2826,22 @@ const drivers = {
       check(focused, "the first row has no focus");
       return "#/todos, first row focused";
     });
+    await step("open the notice list, narrow it to the unread and open a notice", async () => {
+      await openApp(page, "#/me");
+      await page.getByTestId("person").click();
+      await page.getByTestId("bell").click();
+      const list = page.getByTestId("notices"), rows = list.getByTestId("notice"), tab = (name) => list.getByRole("button", { name });
+      await rows.nth(2).waitFor();
+      const all = await text(tab(/^전체/)), unread = await text(tab(/^안 읽음/)), dots = await list.getByRole("img", { name: "안 읽음" }).count();
+      check(/3$/.test(all) && /2$/.test(unread) && dots === 2, `the tabs read ${all} and ${unread} with ${dots} unread rows`);
+      await tab(/^안 읽음/).click();
+      await waitCheck(rows.nth(2).waitFor({ state: "detached", timeout: 3_000 }), "the unread tab still holds a read row");
+      check(await rows.count() === 2, `the unread tab holds ${await rows.count()} rows`);
+      await rows.first().getByRole("link").click();
+      await waitHash(page, "#/talk/ag-1?card=G1", `the notice opened ${hashOf(page)}`);
+      await settled(page);
+      return `전체 3, 안 읽음 2, then ${hashOf(page)}`;
+    });
   },
 };
 
