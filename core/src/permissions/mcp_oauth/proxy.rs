@@ -191,15 +191,32 @@ impl McpOAuthProxy {
         Arc::clone(&coord.turn).lock_owned().await
     }
 
-    /// Waits for the account's turn and returns it with the grant that is stored then. Fails if anything but a refresh
-    /// changed that grant since the sign-in began at generation `previous`. The caller keeps the turn until it has
-    /// published its grant or failed.
+    /// The generation a sign-in that begins now may replace. It is higher in memory than in the store after a sign-out
+    /// that could not be written.
+    pub(super) async fn generation(&self, grant_id: GrantId, key: &GrantKey) -> io::Result<u64> {
+        let live = self
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&grant_id)
+            .cloned();
+        let live = match live {
+            Some(coord) => coord.pub_lock.lock().await.record.generation,
+            None => 0,
+        };
+        let stored = self.store.get_by_key(key)?;
+        Ok(stored.map_or(0, |r| r.generation).max(live))
+    }
+
+    /// Waits for the account's turn and returns it with the grant that is stored then and the generation to replace.
+    /// Fails if anything but a refresh changed the grant since the sign-in began at generation `previous`. The caller
+    /// keeps the turn until it has published its grant or failed.
     pub(super) async fn begin_sign_in(
         &self,
         grant_id: GrantId,
         key: &GrantKey,
         previous: u64,
-    ) -> io::Result<(OwnedMutexGuard<()>, Option<GrantRecord>)> {
+    ) -> io::Result<(OwnedMutexGuard<()>, Option<GrantRecord>, u64)> {
         let known = self
             .store
             .known(grant_id)?
@@ -209,13 +226,16 @@ impl McpOAuthProxy {
         let turn = self.take_turn(&coord).await;
         let state = coord.pub_lock.lock().await;
         let stored = self.store.get_by_key(key)?;
-        let generation = stored.as_ref().map_or(0, |r| r.generation);
+        let generation = stored
+            .as_ref()
+            .map_or(0, |r| r.generation)
+            .max(state.record.generation);
         let only_refreshed = state.record.generation == generation
             && (state.signed_in..=generation).contains(&previous);
         if generation != previous && !only_refreshed {
             return Err(io::Error::other("account changed"));
         }
-        Ok((turn, stored))
+        Ok((turn, stored, generation))
     }
 
     /// Stores a sign-in's grant and makes it the live one. The caller holds the account's turn.
@@ -223,9 +243,10 @@ impl McpOAuthProxy {
         let coord = self.coordinator_for(&record);
         let mut state = coord.pub_lock.lock().await;
         let current = self.store.get_by_key(&record.key)?;
-        if current.as_ref().map_or(0, |r| r.generation) != previous
-            || !self.store.enabled(&record).await
-        {
+        let generation = current
+            .map_or(0, |r| r.generation)
+            .max(state.record.generation);
+        if generation != previous || !self.store.enabled(&record).await {
             return Err(io::Error::other("sign-in changed"));
         }
         state.active = false;

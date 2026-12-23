@@ -416,10 +416,10 @@ impl OAuthRelay {
         })?;
 
         let previous = self
-            .store
-            .get_by_key(&key)
-            .map_err(|_| invalid())?
-            .map_or(0, |r| r.generation);
+            .proxy
+            .generation(grant_id, &key)
+            .await
+            .map_err(|_| invalid())?;
         let ttl_secs = DEFAULT_FLOW_TTL_SECS;
         let deadline = Instant::now() + Duration::from_secs(ttl_secs);
         let expires_at = now_epoch_secs().saturating_add(i64::try_from(ttl_secs).unwrap_or(600));
@@ -673,7 +673,7 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        let Ok((_turn, existing)) = self
+        let Ok((_turn, existing, replaced)) = self
             .proxy
             .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
             .await
@@ -685,7 +685,6 @@ impl OAuthRelay {
             masker.register(&existing.tokens.access_token);
             masker.register_opt(existing.tokens.refresh_token.as_deref());
         }
-        let replaced = existing.map_or(0, |record| record.generation);
         let validated = check_oauth_endpoint(
             &exchange.upstream_url,
             &exchange.token_endpoint,

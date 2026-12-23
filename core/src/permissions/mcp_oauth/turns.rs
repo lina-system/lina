@@ -292,6 +292,34 @@ async fn a_sign_out_ends_a_first_sign_in_that_has_not_ended() {
 }
 
 #[tokio::test]
+async fn a_sign_out_that_cannot_be_written_still_ends_a_begun_sign_in() {
+    let a = Account::start().await;
+    let grant_id = a.record.grant_id;
+    a.route().await.unwrap();
+    for (signed_out, generation) in [(1, 3), (2, 6)] {
+        let begun = a.begin_sign_in().await;
+        a.rt.store
+            .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+        for _ in 0..signed_out {
+            assert!(a.rt.proxy.revoke_grant(grant_id).await.is_err());
+        }
+        a.rt.store.set_write_hook(None);
+        assert!(a.route().await.is_err());
+        let refused = soon(a.finish_sign_in(&begun)).await.unwrap().unwrap_err();
+        assert_eq!(refused.code, "account_conflict");
+        assert!(a.route().await.is_err());
+
+        // A sign-in that begins after the sign-out works, however often that failed.
+        let again = a.begin_sign_in().await;
+        let completed = soon(a.finish_sign_in(&again)).await.unwrap().unwrap();
+        assert_eq!(completed.generation, generation);
+        assert!(a.route().await.is_ok());
+    }
+    assert_eq!(a.provider.asked(), ["sign-in", "sign-in"]);
+    a.end();
+}
+
+#[tokio::test]
 async fn a_refresh_leaves_a_begun_sign_in_valid_but_a_sign_in_or_sign_out_ends_it() {
     let a = Account::start().await;
     let first = a.begin_sign_in().await;
