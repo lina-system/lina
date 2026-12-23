@@ -31,10 +31,11 @@ in steps. Each step looks at what is already there and acts only when it is not:
 
 It ends by saying whether anything changed, then prints the address of the app, where the app token is, how to join
 a node ([docs/core/nodes.md](../core/nodes.md)), and as its last line how to register your own device (below). It never
-asks for a Tailscale sign-in or a device name. A second run on an installed server changes nothing and says so.
+asks for a Tailscale sign-in or a device name. A second run on an installed server changes nothing and says so, unless
+there is a newer release: then it [upgrades](#upgrade).
 
 The command stops, with one line and no partial work, when the machine is not Linux x86_64 or arm64, when
-`~/lina-server` holds another version (see Upgrade below), and when it finds an install this command did not make: a
+`~/lina-server` holds a newer version than the archive, and when it finds an install this command did not make: a
 `lina-server-pgdata` volume without `~/lina-server/env`, or a `~/lina-server/lina-core` with neither `env` nor
 `install.sh` beside it. A run cut short is not such an install: run the command again and it goes on from the step it
 stopped at.
@@ -62,6 +63,7 @@ Everything is in `~/lina-server`, which is also `LINA_HOME`:
 | `env` | The settings the service reads. Keep it private: it holds the app token, the store passwords, and the gateway key. |
 | `lina-core`, `lina-node`, `lina-telegram`, `lina-agent-runtime` | The binaries of the archive. |
 | `apps/` | The web app's build, which `lina-core` serves. |
+| `backups/` | One folder per [upgrade](#upgrade): the backup taken before it, the programs it replaced and the script that goes back. |
 | `skills/`, `store/`, `licenses/` | The skills shipped with Larnax, the store's Compose file and first-start script, and the licence files. |
 | `repos/` | The bare Git repositories of Forge. The core makes `inbox` as it starts and a Desk area's repository on the first write into it. The Brain's `brain` repository is optional and the core does not make it: run `git init --bare ~/lina-server/repos/brain.git` to turn the Brain on. |
 
@@ -86,9 +88,44 @@ The install command never rewrites `env`, so the line stays through later runs.
 
 ## Upgrade
 
-Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),
-[docs/core/engine.md](../core/engine.md#cut-over-a-database), [docs/core/README.md](../core/README.md)). A shipped
-upgrade command with automated rollback is tracked in #554.
+Upgrade a server that the install command made with the same command. It needs no input:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/lina-system/lina/main/deploy/server/install.sh | bash
+```
+
+Run it when no conversation turn or worker run is in flight: it stops the server and does not wait for them (#554). It
+downloads and checks the new release while the server still runs, then:
+
+1. Stops `lina-server`, so nothing is written during the backup.
+2. Takes a backup with the installed release's `lina-core storage backup` into
+   `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. **If the
+   backup fails, the upgrade stops there**: the old programs and the store are untouched, and a server that was running
+   is started again. A store that is not running cannot be backed up, so the command stops before it stops the server.
+3. Prints where the backup is and the command that restores it.
+4. Moves the old programs, `app/`, `skills/` and `store/` into the backup's `release/` folder, puts the new ones in
+   place, applies the store migrations and starts the server. `env` and your data stay as they are.
+
+An install cut short before it had a store has nothing to back up; the command says so and goes on. An upgrade removes
+the backups of upgrades more than 30 days old, as `storage backup` does with its own. A backup leaves out large files
+([docs/core/storage.md](../core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
+`lina-node` on each node afterwards.
+
+If the upgrade fails after the backup, or the new release misbehaves, run the printed command:
+
+```sh
+bash ~/lina-server/backups/<UTC time>-from-<old version>/restore.sh
+```
+
+It stops the server, restores the database, puts back the old programs and service unit, and starts the old release.
+What was written to the database after the backup is lost. The Forge repositories stay as they are, with any commit made
+since; run `storage check` as in step 4 below to compare them with the database.
+
+### Upgrade by hand
+
+These steps are for an install that the command did not make, and for checking the data around an upgrade
+([docs/core/storage.md](../core/storage.md), [docs/core/engine.md](../core/engine.md#cut-over-a-database),
+[docs/core/README.md](../core/README.md)). Nothing takes the backup here but you.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with

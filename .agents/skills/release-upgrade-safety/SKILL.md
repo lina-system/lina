@@ -75,11 +75,12 @@ Before the tag, on the archives of an isolated build of the candidate commit (a 
 request's, never a live server):
 
 1. Clean install: the run's `Install` jobs pass (install.sh from the archives, a first answer, a second run changes
-   nothing). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
+   nothing, and `check_upgrade.sh`: the previous release upgrades, and its automatic backup is restored under it). Then join one node with `lina-node join` and see it in `GET /api/lina/nodes`.
 2. Upgrade straight from the last public release (`v0.0.1-alpha.1.1` before `v0.1.0-alpha.1`): install it, write
-   synthetic data (conversations, goals, a joined node), back up, upgrade to the candidate with the steps of
-   [docs/operations/install.md](../../../docs/operations/install.md#upgrade) and compare `data report --before`. Then take the way back
-   (restore the backup under the old release, which must answer again) and run the upgrade a second time.
+   synthetic data (conversations, goals, a joined node), take a `data report`, upgrade to the candidate with the
+   command of [docs/operations/install.md](../../../docs/operations/install.md#upgrade), which takes the backup, and compare
+   `data report --before`. Then take the way back (the restore command it printed; the old release must answer again)
+   and run the upgrade a second time.
 3. Run 1 and 2, and each milestone's exit check that the release notes name as `Done: <evidence>`, on the same
    final candidate commit: if anything merges after a run, run it again on the new commit.
 
