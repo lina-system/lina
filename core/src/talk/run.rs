@@ -600,15 +600,12 @@ impl<'a> Stream<'a> {
         }
     }
 
+    /// Keeps the label: the pair stays named on the person's message, and what the attempt's calls did stays done.
     fn discard_held(&mut self) {
         self.answer = None;
         self.started.clear();
         self.calls.clear();
         self.said.clear();
-        self.label = Label::Pending {
-            named: None,
-            worked: false,
-        };
     }
 
     fn late(&mut self, line: String) {
@@ -4457,19 +4454,20 @@ fn clear_held_state(
     }
     if let Some(held) = held {
         held.discard();
+        // Without one the stream sent what it holds, though the turn began as one to check.
+        stream.discard_held();
     }
     if let Some(outputs) = held_outputs {
         outputs.discard();
     }
     deferred_read_lines.clear();
     held_background.clear();
-    stream.discard_held();
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
+        HeldOutputs, Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
         rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
@@ -4526,6 +4524,18 @@ mod tests {
         assert_eq!(deferred, vec!["tool-line".to_owned()]);
         assert_eq!(held_background.len(), 1);
 
+        // A turn that became work and is no longer checked has sent its words.
+        let outputs = HeldOutputs::new(false);
+        let (mut no_lines, mut no_background) = (Vec::new(), Vec::new());
+        clear_held_state(
+            None,
+            Some(&outputs),
+            &mut no_lines,
+            &mut no_background,
+            &mut stream,
+        );
+        assert!(stream.started.contains("msg-1"));
+
         let held = kept::Held::new();
         clear_held_state(
             Some(&held),
@@ -4535,7 +4545,8 @@ mod tests {
             &mut stream,
         );
         assert!(stream.started.is_empty());
-        assert!(matches!(stream.label, Label::Pending { .. }));
+        // The label is on a reply already sent; a held attempt gives none.
+        assert!(matches!(stream.label, Label::Given { .. }));
         assert!(deferred.is_empty());
         assert!(held_background.is_empty());
     }
