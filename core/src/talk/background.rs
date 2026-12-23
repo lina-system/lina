@@ -269,6 +269,8 @@ pub async fn observe_and_queue(
     };
     let queued = store
         .scoped(agent, async |tx| {
+            // A forget holds this lock when it reaches the conversation.
+            tx.execute(events::LOCK, &[]).await?;
             let Some(row) = tx
                 .query_opt(
                     "SELECT j.conversation_id, j.session_epoch, j.origin_message_uid, j.state, j.cancelled_at, c.session_epoch AS current_epoch

@@ -285,11 +285,13 @@ pub async fn plan_change_in(
             got: deadlines.len(),
         });
     }
-    let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
     let milestones: Vec<_> = deadlines.iter().flatten().map(|d| d.milestone).collect();
     if !milestones.is_empty() {
+        // Before the goal's row: an index has the graph lock alone when it reaches that row.
+        lock(transaction).await?;
         impact::lock_bindings(transaction, &[], &milestones).await?;
     }
+    let added = apply_plan_change(transaction, goal, add, drop, turn).await?;
     for (id, spec) in added.iter().zip(deadlines) {
         if let Some(spec) = spec {
             deadline::bind(

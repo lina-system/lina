@@ -4,9 +4,11 @@ use std::time::Instant;
 use crate::forget::{insert_turn_msg, repository};
 use crate::milestones::{MAKE, WRITE, line, project};
 use crate::{cli_ok, db_init, lina_cli, open_conv, owner, store, tmp_dir};
+use chrono::TimeDelta;
 use futures_util::future::join_all;
 use lina_core::Tools;
 use lina_core::forge::{Author, BRAIN, Change, Forge};
+use lina_core::goals::{self, DeadlineError, DeadlineSpec, GoalId, NewTask, TaskKind};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::impact::{self, Input, Root, Scope as ImpactScope};
 use lina_core::memory::keep::channels;
@@ -14,6 +16,7 @@ use lina_core::memory::milestones::{self, MilestoneId};
 use lina_core::memory::ontology::{Comparison, Consumer};
 use lina_core::memory::pages;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::background::{self, Background};
 use lina_core::talk::{self, TestServices, Turn, presend};
 use serde_json::{Value, json};
 use tokio_postgres::{Client, error::SqlState};
@@ -903,6 +906,177 @@ async fn indexing_a_new_citation_never_deadlocks_with_a_forget_of_its_message() 
     assert_eq!(forgotten.unwrap().forgotten.len(), 1);
     indexed.unwrap();
     assert_eq!(cnt!(c, "memory.line_sources"), 0);
+}
+
+#[tokio::test]
+async fn a_forget_never_deadlocks_with_a_job_or_a_goal_turn_that_ends() {
+    let db = db_init("impact_forget_ends", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    let app = open_conv(&c, "a", "app").await;
+    let (said, _, _) = insert_turn_msg(&c, app, "a", "complete", "said", who, "Look it up.").await;
+    let job = background::start_job(&s, &agent, app, said, None, "call", "Look up")
+        .await
+        .unwrap();
+    let (goal, conv) = (Uuid::new_v4(), open_conv(&c, "a", "goal").await);
+    ex!(
+        c,
+        "INSERT INTO goals.goals(goal_id,agent,conversation_id,title,direction) VALUES ($1,'a',$2,'Goal','Do it')",
+        goal,
+        conv
+    );
+    let (id, _, _) = insert_turn_msg(&c, conv, "a", "running", "goal", who, "Go on.").await;
+    let turn = Turn::test_new(
+        agent.clone(),
+        conv,
+        id,
+        "goal".into(),
+        "Go on.".into(),
+        false,
+    );
+    let source: i64 = q1!(
+        c,
+        "INSERT INTO memory.sources(agent_id,turn_id,message_id,kind,origin,sha256,bytes,body)
+         SELECT 'a',$1,message_id,'file','notes',content_sha256,6,content FROM talk.messages WHERE uid='goal'
+         RETURNING source_id",
+        id
+    );
+    let ordering = open_conv(&c, "a", "app").await;
+    let targets = [TargetRef::Message("said".into()), TargetRef::Source(source)];
+    for (target, held) in targets.iter().zip([
+        format!("SELECT FROM talk.conversations WHERE conversation_id='{app}' FOR UPDATE"),
+        format!("SELECT FROM goals.goals WHERE goal_id='{goal}' FOR UPDATE"),
+    ]) {
+        let named = target.display();
+        let words = format!("Forget {named}.");
+        let (order, _, _) =
+            insert_turn_msg(&c, ordering, "a", "running", &named, who, &words).await;
+        // The end of the job or turn gets the row first. It must not wait for the events lock after that.
+        batch!(c, &format!("BEGIN; {held}"));
+        let ((), forgotten, ()) = tokio::join!(
+            async {
+                match target {
+                    TargetRef::Message(_) => {
+                        let found = Ok("Found.".into());
+                        let queued = background::observe_and_queue(
+                            &s,
+                            &Background::default(),
+                            &agent,
+                            job,
+                            found,
+                        );
+                        assert!(queued.await.unwrap());
+                    }
+                    _ => talk::test_rounds_spent(&s, &turn).await.unwrap(),
+                }
+            },
+            async {
+                waiting(&c, 1).await;
+                let only = std::slice::from_ref(target);
+                forget::run(&s, None, &agent, order, only, Scope::Item).await
+            },
+            async {
+                waiting(&c, 2).await;
+                batch!(c, "COMMIT");
+            }
+        );
+        assert_eq!(forgotten.unwrap().forgotten, [named]);
+        ex!(
+            c,
+            "UPDATE talk.turns SET state='complete', ended_at=now() WHERE turn_id=$1",
+            order
+        );
+    }
+    let limit: String = q1!(
+        c,
+        "SELECT limit_reason FROM goals.goals WHERE goal_id=$1",
+        goal
+    );
+    assert_eq!(limit, "rounds");
+}
+
+#[tokio::test]
+async fn a_plan_with_a_deadline_never_deadlocks_with_an_index_that_drops_a_line_its_goal_read() {
+    let db = db_init("impact_index_plan", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let indexer = store(&db, 1).await;
+    let forge = repository(&tmp_dir("impact-index-plan"));
+    let write = async |entries: &str| {
+        let body = format!("Notes.\n---\n## Timeline\n{entries}");
+        let file = [("notes.md".to_owned(), body.into_bytes())];
+        forge
+            .commit(BRAIN, Change::Write(&file), &Author::core(), "Notes")
+            .await
+            .unwrap();
+    };
+    write("- 2026-01-01 | owner | Kept\n- 2026-01-01 | owner | Dropped\n").await;
+    pages::sync(&s, &forge).await.unwrap();
+    let (goal, conv) = (Uuid::new_v4(), open_conv(&c, "a", "goal").await);
+    ex!(
+        c,
+        "INSERT INTO goals.goals(goal_id,agent,conversation_id,title,direction) VALUES ($1,'a',$2,'Goal','Do it')",
+        goal,
+        conv
+    );
+    let who = Some("person:owner");
+    let (turn, _, _) = insert_turn_msg(&c, conv, "a", "running", "goal", who, "Go on.").await;
+    let read = ex!(
+        c,
+        "INSERT INTO memory.reads(agent_id,turn_id,line_id,line_spans,via)
+         SELECT 'a',$1,line_id,'{}','open' FROM memory.lines WHERE text='Dropped'",
+        turn
+    );
+    assert_eq!(read, 1);
+    let evidence = line(&c, "*").await;
+    let id: Uuid = q1!(c, MAKE, project(&c, false).await, "Original", "demo");
+    correct(&c, id, "2030-03-06", evidence, "start").await;
+    write("- 2026-01-01 | owner | Kept\n").await;
+
+    let tasks = [NewTask {
+        title: "Mix".into(),
+        purpose: "Mix".into(),
+        done_when: "The mix is done".into(),
+        kind: TaskKind::Other { doer: None },
+        brief: "Mix it".into(),
+        skills: vec![],
+        tool: None,
+        after: vec![],
+        needs: Default::default(),
+        secrets: vec![],
+        proof: vec![],
+        outward: vec![],
+    }];
+    let deadlines = [Some(DeadlineSpec::new(MilestoneId(id), TimeDelta::days(2)))];
+    batch!(
+        c,
+        &format!("BEGIN; SELECT FROM goals.goals WHERE goal_id='{goal}' FOR UPDATE")
+    );
+    let ((), indexed, ()) = tokio::join!(
+        async {
+            sc!(&s, "a", |tx| {
+                let added =
+                    goals::plan_change_in(tx, GoalId(goal), &tasks, &[], None, &deadlines).await;
+                match added {
+                    Err(DeadlineError::Store(error)) => Err(error),
+                    added => Ok(assert_eq!(added.unwrap().len(), 1)),
+                }
+            });
+        },
+        async {
+            waiting(&c, 1).await;
+            pages::sync(&indexer, &forge).await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    indexed.unwrap();
+    assert_eq!(cnt!(c, "goals.task_deadlines"), 1);
+    assert_eq!(cnt!(c, "memory.reads"), 0);
 }
 
 #[tokio::test]
