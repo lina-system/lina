@@ -113,9 +113,9 @@ test("an icon in the rail or the folded list says its name beside itself while t
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#talk/0");
   await button(page, "목표 목록 접기").click();
-  await button(page, "새로 만들기").focus();
+  await button(page, "LINA 홈").focus();
   await page.keyboard.press("Tab");
-  for (const name of ["피드", "김서연 프로필", "이든 대화 · 목표 1"]) {
+  for (const name of ["LINA 홈", "피드", "김서연 프로필", "이든 대화 · 목표 1"]) {
     const control = button(page, name);
     await control.focus();
     const at = await control.evaluate((el) => {
