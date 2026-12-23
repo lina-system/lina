@@ -18,6 +18,7 @@ use axum::routing::any;
 use axum::serve::ListenerExt;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use futures_util::future::join_all;
 use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
@@ -25,10 +26,11 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
-use super::ending::Outcome;
+use super::ending::{Revocation, Revoked};
 use super::held::{Held, OldAccess};
 use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
+use super::revocation;
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 use super::trial;
@@ -48,8 +50,8 @@ pub struct ProxyRouteGrant {
 /// the provider, so it never waits for one. A [`HeldSignIn`] keeps `pub_lock` only while a check is saved.
 struct GrantCoordinator {
     pub_lock: Arc<AsyncMutex<GrantLiveState>>,
-    /// Held by the one refresh or sign-in that may ask the provider for this account's tokens, or by a check of the old
-    /// ones.
+    /// Held by the one refresh or sign-in that may ask the provider for this account's tokens, or by a check or
+    /// revocation of the old ones. Whoever needs those of several accounts takes them in the order of the grants' IDs.
     turn: Arc<AsyncMutex<()>>,
 }
 
@@ -148,6 +150,29 @@ impl GrantLiveState {
                     .is_some_and(|token| !token.is_empty())
                 && self.record.token_endpoint.is_some())
     }
+}
+
+/// Why a finished sign-in was not stored.
+#[derive(Debug)]
+pub(super) enum Unpublished {
+    /// The account was signed out meanwhile. `held` says that the core holds the new tokens beside the old access, so
+    /// the owner can still have them revoked.
+    SignedOut {
+        held: bool,
+    },
+    /// The server is not on the agent's list any more, or its entry changed.
+    Disconnected,
+    NotSaved(io::Error),
+}
+
+/// What became of the owner's wish to revoke the old access of an ending.
+pub(crate) enum Revoking {
+    /// Each sign-in the provider was asked about has its answer.
+    Done,
+    /// It could end a sign-in made since, so the provider was asked for nothing.
+    MadeAgain,
+    /// The core holds nothing to revoke.
+    Nothing,
 }
 
 type RefreshResult = Result<u64, RefreshError>;
@@ -318,31 +343,72 @@ impl McpOAuthProxy {
     }
 
     /// Stores a sign-in's grant and makes it the live one. The caller holds the account's turn.
-    pub(super) async fn publish(&self, record: GrantRecord, previous: u64) -> io::Result<()> {
+    pub(super) async fn publish(
+        &self,
+        record: GrantRecord,
+        previous: u64,
+    ) -> Result<(), Unpublished> {
         // Not from `record`: a live state made from it would count as a grant that is already there.
         let known = self
             .store
-            .known(record.grant_id)?
-            .ok_or_else(|| io::Error::other("account changed"))?;
+            .known(record.grant_id)
+            .map_err(Unpublished::NotSaved)?
+            .ok_or(Unpublished::SignedOut { held: false })?;
         let coord = self.coordinator_for(&known);
         let mut state = coord.pub_lock.lock().await;
-        let current = self.store.get_by_key(&record.key)?;
+        let current = self
+            .store
+            .get_by_key(&record.key)
+            .map_err(Unpublished::NotSaved)?;
         let generation = current
+            .as_ref()
             .map_or(0, |r| r.generation)
             .max(state.record.generation);
-        if generation != previous || !self.store.enabled(&record).await {
-            return Err(io::Error::other("sign-in changed"));
+        if generation != previous {
+            let held = self.keep_late(record);
+            return Err(Unpublished::SignedOut { held });
+        }
+        if !self.store.enabled(&record).await {
+            return Err(Unpublished::Disconnected);
         }
         state.active = false;
         state.bearers.clear();
-        self.store.commit(&record)?;
-        self.held.forget(record.grant_id);
+        self.store.commit(&record).map_err(Unpublished::NotSaved)?;
+        let before = current.and_then(|r| r.ended).map(|ended| ended.id);
+        for other in self.held.signed_in(&record, before) {
+            self.release(other);
+        }
 
         state.issued_at = Some(now_epoch_secs());
         state.signed_in = record.generation;
         state.record = record;
         state.active = true;
         Ok(())
+    }
+
+    /// Holds the tokens of a sign-in that ended before they came with the old access of its grant. They never replace
+    /// that access: another client can have got them. The caller holds the grant's `pub_lock`.
+    fn keep_late(&self, record: GrantRecord) -> bool {
+        let grant_id = record.grant_id;
+        let Some((ending, used)) = self.held.add_late(record) else {
+            return false;
+        };
+        // An earlier answer of the provider was not about these.
+        if let Err(error) = self.store.amend(ending, &used, |ended| ended.revoke = None) {
+            not_stored("late sign-in", grant_id, &error);
+        }
+        true
+    }
+
+    /// Drops the old access of a grant once neither a check nor a revocation is left for it.
+    fn release(&self, grant_id: GrantId) {
+        let stored = self.store.get_by_id(grant_id).ok().flatten();
+        if let Some(ended) = stored.and_then(|r| r.ended)
+            && !ended.can_check(true)
+            && !ended.can_revoke(self.can_revoke(ended.id, grant_id))
+        {
+            self.held.forget(ended.id, grant_id);
+        }
     }
 
     pub async fn issue_session_route_async(
@@ -430,6 +496,7 @@ impl McpOAuthProxy {
                     .or_else(|| Some(state.record.clone()))
                     .filter(|r| !r.tokens.access_token.is_empty());
                 state.close(stored.as_ref().map_or(0, |r| r.generation));
+                self.held.signed_out(grant_id);
                 // A repeat after a failed write joins the ending that was cut short, but none that is long over.
                 let held = self.held.ending_of(grant_id);
                 joined = joined.or(held);
@@ -486,6 +553,82 @@ impl McpOAuthProxy {
         self.held.get(id, grant_id).is_some()
     }
 
+    /// Whether the core holds old access of this grant that it may ask the provider to revoke.
+    pub(crate) fn can_revoke(&self, id: Uuid, grant_id: GrantId) -> bool {
+        self.held.revocable(id, grant_id)
+    }
+
+    /// Whether a sign-in was made since the ending `id` that a revocation could end too.
+    pub(crate) fn made_again(&self, id: Uuid) -> bool {
+        self.held.made_again(id)
+    }
+
+    /// Asks the provider to revoke the old access that the ending `id` left of its `members`, and then tries that access
+    /// again. The turns of all members are held until every answer is stored, so none of them is signed in meanwhile and
+    /// a sign-in or refresh that was running has handed over its tokens.
+    pub(crate) async fn revoke(&self, id: Uuid, members: &BTreeSet<GrantId>) -> Revoking {
+        let mut turns = Vec::new();
+        for grant_id in members {
+            let coord = self
+                .grants
+                .lock()
+                .expect("grants lock")
+                .get(grant_id)
+                .cloned();
+            if let Some(coord) = coord {
+                let turn = self.take_turn(&coord).await;
+                turns.push((*grant_id, coord, turn));
+            }
+        }
+        if self.made_again(id) {
+            return Revoking::MadeAgain;
+        }
+        let due = |grant_id: GrantId| {
+            let stored = self.store.get_by_id(grant_id).ok().flatten();
+            stored.and_then(|r| r.ended).is_some_and(|ended| {
+                ended.id == id && ended.can_revoke(self.can_revoke(id, grant_id))
+            })
+        };
+        let mut asked = Vec::new();
+        let mut asking = Vec::new();
+        for (grant_id, coord, _) in &turns {
+            if due(*grant_id) {
+                asked.push(*grant_id);
+                asking.push(self.revoke_one(id, *grant_id, coord));
+            }
+        }
+        if asked.is_empty() {
+            return Revoking::Nothing;
+        }
+        join_all(asking).await;
+        drop(turns);
+        join_all(asked.into_iter().map(|one| self.check(id, one, true))).await;
+        Revoking::Done
+    }
+
+    /// The caller holds the grant's turn.
+    async fn revoke_one(&self, id: Uuid, grant_id: GrantId, coord: &GrantCoordinator) {
+        let mut issued = self.held.issued(id, grant_id);
+        for one in &mut issued {
+            if matches!(one.revoked, None | Some(Revoked::Failed)) {
+                one.revoked = Some(revocation::ask(&one.record, self.resolver.as_ref()).await);
+            }
+        }
+        let outcome = issued.iter().filter_map(|one| one.revoked).max();
+        let (Some(used), Some(outcome)) = (issued.first(), outcome) else {
+            return;
+        };
+        let at = now_epoch_secs();
+        let _state = coord.pub_lock.lock().await;
+        self.held.revoked(grant_id, &issued);
+        let stored = self.store.amend(id, &used.record, |ended| {
+            ended.revoke = Some(Revocation { at, outcome });
+        });
+        if let Err(error) = stored {
+            not_stored("revocation", grant_id, &error);
+        }
+    }
+
     /// Tries the old access of a sign-in that the ending `id` ended, and stores what came of it. Does nothing when one
     /// that ran before settled it; without `again`, any result does.
     pub(crate) async fn check(&self, id: Uuid, grant_id: GrantId, again: bool) {
@@ -506,16 +649,14 @@ impl McpOAuthProxy {
             return;
         };
         let check = trial::run(&old, self.resolver.as_ref()).await;
-        let settled = check.outcome != Outcome::Unchecked;
         let state = coord.pub_lock.lock().await;
-        let expires_at = old.record.tokens.expires_at;
-        match self.store.checked(grant_id, id, check, expires_at) {
-            Ok(()) if settled => self.held.forget(grant_id),
-            Ok(()) => {}
-            Err(error) => eprintln!(
-                "lina-core: the check of the ended MCP sign-in {grant_id} was not stored: {}",
-                error.kind()
-            ),
+        let stored = self.store.amend(id, &old.record, |ended| {
+            ended.check = Some(check);
+            ended.access_expires_at = old.record.tokens.expires_at;
+        });
+        match stored {
+            Ok(()) => self.release(grant_id),
+            Err(error) => not_stored("check", grant_id, &error),
         }
         drop(state);
         #[cfg(test)]
@@ -789,7 +930,7 @@ impl McpOAuthProxy {
         };
         let mut state = coord.pub_lock.lock().await;
         if !state.active || state.record.generation != snapshot.generation {
-            // They replaced the old ones at the provider, so they are what a check must try.
+            // They replaced the old ones at the provider, so they are what a check must try and a revocation must name.
             self.held.renew(&snapshot, tokens);
             return Err(self
                 .ended("grant was signed out or rotated during refresh; discarding stale tokens"));
@@ -959,6 +1100,14 @@ async fn handle_proxy_request(
         return changed();
     }
     relay_upstream_response(resp, &masks, grant)
+}
+
+/// Only the kind: a parse error may quote the file.
+fn not_stored(what: &str, grant_id: GrantId, error: &io::Error) {
+    eprintln!(
+        "lina-core: the {what} of the ended MCP sign-in {grant_id} was not stored: {}",
+        error.kind()
+    );
 }
 
 fn mask_grant(masks: &SecretMasker, record: &GrantRecord) {

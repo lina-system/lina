@@ -142,7 +142,7 @@ async fn oauth_provider(home: &Path) {
     tokio::spawn(async move { axum::serve(listener, provider).await.unwrap() });
     let mail = json!({
         "url": format!("{base}/mcp"), "auth": "oauth",
-        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token")}
+        "oauth": {"client_id": "mail", "authorization_endpoint": "https://example.org/login", "token_endpoint": format!("{base}/token"), "revocation_endpoint": format!("{base}/revoke")}
     });
     fs::write(
         home.join("mcp.json"),
@@ -552,6 +552,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         ended = answer.json()["ended"][0]["id"].clone();
     }
     let check = format!("/mcp/ended/{}/check", ended.as_str().unwrap());
+    let revoke_ended = format!("/mcp/ended/{}/revoke", ended.as_str().unwrap());
     let flow = begin().await;
     let second = begin().await;
     let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
@@ -646,6 +647,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let listed = json!({"agent": "beta", "route": "mail"});
     let rows = ops! {
         "permissions" "POST /mcp/ended/{id}/check" => to(&check), to(&check).other_device();
+        "permissions" "POST /mcp/ended/{id}/revoke" => to(&revoke_ended), to(&revoke_ended).other_device();
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
         "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();

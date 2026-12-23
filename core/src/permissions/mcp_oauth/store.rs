@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::ending::{Check, Ended};
+use super::ending::Ended;
 use super::proxy::now_epoch_secs;
 
 /// Opaque, unique grant identifier assigned by core.
@@ -59,6 +59,9 @@ pub struct GrantRecord {
     pub upstream_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_endpoint: Option<String>,
+    /// Where the provider takes a revocation; None when it offered no address the core may ask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revocation_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -72,6 +75,16 @@ pub struct GrantRecord {
     /// Set while the account's last sign-in is ended and no new one replaced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended: Option<Ended>,
+}
+
+impl GrantRecord {
+    /// Whether both sign-ins were made as the same client of the same provider. A provider that takes back one of the
+    /// two can end the other with it.
+    pub(crate) fn same_client(&self, other: &Self) -> bool {
+        self.client_id.is_some()
+            && self.token_endpoint.is_some()
+            && (&self.client_id, &self.token_endpoint) == (&other.client_id, &other.token_endpoint)
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -343,6 +356,7 @@ impl GrantStore {
             key: entry.key,
             upstream_url: String::new(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,
@@ -374,6 +388,7 @@ impl GrantStore {
                 id,
                 at: now_epoch_secs(),
                 access_expires_at: record.tokens.expires_at,
+                revoke: None,
                 check: None,
             });
         }
@@ -389,23 +404,26 @@ impl GrantStore {
         Ok(Some(record))
     }
 
-    /// Keeps what a check of the ending `id` found, with the expiry of the token it tried. A grant that was signed in
-    /// again since then stays as it is.
-    pub(super) fn checked(
+    /// Changes what is kept of the ending `id` of the sign-in `old`. A grant that was signed in again since then stays
+    /// as it is, also when that sign-in has ended as part of the same ending.
+    pub(super) fn amend(
         &self,
-        grant_id: GrantId,
         id: Uuid,
-        check: Check,
-        expires_at: Option<i64>,
+        old: &GrantRecord,
+        change: impl FnOnce(&mut Ended),
     ) -> io::Result<()> {
-        let Some(mut record) = self.get_by_id(grant_id)?.filter(|record| !record.active) else {
+        let stored = self.get_by_id(old.grant_id)?;
+        let Some(mut record) = stored.filter(|r| !r.active && r.sign_in == old.sign_in) else {
             return Ok(());
         };
         let Some(ended) = record.ended.as_mut().filter(|ended| ended.id == id) else {
             return Ok(());
         };
-        ended.check = Some(check);
-        ended.access_expires_at = expires_at;
+        let before = ended.clone();
+        change(ended);
+        if *ended == before {
+            return Ok(());
+        }
         self.write(&record)
     }
 
@@ -534,6 +552,7 @@ mod tests {
             key: key.clone(),
             upstream_url: "https://mcp.example.test/mail".into(),
             token_endpoint: Some("https://auth.example.test/token".into()),
+            revocation_endpoint: None,
             client_id: Some("cid".into()),
             client_secret: None,
             sign_in: None,
@@ -589,6 +608,7 @@ mod tests {
             key,
             upstream_url: "https://mcp.example.test/mail".into(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,
@@ -663,6 +683,7 @@ mod tests {
                     key: key.clone(),
                     upstream_url: "https://mcp.example.test/mail".into(),
                     token_endpoint: None,
+                    revocation_endpoint: None,
                     client_id: None,
                     client_secret: None,
                     sign_in: None,

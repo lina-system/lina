@@ -18,9 +18,31 @@ pub struct Ended {
     /// When the access token expires at the provider; None when the provider gave no lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_expires_at: Option<i64>,
+    /// What the provider answered when it was asked to revoke the old access; None while it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoke: Option<Revocation>,
     /// What came of trying the old access, None before the first try has ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check: Option<Check>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revocation {
+    pub at: i64,
+    pub outcome: Revoked,
+}
+
+/// The provider's answer to a revocation, from the best to the worst. A sign-in with several copies of old access has
+/// the worst of their answers.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Revoked {
+    /// It took the request, which it also does for a token it does not know.
+    Taken,
+    /// The same request cannot succeed later.
+    Refused,
+    /// It did not decide, so the request can be repeated.
+    Failed,
 }
 
 /// One try of the old access. It holds nothing the server said.
@@ -57,19 +79,41 @@ pub enum Why {
 }
 
 impl Ended {
-    /// Whether the old access can be tried, while the core holds it.
-    pub(crate) fn can_check(&self, held: bool) -> bool {
-        held && self
-            .check
-            .as_ref()
-            .is_none_or(|check| check.outcome == Outcome::Unchecked)
+    pub(crate) fn revoked(&self) -> Option<Revoked> {
+        self.revoke.as_ref().map(|revoke| revoke.outcome)
     }
 
-    /// What is left to do.
-    pub(crate) fn remaining(&self, held: bool) -> Vec<&'static str> {
-        let check = self.can_check(held).then_some("check");
-        // Only the owner can do this one: the core asked the provider for nothing.
-        check.into_iter().chain(["at_provider"]).collect()
+    /// Whether the old access can be tried, while the core holds it.
+    pub(crate) fn can_check(&self, held: bool) -> bool {
+        held && match self.check.as_ref().map(|check| check.outcome) {
+            None | Some(Outcome::Unchecked) => true,
+            // A server can hear of a revocation later than the provider.
+            Some(Outcome::Accepted) => self.revoked() == Some(Revoked::Taken),
+            Some(Outcome::Refused) => false,
+        }
+    }
+
+    /// Whether the provider can be asked to revoke the old access. `revocable` says that the core holds it, may still
+    /// ask, and knows where.
+    pub(crate) fn can_revoke(&self, revocable: bool) -> bool {
+        revocable && matches!(self.revoked(), None | Some(Revoked::Failed))
+    }
+
+    /// What is left to do. Nothing only after a revocation that the provider took and a check that proves it.
+    pub(crate) fn remaining(&self, held: bool, revocable: bool) -> Vec<&'static str> {
+        let revoke = self.can_revoke(revocable);
+        let proved = self.revoked() == Some(Revoked::Taken)
+            && self.check.as_ref().is_some_and(|check| {
+                check.outcome == Outcome::Refused && check.expired == Some(false)
+            });
+        [
+            ("revoke", revoke),
+            ("check", self.can_check(held)),
+            ("at_provider", !revoke && !proved),
+        ]
+        .into_iter()
+        .filter_map(|(step, left)| left.then_some(step))
+        .collect()
     }
 }
 

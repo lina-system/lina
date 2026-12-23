@@ -45,17 +45,18 @@ Add an entry under `mcpServers` and allow its name on the agent. Two entries can
     "oauth": {
       "client_id": "example-client",
       "authorization_endpoint": "https://login.example.org/authorize",
-      "token_endpoint": "https://login.example.org/token"
+      "token_endpoint": "https://login.example.org/token",
+      "revocation_endpoint": "https://login.example.org/revoke"
     }
   }
 }
 ```
 
-The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.metadata_url` to the authorization server metadata URL. Without a client ID the core registers a public client at `registration_endpoint`. Public servers require HTTPS for metadata, registration and token exchange. The core checks every resolved address and connects only to the checked addresses. It follows no redirects.
+The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.metadata_url` to the authorization server metadata URL. Without a client ID the core registers a public client at `registration_endpoint`. `revocation_endpoint` is optional: with it you can later [revoke the access at the provider](#end-access). A connection made in chat takes it from the server's metadata. An address the core may not ask counts as missing, and the sign-in works all the same. A sign-in made before the address was known has none until you sign in again. A connection made in chat before then must be made again. Public servers require HTTPS for metadata, registration and token exchange. The core checks every resolved address and connects only to the checked addresses. It follows no redirects.
 
 A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share a refresh that succeeds. A refresh that has started also finishes when the engine's request ends. If the provider cannot be reached, answers with a server error or sends a reply that decides nothing, the engine gets a JSON-RPC error, the sign-in stays and the next request tries again. The same holds if the core cannot read the stored grant or if the trial write described below fails. If the server is switched off, or the core cannot read its entry or its registration, the sign-in stays too, but a request that arrives meanwhile gets a 403, and so does the rest of that session. A 400, a 401 or an OAuth error code such as `invalid_grant` is a refusal. If the provider refuses the refresh or sends a token that has already expired, the core fails to store tokens it has received, or authorization still fails, the engine gets a JSON-RPC error that asks for a new sign-in. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
 
-Sign-in and refresh of one account run one at a time. Each reads the stored grant again when its turn comes. A sign-in replaces a grant that was refreshed since the sign-in started. It fails if the account was signed out or signed in again since then, also when it is the account's first sign-in. Before each refresh the core writes and removes a trial file next to the grant. If that fails, the core sends nothing to the provider. Sign-out never waits for a sign-in or a refresh. It can wait for a check that is being saved, for another ending of the same account and for the database. It reads the server's entry only after the tokens are cleared, and it finishes even if its request ends. Tokens that arrive after it are discarded. If a sign-out cannot be stored, the API answers with an error and the grant stops only until the core restarts. Sign out again. [End access](#end-access) names the ways to end a sign-in.
+Sign-in and refresh of one account run one at a time. Each reads the stored grant again when its turn comes. A sign-in replaces a grant that was refreshed since the sign-in started. It fails if the account was signed out or signed in again since then, also when it is the account's first sign-in. Before each refresh the core writes and removes a trial file next to the grant. If that fails, the core sends nothing to the provider. Sign-out never waits for a sign-in or a refresh. It can wait for a check that is being saved, for another ending of the same account and for the database. It reads the server's entry only after the tokens are cleared, and it finishes even if its request ends. Tokens that arrive after it are never used. If a sign-out cannot be stored, the API answers with an error and the grant stops only until the core restarts. Sign out again. [End access](#end-access) names the ways to end a sign-in.
 
 ## Remote sign-in
 
@@ -98,6 +99,7 @@ There are separate acts, so that ending one thing never hides that another is st
 |---|---|---|
 | Remove one agent: `POST /mcp/connections/remove` | this agent's sign-ins to the server and its place on the agent's list; for a connection made in chat also its registration | other agents, `mcp.json` |
 | Disconnect an account: `POST /mcp/connections/disconnect` | the sign-in of every agent to one account of the server, also one that has not finished | the agents' lists, the other accounts, `mcp.json`; a new sign-in connects again |
+| Revoke at the provider: `POST /mcp/ended/{id}/revoke`, after one of the first two | the old access at the provider, if it offers a revocation | the consent, if the provider keeps it apart; everything the first two acts leave |
 | End the consent on the provider's own page | what the provider still allows | what LINA stores |
 | Ask the agent to forget what it received, in chat | the items you name | everything else |
 
@@ -109,13 +111,23 @@ The first two acts take effect at once. The next request through the connection 
 - A removed server without an OAuth sign-in is refused at the next call, also in a running turn. A call that the core already allowed is not stopped.
 - Text the agent already received stays in the conversation, and nothing it saved is deleted.
 
-After either act, and after a sign-out, the core tries the old access token once at the server, at the address the account had signed in to. For this it holds the old access in memory, where no agent can use it, until a check settles it and for ten minutes at most. A restart loses it. The check asks the server what it is (`server/discover`, and once `initialize` for a server of an older revision). It calls no tool and reads no data of the account. `initialize` can open a session at the server, which the core neither uses nor closes. `check` in the answer says what came of it:
+After either act, and after a sign-out, the core tries the old access token once at the server, at the address the account had signed in to. For this and for a revocation it holds the old access in memory, where no agent can use it, while `remaining` still names one of the two and for ten minutes at most. A restart loses it. The check asks the server what it is (`server/discover`, and once `initialize` for a server of an older revision). It calls no tool and reads no data of the account. `initialize` can open a session at the server, which the core neither uses nor closes. `check` in the answer says what came of it:
 
 - `refused`: the server no longer takes the token. `expired` says whether it had expired by then anyway, and is `null` when the provider gave no lifetime.
 - `accepted`: the server still takes the token, or answers without looking at it.
 - `unchecked`: nothing was found out, for the reason in `why`. `POST /mcp/ended/{id}/check` tries again while the core holds the old access. `entry_changed` means that the server refused the token, but the core could not use the headers of the server's entry, for example because the entry changed.
 
-The check speaks for the access token only. Trying the refresh token would make new tokens. If the server is removed in chat or is switched off while a refresh is under way, the core drops the new tokens and the check tries the old one. A provider that ends the old token when it refreshes then makes the check say `refused`, although the dropped token can still work. The consent at the provider can still stand after `refused`, so `remaining` goes on naming the provider's page. A new sign-in to the account waits for a check that is running, which can take up to a minute if the server does not answer.
+The check speaks for the access token only. Trying the refresh token would make new tokens. If the server is removed in chat or is switched off while a refresh is under way, the core drops the new tokens and the check tries the old one. A provider that ends the old token when it refreshes then makes the check say `refused`, although the dropped token can still work. The consent at the provider can still stand after `refused`, so `remaining` goes on naming the provider's page. A new sign-in to the account waits for a check or a revocation that is running, which can take a minute or more if the server or the provider does not answer.
+
+The core never asks the provider to revoke anything by itself. `POST /mcp/ended/{id}/revoke` does it for every sign-in of the ending, and then the core tries the old access once more. The request names the refresh token, or the access token if there is no other, and goes out as the client that got it. `revoke` in the answer says what came of it:
+
+- `taken`: the provider accepted the request. It also says so for a token it does not know, and an access token can work for a while longer. Only a check that then says `refused` for a token that had not expired proves that the access is over, and only then is `remaining` empty.
+- `refused`: the provider did not accept it, and the same request cannot help. End the consent on the provider's own page.
+- `failed`: the provider could not be asked or did not decide. Repeat the act while the core holds the old access.
+
+A provider can end other access of the same client together with this one. The impact names those sign-ins in `shares_client_with`. If one of the ended accounts, or another account of the same client, was signed in again since, the core answers `signed_in_again` and sends nothing for the whole ending. A sign-in of another account with the same client that finishes while the account is being ended or the request is under way is not seen, and it can need a new sign-in. The address must use HTTPS, except when the MCP server itself is on a private address.
+
+If you end a sign-in while the provider is still answering it, the core uses none of the new tokens. It holds them with the old access, so the revocation covers them too. If it holds no old access of the account, it drops them, and the failed sign-in says that the provider can still keep your consent.
 
 You can repeat both acts. A repeated disconnection also ends a sign-in that was begun since. The answer includes sign-ins that an earlier act ended, each with its own `at`. If the core cannot clear the file of a sign-in, it answers `grant_not_cleared` and names the agents. Their access is closed, but the old tokens may still be on disk and could work after a restart, so try again. The files of the other agents are cleared all the same.
 

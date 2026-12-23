@@ -93,6 +93,7 @@ async fn an_ending_leaves_the_list_after_a_new_sign_in_or_thirty_days() {
         id: uuid::Uuid::new_v4(),
         at: 1_000,
         access_expires_at: None,
+        revoke: None,
         check: None,
     });
     let listed = |signed_in: &[GrantKey], now| ending::listed([&grant], signed_in, now).len();
@@ -235,6 +236,7 @@ impl Client {
             key,
             upstream_url: url.to_owned(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,

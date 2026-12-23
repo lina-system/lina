@@ -524,7 +524,9 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             anonymous(&headers);
             Json(json!({
                 "issuer":auth, "authorization_endpoint":"https://example.invalid/authorize",
-                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token")
+                "registration_endpoint":format!("{auth}/register"), "token_endpoint":format!("{auth}/token"),
+                // No address, so it counts as not offered and the server still connects.
+                "revocation_endpoint":7
             }))
         }))
         .route("/register",route(move || async move { clients.fetch_add(1,SeqCst); Json(json!({"client_id":"test"})) }))

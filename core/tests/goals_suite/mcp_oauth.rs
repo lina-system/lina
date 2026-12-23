@@ -263,6 +263,8 @@ struct Provider {
     refuses: Arc<AtomicU16>,
     /// Told of each MCP request.
     used: Arc<Notify>,
+    /// The body of each revocation.
+    revoked: Arc<Mutex<Vec<String>>>,
 }
 
 impl Provider {
@@ -275,12 +277,14 @@ impl Provider {
         let endpoints = json!({
             "authorization_endpoint": "https://example.org/login",
             "token_endpoint": format!("{base}/token"),
-            "registration_endpoint": format!("{base}/register")
+            "registration_endpoint": format!("{base}/register"),
+            "revocation_endpoint": format!("{base}/revoke")
         });
         let mut own = endpoints.clone();
         own["client_id"] = "own".into();
         let (registered, tokens) = (asked.registered.clone(), asked.clone());
         let (refuses, used) = (asked.refuses.clone(), asked.used.clone());
+        let revoked = asked.revoked.clone();
         let mock = Router::new()
             .route(
                 "/metadata",
@@ -311,6 +315,14 @@ impl Provider {
                     tokens.asked.notify_one();
                     let _answering = tokens.held.lock().await;
                     Json(json!({"access_token":"sample-access","refresh_token":"sample-refresh"}))
+                }),
+            )
+            // Takes every revocation and repeats it.
+            .route(
+                "/revoke",
+                post(move |body: String| async move {
+                    revoked.lock().unwrap().push(body.clone());
+                    body
                 }),
             )
             // Refuses every token and repeats it.
@@ -1203,7 +1215,7 @@ fn all_files(folder: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 #[tokio::test]
 async fn no_token_is_left_in_files_answers_or_logs_after_a_disconnection() {
     let (db, dir) = signing_in("mcp_no_token");
-    let _provider = Provider::start(&dir).await;
+    let provider = Provider::start(&dir).await;
     let magpie = Magpie::start(vec![]);
     let mut core = public_core(&db, &magpie, &dir);
     sign_in(&core, "alpha", "mail", "default").await;
@@ -1214,12 +1226,19 @@ async fn no_token_is_left_in_files_answers_or_logs_after_a_disconnection() {
     let id = disconnected.1["ended"][0]["id"].as_str().unwrap();
     let checked = owner_post(&core, &format!("/mcp/ended/{id}/check"), json!({})).await;
     assert!([200, 409].contains(&checked.0), "{checked:?}");
+    // Answers once the check after it has ended.
+    let revoked = owner_post(&core, &format!("/mcp/ended/{id}/revoke"), json!({})).await;
+    assert_eq!(revoked.1["ended"][0]["revoke"]["outcome"], "taken");
+    let asked = provider.revoked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].contains("token=sample-refresh"));
     let view = listing(&core).await;
     assert_eq!(view["ended"][0]["check"]["outcome"], "refused", "{view}");
     let answers = [
         impact,
         disconnected,
         (200, checked.1),
+        revoked,
         (200, view),
         owner_post(&core, REMOVE, json!({"agent":"alpha", "route":"mail"})).await,
         owner_get(&core, "/agents/alpha/talk").await,
@@ -1281,7 +1300,8 @@ async fn the_impact_changes_nothing_and_names_agents_steps_and_shared_clients() 
         .zip(&waits)
         .map(|((agent, sign_in, shares), wait)| {
             json!({"agent":agent, "account":"default", "sign_in":sign_in, "tools":null,
-                "waiting_steps":[wait], "shares_client_with":shares})
+                "waiting_steps":[wait], "revocation_offered":sign_in == "signed_in",
+                "shares_client_with":shares})
         })
         .collect();
     assert_eq!(view["connections"], json!(rows));

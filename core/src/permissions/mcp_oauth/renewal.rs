@@ -99,6 +99,7 @@ impl Provider {
             key,
             upstream_url: url,
             token_endpoint: Some(format!("{base}/token")),
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,

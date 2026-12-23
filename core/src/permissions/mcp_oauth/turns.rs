@@ -18,15 +18,21 @@ pub(super) async fn soon<T>(signal: impl Future<Output = T>) -> T {
 
 /// The provider's token endpoint and the MCP server that takes any access token but the first.
 #[derive(Default)]
-struct Provider {
+pub(super) struct Provider {
     /// The body of each token request.
     asked: Mutex<Vec<String>>,
-    /// Told of each token request.
-    reached: Notify,
-    /// A test that locks this holds back the answer to a token request.
-    held: tokio::sync::Mutex<()>,
+    /// Told of each token request and each revocation.
+    pub(super) reached: Notify,
+    /// A test that locks this holds back the answer to a token request or a revocation.
+    pub(super) held: tokio::sync::Mutex<()>,
     /// The `Authorization` of each MCP request.
     used: Mutex<Vec<String>>,
+    /// The body of each revocation.
+    revoked: Mutex<Vec<String>>,
+    /// What a revocation is answered with, if not 200.
+    pub(super) revocation_fails: Mutex<Option<StatusCode>>,
+    /// What an MCP request is answered with, if not by its token.
+    pub(super) server_fails: Mutex<Option<StatusCode>>,
 }
 
 impl Provider {
@@ -36,8 +42,12 @@ impl Provider {
         asked.iter().map(|body| grant_type(body)).collect()
     }
 
-    fn last_used(&self) -> String {
+    pub(super) fn last_used(&self) -> String {
         self.used.lock().unwrap().last().unwrap().clone()
+    }
+
+    pub(super) fn revoked(&self) -> Vec<String> {
+        self.revoked.lock().unwrap().clone()
     }
 }
 
@@ -57,20 +67,34 @@ async fn token(State(p): State<Arc<Provider>>, body: String) -> Json<Value> {
     Json(json!({"access_token":format!("{by}-access"), "refresh_token":format!("{by}-token")}))
 }
 
-async fn mcp(State(p): State<Arc<Provider>>, headers: HeaderMap) -> axum::response::Response {
+async fn revoke(State(p): State<Arc<Provider>>, body: String) -> StatusCode {
+    p.revoked.lock().unwrap().push(body);
+    p.reached.notify_one();
+    let _answering = p.held.lock().await;
+    p.revocation_fails.lock().unwrap().unwrap_or(StatusCode::OK)
+}
+
+async fn mcp(
+    State(p): State<Arc<Provider>>,
+    headers: HeaderMap,
+    Json(message): Json<Value>,
+) -> axum::response::Response {
     let used = headers["authorization"].to_str().unwrap().to_owned();
     p.used.lock().unwrap().push(used.clone());
+    if let Some(status) = *p.server_fails.lock().unwrap() {
+        return status.into_response();
+    }
     if used == "Bearer first-access" {
         return StatusCode::UNAUTHORIZED.into_response();
     }
-    Json(json!({"jsonrpc":"2.0","id":7,"result":{"used":used}})).into_response()
+    Json(json!({"jsonrpc":"2.0","id":message["id"],"result":{"used":used}})).into_response()
 }
 
 pub(super) struct Account {
-    home: PathBuf,
+    pub(super) home: PathBuf,
     pub(super) rt: McpOAuthRuntime,
     pub(super) record: GrantRecord,
-    provider: Arc<Provider>,
+    pub(super) provider: Arc<Provider>,
 }
 
 impl Account {
@@ -83,6 +107,7 @@ impl Account {
         let provider = Arc::new(Provider::default());
         let mock = Router::new()
             .route("/token", post(token))
+            .route("/revoke", post(revoke))
             .route("/mcp", post(mcp))
             .with_state(provider.clone());
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
@@ -105,6 +130,7 @@ impl Account {
             key,
             upstream_url: url,
             token_endpoint: Some(token_endpoint),
+            revocation_endpoint: None,
             client_id: Some("mail".into()),
             client_secret: None,
             sign_in: None,
@@ -126,12 +152,12 @@ impl Account {
         }
     }
 
-    fn stored(&self) -> GrantRecord {
+    pub(super) fn stored(&self) -> GrantRecord {
         self.rt.store.get_by_key(&self.record.key).unwrap().unwrap()
     }
 
     /// A session's route to the grant that is stored now. It exists only if that grant is also the live one.
-    async fn route(&self) -> Result<ProxyRouteGrant, String> {
+    pub(super) async fn route(&self) -> Result<ProxyRouteGrant, String> {
         let stored = self.stored();
         self.rt.proxy.issue_session_route_async(&stored).await
     }
@@ -160,7 +186,7 @@ impl Account {
 }
 
 /// Sends an engine request. With the first access token it makes the proxy refresh.
-fn ask(route: &ProxyRouteGrant) -> JoinHandle<Value> {
+pub(super) fn ask(route: &ProxyRouteGrant) -> JoinHandle<Value> {
     let request = reqwest::Client::builder()
         .no_proxy()
         .build()
@@ -273,7 +299,10 @@ async fn the_check_after_a_sign_out_tries_the_tokens_of_a_late_refresh() {
 
 #[tokio::test]
 async fn a_repeated_sign_out_keeps_the_held_tokens_of_a_late_refresh() {
-    let a = Account::start().await;
+    let mut a = Account::start().await;
+    let token_endpoint = a.record.token_endpoint.as_ref().unwrap();
+    a.record.revocation_endpoint = Some(token_endpoint.replace("/token", "/revoke"));
+    a.rt.store.commit(&a.record).unwrap();
     let route = a.route().await.unwrap();
     let answering = a.provider.held.lock().await;
     let asking = ask(&route);
@@ -289,6 +318,9 @@ async fn a_repeated_sign_out_keeps_the_held_tokens_of_a_late_refresh() {
     assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
     soon(a.rt.proxy.checked.notified()).await;
     assert_eq!(a.provider.last_used(), "Bearer refresh-access");
+    let id = a.stored().ended.unwrap().id;
+    assert!(soon(crate::services::mcp::revoke(&a.rt, id)).await.is_ok());
+    assert!(a.provider.revoked()[0].starts_with("token=refresh-token&"));
     a.end();
 }
 

@@ -101,13 +101,13 @@ async fn finish(
         .map_err(relay_err)
 }
 
-/// Runs an ending or a check on a task of its own, so a page that is closed meanwhile does not leave a route closed and
-/// its tokens on disk, or lose what a check found.
+/// Runs an ending, a check or a revocation on a task of its own, so a page that is closed meanwhile does not leave a
+/// route closed and its tokens on disk, or lose what came of a request.
 async fn end(work: impl Future<Output = Result<Value, NotEnded>> + Send + 'static) -> JsonRes {
     tokio::spawn(work)
         .await
         .map_err(|error| {
-            eprintln!("lina-core: an ending or check of MCP access failed: {error}");
+            eprintln!("lina-core: an ending, check or revocation of MCP access failed: {error}");
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "access_not_ended",
@@ -125,6 +125,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/mcp/connections/remove", post(remove))
         .route("/mcp/connections/disconnect", post(disconnect))
         .route("/mcp/ended/{id}/check", post(check))
+        .route("/mcp/ended/{id}/revoke", post(revoke_ended))
         .route("/oauth/flows", post(start_flow))
         .route("/oauth/flows/{flow_id}", get(flow_status))
         .route("/oauth/flows/{flow_id}/complete", post(complete_flow))
@@ -172,7 +173,15 @@ fn not_ended(why: NotEnded) -> Refusal {
         ),
         NotEnded::AccessGone => Refusal::conflict(
             "access_gone",
-            "LINA no longer holds the old access, so it cannot try it.",
+            "LINA no longer holds the old access, so it cannot use it.",
+        ),
+        NotEnded::SignedInAgain => Refusal::conflict(
+            "signed_in_again",
+            "An account was signed in again since, and a revocation could end that sign-in too. Nothing was sent.",
+        ),
+        NotEnded::NotOffered => Refusal::conflict(
+            "not_offered",
+            "The provider offers no revocation. End the consent on the provider's own page.",
         ),
         NotEnded::NotCleared(agents) => {
             let agents: Vec<String> = agents.into_iter().collect();
@@ -253,6 +262,12 @@ async fn check(State(app): AppState, _device: Device, Path(id): Path<String>) ->
     let id = parse_id(&id, "unknown_ending")?;
     let rt = Arc::clone(runtime(&app)?);
     end(async move { mcp::check(&rt, id).await }).await
+}
+
+async fn revoke_ended(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes {
+    let id = parse_id(&id, "unknown_ending")?;
+    let rt = Arc::clone(runtime(&app)?);
+    end(async move { mcp::revoke(&rt, id).await }).await
 }
 
 fn bad_ending() -> Refusal {

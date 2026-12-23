@@ -214,8 +214,25 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because a check settled it, ten minutes passed or the core restarted. */
+        /** @description Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because nothing was left to do with it, ten minutes passed or the core restarted, or when a check has settled it already. */
         post: operations["checkMcpEnded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/mcp/ended/{id}/revoke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Asks the provider to revoke the old access of an ended sign-in, from an owner device (lina#856). The core never does so by itself. It sends one request for each sign-in the ending covers, as the client that got the tokens, and tries the old access once more after it. It answers when both have ended, which can take a minute or more. `revoke` says what the provider answered, and `remaining` what is left. A sign-in with the answer taken or refused is not asked about again. The provider can end other access of the same client too, so nothing is sent for the whole ending once one of its accounts, or another one of the same client, was signed in again. Codes: unknown_ending (404); signed_in_again (409); not_offered (409), when the provider offers no revocation; access_gone (409), when the core no longer holds the old access, because ten minutes passed or the core restarted. */
+        post: operations["revokeMcpEnded"];
         delete?: never;
         options?: never;
         head?: never;
@@ -546,13 +563,26 @@ export interface components {
             only_provider: ("consent" | "other_grants" | "sessions" | "exported")[];
             /** Format: uuid */
             registration_id: string | null;
-            /** @description What is left to do. check: try the old access again. at_provider: end the consent on the provider's own page. */
-            remaining: ("check" | "at_provider")[];
+            /** @description What is left to do. revoke: have the provider revoke the old access. check: try the old access again. at_provider: end the consent on the provider's own page. Empty only when the provider took the revocation and the server then refused a token that had not expired. */
+            remaining: ("revoke" | "check" | "at_provider")[];
+            /** @description Whether the provider offers an address for a revocation that the core may ask. */
+            revocation_offered: boolean;
+            /** @description What the provider answered when it was asked to revoke the old access. Null when it was not asked, or not about a sign-in that came in since. */
+            revoke: {
+                at: number;
+                /**
+                 * @description taken: the provider accepted the request, which it also does for a token it does not know. refused: it did not, and the same request cannot succeed later. failed: it did not decide or could not be asked, so the request can be repeated.
+                 * @enum {string}
+                 */
+                outcome: "taken" | "refused" | "failed";
+            } | null;
             route: string;
         };
         McpImpact: {
             account: string | null;
             agent: string;
+            /** @description Whether the provider can be asked to revoke this access after it is ended here. */
+            revocation_offered: boolean;
             /** @description Other sign-ins made as the same client of the same provider. If the provider takes back this access, it can end those too. */
             shares_client_with: {
                 account: string;
@@ -577,6 +607,10 @@ export interface components {
             ended: components["schemas"]["McpEnded"][];
             /** @description False when the server was not on the agent's list any more. */
             removed: boolean;
+        };
+        McpRevoked: {
+            /** @description The sign-ins of this ending, each with the last answer of the provider. */
+            ended: components["schemas"]["McpEnded"][];
         };
         McpTools: {
             at: number;
@@ -1071,6 +1105,33 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["McpChecked"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    revokeMcpEnded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpRevoked"];
                 };
             };
             401: components["responses"]["Unauthorized"];

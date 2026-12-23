@@ -16,8 +16,9 @@ use subtle::ConstantTimeEq as _;
 use url::Url;
 use uuid::Uuid;
 
-use super::proxy::McpOAuthProxy;
+use super::proxy::{McpOAuthProxy, Unpublished};
 use super::redact::SecretMasker;
+use super::registration::endpoint;
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
@@ -175,6 +176,7 @@ struct StoredFlow {
     state: String,
     upstream_url: String,
     token_endpoint: String,
+    revocation_endpoint: Option<String>,
     redirect_uri: String,
     client_id: Option<String>,
     client_secret: Option<String>,
@@ -293,6 +295,7 @@ impl OAuthRelay {
                 "authorization_endpoint",
                 "token_endpoint",
                 "registration_endpoint",
+                "revocation_endpoint",
             ] {
                 provider[field] = discovered[field].clone();
             }
@@ -304,6 +307,12 @@ impl OAuthRelay {
         check_oauth_endpoint(&upstream_url, &token_endpoint, self.resolver.as_ref())
             .await
             .map_err(|_| invalid())?;
+        let revocation_endpoint = offered_revocation(
+            &upstream_url,
+            &provider["revocation_endpoint"],
+            self.resolver.as_ref(),
+        )
+        .await;
         let mut authorize = Url::parse(
             provider["authorization_endpoint"]
                 .as_str()
@@ -444,6 +453,7 @@ impl OAuthRelay {
             state: state.clone(),
             upstream_url,
             token_endpoint,
+            revocation_endpoint,
             redirect_uri: redirect_uri.clone(),
             client_id: Some(client_id),
             client_secret,
@@ -663,6 +673,7 @@ impl OAuthRelay {
                 key: flow.key.clone(),
                 upstream_url: flow.upstream_url.clone(),
                 token_endpoint: flow.token_endpoint.clone(),
+                revocation_endpoint: flow.revocation_endpoint.clone(),
                 redirect_uri: flow.redirect_uri.clone(),
                 client_id: flow.client_id.clone(),
                 client_secret: flow.client_secret.take(),
@@ -793,6 +804,7 @@ impl OAuthRelay {
             key: exchange.key,
             upstream_url: exchange.upstream_url,
             token_endpoint: Some(exchange.token_endpoint),
+            revocation_endpoint: exchange.revocation_endpoint,
             client_id: exchange.client_id,
             client_secret: exchange.client_secret,
             sign_in: Some(flow_id),
@@ -806,9 +818,21 @@ impl OAuthRelay {
             ended: None,
         };
 
-        if let Err(err) = self.proxy.publish(record, replaced).await {
+        if let Err(why) = self.proxy.publish(record, replaced).await {
+            let left =
+                "The provider can still keep your consent: end it on the provider's own page.";
+            let why = match why {
+                Unpublished::SignedOut { held: true } => {
+                    "sign-in changed. The new access can be revoked with the ended sign-in."
+                        .to_owned()
+                }
+                Unpublished::SignedOut { held: false } => format!("sign-in changed. {left}"),
+                Unpublished::Disconnected => format!("connection changed. {left}"),
+                // Only the kind: a parse error may quote the file.
+                Unpublished::NotSaved(error) => format!("{}. {left}", error.kind()),
+            };
             let msg =
-                self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {err}"));
+                self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {why}"));
             self.mark_failed(flow_id, &msg);
             return Err(RelayError::bad_gateway("grant_commit_failed", msg));
         }
@@ -851,11 +875,27 @@ struct ExchangeParams {
     key: GrantKey,
     upstream_url: String,
     token_endpoint: String,
+    revocation_endpoint: Option<String>,
     redirect_uri: String,
     client_id: Option<String>,
     client_secret: Option<String>,
     code_verifier: Option<String>,
     code: String,
+}
+
+/// The revocation endpoint a provider offers, for a connection made in chat and one in `mcp.json`. Whatever the core may
+/// not ask counts as not offered, because a sign-in works without it.
+pub(super) async fn offered_revocation(
+    upstream_url: &str,
+    offered: &Value,
+    resolver: &dyn DnsResolver,
+) -> Option<String> {
+    let text = offered.as_str()?;
+    endpoint(text).ok()?;
+    check_oauth_endpoint(upstream_url, text, resolver)
+        .await
+        .ok()?;
+    Some(text.to_owned())
 }
 
 fn random_state() -> String {

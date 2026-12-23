@@ -1,7 +1,8 @@
 use crate::goals::connection;
 use crate::permissions::mcp_oauth::{
-    GrantId, GrantKey, GrantRecord, McpOAuthRuntime, Version, checks, ending,
-    proxy::now_epoch_secs,
+    GrantId, GrantKey, GrantRecord, McpOAuthRuntime, Version, checks,
+    ending::{self, Revoked},
+    proxy::{Revoking, now_epoch_secs},
     registration::{self, CONFLICT, FAILED, Registration},
     store::{GrantStore, Source, switched_off},
 };
@@ -243,6 +244,7 @@ fn saved_grants(runtime: &McpOAuthRuntime) -> Result<BTreeMap<GrantKey, GrantRec
 fn ended_row(runtime: &McpOAuthRuntime, grant: &GrantRecord) -> Option<Value> {
     let ended = grant.ended.as_ref()?;
     let held = runtime.proxy.holds(ended.id, grant.grant_id);
+    let revocable = runtime.proxy.can_revoke(ended.id, grant.grant_id);
     Some(json!({
         "id": ended.id,
         "agent": grant.key.agent,
@@ -251,10 +253,15 @@ fn ended_row(runtime: &McpOAuthRuntime, grant: &GrantRecord) -> Option<Value> {
         "registration_id": grant.key.registration,
         "at": ended.at,
         "access_expires_at": ended.access_expires_at,
+        // A sign-in that came too late can have an endpoint where the one before it had none.
+        "revocation_offered": revocable || grant.revocation_endpoint.is_some(),
+        "revoke": ended.revoke.as_ref().map(|revoke| json!({
+            "at": revoke.at, "outcome": revoke.outcome
+        })),
         "check": ended.check.as_ref().map(|check| json!({
             "at": check.at, "outcome": check.outcome, "why": check.why, "expired": check.expired
         })),
-        "remaining": ended.remaining(held),
+        "remaining": ended.remaining(held, revocable),
         // Not a state, since the core cannot see any of it.
         "only_provider": ["consent", "other_grants", "sessions", "exported"],
     }))
@@ -271,6 +278,10 @@ pub(crate) enum NotEnded {
     UnknownEnding,
     /// The core holds none of its old access any more.
     AccessGone,
+    /// A sign-in made since could end with the old access.
+    SignedInAgain,
+    /// The provider offered no address for a revocation.
+    NotOffered,
 }
 
 impl From<Unlisted> for NotEnded {
@@ -319,9 +330,9 @@ pub(crate) async fn impact(
         let shares: Vec<Value> = own
             .into_iter()
             .flat_map(|own| {
-                grants
-                    .values()
-                    .filter(move |other| shares_client(own, other))
+                grants.values().filter(move |other| {
+                    other.active && other.grant_id != own.grant_id && own.same_client(other)
+                })
             })
             .map(|other| {
                 let GrantKey {
@@ -339,20 +350,11 @@ pub(crate) async fn impact(
             "sign_in": one.row["sign_in"],
             "tools": one.row["tools"],
             "waiting_steps": waiting,
+            "revocation_offered": own.is_some_and(|own| own.revocation_endpoint.is_some()),
             "shares_client_with": shares,
         })
     });
     Ok(rows.collect())
-}
-
-/// Whether another sign-in was made as the same client of the same provider. A provider that takes back one of the two
-/// can end the other with it.
-fn shares_client(own: &GrantRecord, other: &GrantRecord) -> bool {
-    other.active
-        && other.grant_id != own.grant_id
-        && own.client_id.is_some()
-        && own.token_endpoint.is_some()
-        && (&own.client_id, &own.token_endpoint) == (&other.client_id, &other.token_endpoint)
 }
 
 fn members(
@@ -443,8 +445,8 @@ pub(crate) async fn disconnect(
     Ok(json!({"ended": end(runtime, &members).await?}))
 }
 
-/// Tries the old access again that the ending `id` left, where that is not settled, and shows the ending.
-pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
+/// The grants of the ending `id`, once no act is ending one of them.
+async fn standing(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Vec<GrantRecord>, NotEnded> {
     let grants = grants_of(runtime, id)?;
     if grants.is_empty() {
         return Err(NotEnded::UnknownEnding);
@@ -458,6 +460,12 @@ pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, 
     if grants.is_empty() {
         return Err(NotEnded::UnknownEnding);
     }
+    Ok(grants)
+}
+
+/// Tries the old access again that the ending `id` left, where that is not settled, and shows the ending.
+pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
+    let grants = standing(runtime, id).await?;
     let checks: Vec<_> = grants
         .iter()
         .filter(|grant| {
@@ -473,6 +481,41 @@ pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, 
         return Err(NotEnded::AccessGone);
     }
     futures_util::future::join_all(checks).await;
+    shown(runtime, id)
+}
+
+/// Has the provider revoke the old access that the ending `id` left, tries it again and shows the ending. Asks for
+/// nothing when that could end a sign-in made since. A sign-in whose answer is final is not asked about again.
+pub(crate) async fn revoke(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
+    let grants = match standing(runtime, id).await {
+        // No file names the ending any more when its only account was signed in again.
+        Err(NotEnded::UnknownEnding) if runtime.proxy.made_again(id) => {
+            return Err(NotEnded::SignedInAgain);
+        }
+        grants => grants?,
+    };
+    let members = grants.iter().map(|grant| grant.grant_id).collect();
+    match runtime.proxy.revoke(id, &members).await {
+        Revoking::Done => {}
+        Revoking::MadeAgain => return Err(NotEnded::SignedInAgain),
+        Revoking::Nothing => {
+            let mut open = grants_of(runtime, id)?;
+            open.retain(|grant| {
+                let answer = grant.ended.as_ref().and_then(|ended| ended.revoked());
+                !matches!(answer, Some(Revoked::Taken | Revoked::Refused))
+            });
+            if open.iter().any(|grant| grant.revocation_endpoint.is_some()) {
+                return Err(NotEnded::AccessGone);
+            }
+            if !open.is_empty() {
+                return Err(NotEnded::NotOffered);
+            }
+        }
+    }
+    shown(runtime, id)
+}
+
+fn shown(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
     let rows: Vec<Value> = grants_of(runtime, id)?
         .iter()
         .filter_map(|grant| ended_row(runtime, grant))

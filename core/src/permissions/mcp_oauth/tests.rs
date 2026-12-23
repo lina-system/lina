@@ -131,6 +131,7 @@ async fn engine_routes_and_refresh_lifetime() {
                 key,
                 upstream_url: url.clone(),
                 token_endpoint: Some(format!("{base}/token")),
+                revocation_endpoint: None,
                 client_id: None,
                 client_secret: None,
                 sign_in: None,
@@ -336,6 +337,7 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
             key,
             upstream_url: url.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,
@@ -439,6 +441,7 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
         key,
         upstream_url: url,
         token_endpoint: Some(format!("{base}/token")),
+        revocation_endpoint: None,
         client_id: None,
         client_secret: None,
         sign_in: None,
@@ -527,6 +530,7 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
         key,
         upstream_url: url.clone(),
         token_endpoint: None,
+        revocation_endpoint: None,
         client_id: None,
         client_secret: None,
         sign_in: None,
@@ -569,5 +573,7 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
 mod endings;
 #[path = "renewal.rs"]
 mod renewal;
+#[path = "revocations.rs"]
+mod revocations;
 #[path = "turns.rs"]
 mod turns;

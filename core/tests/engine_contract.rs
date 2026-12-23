@@ -378,6 +378,7 @@ async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
             key,
             upstream_url: upstream.clone(),
             token_endpoint: None,
+            revocation_endpoint: None,
             client_id: None,
             client_secret: None,
             sign_in: None,

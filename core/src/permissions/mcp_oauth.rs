@@ -6,6 +6,7 @@ pub mod redact;
 pub(crate) mod registration;
 pub mod relay;
 mod replay;
+mod revocation;
 pub mod ssrf;
 pub mod store;
 #[cfg(test)]
