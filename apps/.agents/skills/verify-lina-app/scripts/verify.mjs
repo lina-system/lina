@@ -1306,29 +1306,39 @@ const drivers = {
 
   async settings(page, step) {
     const header = page.getByRole("banner");
-    await step("change quiet mode in the profile menu; the owner's button marks it only while it is on", async () => {
+    await step("open the profile menu from the owner's card; it starts on its notices row", async () => {
       await openApp(page, "#/talk");
-      const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle");
-      check(!await toggle.count(), "do-not-disturb shows on Home");
       await page.getByRole("button", { name: "나", exact: true }).click();
-      await toggle.waitFor();
-      await person.click();
-      await toggle.waitFor();
-      if (page.viewportSize().width > 900) check(await toggle.evaluate((element) => element === document.activeElement), "the menu did not open on its do-not-disturb switch");
-      for (const active of [true, false]) {
-        await toggle.click();
-        await page.locator('[data-testid="dnd-toggle"][aria-checked="' + active + '"]').waitFor();
-        check((await person.getByTestId("dnd-mark").count()) === (active ? 1 : 0), "the owner's button " + (active ? "has no mark while quiet" : "keeps its mark after quiet ended"));
-        check((await page.getByRole("dialog").count()) === (page.viewportSize().width > 900 ? 1 : 0), "the switch opened another dialog");
-      }
-      return "on, then off";
+      await page.getByTestId("person").click();
+      const menu = page.getByTestId("profile-menu"), bell = menu.getByTestId("bell");
+      await bell.waitFor();
+      if (page.viewportSize().width > 900) check(await bell.evaluate((element) => element === document.activeElement), "the menu did not open on its notices row");
+      check(!await menu.getByRole("switch").count(), "the profile menu holds a switch");
+      if (page.viewportSize().width > 900) await page.keyboard.press("Escape"); else await page.goBack();
+      await menu.waitFor({ state: "detached" });
+      check(await page.getByTestId("person").evaluate((element) => element === document.activeElement), "closing the menu did not return the focus to the owner's card");
+      await page.getByTestId("person").click();
+      await bell.waitFor();
+      return "opened, closed and opened again";
     });
-    await step("choose the dark scheme and the light one in the same menu", async () => {
-      for (const scheme of ["dark", "light"]) {
+    await step("choose each scheme in the same menu; Me shows the choice, a reload keeps it and the system scheme stores none", async () => {
+      const chosen = () => page.evaluate(() => [document.documentElement.dataset.theme ?? null, localStorage.getItem("lina-app:theme")]);
+      for (const scheme of ["dark", "light", "system"]) {
         await page.getByTestId("theme-" + scheme).click();
-        check((await page.evaluate(() => document.documentElement.dataset.theme)) === scheme, "the page did not take the " + scheme + " scheme");
+        const want = scheme === "system" ? null : scheme, read = await chosen();
+        check(read.every((value) => value === want), "after " + scheme + " the page and the store hold " + JSON.stringify(read));
+        check(await page.getByTestId("me-theme-" + scheme).getAttribute("aria-pressed") === "true", "Me does not show the " + scheme + " scheme");
       }
-      return "dark, then light";
+      for (const scheme of ["light", "dark"]) {
+        await page.getByTestId("theme-" + scheme).click();
+        await page.reload();
+        // A phone keeps the profile page over the card.
+        await page.getByTestId(page.viewportSize().width > 900 ? "person" : "theme-" + scheme).waitFor();
+        check((await chosen())[0] === scheme, "a reload lost the " + scheme + " scheme");
+        if (page.viewportSize().width > 900) await page.getByTestId("person").click();
+      }
+      await page.getByTestId("theme-system").click();
+      return "dark, light, system; light and dark after a reload";
     });
     await step("save the two daily times and inspect model choices and usage", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
@@ -2892,6 +2902,18 @@ const drivers = {
       await waitHash(page, "#/talk/ag-1?card=G1", `the notice opened ${hashOf(page)}`);
       await settled(page);
       return hashOf(page);
+    });
+    await step("open the notices from their row on Me and close them back to it", async () => {
+      await openApp(page, "#/me");
+      const row = page.getByTestId("me-bell");
+      await row.click();
+      await rows.nth(2).waitFor();
+      if (wide) await page.keyboard.press("Escape"); else await page.goBack();
+      await list.waitFor({ state: "detached" });
+      check(await row.evaluate((el) => el === document.activeElement), "the focus did not return to the notices row");
+      const left = await text(row);
+      check(/읽지 않음 0/.test(left), `the row reads ${left} after its notices were opened`);
+      return left;
     });
   },
 };
