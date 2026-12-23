@@ -1148,7 +1148,7 @@ const drivers = {
       await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
       check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
       await side().getByTestId("side-back").click();
-      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByRole("list", { name: "모니터" }).waitFor();
       await side().getByTestId("side-back").click();
       await side().getByTestId("side-agent").waitFor();
       return opened + " -> recurring work -> the agent's page";
