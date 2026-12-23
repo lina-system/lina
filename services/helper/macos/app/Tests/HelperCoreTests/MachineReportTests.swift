@@ -26,14 +26,23 @@ final class MachineReportTests: XCTestCase {
         let held: [String: JSONValue] = [
             "accessibility": .bool(true), "screen_recording": .bool(true), "full_disk_access": .bool(false),
         ]
+        let onlyDisk: [String: JSONValue] = [
+            "accessibility": .bool(false), "screen_recording": .bool(false), "full_disk_access": .bool(true),
+        ]
         let observe = parsePolicy(#"{"profile":"observe"}"#)
         let reads = parsePolicy(#"{"actions":{"channels.read":{}}}"#)
 
         await MachineReportScheduler(transport: transport, policyProvider: { observe }, grants: { held }).runPass()
         await MachineReportScheduler(transport: transport, policyProvider: { reads }, grants: { held }).runPass()
+        await MachineReportScheduler(transport: transport, policyProvider: { reads }, grants: { onlyDisk }).runPass()
+        await MachineReportScheduler(transport: transport, policyProvider: { observe }, grants: { onlyDisk }).runPass()
 
-        XCTAssertEqual(transport.reports.map(\.ok), [true, false])
+        XCTAssertEqual(transport.reports.map(\.ok), [true, false, true, false])
         XCTAssertEqual(transport.reports[1].line, "Helper \(SystemActions.version), not granted: full_disk_access")
+        XCTAssertEqual(
+            transport.reports[3].line,
+            "Helper \(SystemActions.version), not granted: accessibility, screen_recording"
+        )
     }
 
     func testTheReportGoesToThisMachinesEntryInTheRoster() async throws {
