@@ -147,7 +147,11 @@ async fn recorded_facts_move_the_state_once_with_no_model_and_nothing_moves_whil
     let question_due = pass(soon).await.expect("the question has a bound");
     assert_eq!(question_due, t0 + TimeDelta::minutes(90));
     pass(soon).await;
-    assert_eq!(kinds(&owner).await, [done.clone()], "one goal is one event");
+    assert_eq!(
+        kinds(&owner).await,
+        std::slice::from_ref(&done),
+        "one goal is one event"
+    );
 
     // The bound passes: only the fact is recorded, and once.
     let absent = t0 + TimeDelta::days(7);
