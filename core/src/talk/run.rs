@@ -330,6 +330,8 @@ enum Answer {
         call: String,
         verdict: frame::Verdict,
         note: Option<String>,
+        /// The ask of an MCP server's tool, which is judged again when its answer was kept.
+        remote: Option<Box<frame::Ask>>,
         /// Held until the answer is sent or dropped, for the asks that wait on it (`Conversing::closed_asks`).
         open: watch::Receiver<()>,
     },
@@ -2471,7 +2473,19 @@ impl<'a> Conversing<'a, '_> {
                     match mem::replace(&mut length, Length::Idle) {
                         Length::Covering { kept, .. } => {
                             if due && again.is_none() { self.handle.hold(); length = Length::Holding; }
-                            self.flush_kept(kept);
+                            for answer in kept {
+                                match answer {
+                                    // The person may have taken its server off the list meanwhile. Until that is read, it is an
+                                    // answer still being made.
+                                    Answer::Verdict { hold, hard_hold, id, call, verdict: frame::Verdict::Allow, note, remote: Some(ask), open } => {
+                                        self.push_answer(&mut answers, &mut length, async move {
+                                            let (verdict, note) = noted(host.ask_again(&ask).await, note);
+                                            Answer::Verdict { hold, hard_hold, id, call, verdict, note, remote: Some(ask), open }
+                                        });
+                                    }
+                                    answer => self.answer(answer),
+                                }
+                            }
                         }
                         Length::Refused { outcome, .. } => {
                             let end = settled(course, outcome, retries.heard);
@@ -2645,10 +2659,10 @@ impl<'a> Conversing<'a, '_> {
                                     None => host.ask(&ask).await,
                                 };
                                 let (verdict, note) = noted(verdict, note);
-                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict, note, open }
+                                Answer::Verdict { hold: false, hard_hold: false, id: ask.id.clone(), call: ask.call.clone(), verdict, note, remote: ask.server.is_some().then(|| Box::new(ask)), open }
                             }),
                             Gate::Shut { reason, ends } => {
-                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, open };
+                                let answer = Answer::Verdict { hold: false, hard_hold: false, id: ask.id, call: ask.call, verdict: frame::Verdict::Block { reason }, note: None, remote: None, open };
                                 if let Some(answer) = self.shut(answer, ends, &mut length, &mut course) {
                                     self.push_answer(&mut answers, &mut length, async move { answer });
                                 }
@@ -3284,6 +3298,7 @@ impl<'a> Conversing<'a, '_> {
                 call,
                 verdict,
                 note,
+                remote: _,
                 open,
             } => {
                 if hard_hold {

@@ -787,6 +787,76 @@ async fn a_yes_given_back_lets_no_call_of_a_removed_server_run() {
     kept.assert_never_started("kept").await;
 }
 
+/// The engine that asked is still there when the summary ends. Returns what the call's row says.
+async fn kept_for_its_engine(kept: &Kept, servers: &[&str]) -> Vec<String> {
+    let c = &kept.c;
+    let done = [answer_frame("done", Some(9), "Done.")];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &done)
+        .await;
+    kept.servers(servers).await;
+    drop(kept.held.take());
+    talking.await.unwrap();
+    c.col(
+        "SELECT concat_ws(' ', state, dispatch) FROM talk.tool_calls WHERE call_id = 'kept'",
+        &[],
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_kept_yes_lets_no_call_of_a_removed_server_run() {
+    let kept = Kept::with_server("kept_server_gone").await;
+    let c = &kept.c;
+    let row = kept_for_its_engine(&kept, &[]).await;
+    assert_eq!(kept.ran(REMOTE), 0, "the server was removed");
+    assert_no_server(c, "a1");
+    assert_eq!(row, ["done not_sent"]);
+    // The refused call used the yes: it does not wake when the server is back.
+    kept.servers(&["fixture"]).await;
+    c.post(&awaiting(&json!([kept.remote("a2", "later")])))
+        .await;
+    c.assert_one_card("a2").await;
+    assert_eq!(kept.ran(REMOTE), 0);
+}
+
+#[tokio::test]
+async fn a_kept_yes_lets_its_call_run_once_while_the_server_is_there() {
+    let kept = Kept::with_server("kept_server_there").await;
+    let c = &kept.c;
+    kept_for_its_engine(&kept, &["fixture"]).await;
+    assert_eq!(c.answer("a1")["verdict"], "allow");
+    c.post(&awaiting(&json!([kept.remote("a2", "later")])))
+        .await;
+    c.assert_one_card("a2").await;
+    assert_eq!(kept.ran(REMOTE), 1);
+}
+
+#[tokio::test]
+async fn a_stop_is_heard_while_a_kept_yes_is_judged_again() {
+    let kept = Kept::with_server("kept_server_stop").await;
+    let c = &kept.c;
+    let then = [
+        json!({"type": "wait", "for": "stop"}),
+        json!({"type": "settled", "says": 1, "outcome": "stopped"}),
+    ];
+    let talking = kept
+        .keep("Open the folder.", kept.remote("a1", "kept"), &then)
+        .await;
+    kept.servers(&[]).await;
+    let row = owner_client(&c.database).await;
+    row.batch_execute("BEGIN; SELECT FROM talk.tool_calls WHERE call_id = 'kept' FOR UPDATE")
+        .await
+        .unwrap();
+    drop(kept.held.take());
+    kept.blocked(&["transactionid"]).await;
+    kept.stop().await;
+    row.batch_execute("ROLLBACK").await.unwrap();
+    let ev = talking.await.unwrap();
+    assert!(events(&ev).contains(&"run.cancelled"), "{ev:?}");
+    assert_eq!(kept.ran(REMOTE), 0);
+}
+
 /// A search result lets the engine that asked go on once its line is stored. One that comes too late for its engine
 /// must not let the next engine go on, and no ask of that one waits for it.
 #[tokio::test]

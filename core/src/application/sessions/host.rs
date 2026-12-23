@@ -286,6 +286,59 @@ impl Host<'_> {
         pending
     }
 
+    /// Judges an MCP server's call again that [`Self::ask`] allowed and no engine was told of. A refused one leaves the
+    /// record of a call that was never sent, and its yes stays spent.
+    pub(crate) async fn ask_again(&self, ask: &Ask) -> Verdict {
+        let Some(reason) = self.block_reason(ask).await else {
+            return Verdict::Allow;
+        };
+        let record = self
+            .settling
+            .lock()
+            .expect("settling is never poisoned")
+            .iter()
+            .find_map(|s| match &s.pending {
+                Pending::Allowed(record, _) if s.call == ask.call => Some(record.clone()),
+                _ => None,
+            });
+        if let Some(record) = record {
+            let stored = self
+                .scoped(async |tx| {
+                    let not_sent = CallDispatch::NotSent.as_str();
+                    crate::talk::tool_calls::record_dispatch(
+                        tx,
+                        self.conversation,
+                        &record,
+                        self.turn,
+                        not_sent,
+                    )
+                    .await?;
+                    crate::talk::tool_calls::mark_done(tx, self.conversation, &record, self.turn)
+                        .await
+                })
+                .await;
+            if let Err(error) = stored {
+                report(&error);
+            }
+            self.forget_allowed(&ask.call, &record);
+        }
+        Verdict::Block { reason }
+    }
+
+    /// Nothing awaits the result line of a call that no engine was told to run.
+    fn forget_allowed(&self, call: &str, record: &str) {
+        self.staged_asks
+            .lock()
+            .expect("staged_asks is never poisoned")
+            .remove(call);
+        self.settling
+            .lock()
+            .expect("settling is never poisoned")
+            .retain(|s| {
+                !matches!(&s.pending, Pending::Allowed(r, _) | Pending::Granted(r, _) if r == record)
+            });
+    }
+
     /// Undoes what [`Self::ask`] stored for the allowed calls `unsent` picks: the row, as the call never started, and the
     /// person's yes, which is still theirs to use for that exact call. Only for a verdict no engine was told: one that
     /// was may have run its call. When this cannot be stored, the yes stays spent. When it is dropped halfway, a later
@@ -315,23 +368,16 @@ impl Host<'_> {
                     Ok(())
                 })
                 .await;
-            let stored = undone.is_ok();
-            if let Err(error) = undone {
-                report(&error);
-            } else {
-                self.staged_asks
-                    .lock()
-                    .expect("staged_asks is never poisoned")
-                    .remove(&call);
+            match undone {
+                Ok(()) => self.forget_allowed(&call, &record),
+                Err(error) => {
+                    report(&error);
+                    self.settling
+                        .lock()
+                        .expect("settling is never poisoned")
+                        .retain(|s| !matches!(&s.pending, Pending::Allowed(r, _) if *r == record));
+                }
             }
-            self.settling
-                .lock()
-                .expect("settling is never poisoned")
-                .retain(|other| match &other.pending {
-                    Pending::Allowed(allowed, _) => *allowed != record,
-                    Pending::Granted(granted, _) => !stored || *granted != record,
-                    _ => true,
-                });
         }
     }
 
