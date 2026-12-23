@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { agentTalkPath, sentMessageId, talkPath, talkText, titlePath, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
-import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
+import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 import { longTalk } from "./long-talk";
 
 test.use({ serviceWorkers: "block" });
@@ -941,6 +941,7 @@ test("holding a goal on a phone or Space previews links until release and restor
   // The linked goals take the accent's ink and the others keep theirs: every title and state stays readable.
   await expect(list(page).locator("[data-related]")).not.toHaveCount(0);
   await page.mouse.move(0, 0);
+  await settledAnimations(page);
   const contrast = await list(page).locator(".goal-row").evaluateAll(rows => {
     const ctx = document.createElement("canvas").getContext("2d")!;
     const lum = () => ctx.getImageData(0, 0, 1, 1).data.slice(0, 3).reduce((sum, v, i) => {
@@ -951,6 +952,8 @@ test("holding a goal on a phone or Space previews links until release and restor
       ctx.globalAlpha = 1;
       ctx.fillStyle = getComputedStyle(row.closest("nav")!).backgroundColor; ctx.fillRect(0, 0, 1, 1);
       ctx.fillStyle = getComputedStyle(row).backgroundColor; ctx.fillRect(0, 0, 1, 1);
+      // A state stands on its own label, not on the row.
+      ctx.fillStyle = getComputedStyle(node).backgroundColor; ctx.fillRect(0, 0, 1, 1);
       const bg = lum();
       ctx.globalAlpha = Number(getComputedStyle(row).opacity);
       ctx.fillStyle = getComputedStyle(node).color; ctx.fillRect(0, 0, 1, 1);

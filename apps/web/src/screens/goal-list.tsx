@@ -100,6 +100,8 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
         release();
         if (held.current && !wide) relatedButton.current?.focus({ preventScroll: true });
       }} onPointerLeave={cancel} onPointerCancel={release} onLostPointerCapture={release}
+      // The mouse press a browser makes up from a lifted finger would take the focus back to this link.
+      onTouchEnd={e => { if (held.current) e.preventDefault(); }}
       onDragStart={e => { cancel(); if (held.current) e.preventDefault(); }} onDragEnd={release}
       // WebKit takes the focus off a pressed link, so a blur ends a preview but not the press.
       onBlur={() => preview(null)}
