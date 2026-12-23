@@ -139,8 +139,8 @@ macro_rules! asked_again {
 }
 pub(super) use asked_again;
 /// The earlier cards of the same question that went ahead: whether they take an answer depends on this one.
-const EARLIER: &str = "SELECT other.todo_id FROM goals.todos w JOIN goals.todos other ON other.once_key = w.once_key
-    WHERE w.todo_id = $1 AND other.todo_id <> w.todo_id AND other.state = 'done' AND other.ended_by = 'core'";
+const EARLIER: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND todo_id <> $2
+    AND state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> ''";
 const REOPEN: &str = concat!("UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
@@ -525,7 +525,10 @@ pub async fn todo_open(
 /// A card opened or ended. An earlier card of the same question changes with it, so it is told too.
 async fn card_event(tx: &Transaction<'_>, todo: TodoId) -> Result<(), StoreError> {
     event(tx, Kind::Todo, todo.0).await?;
-    for earlier in query_map(tx, EARLIER, &[&todo.0], |r| r.get::<_, Uuid>(0)).await? {
+    let Some(once_key) = query_col::<Option<String>>(tx, ONCE_KEY, &[&todo.0]).await? else {
+        return Ok(());
+    };
+    for earlier in query_map(tx, EARLIER, &[&once_key, &todo.0], |r| r.get::<_, Uuid>(0)).await? {
         event(tx, Kind::Todo, earlier).await?;
     }
     Ok(())

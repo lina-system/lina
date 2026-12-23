@@ -384,6 +384,12 @@ async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_
         eq! { accepts(&core, again, from).await, any, "{from}" };
         eq! { answer(&core, again, from, "tea").await.0, 200 };
         eq! { events_of(&s, question).await, before + 2, "and that it ended" };
+        let path = format!("/goals/items/{}/reopen", again.0);
+        eq! { api_json(&core, Method::POST, &path, Some(from), None).await.0, 200 };
+        eq! { events_of(&s, question).await, before + 3, "and that it was opened again" };
+        let ended = sh! { &s, |tx| cg::todo_default(tx, again, Ending::Heard).await };
+        eq! { ended, Some(None), "the new one went ahead too" };
+        eq! { events_of(&s, question).await, before + 4, "and that it went ahead" };
         eq! { accepts(&core, question, from).await, any, "{from}" };
         let (status, items) = answer(&core, question, from, "coffee").await;
         eq! { status, 200, "{items}" };
