@@ -85,7 +85,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     if (latest.ok && latest.etag && content !== null) show({ ...editing, conflict: { kind: "latest", etag: latest.etag, content } });
     else show({ ...editing, conflict: { kind: "unread" } });
   }
-  async function write(request: () => Promise<WriteResult<unknown>>) {
+  async function write(request: () => Promise<WriteResult<unknown>>, stale: string = V.reopen) {
     setBusy(true);
     setError("");
     const result = await request();
@@ -94,7 +94,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
       onChanged();
     } else if (result.status === 412 || result.status === 409) {
       if (panel.kind === "editing") return compare(panel);
-      onChanged(panel.kind === "compare" ? V.restoreFailed : V.reopen);
+      onChanged(stale);
     } else setError(result.status === 401 || result.status === 403 ? V.denied : W.saveFailed);
     setBusy(false);
   }
@@ -114,7 +114,7 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   const close = () => show({ kind: "closed" });
   // The API lists the newest first; a version's number counts from the oldest.
   const at = panel.kind === "compare" ? Math.max(listed.findIndex((v) => v.commit === panel.commit), 0) : 0, shown = listed[at], number = count - at;
-  const name = path.slice(path.lastIndexOf("/") + 1), editing = panel.kind === "editing", restore = (commit: string, tag: string) => write(() => api.restore({ repo, path, commit }, tag));
+  const name = path.slice(path.lastIndexOf("/") + 1), editing = panel.kind === "editing", restore = (commit: string, tag: string) => write(() => api.restore({ repo, path, commit }, tag), V.restoreFailed);
   const actions = !editing && <div class="file-actions">
     {panel.kind === "compare" ? <>
       <button type="button" class="is-main" disabled={busy} onClick={() => restore(panel.commit, panel.etag)}>{V.restoreVersion(number)}</button>
