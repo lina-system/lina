@@ -1687,6 +1687,70 @@ const drivers = {
     });
   },
 
+  "feed": async (page, step) => {
+    const wide = page.viewportSize().width >= 900;
+    const reader = page.locator(".feed-reader"), memo = reader.getByRole("textbox", { name: "메모" });
+    const openMemo = async () => {
+      await reader.locator(".feed-copy").first().click();
+      await reader.locator("summary:visible").first().click();
+      await memo.waitFor();
+    };
+    await step("read the timeline", async () => {
+      await openApp(page, "#/feed?view=timeline");
+      await page.locator('.feed-post a[href="#/feed/a/studio"]').waitFor();
+      return `${await page.locator(".feed-post").count()} posts`;
+    });
+    await step("list the articles by day", async () => {
+      await page.getByRole("radio", { name: "아티클" }).click();
+      await page.getByText("지난번 이후").waitFor();
+      const last = page.locator(".feed-group").last(), story = last.locator(".feed-story").last();
+      check(await story.isVisible() === !wide, "the oldest day has the wrong fold");
+      if (wide) {
+        await last.locator("summary").click();
+        await story.waitFor();
+      }
+      return `${await page.locator(".feed-story").count()} articles`;
+    });
+    await step("open an article with its underline and memo", async () => {
+      await page.locator(".feed-story").first().click();
+      await reader.locator("u").waitFor();
+      await settled(page);
+      check(await page.locator(".feed-list").count() === Number(wide), "the list is in the wrong place");
+      return text(reader.locator(".feed-comment > div"));
+    });
+    await step("leave with an unsaved memo and find it again, then cancel it", async () => {
+      const saved = await text(reader.locator(".feed-comment > div"));
+      await openMemo();
+      await memo.fill("쓰다 만 메모");
+      await page.getByTestId("back").click();
+      await reader.waitFor({ state: "detached" });
+      await settled(page);
+      await page.locator('a[href="#/feed/a/studio"]').first().click();
+      await memo.waitFor();
+      await settled(page);
+      check(await memo.inputValue() === "쓰다 만 메모", "the typed memo is gone");
+      await reader.getByRole("button", { name: "취소" }).click();
+      check(await text(reader.locator(".feed-comment > div")) === saved, "cancel changed the saved memo");
+    });
+    await step("save a memo", async () => {
+      await openMemo();
+      await memo.fill("창가에서 다시 듣기");
+      await reader.getByRole("button", { name: "저장" }).click();
+      check(await text(reader.locator(".feed-comment > div")) === "창가에서 다시 듣기", "the memo was not saved");
+    });
+    await step("publish a post", async () => {
+      await openApp(page, "#/feed");
+      await page.getByRole("button", { name: "글쓰기" }).click();
+      const send = page.getByRole("button", { name: "게시" });
+      await send.waitFor();
+      check(await send.isDisabled(), "an empty post can be published");
+      await page.getByRole("textbox", { name: "글쓰기" }).fill("창가의 기타");
+      await send.click();
+      await page.locator(".feed-post").first().getByText("창가의 기타").waitFor();
+      await settled(page);
+    });
+  },
+
   "notebook": async (page, step) => {
     const side = page.getByTestId("side-panel");
     const open = async () => {
