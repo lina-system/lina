@@ -12,7 +12,7 @@ import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../../../client/src/words";
 import { DeskSelect } from "./desk-filter";
-import { ClosedFolderIcon, DownIcon, FileTextIcon, OpenFolderIcon, SortIcon, StarIcon, UpIcon, UploadIcon } from "./desk-icons";
+import { DownIcon, FileTextIcon, OpenFolderIcon, SortIcon, StarIcon, UpIcon, UploadIcon } from "./desk-icons";
 import { DeskSearch } from "./desk-search";
 import "./desk.css";
 
@@ -258,7 +258,7 @@ export function Nodes({ repo, nodes, depth, open, toggle, trail = [] }: { repo: 
 }
 
 function Folder({ id, name, depth, open, note, empty, onToggle, children }: { id: string; name: string; depth: number; open: boolean; note?: string; empty?: boolean; onToggle: () => void; children: ComponentChildren }) {
-  const { wide, tree, at } = useContext(List), Mark = !wide ? FolderIcon : open ? OpenFolderIcon : ClosedFolderIcon;
+  const { wide, tree, at } = useContext(List), Mark = wide && open ? OpenFolderIcon : FolderIcon;
   return <li><button type="button" class="desk-row" style={{ "--depth": depth }} aria-label={name} aria-description={tree ? undefined : note} aria-expanded={open} aria-current={at === id ? "true" : undefined} onClick={onToggle}>
     {tree && <ChevronIcon />}<span class="desk-name"><Mark /><span>{name}</span></span>{!tree && note && <span class="desk-holds">{note}</span>}
   </button>{open ? <ul>{empty ? <li><p class="empty">{W.empty}</p></li> : children}</ul> : null}</li>;
