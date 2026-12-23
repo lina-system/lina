@@ -2,28 +2,30 @@
 // The payloads the agent panel reads, as the core's contracts write them: contracts/openapi generates the client types,
 // and CI fails when the two differ. No field may carry the agent's state as a number, a step or a mood name (lina#1982).
 import { join } from "node:path";
-import ts from "typescript";
-import { expect, test } from "vitest";
+import { API, IndexKind, isStringLiteralType, isUnionType, ModuleKind, ModuleResolutionKind, ScriptTarget, TypeFlags, type Type } from "typescript/sync";
+import { afterAll, expect, test } from "vitest";
 
 interface Field { readonly path: string; readonly numeric: boolean; readonly words: readonly string[] }
 
-const API = join(import.meta.dirname, "../../client/src/api/client.ts");
-const program = ts.createProgram([API], { strict: true, noEmit: true, skipLibCheck: true, target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext, moduleResolution: ts.ModuleResolutionKind.Bundler, allowImportingTsExtensions: true });
-const checker = program.getTypeChecker(), exported = checker.getExportsOfModule(checker.getSymbolAtLocation(program.getSourceFile(API)!)!);
+const CLIENT = join(import.meta.dirname, "../../client/src/api/client.ts");
+const compiler = new API();
+afterAll(() => compiler.close());
+const program = compiler.createProgram([CLIENT], { strict: true, noEmit: true, skipLibCheck: true, target: ScriptTarget.ES2022, module: ModuleKind.ESNext, moduleResolution: ModuleResolutionKind.Bundler, allowImportingTsExtensions: true });
+const { checker } = program.getProject(), exported = checker.getExportsOfModule(checker.getSymbolOfSourceFile(CLIENT)!);
 
 function fieldsOf(name: string): Field[] {
   const symbol = exported.find((each) => each.name === name);
   if (!symbol) throw new Error(`client.ts exports no ${name}`);
   const found: Field[] = [];
-  const visit = (type: ts.Type, path: string, above: readonly ts.Type[]): void => {
-    if (above.includes(type)) return;
-    const parts = type.isUnion() ? type.types : [type];
-    if (path) found.push({ path, numeric: parts.some((part) => part.flags & ts.TypeFlags.NumberLike), words: parts.flatMap((part) => (part.isStringLiteral() ? [part.value] : [])) });
+  const visit = (type: Type, path: string, above: readonly number[]): void => {
+    if (above.includes(type.id)) return;
+    const parts = isUnionType(type) ? type.getTypes() : [type];
+    if (path) found.push({ path, numeric: parts.some((part) => (part.flags & TypeFlags.NumberLike) !== 0), words: parts.flatMap((part) => (isStringLiteralType(part) ? [part.value] : [])) });
     for (const part of parts) {
-      if (!(part.flags & ts.TypeFlags.Object)) continue;
-      const element = checker.getIndexTypeOfType(part, ts.IndexKind.Number);
-      if (element) { visit(element, `${path}[]`, [...above, type]); continue; }
-      for (const property of checker.getPropertiesOfType(part)) visit(checker.getTypeOfSymbol(property), path ? `${path}.${property.name}` : property.name, [...above, type]);
+      if (!(part.flags & TypeFlags.Object)) continue;
+      const element = checker.getIndexTypeOfType(part, IndexKind.Number);
+      if (element) { visit(element, `${path}[]`, [...above, type.id]); continue; }
+      for (const property of checker.getPropertiesOfType(part)) visit(checker.getTypeOfSymbol(property), path ? `${path}.${property.name}` : property.name, [...above, type.id]);
     }
   };
   visit(checker.getDeclaredTypeOfSymbol(symbol), "", []);
@@ -36,7 +38,7 @@ const STATE_WORDS = ["annoyed", "hurt", "lonely", "glad", "flustered", "distant"
 
 // Each is about the work: a time, a count, a cost, an order or a value a monitor reads. Add a new one only when it is one too.
 test("the panel's payloads hold no number but those about the work", () => {
-  const numbers = ["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries", "AgentTalkHistory"].flatMap((name) => fieldsOf(name).filter((field) => field.numeric).map((field) => `${name}.${field.path}`));
+  const numbers = ["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries", "AgentTalkHistory"].flatMap((name) => fieldsOf(name).filter((field) => field.numeric).map((field) => `${name}.${field.path}`).sort());
   expect(numbers).toEqual([
     "AgentCard.last_message_at",
     ...["decisions[].data.n", "decisions[].data.quiet_seconds", "decisions[].tier", "finish.decisions[].data.n", "finish.decisions[].data.quiet_seconds", "finish.decisions[].decision",
