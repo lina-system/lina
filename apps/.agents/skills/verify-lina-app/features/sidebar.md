@@ -23,9 +23,9 @@ Whatever a person opens from an agent's chat (a card, a goal, a report, the agen
 - Wide form: the sidebar stands beside the conversation (`data-form` `aside`) while the window holds the chat's 360 px and the sidebar's 320 px; its left edge drags to resize it (reports.md). With less room the same stack covers the conversation as a page (`data-form` `page`).
 - On a phone the full-screen page enters from the right and keeps the chat mounted and inert. The internal Back control returns to the previous sidebar item. Close returns to the chat.
 - On a phone the system's back and the edge swipe close an open sidebar first.
-- Resizing: crossing 900 px in either direction keeps the open item, the browser's visits, the block being read in a report, the selected words and the keyboard focus.
+- Resizing: crossing 900 px in either direction keeps the open item, the browser's visits, the block being read in a report, the selected words and the keyboard focus. A sidebar that comes to cover the chat takes the focus from it, on its head's first button.
 - Focus: closing the sidebar returns the focus to what opened it, or to the chat head's panel button when the sidebar was opened by its address. A step inside the sidebar keeps the focus inside it. When the goal list and its strip replace each other, the focus moves to the same agent or to-do link in the other.
-- Escape closes one layer at a time: the search, then the recent screens, then the sidebar.
+- Escape closes one layer at a time: the search, then the recent screens, then the sidebar. Closing the recent screens returns the focus to the button that opened them.
 - An icon-only control in the rail or the folded goal list shows its name beside itself while the keyboard is on it.
 
 ## Sub-features

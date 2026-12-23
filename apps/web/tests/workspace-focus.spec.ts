@@ -14,21 +14,22 @@ const sideId = (page: Page, id: string) => side(page).getByTestId(id);
 const field = (page: Page) => byId(page, "agent-talk").getByRole("textbox", { name: "메시지" });
 const goalCard = (page: Page) => page.locator('.agent-talk-turns [data-item="G1"] .item-card-title');
 
-type Core = { socket: () => WebSocketRoute | null; talk: AgentTalkHistory };
+type Core = { socket: () => WebSocketRoute | null; talk: AgentTalkHistory; bodies: () => Map<string, unknown> };
 /** One chat long enough to scroll that holds the goal G1, which keeps the long report. */
 async function openCore(page: Page, hash = "#/talk/ag-1", options: ServeCoreOptions = {}): Promise<Core> {
   const at = Math.floor(Date.now() / 1000) - 3_600;
   const turns = Array.from({ length: 24 }, (_, i) => ({ id: `m-${i}`, role: i % 2 ? "assistant" : "user", content: i % 2 ? `${i}번째 답이에요. 변경 목록을 모으고 순서대로 확인하는 중이에요.` : `[LINA app]\n\n${i}번째 질문이에요.`, timestamp: at + i * 60 }));
   const talk = { agent: "ag-1", session_id: "s", messages: [...turns, { id: "m-goal", role: "assistant", content: "", timestamp: at + 1_500, ref: { kind: "item", id: "G1" } }] } as AgentTalkHistory;
-  let socket: WebSocketRoute | null = null;
+  let socket: WebSocketRoute | null = null, served = new Map<string, unknown>();
   await serveCore(page, {
     routes: [...LIST_ROUTES, ["desk"], ["settings"], ["item", "G1"], ["item", "k-101"], ["reports", "G1"], ["report", REPORT_IDS.long]],
     prepare: (source) => { Object.assign(source.scene.reports, syntheticReports(source.scene.now, source.scene.agents.agents.map((a) => a.id), { item: "G1" })); },
     talk, onSocket: (s) => { socket = s; }, ...options,
+    mutate: (source, bodies) => { served = bodies; options.mutate?.(source, bodies); },
   });
   await page.goto(`/app/${hash}`);
   await expect(byId(page, "freshness-line")).toHaveText("");
-  return { socket: () => socket, talk };
+  return { socket: () => socket, talk, bodies: () => served };
 }
 
 async function followReport(page: Page): Promise<void> {
@@ -54,6 +55,18 @@ async function readHeading(page: Page): Promise<void> {
     for (let pass = 0; pass < 3; pass += 1) scroller.scrollTop += under() - 8;
   });
   await expect.poll(() => readingGap(page)).toBe(8);
+}
+const PICKED = "변경 42건을 묶음 14개로";
+const reportWords = (page: Page) => page.locator(".report-body p", { hasText: "변경 42건을" });
+const selected = (page: Page) => page.evaluate(() => String(getSelection()));
+async function select(within: Locator, words: string): Promise<void> {
+  await within.evaluate((root, text) => {
+    const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes: Text[] = [];
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+    const full = nodes.map((n) => n.data).join(""), from = full.indexOf(text);
+    const at = (offset: number): [Text, number] => { let left = offset; for (const node of nodes) { if (left <= node.data.length) return [node, left]; left -= node.data.length; } throw new Error("past the text"); };
+    getSelection()!.setBaseAndExtent(...at(from), ...at(from + text.length));
+  }, words);
 }
 
 for (const width of [1440, 1280]) {
@@ -103,20 +116,13 @@ test("an open report keeps its object, visits, place, selection and focus at eve
   await followReport(page);
   await readHeading(page);
   await sideId(page, "side-back").focus();
-  const PICKED = "변경 42건을 묶음 14개로";
-  await page.locator(".report-body p", { hasText: "변경 42건을" }).evaluate((p, text) => {
-    const walker = document.createTreeWalker(p, NodeFilter.SHOW_TEXT), nodes: Text[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
-    const full = nodes.map((n) => n.data).join(""), from = full.indexOf(text);
-    const at = (offset: number): [Text, number] => { let left = offset; for (const node of nodes) { if (left <= node.data.length) return [node, left]; left -= node.data.length; } throw new Error("past the paragraph"); };
-    getSelection()!.setBaseAndExtent(...at(from), ...at(from + text.length));
-  }, PICKED);
+  await select(reportWords(page), PICKED);
   const start = await history(page);
   for (const width of [1024, 900, 899, 390, 899, 900, 1024, 1440]) {
     await page.setViewportSize({ width, height: 900 });
     await expect(side(page)).toHaveAttribute("data-form", width < 900 ? "page" : "aside");
     await expect.soft.poll(async () => Math.abs((await readingGap(page)) - 8), { message: `${width}: the heading being read` }).toBeLessThanOrEqual(2);
-    expect.soft(await page.evaluate(() => String(getSelection())), `${width}: selected text`).toBe(PICKED);
+    expect.soft(await selected(page), `${width}: selected text`).toBe(PICKED);
     expect.soft(await focused(page), `${width}: focus`).toBe("side-back");
     expect.soft(await history(page), `${width}: visits`).toEqual(start);
     expect.soft(await sideways(page), `${width}: the page does not scroll sideways`).toBe(0);
@@ -150,6 +156,111 @@ test("a report opened from a goal's own conversation keeps the way back through 
   await byId(page, "back").click();
   await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
 });
+
+for (const [from, widths] of [[1280, [899, 390, 900, 1280]], [899, [900, 899]]] as const) {
+  test(`${from}: words selected in a report at its own address stay selected across widths`, async ({ page }) => {
+    await page.setViewportSize({ width: from, height: 900 });
+    await openCore(page, `#/reports/${REPORT_IDS.long}`);
+    await expect(byId(page, "report-lead")).toBeVisible();
+    await select(reportWords(page), PICKED);
+    for (const width of widths) {
+      await page.setViewportSize({ width, height: 900 });
+      await expect(page.locator(width < 900 ? ".stack" : ".split")).toBeVisible();
+      await expect.poll(() => selected(page), { message: `${width}` }).toBe(PICKED);
+    }
+  });
+}
+
+test("words selected in a chat stay selected, and the keyboard stays in its field, across widths", async ({ page }) => {
+  const words = CHAT_WORDS;
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await openCore(page);
+  await expect(goalCard(page)).toBeVisible();
+  await expect(field(page)).toBeFocused();
+  await select(page.locator(".agent-talk-turns"), words);
+  for (const width of [899, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator(width < 900 ? ".stack" : ".split")).toBeVisible();
+    await expect.poll(() => selected(page), { message: `${width}` }).toBe(words);
+    await expect(field(page)).toBeFocused();
+  }
+  await byId(page, "talk-panel").click();
+  await select(page.locator(".agent-talk-turns"), words);
+  for (const width of [899, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(side(page)).toHaveAttribute("data-form", width < 900 ? "page" : "aside");
+    // A chat that its panel covers is inert, and the browser reads no selected words there until it is uncovered.
+    if (width >= 900) await expect.poll(() => selected(page), { message: `${width}, beside its panel` }).toBe(words);
+  }
+});
+
+/** A chat whose words are selected at 1280 px and whose messages are held back once it is drawn anew at 899 px. */
+async function holdChatAnew(page: Page): Promise<() => Promise<void>> {
+  let held: Promise<void> | null = null, release = () => {}, core: Core | null = null;
+  core = await openCore(page, "#/talk/ag-1", {
+    onApi: async (route, url) => {
+      if (core && url.pathname === "/api/lina/agents/ag-2/talk") { await route.fulfill({ json: { ...core.talk, agent: "ag-2" } }); return true; }
+      if (url.pathname === "/api/lina/agents/ag-1/talk") await held;
+      return false;
+    },
+    // Each message says its agent's name, so a name as long as Pesk's puts the same words at the same place.
+    mutate: (_source, bodies) => { (bodies.get(routePath("agents")) as { agents: { id: string; name: string }[] }).agents.find((agent) => agent.id === "ag-2")!.name = "Mira"; },
+  });
+  await expect(goalCard(page)).toBeVisible();
+  await field(page).fill("이어서 쓸 말");
+  await select(page.locator(".agent-talk-turns"), CHAT_WORDS);
+  held = new Promise((resolve) => { release = resolve; });
+  await page.setViewportSize({ width: 899, height: 900 });
+  await expect(byId(page, "talk-loading")).toBeVisible();
+  return async () => { release(); await chatDrawn(page); };
+}
+const CHAT_WORDS = "21번째 답이에";
+/** The messages stand on the screen and the effects of that drawing have run. */
+async function chatDrawn(page: Page): Promise<void> {
+  await expect(page.locator(".agent-talk-turns")).toContainText(CHAT_WORDS);
+  await page.evaluate(() => new Promise<void>((done) => { let left = 4; const next = () => { left -= 1; if (left) requestAnimationFrame(next); else done(); }; next(); }));
+}
+
+test("words waiting for their chat are not selected in another agent's chat with the same words", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const release = await holdChatAnew(page);
+  await page.goto("/app/#/talk/ag-2");
+  await expect(byId(page, "agent-talk")).toHaveAttribute("aria-label", /Mira /);
+  await chatDrawn(page);
+  expect(await selected(page)).toBe("");
+  await release();
+  expect(await selected(page), "the first chat's late answer").toBe("");
+});
+
+test("words waiting for their chat give way to what the person selects meanwhile", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 900 });
+  const release = await holdChatAnew(page);
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.press("End");
+  await page.keyboard.press("Shift+ArrowLeft");
+  await release();
+  expect(await selected(page)).not.toBe(CHAT_WORDS);
+  await page.keyboard.type("글");
+  await expect(field(page)).toHaveValue("이어서 쓸 글");
+});
+
+for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
+  test(`${width}: a new version of the report in ${place} keeps the block being read, whatever it adds above`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    const core = await openCore(page, `#/${place}/${REPORT_IDS.long}`);
+    await expect(byId(page, "report-lead")).toBeVisible();
+    await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
+    await readHeading(page);
+    const key = routePath("report", REPORT_IDS.long);
+    for (const added of [1, 3]) {
+      const was = core.bodies().get(key) as { version: number; shownVersion?: number; body: string; versions: { version: number; at: number }[] }, version = was.version + 1;
+      core.bodies().set(key, { ...was, version, shownVersion: version, versions: [...was.versions, { ...was.versions.at(-1)!, version }], body: `${Array.from({ length: added }, (_, i) => `${version}판에 새로 넣은 ${i + 1}번째 문단입니다.`).join("\n\n")}\n\n${was.body}` });
+      core.socket()!.send(JSON.stringify({ cursor: `c${version}`, events: [{ source: "reports", kind: "updated", id: REPORT_IDS.long, at: Math.floor(Date.now() / 1000) }] }));
+      await expect(page.locator(".report-body")).toContainText(`${version}판에 새로 넣은 ${added}번째`);
+      await expect.poll(async () => Math.abs((await readingGap(page)) - 8), { message: `${added} added above` }).toBeLessThanOrEqual(2);
+    }
+  });
+}
 
 test("a wide table scrolls in its own box and never moves the page", async ({ page }) => {
   for (const width of [1440, 1024, 900, 899, 640, 390]) {
@@ -343,6 +454,71 @@ for (const width of [1280, 1024, 390]) {
     await expect.soft(byId(page, "talk-panel"), "the surviving neighbour").toBeFocused();
   });
 }
+
+const panelRow = (page: Page) => sideId(page, "side-body").getByRole("button").first();
+for (const width of [899, 390]) {
+  for (const [name, held, next] of [
+    ["the composer", field, (page: Page) => sideId(page, "side-close")],
+    ["the panel button", (page: Page) => byId(page, "talk-panel"), (page: Page) => sideId(page, "side-close")],
+    ["a row inside the panel", panelRow, panelRow],
+  ] as const) {
+    test(`${width}: a panel that comes to cover the chat holds the keyboard that was on ${name}`, async ({ page }) => {
+      const errors: string[] = [];
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.setViewportSize({ width: 1280, height: 900 });
+      await openCore(page, "#/talk/ag-1/me");
+      await expect(side(page)).toHaveAttribute("data-form", "aside");
+      await held(page).focus();
+      for (const [to, form] of [[width, "page"], [1280, "aside"]] as const) {
+        await page.setViewportSize({ width: to, height: 900 });
+        await expect(side(page)).toHaveAttribute("data-form", form);
+        await expect(next(page), `${to}`).toBeFocused();
+      }
+      expect(errors).toEqual([]);
+    });
+  }
+}
+
+async function holdForRecent(page: Page, id: string): Promise<void> {
+  await byId(page, id).hover();
+  await page.mouse.down();
+  await expect(page.locator(".recent-tabs")).toBeVisible();
+  await page.mouse.up();
+}
+
+for (const [opener, visit] of [["nav-home", "#/talk/ag-1"], ["nav-desk", "#/desk/notes/plan.md"], ["nav-feed", "#/feed/a/first"]] as const) {
+  test(`Escape in the recent screens of ${opener} gives the focus back to it`, async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await openCore(page);
+    await page.goto(`/app/${visit}`);
+    await expect(byId(page, opener)).toHaveAttribute("aria-current", "page");
+    await holdForRecent(page, opener);
+    await page.locator(".recent-tabs a").first().focus();
+    await page.keyboard.press("Escape");
+    await expect(page.locator(".recent-tabs")).toHaveCount(0);
+    await expect(byId(page, opener)).toBeFocused();
+  });
+}
+
+test("a recent screen that is chosen keeps the focus it takes, away from the rail", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openCore(page);
+  await page.goto("/app/#/settings/history");
+  await expect(byId(page, "setting-page")).toBeVisible();
+  await byId(page, "nav-desk").click();
+  await expect(byId(page, "screen-desk")).toBeVisible();
+  await holdForRecent(page, "nav-settings");
+  await page.locator(".recent-tabs a").first().focus();
+  await page.keyboard.press("Enter");
+  await expect(byId(page, "setting-page")).toBeVisible();
+  await expect(page.locator(".recent-tabs")).toHaveCount(0);
+  await expect(byId(page, "nav-settings")).not.toBeFocused();
+  await holdForRecent(page, "nav-home");
+  await page.locator(".recent-tabs a", { hasText: "Pesk" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".recent-tabs")).toHaveCount(0);
+  await expect(field(page)).toBeFocused();
+});
 
 test("Escape over a goal's detail closes the search first, then the recent screens, then the detail", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });

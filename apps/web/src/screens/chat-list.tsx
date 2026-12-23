@@ -199,10 +199,16 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     stack.addEventListener("scroll", onScroll, true);
     return () => stack.removeEventListener("scroll", onScroll, true);
   }, [wide, active, address]);
-  const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0);
+  const [recent, setRecent] = useState<Destination | null>(null), hold = useRef(0), opener = useRef<HTMLElement | null>(null);
   const cancel = () => window.clearTimeout(hold.current);
   useEffect(() => cancel, []);
-  useTopEscape(!!recent, () => setRecent(null));
+  // Closed without a choice, the list hands the focus back. A chosen screen takes it as any destination does.
+  const dismissRecent = () => {
+    const at = document.activeElement;
+    if (at === document.body || at?.closest(".recent-tabs")) opener.current?.focus({ preventScroll: true });
+    setRecent(null);
+  };
+  useTopEscape(!!recent, dismissRecent);
   const name = (address: string) => {
     const route = parse(address);
     if (route.name === "talk") return model.names.get(route.id) ?? W.talk;
@@ -216,13 +222,13 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
       {destinations.map(({ id, label, icon: Icon }) => <Fragment key={id}>{wide && id === "settings" && <>
         <SearchButton />
         <button type="button" title={W.settings} aria-label={W.settings} data-testid="nav-preferences" aria-current={inSettings && page !== "search" ? "page" : undefined} onClick={() => selectTab("settings", href({ name: "settings" }))}><GearIcon /></button>
-      </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined} onPointerDown={() => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) setRecent(id); }, 500); }}
+      </>}<button type="button" title={wide ? label : undefined} aria-label={label} data-testid={`nav-${id}`} aria-current={active === id && page !== "search" && !(wide && id === "settings" && inSettings) ? "page" : undefined} onPointerDown={({ currentTarget: tab }) => { cancel(); hold.current = window.setTimeout(() => { if (recentFor(id).length) { opener.current = tab; setRecent(id); } }, 500); }}
         onPointerLeave={cancel} onPointerCancel={cancel} onPointerUp={cancel}
         onClick={() => { if (!recent) selectTab(id, wide && id === "settings" && tabStart(id) === href({ name: "settings" }) ? href({ name: "setting", page: "me" }) : undefined); }}><Icon />{!wide && <span>{label}</span>}{!wide && id === "home" && count > 0 && <small class="tab-badge" data-testid="home-count">{count}</small>}</button></Fragment>)}
     </div>
     {recent && <section class="recent-tabs" aria-label={W.recentScreens}>
       {recentFor(recent).map(hash => <a key={hash} href={hash} onClick={e => { linkClick(e, recent); setRecent(null); }}>{name(hash)}</a>)}
-      <button type="button" onClick={() => setRecent(null)}>{W.close}</button>
+      <button type="button" onClick={dismissRecent}>{W.close}</button>
     </section>}
     {!wide && <SearchButton />}
   </nav>;

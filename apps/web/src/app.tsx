@@ -270,57 +270,82 @@ function twinOf(el: Element): () => HTMLElement | undefined {
 }
 
 const READ = ["article", ".agent-talk-turns"];
-/** The words selected in a report, a detail or a chat, by their place in its text. */
-function selectedWords(): (() => void) | null {
+// The title bar only a wide report has, and a diagram that is drawn late, hold words that move the ones after them.
+const UNEVEN = ".report-bar, .report-diagram";
+function textsIn(root: Element): Text[] {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), texts: Text[] = [];
+  for (let node = walker.nextNode() as Text | null; node; node = walker.nextNode() as Text | null) if (!node.parentElement!.closest(UNEVEN)) texts.push(node);
+  return texts;
+}
+/**
+ * The words selected in a report, a detail or a chat, by their place in its text. The function selects them again and
+ * says whether they were there. `free` takes the focus off a composer that took it as it was drawn.
+ */
+function selectedWords(): ((free: boolean) => boolean) | null {
   const selection = getSelection();
   if (!selection || selection.isCollapsed) return null;
   const range = selection.getRangeAt(0), at = range.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
   const root = READ.find((each) => within?.closest(each));
   if (!root) return null;
-  const lead = document.createRange();
-  lead.setStart(within!.closest(root)!, 0); lead.setEnd(range.startContainer, range.startOffset);
-  const words = range.toString(), start = lead.toString().length;
-  return () => {
-    const next = document.querySelector(root);
-    if (!next || next.textContent!.slice(start, start + words.length) !== words) return;
-    const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT), ends: [Node, number][] = [];
+  const texts = textsIn(within!.closest(root)!), all = (list: readonly Text[]) => list.map((text) => text.data).join("");
+  const length = (of: (text: Text) => number) => texts.reduce((sum, text) => sum + of(text), 0);
+  const start = length((text) => (text === range.startContainer ? range.startOffset : range.comparePoint(text, text.length) < 0 ? text.length : 0));
+  const end = length((text) => (text === range.endContainer ? range.endOffset : range.comparePoint(text, 0) <= 0 ? text.length : 0));
+  const words = all(texts).slice(start, end);
+  if (!words) return null;
+  return (free) => {
+    const next = document.querySelector(root), drawn = next ? textsIn(next) : [], ends: [Text, number][] = [];
+    if (all(drawn).slice(start, end) !== words) return false;
     let passed = 0;
-    for (let node = walker.nextNode() as Text | null; node && ends.length < 2; node = walker.nextNode() as Text | null) {
-      if (!ends.length && start < passed + node.length) ends.push([node, start - passed]);
-      if (ends.length === 1 && start + words.length <= passed + node.length) ends.push([node, start + words.length - passed]);
-      passed += node.length;
+    for (const text of drawn) {
+      if (!ends.length && start < passed + text.length) ends.push([text, start - passed]);
+      if (ends.length === 1 && end <= passed + text.length) { ends.push([text, end - passed]); break; }
+      passed += text.length;
     }
-    if (ends.length < 2) return;
-    // The composer takes the focus as it is drawn, and a focused field holds the only selection.
-    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    if (free && document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
     getSelection()!.setBaseAndExtent(...ends[0], ...ends[1]);
+    return true;
   };
 }
 
 /**
  * Each shell is its own tree, so going from one to another draws every control anew. A resize keeps the focus and the
  * selected words; a new destination keeps the focus on the control that opened it unless its screen has taken it.
+ * A chat reads its messages anew, so words selected in one wait for the returned call, which says they are drawn. They
+ * stop waiting when another chat is shown or the person presses anything.
  */
-function useKeptAcrossShells(shell: "talk" | "wide" | "phone"): void {
-  const drawn = useRef(shell), restore = useRef<(() => void) | null>(null);
+function useKeptAcrossShells(shell: "talk" | "wide" | "phone", chat: string | null): () => void {
+  const drawn = useRef(shell), restore = useRef<(() => void) | null>(null), waiting = useRef<(() => boolean) | null>(null);
   if (drawn.current !== shell) {
     const resized = (drawn.current === "phone") !== (shell === "phone"), at = document.activeElement;
     // A menu closes with its shell, so the button that opened it stands in for its entries.
     const held = at?.closest("[role=menu]")?.parentElement?.querySelector("[aria-haspopup=menu]") ?? at;
     drawn.current = shell;
     const twin = held && held !== document.body ? twinOf(held) : null, words = resized ? selectedWords() : null;
+    const select = words ? () => words(!twin) : resized ? waiting.current : null;
     const caret = held instanceof HTMLTextAreaElement ? ([held.selectionStart, held.selectionEnd] as const) : null;
     restore.current = () => {
       if (twin && (resized || document.activeElement === document.body)) {
-        const next = twin() ?? (resized ? document.querySelector<HTMLElement>("[data-testid=side-head] button, .chat-back") : null);
+        // A page covers what is behind it, so its own head takes the focus from there.
+        const open = (el: Element) => !el.closest("[inert]"), same = twin();
+        const next = same && open(same) ? same : resized ? [...document.querySelectorAll<HTMLElement>("[data-testid=side-head] button, .chat-back")].find(open) : null;
         next?.focus({ preventScroll: true });
         if (caret && next instanceof HTMLTextAreaElement) next.setSelectionRange(...caret);
       }
-      words?.();
+      waiting.current = select && !select() ? select : null;
     };
   }
+  useEffect(() => {
+    const drop = () => { waiting.current = null; };
+    for (const press of ["pointerdown", "keydown"]) window.addEventListener(press, drop, true);
+    return () => { drop(); for (const press of ["pointerdown", "keydown"]) window.removeEventListener(press, drop, true); };
+  }, [chat]);
   // After the effects of the new shell, whose composer takes the focus when it is free.
   useEffect(() => { restore.current?.(); restore.current = null; }, [shell]);
+  return useCallback(() => {
+    if (getSelection()?.isCollapsed) waiting.current?.();
+    waiting.current = null;
+  }, []);
 }
 
 const agentOf = (link: Element | null | undefined) => { const to = parse(link?.getAttribute("href") ?? ""); return to.name === "talk" ? to.id : to.name === "thread" ? to.agent : null; };
@@ -456,7 +481,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const shownAt = (shown ? store.get("agents")?.agents.find((e) => e.id === shown)?.last_message_at : undefined) ?? null;
   const [drawn, setDrawn] = useState<string | null>(null), screenChat = useRef(shown);
   screenChat.current = shown;
-  const drew = useCallback((agent: string) => { if (agent === screenChat.current) setDrawn(agent); }, []);
+  const drew = useCallback((agent: string) => { if (agent === screenChat.current) { setDrawn(agent); chatDrawn(); } }, []);
   useEffect(() => setDrawn(null), [shown]);
   useEffect(() => { const next = nextSeen(seen, shown, shownAt, drawn === shown); if (next !== seen) { writeSeen(next); setSeen(next); } }, [shown, shownAt, seen, drawn]);
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
@@ -494,7 +519,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   const talking = wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads")));
-  useKeptAcrossShells(talking ? "talk" : wide ? "wide" : "phone");
+  const chatDrawn = useKeptAcrossShells(talking ? "talk" : wide ? "wide" : "phone", shown);
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>

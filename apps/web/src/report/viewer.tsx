@@ -61,8 +61,16 @@ export const useEscape = (close: (() => void) | undefined) =>
 
 // A narrow table hides its header out of the flow, and what a chart or a diagram holds changes as it is drawn.
 const BLOCKS = ".report-lead, .report-body :is(p, h2, h3, h4, li, tr, pre, summary, .report-figure, .chart, .report-diagram):not(thead *, .chart *, .report-diagram *)";
-/** The block at the reading edge by its order in the report, how far its top is from the edge, and its height then. */
-interface Place { readonly at: number; readonly gap: number; readonly height: number }
+/** The block at the reading edge: its words, its order from the start and the end, how far its top is from the edge, and its height then. */
+interface Place { readonly text: string | null; readonly at: number; readonly fromEnd: number; readonly gap: number; readonly height: number }
+/** The same block in a report drawn or written anew: the one with its words, else the one in its order. */
+function sameBlock(blocks: readonly Element[], { text, at, fromEnd }: Place): number {
+  const has = (i: number) => blocks[i]?.textContent === text;
+  if (has(at)) return at;
+  if (has(blocks.length - fromEnd)) return blocks.length - fromEnd;
+  const nearest = blocks.reduce((near, _, i) => (has(i) && (near < 0 || Math.abs(i - at) < Math.abs(near - at)) ? i : near), -1);
+  return nearest < 0 ? at : nearest;
+}
 // Crossing 900 px draws the report anew in the other shell, in the same pass that removes this one.
 let left: { readonly key: string; readonly place: Place | null } | null = null;
 
@@ -82,11 +90,11 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     if (own) return;
     size.current = sizeNow();
     const at = blocks.findIndex((block) => block.getBoundingClientRect().bottom > edge + 1), box = blocks[at]?.getBoundingClientRect();
-    place.current = box ? { at, gap: box.top - edge, height: box.height } : null;
+    place.current = box ? { text: blocks[at].textContent, at, fromEnd: blocks.length - at, gap: box.top - edge, height: box.height } : null;
   };
   const hold = () => {
     if (!place.current) return note();
-    const { scroller, blocks, edge } = read(), { at, gap, height } = place.current, box = blocks[at]?.getBoundingClientRect();
+    const { scroller, blocks, edge } = read(), { gap, height } = place.current, box = blocks[sameBlock(blocks, place.current)]?.getBoundingClientRect();
     if (!box) return note();
     scroller.scrollTop += box.top - edge - (gap < 0 ? (gap * box.height) / height : gap);
     put.current = scroller.scrollTop;
