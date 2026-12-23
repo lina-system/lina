@@ -107,7 +107,7 @@ export class HttpSource implements Source {
   goalSources = (goal: string, instruction?: string, signal?: AbortSignal) => this.get<GoalSources>(`${ITEMS_PATH}/${encodeURIComponent(goal)}/sources${instruction ? `?${new URLSearchParams({ instruction })}` : ""}`, signal, false);
   deskLookup = (repo: string, path: string, signal?: AbortSignal) => this.get<Lookup>(`${BOARD_BASE}/desk/lookup?${new URLSearchParams({ repo, path })}`, signal, false);
   deskSearch = (q: string, signal?: AbortSignal) => this.get<DeskSearch>(`${BOARD_BASE}/desk/search?${new URLSearchParams({ q })}`, signal, false);
-  deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
+  deskFile = (repo: string, path: string, commit?: string) => this.file(deskFilePath(repo, path, commit));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
   searchWork = (query: string, signal?: AbortSignal) => this.post<WorkSearch>(`${BOARD_BASE}/goals/search`, { query }, { signal });
 

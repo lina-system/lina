@@ -51,7 +51,7 @@ function capture() {
     const el = host.querySelector(s)
     if (el) scroll[s] = [el.scrollLeft, el.scrollTop]
   }
-  return { scroll, compare, calculator, more, picker, repeatRun }
+  return { scroll, compare, opened, calculator, more, picker, repeatRun }
 }
 function reference(key) {
   return { ...item(key), ...capture(), route: current.page === 'world' ? current.route : key }
@@ -59,6 +59,7 @@ function reference(key) {
 function draw(route, state = {}) {
   current = route
   compare = state.compare ?? null
+  opened = !!state.opened
   calculator = !!state.calculator
   more = state.more || ''
   picker = !!state.picker
@@ -244,6 +245,7 @@ function previewBack() {
   translate(under, -30)
   const now = capture()
   compare = prev.compare ?? null
+  opened = !!prev.opened
   calculator = !!prev.calculator
   more = prev.more || ''
   picker = !!prev.picker
@@ -251,7 +253,7 @@ function previewBack() {
   under.innerHTML = screen(prev.route)
   page = current.page
   agent = oldAgent
-  ;({ compare, calculator, more, picker, repeatRun } = now)
+  ;({ compare, opened, calculator, more, picker, repeatRun } = now)
   under.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'))
   for (const [s, [x, y]] of Object.entries(prev.scroll || {})) under.querySelector(s)?.scrollTo(x, y)
   if (under.querySelector('main').scrollTop > 48)

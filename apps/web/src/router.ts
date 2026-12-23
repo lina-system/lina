@@ -13,7 +13,7 @@ export type Route =
   | { readonly name: "thread"; readonly agent: string; readonly id: string }
   | { readonly name: "goal" | "item"; readonly id: string } | { readonly name: "talk"; readonly id: string; readonly side?: SideItem; readonly card?: string; readonly message?: MessageTarget }
   | { readonly name: "setting"; readonly page: string } | { readonly name: "report"; readonly id: string; readonly version?: number }
-  | { readonly name: "file"; readonly repo: string; readonly path: string } | { readonly name: "result"; readonly run: string; readonly path: string }
+  | { readonly name: "file"; readonly repo: string; readonly path: string; readonly commit?: string } | { readonly name: "result"; readonly run: string; readonly path: string }
   | { readonly name: "view"; readonly id: string };
 
 const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "desk", "nodes"];
@@ -50,7 +50,11 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
-  else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
+  else if (parts[0] === "desk" && parts.length >= 3) {
+    // Any `commit`, even an empty one, stays: without it the address would open the current file instead.
+    const commit = q.get("commit");
+    route = { name: "file", repo: parts[1], path: parts.slice(2).join("/"), ...(commit === null ? {} : { commit }) };
+  }
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };
   else if (parts.length === 2 && parts[0] === "views") route = { name: "view", id: parts[1] };
   else if (parts.length === 2 && parts[0] === "reports") route = { name: "report", id: parts[1], ...versionOf(q) };
@@ -99,7 +103,7 @@ export function href(route: Route): string {
     // A node's name is one segment even when it holds slashes, so `node/` stays `node/`.
     case "setting": return route.page === "me" ? "#/me" : route.page.startsWith("device/") ? `#/settings/device/${encodeURIComponent(route.page.slice("device/".length))}` : `#/settings/${segs(...route.page.split("/"))}`;
     case "talk": { const side = route.side ? sidePath(route.side) : { path: "", query: {} }, query = new URLSearchParams({ ...side.query, ...(route.card ? { card: route.card } : {}), ...(route.message ? { session: route.message.session, message: route.message.id } : {}) }).toString(); return `#/talk/${encodeURIComponent(route.id)}${side.path}${query ? `?${query}` : ""}`; }
-    case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}`;
+    case "file": return `#/desk/${segs(route.repo, ...route.path.split("/"))}${route.commit === undefined ? "" : `?${new URLSearchParams({ commit: route.commit })}`}`;
     case "result": return `#/runs/${segs(route.run, ...route.path.split("/"))}`;
     case "view": return `#/views/${encodeURIComponent(route.id)}`;
     case "report": return `#/reports/${encodeURIComponent(route.id)}${route.version ? `?v=${route.version}` : ""}`;

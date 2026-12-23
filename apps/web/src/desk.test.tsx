@@ -35,7 +35,7 @@ test("recent files open the same tree entry without preloading other files", asy
   fireEvent.click(first);
   const file = await app.findByRole("link", { name: "take-1.txt" });
   expect(file.getAttribute("aria-current")).toBe("page");
-  await waitFor(() => expect(read).toHaveBeenCalledWith("studio", "notes/mix/take-1.txt"));
+  await waitFor(() => expect(read).toHaveBeenCalledWith("studio", "notes/mix/take-1.txt", undefined));
 });
 
 test("Desk filters on a phone keep only the folders leading to matching files", async () => {

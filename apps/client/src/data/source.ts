@@ -95,7 +95,8 @@ export interface Source {
   goalSources(goal: string, instruction?: string, signal?: AbortSignal): Promise<ReadResult<GoalSources>>;
   deskLookup(repo: string, path: string, signal?: AbortSignal): Promise<ReadResult<Lookup>>;
   deskSearch(q: string, signal?: AbortSignal): Promise<ReadResult<DeskSearch>>;
-  deskFile(repo: string, path: string): Promise<DeskFile>;
+  /** The file as it is now, or as `commit` saved it. */
+  deskFile(repo: string, path: string, commit?: string): Promise<DeskFile>;
   views(): Promise<ViewList>;
   openView(id: string): Promise<ViewOpen>;
   editView(edit: ViewEdit): Promise<ViewEditResult>;

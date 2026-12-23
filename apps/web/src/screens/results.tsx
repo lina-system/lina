@@ -8,11 +8,12 @@ import { previewOf } from "../../../client/src/model/desk";
 import { href } from "../router";
 import { ReportCard } from "../report/viewer";
 import { FolderIcon } from "../ui/icons";
-import { Box, Link, OutputFace, useApp } from "../ui/parts";
+import { Box, Link, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
 import { REPORT_WORD, runWord, SEP, W } from "../../../client/src/words";
 import { DeskFileScreen } from "./desk-file";
 import { useAddress, type Content } from "./desk-media";
+import { ResultFace, useSeen } from "./desk-revision";
 import { GoalSourceLinks } from "./goal-sources";
 
 function Thumbnail({ content }: { content: Content }) {
@@ -24,8 +25,9 @@ function Thumbnail({ content }: { content: Content }) {
 /** An image result reads its file once the row scrolls into view, and says so when the run's file is gone. */
 function ImageResult({ run, name, address }: { run: string; name: string; address: string }) {
   const { store } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
-  const row = useRef<HTMLLIElement>(null);
+  const [row, seen] = useSeen<HTMLLIElement>();
   useEffect(() => {
+    if (!seen) return;
     let live = true;
     const load = async () => {
       const result = await store.source.runFile(run, name);
@@ -33,23 +35,20 @@ function ImageResult({ run, name, address }: { run: string; name: string; addres
       if (!result.ok && (result.status === 401 || result.status === 403)) store.credentialRefused();
       setFile(result);
     };
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.isIntersecting) { observer.disconnect(); void load(); }
-    });
-    if (row.current) observer.observe(row.current);
-    return () => { live = false; observer.disconnect(); };
-  }, [store, run, name]);
+    void load();
+    return () => { live = false; };
+  }, [store, run, name, seen]);
   const content = file?.ok ? file.kind === "bytes" ? file.blob : file.url : null;
   const gone = file && (file.ok ? !content : file.status === 404 || file.status === 410);
   return <li ref={row}>{gone
     ? <span class="output-card is-gone"><FolderIcon /><span class="output-name one-line">{name}</span><span class="sub">{W.notFound}</span></span>
-    : <Link class="output-card" href={address}><OutputFace name={name}>{content ? <Thumbnail content={content} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</OutputFace></Link>}
+    : <Link class="output-card" href={address}><ResultFace run={run} name={name}>{content ? <Thumbnail content={content} /> : file ? <span class="sub">{W.readFailed()}</span> : null}</ResultFace></Link>}
   </li>;
 }
 
 const FileResult = ({ run, path }: { run: string; path: string }) => {
   const address = href({ name: "result", run, path });
-  return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><OutputFace name={path} /></Link></li>;
+  return previewOf(path) === "image" ? <ImageResult run={run} name={path} address={address} /> : <li><Link class="output-card" href={address}><ResultFace run={run} name={path} /></Link></li>;
 };
 
 function RunRows({ run }: { run: Run }) {

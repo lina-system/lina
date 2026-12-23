@@ -87,8 +87,16 @@ const common = {
   answer,
   expand: (i) => (expanded = expanded === +i ? -1 : +i),
   group: (i) => (grouped = !!+i),
-  version: (n, i) => (compare = +n === files[i].versions.length - 1 ? null : +n),
-  exitDiff: () => (compare = null),
+  version: (n, i) => {
+    compare = +n === files[i].versions.length - 1 ? null : +n
+    opened &&= compare !== null
+  },
+  exitDiff: () => {
+    compare = null
+    opened = false
+  },
+  openVersion: () => (opened = true),
+  compareNow: () => (opened = false),
   restore,
   pin: (i) => (files[i].pin = !files[i].pin),
   sort: (k) => {

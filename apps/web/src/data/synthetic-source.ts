@@ -161,6 +161,7 @@ const DESK_TEXTS: Readonly<Record<string, readonly [type: string, text: string]>
 const DESK_VERSIONS: Readonly<Record<string, readonly string[]>> = {
   "studio/notes/mix/take-1.txt": ["take 1\nvocal -2 dB\nbass flat\n", "take 1\nvocal -3 dB\nbass flat\n", DESK_TEXTS["studio/notes/mix/take-1.txt"][1]],
   "studio/notes/plan.md": ["# 녹음 계획\n\n- 드럼 먼저\n", DESK_TEXTS["studio/notes/plan.md"][1]],
+  "inbox/G1/changes.md": ["# 변경 목록\n\n- 검색 속도 개선\n", DESK_TEXTS["inbox/G1/changes.md"][1]],
 };
 
 const reportsOf = (scene: Scene) => syntheticReports(scene.now, scene.agents.agents.map((a) => a.id), { item: "k-101" });
@@ -361,6 +362,8 @@ export class SyntheticSource implements Source {
     });
     const reported = this.reportsDemo ? reportsScene(scene) : scene;
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
+    const delivered = this.versionDemo && this.scene.rows.find((row) => row.id === "k-101");
+    if (delivered?.kind === "task") delivered.task.runs[0].artifacts = ["changes.md"];
     this.feed = syntheticFeed(this.scene, options.newPosts);
     const lead = this.scene.agents.agents[0]?.id;
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
@@ -384,7 +387,7 @@ export class SyntheticSource implements Source {
       if (repo !== "inbox" || row.kind !== "task" || !row.goal_id) continue;
       for (const run of row.task.runs) {
         if (run.artifacts.some((name) => `${row.goal_id}/${name}` === path)) {
-          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: `saved-${run.run}` });
+          artifacts.push({ repo, path, goal: row.goal_id, task: row.id, run: run.run, kind: "final", commit: this.versionDemo?.first(repo, path)?.commit ?? `saved-${run.run}` });
         }
       }
     }
@@ -411,12 +414,16 @@ export class SyntheticSource implements Source {
     return { kind: "data", at, data: { hits } };
   }
 
-  async deskFile(repo: string, path: string): Promise<DeskFile> {
+  async deskFile(repo: string, path: string, commit?: string): Promise<DeskFile> {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const key = `${repo}/${path}`;
     if (key === "studio/media/session.wav" || VIEW_FILES.has(key)) return { ok: true, kind: "large", size: 734003200, url: null };
     const found = DESK_TEXTS[key];
     if (!found) return { ok: false, status: 404 };
+    if (commit !== undefined) {
+      const read = await this.versionDemo?.download({ repo, path }, commit);
+      return read?.ok ? { ok: true, kind: "bytes", size: read.blob.size, blob: new Blob([read.blob], { type: found[0] }) } : { ok: false, status: 404 };
+    }
     const head = this.versionDemo?.head(repo, path), blob = new Blob([head?.text ?? found[1]], { type: found[0] });
     return { ok: true, kind: "bytes", size: blob.size, blob, ...(head ? { etag: head.commit } : {}) };
   }
@@ -477,7 +484,7 @@ export class SyntheticSource implements Source {
   async runFile(run: string, name: string): Promise<DeskFile> {
     if (this.tokenRefused) return { ok: false, status: 401 };
     const known = this.scene.rows.find((item) => item.kind === "task" && item.task.runs.some((r) => r.run === run && r.artifacts.includes(name)));
-    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`);
+    if (known?.goal_id && DESK_TEXTS[`inbox/${known.goal_id}/${name}`]) return this.deskFile("inbox", `${known.goal_id}/${name}`, this.versionDemo?.first("inbox", `${known.goal_id}/${name}`)?.commit);
     return known ? runFixture(name, syntheticPdf) : { ok: false, status: 404 };
   }
 

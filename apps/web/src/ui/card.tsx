@@ -6,7 +6,8 @@ import { cardOf, type Card } from "../../../client/src/model/card";
 import { heldQuestion } from "../../../client/src/model/todos";
 import { DETAIL_WORD, SEP, W } from "../../../client/src/words";
 import { useActions } from "./actions";
-import { AgentMark, ErrorLine, OutputFace, useApp } from "./parts";
+import { ResultFace } from "../screens/desk-revision";
+import { AgentMark, ErrorLine, useApp } from "./parts";
 import { PreparedLines } from "./prepared";
 import { useOpen } from "./side-nav";
 
@@ -109,7 +110,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
       ) : null}
       {item.kind === "todo" && !card.folded ? <PreparedLines item={item} class="prepared item-card-prepared" /> : null}
       {file ? (
-        <button type="button" class="output-card item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}><OutputFace name={file.name} /></button>
+        <button type="button" class="output-card item-card-file" onClick={() => openItem({ kind: "result", run: file.run, path: file.name })}><ResultFace run={file.run} name={file.name} /></button>
       ) : null}
       <ErrorLine line={actions.cardError(id)} />
     </div>

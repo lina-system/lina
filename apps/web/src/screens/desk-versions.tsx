@@ -4,6 +4,7 @@ import type { Address, Lookup, Version, VersionSource } from "../../../client/sr
 import type { DeskFile, Source, WriteResult } from "../../../client/src/data/source";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
+import { href, linkClick } from "../router";
 import { useApp, useMedia } from "../ui/parts";
 import { FILE_VERSION_WORD as V, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CheckIcon } from "../ui/icons";
@@ -13,7 +14,7 @@ import { fetchContent, useAddress } from "./desk-media";
 import "./desk-versions.css";
 
 /** A file in a window's own pane: its bar holds the actions, and its history follows the preview. */
-type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
+export type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
 /** `download` draws the control that gives the file as it is now, under the label it is handed. */
 type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; download?: (label: ComponentChildren) => ComponentChildren; frame?: Frame };
 type Loaded = Extract<DeskFile, { ok: true }>;
@@ -66,9 +67,32 @@ function versionName(path: string, number: number) {
   return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
 }
 
+/** What a person or an agent wrote about a version; the core's own words for a save or a restore say nothing new. */
+export function ownMessage({ message }: Version, path: string) {
+  const line = message.split("\n")[0];
+  return line.endsWith(path) || line.startsWith(`Restore ${path} to `) ? "" : line;
+}
+
+/** Every version as a button, the oldest first. A long history scrolls sideways and opens on its newest end. */
+export function VersionRow({ versions, shown, disabled, pick }: { versions: readonly Version[]; shown?: Version; disabled?: boolean; pick: (version: Version) => void }) {
+  const row = useRef<HTMLDivElement>(null), count = versions.length;
+  useLayoutEffect(() => { if (row.current) row.current.scrollLeft = row.current.scrollWidth; }, [count]);
+  return <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
+    {[...versions].reverse().flatMap((v, index) => [
+      index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
+      <button key={v.commit} type="button" disabled={disabled} aria-pressed={v === shown} onClick={() => pick(v)}>
+        {v === versions[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
+      </button>,
+    ])}
+  </div>;
+}
+
+export const VersionLine = ({ version, number }: { version: Version; number: number }) =>
+  <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{version.author.kind === "person" ? V.person : W.agents}{SEP}{version.author.name}{SEP}<time dateTime={new Date(version.at * 1000).toISOString()}>{dateClock(version.at)}</time></p>;
+
 export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current, frame }: VersionProps) {
   const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | "failed" | null>(null);
-  const [busy, setBusy] = useState(false), [error, setError] = useState(""), row = useRef<HTMLDivElement>(null);
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const [changes, setChanges] = useState<ReadonlyMap<string, readonly [number, number]>>(new Map());
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
   const draft = fileState(lookup, repo, path) === "draft";
@@ -88,8 +112,6 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     })).then((steps) => { if (live) setChanges(new Map(steps.flat())); });
     return () => { live = false; };
   }, [api, repo, path, versions, counted]);
-  // A long history scrolls sideways and opens on its newest end.
-  useLayoutEffect(() => { if (row.current) row.current.scrollLeft = row.current.scrollWidth; }, [count]);
   function show(next: Panel) { setPanel(next); setError(""); }
   async function edit() {
     setBusy(true);
@@ -156,16 +178,9 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   const section = (
     <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
       <div class="version-head">
-        <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
-          {[...listed].reverse().flatMap((v, index) => [
-            index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
-            <button key={v.commit} type="button" disabled={busy || editing} aria-pressed={v === shown} onClick={() => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })}>
-              {v === listed[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
-            </button>,
-          ])}
-        </div>
+        <VersionRow versions={listed} shown={shown} disabled={busy || editing} pick={(v) => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })} />
         {frame && editing && <span class="version-editing">{DESK_WORD.editing}</span>}
-        {shown ? <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{shown.author.kind === "person" ? V.person : W.agents}{SEP}{shown.author.name}{SEP}<time dateTime={new Date(shown.at * 1000).toISOString()}>{dateClock(shown.at)}</time></p>
+        {shown ? <><VersionLine version={shown} number={number} />{panel.kind === "compare" && <a class="version-open" href={href({ name: "file", repo, path, commit: panel.commit })} onClick={linkClick}>{V.openVersion(number)}</a>}</>
           : versions === "failed" ? <p class="version-line" role="status">{W.readFailed(REPORT_WORD.history)}</p> : null}
       </div>
       {panel.kind === "compare" && text && <Diff api={api} file={address} from={panel.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} head={frame && name} />}
@@ -181,8 +196,8 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
     {count > 0 && <section class="version-history">
       <h2 class="desk-body-head">{DESK_WORD.history}<span class="desk-count">{count}</span></h2>
       <ol>{listed.map((v, index) => {
-        const n = count - index, message = v.message.split("\n")[0], step = changes.get(v.commit);
-        const title = [!message.endsWith(path) && !message.startsWith(`Restore ${path} to `) && message, index > 0 && v === shown && DESK_WORD.comparing].filter(Boolean).join(SEP);
+        const n = count - index, message = ownMessage(v, path), step = changes.get(v.commit);
+        const title = [message, index > 0 && v === shown && DESK_WORD.comparing].filter(Boolean).join(SEP);
         return <li key={v.commit} data-current={index ? undefined : ""}>
           <b>{REPORT_WORD.version(n)}</b>
           <div>{title && <strong>{title}</strong>}<span><Author by={v.author} />{SEP}<time dateTime={new Date(v.at * 1000).toISOString()}>{dateClock(v.at)}</time></span></div>
@@ -259,7 +274,7 @@ const Counts = ({ added, removed }: { added: number; removed: number }) => <span
 </span>;
 
 /** `head` is the file's name in a window's own pane, which sets the two texts side by side where it is wide enough. */
-function Diff({ api, file, from, to, label, head }: { api: VersionSource; file: Address; from: string; to: string; label: string; head?: string }) {
+export function Diff({ api, file, from, to, label, head }: { api: VersionSource; file: Address; from: string; to: string; label: string; head?: string }) {
   const [diff, setDiff] = useState<string | null | false>(null), roomy = useMedia("(min-width: 1200px)");
   useEffect(() => {
     let current = true;

@@ -280,7 +280,7 @@ function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { k
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
   const { changed_at, changed_by, size } = node.entry;
   const { pins, toggle, wide, tree } = useContext(List), key = folderKey(repo, node.path), pinned = pins.includes(key);
-  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
+  const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected?.split("?")[0] === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
   if (tree) return <li><a {...link} class="desk-row"><span class="desk-name"><FileTextIcon /><span>{node.name}</span></span></a></li>;
   return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{wide ? <StarIcon /> : pinned ? "★" : "☆"}</button><a {...link} class="desk-row desk-entry">
     <span class="desk-name">{wide ? <FileTextIcon /> : <FileIcon />}<span>{node.name}</span></span>

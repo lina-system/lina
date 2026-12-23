@@ -38,6 +38,8 @@ export class SyntheticVersions implements VersionSource {
 
   head(repo: string, path: string): Saved | undefined { return this.files.get(key({ repo, path }))?.[0]; }
 
+  first(repo: string, path: string): Saved | undefined { return this.files.get(key({ repo, path }))?.at(-1); }
+
   private add(file: Address, text: string): WriteResult<{ commit: string }> {
     const commit = `${key(file)}+${this.saves += 1}`;
     this.files.get(key(file))?.unshift({ commit, at: this.now(), message: "", author: { kind: "person", name: "Owner" }, text });

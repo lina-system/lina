@@ -3,11 +3,14 @@
 .version-row { display: flex; align-items: center; gap: 6px; min-height: 34px; overflow-x: auto; scrollbar-width: none; }
 .version-step { flex: none; color: var(--label-2); }
 .version-line { margin: 6px 0 10px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-variant-numeric: tabular-nums; }
+.version-open { display: inline-flex; align-items: center; min-height: 34px; color: var(--accent); }
+.stack .version-open { min-height: var(--touch-min); }
+.version-note { margin: 0; overflow-wrap: anywhere; }
 /* The file's actions and the version buttons: outlined, the main action filled; 34 px with a pointer, the touch size on a phone. */
 .file-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-block: 12px; }
 .file-actions > :is(button, a, label), .version-row > button { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; min-height: 34px; padding: 6px 10px; border: var(--line) solid var(--field-line); border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); white-space: nowrap; }
 .file-actions > :is(button, a, label):hover, .version-row > button:hover:enabled { background: var(--hover); }
-.file-actions > .is-main:enabled { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
+.file-actions > .is-main:is(:enabled, a) { border-color: var(--accent-fill); background: var(--accent-fill); color: var(--on-accent); }
 .desk-file .file-actions > .desk-download { min-height: var(--touch-min); padding: 0 18px; border-radius: var(--r-block); border: 0; background: var(--bg-2); }
 .version-row > button[aria-pressed="true"] { border-color: transparent; background: var(--flat-select); color: var(--flat-ink); }
 .file-actions > button:disabled, .version-row > button:disabled:not([aria-pressed="true"]) { color: var(--label-2); }
