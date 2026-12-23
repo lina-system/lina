@@ -4,3 +4,7 @@
 - While World is on, the relationship line in the chat's right panel is a sentence the agent writes from what it remembers of you and it together. It goes when that memory changes or you have it forgotten, until the agent writes a new one (lina#179)
 - When World is on and a judge model is set, an agent that says it will say more goes on at once instead of leaving you waiting (lina#179)
 - `PATCH /api/lina/settings/models/uses` accepts `judge`, the model that checks such replies (lina#179)
+
+### Changed
+
+- The core keeps one more store connection for the work on what agents feel, so an installation that sets `--store-pool` to the old minimum, the engine limit plus 13, is refused at start until it is raised by one (lina#179)
