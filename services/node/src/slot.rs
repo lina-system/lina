@@ -893,7 +893,16 @@ where
     }
 
     if query_runtime && let Some(rt) = runtime {
-        for (name, run, expires, claim_gen) in query_labelled_containers(rt, &node_id) {
+        // A failed listing is reported and skipped: the ledger still names what this node recorded.
+        let mut listed = |kind: &str, rows: Result<Vec<_>, String>| {
+            rows.unwrap_or_else(|err| {
+                report.errors.push(format!("list {kind}s: {err}"));
+                Vec::new()
+            })
+        };
+        for (name, run, expires, claim_gen) in
+            listed("container", query_labelled_containers(rt, &node_id))
+        {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 containers
                     .entry(name)
@@ -902,21 +911,26 @@ where
                 containers.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_volumes(rt, &node_id) {
+        for (name, run, expires, claim_gen) in
+            listed("volume", query_labelled_volumes(rt, &node_id))
+        {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 volumes.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 volumes.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_networks(rt, &node_id) {
+        for (name, run, expires, claim_gen) in
+            listed("network", query_labelled_networks(rt, &node_id))
+        {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 networks.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 networks.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in query_labelled_images(rt, &node_id) {
+        for (name, run, expires, claim_gen) in listed("image", query_labelled_images(rt, &node_id))
+        {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 images.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
@@ -1448,7 +1462,10 @@ where
     !is_active_assignment(run, claim_generation) || (expires > 0 && expires <= now)
 }
 
-fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_containers(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Names}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1470,7 +1487,10 @@ fn query_labelled_containers(runtime: &Runtime, node_id: &str) -> Vec<(String, U
     )
 }
 
-fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_volumes(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1492,7 +1512,10 @@ fn query_labelled_volumes(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid
     )
 }
 
-fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_networks(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     let format = format!(
         "{{{{.Name}}}}\t{{{{.Label \"{RUN_LABEL}\"}}}}\t{{{{.Label \"{EXPIRES_LABEL}\"}}}}\t{{{{.Label \"{NODE_LABEL}\"}}}}\t{{{{.Label \"{CLAIM_GEN_LABEL}\"}}}}"
     );
@@ -1514,13 +1537,17 @@ fn query_labelled_networks(runtime: &Runtime, node_id: &str) -> Vec<(String, Uui
     )
 }
 
-fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid, i64, i64)> {
+fn query_labelled_images(
+    runtime: &Runtime,
+    node_id: &str,
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
     // Docker's `image ls --format` does not expose `.Label`, so list matching image IDs first
     // and read labels via `image inspect --format` (supported by both Docker and Podman).
     let run_filter = format!("label={RUN_LABEL}");
     let node_filter = format!("label={NODE_LABEL}={node_id}");
-    let Ok(list_output) = Command::new(&runtime.binary)
-        .args([
+    let listing = query_stdout(
+        runtime,
+        &[
             "image",
             "ls",
             "-q",
@@ -1529,25 +1556,18 @@ fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid,
             &run_filter,
             "--filter",
             &node_filter,
-        ])
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !list_output.status.success() {
-        return Vec::new();
-    }
+        ],
+    )?;
     let mut ids = Vec::new();
     let mut seen = HashSet::new();
-    for line in String::from_utf8_lossy(&list_output.stdout).lines() {
+    for line in listing.lines() {
         let id = line.trim();
         if !id.is_empty() && seen.insert(id.to_owned()) {
             ids.push(id.to_owned());
         }
     }
     if ids.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let format = format!(
         "{{{{.Id}}}}\t{{{{index .Config.Labels \"{RUN_LABEL}\"}}}}\t{{{{index .Config.Labels \"{EXPIRES_LABEL}\"}}}}\t{{{{index .Config.Labels \"{NODE_LABEL}\"}}}}\t{{{{index .Config.Labels \"{CLAIM_GEN_LABEL}\"}}}}\t{{{{range .RepoTags}}}}{{{{.}}}},{{{{end}}}}"
@@ -1556,17 +1576,8 @@ fn query_labelled_images(runtime: &Runtime, node_id: &str) -> Vec<(String, Uuid,
     for id in &ids {
         args.push(id);
     }
-    let Ok(inspect_output) = Command::new(&runtime.binary)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
-    else {
-        return Vec::new();
-    };
-    if !inspect_output.status.success() {
-        return Vec::new();
-    }
-    parse_inspected_image_rows(&String::from_utf8_lossy(&inspect_output.stdout), node_id)
+    let inspected = query_stdout(runtime, &args)?;
+    Ok(parse_inspected_image_rows(&inspected, node_id))
 }
 
 fn parse_inspected_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -1619,18 +1630,26 @@ fn query_labelled(
     runtime: &Runtime,
     args: &[&str],
     expected_node: &str,
-) -> Vec<(String, Uuid, i64, i64)> {
-    let Ok(output) = Command::new(&runtime.binary)
+) -> Result<Vec<(String, Uuid, i64, i64)>, String> {
+    let listing = query_stdout(runtime, args)?;
+    Ok(parse_labelled_rows(&listing, expected_node))
+}
+
+fn query_stdout(runtime: &Runtime, args: &[&str]) -> Result<String, String> {
+    let output = Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
         .output()
-    else {
-        return Vec::new();
-    };
-    if !output.status.success() {
-        return Vec::new();
+        .map_err(|e| e.to_string())?;
+    if output.status.success() {
+        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }
-    parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), expected_node)
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+    Err(if stderr.is_empty() {
+        output.status.to_string()
+    } else {
+        stderr
+    })
 }
 
 fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -2447,6 +2466,30 @@ esac
             log_text.contains(&format!("label={NODE_LABEL}={this_node_id}")),
             "runtime discovery must filter by lina.node: {log_text}"
         );
+    }
+
+    #[test]
+    fn sweep_once_reports_a_runtime_that_cannot_list_its_objects() {
+        let temp = TestDir::new("slot_list_failure");
+        let node = temp.path().join("node");
+        fs::create_dir_all(&node).unwrap();
+        let refusing = temp.path().join("refusing-docker");
+        write_exec(&refusing, "#!/bin/sh\necho 'daemon is down' >&2\nexit 1\n");
+
+        // One runtime starts and fails, the other cannot be started at all.
+        for binary in [refusing, temp.path().join("absent-docker")] {
+            let runtime = Runtime::new(&binary);
+            let report = sweep_once(&node, Some(&runtime), &HashSet::new(), unix_now());
+            assert_eq!(report.total_removed(), 0);
+            for kind in ["container", "volume", "network", "image"] {
+                assert!(
+                    report.errors.iter().any(|e| e.contains(kind)),
+                    "{} must report the failed {kind} listing: {:?}",
+                    binary.display(),
+                    report.errors
+                );
+            }
+        }
     }
 
     #[test]
