@@ -24,38 +24,49 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 `memory.feed_contribute` is the only writer. `lina_app` has `SELECT` on the table and nothing else. Each refusal has its own outcome, which `core/src/memory/feed.rs` turns into a typed error. A refusal writes nothing.
 
 1. The source belongs to the calling agent, the current person and this turn (`unknown_source`).
-2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials.
+2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well.
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
 4. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`).
-5. The link is the page's address or is written out on the page (`unsupported_link`).
-6. The event's name occurs on the page (`unsupported_event`).
+5. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
+6. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text.
 7. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
-8. Every number, date and quoted name in the title and summary occurs in the passage or in the event's name (`unsupported_text`, with what is missing).
+8. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
-Dates compare by month and day across `2027-03-05`, `5 March`, `March 5th` and `3월 5일`, so a summary can be in another language than its page. `55,000` equals `55000`.
+The agent can name a page by the address it passed to `read` or by the one the result shows after a redirect, of which the core keeps the first 500 characters. A read of several addresses in one call keeps only the addresses asked for.
+
+These forms count as equal, so a summary can be in another language than its page:
+
+| On the page | Also accepted in the summary |
+| --- | --- |
+| `2027-03-05`, `5 March`, `March 5th`, `3월 5일` | Each of the others |
+| `March 5-7`, `1-3 October`, `3월 5일~7일`, `2027. 3. 5.부터 3. 12.까지` | The first and the last day. The days between are not |
+| `19:00`, `19시` | `7 pm`, `오후 7시`; `noon` for `12:00` and `midnight` for `0:00` |
+| `September 9`, with `2027` elsewhere on the page | `September 9, 2027`, unless the passage dates something with a year itself |
+| `55,000` | `55000` |
 
 ### What the support rule cannot catch
 
-The rule compares figures, dates and quoted names. It does not read meaning, and no model is called. It accepts:
+The rule compares figures, dates and quoted names. It does not read meaning, and no model is called, so an accepted summary is not a proven one. It accepts:
 
-- a wrong claim that has no number, date or quoted name, such as "sold out" for "on sale";
-- a `change` that does not fit the passage, or an event name that is a common word on the page;
+- a wrong claim that has no number, date or quoted name, such as "sold out" for "on sale", or "the strike will go ahead on April 8" for "the strike planned for 8 April is cancelled";
+- a passage about something else under a heading that names the event: below the heading "Harbor Festival", the passage "Subscribe to our newsletter for updates." carries "The Harbor Festival is cancelled because of a fire.";
+- a `change` that does not fit the passage, or an event name that is a common word;
 - a number that is in the passage but belongs to something else, or has another unit or currency;
 - a number written as a word, and a name without quotation marks;
 - a year in `event_on` that the page names for something else;
 - a page on a public address that is itself wrong, or that is LINA served on the person's own domain.
 
-It also refuses some true summaries, such as "7 pm" for `19:00`, "March 5" for `3/5` and "55 thousand" for `55,000`. The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
+It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,000`, a large Korean unit for another notation (`250만` for `2.5 million`, `12,000` for `1만 2천`), a digit for a number word ("3" for "three") and a derived number ("50%" for "half price"). The agent can repeat the page's own form or cite a longer passage. A reader sees the passage beside the summary.
 
 ## Replays and removal
 
-The agent, the holder, the page's address, the event and the passage identify a contribution. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
+The agent, the holder, the page's address, the event and the passage identify a contribution. The address is the one passed to `read`, without its fragment, a slash at the end and the default port, and with scheme and host in lower case. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
 
-The agent chooses the passage, so quoting a longer or shorter part of the same announcement, or naming the event differently, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [#818](https://github.com/lina-system/lina/issues/818) groups items.
+The agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [#818](https://github.com/lina-system/lina/issues/818) groups items.
 
 Two agents that cite the same announcement keep a row each. `memory.feed_withdraw` takes one back. An agent can take back its own. The person, outside an agent scope, can take back any row they hold. The row is then hidden from every read, and a replay does not bring it back.
 
-Forgetting the source, its message or the passage deletes the contributions that rest on it. The row that [forgetting](pages.md#scopes-rls-and-trust-grades) removes leaves no mark in the feed, so an agent that reads the page anew can propose it again.
+Forgetting the source, its message or the passage deletes the contributions that rest on it. If an MCP tool answered a page before `read` brought it, forgetting the last `read` of it deletes them too. The row that [forgetting](pages.md#scopes-rls-and-trust-grades) removes leaves no mark in the feed, so an agent that reads the page anew can propose it again.
 
 ## Who reads what
 

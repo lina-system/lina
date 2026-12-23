@@ -2,6 +2,8 @@
 //! page the agent read in that turn and a passage that supports it. A replay has one effect, each agent's row is taken
 //! back on its own, and the owner's list of every agent's rows widens no agent's access.
 
+use std::time::Duration;
+
 use chrono::NaiveDate;
 use lina_core::memory::feed::{self, Change, Contributed, Error, Listed, Proposal};
 use lina_core::store::{AgentId, Store, StoreError};
@@ -48,6 +50,24 @@ fn gala() -> Proposal<'static> {
         reason: "You hold tickets.",
     }
 }
+
+/// An item without a figure or a link of its own.
+fn plain<'a>(passage: &'a str, event: &'a str, summary: &'a str) -> Proposal<'a> {
+    Proposal {
+        passage,
+        link: None,
+        title: "Harbor notice",
+        event,
+        change: Change::Announced,
+        event_on: None,
+        summary,
+        reason: "You live near the harbor.",
+    }
+}
+
+const FORGET: &str = "SELECT outcome FROM talk.forget_message($1, $2, 'owner')";
+const PROPOSE: &str = "SELECT outcome FROM memory.feed_contribute($1, $2, $3, NULL, 'Harbor Festival', 'Harbor Festival',
+    'announced', NULL, 'It opens.', 'You asked.')";
 
 struct World {
     o: Client,
@@ -110,6 +130,46 @@ impl World {
             published: Some("2027-01-10"),
         };
         (turn, self.keep(read).await)
+    }
+
+    /// The web reader brings *body* from *origin*.
+    async fn page(&self, turn: Uuid, origin: &str, body: &str) -> i64 {
+        let read = Read {
+            agent: "alpha",
+            holder: "owner",
+            turn,
+            tool: "read",
+            kind: "web_page",
+            origin,
+            body: Some(body),
+            published: None,
+        };
+        self.keep(read).await
+    }
+
+    /// The person asks alpha to forget something.
+    async fn order(&self) -> i64 {
+        let turn = self.turn("alpha", "owner").await;
+        run(
+            &self.o,
+            "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+            &[&turn],
+        )
+        .await;
+        one(&self.o, "INSERT INTO talk.messages (uid, source, agent_id, role, speaker, content, content_sha256, turn_id)
+            VALUES ('agent:' || gen_random_uuid(), 'agent', 'alpha', 'user', 'owner', 'forget it', 'x', $1) RETURNING message_id", &[&turn]).await
+    }
+
+    /// Returns once *n* sessions of this database wait for a lock.
+    async fn waiting(&self, n: i64) {
+        let locks = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while count_of(&self.o, locks, &[]).await < n {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the sessions wait for a lock");
     }
 
     async fn propose_for(
@@ -708,4 +768,328 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
         .unwrap()
         .unwrap();
     assert_eq!(w.ids("owner").await, [late, other, second, first]);
+}
+
+#[tokio::test]
+async fn an_address_of_this_machine_is_not_outside_however_it_is_spelled() {
+    let w = World::new("feed_spelling").await;
+    let turn = w.turn("alpha", "owner").await;
+    let inside = [
+        "http://127.0.0.%31/news",
+        "http://127.0.0.%31:8080/news",
+        "http://127.0.0.1\\.example.com/news",
+        "http://127.0.0.1:8080\\.example.com/news",
+        "http://127.0.0.\u{ff11}/news",
+        "http://127.1/news",
+        "http://lina.tail1234.ts%2enet/app/",
+        "http://lina.tail1234.ts\u{3002}net/app/",
+        "http://printer.lan/news",
+    ];
+    for address in inside {
+        let source = w.page(turn, address, PAGE).await;
+        let unlinked = Proposal {
+            link: None,
+            ..festival()
+        };
+        let page = w.propose("alpha", turn, source, &unlinked).await;
+        assert!(
+            matches!(page, Err(Error::NotOutside)),
+            "{address}: {page:?}"
+        );
+        let source = w.page(turn, NEWS, &format!("{PAGE}{address}\n")).await;
+        let linked = Proposal {
+            link: Some(address),
+            ..festival()
+        };
+        let link = w.propose("alpha", turn, source, &linked).await;
+        assert!(
+            matches!(link, Err(Error::UnsupportedLink)),
+            "{address}: {link:?}"
+        );
+    }
+    let source = w.page(turn, "https://example.com/inward", PAGE).await;
+    run(&w.o, "UPDATE talk.messages SET native = '{\"found\": {\"pages\": [{\"url\": \"http://127.0.0.1/news\"}]}}'
+        WHERE message_id = (SELECT message_id FROM memory.sources WHERE source_id = $1)", &[&source]).await;
+    let landed = w.propose("alpha", turn, source, &festival()).await;
+    assert!(matches!(landed, Err(Error::NotOutside)), "{landed:?}");
+    assert_eq!(w.rows().await, 0);
+    let source = w.page(turn, "https://example.com:8443/news", PAGE).await;
+    w.added("alpha", turn, source, &festival()).await;
+}
+
+#[tokio::test]
+async fn another_spelling_of_the_page_s_address_is_the_same_item_also_once_taken_back() {
+    let w = World::new("feed_same_page").await;
+    let p = Proposal {
+        link: None,
+        ..festival()
+    };
+    let (turn, source) = w.news("alpha").await;
+    let first = w.added("alpha", turn, source, &p).await;
+    let mut again = Vec::new();
+    for address in [
+        "https://example.com/news#top",
+        "https://example.com/news/",
+        "HTTPS://Example.com:443/news",
+    ] {
+        let turn = w.turn("alpha", "owner").await;
+        let source = w.page(turn, address, PAGE).await;
+        let found = w
+            .store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                Ok(feed::page_read(tx, turn, NEWS, OPENING).await.ok())
+            })
+            .await
+            .unwrap();
+        assert_eq!(found, Some(source), "{address}");
+        assert_eq!(
+            w.propose("alpha", turn, source, &p).await.unwrap(),
+            Contributed::Repeated(first),
+            "{address}"
+        );
+        again.push((turn, source));
+    }
+    assert!(w.withdraw(None, first).await);
+    for (turn, source) in again {
+        assert!(matches!(
+            w.propose("alpha", turn, source, &p).await,
+            Err(Error::Withdrawn)
+        ));
+    }
+    assert_eq!(w.rows().await, 1);
+}
+
+#[tokio::test]
+async fn the_event_s_name_lends_a_quoted_name_but_no_figure_and_no_day() {
+    let w = World::new("feed_event").await;
+    let turn = w.turn("alpha", "owner").await;
+    let passage = "The doors open at 19:00 and every seat is free.";
+    let event = "Day 14 of the Harbor Festival, 20 February 2027";
+    let source = w.page(turn, NEWS, &format!("# {event}\n{passage}\n")).await;
+    let figure = plain(passage, event, "It runs for 14 days.");
+    let refused = w.propose("alpha", turn, source, &figure).await;
+    assert!(
+        matches!(&refused, Err(Error::UnsupportedText(what)) if what == "14"),
+        "{refused:?}"
+    );
+    let dated = Proposal {
+        event_on: day(2027, 2, 20),
+        ..plain(passage, event, "The doors open at 19:00.")
+    };
+    let refused = w.propose("alpha", turn, source, &dated).await;
+    assert!(
+        matches!(refused, Err(Error::UnsupportedEventDate)),
+        "{refused:?}"
+    );
+    let named = plain(
+        passage,
+        "Harbor Festival",
+        "\"Harbor Festival\" opens at 19:00.",
+    );
+    w.added("alpha", turn, source, &named).await;
+}
+
+#[tokio::test]
+async fn the_passage_or_a_heading_it_stands_under_names_the_event() {
+    let w = World::new("feed_heading").await;
+    let turn = w.turn("alpha", "owner").await;
+    let page = "# City news\n## Harbor Festival\nIt opens in spring.\n### Tickets\nSeats cost 55,000 won each.\n\
+        ## Newsletter\nSubscribe to our newsletter for updates.\n";
+    let source = w.page(turn, NEWS, page).await;
+    let under = plain(
+        "Seats cost 55,000 won each.",
+        "Harbor Festival",
+        "A seat costs 55,000 won.",
+    );
+    w.added("alpha", turn, source, &under).await;
+    let elsewhere = plain(
+        "Subscribe to our newsletter for updates.",
+        "Harbor Festival",
+        "The Harbor Festival is cancelled because of a fire.",
+    );
+    let refused = w.propose("alpha", turn, source, &elsewhere).await;
+    assert!(
+        matches!(refused, Err(Error::UnsupportedEvent)),
+        "{refused:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_may_write_a_time_a_range_of_days_or_the_page_s_year_in_another_form() {
+    let w = World::new("feed_forms").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut n = 0;
+    let mut said = async |passage: &str, summary: &str| {
+        n += 1;
+        let body = format!("# Harbor Festival 2027\n{passage}\n");
+        let source = w
+            .page(turn, &format!("https://example.com/{n}"), &body)
+            .await;
+        w.propose(
+            "alpha",
+            turn,
+            source,
+            &plain(passage, "Harbor Festival", summary),
+        )
+        .await
+    };
+    for (passage, summary) in [
+        (
+            "It opens on 5 March at 19:00.",
+            "It opens on March 5 at 7 pm.",
+        ),
+        (
+            "Doors open at 7:30 p.m. and close at noon.",
+            "오후 7시 30분에 열고 12:00에 닫는다.",
+        ),
+        ("It opens at 7 pm on Friday.", "It opens at 7 on Friday."),
+        (
+            "Open March 5-7 at the main hall.",
+            "Open from March 5 to March 7.",
+        ),
+        ("The fair runs 1-3 October.", "10월 1일부터 3일까지 열린다."),
+        (
+            "신청 기간은 2027. 3. 5.부터 3. 12.까지입니다.",
+            "신청은 3월 5일부터 3월 12일까지다.",
+        ),
+        (
+            "It is released on September 9.",
+            "It comes out on September 9, 2027.",
+        ),
+    ] {
+        let answer = said(passage, summary).await;
+        assert!(
+            matches!(answer, Ok(Contributed::Added(_))),
+            "{summary}: {answer:?}"
+        );
+    }
+    for (passage, summary, missing) in [
+        (
+            "It opens at 7 pm on Friday.",
+            "It opens at 7 am on Friday.",
+            "7:00",
+        ),
+        (
+            "Open March 5-7 at the main hall.",
+            "Open until March 8.",
+            "3-8",
+        ),
+        (
+            "It is released on September 9.",
+            "It comes out on September 9, 2028.",
+            "2028",
+        ),
+        (
+            "It came out on September 9, 2026.",
+            "It comes out on September 9, 2027.",
+            "2027",
+        ),
+        (
+            "It is released on September 9.",
+            "It drew 2027 people.",
+            "2027",
+        ),
+    ] {
+        let answer = said(passage, summary).await;
+        assert!(
+            matches!(&answer, Err(Error::UnsupportedText(what)) if what == missing),
+            "{summary}: {answer:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn forgetting_the_last_read_that_vouched_for_an_mcp_page_removes_the_contribution() {
+    let w = World::new("feed_vouched").await;
+    let order = w.order().await;
+    let a = agent(&w.db, "alpha").await;
+    let turn = w.turn("alpha", "owner").await;
+    let answer = Read {
+        agent: "alpha",
+        holder: "owner",
+        turn,
+        tool: "mcp__pages_web_fetch_exa",
+        kind: "web_page",
+        origin: NEWS,
+        body: Some(PAGE),
+        published: None,
+    };
+    let source = w.keep(answer).await;
+    let vouch = async |uid: &str| {
+        run(&w.o, "INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id, tool_name, native)
+            VALUES ($3, 'agent', 'alpha', 'tool', 'result', 'x', $1, 'read', jsonb_build_object('repeated_sources', jsonb_build_array($2::bigint)))", &[&turn, &source, &uid]).await
+    };
+    vouch("agent:one").await;
+    vouch("agent:two").await;
+    let id = w.added("alpha", turn, source, &festival()).await;
+    check! {
+        one::<String>(&a, FORGET, &[&"agent:one", &order]).await => "forgotten";
+        w.ids("owner").await => [id];
+        one::<String>(&a, FORGET, &[&"agent:two", &order]).await => "forgotten";
+        w.rows().await => 0;
+    }
+    assert!(matches!(
+        w.propose("alpha", turn, source, &festival()).await,
+        Err(Error::NotOutside)
+    ));
+
+    // The read is forgotten while a proposal that rests on it is not yet committed.
+    vouch("agent:three").await;
+    exec(&a, "BEGIN").await;
+    assert_eq!(
+        one::<String>(&a, PROPOSE, &[&turn, &source, &OPENING]).await,
+        "added"
+    );
+    let other = agent(&w.db, "alpha").await;
+    let forget =
+        tokio::spawn(async move { one::<String>(&other, FORGET, &[&"agent:three", &order]).await });
+    w.waiting(1).await;
+    exec(&a, "COMMIT").await;
+    check! { forget.await.unwrap() => "forgotten"; w.rows().await => 0; }
+}
+
+#[tokio::test]
+async fn proposing_while_the_page_s_message_is_forgotten_does_not_deadlock() {
+    let w = World::new("feed_deadlock").await;
+    let order = w.order().await;
+    let (turn, source) = w.news("alpha").await;
+    let uid: String = one(
+        &w.o,
+        "SELECT m.uid FROM talk.messages AS m JOIN memory.sources AS s USING (message_id) WHERE s.source_id = $1",
+        &[&source],
+    )
+    .await;
+    let holder = connect(&w.db.owner_dsn()).await;
+    exec(&holder, "BEGIN").await;
+    run(
+        &holder,
+        "SELECT FROM talk.messages WHERE uid = $1 FOR UPDATE",
+        &[&uid],
+    )
+    .await;
+    let (f, p) = (agent(&w.db, "alpha").await, agent(&w.db, "alpha").await);
+    let forget = tokio::spawn(async move {
+        let answer = f.query_one(FORGET, &[&uid, &order]).await;
+        answer.map(|row| row.get::<_, String>(0))
+    });
+    w.waiting(1).await;
+    let mut propose = tokio::spawn(async move {
+        let answer = p.query_one(PROPOSE, &[&turn, &source, &OPENING]).await;
+        answer.map(|row| row.get::<_, String>(0))
+    });
+    // The proposal ends, or waits for the message too: only then can the two wait for each other.
+    let early = tokio::select! {
+        done = &mut propose => Some(done),
+        () = w.waiting(2) => None,
+    };
+    exec(&holder, "COMMIT").await;
+    let proposed = match early {
+        Some(done) => done,
+        None => propose.await,
+    };
+    check! {
+        forget.await.unwrap().unwrap() => "forgotten";
+        proposed.unwrap().unwrap() => "added";
+        w.rows().await => 0;
+    }
 }

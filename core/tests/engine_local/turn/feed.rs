@@ -134,3 +134,22 @@ async fn only_a_proposal_from_a_page_of_the_turn_reaches_the_person_s_feed_and_o
         assert_eq!((status, body["error"]["code"].as_str().unwrap()), want);
     }
 }
+
+#[tokio::test]
+async fn a_page_reached_by_a_redirect_is_proposed_by_the_address_its_result_shows_or_the_one_asked_for()
+ {
+    let c = TurnCtx::new("feed-redirect").await;
+    let (asked, landed) = ("https://example.com/moved", "https://example.com/final");
+    let mut page = read("page", "read", "web_page", asked, PAGE);
+    page[2] = line_frame(json!({"type": "message", "id": "result-page", "message": {
+        "role": "toolResult", "toolCallId": "page", "toolName": "read", "content": [{"type": "text", "text": format!("URL: {landed}")}],
+        "details": {"kind": "url", "url": asked, "finalUrl": landed}, "isError": false}}));
+    let steps = vec![page, propose("shown", landed), propose("asked", asked)];
+    turn(&c, "redirected", steps).await;
+    let shown = result(&c, "shown");
+    assert_eq!(shown["added"], true, "{shown}");
+    assert_eq!(
+        result(&c, "asked"),
+        json!({"contribution": shown["contribution"], "added": false})
+    );
+}

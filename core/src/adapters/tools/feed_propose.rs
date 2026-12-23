@@ -29,11 +29,11 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "feed_propose",
         "Propose one announcement for the person's information feed, from a public web page you read in this turn. Reading a page proposes nothing by itself. Call once for each announcement; a page may hold several. Every number, date and quoted name in the title and summary must be in the passage. Proposing the same announcement again changes nothing. Never propose a file, a chat, a message, another tool's result or a World post.",
         obj!({
-            "page": {"type": "string", "maxLength": 2000, "description": "The address of the page as you read it"},
+            "page": {"type": "string", "maxLength": 2000, "description": "The address of the page, as you passed it to read or as its result shows it"},
             "passage": {"type": "string", "minLength": 10, "maxLength": 2000, "description": "The part of the page that states the announcement, copied exactly"},
             "link": {"type": "string", "maxLength": 2000, "description": "The announcement's own link if the page writes it out in full; omit it for the page's address"},
             "title": {"type": "string", "maxLength": 300},
-            "event": {"type": "string", "minLength": 2, "maxLength": 200, "description": "The name of what the announcement is about, as the page writes it"},
+            "event": {"type": "string", "minLength": 2, "maxLength": 200, "description": "The name of what the announcement is about, as the passage or a heading above it writes it"},
             "change": {"type": "string", "enum": ["announced", "changed", "postponed", "cancelled"]},
             "event_on": {"type": "string", "format": "date", "description": "The day it takes place, only if the passage names the day and the page names the year"},
             "summary": {"type": "string", "maxLength": 1000, "description": "What the passage says, in the person's language"},
