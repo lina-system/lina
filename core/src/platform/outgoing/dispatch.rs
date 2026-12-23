@@ -1,5 +1,5 @@
 //! The one sender of notifications (lina#177). It alone moves a row of `public.outgoing` to `sent`, and Web Push and the
-//! channel bridges deliver only what is in that state. It runs after each commit and every 10 seconds.
+//! messenger bridges deliver only what is in that state. It runs after each commit and every 10 seconds.
 
 use std::collections::HashSet;
 use std::str::FromStr;
@@ -295,7 +295,7 @@ async fn release_digest(
 }
 
 /// Lists the open rows the dispatcher has already released (`state = 'sent'`), and none while notifications are off.
-/// Channel bridges (such as `lina-telegram`) read only this feed, so they never bypass the switch or the pacing.
+/// Messenger bridges (such as `lina-telegram`) read only this feed, so they never bypass the switch or the pacing.
 /// Uses `(sent_at, id)` tie-breaking so sub-second and equal-timestamp rows are neither duplicated nor skipped.
 pub async fn released_since(
     tx: &Transaction<'_>,
