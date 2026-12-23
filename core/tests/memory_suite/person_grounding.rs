@@ -206,15 +206,16 @@ const LIVE: &str =
     "SELECT text FROM memory.lines WHERE state IN ('current', 'contested') ORDER BY line_id";
 
 #[tokio::test]
-async fn an_old_message_does_not_bring_back_a_replaced_fact() {
+async fn an_old_message_does_not_bring_back_a_replaced_or_ended_fact() {
     const OSLO: &str = "The person lives in Oslo.";
+    const BOAT: &str = "The person owns a boat.";
     const BERGEN: &str = "The person lives in Bergen.";
     let db = db_init("person_replaced_fact", &["a"]);
     let o = owner(&db).await;
     let s = crate::store(&db, 1).await;
     let unread = open_conv(&o, "a", "app").await;
     let read = open_conv(&o, "a", "app").await;
-    owner_says(&o, unread, "oslo", "I live in Oslo.").await;
+    owner_says(&o, unread, "oslo", "I live in Oslo and own a boat.").await;
     owner_says(&o, read, "bergen", "I moved to Bergen.").await;
     ex!(
         o,
@@ -223,6 +224,7 @@ async fn an_old_message_does_not_bring_back_a_replaced_fact() {
         read
     );
     let old = remembered(&s, "oslo", OSLO).await;
+    let boat = remembered(&s, "oslo", BOAT).await;
     let new = remembered(&s, "bergen", BERGEN).await;
     ex!(
         o,
@@ -230,9 +232,16 @@ async fn an_old_message_does_not_bring_back_a_replaced_fact() {
         old,
         new
     );
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'ended', ended_at = now(), end_reason = 'outdated' WHERE line_id = $1",
+        boat
+    );
 
-    let asked = read_with(&s, &[OSLO]).await;
-    assert!(asked.contains(&format!("(message 1) {OSLO}")), "{asked}");
+    let asked = read_with(&s, &[OSLO, BOAT]).await;
+    for past in [OSLO, BOAT] {
+        assert!(asked.contains(&format!("(message 1) {past}")), "{asked}");
+    }
     let live: Vec<String> = rows! { o, LIVE };
     assert_eq!(live, [BERGEN]);
 
