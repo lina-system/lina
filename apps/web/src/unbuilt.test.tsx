@@ -182,7 +182,7 @@ test("interleave changes chronology only to separate adjacent daily posts while 
 test("the catalog lists only returned scenarios and tells loading, none saved and no match apart", async () => {
   const source = new SyntheticSource();
   const official = [
-    { id: "a/b", name: "주간 정산", mine: false, inputs: ["제작비 데이터.csv", "영수증"] },
+    { id: "a/b", name: "주간 정산", mine: false, inputs: ["제작비 Data.csv", "영수증"] },
     { id: "two", name: "설문 분석", mine: false, inputs: ["설문 응답"] },
   ];
   const read = vi.spyOn(source, "readScenarios").mockResolvedValue({ kind: "data", data: official });
@@ -195,12 +195,12 @@ test("the catalog lists only returned scenarios and tells loading, none saved an
   expect(screen.getByRole("heading").textContent).toBe(`${S.official}2`);
   const rows = () => screen.queryAllByRole("link").map(row => [row.getAttribute("href"), row.textContent]);
   expect(rows()).toEqual([
-    ["#/scenarios/a%2Fb", "주간 정산제작비 데이터.csv · 영수증"], ["#/scenarios/two", "설문 분석설문 응답"],
+    ["#/scenarios/a%2Fb", "주간 정산제작비 Data.csv · 영수증"], ["#/scenarios/two", "설문 분석설문 응답"],
   ]);
   fireEvent.input(screen.getByRole("searchbox", { name: S.search }), { target: { value: " 영수증 " } });
   expect(rows()).toHaveLength(1);
   expect(screen.queryByText(S.none)).toBeNull();
-  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "CSV" } });
+  fireEvent.input(screen.getByRole("searchbox"), { target: { value: "data.CSV" } });
   expect(rows().map(([address]) => address)).toEqual(["#/scenarios/a%2Fb"]);
   fireEvent.input(screen.getByRole("searchbox"), { target: { value: "없는 이름" } });
   expect(catalog.textContent).toBe(W.searchNone + W.searchClear);
