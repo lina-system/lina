@@ -37,7 +37,7 @@ const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTM
   .some((field) => field.value !== (field.dataset.saved ?? "") && !field.closest(".talk-form, [data-search]"));
 
 function heldBy(store: Store): ReloadHeld | null {
-  if (chatsBusy(store) || goalDraftsBusy(store)) return "busy";
+  if (store.writing > 0 || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
   return unsavedText() ? "unsaved" : null;
 }
 

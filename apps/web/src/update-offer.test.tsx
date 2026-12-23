@@ -2,7 +2,7 @@ import { act, fireEvent } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BACKOFF_BASE_MS, LIVE_SETTLE_MS } from "../../client/src/data/live";
 import { SyntheticSource } from "./data/synthetic-source";
-import { FAKE_TIMERS, openFakeApp } from "./test/helpers";
+import { FAKE_TIMERS, openFakeApp, settle, typeText } from "./test/helpers";
 import { TOAST_MS } from "./ui/actions";
 import { setTalkTarget } from "./ui/talk-target";
 
@@ -39,6 +39,22 @@ test("a connection back before the settle time asks for a new build, a cut answe
   await act(async () => { await vi.advanceTimersByTimeAsync(TOAST_MS); });
   expect(view.getByTestId("update-offer")).toBeTruthy();
   expect(fetched.mock.calls.length).toBe(calls);
+});
+
+test("a to-do still being saved holds the press, and its text is back when the core refuses it", async () => {
+  vi.stubGlobal("fetch", async () => page("next"));
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openFakeApp("#/todos", source);
+  await vi.waitFor(() => view.getByTestId("update-offer"));
+  let refuse = () => {};
+  vi.spyOn(source, "addItem").mockReturnValue(new Promise((resolve) => { refuse = () => resolve({ ok: false, status: 503, detail: null }); }));
+  const task = view.getByRole("textbox", { name: "할 일" }) as HTMLInputElement;
+  typeText(task, "적던 할 일");
+  await act(async () => { fireEvent.submit(task.form!); });
+  expect(task.value).toBe("");
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: "새로고침" })); });
+  expect(view.getByTestId("toast").textContent).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
+  await act(async () => { refuse(); await settle(); });
+  expect(task.value).toBe("적던 할 일");
 });
 
 test("a goal's source still being read holds the press instead of the page waiting for it", async () => {

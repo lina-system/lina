@@ -31,7 +31,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0;
+  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting"; connections = 0; writing = 0;
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -211,7 +211,8 @@ export class Store {
   }
 
   async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
-    const result = await send(this.source);
+    this.writing += 1;
+    const result = await send(this.source).finally(() => { this.writing -= 1; });
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }

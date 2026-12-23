@@ -13,7 +13,7 @@ A person can add the web app to a phone or desktop Home Screen. It opens as its 
 - The page, served under `/app/` like the core serves it, links `/app/manifest.webmanifest`, whose `display` is `standalone`, with the name `LINA` and a start address relative to it (`./`, so the installed app opens `/app/`).
 - Every icon the manifest lists, and the Home Screen icon the page links, loads.
 - After the first load, a service worker is active for the page.
-- The first load after an upgrade shows the new build. A tab that was already open shows `새 버전` with `새로고침` when it returns to the front and each time its live connection opens. It never reloads by itself. `새로고침` keeps the unsent text, destination, quote and attachments of every conversation and goal conversation as they stand when the page leaves, and sends nothing. The page stays as it is and says so while a message is being sent or an attachment is read, while another field holds unsaved text, and when the browser cannot keep the drafts.
+- The first load after an upgrade shows the new build. A tab that was already open shows `새 버전` with `새로고침` when it returns to the front and each time its live connection opens. It never reloads by itself. `새로고침` keeps the unsent text, destination, quote and attachments of every conversation and goal conversation as they stand when the page leaves, and sends nothing. The page stays as it is and says so while a message or a change is being sent or an attachment is read, while another field holds unsaved text, and when the browser cannot keep the drafts.
 - Kept drafts leave the device once the new page has drawn them. Ones that a closed tab left behind go after a week, or at once when the device is forgotten.
 
 ## Sub-features
