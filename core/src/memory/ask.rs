@@ -986,7 +986,7 @@ fn noted(unknown: Option<String>, note: &str) -> Option<String> {
 /// of the answer in a conversation only by the references in it (`talk.forget_quoted_results`), while
 /// `Dependencies::as_pairs` drops the cached one. It comes first, so a result that masking makes longer still keeps it.
 /// The messages, sources and spans behind a line have no reference of their own here; forgetting one of them looks for
-/// the lines it has now, so it misses a result built from a line that a page edit has replaced since.
+/// the lines it has now, so it misses a result built from a line that has been removed or replaced since.
 fn fit_response(
     snap: &Snapshot,
     cited: &[&EvidenceItem],
