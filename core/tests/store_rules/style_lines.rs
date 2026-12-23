@@ -777,7 +777,14 @@ async fn a_kept_spoken_line_takes_the_spelling_and_the_day_of_its_kept_sources()
         ["KEEP IT SHORT. | adopted | 2026-12-04", other]
     );
 
-    forget_messages(&a, order, &["a:1", "a:4"]).await;
+    // a:3 and a:4 both have a text for the line: the earlier one gives the spelling, the later one the day.
+    forget_messages(&a, order, &["a:1"]).await;
+    assert_eq!(
+        q1::<String>(&a, LINES, &[]).await,
+        ["Keep it short. | adopted | 2026-12-04", other]
+    );
+
+    forget_messages(&a, order, &["a:4"]).await;
     assert_eq!(
         q1::<String>(&a, LINES, &[]).await,
         ["Keep it short. | adopted | 2026-12-03", other]

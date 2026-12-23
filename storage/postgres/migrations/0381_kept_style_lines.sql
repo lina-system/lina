@@ -167,7 +167,7 @@ BEGIN
 
     -- The text may be the forgotten message's own spelling, so take the earliest kept one. A message has one correction,
     -- which holds the last sentence recorded from it: the hash tells whether that is this line's. If none is, the text
-    -- stays, since it differs from what a kept source says in capitals, spacing and Unicode form only.
+    -- stays: unless a kept source was edited, it differs from what that says in capitals, spacing and Unicode form only.
     UPDATE memory.style_lines AS s
     SET last_evidenced_at = (
             SELECT max(e.observed_on::timestamptz) FROM memory.style_evidence AS e WHERE e.style_id = s.style_id
