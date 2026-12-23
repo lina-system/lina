@@ -303,6 +303,21 @@ async fn a_saved_registration_recovers_its_failed_chat_write_once() {
     registration_chat("mcp_followup", RegistrationCase::ChatWriteFailed).await;
 }
 
+#[tokio::test]
+async fn an_approved_connection_is_saved_after_a_stop_before_its_registration() {
+    registration_chat("mcp_stopped", RegistrationCase::Stopped).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_whose_name_is_taken_after_a_stop_is_reported_not_saved() {
+    registration_chat("mcp_stopped_taken", RegistrationCase::StoppedThenTaken).await;
+}
+
+#[tokio::test]
+async fn an_approved_connection_is_saved_when_the_device_disconnects() {
+    registration_chat("mcp_disconnected", RegistrationCase::Disconnected).await;
+}
+
 // The deferred trigger marks just the registration transaction. Drop its COMMIT reply
 // after PostgreSQL reports success, leaving every other owner connection untouched.
 async fn lose_commit(dsn: &str) -> (String, tokio::sync::oneshot::Receiver<()>) {
@@ -365,6 +380,9 @@ enum RegistrationCase {
     Normal,
     Lost,
     AccountChanged,
+    Stopped,
+    StoppedThenTaken,
+    Disconnected,
 }
 
 async fn registration_chat(name: &str, reply: RegistrationCase) {
@@ -834,6 +852,75 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
                 db_one::<String>(&db, &format!("SELECT registered_at::text FROM {active}")).await,
                 stamp
             );
+            assert_eq!(registered.load(SeqCst), 0);
+            drop(restarted);
+            server.abort();
+            return;
+        }
+        if turns == 10
+            && matches!(
+                reply,
+                RegistrationCase::Stopped
+                    | RegistrationCase::StoppedThenTaken
+                    | RegistrationCase::Disconnected
+            )
+        {
+            let saved = !matches!(reply, RegistrationCase::StoppedThenTaken);
+            let results = format!("talk.messages WHERE native->>'answers'='{approved}'");
+            let active = "permissions.mcp_registrations WHERE revoked_at IS NULL";
+            // The approval is committed and the registration waits inside its own transaction.
+            let own = super::owner(&db).await;
+            own.batch_execute(
+                "CREATE FUNCTION hold_registration() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(1089); RETURN NEW; END $$;
+                CREATE TRIGGER hold_registration BEFORE INSERT ON permissions.mcp_registrations
+                FOR EACH ROW EXECUTE FUNCTION hold_registration();
+                SELECT pg_advisory_lock(1089)",
+            )
+            .await
+            .unwrap();
+            // Dropping the trigger waits until the held transaction has ended.
+            let release = "SELECT pg_advisory_unlock(1089);
+                DROP TRIGGER hold_registration ON permissions.mcp_registrations";
+            let sent = tokio::spawn(answer());
+            held(&own).await;
+            assert_eq!(db_cnt(&db, &results).await, 0);
+            if matches!(reply, RegistrationCase::Disconnected) {
+                sent.abort();
+                assert!(sent.await.unwrap_err().is_cancelled());
+                on_person(&core).await;
+                own.batch_execute(release).await.unwrap();
+                ended_turns(&db, turns).await;
+                check_result(&approved, true).await;
+                assert_eq!(db_cnt(&db, active).await, 1);
+                server.abort();
+                return;
+            }
+            drop(core);
+            assert!(sent.await.unwrap().is_err());
+            own.batch_execute(release).await.unwrap();
+            assert_eq!(db_cnt(&db, active).await, 0);
+            if !saved {
+                let mut taken = existing.clone();
+                taken["mcpServers"]["fixture"] =
+                    json!({"url":format!("{base}/mcp"), "account":"other", "auth":"oauth"});
+                fs::write(&config, taken.to_string()).unwrap();
+            }
+            let restored = launch();
+            on_person(&restored).await;
+            assert_eq!(
+                db_cnt(&db, &results).await,
+                1,
+                "result count immediately after restart"
+            );
+            ended_turns(&db, turns).await;
+            check_result(&approved, saved).await;
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
+            drop(restored);
+            let restarted = launch();
+            on_person(&restarted).await;
+            assert_eq!(db_cnt(&db, &results).await, 1);
+            assert_eq!(db_cnt(&db, active).await, i64::from(saved));
             assert_eq!(registered.load(SeqCst), 0);
             drop(restarted);
             server.abort();
