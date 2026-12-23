@@ -28,6 +28,7 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   await expect(goals).toHaveCount(2);
   await expect(goals.first()).toContainText("릴리스 노트 정리");
   await expect(goals.last()).toContainText("온보딩 문서 갱신");
+  expect((await side.locator(".agent-person .mark").boundingBox())!.width).toBe(56);
   const settings = side.getByRole("button", { name: "에이전트 설정", exact: true });
   await expect(settings).toHaveCount(1);
   const routines = side.getByRole("button", { name: /^반복 작업/ });
@@ -38,6 +39,13 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   await expect(side.getByTestId("side-title")).toHaveText("반복 작업");
   await expect(side.getByRole("button", { name: /아침 요약/ })).toBeVisible();
   expect(await findClippedText(side)).toEqual([]);
+  const list = await side.locator(".agent-work").evaluate((el) => {
+    const boxes = (selector: string) => [...el.querySelectorAll(selector)].map((node) => node.getBoundingClientRect());
+    return { labels: boxes("h3").map((box) => box.left), rows: boxes(".routine").map((box) => box.left), names: boxes(".routine .title").map((box) => box.height) };
+  });
+  expect(list.rows).toEqual(list.labels);
+  // The mark of a failed last run stays on the name's line.
+  expect(list.names[1]).toBeLessThan(list.names[0] * 1.5);
   await side.getByTestId("side-back").click();
   await settings.click();
   await expect(side.getByTestId("side-title")).toHaveText("에이전트 설정");
@@ -92,6 +100,11 @@ test("a monitor shows its condition and keeps earlier outcomes across manual che
   await expect(rows.first()).toContainText("Inventory unavailable");
   await expect(rows.nth(1)).toContainText("사전 확인으로 건너뜀");
   await expect(rows.last()).toContainText("변경 없음");
+  const columns = await rows.evaluateAll((items) => items.map((item) => {
+    const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
+    return { mark: Math.round(box(".fire-dot").left), gap: Math.round(box(".lines").left - box(".fire-dot").right) };
+  }));
+  expect(columns).toEqual(columns.map(() => ({ mark: columns[0].mark, gap: 12 })));
   expect(await findClippedText(side)).toEqual([]);
   await side.getByRole("button", { name: "일시 중지" }).click();
   const resume = side.getByRole("button", { name: "재개" });

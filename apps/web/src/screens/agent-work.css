@@ -1,7 +1,7 @@
 .agent-work { padding: var(--inset) var(--inset) 0; }
 /* Pushed pages share the phone's ground. Define the raised edge on the card itself. */
 .phone-page .agent-work .group-card { box-shadow: inset 0 0 0 var(--line) var(--separator), var(--card-shadow); }
-.side-body .agent-work .group-card { margin-inline: 0; }
+.side-body .agent-work :is(.rows, .group-card) { margin-inline: 0; }
 .side-body .agent-work .rows.group-card { padding: var(--compact-gap); }
 .agent-work h3 { margin-block: calc(var(--gap) - var(--leading)); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .side-activity { padding-inline: var(--inset); }
@@ -13,6 +13,7 @@
 .agent-work .row-mark > .icon { width: 18px; height: 18px; }
 /* Unknown progress stays a dash. Give it the same ink and span as the neighbouring goal marks. */
 .agent-work .item-card-ring-dash { stroke: var(--accent); transform-origin: center; transform: scaleX(1.75); }
+.agent-work .item-card-ring-fill { stroke: var(--accent); }
 .agent-work .item-card-mark.is-done { background: var(--accent); border: 0; mask: var(--check) center / contain no-repeat; }
 .side-body .agent-work .disclosure { color: var(--label-2); }
 .agent-work .disclosure > .icon { width: 18px; height: 18px; }
@@ -21,7 +22,7 @@
 .agent-person { display: grid; gap: var(--inset); padding: 22px; }
 .side-body .agent-work .agent-person { padding-inline: 22px; }
 .agent-person-head { display: flex; align-items: center; gap: 14px; }
-.agent-person-head > .mark { width: 56px; height: 56px; font-size: var(--t-large-title); }
+.agent-work .agent-person-head > .mark { width: 56px; height: 56px; font-size: var(--t-large-title); }
 .agent-person-head strong { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .agent-now { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--hit, 0); padding: 8px 12px; border-radius: var(--r-block); background: var(--bg-2); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-align: left; }
 .agent-now::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--grey); }
@@ -40,13 +41,16 @@ button.agent-now:hover { background: var(--hover); }
 .routine + .routine { margin-top: var(--gap); }
 .routine-line { display: flex; align-items: center; gap: var(--compact-gap); border-bottom: var(--line) solid var(--separator); }
 .routine-line > .row-button { display: flex; flex: 1; align-items: center; min-width: 0; padding-inline: 0; text-align: left; }
+/* The next run gives way before the name does: its clock takes a line of its own. */
+.routine-line .lines { flex: 1 1 auto; }
 .routine-line > .row-button:hover { background: var(--hover); }
 .routine .title { font-size: var(--t-label); font-weight: var(--w-strong); }
 .routine.is-off .row-mark { background: var(--fill); color: var(--label-2); }
 .routine-last { margin-left: 6px; color: var(--accent); }
 .routine-last.is-failed { color: var(--red-text); }
 .routine-last > .icon { width: 13px; height: 13px; vertical-align: middle; }
-.routine-next { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.routine-next { flex: 0 1000 auto; display: flex; flex-direction: column; align-items: flex-end; text-align: right; gap: 2px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.routine-next > .sub, .routine-day { white-space: nowrap; }
 .routine-next > .sub { font-weight: var(--w-regular); }
 .routine-next > .sub, .agent-work .routine > p { font-size: var(--t-meta); line-height: var(--lh-meta); }
 .routine > p { padding-top: var(--gap); }
@@ -67,11 +71,12 @@ button.agent-now:hover { background: var(--hover); }
 .automation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: var(--gap); }
 .fires { padding-block: 18px 20px; }
 .agent-work .fires > h3 { margin: 0 0 var(--inset); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
-.fires > ol { margin: 0; padding: 0; list-style: none; }
-.fire { position: relative; display: grid; grid-template-columns: max-content 20px minmax(0, 1fr); gap: 0 var(--gap); padding-bottom: 20px; }
+.fires > ol { display: grid; grid-template-columns: max-content 20px minmax(0, 1fr); column-gap: var(--gap); margin: 0; padding: 0; list-style: none; }
+.fire { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; padding-bottom: 20px; }
 .fire:last-child { padding-bottom: 0; }
 .fire-day { min-width: 52px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-label); letter-spacing: var(--ls-small); text-align: right; }
-.fire-dot { display: grid; place-items: center; align-self: start; width: 20px; height: 20px; border: 2px solid var(--accent-fill); border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
+/* The line to the next mark shares the mark's cell, so the mark names its column. */
+.fire-dot { grid-column: 2; display: grid; place-items: center; align-self: start; width: 20px; height: 20px; border: 2px solid var(--accent-fill); border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
 .fire:not(:last-child)::after { content: ""; grid-area: 1 / 2; justify-self: center; width: 2px; margin: 20px 0 -20px; background: var(--accent-fill); }
 .fire:is(.is-failed, .is-skipped)::after { background: var(--separator); }
 .fire > * { grid-row: 1; }
