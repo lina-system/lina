@@ -15,6 +15,7 @@ pub mod check {
         Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition,
         summarize,
     };
+    pub use crate::goals::recheck::get_public;
 }
 
 pub mod delivery {
