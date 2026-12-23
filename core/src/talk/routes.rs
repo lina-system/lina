@@ -3,6 +3,7 @@
 
 use std::convert::Infallible;
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -507,6 +508,7 @@ async fn said(
 async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> StatusCode {
     let message = query(&uri, "message_id");
     let agent = AgentId::new(agent);
+    let stopped = Instant::now();
     if let Some(id) = &message {
         app.replies.stop(agent.as_str(), id);
     } else {
@@ -516,6 +518,7 @@ async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> Stat
         .services
         .store
         .scoped(&agent, async |tx| {
+            talk::awaiting::stop_queued(tx, &agent, message.as_deref(), stopped).await?;
             talk::awaiting::cancel(tx, &agent, message.as_deref()).await
         })
         .await
