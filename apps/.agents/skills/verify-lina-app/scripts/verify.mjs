@@ -1370,6 +1370,16 @@ const drivers = {
       await settled(page);
       return "없음 → 최대, model-a";
     });
+    await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
+      const release = packageVersion(), notice = page.getByTestId("version-notice");
+      for (const [core, line] of [["0.0.1-alpha.1.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [release + ".nightly.20261220", null], ["unknown", null]]) {
+        await openApp(page, "#/settings/advanced", "&core=" + encodeURIComponent(core));
+        await page.getByTestId("version-core").getByText(core, { exact: true }).waitFor();
+        if (line) await notice.getByText(line, { exact: true }).waitFor();
+        else check(!await notice.count(), "a core at " + core + " shows " + (await notice.allInnerTexts()).join());
+      }
+      return "코어 업데이트 필요, 앱 업데이트 필요, none, none";
+    });
   },
 
   async nodes(page, step) {
