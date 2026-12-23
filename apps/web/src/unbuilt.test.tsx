@@ -94,7 +94,8 @@ test("only synthetic serves the Feed and daily posts, keeping scenarios unbuilt 
   expect(screen.container.querySelector("a, img, .scenario-tile")).toBeNull();
   screen.rerender(wrap(<FeedScreen view="timeline" />));
   await act(async () => {});
-  expect(screen.container.querySelectorAll(".feed-post")).toHaveLength(posts.length);
+  const shares = stories.reduce((sum, item) => sum + item.shares.length, 0);
+  expect(screen.container.querySelectorAll(".feed-post")).toHaveLength(posts.length + shares);
   fireEvent.click(screen.getByRole("button", { name: F.newPosts }));
   expect(screen.queryByText(F.newPosts)).toBeNull();
   screen.rerender(wrap(<FeedScreen view="articles" />));

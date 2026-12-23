@@ -6,7 +6,7 @@ import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { useService } from "../data/use-service";
 import { type Annotation, type FeedReading, type PersonalPost, interleave, uniqueArticles } from "../../../client/src/model/feed";
 import { back, currentPath, linkClick, navigate, openPage, parse } from "../router";
-import { ChevronIcon, CloseIcon, PlusIcon } from "../ui/icons";
+import { ChevronIcon, CloseIcon, NoteIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
 import { AgentMark, agentName, PersonMark, personName, useApp, useDismiss } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
@@ -43,6 +43,8 @@ function readingState(store: Store): ReadingState {
 
 const clock = () => new Date().toTimeString().slice(0, 5);
 
+const Glyph = ({ path }: { path: string }) => <svg class="icon icon-stroke" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d={path} /></svg>;
+
 /** What an empty screen says. A failed read has no result kind yet, so it stays at loading. */
 function missing(...results: (ServiceResult<unknown> | undefined)[]) {
   if (results.some(result => !result)) return W.loading;
@@ -70,7 +72,7 @@ function Cover({ hero }: Pick<Article, "hero">) {
 
 function Post({ post, selected }: { post: Article | TimelinePost; selected?: string }) {
   const article = "title" in post;
-  return <article class="feed-post">
+  return <><article class="feed-post">
     <div class="feed-strand">
       <AgentMark id={post.agent} />
       <div>
@@ -83,14 +85,17 @@ function Post({ post, selected }: { post: Article | TimelinePost; selected?: str
         </a>}
       </div>
     </div>
-    {article && post.shares.map(share => <div class="feed-strand" key={share.agent}>
-      <AgentMark id={share.agent} />
-      {share.kind === "quote" ? <blockquote><Message message={share} /></blockquote> : <Message message={share} />}
-    </div>)}
     {post.replies.map((reply, index) => <div class="feed-strand" key={index}>
       <AgentMark id={reply.agent} /><Message message={reply} />
     </div>)}
-  </article>;
+  </article>
+    {article && post.shares.map(share => <article class="feed-post" key={share.agent}>
+      <div class="feed-strand">
+        <AgentMark id={share.agent} />
+        {share.kind === "quote" ? <blockquote><Message message={share} /></blockquote> : <Message message={share} />}
+      </div>
+    </article>)}
+  </>;
 }
 
 function Paragraph({ id, text: body, annotations, selected }: { id: string; text: string; annotations: Map<string, Annotation>; selected: boolean }) {
@@ -135,13 +140,13 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
       ? <>{body.slice(0, underline[0])}<u>{body.slice(...underline)}</u>{body.slice(underline[1])}</>
       : body}</p>
     <div class="feed-memo" data-editing={editing || undefined}>
-      {active && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}>{underline ? F.unmark : F.mark}</button>}
+      {active && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}><Glyph path="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" />{underline ? F.unmark : F.mark}</button>}
       <details open={editing || !!note}>
         <summary onClick={event => {
           event.preventDefault();
           if (editing) field.current?.focus();
           else change({ ...annotation, draft: note ?? "" });
-        }}>{F.note}</summary>
+        }}><NoteIcon />{F.note}</summary>
         {note && !editing && <div class="feed-comment">
           <PersonMark /><strong>{personName(store)}</strong><time>{notedAt}</time>
           <div>{note}</div>
@@ -357,14 +362,14 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
   }
   const send = <button class="settings-save" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
   const form = <form id="feed-compose" class="feed-compose" onSubmit={event => { event.preventDefault(); publish(); }}>
-    <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong></div>
-    <textarea ref={field} aria-label={F.compose} rows={5} value={text} onInput={event => setText(event.currentTarget.value)} />
+    <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong><span class="sub">{F.destination}</span></div>
+    <textarea ref={field} aria-label={F.compose} placeholder={F.placeholder} rows={4} value={text} onInput={event => setText(event.currentTarget.value)} />
     <input hidden type="file" ref={input} accept="image/*" onChange={event => {
       const file = event.currentTarget.files?.[0];
       if (file?.type.startsWith("image/")) setPhoto(file);
       event.currentTarget.value = "";
     }} />
-    <button class="text-button feed-add-photo" type="button" onClick={() => input.current?.click()}><PlusIcon />{F.photo}</button>
+    <button class="text-button feed-add-photo" type="button" onClick={() => input.current?.click()}><Glyph path="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M15.5 9h.01" />{F.photo}</button>
     {photo && <div class="feed-preview">
       <Photo file={photo} />
       <button class="talk-thumb-remove" type="button" aria-label={W.talkRemoveReference(F.photo)} onClick={() => setPhoto(undefined)}><CloseIcon /></button>

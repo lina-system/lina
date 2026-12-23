@@ -2,10 +2,17 @@
 :root:has(.feed-compose) { --feed-width: 552px; }
 .feed-compose { display: grid; gap: var(--control-gap); width: min(100%, var(--feed-width)); margin-inline: auto; padding-inline: var(--inset); }
 .feed-author { display: flex; align-items: center; gap: 10px; }
+/* An agent is a rounded square, a person a circle in their own colour. */
+.feed-strand > .mark:not(.mark-person) { border-radius: var(--r-block); }
+:is(.feed-story .sub, .feed-reason) > .mark { border-radius: var(--r-row); }
+:is(.feed-strand, .feed-author, .feed-comment) > .mark-person { background: var(--agent-4); color: var(--on-fill); }
+.feed-author .sub { font-size: var(--t-sub); }
 .feed-compose .feed-author > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
-.feed-compose textarea { width: 100%; resize: none; padding: var(--control-gap); border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--raised); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); }
-.feed-compose textarea:focus { border-color: var(--accent); outline: none; box-shadow: none; }
-.feed-add-photo { display: flex; align-items: center; justify-self: start; min-height: var(--touch-min); gap: var(--compact-gap); }
+.feed-compose textarea { width: 100%; resize: none; padding: 12px 14px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-box); background: var(--raised); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); }
+:is(.feed-compose, .feed-memo-field) textarea::placeholder { color: var(--label-2); }
+:is(.feed-compose, .feed-memo-field) textarea:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
+.feed-add-photo { display: flex; align-items: center; justify-self: start; min-height: var(--touch-min); gap: 8px; color: var(--flat-ink); }
+:is(.feed-add-photo, .feed-memo) .icon { width: 16px; height: 16px; }
 .feed-preview { position: relative; justify-self: start; max-width: 100%; }
 .feed-preview .talk-thumb-remove { top: var(--group-inset); right: var(--group-inset); }
 .feed-photo { display: block; max-width: 100%; max-height: 40vh; border-radius: var(--r-block); }
@@ -63,7 +70,7 @@
 .feed-source span { padding-bottom: 2px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); }
 .feed-source > img { margin-bottom: 6px; }
 .feed-source:hover { border-color: var(--accent); }
-.feed-source[aria-current] { border-color: var(--accent); background: var(--soft); }
+.feed-source[aria-current] { border: 1.5px solid var(--accent); background: var(--soft); }
 .feed-source > img, .feed-story > img, .feed-reader > img { display: block; width: 100%; max-height: 230px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: var(--r-block); }
 
 .feed-day { padding-block: var(--section-top) var(--section-bottom); font-size: var(--t-body); font-weight: 700; }
@@ -115,21 +122,20 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 
 .feed-memo { display: flow-root; }
 .feed-memo[data-editing] { margin-top: 14px; padding: 12px 16px; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--bg-2); }
-.feed-memo :is(button, summary) { display: flex; align-items: center; justify-content: center; width: fit-content; min-width: var(--touch-min); min-height: var(--touch-min); padding-inline: 12px; border-radius: var(--r-block); color: var(--flat-ink); cursor: pointer; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
+.feed-memo :is(button, summary) { display: flex; align-items: center; justify-content: center; gap: 8px; width: fit-content; min-width: var(--touch-min); min-height: var(--touch-min); padding-inline: 12px; border-radius: var(--r-block); color: var(--flat-ink); cursor: pointer; font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
 .feed-memo :is(button, summary):hover { background: var(--hover); }
 .feed-memo > button { float: left; margin-right: 4px; }
 .feed-memo:not([data-editing]) > button { margin-left: -12px; }
 .feed-memo summary::-webkit-details-marker { display: none; }
 .feed-memo[data-editing] summary { background: var(--soft); }
 .feed-reader section:not([data-selected]) summary { display: none; }
-.feed-comment { display: grid; clear: both; grid-template-columns: 28px auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding-block: 10px 4px; font-size: var(--t-sub); }
+.feed-comment { display: grid; clear: both; grid-template-columns: 28px auto minmax(0, 1fr); align-items: center; gap: 4px 10px; padding-block: 18px 4px; font-size: var(--t-sub); }
 .feed-reader .feed-comment > .mark { width: 28px; height: 28px; }
 .feed-comment time { margin-left: -4px; color: var(--label-2); font-size: var(--t-meta); }
 .feed-comment > div { grid-column: 2 / -1; font-size: var(--t-label); line-height: 22px; white-space: pre-wrap; word-break: keep-all; }
 .feed-memo-field { clear: both; padding-top: 8px; }
 .feed-memo-field:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px 12px; }
 .feed-memo-field textarea { flex: 1 1 100%; min-width: 0; min-height: 80px; resize: none; padding: 12px 14px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--raised); color: var(--label); font: inherit; line-height: var(--lh-body); }
-.feed-memo-field textarea:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
 .feed-memo-field > div { display: flex; gap: 6px; }
 .feed-memo-field .feed-memo-save { background: var(--accent-fill); color: var(--on-accent); }
 
@@ -138,7 +144,11 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 }
 @media (min-width: 900px) {
   .feed-compose { gap: 16px; padding-top: 8px; }
+  .feed-compose .feed-add-photo { min-height: 32px; padding-inline: 12px; font-size: var(--t-sub); line-height: var(--lh-sub); }
   .feed-list { justify-items: center; }
+  .feed-tools { padding-top: 4px; }
+  .feed-reading .feed-tools { padding-top: 8px; }
+  .feed-list .feed-tools .underline-tabs button[role=radio] { align-items: center; padding-top: 0; }
   .feed-tools .underline-tabs { gap: 12px; }
   .feed-tools .underline-tabs button { font-size: var(--t-label); line-height: var(--lh-label); }
   .feed-tools .underline-tabs button[aria-checked=true] { font-weight: 700; }
@@ -151,6 +161,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
   .feed-post { padding-block: 14px; }
   .feed-message > :is(strong, time) { display: block; line-height: var(--lh-sub); }
   .feed-message time { margin: var(--compact-gap) 0 0; line-height: var(--lh-meta); }
+  .feed-source span { padding-bottom: 0; }
   .feed-source > img:not(.feed-document) { height: 180px; aspect-ratio: auto; }
   .feed-reading > .feed-list .feed-source > img:not(.feed-document) { height: 150px; }
 
@@ -167,8 +178,12 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
   .feed-reading > .empty { padding-block: var(--control-gap); }
   .feed-reader { width: 100%; }
   .feed-reading > .feed-reader { padding: 28px max(24px, (100% - 680px) / 2) 40px; }
+  .feed-reader h2 { font-size: 28px; line-height: 38px; }
+  .feed-byline { min-height: 28px; box-sizing: content-box; }
+  .feed-reason { line-height: var(--lh-label); }
   .feed-reader > img:not(.feed-document) { height: 220px; aspect-ratio: auto; }
   .feed-memo :is(button, summary) { min-height: 32px; }
-  .feed-memo-field textarea { flex: 0 1 440px; }
+  .feed-memo-field:not([hidden]) { flex-wrap: nowrap; }
+  .feed-memo-field textarea { flex: 1 1 0; }
   .feed-memo-field > div { flex-direction: column; }
 }

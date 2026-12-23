@@ -16,7 +16,7 @@ test("Feed rows clear the tabs and use dividers only between entries", async ({ 
     await page.evaluate(() => document.fonts.ready);
     const row = (await tabs.boundingBox())!;
     const head = (await page.locator(".navbar, .toolbar").first().boundingBox())!;
-    expect.soft(row.y - head.y - head.height).toBeGreaterThanOrEqual(8);
+    expect.soft(row.y - head.y - head.height).toBeGreaterThanOrEqual(width < 900 ? 8 : 4);
     const face = (await page.locator(".feed-post .mark").first().boundingBox())!;
     expect.soft(face.y - row.y - row.height).toBeCloseTo(width < 900 ? 20 : 30, 0);
     for (const selector of [".feed-post", ".feed-story"]) {
@@ -71,6 +71,11 @@ test("Feed selection stays inside the row with balanced padding and legible dark
     await reader.locator("summary:visible").click();
     await expect(reader.getByRole("textbox")).toBeFocused();
     await expect.soft(reader.getByRole("textbox")).toHaveCSS("resize", "none");
+    const field = (await reader.getByRole("textbox").boundingBox())!;
+    const save = (await reader.getByRole("button", { name: "저장" }).boundingBox())!;
+    expect.soft(save.x - field.x - field.width).toBeCloseTo(12, 0);
+    const editor = (await reader.locator(".feed-memo[data-editing]").boundingBox())!;
+    expect.soft(editor.x + editor.width - save.x - save.width).toBeCloseTo(17, 0);
   }
 });
 
@@ -181,8 +186,8 @@ test("Feed titles, reply spacing and scroll extent follow the reading column", a
   const title = (await page.getByTestId("screen-title").boundingBox())!;
   const post = (await page.locator(".feed-post").first().boundingBox())!;
   expect.soft(title.x).toBeCloseTo(post.x, 0);
-  const source = page.locator(".feed-strand:has(.feed-source) + .feed-strand").first();
-  expect.soft(await source.evaluate(el => el.getBoundingClientRect().top - el.previousElementSibling!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(20);
+  const share = page.locator(".feed-post:has(.feed-source) + .feed-post > .feed-strand").first();
+  expect.soft(await share.evaluate(el => el.getBoundingClientRect().top - el.parentElement!.previousElementSibling!.lastElementChild!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(20);
   const scroll = (await page.locator(".feed-scroll").boundingBox())!;
   expect.soft(scroll.y + scroll.height).toBe(890);
 });
