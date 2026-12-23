@@ -290,7 +290,7 @@ impl<T> Answer<T> {
 
 /// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
 /// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
-fn compared(kind: Target, name: &str) -> Option<String> {
+pub(super) fn compared(kind: Target, name: &str) -> Option<String> {
     if kind == Target::Item {
         return Some(name.to_owned());
     }

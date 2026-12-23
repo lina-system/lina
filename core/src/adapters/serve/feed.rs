@@ -5,13 +5,13 @@ mod preferences;
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::Uri;
 use axum::routing::get;
 use axum::{Json, Router};
 
 use super::{App, AppState, JsonRes, Refusal, gate::Device, query};
-use crate::memory::feed::{self, Listed};
+use crate::memory::feed::{self, Coverage, Listed};
 
 const DEFAULT_LIMIT: u16 = 50;
 const MAX_LIMIT: u16 = 200;
@@ -19,6 +19,7 @@ const MAX_LIMIT: u16 = 200;
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/feed/contributions", get(contributions))
+        .route("/feed/turns/{turn}/coverage", get(coverage))
         .merge(preferences::routes())
 }
 
@@ -43,6 +44,19 @@ async fn contributions(State(app): AppState, _device: Device, uri: Uri) -> JsonR
         return Err(invalid_page());
     }
     app.shared(async |tx| feed::owner_contributions(tx, before, limit).await)
+        .await
+        .map(Json)
+}
+
+async fn coverage(
+    State(app): AppState,
+    _device: Device,
+    Path(turn): Path<String>,
+) -> JsonRes<Coverage> {
+    let turn = turn
+        .parse()
+        .map_err(|_| Refusal::bad_request("invalid_turn", "the turn must be a UUID"))?;
+    app.shared(async |tx| feed::coverage(tx, turn).await)
         .await
         .map(Json)
 }

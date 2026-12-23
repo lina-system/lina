@@ -141,7 +141,7 @@ fn arguments(tool: &str) -> Value {
         }
         "expand" => json!({"ref": "sum:999999999"}),
         "feed_propose" => {
-            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near.", "topics": ["Doors"], "publisher": "Example"})
         }
         "goal_set" => json!({"title": "Find office chair vendors"}),
         "notebook" => json!({"action": "search", "query": "vendors"}),

@@ -138,6 +138,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/feed/turns/{turn}/coverage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description How each web address an agent read in one turn answered, and whether the turn brought news (lina#816). Owner device only. A turn that is unknown or not the person's answers nothing_read. */
+        get: operations["getFeedCoverage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -147,6 +164,27 @@ export interface components {
                 code: string;
                 message: string;
             };
+        };
+        FeedAddressRead: {
+            /** @description The address the agent asked for, with any credential masked. */
+            address: string;
+            /**
+             * @description Why it failed. Null: it did not.
+             * @enum {string|null}
+             */
+            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "private_address" | "unreachable" | null;
+            /** @description The entries of a feed the agent saw. Null: no feed. */
+            entries_shown: number | null;
+            /** @description All entries the feed held. More than entries_shown: the agent did not see the rest. */
+            entries_total: number | null;
+            http_status: number | null;
+            /**
+             * @description empty: it answered without text, or with a feed that has no entries.
+             * @enum {string}
+             */
+            outcome: "read" | "empty" | "failed";
+            /** @description The wait the site asked for, in seconds. */
+            retry_after_s: number | null;
         };
         FeedAgent: {
             id: string;
@@ -210,6 +248,20 @@ export interface components {
              * @description Send it as before for the next page. Null at the end.
              */
             next: number | null;
+        };
+        FeedCoverage: {
+            /**
+             * Format: int64
+             * @description The items the turn added, also when the outcome is partial.
+             */
+            added: number;
+            /** @description One for each address, with its best answer in the turn. */
+            addresses: components["schemas"]["FeedAddressRead"][];
+            /**
+             * @description partial: some addresses did not answer, so there may be news the agent did not see. no_changes: all answered and the turn added nothing.
+             * @enum {string}
+             */
+            outcome: "nothing_read" | "failed" | "partial" | "no_changes" | "updated";
         };
         FeedFeedback: {
             /** Format: date-time */
@@ -675,6 +727,33 @@ export interface operations {
                     "application/json": components["schemas"]["FeedSettings"];
                 };
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
+    getFeedCoverage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The turn_id of a contribution or a message. */
+                turn: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedCoverage"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             500: components["responses"]["StoreError"];

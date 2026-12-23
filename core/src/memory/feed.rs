@@ -1,18 +1,34 @@
-//! News items agents propose for the person's information feed (lina#814). The store checks every citation; this names
-//! its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
+//! News items agents propose for the person's information feed (lina#814), from a page or an entry of a feed (lina#816).
+//! The store checks every citation; this names its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
 
 pub mod preferences;
 
+use std::sync::LazyLock;
+
 use chrono::NaiveDate;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::types::Json;
 use url::{Host, Url};
 use uuid::Uuid;
 
+use self::preferences::Target;
 use crate::permissions::{policy, redact};
 use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
-    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11)";
+    FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11, $12, $13, $14, $15, $16)";
+const QUOTED: &str = "SELECT n, link FROM memory.feed_entries_quoted($1, $2, $3)";
+/// The feeds the agent of this scope read for the person, each with its first read, the earliest first.
+const FEEDS_READ: &str = "SELECT min(read_id), address, final_url FROM memory.source_reads
+    WHERE entries_total IS NOT NULL AND holder = public.lina_current_person()
+    GROUP BY address, final_url ORDER BY 1";
+const COVERAGE: &str = "SELECT memory.feed_coverage($1)";
+/// Provisional: how old an entry may be when an agent first reads its feed for a person. One without a date counts as
+/// older.
+pub const NEW_FEED_DAYS: i32 = 7;
+/// Provisional: whether an item may come from this machine, its private network, or an address that holds a sign-in.
+const PRIVATE_SOURCES: bool = false;
 /// Names `policy::private_host` leaves to DNS: a tailnet, where LINA serves its own screens, and those a home or office
 /// network gives out.
 const INSIDE: [&str; 6] = [
@@ -63,6 +79,11 @@ pub struct Proposal<'a> {
     pub event_on: Option<NaiveDate>,
     pub summary: &'a str,
     pub reason: &'a str,
+    /// The place of the quoted entry among those the feed shows, from 0. Unset, the one entry that says the passage.
+    pub entry: Option<i32>,
+    /// What it is about and who publishes it, in the agent's words: compared with what the person excluded.
+    pub topics: &'a [String],
+    pub publisher: &'a str,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -102,6 +123,26 @@ pub enum Error {
     UnsupportedEventDate,
     #[error("the passage does not support this in the title or summary: {0}")]
     UnsupportedText(String),
+    #[error("the passage is only a list of links; quote the words that state the announcement")]
+    Navigation,
+    #[error(
+        "the passage is not in the title or the quoted words of one entry of this feed; copy it from there, without the date or link lines"
+    )]
+    NotInEntry,
+    #[error("several entries of this feed say the passage; name the one you mean in entry")]
+    EntryUnclear,
+    #[error("this page is not a feed; leave entry out")]
+    NoEntries,
+    #[error("the person excluded this topic or source from their feed")]
+    Excluded,
+    #[error(
+        "the entry was more than {NEW_FEED_DAYS} days old when you first read this feed for the person, so it is no news"
+    )]
+    OldEntry,
+    #[error(
+        "the feed gives this entry no date, and it was there when you first read the feed, so it may be old"
+    )]
+    UndatedEntry,
     #[error("this item was taken back and stays so")]
     Withdrawn,
     #[error("a field is empty, too short or too long")]
@@ -129,6 +170,27 @@ async fn place_contributions(tx: &Transaction<'_>) -> Result<(), StoreError> {
         tx.execute(PLACE, &[&row.get::<_, i64>(0), &places]).await?;
     }
     Ok(())
+}
+
+/// Whether an item may come from *address* or link to it.
+fn allowed(address: &str) -> bool {
+    PRIVATE_SOURCES || (outside(address) && !signed_in(address))
+}
+
+/// Whether *address* holds a sign-in, or did before it was masked.
+fn signed_in(address: &str) -> bool {
+    address.contains("=***") || redact::url_credentials(address) != address
+}
+
+/// Whether *passage* is a menu: two links or more and no word beside them.
+fn navigation(passage: &str) -> bool {
+    static LINK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"\[[^\]\n]*\]\([^)\s]*\)|<?https?://[^\s<>]+>?").expect("the link pattern")
+    });
+    LINK.find_iter(passage).count() >= 2
+        && !LINK
+            .replace_all(passage, "")
+            .contains(char::is_alphanumeric)
 }
 
 /// Whether *address* is one page on a public host name. It is judged as a reader parses it, so another spelling of an
@@ -214,6 +276,15 @@ fn place(address: &str) -> Option<String> {
     Some(format!("//{site}{}", if page == "/" { "" } else { page }))
 }
 
+/// The site part of [`place`].
+fn site(address: &str) -> Option<String> {
+    let place = place(address)?;
+    let end = place[2..]
+        .find(['/', '?', '#'])
+        .map_or(place.len(), |at| at + 2);
+    Some(place[..end].to_owned())
+}
+
 /// What *address* is compared by. A file's path or a tool's name has only the form it was kept in.
 fn compared(address: &str) -> String {
     normal_address(address).unwrap_or_else(|| address.to_owned())
@@ -270,28 +341,71 @@ pub async fn contribute(
         .await?
         .get(0);
     let addresses = addresses.ok_or(Error::UnknownSource)?;
-    if !addresses.iter().all(|address| outside(address)) {
+    if !addresses.iter().all(|address| allowed(address)) {
         return Err(Error::NotOutside);
     }
-    if proposal.link.is_some_and(|link| !outside(link)) {
+    if proposal.link.is_some_and(|link| !allowed(link)) {
         return Err(Error::UnsupportedLink);
     }
+    if navigation(proposal.passage) {
+        return Err(Error::Navigation);
+    }
+    let quoted = tx
+        .query(QUOTED, &[&source, &proposal.passage, &proposal.entry])
+        .await?;
+    // The store refuses a passage of no entry or of several.
+    let entry = match quoted.as_slice() {
+        [only] => Some(only),
+        _ => None,
+    };
+    let own_link: Option<&str> = entry
+        .and_then(|entry| entry.get::<_, Option<&str>>("link"))
+        .filter(|link| allowed(link));
+    let link = proposal.link.or(own_link);
+    let compared_by = match entry {
+        // A feed's site: the feed may move within it, and may be read at another of its addresses.
+        Some(_) => addresses.last().and_then(|landed| site(landed)),
+        // The address asked for: a redirect may lead elsewhere the next time.
+        None => Some(compared(&addresses[0])),
+    };
+    let sources: Vec<String> = addresses
+        .iter()
+        .map(String::as_str)
+        .chain(link)
+        .filter_map(place)
+        .chain(preferences::compared(Target::Source, proposal.publisher))
+        .collect();
+    let topics: Vec<String> = proposal
+        .topics
+        .iter()
+        .map(String::as_str)
+        .chain([proposal.event])
+        .filter_map(|topic| preferences::compared(Target::Topic, topic))
+        .collect();
+    let first_read = match entry {
+        Some(_) => first_read(tx, &addresses).await?,
+        None => None,
+    };
     let row = tx
         .query_one(
             CONTRIBUTE,
             &[
                 &turn,
                 &source,
-                // The address asked for: a redirect may lead elsewhere the next time.
-                &compared(&addresses[0]),
+                &compared_by,
                 &proposal.passage,
-                &proposal.link,
+                &link,
                 &proposal.title,
                 &proposal.event,
                 &proposal.change.as_str(),
                 &proposal.event_on.map(|day| day.to_string()),
                 &proposal.summary,
                 &proposal.reason,
+                &proposal.entry,
+                &first_read,
+                &NEW_FEED_DAYS,
+                &topics,
+                &sources,
             ],
         )
         .await?;
@@ -312,9 +426,103 @@ pub async fn contribute(
         "unsupported_event" => Error::UnsupportedEvent,
         "unsupported_event_date" => Error::UnsupportedEventDate,
         "unsupported_text" => Error::UnsupportedText(row.get("detail")),
+        "excluded" => Error::Excluded,
+        "not_in_entry" => Error::NotInEntry,
+        "entry_unclear" => Error::EntryUnclear,
+        "no_entries" => Error::NoEntries,
+        "old_entry" => Error::OldEntry,
+        "undated_entry" => Error::UndatedEntry,
         "withdrawn" => Error::Withdrawn,
         "invalid" => Error::Invalid,
         other => unreachable!("memory.feed_contribute answered {other}"),
+    })
+}
+
+/// The agent's first read of the feed at one of *addresses* for this person, under any address it was read at.
+async fn first_read(tx: &Transaction<'_>, addresses: &[String]) -> Result<Option<i64>, StoreError> {
+    let feed: Vec<String> = addresses.iter().map(|address| compared(address)).collect();
+    let rows = tx.query(FEEDS_READ, &[]).await?;
+    Ok(rows
+        .iter()
+        .find(|row| {
+            [row.get("address"), row.get::<_, Option<&str>>("final_url")]
+                .into_iter()
+                .flatten()
+                .any(|address| feed.contains(&compared(address)))
+        })
+        .map(|row| row.get(0)))
+}
+
+/// How a turn's reading for the feed ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// The turn read no web address.
+    NothingRead,
+    /// No address answered.
+    Failed,
+    /// Some addresses did not answer, so there may be news the agent did not see, whatever it added.
+    Partial,
+    /// Every address answered and the turn added nothing.
+    NoChanges,
+    /// Every address answered and the turn added something.
+    Updated,
+}
+
+/// How one address answered. A later answer replaces an earlier failure, never the reverse.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddressRead {
+    pub address: String,
+    /// `read`, `empty` or `failed`.
+    pub outcome: String,
+    pub code: Option<String>,
+    pub http_status: Option<i32>,
+    pub retry_after_s: Option<i32>,
+    /// Entries of a feed the agent saw, of all it held. None: no feed.
+    pub entries_shown: Option<i64>,
+    pub entries_total: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Coverage {
+    pub outcome: Outcome,
+    pub added: i64,
+    pub addresses: Vec<AddressRead>,
+}
+
+/// What *turn* read for the feed and what came of it: in an agent scope the agent's own turn, outside one any of the
+/// person's. A turn that is neither read nothing here.
+pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, StoreError> {
+    #[derive(Deserialize)]
+    struct Kept {
+        added: i64,
+        reads: Vec<AddressRead>,
+    }
+    let Json(Kept { added, reads }) = tx.query_one(COVERAGE, &[&turn]).await?.get(0);
+    let mut addresses: Vec<AddressRead> = Vec::new();
+    for read in reads {
+        let same = compared(&read.address);
+        match addresses
+            .iter_mut()
+            .find(|known| compared(&known.address) == same)
+        {
+            Some(known) if read.outcome != "failed" || known.outcome == "failed" => *known = read,
+            Some(_) => {}
+            None => addresses.push(read),
+        }
+    }
+    let failed = addresses.iter().filter(|a| a.outcome == "failed").count();
+    let outcome = match failed {
+        _ if addresses.is_empty() => Outcome::NothingRead,
+        0 if added == 0 => Outcome::NoChanges,
+        0 => Outcome::Updated,
+        n if n == addresses.len() => Outcome::Failed,
+        _ => Outcome::Partial,
+    };
+    Ok(Coverage {
+        outcome,
+        added,
+        addresses,
     })
 }
 

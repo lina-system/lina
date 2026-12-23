@@ -703,6 +703,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
         "memory" "GET /feed/contributions" => to("/feed/contributions?limit=10"), to("/feed/contributions?limit=0");
+        "memory" "GET /feed/turns/{turn}/coverage" => to(format!("/feed/turns/{z}/coverage")), to("/feed/turns/not-a-uuid/coverage");
         "memory" "GET /feed/settings" => to("/feed/settings"), to("/feed/settings").other_device();
         "memory" "POST /feed/follows" => with("/feed/follows", feed(json!({"kind": "source", "subject": "https://example.com/news", "agents": ["alpha"], "check_minutes": 60}))), with("/feed/follows", feed(json!({"kind": "topic", "subject": "Tides", "agents": ["alpha"]})));
         "memory" "PATCH /feed/follows/{id}" => with(format!("/feed/follows/{edited}"), feed(json!({"revision": 1, "check_minutes": 30}))), with(format!("/feed/follows/{edited}"), feed(json!({"revision": 1, "check_minutes": null})));
