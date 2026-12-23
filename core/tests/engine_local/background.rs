@@ -852,6 +852,7 @@ async fn a_finding_whose_wake_is_cut_off_by_a_restart_wakes_once_more() {
     stand_in.next(&[
         opening_line(),
         json!({"type": "detach_task", "id": "d1", "call": "c1", "label": "x", "task": "x", "context": ""}),
+        json!({"type": "wait", "for": "detach_accepted"}),
         json!({"type": "wait", "file": never.to_str().unwrap()}),
     ]);
     let job = found(&store, &agent, idle, "c1").await;
