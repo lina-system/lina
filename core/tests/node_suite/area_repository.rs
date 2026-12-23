@@ -594,6 +594,12 @@ impl Pushes {
         let (task, run) = area.queue(AREA, SCRIPT).await;
         let taken = Taken::of(&area, &token).await;
         taken.start().await;
+        // No node asks for the run again, and some tests take longer than its lease.
+        let lease =
+            "UPDATE goals.runs SET lease_until = now() + interval '1 hour' WHERE run_id = $1";
+        area.h
+            .shared(async |tx| Ok(tx.execute(lease, &[&run.0]).await?))
+            .await;
         let hold = taken.hold;
         let dir = area.h.dir("client");
         fs::create_dir_all(&dir).unwrap();
@@ -663,10 +669,46 @@ async fn a_run_s_second_push_is_read_after_its_first() {
     // It stands on the first, so git takes it only after that one.
     let whole = [moving(&p.one, &p.two, &p.branch), pack(&p.clone, &p.two)].concat();
     let second = p.hold.ask(Method::POST, "/git-receive-pack").body(whole);
-    let mut second = tokio::spawn(second.send());
-    let early = tokio::time::timeout(Duration::from_secs(2), &mut second).await;
-    assert!(early.is_err(), "the second push was read beside the first");
-    assert_eq!(p.area.staged(), 1);
+    let h = &p.area.h;
+    // Until `count` of the core's queries like `sql` wait for what `tx` holds.
+    let waiting = async |tx: &Transaction<'_>, count: i64, sql: &str| {
+        let holder = tx.query_one("SELECT pg_backend_pid()", &[]).await.unwrap();
+        let holder: i32 = holder.get(0);
+        eventually("the pushes never asked for their run", async || {
+            let count_sql = "SELECT count(*) FROM pg_stat_activity
+                WHERE $1 = ANY(pg_blocking_pids(pid)) AND query LIKE $2";
+            let found = h.shared(async |tx| Ok(tx.query_one(count_sql, &[&holder, &sql]).await?));
+            (found.await.get::<_, i64>(0) == count).then_some(())
+        })
+        .await;
+    };
+    // The second push has come when it asks whether it may be made.
+    let second = h
+        .shared(async |tx| {
+            let run = "SELECT FROM goals.runs WHERE run_id = $1 FOR UPDATE";
+            tx.execute(run, &[&p.run.0]).await?;
+            let second = tokio::spawn(second.send());
+            waiting(tx, 1, "SELECT FROM goals.runs WHERE run_id=$1%FOR UPDATE").await;
+            Ok(second)
+        })
+        .await;
+    // Neither is read to its end while both ask again whether their claim holds the run, and only one is kept.
+    h.shared(async |tx| {
+        tx.execute("LOCK TABLE goals.runs", &[]).await?;
+        waiting(
+            tx,
+            2,
+            "SELECT t.repo, t.task_id, r.branch_n FROM goals.runs%",
+        )
+        .await;
+        assert_eq!(
+            p.area.staged(),
+            1,
+            "the second push was read beside the first"
+        );
+        Ok(())
+    })
+    .await;
 
     let Slow { send, answer } = first;
     send.send(pack(&p.clone, &p.one)).await.unwrap();
