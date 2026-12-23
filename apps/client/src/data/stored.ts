@@ -3,6 +3,7 @@ import { APP_BUILD } from "../../../web/src/version";
 import { HttpSource } from "./http-source";
 import type { Source } from "./source";
 import { readStorage, writeStorage } from "./storage";
+import { readToken } from "./token";
 
 export interface StoredRoute { readonly data: unknown; readonly receivedAt?: number; }
 export interface StoredSnapshot { readonly cursor: string; readonly owner: string | null; readonly routes: Readonly<Record<string, StoredRoute>>; }
@@ -31,6 +32,8 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
+      // Any open window may still get an answer after one of them forgot the device.
+      if (readToken(store()) === null) return;
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
       if (text.length > STORED_MAX_CHARS || !writeStorage(key, text, store())) clear();
     },

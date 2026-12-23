@@ -3,6 +3,7 @@ import type { AgentCard, AgentTalkHistory, GoalItem, Item, Run, TaskItem, TodoIt
 import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy } from "../../client/src/data/stored";
+import { TOKEN_KEY } from "../../client/src/data/token";
 import { SyntheticSource } from "./data/synthetic-source";
 import { buildModel, cardTitle, goalCards, goalState, itemChoices, itemContext, restatesReason, stopReasonText, storedTitle, unseenAgents, wholeTitle } from "../../client/src/model";
 import { cardOf, resultFile, runLink } from "../../client/src/model/card";
@@ -421,7 +422,7 @@ describe("todos, cards, goals, and agents", () => {
     expect(m.unlisted.has("t2")).toBe(true);
     expect(goalState(m, g1).state).toBe("in_progress");
 
-    const bag = new Map<string, string>();
+    const bag = new Map([[TOKEN_KEY, "token-a"]]);
     const kept = storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), { storage: () => ({ getItem: (k) => bag.get(k) ?? null, setItem: (k, v) => void bag.set(k, v), removeItem: (k) => void bag.delete(k) }), origin: "https://hub.test", app: "test-1" });
     const { waits: _, ...old } = g1.goal;
     kept?.save({ cursor: "1", owner: null, routes: { items: { data: { items: [{ ...g1, state: "waiting", goal: old }] }, receivedAt: NOW } } });
