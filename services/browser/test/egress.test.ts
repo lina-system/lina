@@ -17,7 +17,7 @@ import { page as fixturePage, text } from "../../../tests/browser/src/server.ts"
 import { FreshHost } from "../../../tests/browser/src/targets/fresh-host.ts";
 import { LinaHostTools } from "../../../tests/browser/src/targets/lina-host-tools.ts";
 import { World } from "../../../tests/browser/src/world.ts";
-import { type GatedBrowser, launch, launchOptions } from "../src/egress.ts";
+import { type GatedBrowser, launch, launchOptions, refusal } from "../src/egress.ts";
 import { Run } from "../src/run.ts";
 
 const root = path.join(import.meta.dirname, "..");
@@ -33,6 +33,11 @@ const attempts = (service: string) => `<title>attempts</title><p id="out"></p><s
   const socket = new Promise((ok, no) => { const s = new WebSocket("ws://${service}/socket"); s.onopen = ok; s.onerror = no; });
   Promise.all([end(fetch("/allowed")), end(fetch("http://${service}/fetch", { mode: "no-cors" })), end(image), end(socket), end(fetch("/redirect", { mode: "no-cors" }))])
     .then((ends) => { out.textContent = "ended: " + ends.join(", "); });</script>`;
+
+/** A page that tries 50 loopback ports. */
+const flood = `<title>flood</title><p id="out"></p><script>
+  Promise.allSettled(Array.from({ length: 50 }, (_, n) => fetch("http://127.0.0.1:" + (20001 + n), { mode: "no-cors" })))
+    .then(() => { out.textContent = "ended"; });</script>`;
 
 describe("a page behind the gate", () => {
   let gate: Gate;
@@ -55,7 +60,8 @@ describe("a page behind the gate", () => {
     serviceAt = `127.0.0.1:${await listen(service)}`;
     site = http.createServer((req, res) => {
       if (req.url === "/redirect") return res.writeHead(302, { location: `http://${serviceAt}/redirected` }).end();
-      res.writeHead(200, { "content-type": "text/html" }).end(req.url === "/attempts" ? attempts(serviceAt) : "<title>site</title>");
+      const pages: Record<string, string> = { "/attempts": attempts(serviceAt), "/flood": flood };
+      res.writeHead(200, { "content-type": "text/html" }).end(pages[req.url!] ?? "<title>site</title>");
     });
     base = `http://127.0.0.1:${await listen(site)}`;
     gate = await startGate([base]);
@@ -91,6 +97,27 @@ describe("a page behind the gate", () => {
       assert.deepEqual(reached, []);
     });
   }
+
+  it("names only the first refused requests of a page in one result, and counts the rest", async (t) => {
+    const run = await Run.create("flood", start(), browser);
+    t.after(() => run.release());
+    const results = [await run.call({ action: "open", url: `${base}/flood` }), await run.call({ action: "wait_for_text", text: "ended" })];
+    let refused = 0;
+    for (const { text } of results) {
+      const named = text.split("\n").filter((line) => line.startsWith("the gate refused GET "));
+      assert.ok(named.length <= 10, text);
+      refused += named.length + Number(/^and (\d+) more requests got no answer$/m.exec(text)?.[1] ?? 0);
+    }
+    assert.equal(refused, 50);
+  });
+
+  it("does not call a name that leads nowhere a refusal by the rules", async (t) => {
+    const run = await Run.create("typo", start(), browser);
+    t.after(() => run.release());
+    await assert.rejects(run.call({ action: "open", url: "http://typo.example/" }), /GET http:\/\/typo\.example was not sent: the name does not resolve, or not to an address a page may reach/);
+    // What Playwright says when the node's gate answers that the lookup failed.
+    assert.equal(refusal("Socks5 proxy rejected connection - HostUnreachable", "GET", "http://typo.example/x"), "GET http://typo.example was not sent: the name does not resolve");
+  });
 
   it("does not start without a gate that refuses a loopback address", async () => {
     const closed = net.createServer();

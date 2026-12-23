@@ -2,7 +2,10 @@
 # (`chromiumSandbox: true`); the daemon refuses to start as root, and the image holds no secret.
 #
 # Pages leave only through a node's outbound gate: the daemon exits unless HTTP_PROXY names one it can reach, and it needs
-# the gate's CA file in NODE_EXTRA_CA_CERTS for https pages. A node's run has both.
+# the gate's CA file in NODE_EXTRA_CA_CERTS for https pages. A node's container slot has both, on the container's own
+# loopback. The gate of a whole-device node listens on that machine's 127.0.0.1, which a container on Docker's default
+# network cannot reach: with that gate the command below ends at the start check, and the daemon runs beside the node
+# instead.
 #
 # Run it with these hardening flags, which Chromium's sandbox needs and nothing else:
 #

@@ -27,7 +27,7 @@ describe("the browser host behind the node gate", () => {
   let daemon: ChildProcess;
   let hostUrl: string;
   /** Sends the gate asked the core about, and every other request the core received. */
-  const asked: { host: string; size: number | null }[] = [];
+  const asked: { host: string; size: number | null; page?: boolean }[] = [];
   const reached: string[] = [];
 
   before(async () => {
@@ -46,7 +46,10 @@ describe("the browser host behind the node gate", () => {
     await new Promise<void>((resolve) => core.listen(0, "127.0.0.1", resolve));
     coreAt = `127.0.0.1:${(core.address() as AddressInfo).port}`;
     node = spawn(program, ["outbound-gate", `http://${coreAt}`, folder], { stdio: ["pipe", "pipe", "inherit"] });
-    const [line] = (await once(readline.createInterface({ input: node.stdout! }), "line")) as [string];
+    const line = await Promise.race([
+      once(readline.createInterface({ input: node.stdout! }), "line").then(([first]) => first as string),
+      once(node, "exit").then(() => { throw new Error("lina-node ended before it served the gate: build it with --features test-tools"); }),
+    ]);
     daemon = spawn(process.execPath, ["src/main.ts", "--port", "0"], {
       cwd: path.join(import.meta.dirname, ".."),
       env: { ...process.env, ...(JSON.parse(line) as Record<string, string>) },
@@ -86,7 +89,7 @@ describe("the browser host behind the node gate", () => {
     // The core hears of the TLS send only when Chromium accepted the certificate of the gate.
     assert.deepEqual(
       asked.toSorted((x, y) => x.host.localeCompare(y.host)),
-      [{ host: `http://${PUBLIC}:80`, size: 6 }, { host: `https://${PUBLIC}:443`, size: 6 }],
+      [{ host: `http://${PUBLIC}:80`, size: 6, page: true }, { host: `https://${PUBLIC}:443`, size: 6, page: true }],
     );
     assert.deepEqual(reached, []);
     const ended = await post("/v1/runs/gate/call", { action: "wait_for_text", text: `ended: ${Array(5).fill("network error").join(", ")}` });
@@ -100,9 +103,12 @@ describe("the browser host behind the node gate", () => {
     await assert.rejects(tools.request({ url: `http://${coreAt}/request` }), /the gate refused GET/);
     asked.length = 0;
     await assert.rejects(tools.request({ url: `https://${NAME}/request`, method: "POST", body: { a: 1 } }), /POST https:\/\/public\.example got no answer: the gate held it back/);
-    assert.deepEqual(asked, [{ host: `https://${NAME}:443`, size: 7 }]);
+    assert.deepEqual(asked, [{ host: `https://${NAME}:443`, size: 7, page: true }]);
     assert.deepEqual(reached, []);
-    const audit = (await fs.readFile(path.join(folder, "outbound.jsonl"), "utf8")).trim().split("\n");
-    assert.deepEqual(audit.map((line) => (JSON.parse(line) as { outcome: string }).outcome), ["refused", "refused", "refused"]);
+    const audit = (await fs.readFile(path.join(folder, "outbound.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { host: string; outcome: string });
+    assert.ok(audit.every((line) => line.outcome === "refused"));
+    const hosts = audit.map((line) => line.host);
+    assert.deepEqual(hosts.filter((host) => host.includes("://")).toSorted(), [`http://${PUBLIC}:80`, `https://${NAME}:443`, `https://${PUBLIC}:443`]);
+    assert.ok(hosts.includes(coreAt), "a refused connection leaves a line too");
   });
 });

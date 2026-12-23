@@ -55,6 +55,8 @@ interface Resolved {
 
 const LOCATE_TIMEOUT_MS = 10_000;
 const SIGN_IN_MS = 8_000;
+/** How many refused requests of its pages one result names. */
+const REFUSED_LINES = 10;
 const DEFAULT_PROFILE = "default";
 /** A one-time code this close to its expiry waits for the next one. */
 const CODE_MARGIN_MS = 3_000;
@@ -91,6 +93,9 @@ export class Run {
   /** What happened outside a call since the last call ended: dismissed dialogs, blocked navigations, refused
    * downloads. The next result names them. */
   readonly #notes: string[] = [];
+  /** The refused requests the next result names, and how many more there were. */
+  readonly #refused = new Set<string>();
+  #moreRefused = 0;
   #nextTab = 1;
   #active: string | null = null;
   /** Tabs handed to the person. No call reaches one until a hand_off of it returns. */
@@ -140,9 +145,21 @@ export class Run {
     this.#note(refusal(error, request.method(), (tab ? tab.vault === "none" : this.#secrets.size === 0) ? request.url() : null));
   }
 
-  /** A page that repeats a refused request adds its line once. */
+  /** A page that repeats a refused request adds its line once. A page chooses what these lines name and how many there
+   * are, so one result names only the first few. */
   #note(line: string | null): void {
-    if (line !== null && !this.#notes.includes(line)) this.#notes.push(line);
+    if (line === null || this.#refused.has(line)) return;
+    if (this.#refused.size < REFUSED_LINES) this.#refused.add(line);
+    else this.#moreRefused++;
+  }
+
+  /** What the next result says beside its own text. */
+  #takeNotes(): string[] {
+    const notes = [...this.#notes.splice(0), ...this.#refused];
+    if (this.#moreRefused > 0) notes.push(`and ${this.#moreRefused} more requests got no answer`);
+    this.#refused.clear();
+    this.#moreRefused = 0;
+    return notes;
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -183,7 +200,7 @@ export class Run {
       this.#acted();
       const result = await this.#dispatch(parsed, epoch);
       if (parsed.action !== "hand_off") this.#acted();
-      const notes = this.#notes.splice(0);
+      const notes = this.#takeNotes();
       if (notes.length) result.text += `\n${notes.join("\n")}`;
       const masked = this.#mask(result);
       this.observations.push({ kind: masked.kind, text: masked.text });
@@ -195,7 +212,7 @@ export class Run {
 
   /** Adds the error to the observations, with the notes since the last call, and returns what the model reads. */
   #record(error: unknown): ToolError {
-    const notes = this.#notes.splice(0);
+    const notes = this.#takeNotes();
     const text = this.#secrets.mask([firstLineOf(error instanceof Error ? error.message : String(error)), ...notes].join("\n"));
     this.observations.push({ kind: "result", text: `error: ${text}` });
     return new ToolError(text);

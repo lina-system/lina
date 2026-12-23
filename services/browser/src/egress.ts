@@ -66,8 +66,14 @@ async function checkGate(gate: string): Promise<void> {
 /** The line a call's result shows for a request the gate did not let through, or null for any other failure.
  * `address` is null when the model may not read it. */
 export function refusal(error: string, method: string, address: string | null): string | null {
-  const what = `${method}${address === null ? "" : ` ${new URL(address).origin}`}`;
-  if (/ERR_SOCKS_CONNECTION_FAILED|Socks5 proxy rejected connection/.test(error)) return `the gate refused ${what}: pages reach public addresses only`;
+  const url = address === null ? null : new URL(address);
+  const what = `${method}${url === null ? "" : ` ${url.origin}`}`;
+  if (/Socks5 proxy rejected connection - HostUnreachable/.test(error)) return `${what} was not sent: the name does not resolve`;
+  if (/ERR_SOCKS_CONNECTION_FAILED|Socks5 proxy rejected connection/.test(error)) {
+    // Chromium does not tell a failed lookup from a refused address, so only an address in the URL is certain.
+    const refused = /NotAllowed/.test(error) || (url !== null && net.isIP(url.hostname.replace(/^\[|\]$/g, "")) !== 0);
+    return refused ? `the gate refused ${what}: pages reach public addresses only` : `${what} was not sent: the name does not resolve, or not to an address a page may reach`;
+  }
   if (/ERR_EMPTY_RESPONSE|ERR_CONNECTION_CLOSED|socket hang up/.test(error)) return `${what} got no answer: the gate held it back, or the site closed the connection`;
   return null;
 }
