@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     Content, Decision, GoalId, Kind, Origin, RunId, TaskId, TodoId, decision_add, emit, event,
-    exec, exec_hit, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
+    exec, exists, lock, lock_exec_event, query_col, query_map, query_opt_col, touch,
 };
 use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
@@ -127,13 +127,24 @@ const DEFAULTED: &str =
 const WENT_AHEAD: &str =
     "SELECT recommend FROM goals.decisions d JOIN goals.todos w USING (todo_id)
     WHERE d.todo_id = $1 AND d.origin = 'default' ORDER BY d.decision_id DESC LIMIT 1";
-const REOPEN: &str = "UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
+/// The same question was asked again since and has its own open card, which is the one to answer.
+macro_rules! asked_again {
+    ($row:literal) => {
+        concat!(
+            "EXISTS (SELECT FROM goals.todos other WHERE other.once_key = ",
+            $row,
+            "once_key AND other.state = 'open')"
+        )
+    };
+}
+pub(super) use asked_again;
+const REOPEN: &str = concat!("UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
     WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
         AND NOT starts_with(coalesce(once_key, ''), 'spend:')
         AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
         AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
-        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))
-    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what";
+        AND NOT ", asked_again!("goals.todos."), "
+    RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what");
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
     WHERE w.todo_id = $1 AND t.state = 'planned')";
@@ -148,11 +159,12 @@ const ASKED: &str = "SELECT todo_id FROM goals.todos
         AND (state = 'open' OR ended_by = 'agent' AND answer IS NULL)
     ORDER BY state = 'open' DESC, state_at DESC, todo_id LIMIT 1";
 const DUE: &str = "UPDATE goals.todos SET due = coalesce($2::text::date, due) WHERE todo_id = $1";
-/// The core ended the to-do on its recommendation, so the person's answer still replaces that.
+/// The core ended the to-do on its recommendation, so the person's answer still replaces that. Item reads and the
+/// answer both ask here.
 macro_rules! defaulted {
     ($row:literal) => {
         concat!(
-            "coalesce(",
+            "(coalesce(",
             $row,
             "state = 'done' AND ",
             $row,
@@ -162,12 +174,15 @@ macro_rules! defaulted {
             $row,
             "recommend AND ",
             $row,
-            "recommend <> '', false)"
+            "recommend <> '', false) AND NOT ",
+            $crate::goals::todo::asked_again!($row),
+            ")"
         )
     };
 }
 pub(super) use defaulted;
-/// The to-do asks for an approval, so only the person's own choice of one of its options ends it.
+/// The to-do asks for an approval, so only the person's own choice of one of its options ends it, from an owner device
+/// (`AnswerGate`). The key alone says so too, also when no approval is set on the card.
 macro_rules! approval {
     ($row:literal) => {
         concat!(
@@ -175,27 +190,27 @@ macro_rules! approval {
             $row,
             "approval IS NOT NULL OR coalesce(",
             $row,
-            "once_key LIKE 'question:%:approval:%', false))"
+            "once_key LIKE ANY (ARRAY['question:%:approval:%', 'outward:%']), false))"
         )
     };
 }
 pub(super) use approval;
 /// Read the clock after acquiring the card. A wait for the row can outlast the request.
 const STATE: &str = concat!("WITH card AS MATERIALIZED (
-        SELECT state, options, recommend, goal_id, judgement, ended_by, answer,
+        SELECT state, options, recommend, goal_id, judgement, ended_by, answer, once_key,
             ", approval!(""), " AS is_approval, approval #> '{data,valid_until}' AS deadline
         FROM goals.todos WHERE todo_id = $1 FOR UPDATE
-    ) SELECT state, options, recommend, goal_id, judgement, ", defaulted!(""), ",
+    ) SELECT state, options, recommend, goal_id, judgement, ", defaulted!("card."), ",
         is_approval,
         CASE WHEN deadline IS NULL THEN false
              WHEN jsonb_typeof(deadline) = 'number' THEN deadline::numeric <= extract(epoch FROM clock_timestamp())
              ELSE true END
     FROM card");
-/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again.
+/// A question that went ahead by default stays answerable on its card: the answer reopens it to end it again. Runs on
+/// the row that `STATE` locked and read as defaulted.
 const UNDEFAULT: &str =
     "UPDATE goals.todos SET state = 'open', answer = NULL, ended_by = NULL, state_at = now()
-    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'core' AND answer = recommend
-        AND (once_key IS NULL OR NOT EXISTS (SELECT 1 FROM goals.todos other WHERE other.once_key = goals.todos.once_key AND other.state = 'open'))";
+    WHERE todo_id = $1";
 const NO_WAIT: &str = "UPDATE goals.todos SET auto_at = NULL WHERE todo_id = $1";
 const CORRECTED: &str = "UPDATE goals.todos SET note = $2 WHERE todo_id = $1 AND goal_id IS NULL";
 const IS_ITEM: &str = "SELECT EXISTS (SELECT FROM goals.items WHERE item_id = $1)";
@@ -1350,9 +1365,8 @@ pub async fn todo_answer(
     };
     let rest = matches!(answer, Answer::Rest);
     let mut ended = Vec::new();
-    // The same question asked again since has its own open card, which is the one to answer.
-    if defaulted && !exec_hit(tx, UNDEFAULT, &[&todo.0]).await? {
-        return Ok(Answered::NotOpen);
+    if defaulted {
+        exec(tx, UNDEFAULT, &[&todo.0]).await?;
     }
     if let Some(reason) = person_close(tx, todo, closing, rest, &mut ended).await? {
         return Ok(Answered::Refused(reason));

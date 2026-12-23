@@ -1,0 +1,3 @@
+#!/bin/sh
+# Stands in for `tailscale whois --json <address>`: every address is the owner's phone.
+echo '{"Node":{"ComputedName":"phone"},"UserProfile":{"LoginName":"owner@example.com"}}'

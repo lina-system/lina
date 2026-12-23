@@ -239,7 +239,8 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || CASE WHEN w.approval IS NOT NULL THEN jsonb_build_object('approval', w.approval)
                                   ELSE '{}'::jsonb END
-                          || jsonb_build_object('gate', jsonb_build_object('once_key', w.once_key,
+                          || jsonb_build_object('gate', jsonb_build_object(
+                              'approval', ", super::todo::approval!("w."), ",
                               'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
                               'open', w.state = 'open' OR ", super::todo::defaulted!("w."), ",
                               'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0)))
@@ -527,8 +528,8 @@ impl Item {
                 Some(Card {
                     gate: AnswerGate::of(
                         gate["spending"] == true,
+                        gate["approval"] == true,
                         todo.get("approval"),
-                        gate["once_key"].as_str(),
                     ),
                     open: gate["open"] == true,
                     answerable: gate["answerable"] == true,

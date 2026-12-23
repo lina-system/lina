@@ -409,6 +409,22 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_lookup_that_fails_during_the_socket_s_own_changes_its_next_rights() {
+        let whois = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/whois");
+        let phone = vec!["phone".into()];
+        let owner = Owner::new("owner@example.com".into(), phone, whois.into()).unwrap();
+        let address = IpAddr::from([100, 64, 0, 1]);
+        let asker = Asker(Some(address));
+        // The first poll of `rights` starts its lookup; the other request's failure lands before that one ends.
+        let (during, ()) = tokio::join!(asker.rights(&owner), async {
+            owner.failed.lock().unwrap().insert(address, 1);
+        });
+        let next = asker.rights(&owner).await;
+        assert_eq!(during.as_deref(), Some("-owner"));
+        assert_eq!(next.as_deref(), Some("-owner-1"));
+    }
+
     #[test]
     fn the_owner_s_login_and_devices_come_together_or_not_at_all() {
         let half = [

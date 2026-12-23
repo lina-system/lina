@@ -201,6 +201,13 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         let over = json!({"options": [], "reason": "not_open"});
         eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     }
+    let path = format!("/goals/items/{}/reopen", gated[3].0);
+    let (_, again) = api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), None).await;
+    eq! { again["todo"]["accepts"], every, "opened again: {again}" };
+    let new = json!({"agent": "alpha", "text": "Buy stamps"});
+    let path = "/goals/items";
+    let (_, added) = api_json(&core, Method::POST, path, Some(OTHER_ADDRESS), Some(&new)).await;
+    eq! { added["todo"]["accepts"], json!({"options": [], "reason": null}), "added: {added}" };
 
     // With no owner devices set no device answers a gated card.
     drop(core);
@@ -256,6 +263,27 @@ async fn a_failed_device_lookup_keeps_a_card_closed_until_a_resync_opens_it() {
     let (status, refused) = answer(&core, card, OWNER_ADDRESS, "approve").await;
     eq! { (status, &refused["error"]["code"]), (403, &json!("not_owner_device")), "{refused}" };
     eq! { answer(&core, question, OWNER_ADDRESS, "tea").await.0, 200 };
+    // The open socket's own look fails too. That says nothing about the device, so it is told nothing yet: neither in
+    // the frame that shows the look was made nor in the next one.
+    let looked = folder.join("looked");
+    replace_script(
+        &folder,
+        &format!("#!/bin/sh\n: > '{}'\nexit 1\n", looked.display()),
+    );
+    let quiet = async {
+        let mut after = false;
+        loop {
+            let frame = next_json(&mut open).await;
+            eq! { frame.get("resync"), None, "during the outage: {frame}" };
+            if after {
+                return;
+            }
+            after = looked.exists();
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), quiet)
+        .await
+        .expect("the socket that stayed open looks at its device");
     replace_script(&folder, &whois);
 
     let mut again = ws_from(&core, tail["cursor"].as_str(), Some(OWNER_ADDRESS)).await;
@@ -263,6 +291,14 @@ async fn a_failed_device_lookup_keeps_a_card_closed_until_a_resync_opens_it() {
     eq! { first["resync"], json!(true), "a socket opened again: {first}" };
     told(&mut open).await;
     eq! { accepts(&core, card, OWNER_ADDRESS).await, open_to_owner };
+
+    // A later outage is told as the first one was.
+    replace_script(&folder, "#!/bin/sh\nexit 1\n");
+    eq! { accepts(&core, card, OWNER_ADDRESS).await, unknown };
+    replace_script(&folder, &whois);
+    let mut later = ws_from(&core, first["cursor"].as_str(), Some(OWNER_ADDRESS)).await;
+    let second = next_json(&mut later).await;
+    eq! { second["resync"], json!(true), "after a second outage: {second}" };
 }
 
 #[tokio::test]
@@ -309,6 +345,7 @@ async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_
         let new = NewTodo {
             options: &drinks,
             recommend: "tea",
+            once_key: Some("drink"),
             opened_by: OpenedBy::Agent,
             ..new_todo(None, None, "Tea or coffee")
         };
@@ -316,6 +353,15 @@ async fn a_question_that_went_ahead_by_default_still_takes_an_answer_from_every_
         let ended = sh! { &s, |tx| cg::todo_default(tx, question, Ending::Heard).await };
         eq! { ended, Some(None), "it went ahead" };
         let any = json!({"options": drinks, "reason": null});
+        eq! { accepts(&core, question, from).await, any, "{from}" };
+        // Asked again, it is answered on its new card, and on the old one only once that is over.
+        let again = open_todo(&s, "alpha", new).await.unwrap();
+        let over = json!({"options": [], "reason": "not_open"});
+        eq! { accepts(&core, question, from).await, over, "{from}" };
+        let (status, refused) = answer(&core, question, from, "coffee").await;
+        eq! { (status, &refused["error"]["code"]), (409, &over["reason"]), "{refused}" };
+        eq! { accepts(&core, again, from).await, any, "{from}" };
+        eq! { answer(&core, again, from, "tea").await.0, 200 };
         eq! { accepts(&core, question, from).await, any, "{from}" };
         let (status, items) = answer(&core, question, from, "coffee").await;
         eq! { status, 200, "{items}" };
@@ -341,6 +387,12 @@ async fn as_recommended_never_ends_an_approval() {
     let approval = open_todo(&s, "alpha", write).await.unwrap();
     let target = json!({"target": "/srv/file"});
     sh! { &s, |tx| cg::todo_approval(tx, approval, &target).await };
+    // The key alone makes it an approval, as it does for the route.
+    let send_out = NewTodo {
+        once_key: Some("outward:no-approval"),
+        ..recommended("Send the letter", &both, "approve")
+    };
+    open_todo(&s, "alpha", send_out).await.unwrap();
     let tea = recommended("Which drink", &drinks, "tea");
     let question = open_todo(&s, "alpha", tea).await.unwrap();
 

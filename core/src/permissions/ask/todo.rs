@@ -41,23 +41,13 @@ pub enum AnswerGate {
 }
 
 impl AnswerGate {
-    pub fn of(spending: bool, approval: Option<&Value>, once_key: Option<&str>) -> Self {
+    /// `is_approval` is the store's own rule for what only an approval's options end; `approval` is what the card holds.
+    pub fn of(spending: bool, is_approval: bool, approval: Option<&Value>) -> Self {
         if spending {
             Self::Spending
         } else if approval.is_some_and(|a| a["code"] == "mcp_connect") {
             Self::Connection
-        } else if approval.is_some()
-            || once_key.is_some_and(|k| {
-                k.starts_with("outward:")
-                    || matches!(
-                        Key::parse(k),
-                        Some(Key::Question {
-                            kind: Kind::Approval,
-                            ..
-                        })
-                    )
-            })
-        {
+        } else if is_approval {
             Self::Approval
         } else {
             Self::Anyone
