@@ -328,14 +328,14 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     }
   });
   // A thread that shrinks lowers scrollTop by itself. If it grows again before the scroll event, that reads as the owner
-  // scrolling up, so the place is read right after each change, while the lowered one is still the end (lina#2043).
+  // scrolling up. When a DOM change in the chat shrinks it and a separate, later one grows it, the lowered place is noted
+  // here in between, while it is still the end. Following the end stays with the size observer above (lina#2043).
   useLayoutEffect(() => {
     if (!list.current) return;
     const observer = new MutationObserver(() => {
       const scroller = list.current && scrollerOf(list.current);
       if (!scroller || !seen.current.lines.length || !atEnd.current) return;
-      if (scroller.scrollTop < lastTop.current) moved(scroller);
-      if (atEnd.current && !springing.current && !atBottom(scroller)) pin(scroller);
+      if (scroller.scrollTop < lastTop.current && atBottom(scroller)) moved(scroller);
     });
     observer.observe(list.current.closest(".agent-talk") ?? list.current, { subtree: true, childList: true, characterData: true, attributes: true });
     return () => observer.disconnect();
