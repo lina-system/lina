@@ -445,6 +445,8 @@ test("a kernel whose watcher is gone still ends with its engine", async () => {
 				"orphan = subprocess.run(['sh', '-c', program + ' > /dev/null 2>&1 & echo $!'], capture_output=True, text=True).stdout",
 				"started = [os.getpid(), subprocess.Popen([program], start_new_session=True).pid, int(orphan)]",
 				"open('pids', 'w').write(' '.join(map(str, started)))",
+				// The process between the kernel and the one that ends it stays, so that one is still below the kernel.
+				"os._exit = lambda code: signal.pause()",
 			].join("\n")}`,
 		),
 	);

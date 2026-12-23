@@ -31,8 +31,9 @@ export type CellDelivery = "attached" | "detached" | "queued" | "delivered";
 export const MAX_RUNNING_CELLS = 4;
 /** Delivered cells whose record is kept for a listing. */
 const KEPT_CELLS = 50;
+/** How long a kernel may take to start. Provisional. */
 const START_LIMIT_MS = 30_000;
-/** How long an interrupted cell may take to end before its kernel is ended instead. */
+/** How long an interrupted cell may take to end before its kernel is ended instead. Provisional. */
 const INTERRUPT_GRACE_MS = 2_000;
 const PROCESS_OUTPUT_TAIL = 4_096;
 /** 128 + SIGXCPU: the shell's status for a program the CPU limit ended. */

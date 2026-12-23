@@ -146,7 +146,7 @@ def start_watcher(connection):
 def end_children(kernel, started=None):
     """
     Kills every process below the kernel, those in a group or a session of their own included; with `started`, only
-    these children and what is below them.
+    these children and what is below them. The caller is spared: in `apart` it is below the kernel until its parent ended.
     """
     children = {}
     for name in filter(str.isdigit, os.listdir("/proc")):
@@ -161,6 +161,8 @@ def end_children(kernel, started=None):
     for pid in below:
         below.extend(children.get(pid, []))
     for pid in below:
+        if pid == os.getpid():
+            continue
         try:
             os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
