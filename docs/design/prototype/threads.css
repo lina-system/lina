@@ -438,7 +438,9 @@ body:has(#goal-board) .workspace > header {
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
-.g-row small {
+.g-row small,
+.g-pill {
+  flex: none;
   margin: 0;
   padding: 0 8px;
   border-radius: var(--r-row);
@@ -452,6 +454,13 @@ body:has(#goal-board) .workspace > header {
 .g-row .g-wait {
   background: var(--warn-soft);
   color: var(--orange-text);
+}
+.g-pill[data-tone='wait'] {
+  color: var(--label-2);
+}
+.g-pill[data-tone='active'] {
+  background: var(--info-soft);
+  color: var(--info-text);
 }
 #goal-board .g-item .g-icon {
   position: absolute;
@@ -568,6 +577,193 @@ body:has(#goal-board) .workspace > header {
 }
 .g-detail.g-peek {
   z-index: 1;
+}
+/* On a desktop related work stands beside its row at the list's edge, with a tail that points at the row. */
+.g-detail.g-beside {
+  left: calc(var(--g-width) - 7px);
+  width: min(320px, calc(100vw - var(--g-width) - 18px));
+  max-height: none;
+  padding: 0;
+  overflow: visible;
+  border-color: var(--edge);
+  border-radius: var(--r-bubble);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+}
+.g-beside::before {
+  content: '';
+  position: absolute;
+  top: calc(var(--tail, 28px) - 6px);
+  left: -6.5px;
+  width: 12px;
+  height: 12px;
+  transform: rotate(45deg);
+  border: solid var(--edge);
+  border-width: 0 0 1px 1px;
+  background: var(--raised);
+}
+.g-beside.g-loose::before {
+  display: none;
+}
+.g-beside > .g-icon {
+  right: 8px;
+  top: 8px;
+  width: 32px;
+  min-height: 32px;
+}
+.g-scroll {
+  max-height: calc(100dvh - 34px);
+  padding: 14px 18px 13px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.g-beside h2 {
+  margin: 0 24px 6px 0;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  letter-spacing: 0;
+}
+.g-beside h3 {
+  margin: 7px 0 10px;
+  padding-top: 11px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+}
+#goal-layer :is(.g-scroll, .g-menu) > button {
+  color: var(--label);
+}
+.g-scroll > button {
+  width: calc(100% + 16px);
+  min-height: 32px;
+  margin-inline: -8px;
+  padding: 6px 8px;
+  line-height: 20px;
+}
+.g-scroll > button > span,
+.g-beside li > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#goal-layer .g-scroll > button > .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--label-2);
+}
+.g-scroll > button > .face {
+  width: 24px;
+  height: 24px;
+}
+#goal-layer .g-scroll > .g-progress,
+#goal-layer .g-scroll > .g-progress > .icon:first-child {
+  color: var(--accent);
+  font-weight: 600;
+}
+#goal-layer .g-scroll > .g-ask > .icon {
+  color: var(--orange-text);
+}
+.g-beside ol {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.g-beside li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.g-beside li b {
+  display: block;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+}
+.g-beside li span small {
+  font-size: 12px;
+  line-height: 16px;
+}
+.g-beside li i {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border: 1.5px dashed var(--label-2);
+  border-radius: 50%;
+}
+.g-beside li i[data-state='waiting'] {
+  border-style: solid;
+}
+.g-beside li i[data-state='running'] {
+  border: 1.5px solid var(--accent);
+  background: radial-gradient(circle, var(--accent) 1.5px, transparent 2px);
+}
+.g-beside li i[data-state='done'] {
+  border: 0;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+#goal-layer .g-beside li .icon {
+  width: 12px;
+  height: 12px;
+}
+/* A held row's menu, over the list's edge. The entry in hand is the focused one. */
+.g-menu {
+  position: fixed;
+  z-index: 2;
+  left: calc(var(--g-width) - 20px);
+  display: flex;
+  flex-direction: column;
+  width: 248px;
+  padding: 6px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-box);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+}
+.g-menu > b {
+  padding: 6px 10px 4px;
+  overflow: hidden;
+  color: var(--label-2);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.g-menu > button {
+  justify-content: flex-start;
+  gap: 10px;
+  min-height: 36px;
+  padding: 0 10px;
+  font-weight: 400;
+}
+.g-menu > button:is(:hover, :focus) {
+  background: color-mix(in srgb, var(--label) 7%, transparent);
+}
+#goal-layer .g-menu .icon {
+  width: 17px;
+  height: 17px;
+  color: var(--label-2);
+}
+#goal-board .g-item:has(.g-rename) .g-icon {
+  display: none;
+}
+.g-rename {
+  flex: 1;
+  min-width: 0;
+  min-height: 34px;
+  height: 34px;
+  margin: 3px 8px 3px 42px;
+  padding: 0 10px;
+  border: 1px solid var(--field-line);
+  background: var(--bg);
+  font-size: 14px;
 }
 /* A goal thread's header: the title with the goal's state beside it, then the agent's face and name. */
 .gt-title {
