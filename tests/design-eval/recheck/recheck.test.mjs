@@ -153,6 +153,19 @@ test('one good pass is not enough where the case asks for two', () => {
   assert.match(because, /1 of 2/);
 });
 
+test('a pass with two runs of one setup does not count, so no run is picked over the other', () => {
+  const recheck = load('birch-2');
+  const again = structuredClone(run(recheck, 2, 'hours-final', 'birch-script'));
+  again.graded.run = 'again';
+  fail(again);
+  recheck.results.passes[1].push(again);
+  const { outcome, because, candidates } = decided(recheck, 'hours-final');
+  assert.equal(outcome, 'unverified');
+  assert.match(because, /1 of 2/);
+  assert.deepEqual(candidates[0].ignored, ['birch-2-2-hours-final-birch-script', 'again']
+    .map((name) => ({ run: name, why: 'birch-script ran more than once in this pass' })));
+});
+
 test('a better representation wins where another model does not', () => {
   const { outcome, choice, candidates } = decided(load('new-inputs'), 'step-free-route');
   assert.deepEqual([outcome, choice], ['switch', 'alder-table']);

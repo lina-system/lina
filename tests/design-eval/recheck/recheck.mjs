@@ -100,14 +100,14 @@ function evidence(caseId, names, { setups, cases }, inventory, results) {
   const counted = [];
   const ignored = [];
   for (const pass of results.passes) {
-    const runs = names.map((name) => pass.find((run) => run.graded_case === caseId && run.side.setup === name));
-    if (runs.includes(undefined)) continue;
-    const refused = runs.flatMap((run, i) => {
-      const why = refusal(run, setups[names[i]], cases[caseId], inventory);
+    const runs = names.map((name) => pass.filter((run) => run.graded_case === caseId && run.side.setup === name));
+    if (runs.some((same) => same.length === 0)) continue;
+    const refused = runs.flatMap((same, i) => same.flatMap((run) => {
+      const why = same.length > 1 ? `${names[i]} ran more than once in this pass` : refusal(run, setups[names[i]], cases[caseId], inventory);
       return why ? [{ run: run.graded.run, why }] : [];
-    });
+    }));
     if (refused.length) ignored.push(...refused);
-    else counted.push(runs);
+    else counted.push(runs.flat());
   }
   return { counted, ignored };
 }

@@ -39,6 +39,7 @@ alternatives of its cases. The change then sets `"available": true`.
    case needs. If the current choice is affected, every candidate of that case is compared again.
 2. **What counts.** A run counts only with the present versions, input and test. A run counts for the model that was asked only
    if that model made the last attempt of every part. A run without recorded routing counts for no model.
+   A pass with two runs of one setup on a case does not count.
 3. **Same tools.** Every field of `started_runtime` is compared, and `changed` lists those that differ. If anything but `kit`
    or `setup` differs between the two sides, the case is `unverified`, because the model may not be the cause. The kit is part
    of the choice. `setup` is a hash of the tool's name, repository, base, branch and kit, so it is shown and does not decide.
