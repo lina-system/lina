@@ -10,7 +10,7 @@ use tokio::{
 };
 
 /// Bounds each wait for a signal. It is shorter than the core's own limit on a token request.
-async fn soon<T>(signal: impl Future<Output = T>) -> T {
+pub(super) async fn soon<T>(signal: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(10), signal)
         .await
         .expect("the signal arrives in time")
@@ -66,16 +66,16 @@ async fn mcp(State(p): State<Arc<Provider>>, headers: HeaderMap) -> axum::respon
     Json(json!({"jsonrpc":"2.0","id":7,"result":{"used":used}})).into_response()
 }
 
-struct Account {
+pub(super) struct Account {
     home: PathBuf,
-    rt: McpOAuthRuntime,
-    record: GrantRecord,
+    pub(super) rt: McpOAuthRuntime,
+    pub(super) record: GrantRecord,
     provider: Arc<Provider>,
 }
 
 impl Account {
     /// An account that is signed in with a token the MCP server no longer takes.
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
         fs::create_dir_all(&home).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -110,6 +110,7 @@ impl Account {
             sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: "first-access".into(),
                 refresh_token: Some("first-token".into()),
@@ -135,12 +136,12 @@ impl Account {
         self.rt.proxy.issue_session_route_async(&stored).await
     }
 
-    async fn begin_sign_in(&self) -> StartFlowResponse {
+    pub(super) async fn begin_sign_in(&self) -> StartFlowResponse {
         let request = serde_json::from_value(json!({"agent":"alpha","route":"mail"})).unwrap();
         self.rt.relay.start("owner", request).await.unwrap()
     }
 
-    fn finish_sign_in(
+    pub(super) fn finish_sign_in(
         &self,
         flow: &StartFlowResponse,
     ) -> JoinHandle<Result<relay::CompleteFlowResponse, relay::RelayError>> {
@@ -153,7 +154,7 @@ impl Account {
         })
     }
 
-    fn end(self) {
+    pub(super) fn end(self) {
         fs::remove_dir_all(self.home).unwrap();
     }
 }

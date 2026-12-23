@@ -1,6 +1,7 @@
 use crate::goals::connection;
 use crate::permissions::mcp_oauth::{
-    GrantKey, McpOAuthRuntime, Version, checks,
+    GrantId, GrantKey, GrantRecord, McpOAuthRuntime, Version, checks, ending,
+    proxy::now_epoch_secs,
     registration::{self, CONFLICT, FAILED, Registration},
     store::{GrantStore, Source, switched_off},
 };
@@ -8,6 +9,7 @@ use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
 use crate::wire::servers::{Access, seeded};
 use crate::world::agent;
 use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -77,11 +79,9 @@ pub(crate) async fn read_worked(
 
 async fn lock_agent_settings(
     db: &mut deadpool_postgres::Object,
-) -> Result<crate::store::Transaction<'_>, &'static str> {
-    let tx = db.transaction().await.map_err(|_| FAILED)?;
-    tx.execute(crate::events::LOCK, &[])
-        .await
-        .map_err(|_| FAILED)?;
+) -> Result<crate::store::Transaction<'_>, StoreError> {
+    let tx = db.transaction().await?;
+    tx.execute(crate::events::LOCK, &[]).await?;
     Ok(tx)
 }
 
@@ -103,6 +103,8 @@ pub(crate) struct Listed {
     pub(crate) row: Value,
     /// None while the server needs a sign-in.
     pub(crate) now: Option<Version>,
+    /// The account the agent is signed in to.
+    signed_in: Option<GrantKey>,
 }
 
 /// One row for each agent and server on its list. Being listed, signed in, seen with tools and read from are separate
@@ -206,10 +208,234 @@ pub(crate) async fn connections(
                     "ok": check["ok"], "at": check["at"], "ok_at": check["ok_at"], "tool": check["detail"]["tool"]
                 })),
             });
-            rows.push(Listed { row, now });
+            rows.push(Listed {
+                row,
+                now,
+                signed_in: grant.map(|grant| grant.key),
+            });
         }
     }
     Ok(rows)
+}
+
+/// The sign-ins that were ended lately and not made again, beside the connections `listed` now.
+pub(crate) fn ended(runtime: &McpOAuthRuntime, listed: &[Listed]) -> Result<Vec<Value>, Unlisted> {
+    let signed_in: Vec<GrantKey> = listed
+        .iter()
+        .filter_map(|one| one.signed_in.clone())
+        .collect();
+    let grants = saved_grants(runtime)?;
+    let ended = ending::listed(grants.values(), &signed_in, now_epoch_secs());
+    Ok(ended.into_iter().filter_map(ended_row).collect())
+}
+
+fn saved_grants(runtime: &McpOAuthRuntime) -> Result<BTreeMap<GrantKey, GrantRecord>, Unlisted> {
+    runtime
+        .store
+        .list_grants()
+        .map_err(|_| Unlisted::Unreadable("a saved MCP sign-in cannot be read"))
+}
+
+/// What the owner API shows of an ended sign-in.
+fn ended_row(grant: &GrantRecord) -> Option<Value> {
+    let ended = grant.ended.as_ref()?;
+    Some(json!({
+        "id": ended.id,
+        "agent": grant.key.agent,
+        "route": grant.key.route,
+        "account": grant.key.account,
+        "registration_id": grant.key.registration,
+        "at": ended.at,
+        "access_expires_at": ended.access_expires_at,
+        // Only the owner can do this one: the core asked the provider for nothing.
+        "remaining": ["at_provider"],
+        // Not a state, since the core cannot see any of it.
+        "only_provider": ["consent", "other_grants", "sessions", "exported"],
+    }))
+}
+
+/// Why access was not ended, or not in full.
+pub(crate) enum NotEnded {
+    /// No such connection.
+    Unknown,
+    Unlisted(Unlisted),
+    /// The sign-ins of these agents are closed, and the files with their old tokens could not be cleared.
+    NotCleared(BTreeSet<String>),
+}
+
+impl From<Unlisted> for NotEnded {
+    fn from(why: Unlisted) -> Self {
+        Self::Unlisted(why)
+    }
+}
+
+impl From<StoreError> for NotEnded {
+    fn from(error: StoreError) -> Self {
+        Self::Unlisted(error.into())
+    }
+}
+
+/// What ending the access through `route` would stop, one row for each connection it names. Changes nothing.
+pub(crate) async fn impact(
+    runtime: &McpOAuthRuntime,
+    store: &Store,
+    route: &str,
+    account: Option<&str>,
+    agent: Option<&str>,
+) -> Result<Vec<Value>, NotEnded> {
+    let mut listed = connections(runtime, store).await?;
+    listed.retain(|one| {
+        one.row["route"] == route
+            && account.is_none_or(|account| one.row["account"] == account)
+            && agent.is_none_or(|agent| one.row["agent"] == agent)
+    });
+    if listed.is_empty() {
+        return Err(NotEnded::Unknown);
+    }
+    let grants = saved_grants(runtime)?;
+    let waiting = store
+        .shared(async |tx| {
+            let mut waiting = Vec::new();
+            for Listed { row, .. } in &listed {
+                let agent = AgentId::new(row["agent"].as_str().unwrap_or_default());
+                let account = row["account"].as_str();
+                waiting.push(connection::waiting(tx, &agent, route, account).await?);
+            }
+            Ok(waiting)
+        })
+        .await?;
+    let rows = listed.iter().zip(waiting).map(|(one, waiting)| {
+        let own = one.signed_in.as_ref().and_then(|key| grants.get(key));
+        let shares: Vec<Value> = own
+            .into_iter()
+            .flat_map(|own| {
+                grants
+                    .values()
+                    .filter(move |other| shares_client(own, other))
+            })
+            .map(|other| {
+                let GrantKey {
+                    agent,
+                    route,
+                    account,
+                    ..
+                } = &other.key;
+                json!({"agent": agent, "route": route, "account": account})
+            })
+            .collect();
+        json!({
+            "agent": one.row["agent"],
+            "account": one.row["account"],
+            "sign_in": one.row["sign_in"],
+            "tools": one.row["tools"],
+            "waiting_steps": waiting,
+            "shares_client_with": shares,
+            "until_turn_ends": one.row["sign_in"] == "not_needed",
+        })
+    });
+    Ok(rows.collect())
+}
+
+/// Whether another sign-in was made as the same client of the same provider. A provider that takes back one of the two
+/// can end the other with it.
+fn shares_client(own: &GrantRecord, other: &GrantRecord) -> bool {
+    other.active
+        && other.grant_id != own.grant_id
+        && own.client_id.is_some()
+        && own.token_endpoint.is_some()
+        && (&own.client_id, &own.token_endpoint) == (&other.client_id, &other.token_endpoint)
+}
+
+fn members(
+    runtime: &McpOAuthRuntime,
+    such: impl Fn(&GrantKey) -> bool,
+) -> Result<BTreeMap<GrantId, GrantKey>, Unlisted> {
+    runtime
+        .store
+        .members(such)
+        .map_err(|_| Unlisted::Unreadable("the list of saved MCP sign-ins cannot be read"))
+}
+
+/// Ends the sign-ins of `members` and shows the ending of each that ever had one.
+async fn end(
+    runtime: &McpOAuthRuntime,
+    members: &BTreeMap<GrantId, GrantKey>,
+) -> Result<Vec<Value>, NotEnded> {
+    let mut ended = Vec::new();
+    let mut left = BTreeSet::new();
+    for (id, written) in runtime.proxy.end(members.keys().copied().collect()).await {
+        match written {
+            Ok(grant) => ended.extend(grant.as_ref().and_then(ended_row)),
+            // Only the kind: a parse error may quote the file.
+            Err(error) => {
+                eprintln!(
+                    "lina-core: the file of the ended MCP sign-in {id} was not cleared: {}",
+                    error.kind()
+                );
+                left.insert(members[&id].agent.clone());
+            }
+        }
+    }
+    if left.is_empty() {
+        Ok(ended)
+    } else {
+        Err(NotEnded::NotCleared(left))
+    }
+}
+
+/// Takes the server `route` from one agent: its sign-ins, its place on the list and, for a connection made in chat, the
+/// registration.
+pub(crate) async fn remove(
+    runtime: &McpOAuthRuntime,
+    owner: &OwnerStore,
+    store: &Store,
+    agent: &str,
+    route: &str,
+) -> Result<Value, NotEnded> {
+    let own = |key: &GrantKey| key.agent == agent && key.route == route;
+    // Before the settings lock, which `McpOAuthProxy::end` must never wait under. The one after it tells what could not
+    // be cleared.
+    let first = members(runtime, own)?.into_keys().collect();
+    runtime.proxy.end(first).await;
+    let mut db = owner.client().await?;
+    let tx = lock_agent_settings(&mut db).await?;
+    let in_chat = registration::end(&tx, agent, route, None).await?.is_some();
+    let listed = agent::remove_mcp_server(&tx, agent, route, false).await?;
+    tx.commit().await.map_err(StoreError::from)?;
+    store.notify();
+    let removed = listed || in_chat;
+    let members = members(runtime, own)?;
+    if !removed && members.is_empty() {
+        return Err(NotEnded::Unknown);
+    }
+    // Again, for a sign-in that finished before the server was off the list. None can finish from here on.
+    let ended = end(runtime, &members).await?;
+    // A turn that is open got the command or the headers of a server without OAuth when it began.
+    let oauth = in_chat
+        || runtime
+            .store
+            .manual_file()
+            .is_ok_and(|file| file["mcpServers"][route]["auth"] == "oauth");
+    Ok(json!({"removed": removed, "until_turn_ends": listed && !oauth, "ended": ended}))
+}
+
+/// Ends the sign-in of every agent to one account of the server `route`, also one that has not finished.
+pub(crate) async fn disconnect(
+    runtime: &McpOAuthRuntime,
+    store: &Store,
+    route: &str,
+    account: &str,
+) -> Result<Value, NotEnded> {
+    let members = members(runtime, |key| key.route == route && key.account == account)?;
+    if members.is_empty()
+        && !connections(runtime, store)
+            .await?
+            .iter()
+            .any(|one| one.row["route"] == route && one.row["account"] == account)
+    {
+        return Err(NotEnded::Unknown);
+    }
+    Ok(json!({"ended": end(runtime, &members).await?}))
 }
 
 pub(crate) enum Installation {
@@ -228,7 +454,7 @@ impl Registration {
         client: crate::talk::input::Client,
     ) -> Result<Installation, &'static str> {
         let mut db = owner.client().await.map_err(|_| FAILED)?;
-        let tx = lock_agent_settings(&mut db).await?;
+        let tx = lock_agent_settings(&mut db).await.map_err(|_| FAILED)?;
         let proposed = json!(self);
         if !crate::goals::approved_mcp(&tx, approval, agent, &proposed)
             .await
@@ -287,7 +513,7 @@ impl McpOAuthRuntime {
             .client()
             .await
             .map_err(|_| FAILED)?;
-        let tx = lock_agent_settings(&mut db).await?;
+        let tx = lock_agent_settings(&mut db).await.map_err(|_| FAILED)?;
         let (words, at) = crate::talk::input::owner_instruction(&tx, &key.agent, turn, message)
             .await
             .map_err(|_| FAILED)?
@@ -296,7 +522,7 @@ impl McpOAuthRuntime {
             .await
             .map_err(|_| FAILED)?
             .ok_or(DENIED)?;
-        if !agent::remove_mcp_server(&tx, &key.agent, &key.route)
+        if !agent::remove_mcp_server(&tx, &key.agent, &key.route, true)
             .await
             .map_err(|_| FAILED)?
         {

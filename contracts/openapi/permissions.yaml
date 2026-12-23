@@ -42,6 +42,7 @@ paths:
   /oauth/grants/{grant_id}/revoke:
     post:
       operationId: oauthRevoke
+      description: 'Signs one agent out of one account in LINA and asks the provider for nothing. To end the access of every agent, use `POST /mcp/connections/disconnect` (lina#856).'
       parameters: [{name: grant_id, in: path, required: true, schema: {type: string, format: uuid}}]
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/OAuthRevoked'}}}}
@@ -79,8 +80,26 @@ paths:
   /mcp/connections:
     get:
       operationId: getMcpConnections
-      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server''s entry, is null. The account is the owner''s label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`.'
+      description: 'Each agent with each MCP server on its list (lina#856). Sign-in, tools seen and a read that worked are separate facts. A check made before the current sign-in, or with another version of the server''s entry, is null. The account is the owner''s label: a provider does not say which account was used. If `mcp.json` or a saved sign-in cannot be read, the answer is 500 `connections_unreadable`. `ended` names each sign-in that was ended, until its agent is signed in to that account again or 30 days have passed.'
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpConnectionsView'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/impact:
+    get:
+      operationId: getMcpImpact
+      description: 'What ending the access through a server would stop, one row for each connection that matches (lina#856). It changes nothing. LINA does not know which routines use a connection. Codes: missing_route (400), unknown_connection (404).'
+      parameters: [{name: route, in: query, required: true, schema: {type: string}}, {name: account, in: query, required: false, schema: {type: string}}, {name: agent, in: query, required: false, schema: {type: string}}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpImpactView'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/remove:
+    post:
+      operationId: removeMcpConnection
+      description: 'Takes a server from one agent, from an owner device: its sign-ins and its place on the agent''s list, and the registration of a connection made in chat (lina#856). Other agents, `mcp.json`, the consent at the provider and everything the agent already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat changes nothing. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but old tokens may still be on disk and could work after a restart: try again.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/McpRemove'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpRemoved'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+  /mcp/connections/disconnect:
+    post:
+      operationId: disconnectMcpAccount
+      description: 'Ends the sign-in of every agent to one account of a server, from an owner device, also a sign-in that has not finished (lina#856). The server stays on the agents'' lists, so a new sign-in connects again. The other accounts, `mcp.json`, the consent at the provider and everything the agents already received stay. The next request through the connection is refused. One that was already sent can still take effect at the server, and only its answer is dropped. A repeat also ends a sign-in begun since. Codes: unknown_connection (404); grant_not_cleared (500), when the access is closed but the old tokens of the agents it names may still be on disk and could work after a restart: try again.'
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/McpDisconnect'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpDisconnected'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
   /pairings:
     get:
       operationId: getPairings
@@ -202,7 +221,45 @@ components:
     PairRequest: {type: object, required: [code], properties: {code: {type: string}}}
     Paired: {type: object, additionalProperties: false, required: [token, id, name], properties: {token: {type: string}, id: {type: string, format: uuid}, name: {type: string}}}
     Pairing: {type: object, additionalProperties: false, required: [id, name, paired_at], properties: {id: {type: string, format: uuid}, name: {type: string}, paired_at: {type: integer}}}
-    McpConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpConnection'}}}}
+    McpConnectionsView: {type: object, additionalProperties: false, required: [connections, ended], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpConnection'}}, ended: {type: array, items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpEnded:
+      type: object
+      additionalProperties: false
+      required: [id, agent, route, account, registration_id, at, access_expires_at, remaining, only_provider]
+      properties:
+        id: {type: string, format: uuid, description: 'The same for all sign-ins that one act ended.'}
+        agent: {type: string}
+        route: {type: string}
+        account: {type: string}
+        registration_id: {type: string, format: uuid, nullable: true}
+        at: {type: integer}
+        access_expires_at: {type: integer, nullable: true, description: 'When the old access expires at the provider. Null when the provider gave no lifetime.'}
+        remaining: {type: array, description: 'What is left to do. at_provider: end the consent on the provider''s own page.', items: {type: string, enum: [at_provider]}}
+        only_provider: {type: array, description: 'What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent.', items: {type: string, enum: [consent, other_grants, sessions, exported]}}
+    McpImpactView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/McpImpact'}}}}
+    McpImpact:
+      type: object
+      additionalProperties: false
+      required: [agent, account, sign_in, tools, waiting_steps, shares_client_with, until_turn_ends]
+      properties:
+        agent: {type: string}
+        account: {type: string, nullable: true}
+        sign_in: {type: string, enum: [not_needed, needed, signed_in]}
+        tools: {$ref: '#/components/schemas/McpTools'}
+        waiting_steps: {type: array, description: 'The open to-dos of goal steps that wait for this connection. They go on waiting.', items: {type: string, format: uuid}}
+        shares_client_with: {type: array, description: 'Other sign-ins made as the same client of the same provider. If the provider takes back this access, it can end those too.', items: {type: object, additionalProperties: false, required: [agent, route, account], properties: {agent: {type: string}, route: {type: string}, account: {type: string}}}}
+        until_turn_ends: {type: boolean, description: 'The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends.'}
+    McpRemove: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}}}
+    McpRemoved:
+      type: object
+      additionalProperties: false
+      required: [removed, until_turn_ends, ended]
+      properties:
+        removed: {type: boolean, description: 'False when the server was not on the agent''s list any more.'}
+        until_turn_ends: {type: boolean, description: 'The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends.'}
+        ended: {type: array, items: {$ref: '#/components/schemas/McpEnded'}}
+    McpDisconnect: {type: object, additionalProperties: false, required: [route, account], properties: {route: {type: string}, account: {type: string}}}
+    McpDisconnected: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'One for each agent that was ever signed in to the account.', items: {$ref: '#/components/schemas/McpEnded'}}}}
     McpConnection:
       type: object
       additionalProperties: false
@@ -218,18 +275,19 @@ components:
         grant_id: {type: string, format: uuid, nullable: true}
         unusable: {type: string, nullable: true, enum: [not_defined, disabled, malformed, null]}
         sign_in: {type: string, enum: [not_needed, needed, signed_in]}
-        tools:
-          type: object
-          nullable: true
-          additionalProperties: false
-          required: [ok, at, items]
-          properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string, description: 'The server''s own name for the tool, such as `look`.'}, access: {type: string, enum: [runs, asks]}}}}}
+        tools: {$ref: '#/components/schemas/McpTools'}
         read:
           type: object
           nullable: true
           additionalProperties: false
           required: [ok, at, ok_at, tool]
           properties: {ok: {type: boolean}, at: {type: integer}, ok_at: {type: integer, nullable: true}, tool: {type: string, description: 'The name the agent calls the tool by, such as `mcp__fixture_look`. It is not the name in `tools`.'}}
+    McpTools:
+      type: object
+      nullable: true
+      additionalProperties: false
+      required: [ok, at, items]
+      properties: {ok: {type: boolean}, at: {type: integer}, items: {type: array, items: {type: object, additionalProperties: false, required: [name, access], properties: {name: {type: string, description: 'The server''s own name for the tool, such as `look`.'}, access: {type: string, enum: [runs, asks]}}}}}
     ConnectionsView: {type: object, additionalProperties: false, required: [connections], properties: {connections: {type: array, items: {$ref: '#/components/schemas/Connection'}}}}
     Connection: {type: object, additionalProperties: false, required: [name, vault, ok, at, error], properties: {name: {type: string}, vault: {type: string}, ok: {type: boolean}, at: {type: integer}, error: {type: string, nullable: true}}}
     PairingsView: {type: object, additionalProperties: false, required: [version, at, pairings], properties: {version: {type: integer}, at: {type: number}, pairings: {type: array, items: {$ref: '#/components/schemas/Pairing'}}}}

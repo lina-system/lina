@@ -10,6 +10,9 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::ending::Ended;
+use super::proxy::now_epoch_secs;
+
 /// Opaque, unique grant identifier assigned by core.
 pub type GrantId = Uuid;
 
@@ -66,6 +69,9 @@ pub struct GrantRecord {
     pub generation: u64,
     pub tokens: TokenPair,
     pub active: bool,
+    /// Set while the account's last sign-in is ended and no new one replaced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -221,6 +227,21 @@ impl GrantStore {
             .map(|e| e.grant_id))
     }
 
+    /// The IDs of all grants with such a key, also of an account whose first sign-in has not ended.
+    pub(crate) fn members(
+        &self,
+        such: impl Fn(&GrantKey) -> bool,
+    ) -> io::Result<BTreeMap<GrantId, GrantKey>> {
+        let _guard = self.index_lock.lock().expect("index lock");
+        let index = self.read_index_locked()?;
+        Ok(index
+            .entries
+            .into_iter()
+            .filter(|entry| such(&entry.key))
+            .map(|entry| (entry.grant_id, entry.key))
+            .collect())
+    }
+
     pub fn get_by_id(&self, grant_id: GrantId) -> io::Result<Option<GrantRecord>> {
         let path = self.grant_path(grant_id);
         match fs::read_to_string(&path) {
@@ -334,15 +355,29 @@ impl GrantStore {
                 expires_at: None,
             },
             active: false,
+            ended: None,
         }))
     }
 
     /// Marks a grant inactive on disk so it cannot be reused after restart. An account that is not signed in yet gets
     /// an inactive grant too, so a first sign-in that ends later finds that it was signed out.
     pub fn revoke(&self, grant_id: GrantId) -> io::Result<bool> {
+        Ok(self.end(grant_id, Uuid::new_v4())?.is_some())
+    }
+
+    /// [`Self::revoke`] as part of the ending `id`. Returns the grant as it is stored then. One that was not active
+    /// keeps the ending it has.
+    pub(super) fn end(&self, grant_id: GrantId, id: Uuid) -> io::Result<Option<GrantRecord>> {
         let Some(mut record) = self.known(grant_id)? else {
-            return Ok(false);
+            return Ok(None);
         };
+        if record.active {
+            record.ended = Some(Ended {
+                id,
+                at: now_epoch_secs(),
+                access_expires_at: record.tokens.expires_at,
+            });
+        }
         record.active = false;
         record.client_secret = None;
         record.generation = record.generation.saturating_add(1);
@@ -354,7 +389,7 @@ impl GrantStore {
         let payload = serde_json::to_vec_pretty(&record)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         self.atomic_write_0600(&self.grant_path(grant_id), &payload)?;
-        Ok(true)
+        Ok(Some(record))
     }
 
     fn grant_path(&self, grant_id: GrantId) -> PathBuf {
@@ -486,6 +521,7 @@ mod tests {
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         store.commit(&initial).unwrap();
 
@@ -540,6 +576,7 @@ mod tests {
                 expires_at: None,
             },
             active: true,
+            ended: None,
         };
         store.commit(&record).unwrap();
         let files = || {
@@ -613,6 +650,7 @@ mod tests {
                         expires_at: None,
                     },
                     active: true,
+                    ended: None,
                 })
                 .unwrap();
         }

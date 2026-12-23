@@ -137,6 +137,7 @@ async fn engine_routes_and_refresh_lifetime() {
                     expires_at: None,
                 },
                 active: true,
+                ended: None,
             })
             .unwrap();
     }
@@ -341,6 +342,7 @@ async fn relay_uses_only_current_owner_flows_and_never_reports_provider_secrets(
                 expires_at: None,
             },
             active: true,
+            ended: None,
         })
         .unwrap();
     let flow = start().await.unwrap();
@@ -438,6 +440,7 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
         sign_in: None,
         generation: 1,
         active: true,
+        ended: None,
         tokens: TokenPair {
             access_token: "initial-access".into(),
             refresh_token: Some("sample-refresh".into()),
@@ -525,6 +528,7 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
         sign_in: None,
         generation: 1,
         active: true,
+        ended: None,
         tokens: TokenPair {
             access_token: "initial-access".into(),
             refresh_token: None,
@@ -557,6 +561,8 @@ async fn disabling_or_removing_a_server_stops_its_open_route() {
     fs::remove_dir_all(home).unwrap();
 }
 
+#[path = "endings.rs"]
+mod endings;
 #[path = "renewal.rs"]
 mod renewal;
 #[path = "turns.rs"]

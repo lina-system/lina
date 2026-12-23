@@ -90,6 +90,19 @@ pub(crate) async fn read(
     end(tx, WAITING, &[&agent.as_str(), &named(route, account)]).await
 }
 
+/// The open waits of `agent`'s open goals for this connection.
+pub(crate) async fn waiting(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    route: &str,
+    account: Option<&str>,
+) -> Result<Vec<Uuid>, StoreError> {
+    let rows = tx
+        .query(WAITING, &[&agent.as_str(), &named(route, account)])
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 /// Ends the waits only the dropped `task` was held by, so none stays on the person's list for nothing.
 pub(super) async fn dropped(
     tx: &Transaction<'_>,

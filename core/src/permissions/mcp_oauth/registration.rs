@@ -259,12 +259,27 @@ pub(crate) async fn revoke(
     if !removal_order(words, key, url) {
         return Ok(None);
     }
+    end(tx, &key.agent, &key.route, Some((&key.account, url, at))).await
+}
+
+/// Ends the registration under which `agent` has the server `route`. With `named`, only one for that account and address
+/// that was saved by then.
+pub(crate) async fn end(
+    tx: &Transaction<'_>,
+    agent: &str,
+    route: &str,
+    named: Option<(&str, &str, std::time::SystemTime)>,
+) -> Result<Option<uuid::Uuid>, StoreError> {
+    let (account, url, at) = named.map_or((None, None, None), |(account, url, at)| {
+        (Some(account), Some(url), Some(at))
+    });
     Ok(tx
         .query_opt(
             "UPDATE permissions.mcp_registrations SET revoked_at=clock_timestamp()
-        WHERE agent_id=$1 AND route=$2 AND account=$3 AND url=$4 AND registered_at<=$5
-          AND revoked_at IS NULL RETURNING registration_id",
-            &[&key.agent, &key.route, &key.account, &url, &at],
+        WHERE agent_id=$1 AND route=$2 AND revoked_at IS NULL
+          AND ($3::text IS NULL OR (account=$3 AND url=$4 AND registered_at<=$5))
+        RETURNING registration_id",
+            &[&agent, &route, &account, &url, &at],
         )
         .await?
         .map(|row| row.get(0)))

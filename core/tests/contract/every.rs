@@ -620,12 +620,17 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
+    let account = json!({"route": "mail", "account": "default"});
+    let listed = json!({"agent": "beta", "route": "mail"});
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
         "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();
         "permissions" "POST /oauth/flows/{flow_id}/cancel" => to(&cancel), to(&cancel).other_device();
         "permissions" "POST /oauth/grants/{grant_id}/revoke" => to(&revoke), to(&revoke).other_device();
+        "permissions" "GET /mcp/connections/impact" => to("/mcp/connections/impact?route=mail"), to("/mcp/connections/impact?route=mail").other_device();
+        "permissions" "POST /mcp/connections/disconnect" => with("/mcp/connections/disconnect", account.clone()), with("/mcp/connections/disconnect", account).other_device();
+        "permissions" "POST /mcp/connections/remove" => with("/mcp/connections/remove", listed.clone()), with("/mcp/connections/remove", listed).other_device();
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);

@@ -1,4 +1,5 @@
 pub(crate) mod checks;
+pub(crate) mod ending;
 pub mod proxy;
 pub mod redact;
 pub(crate) mod registration;

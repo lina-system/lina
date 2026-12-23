@@ -383,6 +383,7 @@ async fn oauth_turn_sends_only_the_proxy_to_the_real_engine() {
             sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: ACCESS.into(),
                 refresh_token: Some(REFRESH.into()),

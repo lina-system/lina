@@ -100,6 +100,7 @@ impl Provider {
             sign_in: None,
             generation: 1,
             active: true,
+            ended: None,
             tokens: TokenPair {
                 access_token: "initial-value".into(),
                 refresh_token: Some("renewal-value".into()),

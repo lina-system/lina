@@ -803,6 +803,7 @@ impl OAuthRelay {
                 expires_at,
             },
             active: true,
+            ended: None,
         };
 
         if let Err(err) = self.proxy.publish(record, replaced).await {

@@ -368,17 +368,19 @@ pub(crate) async fn add_mcp_server(
         == 1)
 }
 
+/// Takes a server off the agent's list. With `alone`, only if no other agent lists it; otherwise only if this one does.
 pub(crate) async fn remove_mcp_server(
     tx: &Transaction<'_>,
     agent: &str,
     route: &str,
+    alone: bool,
 ) -> Result<bool, StoreError> {
     Ok(tx
         .execute(
             "UPDATE world.agents SET mcp_servers=array_remove(mcp_servers,$2)
-        WHERE agent_id=$1 AND NOT EXISTS
-        (SELECT FROM world.agents WHERE agent_id<>$1 AND $2=ANY(mcp_servers))",
-            &[&agent, &route],
+        WHERE agent_id=$1 AND CASE WHEN $3 THEN NOT EXISTS
+        (SELECT FROM world.agents WHERE agent_id<>$1 AND $2=ANY(mcp_servers)) ELSE $2=ANY(mcp_servers) END",
+            &[&agent, &route, &alone],
         )
         .await?
         == 1)

@@ -30,7 +30,7 @@ On an owner device, send the exact public HTTPS server URL as a separate word in
 
 Check the server, agent and account label on the card. LINA sends no explicit scope list at sign-in. The provider's default scopes are unknown. The supported scopes on the card describe what the server offers. Check what the provider asks you to grant before you sign in. Treat server claims, including any declared tool costs, as untrusted. Missing costs are unknown. Approval saves a registration in `permissions.mcp_registrations` and adds its name to that agent's list in the same transaction. Chat leaves `mcp.json` unchanged. A manual entry with the same name cannot replace a chat registration. Complete [remote sign-in](#remote-sign-in) for the account. You can then look up tools in the same conversation. Each call still follows the [approval rules](#discovery-and-calls).
 
-To remove that connection and revoke local access, send “Remove calendar at https://example.com/mcp for work” on an owner device in the agent's chat. For the default account, “Remove calendar” also works. Use the exact registered name. Chat removal only applies to a connection created in chat and used by one agent. Removal revokes the registration and removes its name from the list together. A new registration with the same name needs a new sign-in. The core clears any leftover credentials for revoked registrations before it serves requests after a restart.
+To remove that connection and revoke local access, send “Remove calendar at https://example.com/mcp for work” on an owner device in the agent's chat. For the default account, “Remove calendar” also works. Use the exact registered name. Chat removal only applies to a connection created in chat and used by one agent. Removal revokes the registration and removes its name from the list together. A new registration with the same name needs a new sign-in. To take any server from one agent, or to end one account for every agent, see [End access](#end-access). The core clears any leftover credentials for revoked registrations before it serves requests after a restart.
 
 ## Configure a connection
 
@@ -55,7 +55,7 @@ The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.met
 
 A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share a refresh that succeeds. A refresh that has started also finishes when the engine's request ends. If the provider cannot be reached, answers with a server error or sends a reply that decides nothing, the engine gets a JSON-RPC error, the sign-in stays and the next request tries again. The same holds if the server is switched off, if the core cannot read its entry, its registration or the stored grant, or if the trial write described below fails. A 400, a 401 or an OAuth error code such as `invalid_grant` is a refusal. If the provider refuses the refresh or sends a token that has already expired, the core fails to store tokens it has received, or authorization still fails, the engine gets a JSON-RPC error that asks for a new sign-in. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
 
-Sign-in and refresh of one account run one at a time. Each reads the stored grant again when its turn comes. A sign-in replaces a grant that was refreshed since the sign-in started. It fails if the account was signed out or signed in again since then, also when it is the account's first sign-in. Before each refresh the core writes and removes a trial file next to the grant. If that fails, the core sends nothing to the provider. Sign-out never waits for a sign-in or a refresh, only for a check that is being saved, and tokens that arrive after it are discarded. If a sign-out cannot be stored, the API answers with an error and the grant stops only until the core restarts. Sign out again.
+Sign-in and refresh of one account run one at a time. Each reads the stored grant again when its turn comes. A sign-in replaces a grant that was refreshed since the sign-in started. It fails if the account was signed out or signed in again since then, also when it is the account's first sign-in. Before each refresh the core writes and removes a trial file next to the grant. If that fails, the core sends nothing to the provider. Sign-out never waits for a sign-in or a refresh, only for a check that is being saved, and tokens that arrive after it are discarded. If a sign-out cannot be stored, the API answers with an error and the grant stops only until the core restarts. Sign out again. [End access](#end-access) names the ways to end a sign-in.
 
 ## Remote sign-in
 
@@ -89,6 +89,29 @@ A connection made in chat belongs to one agent. To use one account from several 
 `permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in, or before the server's entry in `mcp.json` changed, is `null`. The table keeps a hash of the entry, not the entry. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used. The built-in web search entries that no turn connects to are left out. If `mcp.json` or a saved sign-in cannot be read, the answer is an error, not a list without them.
 
 After a provider refuses a refresh, `sign_in` is `needed`. It is also `needed` after a refresh that brought an expired token or tokens the core could not store, and after a sign-out that could not be stored. None of this is saved. After a core restart, the row says `signed_in` and shows that sign-in's last checks until the next request. A provider that refused before refuses that one again.
+
+### End access
+
+There are separate acts, so that ending one thing never hides that another is still open (lina#856). All of them need an owner device. An agent can start none of them.
+
+| Act | It ends | It leaves |
+|---|---|---|
+| Remove one agent: `POST /mcp/connections/remove` | this agent's sign-ins to the server and its place on the agent's list; for a connection made in chat also its registration | other agents, `mcp.json` |
+| Disconnect an account: `POST /mcp/connections/disconnect` | the sign-in of every agent to one account of the server, also one that has not finished | the agents' lists, the other accounts, `mcp.json`; a new sign-in connects again |
+| End the consent on the provider's own page | what the provider still allows | what LINA stores |
+| Ask the agent to forget what it received, in chat | the items you name | everything else |
+
+`GET /mcp/connections/impact?route=<server>` shows first what would stop: the agents, their tools, the goal steps that wait for the connection, and other sign-ins made as the same client of the same provider. It changes nothing. LINA does not know which routines use a connection.
+
+The first two acts take effect at once. The next request through the connection is refused, and an answer that is still on its way is dropped. Some things do not stop at once:
+
+- A request that was already sent can still take effect at the server.
+- A server without an OAuth sign-in stays available to a turn that is open until that turn ends. The answer then says `until_turn_ends: true`.
+- Text the agent already received stays in the conversation, and nothing it saved is deleted.
+
+You can repeat both acts. A repeated disconnection also ends a sign-in that was begun since. If the core cannot clear the file of a sign-in, it answers `grant_not_cleared` and names the agents. Their access is closed, but the old tokens may still be on disk and could work after a restart, so try again. The files of the other agents are cleared all the same.
+
+`ended` in `GET /mcp/connections` names each ended sign-in, until that agent is signed in to that account again or 30 days have passed. `remaining` says what is left to do. `only_provider` lists what only the provider can show or end, because LINA did not look at it: the consent, access of other agents, cores and apps, sessions that were opened before, and data that was already copied or sent.
 
 ### Goal steps that wait for a connection
 

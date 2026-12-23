@@ -7,6 +7,7 @@ use axum::middleware::map_response;
 use axum::response::{Html, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -17,7 +18,7 @@ use crate::permissions::mcp_oauth::relay::{
     CompleteFlowRequest, CompleteFlowResponse, RedirectMode, RelayError, SERVER_CALLBACK, SIGN_IN,
     StartFlowRequest, StartFlowResponse,
 };
-use crate::services::mcp::{Installation, Unlisted};
+use crate::services::mcp::{self, Installation, NotEnded, Unlisted};
 
 const DONE: &str = "/oauth/done";
 const SIGNED_IN: &str = "<!doctype html><html lang=\"ko\"><meta charset=\"utf-8\">\
@@ -100,9 +101,29 @@ async fn finish(
         .map_err(relay_err)
 }
 
+/// Runs an ending on a task of its own, so a page that is closed meanwhile does not leave a route closed and its tokens
+/// on disk.
+async fn end(work: impl Future<Output = Result<Value, NotEnded>> + Send + 'static) -> JsonRes {
+    tokio::spawn(work)
+        .await
+        .map_err(|error| {
+            eprintln!("lina-core: ending MCP access failed: {error}");
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "access_not_ended",
+                "Ending the access did not finish. Try again.",
+            )
+        })?
+        .map(Json)
+        .map_err(not_ended)
+}
+
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/mcp/connections", get(connections))
+        .route("/mcp/connections/impact", get(impact))
+        .route("/mcp/connections/remove", post(remove))
+        .route("/mcp/connections/disconnect", post(disconnect))
         .route("/oauth/flows", post(start_flow))
         .route("/oauth/flows/{flow_id}", get(flow_status))
         .route("/oauth/flows/{flow_id}/complete", post(complete_flow))
@@ -118,18 +139,109 @@ fn runtime(app: &App) -> Result<&Arc<crate::permissions::mcp_oauth::McpOAuthRunt
 }
 
 async fn connections(State(app): AppState) -> JsonRes {
-    let listed = crate::services::mcp::connections(runtime(&app)?, &app.services.store)
+    let rt = runtime(&app)?;
+    let listed = mcp::connections(rt, &app.services.store)
         .await
-        .map_err(|why| match why {
-            Unlisted::Store(error) => Refusal::store(error),
-            Unlisted::Unreadable(what) => Refusal::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "connections_unreadable",
-                what,
-            ),
-        })?;
+        .map_err(unlisted)?;
+    let ended = mcp::ended(rt, &listed).map_err(unlisted)?;
     let rows: Vec<Value> = listed.into_iter().map(|one| one.row).collect();
+    Ok(Json(json!({"connections": rows, "ended": ended})))
+}
+
+fn unlisted(why: Unlisted) -> Refusal {
+    match why {
+        Unlisted::Store(error) => Refusal::store(error),
+        Unlisted::Unreadable(what) => Refusal::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "connections_unreadable",
+            what,
+        ),
+    }
+}
+
+fn not_ended(why: NotEnded) -> Refusal {
+    match why {
+        NotEnded::Unknown => {
+            Refusal::not_found("unknown_connection", "There is no such connection.")
+        }
+        NotEnded::Unlisted(why) => unlisted(why),
+        NotEnded::NotCleared(agents) => {
+            let agents: Vec<String> = agents.into_iter().collect();
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "grant_not_cleared",
+                format!(
+                    "Access is closed, but the old tokens of these agents may still be on disk and could work after a \
+                     restart: {}. Try again.",
+                    agents.join(", ")
+                ),
+            )
+        }
+    }
+}
+
+async fn impact(State(app): AppState, _device: Device, uri: Uri) -> JsonRes {
+    let route = super::query(&uri, "route")
+        .ok_or_else(|| Refusal::bad_request("missing_route", "Name the server in `route`."))?;
+    let (account, agent) = (super::query(&uri, "account"), super::query(&uri, "agent"));
+    let rows = mcp::impact(
+        runtime(&app)?,
+        &app.services.store,
+        &route,
+        account.as_deref(),
+        agent.as_deref(),
+    )
+    .await
+    .map_err(not_ended)?;
     Ok(Json(json!({"connections": rows})))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Removal {
+    agent: String,
+    route: String,
+}
+
+async fn remove(
+    State(app): AppState,
+    _device: Device,
+    body: Result<Json<Removal>, JsonRejection>,
+) -> JsonRes {
+    let Json(Removal { agent, route }) = body.map_err(|_| bad_ending())?;
+    let rt = Arc::clone(runtime(&app)?);
+    end(async move {
+        mcp::remove(
+            &rt,
+            &app.owner_store,
+            &app.services.store,
+            &agent,
+            &route,
+        )
+        .await
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Disconnection {
+    route: String,
+    account: String,
+}
+
+async fn disconnect(
+    State(app): AppState,
+    _device: Device,
+    body: Result<Json<Disconnection>, JsonRejection>,
+) -> JsonRes {
+    let Json(Disconnection { route, account }) = body.map_err(|_| bad_ending())?;
+    let rt = Arc::clone(runtime(&app)?);
+    end(async move { mcp::disconnect(&rt, &app.services.store, &route, &account).await }).await
+}
+
+fn bad_ending() -> Refusal {
+    Refusal::bad_request("invalid_connection_request", "Invalid connection request.")
 }
 
 fn relay_err(err: RelayError) -> Refusal {

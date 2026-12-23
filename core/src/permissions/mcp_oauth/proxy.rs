@@ -3,7 +3,7 @@
 //! upstream OAuth token, shares a refresh before expiry or on `401` per grant generation,
 //! never returns `401` to the engine, and stops routes immediately on disable or sign-out.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::io;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
@@ -94,6 +94,22 @@ struct GrantLiveState {
 }
 
 impl GrantLiveState {
+    /// Closes the route at once. A sign-in or refresh that is still running finds a later generation than `stored`, the
+    /// one of the grant's file, and publishes nothing.
+    fn close(&mut self, stored: u64) {
+        self.active = false;
+        self.record.active = false;
+        self.record.client_secret = None;
+        self.record.generation = self.record.generation.max(stored).saturating_add(1);
+        self.signed_in = self.record.generation;
+        self.record.tokens = TokenPair {
+            access_token: String::new(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        self.bearers.clear();
+    }
+
     /// Hides the secrets of `record` from every open session.
     fn mask(&self, record: &GrantRecord) {
         for masks in self.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
@@ -358,36 +374,66 @@ impl McpOAuthProxy {
     /// Immediately invalidates a grant in memory and revokes it on disk.
     /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
     pub async fn revoke_grant(&self, grant_id: GrantId) -> io::Result<bool> {
+        let mut ended = self.end(BTreeSet::from([grant_id])).await;
+        let (_, written) = ended.pop().expect("one member has one result");
+        Ok(written?.is_some())
+    }
+
+    /// Ends the sign-ins of all `members` and returns what is stored of each, None for an unknown one. Every route
+    /// closes before the first file is written, and a file that cannot be written keeps none of the others from it.
+    ///
+    /// The locks of the members are taken in the order of their IDs, so two endings never wait for each other, and are
+    /// all held until the last file is written, so no sign-in comes in between. Whoever holds the events lock must not
+    /// call this: a read that is being saved takes that lock while it holds its grant's.
+    pub(crate) async fn end(
+        &self,
+        members: BTreeSet<GrantId>,
+    ) -> Vec<(GrantId, io::Result<Option<GrantRecord>>)> {
+        let mut closed = Vec::new();
+        let mut held = Vec::new();
+        let mut id = None;
+        for grant_id in members {
+            let coord = match self.live_or_known(grant_id) {
+                Ok(coord) => coord,
+                Err(error) => {
+                    closed.push((grant_id, Err(error)));
+                    continue;
+                }
+            };
+            if let Some(coord) = coord {
+                let mut state = Arc::clone(&coord.pub_lock).lock_owned().await;
+                // The file may be ahead of memory. If it cannot be read, memory alone counts.
+                let stored = self.store.get_by_id(grant_id).ok().flatten();
+                state.close(stored.as_ref().map_or(0, |r| r.generation));
+                // A repeat after a crash joins the ending that was cut short.
+                id = id.or(stored.and_then(|r| r.ended).map(|ended| ended.id));
+                held.push(state);
+            }
+            closed.push((grant_id, Ok(())));
+        }
+        let id = id.unwrap_or_else(Uuid::new_v4);
+        let mut results = Vec::new();
+        for (grant_id, closed) in closed {
+            let written = closed.and_then(|()| self.store.end(grant_id, id));
+            results.push((grant_id, written));
+        }
+        results
+    }
+
+    /// The live state of a grant, made from its file or its place in the index if it has none yet. A live grant is found
+    /// even if its file cannot be read.
+    fn live_or_known(&self, grant_id: GrantId) -> io::Result<Option<Arc<GrantCoordinator>>> {
         let live = self
             .grants
             .lock()
             .expect("grants lock")
             .get(&grant_id)
             .cloned();
-        // A live grant is closed even if its file cannot be read.
-        let coord = match live {
-            Some(coord) => coord,
-            None => match self.store.known(grant_id)? {
-                Some(known) => self.coordinator_for(&known),
-                None => return Ok(false),
-            },
-        };
-        let mut state = coord.pub_lock.lock().await;
-        state.active = false;
-        state.record.active = false;
-        state.record.client_secret = None;
-        // The file may be ahead of memory. If it cannot be read, memory alone counts.
-        let stored = self.store.get_by_id(grant_id).ok().flatten();
-        let stored = stored.map_or(0, |r| r.generation);
-        state.record.generation = state.record.generation.max(stored).saturating_add(1);
-        state.signed_in = state.record.generation;
-        state.record.tokens = TokenPair {
-            access_token: String::new(),
-            refresh_token: None,
-            expires_at: None,
-        };
-        state.bearers.clear();
-        self.store.revoke(grant_id)
+        if live.is_some() {
+            return Ok(live);
+        }
+        let known = self.store.known(grant_id)?;
+        Ok(known.map(|known| self.coordinator_for(&known)))
     }
 
     /// Whether nothing ended this sign-in since the core started. A refusal is not saved, so after a restart the
@@ -969,7 +1015,7 @@ fn is_proxy_managed_header(name: &HeaderName) -> bool {
     )
 }
 
-fn now_epoch_secs() -> i64 {
+pub(crate) fn now_epoch_secs() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))

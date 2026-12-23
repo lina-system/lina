@@ -1,7 +1,9 @@
 use crate::{
-    api_req, db_init,
+    api_json, api_req, db_init,
     magpie::Magpie,
+    open_goal, open_todo, owner,
     server::{Core, KEY, OTHER_ADDRESS, OWNER_ADDRESS, TOKEN, owner_args},
+    shared,
     support::Database,
     tmp_dir,
 };
@@ -12,7 +14,7 @@ use std::fs;
 use std::path::Path;
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU16, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 use tokio::{
@@ -811,4 +813,418 @@ async fn the_browser_callback_refuses_an_expired_flow() {
     let late = browser(&origin, &target, OWNER_ADDRESS).await;
     assert_eq!(refusal(late).await, (410, "flow_expired".into()));
     assert!(provider.exchanged().is_empty());
+}
+
+/// `alpha` and `beta`, each with `servers` on its list.
+fn two_agents(name: &str, servers: &str) -> (Database, std::path::PathBuf) {
+    let db = db_init(name, &["alpha", "beta"]);
+    for agent in ["alpha", "beta"] {
+        db.lina_core(&["agent", "set", agent, "--mcp-servers", servers]);
+    }
+    (db, tmp_dir(name))
+}
+
+/// Changes the servers in `mcp.json`.
+fn change_servers(home: &Path, change: impl FnOnce(&mut Value)) {
+    let path = home.join("mcp.json");
+    let mut file: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(&mut file["mcpServers"]);
+    fs::write(path, file.to_string()).unwrap();
+}
+
+async fn owner_post(core: &Core, path: &str, body: Value) -> (u16, Value) {
+    api_json(core, Method::POST, path, Some(OWNER_ADDRESS), Some(&body)).await
+}
+
+async fn owner_get(core: &Core, path: &str) -> (u16, Value) {
+    api_json(core, Method::GET, path, Some(OWNER_ADDRESS), None).await
+}
+
+async fn begin(core: &Core, agent: &str, route: &str, account: &str) -> Value {
+    let key = json!({"agent":agent, "route":route, "account":account});
+    let (status, flow) = owner_post(core, "/oauth/flows", key).await;
+    assert_eq!(status, 200, "{flow}");
+    flow
+}
+
+async fn finish(core: &Core, flow: &Value) -> (u16, Value) {
+    let path = format!(
+        "/oauth/flows/{}/complete",
+        flow["flow_id"].as_str().unwrap()
+    );
+    let query = format!("state={}&code=sample-code", flow["state"].as_str().unwrap());
+    owner_post(core, &path, json!({"query":query})).await
+}
+
+async fn sign_in(core: &Core, agent: &str, route: &str, account: &str) {
+    let flow = begin(core, agent, route, account).await;
+    let (status, done) = finish(core, &flow).await;
+    assert_eq!(status, 200, "{done}");
+}
+
+async fn listing(core: &Core) -> Value {
+    let (status, view) = owner_get(core, "/mcp/connections").await;
+    assert_eq!(status, 200, "{view}");
+    view
+}
+
+/// Whether `agent` is signed in to `route`; null when the server is not on its list.
+fn signed_in(view: &Value, agent: &str, route: &str) -> Value {
+    let rows = view["connections"].as_array().unwrap();
+    rows.iter()
+        .find(|row| row["agent"] == agent && row["route"] == route)
+        .map_or(Value::Null, |row| row["sign_in"].clone())
+}
+
+fn agents_of(ended: &Value) -> Vec<&str> {
+    let mut agents: Vec<_> = ended
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|one| one["agent"].as_str().unwrap())
+        .collect();
+    agents.sort_unstable();
+    agents
+}
+
+const DISCONNECT: &str = "/mcp/connections/disconnect";
+const REMOVE: &str = "/mcp/connections/remove";
+
+#[tokio::test]
+async fn a_disconnection_ends_every_agent_of_one_account_and_leaves_the_other_account() {
+    let (db, dir) = two_agents("mcp_disconnect", "mail,own");
+    let _provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    sign_in(&core, "alpha", "mail", "default").await;
+    sign_in(&core, "beta", "mail", "default").await;
+    sign_in(&core, "alpha", "own", "default").await;
+    change_servers(&dir, |servers| servers["mail"]["account"] = json!("work"));
+    sign_in(&core, "alpha", "mail", "work").await;
+
+    let unknown = json!({"route":"mail", "account":"wrok"});
+    let (status, refused) = owner_post(&core, DISCONNECT, unknown).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (404, &json!("unknown_connection"))
+    );
+
+    let old = json!({"route":"mail", "account":"default"});
+    let (status, done) = owner_post(&core, DISCONNECT, old).await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(agents_of(&done["ended"]), ["alpha", "beta"]);
+    for one in done["ended"].as_array().unwrap() {
+        assert_eq!(one["id"], done["ended"][0]["id"]);
+        assert_eq!(one["account"], "default");
+    }
+    let view = listing(&core).await;
+    assert_eq!(signed_in(&view, "alpha", "mail"), "signed_in");
+    assert_eq!(signed_in(&view, "alpha", "own"), "signed_in");
+    assert_eq!(agents_of(&view["ended"]), ["alpha", "beta"]);
+}
+
+#[tokio::test]
+async fn a_repeated_disconnection_ends_a_sign_in_begun_since() {
+    let (db, dir) = signing_in("mcp_disconnect_again");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    sign_in(&core, "alpha", "mail", "default").await;
+    let account = json!({"route":"mail", "account":"default"});
+    let first = owner_post(&core, DISCONNECT, account.clone()).await;
+    assert_eq!(first.0, 200, "{first:?}");
+    assert_eq!(agents_of(&first.1["ended"]), ["alpha"]);
+
+    let begun = begin(&core, "alpha", "mail", "default").await;
+    assert_eq!(owner_post(&core, DISCONNECT, account).await, first);
+    let (status, refused) = finish(&core, &begun).await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (409, &json!("account_conflict"))
+    );
+    assert_eq!(provider.exchanged().len(), 1);
+
+    sign_in(&core, "alpha", "mail", "default").await;
+    let view = listing(&core).await;
+    assert_eq!(signed_in(&view, "alpha", "mail"), "signed_in");
+    assert_eq!(view["ended"], json!([]));
+}
+
+#[tokio::test]
+async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_nothing() {
+    let (db, dir) = two_agents("mcp_remove", "mail,notes");
+    db.lina_core(&["agent", "set", "alpha", "--mcp-servers", "mail,notes,chat"]);
+    let _provider = Provider::start(&dir).await;
+    change_servers(&dir, |servers| servers["notes"] = json!({"command":"true"}));
+    let store = crate::store(&db, 2).await;
+    let card = open_todo(&store, "alpha", crate::new_todo(None, None, "Connect chat"))
+        .await
+        .unwrap()
+        .0;
+    let owner = owner(&db).await;
+    owner
+        .execute(
+            "INSERT INTO permissions.mcp_registrations (registration_id, agent_id, route, url, account, oauth)
+             VALUES ($1, 'alpha', 'chat', 'https://example.org/mcp', 'default', '{}')",
+            &[&card],
+        )
+        .await
+        .unwrap();
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    sign_in(&core, "alpha", "mail", "default").await;
+    sign_in(&core, "beta", "mail", "default").await;
+    let remove = |route: &str| owner_post(&core, REMOVE, json!({"agent":"alpha", "route":route}));
+
+    let (status, done) = remove("mail").await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        (&done["removed"], &done["until_turn_ends"]),
+        (&json!(true), &json!(false))
+    );
+    assert_eq!(agents_of(&done["ended"]), ["alpha"]);
+    let after = listing(&core).await;
+    assert_eq!(signed_in(&after, "alpha", "mail"), Value::Null);
+    assert_eq!(signed_in(&after, "beta", "mail"), "signed_in");
+
+    let (status, again) = remove("mail").await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(again["removed"], false);
+    assert_eq!(again["ended"], done["ended"]);
+    assert_eq!(listing(&core).await, after);
+
+    // A turn that is open keeps a server that needs no sign-in, and the answer says so.
+    let (status, done) = remove("notes").await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({"removed":true, "until_turn_ends":true, "ended":[]})
+    );
+    assert_eq!(
+        signed_in(&listing(&core).await, "beta", "notes"),
+        "not_needed"
+    );
+    let (status, refused) = remove("notes").await;
+    assert_eq!(
+        (status, &refused["error"]["code"]),
+        (404, &json!("unknown_connection"))
+    );
+
+    // A connection made in chat belongs to one agent, so its registration ends too.
+    let (status, done) = remove("chat").await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(
+        done,
+        json!({"removed":true, "until_turn_ends":false, "ended":[]})
+    );
+    let revoked: bool = owner
+        .query_one(
+            "SELECT revoked_at IS NOT NULL FROM permissions.mcp_registrations WHERE registration_id = $1",
+            &[&card],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(revoked);
+}
+
+/// Stands between the core and its owner connections to the database. Once `armed`, it holds back the next settings
+/// lock the core asks for, tells `reached` and waits for `release`.
+#[derive(Clone, Default)]
+struct Gate {
+    armed: Arc<AtomicBool>,
+    reached: Arc<Notify>,
+    release: Arc<Notify>,
+}
+
+impl Gate {
+    /// Returns the connection string that goes through the gate.
+    async fn start(&self, dsn: &str) -> String {
+        let port = dsn.parse::<tokio_postgres::Config>().unwrap().get_ports()[0];
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let own = listener.local_addr().unwrap().port();
+        let gate = self.clone();
+        tokio::spawn(async move {
+            while let Ok((core, _)) = listener.accept().await {
+                let database = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                let gate = gate.clone();
+                tokio::spawn(async move { gate.pass(core, database).await });
+            }
+        });
+        dsn.replace(&format!("port={port}"), &format!("port={own}"))
+    }
+
+    async fn pass(&self, core: TcpStream, database: TcpStream) -> std::io::Result<()> {
+        let (mut from_core, mut to_core) = core.into_split();
+        let (mut from_database, mut to_database) = database.into_split();
+        tokio::spawn(async move { tokio::io::copy(&mut from_database, &mut to_core).await });
+        let lock = b"'public.events'";
+        let mut bytes = vec![0; 64 * 1024];
+        loop {
+            let read = from_core.read(&mut bytes).await?;
+            if read == 0 {
+                return Ok(());
+            }
+            let asks = bytes[..read].windows(lock.len()).any(|part| part == lock);
+            if asks && self.armed.swap(false, Ordering::SeqCst) {
+                self.reached.notify_one();
+                self.release.notified().await;
+            }
+            to_database.write_all(&bytes[..read]).await?;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_sign_in_that_finishes_during_a_removal_is_ended_too() {
+    let (db, dir) = signing_in("mcp_remove_during");
+    let _provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let gate = Gate::default();
+    let dsn = gate.start(&db.owner_dsn()).await;
+    let args = owner_args(&dir);
+    let core = Core::launch(
+        &db,
+        &magpie,
+        &[
+            ("LINA_HOME", dir.to_str().unwrap()),
+            ("LINA_STORE_OWNER_DSN", &dsn),
+        ],
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    sign_in(&core, "alpha", "mail", "default").await;
+    gate.armed.store(true, Ordering::SeqCst);
+    let removal = owner_post(&core, REMOVE, json!({"agent":"alpha", "route":"mail"}));
+    let meanwhile = async {
+        timeout(WAIT, gate.reached.notified())
+            .await
+            .expect("the removal asks for the settings lock");
+        let view = listing(&core).await;
+        assert_eq!(signed_in(&view, "alpha", "mail"), "needed");
+        let flow = begin(&core, "alpha", "mail", "default").await;
+        assert_eq!(finish(&core, &flow).await.0, 200);
+        gate.release.notify_one();
+        flow
+    };
+    let ((status, done), flow) = tokio::join!(removal, meanwhile);
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["removed"], true);
+    let file = format!(
+        "mcp-tokens/grants/{}.json",
+        flow["grant_id"].as_str().unwrap()
+    );
+    let grant: Value = serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap();
+    assert_eq!(grant["active"], false);
+    assert_eq!(grant["tokens"], json!({"access_token":""}));
+}
+
+/// The bytes of every file below `folder`.
+fn all_files(folder: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(all_files(&path));
+        } else {
+            files.push((path.clone(), fs::read(path).unwrap()));
+        }
+    }
+    files.sort();
+    files
+}
+
+#[tokio::test]
+async fn no_token_is_left_in_files_answers_or_logs_after_a_disconnection() {
+    let (db, dir) = signing_in("mcp_no_token");
+    let _provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let mut core = public_core(&db, &magpie, &dir);
+    sign_in(&core, "alpha", "mail", "default").await;
+    let account = json!({"route":"mail", "account":"default"});
+    let answers = [
+        owner_get(&core, "/mcp/connections/impact?route=mail").await,
+        owner_post(&core, DISCONNECT, account).await,
+        owner_get(&core, "/mcp/connections").await,
+        owner_post(&core, REMOVE, json!({"agent":"alpha", "route":"mail"})).await,
+        owner_get(&core, "/agents/alpha/talk").await,
+    ];
+    for (status, answer) in &answers {
+        assert_eq!(*status, 200, "{answer}");
+    }
+    let files = all_files(&dir.join("mcp-tokens"));
+    assert_eq!(files.len(), 2, "the index and one grant");
+    let files: Vec<_> = files
+        .iter()
+        .map(|(_, bytes)| String::from_utf8_lossy(bytes))
+        .collect();
+    let left = format!("{answers:?} {files:?} {:?}", core.stop_reading());
+    for secret in ["sample-code", "sample-access", "sample-refresh"] {
+        assert!(!left.contains(secret), "{secret}");
+    }
+}
+
+#[tokio::test]
+async fn the_impact_changes_nothing_and_names_agents_steps_and_shared_clients() {
+    let (db, dir) = two_agents("mcp_impact", "mail,twin");
+    let _provider = Provider::start(&dir).await;
+    // Another server of the same provider, used as the client the core registers for `mail`.
+    change_servers(&dir, |servers| {
+        servers["twin"] = servers["own"].clone();
+        servers["twin"]["oauth"]["client_id"] = json!("mail");
+    });
+    let store = crate::store(&db, 2).await;
+    let mut waits = Vec::new();
+    for agent in ["alpha", "beta"] {
+        let goal = open_goal(&store, agent, "Order chairs", None).await;
+        let agent = lina_core::store::AgentId::new(agent);
+        let wait = shared(&store, async |tx| {
+            let account = Some("default");
+            lina_core::goals::connection::wait(tx, goal, &agent, "mail", account, None).await
+        })
+        .await;
+        waits.push(wait.unwrap().0);
+    }
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    sign_in(&core, "alpha", "mail", "default").await;
+    sign_in(&core, "beta", "twin", "default").await;
+    let before = (listing(&core).await, all_files(&dir.join("mcp-tokens")));
+
+    let (status, view) = owner_get(&core, "/mcp/connections/impact?route=mail").await;
+    assert_eq!(status, 200, "{view}");
+    let expected = [
+        (
+            "alpha",
+            "signed_in",
+            json!([{"agent":"beta", "route":"twin", "account":"default"}]),
+        ),
+        ("beta", "needed", json!([])),
+    ];
+    let rows: Vec<Value> = expected
+        .into_iter()
+        .zip(&waits)
+        .map(|((agent, sign_in, shares), wait)| {
+            json!({"agent":agent, "account":"default", "sign_in":sign_in, "tools":null,
+                "waiting_steps":[wait], "shares_client_with":shares, "until_turn_ends":false})
+        })
+        .collect();
+    assert_eq!(view["connections"], json!(rows));
+    let one = "/mcp/connections/impact?route=mail&account=default&agent=beta";
+    assert_eq!(
+        owner_get(&core, one).await.1["connections"],
+        json!([rows[1]])
+    );
+    for (query, expected) in [
+        ("?route=mail&account=other", (404, "unknown_connection")),
+        ("?route=mail&agent=nobody", (404, "unknown_connection")),
+        ("?account=default", (400, "missing_route")),
+    ] {
+        let (status, refused) = owner_get(&core, &format!("/mcp/connections/impact{query}")).await;
+        assert_eq!(
+            (status, &refused["error"]["code"]),
+            (expected.0, &json!(expected.1))
+        );
+    }
+    let after = (listing(&core).await, all_files(&dir.join("mcp-tokens")));
+    assert!(before == after);
 }
