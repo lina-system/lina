@@ -75,6 +75,18 @@ describe("nodes screen", () => {
     fireEvent.click(view.getAllByTestId("node-row")[1].querySelector("a")!);
     expect(window.location.hash).toBe("#/settings/device/%EC%86%94%EB%B0%A9%EC%9A%B8");
   });
+
+  test.each([
+    ["a missing", undefined, true],
+    ["a zero", 0, true],
+    ["a measured", 65536, false],
+  ])("%s disk space decides whether the node row warns about the disk", async (_, disk, warns) => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    source.scene.devices.nodes[0].live!.disk_mib = disk;
+    const view = await openApp("#/nodes", { source });
+    const capacity = await view.findByTestId("node-capacity");
+    expect(capacity.textContent!.startsWith(warns ? W.nodeDisk : W.nodePressure.ok)).toBe(true);
+  });
 });
 
 describe("join a node", () => {

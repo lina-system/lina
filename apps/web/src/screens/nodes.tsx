@@ -80,7 +80,7 @@ function NodeRow({ name, load, assigned = "", state, alert = false, live }: { na
         <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
       </Link>
       {live && <div class="sub node-capacity" data-testid="node-capacity">{[
-        live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure],
+        !live.disk_mib ? W.nodeDisk : W.nodePressure[live.pressure],
         W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))),
         W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length),
       ].join(SEP)}</div>}
