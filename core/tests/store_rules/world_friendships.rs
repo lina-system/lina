@@ -9,6 +9,7 @@ use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::platform::outgoing::dispatch;
 use lina_core::store::{AgentId, OwnerStore, Store, StoreError};
 use lina_core::talk;
+use lina_core::world::bonds::{self, AffectionStep, BondEventInput, MoodName, OWNER_PERSON_ID};
 use lina_core::world::context::{self, FictionOrigin, RequestKind};
 use lina_core::world::events::{
     self, EventCorrection, EventKind, NewEvent, PrivateExchangeOutcome, TrustGrade,
@@ -683,6 +684,44 @@ async fn retelling_counts_once_stays_distinct_from_direct_and_withdraws_atomical
             )),
             "missing post-read provenance in {req:?}:\n{rendered}"
         );
+    }
+
+    // The three accounts side by side: gamma sees a repeated account and its own meeting apart, alpha keeps the
+    // original to itself, and only what the person did to alpha moves a bond.
+    let social = context::render_slot(&gamma_snap, "gamma", RequestKind::EligibleSocial, |_| true);
+    assert!(
+        !social
+            .unwrap()
+            .contains("Directly witnessed the map preference.")
+    );
+    let at = DateTime::parse_from_rfc3339("2026-12-02T10:00:00Z")
+        .unwrap()
+        .to_utc();
+    let thanks =
+        BondEventInput::deriver_reading(bonds::EventKind::Thanks, "maps", at.date_naive(), at);
+    app_store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            bonds::apply(tx, &thanks).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    for (name, mood) in [
+        ("alpha", Some(MoodName::Glad)),
+        ("beta", None),
+        ("gamma", None),
+    ] {
+        let id = AgentId::new(name);
+        let bond = app_store
+            .scoped(&id, async |tx| {
+                bonds::read(tx, &id, OWNER_PERSON_ID, at).await
+            })
+            .await
+            .unwrap();
+        check! {
+            bond.affection => AffectionStep::Steady;
+            bond.mood.map(|held| held.name) => mood;
+        }
     }
 
     // Withdrawing E1 atomically scrubs gamma's relayed entries (recomputing from E2 alone) and
