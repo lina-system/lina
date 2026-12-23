@@ -4,10 +4,47 @@
 
 Secrets are managed solely by the `permissions` domain (`core/src/permissions/{secrets,redact}.rs`, [ARCHITECTURE.md](../ARCHITECTURE.md#authority-and-recovery)). Startup requires `--secrets <vault>` and `LINA_SECRETS_TOKEN` (under `test-tools`, `LINA_CORE_STAND_IN` selects `StandIn`). When unconfigured, secrets operations refuse cleanly.
 
+## Trust boundary
+
+LINA's vault is for agents. A person's own passwords stay in their password manager, which is the source of truth (owner decision, 2026-12-19). LINA does not build browser or phone autofill, a passkey provider, shared vaults or admin recovery.
+
+Today the vault is one 1Password vault, read and written through `op`. The `secrets` tool can change, archive or delete any item in it that the service account may write, including items LINA did not create. Not built yet: a connector that writes only to a vault of LINA's own and never deletes (#2138), and a store for agent items that needs no outside manager (#2140).
+
+### Where a value can exist in plaintext
+
+The table covers vault values and MCP OAuth tokens as the code handles them today. It leaves out credentials the operator sets in the core's environment or in `mcp.json`. The last column names the open issue that narrows a row.
+
+| Holder | Plaintext today | Lifetime | Not built yet |
+| --- | --- | --- | --- |
+| Source manager (1Password) | Yes, it is the source. 1Password encrypts items at rest and decrypts them on the client. | While the item exists | - |
+| Connector process (`op`) | A read decrypts the whole item, not only the named field. A write receives the item on stdin. | One command, stopped after 30 seconds. `op` also keeps its default cache between commands, which [1Password says](https://www.1password.dev/cli/reference) its daemon holds encrypted in memory and cannot decrypt. | Reads of named fields only (#2138) |
+| Core process | The items it read, in memory. The answer to a node's claim carries the values in base64, which is not encryption. | Until the claim is answered, or for one pass of a [channel reader](channels.md#settings-and-vault-sign-in). Memory is released, not wiped. | Values sealed to one run's sign-in filler (#2141) |
+| Core database and its backups | None from the vault: rows hold titles, field labels and item IDs. A value a person types in a conversation is a message, and only [pattern masking](#redaction-permissionsredactrs) keeps it out. | As long as the message is kept | - |
+| Conversation scratch file | A value that the `file` source of the `secrets` tool reads from `$TMPDIR`. | Until the vault write succeeds. A failed write leaves the file. | - |
+| MCP OAuth grant files | Access token, refresh token and client secret, unencrypted in a file of mode `0600` ([MCP OAuth grants](#mcp-oauth-grants)). | Until a refresh replaces them or the grant is revoked | Encryption at rest (#2147) |
+| Worker run on a node | Environment variables of the run's commands or tool, readable by every process they start, and the node's memory. | The run. In a container slot, an external tool's variables are also part of the container's configuration until the container is removed. | Use limited to the approved operation (#1641), placeholders in commands (#633) |
+| Sign-in filler (browser host) | The password and the TOTP secret, because the host computes the code itself. The core does not serve vault items to the host yet (#169); only the test suites do. | From `sign_in` until the run is released, because masking needs the values. Not one step. | Delivery for one step (#2141), the current code instead of the TOTP secret (#2143) |
+| Model requests, logs, run activity and records | None by design: LINA gives them names and masks the values it holds. This is not a guarantee, see below. | - | #633, #2143 |
+
+A value can still reach a model or a record in these ways:
+
+- The person types it in a conversation and pattern masking does not recognize it. The `text` source of the `secrets` tool works this way: the model writes the value into the call.
+- A command transforms it before printing or writing it ([current limits](#worker-runs-and-current-limits)).
+- `share` answers the model with the share link. The link's fragment [holds the key](https://agilebits.github.io/security-design/share.html) to the shared copy, and 1Password opens it only for the approved addresses.
+
+### Limits inherited from the source manager
+
+LINA cannot fix the cryptography of the manager it reads from. For 1Password, as of December 2026, its [security design white paper](https://agilebits.github.io/security-design/) (release 0.5.3, 2026-10-28) says:
+
+- **Vault keys are wrapped with RSA.** Each member's copy of a vault key is encrypted with that member's public key, using [RSA-OAEP with 2048-bit moduli](https://agilebits.github.io/security-design/secureItems.html). RSA is not post-quantum. The items themselves use AES-256-GCM.
+- **Public keys are not authenticated.** Users have ["no robust method"](https://agilebits.github.io/security-design/mitm.html) to verify that a public key belongs to the intended recipient. A malicious or compromised 1Password server could substitute its own key when a vault is shared or recovered, and so obtain the vault key.
+
+"Post-quantum" in LINA's documentation covers only paths LINA owns (#2144). It never covers how an outside manager stores, shares or syncs an item.
+
 ## Vault invariants and `op` backend
 
-1. **Name-only references.** Models, briefs, tasks, cards, DB rows, and events hold only item titles and field labels. The `Secret` wrapper cannot be formatted, logged, or serialized.
-2. **Cleared child environment.** `Op` runs `op` (`>= 2.23.0`, 30s timeout) with only `PATH`, `HOME`, and `OP_SERVICE_ACCOUNT_TOKEN`, passing JSON payloads over stdin with no disk or memory caching. Mutations (`add`, `change`, `archive`, `delete`) serialize behind an in-process write lock, never retry on timeout, and omit `stderr` on writes. `lina-agent-runtime` children launch with `env_clear()` ([engine.md](engine.md#process-isolation-and-lina-entry)), so `LINA_SECRETS_TOKEN` and `OP_*` never enter engine shells.
+1. **Name-only references.** Models, briefs, tasks, cards, DB rows, and events hold only item titles and field labels, apart from the [listed exceptions](#where-a-value-can-exist-in-plaintext). The `Secret` wrapper cannot be formatted, logged, or serialized.
+2. **Cleared child environment.** `Op` runs `op` (`>= 2.23.0`, 30s timeout) with only `PATH`, `HOME`, and `OP_SERVICE_ACCOUNT_TOKEN`, passing JSON payloads over stdin. The core caches no value; `op` keeps its own [default cache](#where-a-value-can-exist-in-plaintext). Mutations (`add`, `change`, `archive`, `delete`) serialize behind an in-process write lock, never retry on timeout, and omit `stderr` on writes. `lina-agent-runtime` children launch with `env_clear()` ([engine.md](engine.md#process-isolation-and-lina-entry)), so `LINA_SECRETS_TOKEN` and `OP_*` never enter engine shells.
 3. **Unique item titles.** Every operation (`list`, `use`, `add`, `change`, `archive`, `delete`, `share`) requires a unique title match in the single configured vault; duplicates refuse without mutating.
 4. **Minimum length.** `use` refuses values shorter than 8 characters because short literals cannot be masked reliably.
 5. **Audit trail.** Every vault operation logs titles/labels (never values or hashes) to `permissions.secret_uses`; `permissions.connections` records the last real vault check per item.
