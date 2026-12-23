@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Installs a LINA server on this Linux machine from one release archive and ends with a first answered message.
-# A second run on an installed server changes nothing and says so.
+# A second run on an installed server changes nothing and says so. A run from a newer release upgrades the server, with
+# a backup of its store right before.
 #
 #   curl -fsSL <url of this script> | bash -s -- [options]
 #
@@ -13,7 +14,8 @@ usage() {
     cat <<'EOF'
 usage: install.sh [--from <folder>] [--gateway <url>] [--model <provider>/<id>] [--name <your name>]
 
-Installs a LINA server into ~/lina-server and sends a first message.
+Installs a LINA server into ~/lina-server and sends a first message. On a server of an older release it takes a
+backup into ~/lina-server/backups, then upgrades; if the backup fails, nothing is upgraded.
 
   --from <folder>   use the lina-server archive and SHA256SUMS in this folder instead of the newest release
   --gateway <url>   the Magpie gateway's /v1 address
@@ -56,8 +58,11 @@ while (($#)); do
     esac
 done
 
-work=
+work='' stage='' stopped=0
 cleanup() {
+    # An upgrade that ends before the new release is in place gives the old one back as it was: running.
+    ((!stopped)) || systemctl --user start lina-server || true
+    [[ -z $stage ]] || rm -rf "$stage"
     [[ -z $work ]] || rm -rf "$work"
 }
 trap cleanup EXIT
@@ -157,10 +162,98 @@ secret() {
     od -An -tx1 -N24 /dev/urandom | tr -d ' \n'
 }
 
+# --- upgrade: back up, then put the new release in the old one's place --------------------------------------------
+
+# Semantic Versioning order. sort -V reads ~ as lower than nothing, so 0.1.0-alpha.2 comes before 0.1.0.
+in_order() {
+    printf '%s\n' "$@" | tr - '~' | sort -V -C
+}
+
+backup='' restore=''
+way_back() {
+    echo "Backup:        $backup"
+    echo "Restore it:    bash $restore"
+}
+
+# Migrations only go forward, so this backup is the way back. The installed release's own lina-core takes it, because
+# it knows the tables this store has. Each upgrade has its own folder: `storage backup` replaces a folder of the same
+# day, which would lose the first of two upgrades' backups.
+back_up() {
+    local installed=$1 container=$2 folder
+    folder=$root/backups/$(date -u +%Y-%m-%dT%H%M%SZ)-from-$installed
+    mkdir -p "$root/backups"
+    mkdir -m 700 "$folder"
+    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container"); then
+        rm -rf "$folder"
+        die "the backup failed, so nothing was upgraded: lina-server $installed and its store are as they were"
+    fi
+    backup=$(echo "$folder"/*)
+    restore=$folder/restore.sh
+    mkdir "$folder/release"
+    cat >"$restore" <<EOF
+#!/usr/bin/env bash
+# Goes back to lina-server $installed: its store as it was in this backup, its programs and its service.
+# What was written to the store after the backup is lost.
+set -euo pipefail
+docker exec -i $container pg_restore --list <$backup/db.dump >/dev/null
+systemctl --user stop lina-server
+docker exec $container dropdb -U lina --if-exists --force lina
+docker exec -i $container pg_restore -U lina --create --dbname postgres <$backup/db.dump
+for entry in $folder/release/*; do
+    rm -rf "$root/\${entry##*/}"
+    cp -a "\$entry" $root/
+done
+install -m 644 $root/lina-server.service $unit_dir/lina-server.service
+systemctl --user daemon-reload
+systemctl --user start lina-server
+echo "restored: lina-server $installed with the store of $backup"
+EOF
+    # `storage backup` keeps dumps 30 days, so that what was forgotten leaves them too; it sees only its own folder.
+    find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30 -exec rm -rf {} +
+    echo "backup: taken before the upgrade from $installed"
+    way_back
+}
+
+swap() {
+    [[ ! -e $root/$1 ]] || mv "$root/$1" "$2/"
+    [[ ! -e $stage/$1 ]] || mv "$stage/$1" "$root/"
+}
+
+upgrade() {
+    local installed=$1 version=$2 container='' state previous=$stage/.previous entry
+    # A first run cut short before the store has nothing to back up.
+    if [[ -e $root/env ]] && docker volume inspect "$store_volume" >/dev/null 2>&1; then
+        store_healthy || die "the store of lina-server $installed is not running, so it cannot be backed up: nothing was changed"
+        container=$(docker inspect -f '{{.Name}}' "$(compose ps -q db)")
+    fi
+    state=$(systemctl --user is-active lina-server || true)
+    if [[ $state != inactive && $state != failed ]]; then
+        stopped=1
+        systemctl --user stop lina-server
+    fi
+    if [[ -n $container ]]; then
+        back_up "$installed" "${container#/}"
+        previous=${restore%/*}/release
+    else
+        mkdir "$previous"
+        echo "backup: none, this install has no store yet"
+    fi
+    # From here the new release starts the server.
+    stopped=0
+    # Releases up to 0.1.0-alpha.2 name the engine lina-engine, and going back to one needs it.
+    swap lina-engine "$previous"
+    for entry in "$stage"/*; do
+        [[ ${entry##*/} == lina-core ]] || swap "${entry##*/}" "$previous"
+    done
+    # Last, because its version names the installed release: a run cut short before this upgrades again.
+    swap lina-core "$previous"
+    echo "unpack: lina-server $version in place of $installed"
+}
+
 # --- bootstrap: fetch, check, unpack, hand over -----------------------------------------------------------------
 
 bootstrap() {
-    local file version releases tag installed found part checksum_line
+    local file version releases tag installed='' found part checksum_line
 
     if [[ -n $from ]]; then
         shopt -s nullglob
@@ -181,10 +274,14 @@ bootstrap() {
 
     if [[ -e $root/lina-core ]]; then
         installed=$("$root/lina-core" --version | awk '{print $2}')
-        [[ $installed == "$version" ]] ||
-            die "$root holds lina-server $installed and this archive is $version: upgrading is described in docs/operations/install.md, nothing was changed"
-        echo "unpack: lina-server $version is already in $root"
-        return 0
+        if [[ $installed == "$version" ]]; then
+            echo "unpack: lina-server $version is already in $root"
+            return 0
+        fi
+        [[ -e $root/install.sh ]] ||
+            die "$root holds lina-server $installed, an install this command did not make: upgrading it is described in docs/operations/install.md, nothing was changed"
+        in_order "$installed" "$version" ||
+            die "$root holds lina-server $installed and this archive is the older $version: nothing was changed"
     fi
 
     work=$(mktemp -d)
@@ -213,11 +310,15 @@ bootstrap() {
     fi
 
     # Unpack beside the target and rename, so a run cut short leaves nothing in $root.
-    local stage
     stage=$(mktemp -d "$HOME/.lina-server-unpack.XXXXXX")
     tar -xzf "$work/$file" -C "$stage" --strip-components=1
-    [[ ! -d $root ]] || rmdir "$root" 2>/dev/null || { rm -rf "$stage"; die "$root exists, is not empty and holds no install: nothing was changed"; }
+    if [[ -n $installed ]]; then
+        upgrade "$installed" "$version"
+        return 0
+    fi
+    [[ ! -d $root ]] || rmdir "$root" 2>/dev/null || die "$root exists, is not empty and holds no install: nothing was changed"
     mv "$stage" "$root"
+    stage=
     echo "unpack: lina-server $version into $root"
 }
 
@@ -472,5 +573,15 @@ else
     [[ -e $root/env ]] || first_run_inputs
     bootstrap
     export MAGPIE_API_KEY
-    "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name"
+    "$root/install.sh" --gateway "$gateway" --model "$model" --name "$name" || {
+        [[ -z $restore ]] || {
+            echo "install: the upgrade stopped after the backup. Run this command again to go on, or go back:" >&2
+            way_back >&2
+        }
+        exit 1
+    }
+    [[ -z $restore ]] || {
+        echo
+        way_back
+    }
 fi
