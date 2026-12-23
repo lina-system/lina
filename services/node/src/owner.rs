@@ -414,7 +414,7 @@ impl Ledger {
     }
 
     /// Locks `dir`, a canonical path, for removal. `None` when it is gone or a live owner recorded it
-    /// as its temp folder.
+    /// as its temp folder. Never waits: a process that outlived its run may hold the folder for good.
     ///
     /// The entry is written before the folder and `owner.json` after it, so the ledger names the live
     /// owner even while `owner.json` is still missing. A run that records `dir` after this read waits
@@ -424,15 +424,18 @@ impl Ledger {
         dir: &Path,
         is_live: impl Fn(&Owner) -> bool,
     ) -> io::Result<Option<File>> {
-        let Some(lock) = lock_dir(dir)? else {
-            return Ok(None);
-        };
+        let lock = lock_dir(dir, false);
+        match &lock {
+            Ok(None) => return Ok(None),
+            Err(err) if err.kind() != io::ErrorKind::WouldBlock => return lock,
+            _ => {}
+        }
         let live = self.read_all()?.iter().any(|entry| {
             entry.kind == ObjectKind::TempDir
                 && is_live(&entry.owner)
                 && fs::canonicalize(&entry.id).is_ok_and(|path| path == dir)
         });
-        Ok((!live).then_some(lock))
+        if live { Ok(None) } else { lock }
     }
 
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
@@ -479,11 +482,19 @@ fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> 
     Err(err)
 }
 
-/// Locks the folder at `dir` until the file is dropped. `None` when it is gone or was replaced while waiting.
-fn lock_dir(dir: &Path) -> io::Result<Option<File>> {
+/// Locks the folder at `dir` until the file is dropped. `None` when it is gone or was replaced meanwhile. Without
+/// `wait`, a folder that is locked already is a `WouldBlock` error.
+fn lock_dir(dir: &Path, wait: bool) -> io::Result<Option<File>> {
     let lock = || -> io::Result<Option<File>> {
         let file = File::open(dir)?;
-        file.lock()?;
+        if wait {
+            file.lock()?;
+        } else if !crate::try_lock(&file)? {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "a process still holds this folder",
+            ));
+        }
         let (held, now) = (file.metadata()?, fs::metadata(dir)?);
         Ok(((held.dev(), held.ino()) == (now.dev(), now.ino())).then_some(file))
     };
@@ -561,7 +572,7 @@ pub fn prepare_run_temp_with_hook(
     // A sweep may be removing an ended generation's folder at this path. Hold the folder until it is
     // complete; the sweep then finds the entry recorded above.
     let _lock = loop {
-        let locked = fs::create_dir_all(&root).and_then(|()| lock_dir(&root));
+        let locked = fs::create_dir_all(&root).and_then(|()| lock_dir(&root, true));
         if let Some(lock) = locked.map_err(|source| OwnerError::Create {
             kind: ObjectKind::TempDir,
             id: id.clone(),
@@ -2340,6 +2351,39 @@ pub(crate) mod tests {
         }
     }
 
+    /// Sweeps two ended runs while a process holds the folder of one, and again once it lets go.
+    /// `sweep` returns the errors it reports.
+    pub(crate) fn sweep_around_a_held_folder(
+        node: &Path,
+        sweep: impl Fn(&Path) -> Vec<String> + Sync,
+    ) {
+        let ended = || {
+            let owner = Owner::new(Uuid::new_v4(), None, unix_now() + 3600).unwrap();
+            prepare_run_temp(node, &owner).unwrap().root
+        };
+        let (held, free) = (ended(), ended());
+        let lock = File::open(&held).unwrap();
+        lock.lock().unwrap();
+        let errors = std::thread::scope(|scope| {
+            let (done, swept) = mpsc::channel();
+            let sweep = &sweep;
+            scope.spawn(move || {
+                let _ = done.send(sweep(node));
+            });
+            let errors = swept.recv_timeout(std::time::Duration::from_secs(20));
+            drop(lock);
+            errors
+        })
+        .expect("the sweep waited for a folder that a process holds");
+        assert!(held.exists() && !free.exists());
+        assert!(
+            errors.len() == 1 && errors[0].contains("holds this folder"),
+            "{errors:?}"
+        );
+        assert_eq!(sweep(node), Vec::<String>::new());
+        assert!(!held.exists());
+    }
+
     #[test]
     fn a_write_the_disk_refuses_leaves_the_ledger_as_it_was() {
         const FOLDER: &str = "LINA_TEST_FULL_LEDGER";
@@ -2357,8 +2401,9 @@ pub(crate) mod tests {
             let _ = fs::remove_dir_all(&folder);
             assert!(
                 child.status.success(),
-                "{}",
-                String::from_utf8_lossy(&child.stdout)
+                "{}{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
             );
             return;
         };

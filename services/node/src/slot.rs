@@ -2681,4 +2681,20 @@ esac
             assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
         });
     }
+
+    #[test]
+    fn sweep_once_leaves_a_held_run_dir_for_the_next_sweep() {
+        let temp = TestDir::new("slot_sweep_held");
+        crate::owner::tests::sweep_around_a_held_folder(temp.path(), |node| {
+            sweep_once_with_assignments(
+                node,
+                None,
+                false,
+                &|_, _| false,
+                &OsProcessTable,
+                unix_now(),
+            )
+            .errors
+        });
+    }
 }
