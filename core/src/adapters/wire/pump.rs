@@ -25,6 +25,7 @@ use tokio::time::{self, Instant};
 use super::frame::{self, BackgroundItem, FRAME_LIMIT, FromEngine, Open, Verdict, When, Words};
 use super::landlock;
 use super::session::{Act, End, Event, Session, Timer};
+use crate::panics;
 use crate::permissions::redact;
 use crate::process::kill_trees;
 
@@ -429,20 +430,23 @@ pub fn start(
     let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
-    tokio::spawn(run_pump(
-        child,
-        group,
-        launch.place,
-        launch.expected_build,
-        stdout,
-        errors,
-        writes,
-        rx,
-        reports,
-        open,
-        lines,
-        times,
-    ));
+    panics::spawn(
+        "engine pump",
+        run_pump(
+            child,
+            group,
+            launch.place,
+            launch.expected_build,
+            stdout,
+            errors,
+            writes,
+            rx,
+            reports,
+            open,
+            lines,
+            times,
+        ),
+    );
     Ok((
         Handle {
             commands,

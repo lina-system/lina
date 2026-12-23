@@ -21,6 +21,7 @@ use super::{Kind, Opener, Said, Turn, queue, subagent};
 use crate::events;
 use crate::host::Host;
 use crate::model::{self, Embedding, Magpie, Purpose};
+use crate::panics;
 use crate::permissions::mcp_oauth::McpOAuthRuntime;
 use crate::permissions::redact;
 use crate::permissions::secrets::Vault;
@@ -903,7 +904,7 @@ pub(super) fn spawn_detached(host_env: DetachedHost, env: DetachedEnv) {
     let mut cancel_rx = host_env
         .background
         .register(env.job_id, env.conversation_id);
-    tokio::spawn(async move {
+    panics::spawn("detached subagent", async move {
         let outcome = run_detached(&host_env, &env, &mut cancel_rx).await;
         host_env.background.unregister(env.job_id);
         if *cancel_rx.borrow() {

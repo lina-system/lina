@@ -22,6 +22,7 @@ use lina_core::memory::keep::{self, KeepError};
 use lina_core::memory::people::{self, PeopleError};
 use lina_core::model::Magpie;
 use lina_core::nodes;
+use lina_core::panics;
 use lina_core::permissions::secrets::{Account, Op, Secret, Secrets as _, SecretsError, Vault};
 use lina_core::review::{self, ReviewError};
 use lina_core::scheduler::RoutineChange;
@@ -499,7 +500,19 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
                     .ok_or(Error::Usage)
             })?,
     );
+    panics::record_in(&home);
     let lock = CoreLock::take(&dsn).await?;
+    // Read under the lock, so a second core that is refused the store does not take the record from the one that runs.
+    match panics::last(&home) {
+        Ok(None) => {}
+        Ok(Some(panicked)) => {
+            eprintln!("lina-core: the last run ended on {panicked}");
+            if let Err(error) = panics::clear(&home) {
+                eprintln!("lina-core: the record of the last panic was not removed: {error}");
+            }
+        }
+        Err(error) => eprintln!("lina-core: the record of the last panic was not read: {error}"),
+    }
     let queue = lock.listen().await?;
     let mut lost = std::pin::pin!(lock.lost());
     let startup = async {
@@ -2015,20 +2028,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
     }
 }
 
-// Tokio can unwind a single task while the service keeps answering requests.
-fn abort_on_panic() {
-    let report = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        report(info);
-        std::process::abort();
-    }));
-}
-
 #[tokio::main]
 async fn main() -> ExitCode {
-    if !cfg!(debug_assertions) {
-        abort_on_panic();
-    }
+    panics::abort_on_panic();
     let args: Option<Vec<String>> = env::args_os()
         .skip(1)
         .map(|a| a.into_string().ok())
@@ -2077,24 +2079,6 @@ mod tests {
     use rustix::process::{Pid, Signal, kill_process, test_kill_process};
 
     use super::{Error, account, serve_until_stop};
-
-    #[tokio::test]
-    async fn a_panicking_task_aborts_the_core() {
-        use std::os::unix::process::ExitStatusExt;
-        const CHILD: &str = "LINA_TEST_PANIC_CHILD";
-        if std::env::var_os(CHILD).is_some() {
-            super::abort_on_panic();
-            let _ = tokio::spawn(async { panic!("background task failed") }).await;
-            return;
-        }
-        let child = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::a_panicking_task_aborts_the_core", "--nocapture"])
-            .env(CHILD, "1")
-            .output()
-            .unwrap();
-        assert!(String::from_utf8_lossy(&child.stderr).contains("background task failed"));
-        assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
-    }
 
     struct Cleanup { dir: PathBuf, pids: Vec<i32> }
 
