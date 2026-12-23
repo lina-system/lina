@@ -99,6 +99,26 @@ test("chat and goal drafts restored for a refused sign-in are gone once another 
   expect(left()).toEqual([0, 0, undefined]);
 });
 
+// What is stored names the sign-in the page started with, so the core of another account is never sent it.
+test.each([["another account signed in", "token-b", ""], ["the same account signed in", "token-a", "account-a"]])("drafts kept after %s in another window go under the name %j", async (_, token, name) => {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const saved: string[] = [], opening = { result: { close() {}, transaction: () => change }, onsuccess: () => {} };
+  const change = { error: new DOMException("full", "QuotaExceededError"), onabort: () => {}, objectStore: () => ({ put: (drafts: string) => { saved.push(drafts); queueMicrotask(() => change.onabort()); } }) };
+  vi.stubGlobal("indexedDB", { open: () => { queueMicrotask(() => opening.onsuccess()); return opening; } });
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/settings/language");
+  render(<App store={new Store(signedIn(new SyntheticSource()))} />);
+  const english = await screen.findByRole("radio", { name: "English" });
+  // The other window stores its token without this page hearing of it.
+  writeToken(token);
+  fireEvent.click(english);
+  await screen.findByText(W.updateFailed);
+  expect(saved.map((drafts) => (JSON.parse(drafts) as KeptDrafts).account)).toEqual([name]);
+  error.mockRestore();
+});
+
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
   await startAgain(() => forgetToken());
   await enter("token-b");

@@ -3,7 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { W } from "../../client/src/words";
 import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { openApp, openGate, typeText } from "./test/helpers";
+import { holdReads, openApp, openProfile, typeText } from "./test/helpers";
 
 const KEY = "lina-app:language", DRAFT = "쓰던 말";
 afterEach(async () => {
@@ -48,16 +48,27 @@ test("a setting that lost to another window's save holds the change back and is 
   expect(view.getByTestId("settings-conflict").textContent).toContain("모래톱");
 });
 
-test("a setting that waits between its write and the next read holds the change back", async () => {
-  const source = makeSrc(), view = await openApp("#/settings/devices", { source }), again = openGate(), read = source.read.bind(source);
-  vi.spyOn(source, "read").mockImplementation((async (route: Parameters<typeof read>[0], id?: string) => { if (route === "settings") await again.promise; return read(route, id); }) as typeof source.read);
-  fireEvent.click(await view.findByRole("switch", { name: "모래톱 켜기" }));
-  await waitFor(() => expect([source.settingsWrites.length, view.store.writing]).toEqual([1, 0]));
+const turnOff = async (view: View) => fireEvent.click(await view.findByRole("switch", { name: "모래톱 켜기" }));
+async function undo(view: View) {
+  await waitFor(() => expect(view.getByTestId("rollback").hasAttribute("disabled")).toBe(false));
+  fireEvent.click(view.getByTestId("rollback"));
+  fireEvent.click(view.getByTestId("rollback-confirm"));
+}
+const quiet = async (view: View) => fireEvent.click(await within(openProfile(view)).findByRole("switch", { name: `${W.dnd} ${W.dndOff}` }));
+
+test.each([
+  ["a setting just saved", null, "settings", "#/settings/devices", turnOff], ["a setting that just lost to another window", "stale", "settings", "#/settings/devices", turnOff],
+  ["an undo just saved", null, "settings", "#/settings/history", undo], ["do-not-disturb about to be saved", null, "dnd", "#/me", quiet],
+] as const)("%s holds the change back while the core is read again", async (_, script, route, hash, change) => {
+  const source = makeSrc(script), view = await openApp(hash, { source }), reads = holdReads(source, route);
+  await change(view);
+  await waitFor(() => expect([reads.waiting(), view.store.writing]).toEqual([true, 0]));
   await go("language");
   const group = await choose(view, "English");
   await waitFor(() => expect(group.getByText(W.updateBusy)).toBeTruthy());
   expect(localStorage.getItem(KEY)).toBeNull();
-  await act(async () => again.open());
+  await act(async () => reads.open());
+  if (script) expect((await view.findByTestId("settings-conflict")).textContent).toContain("모래톱");
 });
 
 test("a browser that cannot keep the choice says so and stays as it is", async () => {

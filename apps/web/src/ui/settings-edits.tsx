@@ -65,8 +65,8 @@ export class SettingsEdits {
       this.notify();
     }
   }
-  get busy() { return this.edits.length > 0; }
-  get rollingBack() { return this.rolling; }
+  /** A change that lost to another window leaves `edits` before it is offered, so a turn counts until it ends. An undo is a turn too. */
+  get busy() { return this.edits.length > 0 || this.pending > 0; }
 
   get held(): HeldEdits | null {
     const saved = this.view?.settings;
@@ -104,10 +104,10 @@ export class SettingsEdits {
 
   rollback(): Promise<void> {
     if (!this.writable || this.rolling) return Promise.resolve();
-    this.rolling = true; this.errors.delete(ROLLBACK_KEY); this.notify();
-    return this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; }).then(() => {
-      this.rolling = false; this.notify();
-    });
+    this.rolling = true; this.errors.delete(ROLLBACK_KEY);
+    const turn = this.inTurn(ROLLBACK_KEY, (rev) => this.store.write((s) => s.rollbackSettings(rev), { refresh: false }), () => { this.basisSettings = this.view?.settings ?? {}; });
+    this.notify();
+    return turn.then(() => { this.rolling = false; });
   }
 
   private inTurn(key: string, send: (revision: string) => Promise<WriteResult<SettingsWritten>>, sent: () => void): Promise<void> {
@@ -119,8 +119,7 @@ export class SettingsEdits {
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
         else await this.settle(key, await send(revision), sent);
-        this.notify();
-      } finally { this.pending -= 1; }
+      } finally { this.pending -= 1; this.notify(); }
     };
     return (this.sending = this.sending.then(run, run));
   }

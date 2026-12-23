@@ -54,7 +54,7 @@ const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTM
 
 // A setting waits its turn between two writes, and one that lost to another window's save is offered again: neither is kept.
 function heldBy(store: Store, edits: SettingsEdits): ReloadHeld | null {
-  if (store.writing > 0 || edits.busy || edits.rollingBack || edits.dndBusy || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
+  if (store.writing > 0 || edits.busy || edits.dndBusy || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
   if (unsavedText()) return "unsaved";
   return edits.held ? "setting" : null;
 }

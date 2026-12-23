@@ -9,6 +9,7 @@ import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { changesLine, parseModel, WORK_KINDS, workKinds } from "../../client/src/model/settings";
 import { currentSettings, modelsView, revisionOf } from "./data/synthetic-settings";
 import { setWide, typeText } from "./test/helpers";
+import { SettingsEdits } from "./ui/settings-edits";
 import { clock } from "../../client/src/time";
 import { KIND_TITLE, W } from "../../client/src/words";
 
@@ -401,6 +402,16 @@ describe("work kinds", () => {
     for (const outside of ["claude", "codex", "cursor", "antigravity"]) expect(starts({ worker: { default_runner: outside } })).toEqual(WORK_KINDS.map(() => "lina-engine"));
     expect(starts({ worker: { default_runner: "dsh", runners: { dsh: { type: "command", argv: ["dsh", "-"] } } } })).toEqual(WORK_KINDS.map(() => "dsh"));
   });
+});
+
+// Undo reads `busy` when it is drawn, so a turn that ended without a word would leave it off.
+test("the last thing told about a refused change, and one queued behind it, is that nothing is being saved", async () => {
+  const store = new Store(makeSrc("stale")), told: boolean[] = [];
+  await store.invalidate([["settings"]]);
+  const edits: SettingsEdits = new SettingsEdits(store, { note() {} }, () => told.push(edits.busy));
+  for (const name of ["claude", "codex"]) edits.change("default-runner", { worker: { default_runner: name } });
+  await waitFor(() => expect([edits.held === null, edits.busy]).toEqual([false, false]));
+  expect([told[0], told.at(-1)]).toEqual([true, false]);
 });
 
 test("a missing runner keeps its last failed sign-in without offering another login", async () => {

@@ -2,7 +2,7 @@ import { act, fireEvent } from "@testing-library/preact";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { BACKOFF_BASE_MS, LIVE_SETTLE_MS } from "../../client/src/data/live";
 import { SyntheticSource } from "./data/synthetic-source";
-import { FAKE_TIMERS, openFakeApp, settle, typeText } from "./test/helpers";
+import { FAKE_TIMERS, holdReads, openFakeApp, settle, typeText } from "./test/helpers";
 import { TOAST_MS } from "./ui/actions";
 import { setTalkTarget } from "./ui/talk-target";
 
@@ -55,6 +55,19 @@ test("a to-do still being saved holds the press, and its text is back when the c
   expect(view.getByTestId("toast").textContent).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
   await act(async () => { refuse(); await settle(); });
   expect(task.value).toBe("적던 할 일");
+});
+
+test("a setting that just lost to another window holds the press while the settings are read again, and is then offered", async () => {
+  vi.stubGlobal("fetch", async () => page("next"));
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings: "stale" }), view = await openFakeApp("#/settings/devices", source);
+  await vi.waitFor(() => view.getByTestId("update-offer"));
+  const reads = holdReads(source, "settings");
+  await act(async () => { fireEvent.click(view.getByRole("switch", { name: "모래톱 켜기" })); });
+  await vi.waitFor(() => expect([reads.waiting(), view.store.writing]).toEqual([true, 0]));
+  await act(async () => { fireEvent.click(view.getByRole("button", { name: "새로고침" })); });
+  expect(view.getByTestId("toast").textContent).toBe("보내거나 읽는 중 · 잠시 뒤 다시 시도");
+  await act(async () => { reads.open(); await settle(); });
+  expect((await vi.waitFor(() => view.getByTestId("settings-conflict"))).textContent).toContain("모래톱");
 });
 
 test("a goal's source still being read holds the press instead of the page waiting for it", async () => {
