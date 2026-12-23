@@ -90,6 +90,8 @@ def test_a_base_without_a_catalog_passes(tmp_path: Path):
         (_definition("kept", 1, "Does something else."), "raise its version above 1"),
         ({f"{DIR}/kept.yaml": "id: kept\n"}, "kept.yaml has no line `version: <number>`"),
         ({f"{DIR}/added.yml": "id: added\nversion: 1\n"}, "added.yml is not shipped"),
+        ({f"{DIR}/.yaml": "id: added\nversion: 1\n"}, "/.yaml is not shipped"),
+        ({f"{DIR}/README.md/added.yaml": "id: added\nversion: 1\n"}, "README.md is not shipped"),
     ],
 )
 def test_a_change_that_makes_an_id_or_a_version_mean_two_things_fails(repo: Path, change: dict[str, str | None], finding: str):
@@ -97,6 +99,16 @@ def test_a_change_that_makes_an_id_or_a_version_mean_two_things_fails(repo: Path
     done = _run(repo)
     assert done.returncode == 1, done.stdout + done.stderr
     assert finding in done.stdout
+
+
+def test_a_link_in_place_of_a_file_fails(repo: Path):
+    (repo / "elsewhere.txt").write_text("gone\n", encoding="utf-8")
+    (repo / RETIRED).unlink()
+    (repo / RETIRED).symlink_to("../../elsewhere.txt")
+    _commit(repo, {})
+    done = _run(repo)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert "retired.txt is not shipped" in done.stdout
 
 
 def test_undoing_a_change_takes_a_new_version_and_keeps_the_retired_id(repo: Path):

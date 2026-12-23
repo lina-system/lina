@@ -38,14 +38,18 @@ def catalog_at(repo: Path, rev: str) -> Catalog:
     definitions: dict[str, str] = {}
     retired: frozenset[str] = frozenset()
     others: set[str] = set()
-    for path in _git(repo, "ls-tree", "--name-only", "-z", commit, "--", f"{DIR}/").split("\0"):
+    for entry in filter(None, _git(repo, "ls-tree", "-z", commit, "--", f"{DIR}/").split("\0")):
+        about, path = entry.split("\t", 1)
         name = path.rsplit("/", 1)[-1]
-        if name.endswith(".yaml"):
+        # A folder or a link holds something else here than what the build reads.
+        if not about.startswith("100"):
+            others.add(name)
+        elif Path(name).suffix == ".yaml":
             definitions[name.removesuffix(".yaml")] = _git(repo, "show", f"{commit}:{path}")
         elif name == "retired.txt":
             lines = (line.strip() for line in _git(repo, "show", f"{commit}:{path}").splitlines())
             retired = frozenset(line for line in lines if line and not line.startswith("#"))
-        elif name and name != "README.md":
+        elif name != "README.md":
             others.add(name)
     return Catalog(definitions, retired, frozenset(others))
 
@@ -62,7 +66,7 @@ def judge(base: Catalog, head: Catalog) -> list[str]:
         if _version(text) is None
     ]
     for name in sorted(head.others):
-        findings.append(f"{DIR}/{name} is not shipped: name a definition <id>.yaml")
+        findings.append(f"{DIR}/{name} is not shipped: a definition is a plain file named <id>.yaml")
     for name in sorted(base.definitions.keys() - head.definitions.keys() - head.retired):
         findings.append(f"{name} was removed: add it to {DIR}/retired.txt")
     for name in sorted(base.retired - head.retired):

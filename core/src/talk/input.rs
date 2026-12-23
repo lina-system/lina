@@ -670,9 +670,12 @@ mod tests {
         });
         let told = |scenario: &crate::scenarios::Scenario| {
             scenario.steps.iter().any(|step| {
-                [&step.text.ko, &step.text.en]
-                    .iter()
-                    .all(|line| line.as_str().contains(&limit))
+                [&step.text.ko, &step.text.en].iter().all(|line| {
+                    // The whole number: 14,000 holds 4,000 too.
+                    line.as_str()
+                        .split(|c: char| !c.is_ascii_digit() && c != ',')
+                        .any(|number| number.trim_matches(',') == limit)
+                })
             })
         };
         assert!(pasted.all(told), "a step names {limit} characters");

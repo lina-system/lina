@@ -367,8 +367,8 @@ pub enum Fault {
 
 /// Shapes of a person's data a definition has no use for: a mail address outside the reserved example domains, a
 /// resident or account number, a phone or card number, and any run of nine digits. Spaces, dots, dashes and a closing
-/// bracket part their digits. A date written year first is none of them: a day, a
-/// time or another year follows its two-digit month, never five digits.
+/// bracket part their digits. A date written year first passes with a day, a time or another year after its month. Some
+/// harmless text is refused too, such as a month followed by a price of five digits or a price of nine: write a comma.
 static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
@@ -378,6 +378,8 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
         | \d{3,6}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{5,}
         | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{3,}
         | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{7}
+        | \d{3}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{4}[\p{Pd}\p{Zs}.)]{1,3}\d{3}
+        | \+\d{1,3}[\p{Pd}\p{Zs}.)]{1,3}\d{1,2}[\p{Pd}\p{Zs}.)]{1,3}\d{3,4}[\p{Pd}\p{Zs}.)]{1,3}\d{4}
         | \d{9,}",
     )
     .unwrap()
@@ -837,6 +839,14 @@ mod tests {
             "1234 5678 9012 3456",
             "1234.5678.9012.3456",
             "예약 1234567890",
+            "123-45-6789-012",
+            "123 45 6789 012",
+            "123.45.6789.012",
+            "123 - 45 - 6789 - 012",
+            "123–45–6789–012",
+            "+82-2-123-4567",
+            "+82 2 1234 5678",
+            "+82-10-1234-5678",
         ] {
             assert!(refused(example, data).contains("a real account"), "{data}");
         }
@@ -850,6 +860,8 @@ mod tests {
             "08:10 - 09:30",
             "18,000원 + 3,000원 = 21,000원",
             "18000원 3000원",
+            "2032.12 10,000원",
+            "100,000,000원",
         ] {
             let text = shipped(ID).replace(example, invented);
             Catalog::parse(&[(ID, &text)], "").unwrap();
