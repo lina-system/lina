@@ -11,7 +11,7 @@ test("page headers follow the content column and share a surface", async ({ page
     for (const [route, content] of [
       ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
       ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
-      ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"],
+      ["nodes", ".nodes .group-card"], ["scenarios", width >= 900 ? ".scenario-catalog" : ".scenario-catalog .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
       ["desk/inbox/quote.pdf", width >= 900 ? ".desk-search input" : ".file-path"],
     ]) {
@@ -560,8 +560,8 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.node-head span", ".nodes .row", "heading-after");
     if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
     await open("scenarios");
-    await gap(head, ".scenario-catalog .empty", "list-start");
-    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", "44px");
+    await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");
+    await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", phone ? "44px" : "176px");
     await open("talk/ag-1/me");
     if (!phone) {
       const face = (await page.locator(".side-head .side-agent .mark").boundingBox())!;
