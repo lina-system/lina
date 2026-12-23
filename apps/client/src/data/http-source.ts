@@ -50,6 +50,7 @@ export class HttpSource implements Source {
   readonly readScenario = readScenario;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
+  private reads = 0; private readonly newest = new Map<string, number>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
   private readonly webSocket: (url: string) => WebSocket;
@@ -171,7 +172,7 @@ export class HttpSource implements Source {
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
 
   private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
-    const headers = this.withToken({ Accept: "application/json" });
+    const headers = this.withToken({ Accept: "application/json" }), read = ++this.reads;
     if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
     const etag = tagged ? this.etags.get(url) : undefined;
     if (etag) headers["If-None-Match"] = etag;
@@ -183,7 +184,12 @@ export class HttpSource implements Source {
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
-    try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
+    try {
+      const data = (await response.json()) as T, tag = response.headers.get("ETag");
+      // The store leaves out an answer to a read older than the one it shows. Its tag stays out too, or a later 304 would keep the older data.
+      if (tagged && read > (this.newest.get(url) ?? 0)) { this.newest.set(url, read); if (tag) this.etags.set(url, tag); }
+      return { kind: "data", data, at };
+    }
     catch { return { kind: "failed", offline: false, at }; }
   }
 

@@ -114,7 +114,7 @@ export class Live {
     const socket = this.socket;
     void this.store.readCore(refreshing).then((failed) => {
       if (!failed || this.socket !== socket || tries >= HEAL_TRIES) return;
-      this.asking = this.host.setTimeout(() => { this.asking = null; this.askCore(false, tries + 1); }, backoffMs(tries, this.host.random));
+      this.asking = this.host.setTimeout(() => { this.asking = null; if (!this.store.denied) this.askCore(false, tries + 1); }, backoffMs(tries, this.host.random));
     });
   }
 

@@ -1,6 +1,8 @@
 import { cleanup, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { HttpSource } from "../../client/src/data/http-source";
+import { Live, type LiveHost } from "../../client/src/data/live";
+import type { ChangeHandlers } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import type { StoredSnapshot } from "../../client/src/data/stored";
 import { sideToUpdate } from "../../client/src/model/core-version";
@@ -115,6 +117,59 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     await slow;
     await store.readCore(false);
     expect([asked, store.get("status")]).toEqual([3, body]);
+  });
+
+  test("a left-out late answer does not keep later reads from what the core has now, whichever read asked for it", async () => {
+    const status = await new SyntheticSource({ now: Math.floor(Date.now() / 1000) }).read("status"), body = status.kind === "data" ? status.data : null;
+    for (const older of ["reopen", "settings"] as const) {
+      let core = "0.0.1-alpha.1.1", release = () => {}, asked = 0, opened = false;
+      const source = new HttpSource("web", { fetch: async (_url, init) => {
+        if (!opened) return new Response(null, { status: 404 });
+        if ((asked += 1) === 1) await new Promise<void>((resolve) => { release = resolve; });
+        const tag = JSON.stringify(core);
+        return new Headers(init?.headers).get("If-None-Match") === tag ? new Response(null, { status: 304 }) : Response.json({ ...body, core_version: core }, { headers: { ETag: tag } });
+      } }), store = new Store(source);
+      await store.refresh();
+      opened = true;
+      const slow = older === "reopen" ? store.readCore(false) : store.invalidate([["status"]]);
+      await waitFor(() => expect(asked).toBe(1));
+      await store.readCore(false);
+      // The core handles the older request last, after its upgrade.
+      core = APP_VERSION;
+      release();
+      await slow;
+      await store.readCore(false);
+      expect([older, asked, store.get("status")?.core_version]).toEqual([older, 3, APP_VERSION]);
+    }
+  });
+
+  test("a failed version read is not repeated once the page closes or hides, the stream ends, or access is lost", async () => {
+    for (const end of ["close", "hide", "drop", "refuse", "denied"] as const) for (const when of ["waiting", "reading"] as const) {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), store = new Store(source), readCore = vi.spyOn(store, "readCore");
+      const timers = new Map<number, () => void>(), listeners = new Map<string, () => void>(), streams: ChangeHandlers[] = [];
+      let answer: (() => void) | null = null, visibility: DocumentVisibilityState = "visible", timer = 0;
+      source.read = ((name, id) => (name === "status" ? new Promise((resolve) => { answer = () => resolve({ kind: "failed", offline: false, at: 0 }); }) : read(name, id))) as SyntheticSource["read"];
+      source.changes = (_, handlers) => { streams.push(handlers); return { close: () => {} }; };
+      const on = (type: string, listener: () => void) => { listeners.set(type, listener); };
+      const host = {
+        document: { get visibilityState() { return visibility; }, addEventListener: on, removeEventListener: () => {} }, addEventListener: on, removeEventListener: () => {}, random: () => 0,
+        setTimeout: (handler: () => void) => { timers.set((timer += 1), handler); return timer; }, clearTimeout: (handle: number) => { timers.delete(handle); },
+      } as unknown as LiveHost;
+      const stop = new Live(store, host).start();
+      await waitFor(() => expect(streams).toHaveLength(1));
+      streams[0].message({ cursor: "s.1.1", events: [] });
+      await waitFor(() => expect(answer).not.toBeNull());
+      const failed = async () => { answer?.(); expect(await readCore.mock.results[0].value).toBe(true); };
+      if (when === "waiting") { await failed(); expect(timers.size).toBeGreaterThan(0); }
+      if (end === "close") stop();
+      else if (end === "hide") { visibility = "hidden"; listeners.get("visibilitychange")?.(); }
+      else if (end === "denied") store.credentialRefused();
+      else streams[0].closed(end === "refuse");
+      if (when === "reading") await failed();
+      for (const handler of [...timers.values()]) handler();
+      expect([end, when, readCore.mock.calls.length]).toEqual([end, when, 1]);
+      stop();
+    }
   });
 
   test("the kept copy holds no core version, also when a screen shows it", async () => {
