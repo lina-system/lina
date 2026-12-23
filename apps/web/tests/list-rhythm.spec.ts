@@ -67,13 +67,20 @@ test("node headings and all rows share a card and an equal track, including live
   expect(rows).toEqual(Array(3).fill({ heading: true, height: rows[0].height }));
 });
 
-test("the scenario empty label has no field surface", async ({ page }) => {
+test("the scenario empty state is a raised card", async ({ page }) => {
   await open(page, "scenarios", 768);
   const empty = page.locator(".scenario-catalog .empty");
   expect(await empty.evaluate(el => {
     const style = getComputedStyle(el);
-    return [style.backgroundColor, style.boxShadow, style.borderRadius];
-  })).toEqual(["rgba(0, 0, 0, 0)", "none", "0px"]);
+    const probe = document.createElement("div");
+    probe.style.cssText = "background: var(--card-raised); box-shadow: var(--card-shadow); border-radius: var(--r-item)";
+    el.after(probe);
+    const card = getComputedStyle(probe);
+    const same = ["backgroundColor", "boxShadow", "borderRadius"] as const;
+    const differs = same.filter(key => style[key] !== card[key]);
+    probe.remove();
+    return differs;
+  })).toEqual([]);
 });
 
 test("quick add paints a leading ring and grouping controls precede the list by one gap", async ({ page }) => {

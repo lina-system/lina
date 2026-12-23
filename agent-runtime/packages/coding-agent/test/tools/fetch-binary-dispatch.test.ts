@@ -4,6 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ToolSession } from "@lina-agent-runtime/coding-agent/tools";
+import { kReadOriginals, type WithReadOriginals } from "@lina-agent-runtime/coding-agent/tools/details/read-originals";
+import { fetchReadUrl } from "@lina-agent-runtime/coding-agent/tools/fetch";
 import { ReadTool } from "@lina-agent-runtime/coding-agent/tools/read";
 import { HttpSession } from "@lina-agent-runtime/coding-agent/web/http-session";
 import * as scraperUtils from "@lina-agent-runtime/coding-agent/web/scrapers/utils";
@@ -111,6 +113,29 @@ describe("read URL binary dispatch", () => {
 
 		const listing = textOutput(await read(`${url}:nested/`));
 		expect(listing).toContain("data.txt");
+	});
+
+	it("keeps the text of an archive member as the original, and nothing for a binary one", async () => {
+		const zipBytes = await encodeArchive("zip", [
+			["note.txt", "member text\n"],
+			["data.bin", "\u0000\u0001\u0002\u0003".repeat(30)],
+		]);
+		vi.spyOn(scraperUtils, "fetchBinary").mockResolvedValue({
+			ok: true,
+			buffer: zipBytes,
+			contentType: "application/zip",
+		});
+		const url = `${uniqueUrl("archive", ".zip")}?n=Invented words.zip`;
+		const originalOf = (details: WithReadOriginals) => details[kReadOriginals];
+
+		const text = await fetchReadUrl(session, { path: `${url}:note.txt` });
+		expect(originalOf(text.details)).toEqual([
+			{ kind: "web_page", source: `${url}:note.txt`, text: "member text\n" },
+		]);
+
+		const binary = await fetchReadUrl(session, { path: `${url}:data.bin` });
+		expect(binary.content).toContain("[Binary content: application/octet-stream");
+		expect(originalOf(binary.details)).toBeUndefined();
 	});
 
 	it("downloads a generic-MIME convertible document body only once", async () => {
