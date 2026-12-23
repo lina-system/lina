@@ -321,7 +321,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
     <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} title={page === "compose" ? FEED_WORD.compose : titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
-      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool /> : null}
+      tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool view={listRoute.view} /> : null}
       panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>
       {detailRoute ? (
@@ -350,7 +350,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   return (
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <PageHeader kind={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}
-        tools={<><InstallLabel />{route.name === "feed" && <FeedTool />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
+        tools={<><InstallLabel />{route.name === "feed" && <FeedTool view={route.view} />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
         {!panel && page !== "compose" && <PageBack stack={stack} />}
         {route.name === "thread" ? <ThreadHead route={route} />
           : panel ? <TodoPanelHead panel={panel} bar />

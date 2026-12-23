@@ -8,9 +8,13 @@
 :is(.feed-strand, .feed-author, .feed-comment) > .mark-person { background: var(--agent-4); color: var(--on-fill); }
 .feed-author .sub { font-size: var(--t-sub); }
 .feed-compose .feed-author > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
-.feed-compose textarea { width: 100%; resize: none; padding: 12px 14px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-box); background: var(--raised); color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); }
+.feed-field { display: grid; gap: 2px; padding: 16px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-box); background: var(--raised); cursor: text; }
+.feed-field textarea { display: block; width: 100%; padding: 0; resize: none; border: 0; outline: none; background: none; color: var(--label); font-size: var(--t-body); line-height: var(--lh-body); }
+.feed-field textarea:focus-visible { box-shadow: none; }
+.feed-count { justify-self: end; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); font-variant-numeric: tabular-nums; }
+.feed-count.is-over { color: var(--error-text); }
 :is(.feed-compose, .feed-memo-field) textarea::placeholder { color: var(--label-2); }
-:is(.feed-compose, .feed-memo-field) textarea:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
+:is(.feed-field:focus-within, .feed-memo-field textarea:focus) { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
 .feed-add-photo { display: flex; align-items: center; justify-self: start; min-height: var(--touch-min); gap: 8px; color: var(--flat-ink); }
 :is(.feed-add-photo, .feed-memo) .icon { width: 16px; height: 16px; }
 .feed-preview { position: relative; justify-self: start; max-width: 100%; }
@@ -146,7 +150,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 }
 @media (min-width: 900px) {
   /* The header spans the page while the content keeps its reading column. */
-  .page-header.toolbar:has(+ .panes > .list-pane > :is(.feed-list, .feed-compose)) { --column-width: 100%; }
+  .page-header.toolbar:has(~ .panes > .list-pane > :is(.feed-list, .feed-compose)) { --column-width: 100%; }
   .feed-write { display: flex; align-items: center; gap: 8px; height: 32px; padding-inline: 12px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); font-size: var(--t-sub); font-weight: var(--w-strong); white-space: nowrap; }
   .feed-write:hover { background: color-mix(in srgb, var(--flat-ink) 8%, var(--soft)); }
   .feed-write .icon { width: 15px; height: 15px; }

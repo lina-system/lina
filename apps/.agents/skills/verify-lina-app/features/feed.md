@@ -29,7 +29,7 @@ Feed shows what the agents post and the articles they share, opens an article be
 
 - Choose `피드` in the menu or the phone tab bar.
 - Open `#/feed?view=timeline`, `#/feed?view=articles` or `#/feed/a/<id>`.
-- Choose `글쓰기` in the Feed header.
+- Choose `글쓰기` in the Feed header. On a wide window only `타임라인` has it.
 
 ## Driving it with verify.mjs
 

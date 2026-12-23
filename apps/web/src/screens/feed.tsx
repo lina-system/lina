@@ -4,7 +4,7 @@ import type { FeedArticle as Article, PostMessage, ServiceResult, TimelinePost }
 import type { Store } from "../../../client/src/data/store";
 import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { useService } from "../data/use-service";
-import { type Annotation, type FeedReading, type PersonalPost, interleave, uniqueArticles } from "../../../client/src/model/feed";
+import { type Annotation, type FeedReading, type PersonalPost, POST_LIMIT, interleave, uniqueArticles } from "../../../client/src/model/feed";
 import { back, currentPath, linkClick, navigate, openPage, parse } from "../router";
 import { ChevronIcon, CloseIcon, NoteIcon } from "../ui/icons";
 import { ListFilters } from "../ui/list-filters";
@@ -356,11 +356,12 @@ function closeCompose() {
   else navigate(parse(location.hash), { replace: true, direction: "pop" });
 }
 
-export function FeedTool() {
+export function FeedTool({ view = rememberedFeedView() }: { view?: FeedView }) {
   const { store, page, wide } = useApp();
   // Real posts need storage and agent access rules from #2173.
   if (!store.source.personalPosts) return null;
   if (wide && page === "compose") return <span id="feed-publish" />;
+  if (wide && view === "articles") return null;
   return <button class={wide ? "feed-write" : "text-button"} type="button" onClick={() => openPage("compose")}>
     {wide && <Glyph path="M12 4H4v16h16v-8M9 15l.7-3.2L18.5 3 21 5.5l-8.8 8.8z" />}{F.compose}
   </button>;
@@ -374,20 +375,23 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
   const input = useRef<HTMLInputElement>(null), field = useRef<HTMLTextAreaElement>(null);
   // On a phone the focus would raise the keyboard during the page push.
   useLayoutEffect(() => { if (wide) field.current?.focus(); }, []);
-  const empty = !text.trim() && !photo;
+  const long = text.length > POST_LIMIT, blocked = long || (!text.trim() && !photo);
   useDismiss(wide, closeCompose);
   function publish() {
-    if (empty) return;
+    if (blocked) return;
     posts.unshift({ text: text.trim(), photo, time: clock() });
     const state = readingState(store);
     state.scroll.timeline = 0;
     state.lastTimeline = undefined;
     navigate({ name: "feed", view: "timeline" }, { direction: "pop" });
   }
-  const send = <button class="settings-save feed-send" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
+  const send = <button class="settings-save feed-send" form="feed-compose" type="submit" disabled={blocked}>{F.publish}</button>;
   const form = <form id="feed-compose" class="feed-compose" onSubmit={event => { event.preventDefault(); publish(); }}>
     <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong><span class="sub">{F.destination}</span></div>
-    <textarea ref={field} aria-label={F.compose} placeholder={F.placeholder} rows={4} value={text} onInput={event => setText(event.currentTarget.value)} />
+    <label class="feed-field">
+      <textarea ref={field} aria-label={F.compose} aria-describedby="feed-count" aria-invalid={long} placeholder={F.placeholder} rows={4} value={text} onInput={event => setText(event.currentTarget.value)} />
+      <span id="feed-count" class={long ? "feed-count is-over" : "feed-count"}>{text.length} / {POST_LIMIT}</span>
+    </label>
     <input hidden type="file" ref={input} accept="image/*" onChange={event => {
       const file = event.currentTarget.files?.[0];
       if (file?.type.startsWith("image/")) setPhoto(file);

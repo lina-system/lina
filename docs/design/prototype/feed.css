@@ -190,12 +190,35 @@
 .writer small {
   font-size: var(--t-sub);
 }
-#post textarea {
-  padding: 12px 14px;
+.postField {
+  display: grid;
+  gap: 2px;
+  padding: 16px;
+  border: var(--field-line-width) solid var(--field-line);
   border-radius: var(--r-box);
   background: var(--raised);
+  cursor: text;
+}
+.postField textarea {
+  padding: 0;
+  border: 0;
+  outline: none;
+  background: none;
   font-size: var(--t-body);
   line-height: var(--lh-body);
+}
+.postField textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+}
+.postCount {
+  justify-self: end;
+  color: var(--label-2);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+.postCount.over {
+  color: var(--error-text);
 }
 .addPhoto {
   display: flex;
@@ -485,7 +508,7 @@
   background: var(--raised);
   font-size: var(--t-body);
 }
-:is(.memoField, #post) textarea:focus {
+:is(.memoField textarea:focus, .postField:focus-within) {
   border-color: var(--accent);
   outline: none;
   box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent);

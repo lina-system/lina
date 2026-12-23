@@ -1795,7 +1795,7 @@ const drivers = {
       check(await text(reader.locator(".feed-comment > div")) === "창가에서 다시 듣기", "the memo was not saved");
     });
     await step("publish a post", async () => {
-      await openApp(page, "#/feed");
+      await openApp(page, "#/feed?view=timeline");
       await page.getByRole("button", { name: "글쓰기" }).click();
       const send = page.getByRole("button", { name: "게시" });
       await send.waitFor();
