@@ -87,6 +87,9 @@ async function onPush(data) {
   if (message.type === "show") {
     const { title, options } = notificationOf(message);
     await self.registration.showNotification(title, options);
+    // The icon's number while the app is closed (lina#177). A message without `badge` says nothing of the count, so the
+    // number stays until the next one that has it or until the app opens and reads the count.
+    if (message.badge && "setAppBadge" in self.navigator) await self.navigator.setAppBadge(message.badge).catch((error) => console.warn("push: the app badge was refused", error));
     return;
   }
   // close: a tag with nothing open on this device (already dismissed, or never shown here) shows nothing.

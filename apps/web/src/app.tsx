@@ -11,7 +11,7 @@ import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
-import { browserPushHost, type OpenRequest, type PushHost } from "./push";
+import { browserPushHost, openedItem, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -392,6 +392,11 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
+  const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]), opened = entry ? null : openedItem(nav.route, (id) => store.item(id)?.kind);
+  useEffect(() => { if (entry) host.badge?.(0); else void outgoing.refresh(); }, [outgoing, entry, store.version]);
+  // The stream also sends an empty batch every few seconds; only a new connection or a resync is worth a read here.
+  useEffect(() => store.watchView((urgent) => { if (urgent) void outgoing.refresh(); }), [outgoing]);
+  useEffect(() => { if (opened) void outgoing.seen(opened); }, [outgoing, opened?.item_kind, opened?.item_id]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
     if (WORK_ONLY) return;

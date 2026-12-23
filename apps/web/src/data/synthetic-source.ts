@@ -2,7 +2,7 @@ import { readScenarios, readScenario } from "../../../client/src/api/unbuilt";
 import { syntheticFeed } from "./synthetic-feed";
 import type { PersonalPost } from "../../../client/src/model/feed";
 import { NOTEBOOK } from "../fixtures/notebook";
-import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
+import { type NotebookDetail, type NotebookEntries, type WorkMatch, type WorkSearch, type ActivityLine, type AgentCard, type AgentChange, type AgentSettings, BOARD_BASE, NOTICE_PAGE, SETTINGS_HISTORY, sentMessageId, talkText, type MessagePart, type TalkPart, type TalkReferences, type TalkSource, type TalkSources, type AgentTalkEvent, type AgentTalkHistory, type Answer, type ChangeEvent, type ChangeMessage, type DeskTree, type CodexDevicePrompt, type CodexDeviceRequest, type DeviceAsk, type Item, type Items, type NewItem, type NodeChange, type NodeDetails, type NodeInvite, type NodeUpdate, type NewTitle, type Notice, type NoticeUnread, type OutgoingBadge, type SeenRequest, type SeenResult, type PreviewAddress, type PushKey, type PushRemoveRequest, type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes, type Run, type Settings, type SettingsAuditLine, type SettingsModel, type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkRequest, type TodoItem } from "../../../client/src/api/client";
 import type { Lookup, VersionSource } from "../../../client/src/data/desk-versions";
 import { runFixture } from "../fixtures/run-files";
 import { editedReport, REPORT_IDS, reportImageData, reportMessages, reportOf, SLOW_IMAGE_MS, summaryOf, syntheticReports } from "../fixtures/reports";
@@ -343,6 +343,7 @@ export class SyntheticSource implements Source {
   readonly stream: StreamConnection[] = [];
   reads = 0;
   readonly push: SyntheticPush;
+  readonly outgoing: { now: number; readonly seen: SeenRequest[] } = { now: 0, seen: [] };
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
@@ -945,6 +946,8 @@ export class SyntheticSource implements Source {
     return okData({ ok: true, id: ([...this.push.subscriptions.keys()].indexOf(body.endpoint) + 1).toString(16).padStart(32, "0"), created });
   }
   removePushSubscription = async (body: PushRemoveRequest): Promise<WriteResult<PushRemoveResult>> => ({ ok: true, data: { ok: true, removed: (this.push.removes += 1, this.push.subscriptions.delete(body.endpoint)) } });
+  async outgoingBadge(): Promise<ReadResult<OutgoingBadge>> { return { kind: "data", data: { count: this.outgoing.now }, at: nowSeconds() }; }
+  async markOutgoingSeen(body: SeenRequest): Promise<WriteResult<SeenResult>> { this.outgoing.seen.push(body); return okData({ ok: true, dropped: 0 }); }
 
   private oauthFlow?: OAuth["OAuthStatus"];
   async oauthStatus(id: string): Promise<ReadResult<OAuth["OAuthStatus"]>> {

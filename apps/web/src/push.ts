@@ -1,5 +1,6 @@
-import type { PushSubscriptionRequest } from "../../client/src/api/client";
+import type { Item, PushSubscriptionRequest, SeenRequest } from "../../client/src/api/client";
 import type { Source } from "../../client/src/data/source";
+import type { Route } from "./router";
 import { isStandalone } from "./standalone";
 import { W } from "../../client/src/words";
 
@@ -11,6 +12,8 @@ export interface OpenRequest { readonly kind: string; readonly target: string; r
 export interface PushHost {
   readonly ios: boolean; standalone(): boolean; permission(): NotificationPermission | null; requestPermission(): Promise<NotificationPermission>;
   manager(): Promise<PushManagerLike | null>; close(match: CloseMatch): void; onOpen(listener: (open: OpenRequest) => void): () => void;
+  /** Puts the number on the installed app's icon, or takes it away at zero; null where the browser has no app badge. */
+  readonly badge: ((count: number) => void) | null;
 }
 
 type Host = Pick<Window, "matchMedia"> & { navigator: Navigator & { standalone?: boolean }; Notification?: typeof Notification; PushManager?: unknown };
@@ -30,6 +33,7 @@ export function browserPushHost(host: Host = window as unknown as Host, manager?
       worker.addEventListener("message", receive);
       return () => worker.removeEventListener("message", receive);
     },
+    badge: "setAppBadge" in host.navigator ? (count) => { (count > 0 ? host.navigator.setAppBadge(count) : host.navigator.clearAppBadge()).catch((error: unknown) => console.warn("push: the app badge was refused", error)); } : null,
   };
 }
 
@@ -92,5 +96,43 @@ export class Push {
     if (!removed.ok) return this.set("on", W.pushOffFailed);
     await subscription.unsubscribe();
     this.subscription = null; this.set("ready");
+  }
+}
+
+/**
+ * The item an address opens whose rows the core does not drop by itself. Reading a to-do or a goal drops them (GET
+ * /goals/items/{id}), but reading a report does not, and the to-do list's chat panel draws a listed card without
+ * reading its item.
+ */
+export function openedItem(route: Route, kindOf: (id: string) => Item["kind"] | undefined): SeenRequest | null {
+  if (route.name === "report") return { item_kind: "report", item_id: route.id };
+  if (route.name === "talk" && route.side?.kind === "report") return { item_kind: "report", item_id: route.side.id };
+  const card = route.name === "todos" && route.panel?.kind === "chat" ? route.panel.card : undefined, kind = card && kindOf(card);
+  return card && (kind === "todo" || kind === "goal") ? { item_kind: kind, item_id: card } : null;
+}
+
+/** The app's side of the core's delivery record (lina#177): the number on its icon, and the items the person opened. */
+export class Outgoing {
+  private reading = false; private stale = false;
+  constructor(private readonly source: Source, private readonly host: PushHost) {}
+
+  /** One read at a time: a change during a read is read once more after it, so the last number shown is the newest. */
+  async refresh(): Promise<void> {
+    if (!this.host.badge) return;
+    this.stale = true;
+    if (this.reading) return;
+    this.reading = true;
+    while (this.stale) {
+      this.stale = false;
+      const read = await this.source.outgoingBadge();
+      if (read.kind === "data") this.host.badge(read.data.count);
+    }
+    this.reading = false;
+  }
+
+  async seen(item: SeenRequest): Promise<void> {
+    const marked = await this.source.markOutgoingSeen(item);
+    if (marked.ok) return this.refresh();
+    console.warn("outgoing: an opened item was not marked seen", item.item_kind, marked.status, marked.detail);
   }
 }

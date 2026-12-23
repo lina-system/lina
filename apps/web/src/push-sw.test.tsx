@@ -15,6 +15,7 @@ import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
+import { REPORT_IDS } from "./fixtures/reports";
 import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
 
 afterEach(async () => {
@@ -37,10 +38,21 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
     permission: () => permission,
     async requestPermission() { permission = options.answer ?? "granted"; asked.push(permission); return permission; },
     manager: async () => manager,
+    badge: null,
     close: (m) => closed.push(m),
     onOpen(l) { listeners.add(l); return () => listeners.delete(l); },
   };
   return { host, manager, asked, closed, open: (req: OpenRequest) => listeners.forEach((l) => l(req)) };
+}
+
+/** The real host over a browser with a service worker and, unless `badge` is false, an app icon that holds a number. */
+function device(options: { badge?: boolean } = {}) {
+  const icon = { number: 9 }, showNotification = vi.fn(async () => {}), raised = vi.fn(), manager = new SyntheticPushManager();
+  const ready = Promise.resolve({ scope: "https://hub.example/app/", showNotification, active: null });
+  const badging = { setAppBadge: async (count: number) => { icon.number = count; }, clearAppBadge: async () => { icon.number = 0; } };
+  const navigator = { userAgent: "", platform: "", maxTouchPoints: 0, serviceWorker: { ready, addEventListener() {}, removeEventListener() {} }, ...(options.badge === false ? {} : badging) };
+  const host = browserPushHost({ matchMedia: () => ({ matches: false }), navigator, Notification: Object.assign(raised, { permission: "granted" }), PushManager: class {} } as never, manager);
+  return { host, manager, icon, ready, showNotification, raised };
 }
 
 async function open(source: SyntheticSource, host: PushHost, hash = "#/todos") {
@@ -184,22 +196,59 @@ describe("push notifications and bell notices", () => {
 
   test("a new unread notice in an open page with push on raises no notification from the page (lina#177)", async () => {
     vi.stubEnv("PROD", true);
-    const showNotification = vi.fn(async () => {});
-    const manager = new SyntheticPushManager();
+    const { host, manager, ready, showNotification, raised } = device(), source = new SyntheticSource();
     await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
-    const container = { ready: Promise.resolve({ scope: "https://hub.example/app/", showNotification, active: null }), addEventListener() {}, removeEventListener() {} };
-    const raised = vi.fn();
-    const device = { matchMedia: () => ({ matches: false }), navigator: { userAgent: "", platform: "", maxTouchPoints: 0, serviceWorker: container }, Notification: Object.assign(raised, { permission: "granted" }), PushManager: class {} };
-    const source = new SyntheticSource();
-    const { view, row } = await openPush(source, browserPushHost(device as never, manager));
+    const { view, row } = await openPush(source, host);
     await waitFor(() => expect(row().dataset.state).toBe("on"));
     const id = "6f1d2c3a-0000-4000-8000-0000000000c1";
     source.noticeArrives({ id, agent: "a-1", kind: "word", sentence: "회의록 요약을 목표에 붙였어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) });
     await act(async () => { await view.store.refresh(); });
-    await act(async () => { await container.ready; });
+    await act(async () => { await ready; });
     expect(view.store.get("notices")?.notices[0]).toMatchObject({ id, read: false });
     expect(showNotification).not.toHaveBeenCalled();
     expect(raised).not.toHaveBeenCalled();
+  });
+
+  test("the app icon holds the number of open now items, loses it at zero, and is left alone where unsupported (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device();
+    source.outgoing.now = 2;
+    const view = await open(source, host);
+    await waitFor(() => expect(icon.number).toBe(2));
+    source.outgoing.now = 0;
+    act(() => source.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-0000000000c2", agent: "a-1", kind: "word", sentence: "끝났어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) }));
+    await waitFor(() => expect(icon.number).toBe(0));
+    view.unmount();
+
+    const plain = new SyntheticSource(), asked = vi.spyOn(plain, "outgoingBadge"), without = device({ badge: false });
+    const bare = await open(plain, without.host);
+    await act(async () => { await bare.store.refresh(); });
+    expect(asked).not.toHaveBeenCalled();
+    expect(without.icon.number).toBe(9);
+  });
+
+  test("opening a report or a listed card in the to-do list's chat marks it seen once; what the core marks itself is not sent (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), todo = source.scene.rows.find((row) => row.id === "T2")!;
+    const report = { item_kind: "report", item_id: REPORT_IDS.long };
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await view.findByTestId("report-lead");
+    await act(async () => { await view.store.refresh(); });
+    expect(source.outgoing.seen).toEqual([report]);
+    const go = (hash: string) => act(async () => { window.location.hash = hash; });
+    await go(`#/todos?chat=${todo.agent}&card=T2`);
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }]));
+    // The core drops the rows of an item whose detail it serves.
+    await go("#/items/T11");
+    await waitFor(() => expect(view.store.status("item", "T11")).toBe("ok"));
+    await go(`#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }, report]));
+  });
+
+  test("a refused seen call is logged and leaves the report on the screen (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(source, "markOutgoingSeen").mockResolvedValue({ ok: false, status: 500, detail: "store" });
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    expect(await view.findByTestId("report-lead")).toBeTruthy();
   });
 
   test("bell notices list, live arrival, pagination, retry, mark-read and sentence update", async () => {
@@ -311,6 +360,7 @@ describe("service worker & PWA manifest", () => {
     const posted: unknown[] = [];
     const focused: string[] = [];
     let shows = 0;
+    const badges: number[] = [];
     const registration = {
       scope,
       async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
@@ -325,10 +375,10 @@ describe("service worker & PWA manifest", () => {
       async openWindow(u: string) { opened.push(u); return null; },
       async claim() {},
     };
-    const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
+    const self = { registration, clients, navigator: { setAppBadge: async (count: number) => { badges.push(count); } }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
-    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
+    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, badges, opened, posted, focused };
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
@@ -477,6 +527,14 @@ describe("service worker & PWA manifest", () => {
     expect(sw.shown().map((n) => [n.navigate, n.data.navigate])).toEqual(want.map((w) => [w, w]));
     for (const note of sw.shown()) await sw.click(note);
     expect(sw.opened).toEqual(want);
+  });
+
+  test("a pushed message's count goes on the app icon, and a message without one leaves the number (lina#177)", async () => {
+    const sw = worker();
+    await sw.push(show({ tag: "todo:T5", badge: 3 }));
+    await sw.push(show({ tag: "todo:T6" }));
+    await sw.push({ v: 1, type: "close", tag: "todo:T5" });
+    expect(sw.badges).toEqual([3]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {
