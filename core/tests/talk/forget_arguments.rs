@@ -594,9 +594,8 @@ async fn forgetting_a_message_takes_the_terms_out_of_a_rule_result() {
     drop(core);
     let said: String = db_one(&db, "SELECT 'msg:' || uid FROM talk.messages WHERE speaker = 'owner'").await;
     let (m, core) = run(&db, rs! { rcall!("call_forget", forget {"refs": [&said]}), says("Gone.") });
-    let first = |m: &Magpie| m.requests()[0].clone();
     say_ok(&core, &format!("Forget {said}.")).await;
-    let before: Value = serde_json::from_str(&pair(&first(&m), "call_term").1).unwrap();
+    let before: Value = serde_json::from_str(&pair(&m.requests()[0], "call_term").1).unwrap();
     let next = m.requests().pop().unwrap();
     let (args, result) = pair(&next, "call_term");
     assert_eq!(args, json!({}));

@@ -26,7 +26,6 @@ const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_spa
 const FORGET_PAGE: &str =
     "SELECT outcome, page_id, page_path FROM memory.forget_page($1, $2, $3, $4)";
 const FORGET_RULE: &str = "SELECT memory.forget_rule($1, $2, $3)";
-const FORGET_RULE_CALLS: &str = "SELECT talk.forget_rule_calls($1)";
 const FORGET_STYLE: &str = "SELECT memory.forget_style($1, $2, $3)";
 const FORGET_CHAN: &str = "SELECT outcome, affected_pages FROM memory.forget_channel($1, $2, $3)";
 const ENQUEUE_REPO_PURGE: &str = "SELECT memory.enqueue_repo_purge($1, $2, $3, $4, $5)";
@@ -491,9 +490,7 @@ async fn run_tx(
             | TargetRef::Channel(_) => {
                 repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
             }
-            TargetRef::Rule(id) => {
-                tx.execute(FORGET_RULE_CALLS, &[id]).await?;
-            }
+            TargetRef::Rule(id) => records::forget_rule_calls(tx, *id).await?,
             TargetRef::Style(_) => {}
         }
     }
