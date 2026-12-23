@@ -481,6 +481,19 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
   });
 
+  test("to-dos confirmed unchanged keep the time of that answer across a reload", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const { copyIn } = keptCopies(), source = new SyntheticSource();
+    const store = new Store(source, { stored: copyIn() }), stop = new Live(store).start();
+    await stepUi(60 * 60_000);
+    source.read = (async () => ({ kind: "unchanged", at: nowSeconds() })) as Source["read"];
+    await store.refresh();
+    await store.caughtUp("later");
+    stop();
+    expect(clock(store.lastOk!)).toBe("09:00");
+    expect(new Store(source, { stored: copyIn() }).lastOk).toBe(store.lastOk);
+  });
+
   test("an outage is announced once, however often the to-dos are left and reopened", async () => {
     const source = new SyntheticSource();
     const { view } = openUi(source, "#/todos", false);

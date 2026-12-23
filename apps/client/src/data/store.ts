@@ -108,9 +108,8 @@ export class Store {
     switch (result.kind) {
       case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" }); return true;
       case "unchanged":
-        if (before?.status === "ok") return false;
-        this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
-        return before?.data !== undefined;
+        this.entries.set(key, { ...before, receivedAt: result.at, status: before?.data === undefined ? "pending" : "ok" });
+        return before?.status !== "ok" && before?.data !== undefined;
       case "missing": this.entries.set(key, { status: "missing" }); return before?.status !== "missing";
       case "failed": this.entries.set(key, { ...before, status: "failed" }); return before?.status !== "failed";
     }
