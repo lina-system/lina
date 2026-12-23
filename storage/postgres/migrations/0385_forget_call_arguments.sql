@@ -8,7 +8,7 @@
 --     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
 --     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
 --     talk.call_result(text), memory.messages_under_lines(bigint[]),
---     memory.messages_of_rule(uuid),
+--     memory.messages_of_rule(uuid), memory.move_forget_mark(),
 --     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.gone_rule_messages, talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
 
 -- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
@@ -86,6 +86,14 @@ CREATE FUNCTION memory.messages_under_lines(lines bigint[]) RETURNS SETOF bigint
     SELECT s.message_id FROM memory.line_sources AS s WHERE s.line_id = ANY(lines);
 $$;
 REVOKE ALL ON FUNCTION memory.messages_under_lines(bigint[]) FROM PUBLIC;
+
+-- Makes every running turn check what its engine holds. memory.forget_mark() does not count the forget of a rule that
+-- one agent keeps.
+CREATE FUNCTION memory.move_forget_mark() RETURNS void
+    LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
+$$;
+REVOKE ALL ON FUNCTION memory.move_forget_mark() FROM PUBLIC;
 
 -- The messages the versions of a rule were said in.
 CREATE FUNCTION memory.messages_of_rule(rule uuid) RETURNS SETOF text
@@ -816,6 +824,7 @@ CREATE FUNCTION talk.forget_rule_calls(rule uuid) RETURNS void
     INSERT INTO talk.gone_rule_messages (rule_id, message_id)
     SELECT rule, m.message_id FROM talk.messages AS m WHERE m.uid IN (SELECT memory.messages_of_rule(rule))
     ON CONFLICT DO NOTHING;
+    SELECT memory.move_forget_mark();
     SELECT talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
         p_gone_refs => ARRAY['rule:' || rule]);
 $$;

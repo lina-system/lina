@@ -754,3 +754,35 @@ async fn a_turn_that_cannot_check_for_forgets_fails_instead_of_waiting() {
     assert_eq!(turns(&db).await, ["failed"]);
     assert_eq!(m.requests().len(), 1);
 }
+
+/// The rule is forgotten from another conversation of the same agent while the batch that made it still runs.
+#[tokio::test]
+async fn a_rule_forgotten_beside_a_slower_call_of_its_batch_leaves_the_next_request() {
+    let db = alpha_db("talk_forget_args_rule_batch");
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_dock" => open {"ref": &dock};
+                "call_keep" => rule {"action": "add", "text": RULE};
+            },
+            says("Saved."),
+        },
+    );
+    let own = owner(&db).await;
+    own.batch_execute(HOLD_DOCK).await.unwrap();
+    let forget = async {
+        until("the rule", || async {
+            let made = "memory.standing_rules WHERE statement = 'Always sign as Cedar.'";
+            (db_cnt(&db, made).await > 0).then_some(())
+        })
+        .await;
+        open_waits(&db).await;
+        forget_as(&owner(&db).await, "alpha", RULE_ITSELF, RULE).await;
+        own.batch_execute("COMMIT").await.unwrap();
+    };
+    let (frames, ()) = tokio::join!(say(&core, RULE), forget);
+    done(&frames);
+    emptied(&m.requests()[1], "call_keep");
+}
