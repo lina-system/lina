@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-# Skeleton Rust workspace for future native desktop and mobile apps (M10 #35, M11).
+# Rust workspace for the native desktop and mobile apps (M10 #35, M11).
 
 [workspace]
 resolver = "3"
-members = ["client", "app"]
+members = ["client", "client/state", "app"]
 
 [workspace.package]
 version = "0.0.1"
@@ -14,3 +14,6 @@ rust-version = "1.99.1"
 
 [workspace.dependencies]
 lina-native-client = { path = "client" }
+lina-native-state = { path = "client/state" }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = "1.0.149"
