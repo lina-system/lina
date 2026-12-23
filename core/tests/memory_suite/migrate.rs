@@ -1738,6 +1738,40 @@ async fn the_unanswered_first_message_migration_keeps_readings_and_events_and_le
 }
 
 #[tokio::test]
+async fn the_kept_bonds_migration_keeps_every_row_and_lets_an_old_event_outlive_its_message() {
+    let (store, c) = store_below(&number_of("_world_bonds_outlive_their_source.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c84', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d84', 'alpha', '00000000-0000-0000-0000-000000000c84', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts, turn_id)
+        VALUES ('m84', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'You ruined the whole plan.', 'x84', now(), '00000000-0000-0000-0000-000000000d84');
+    INSERT INTO world.bonds (agent_id, mood_name, mood_strength, mood_about) VALUES ('alpha', 'hurt', 'strong', 'ruined the whole plan by accident');
+    INSERT INTO world.bond_events (agent_id, kind, direction, source_origin, episode_key, observed_on, occurred_at, message_id, state, withdrawn_at)
+        SELECT 'alpha', 'rough_words', 'down', 'deriver_reading', k.episode, '2026-12-01', '2026-12-01T10:00:00Z', m.message_id, k.state, k.at
+        FROM talk.messages AS m, (VALUES ('taken back before', 'withdrawn', now()), ('kept', 'active', NULL)) AS k (episode, state, at);" };
+    let events = "SELECT jsonb_agg(to_jsonb(e) ORDER BY episode_key) FROM world.bond_events AS e";
+    let events_before: Value = q1! { c, events };
+    let bonds = "SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b";
+    let bonds_before: Value = q1! { c, bonds };
+
+    store.migrate("lina");
+
+    let bonds_after: Value = q1! { c, bonds };
+    eq! { bonds_after, bonds_before };
+    batch! { c, "DELETE FROM talk.messages WHERE uid = 'm84'" };
+    let events_after: Value = q1! { c, events };
+    eq! { events_after, events_before };
+    let held: (String, String) = c
+        .query_one("SELECT mood_name, mood_about FROM world.bonds", &[])
+        .await
+        .map(|r| (r.get(0), r.get(1)))
+        .unwrap();
+    eq! { held, ("hurt".to_owned(), "by accident".to_owned()) };
+}
+
+#[tokio::test]
 async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
     let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
     batch! { c, &format!("

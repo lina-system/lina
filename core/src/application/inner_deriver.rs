@@ -228,7 +228,7 @@ pub enum CorrectionTarget {
     Message { message_id: i64 },
 }
 
-/// Result of attempting to withdraw a misread event after a person correction.
+/// Result of a person correcting how one message was read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorrectionOutcome {
     NoEventNamed,
@@ -237,7 +237,6 @@ pub enum CorrectionOutcome {
         notes: i32,
         jobs: i32,
         timers: i32,
-        bond_events: i32,
     },
 }
 
@@ -1096,9 +1095,9 @@ pub async fn run_once(
     }
 }
 
-/// Withdraws an appraised event when the person explicitly corrects a misreading (e.g. "I was
-/// joking"). Replays `world.bonds` deterministically from surviving events with no second
-/// appraisal. When `target` is `None` (e.g. "stop being upset"), withdraws nothing.
+/// Withdraws the note, jobs and timers of a message the person says was misread (e.g. "I was joking"). What the agent
+/// came to feel stays: no bond event is taken back. When `target` is `None` (e.g. "stop being upset"), withdraws
+/// nothing.
 pub async fn withdraw_for_correction(
     store: &Store,
     agent: &AgentId,
@@ -1109,36 +1108,20 @@ pub async fn withdraw_for_correction(
     let Some(CorrectionTarget::Message { message_id }) = target else {
         return Ok(CorrectionOutcome::NoEventNamed);
     };
-    store
-        .scoped_attempt(agent, async |tx| {
-            // Acquire source-message FOR UPDATE and bond-pair lock (179) BEFORE updating
-            // memory.inner_notes so lock order matches run_once and talk.messages triggers.
-            let bond_events =
-                match bonds::withdraw_for_correction(tx, person_id, message_id, at).await {
-                    Ok(count) => count,
-                    Err(StoreError::Postgres(ref pg))
-                        if pg.code() == Some(&tokio_postgres::error::SqlState::CHECK_VIOLATION) =>
-                    {
-                        return Ok(Err(CorrectionOutcome::NotVisible));
-                    }
-                    Err(err) => return Err(err),
-                };
-            let inner_res =
-                inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await?;
-            if !inner_res.visible {
-                return Ok(Err(CorrectionOutcome::NotVisible));
-            }
-            Ok(Ok(CorrectionOutcome::Withdrawn {
-                notes: inner_res.withdrawn_notes,
-                jobs: inner_res.withdrawn_jobs,
-                timers: inner_res.cancelled_timers,
-                bond_events,
-            }))
+    let withdrawn = store
+        .scoped(agent, async |tx| {
+            inner_deriver::withdraw_for_correction(tx, person_id, message_id, at).await
         })
-        .await
-        .map(|res| match res {
-            Ok(outcome) | Err(outcome) => outcome,
-        })
+        .await?;
+    Ok(if withdrawn.visible {
+        CorrectionOutcome::Withdrawn {
+            notes: withdrawn.withdrawn_notes,
+            jobs: withdrawn.withdrawn_jobs,
+            timers: withdrawn.cancelled_timers,
+        }
+    } else {
+        CorrectionOutcome::NotVisible
+    })
 }
 
 #[cfg(test)]
