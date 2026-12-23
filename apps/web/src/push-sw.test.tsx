@@ -2,15 +2,16 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import type { PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult } from "../../client/src/api/client";
+import type { OutgoingBadge, PushMessage, PushShowMessage, PushSubscriptionRequest, PushSubscriptionResult } from "../../client/src/api/client";
 import { App } from "./app";
 import { BOARD_BASE } from "../../client/src/api/client";
-import type { WriteResult } from "../../client/src/data/source";
+import { HttpSource } from "../../client/src/data/http-source";
+import type { ReadResult, WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
-import { base64UrlBytes, browserPushHost, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
+import { base64UrlBytes, browserPushHost, Outgoing, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
@@ -226,6 +227,47 @@ describe("push notifications and bell notices", () => {
     expect(without.icon.number).toBe(9);
   });
 
+  test("the app icon's number is read again on a resync, and is cleared on the token screen (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device();
+    source.outgoing.now = 2;
+    const view = await open(source, host);
+    await waitFor(() => expect([icon.number, source.stream.at(-1)?.open]).toEqual([2, true]));
+    // Only the count changes, so no data change can stand in for the resync.
+    await act(async () => { await view.store.refresh(); });
+    source.outgoing.now = 5;
+    source.resyncStreams();
+    await waitFor(() => expect(icon.number).toBe(5));
+    view.unmount();
+
+    const signedOut = device(), http = new HttpSource("web", { fetch: async () => new Response("{}", { status: 401 }), token: () => null });
+    render(<App store={new Store(http)} pushHost={signedOut.host} />);
+    await waitFor(() => expect(signedOut.icon.number).toBe(0));
+  });
+
+  test("a count read under way gives way to a later change and to signing out; a seen call reads the count (lina#177)", async () => {
+    const source = new SyntheticSource(), { host, icon } = device(), answers: ((count: number) => void)[] = [];
+    vi.spyOn(source, "outgoingBadge").mockImplementation(() => new Promise<ReadResult<OutgoingBadge>>((resolve) => answers.push((count) => resolve({ kind: "data", data: { count }, at: 0 }))));
+    const outgoing = new Outgoing(source, host), first = outgoing.update();
+    void outgoing.update();
+    expect(answers).toHaveLength(1);
+    answers[0](1);
+    await vi.waitFor(() => expect(answers).toHaveLength(2));
+    answers[1](3);
+    await first;
+    expect(icon.number).toBe(3);
+
+    const late = outgoing.update();
+    outgoing.clear();
+    answers[2](3);
+    await late;
+    expect(icon.number).toBe(0);
+
+    outgoing.opened({ item_kind: "report", item_id: REPORT_IDS.long });
+    await vi.waitFor(() => expect(answers).toHaveLength(4));
+    answers[3](1);
+    await vi.waitFor(() => expect(icon.number).toBe(1));
+  });
+
   test("opening a report or a listed card in the to-do list's chat marks it seen once; what the core marks itself is not sent (lina#177)", async () => {
     const source = new SyntheticSource({ reports: true }), todo = source.scene.rows.find((row) => row.id === "T2")!;
     const report = { item_kind: "report", item_id: REPORT_IDS.long };
@@ -243,12 +285,61 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }, report]));
   });
 
-  test("a refused seen call is logged and leaves the report on the screen (lina#177)", async () => {
-    const source = new SyntheticSource({ reports: true }), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(source, "markOutgoingSeen").mockResolvedValue({ ok: false, status: 500, detail: "store" });
+  test("expanding a to-do in the list, a goal's card in its chat and a report beside a chat are marked seen (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), goal = source.scene.rows.find((row) => row.id === "G1")!;
+    const view = await open(source, browser().host);
+    const row = view.getAllByTestId("todo-row").find((each) => each.dataset.id === "T2")!;
+    fireEvent.click(row.querySelector<HTMLElement>(".todo-decision")!);
+    expect(view.getByTestId("todo-open")).toBeTruthy();
+    await waitFor(() => expect(source.outgoing.seen).toEqual([{ item_kind: "todo", item_id: "T2" }]));
+    const go = (hash: string) => act(async () => { window.location.hash = hash; });
+    await go(`#/todos?chat=${goal.agent}&card=G1`);
+    await waitFor(() => expect(source.outgoing.seen).toContainEqual({ item_kind: "goal", item_id: "G1" }));
+    await go(`#/talk/${goal.agent}/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(source.outgoing.seen).toContainEqual({ item_kind: "report", item_id: REPORT_IDS.long }));
+  });
+
+  test("an item opened again is read again, which is what drops its rows in the core (lina#177)", async () => {
+    const source = new SyntheticSource(), view = await open(source, browser().host, "#/items/T2");
+    const go = (hash: string) => act(async () => { window.location.hash = hash; });
+    await waitFor(() => expect(view.store.status("item", "T2")).toBe("ok"));
+    await go("#/todos");
+    await act(async () => { await view.store.refresh(); });
+    const read = vi.spyOn(source, "read");
+    await go("#/items/T2");
+    await waitFor(() => expect(read).toHaveBeenCalledWith("item", "T2"));
+  });
+
+  test("a report that fails to load is marked seen only once it is shown (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), read = source.read.bind(source);
+    let failing = true;
+    source.read = ((name, id) => (failing && name === "report" ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
     const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
-    await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(view.store.status("report", REPORT_IDS.long)).toBe("failed"));
+    await act(async () => { await view.store.refresh(); });
+    expect(source.outgoing.seen).toEqual([]);
+    failing = false;
+    await act(async () => { await view.store.refresh(); });
     expect(await view.findByTestId("report-lead")).toBeTruthy();
+    await waitFor(() => expect(source.outgoing.seen).toEqual([{ item_kind: "report", item_id: REPORT_IDS.long }]));
+  });
+
+  test("a refused seen call is logged, leaves the report on the screen, and goes again at the next change while it is open (lina#177)", async () => {
+    const source = new SyntheticSource({ reports: true }), warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const mark = vi.spyOn(source, "markOutgoingSeen").mockResolvedValue({ ok: false, status: 500, detail: "store" });
+    const view = await open(source, browser().host, `#/reports/${REPORT_IDS.long}`);
+    await waitFor(() => expect(warn).toHaveBeenCalled());
+    expect(await view.findByTestId("report-lead")).toBeTruthy();
+    mark.mockRestore();
+    const arrives = async (id: string) => {
+      source.noticeArrives({ id, agent: "a-1", kind: "word", sentence: "끝났어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) });
+      await act(async () => { await view.store.refresh(); });
+    };
+    await arrives("6f1d2c3a-0000-4000-8000-0000000000c3");
+    const report = { item_kind: "report", item_id: REPORT_IDS.long };
+    await waitFor(() => expect(source.outgoing.seen).toEqual([report]));
+    await arrives("6f1d2c3a-0000-4000-8000-0000000000c4");
+    expect(source.outgoing.seen).toEqual([report]);
   });
 
   test("bell notices list, live arrival, pagination, retry, mark-read and sentence update", async () => {
