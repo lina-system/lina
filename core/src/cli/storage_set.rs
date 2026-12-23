@@ -1,0 +1,436 @@
+//! One backup set: `<folder>/<UTC date>/` with its `manifest.json` (docs/core/storage.md). The manifest is written last
+//! and says what the set holds, so a restore can tell a whole set from a damaged one and a restored store from another.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::path::{Path, PathBuf};
+
+use lina_core::backup::days;
+use lina_core::large_files;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use uuid::Uuid;
+
+use super::data_report::Report;
+use super::storage_rights::Rights;
+use crate::{Error, hex};
+
+pub const MANIFEST: &str = "manifest.json";
+/// The folder of a set that mirrors `LINA_HOME`.
+pub const FILES: &str = "files";
+pub const FORMAT: u32 = 1;
+
+/// What of `LINA_HOME` is in a set: the installation, what the person and the agents keep there, and the uploads no
+/// commit holds yet. The repositories and the database are in the set in their own form.
+const KEPT: [&str; 23] = [
+    "env",
+    "lina-core",
+    "lina-node",
+    "lina-telegram",
+    "lina-agent-runtime",
+    "lina-node.apparmor",
+    "lina-server.service",
+    "install.sh",
+    "install-node.sh",
+    "VERSION",
+    "app",
+    "apps",
+    "licenses",
+    "skills",
+    "store",
+    "agents",
+    "profiles",
+    "person",
+    "mcp.json",
+    "mcp-tokens",
+    "routine-checks",
+    "channel-readers-state.json",
+    "artifacts",
+];
+/// What a core makes again or keeps for a while only (docs/core/README.md, Storage). `repos` is the Forge's.
+const LEFT: [&str; 12] = [
+    "desk",
+    "engine",
+    "forge",
+    "kept",
+    "large-files",
+    "natives",
+    "repos",
+    "scratch",
+    "status",
+    "tmp",
+    "tool-results",
+    "work",
+];
+const OBJECTS: [&str; 2] = ["files", "brain"];
+
+#[derive(Deserialize, Serialize)]
+pub struct Manifest {
+    pub format: u32,
+    pub lina: String,
+    /// The store's highest migration.
+    pub schema: String,
+    /// `None` for a store from before it had an id.
+    pub installation: Option<Uuid>,
+    pub encoding: String,
+    pub collate: String,
+    pub ctype: String,
+    pub database: Report,
+    pub rights: Rights,
+    pub dump: Payload,
+    pub repositories: Vec<Repository>,
+    /// An external store keeps its own snapshots, so the set has none of its objects.
+    pub large_files_elsewhere: bool,
+    pub files: Vec<Entry>,
+    /// References that had nothing behind them in the running installation already. `None` when a store older than
+    /// this program could not be checked.
+    pub lost_before: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+pub struct Payload {
+    pub size: u64,
+    pub sha256: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Repository {
+    pub name: String,
+    pub head: String,
+    pub object_format: String,
+    pub refs: BTreeMap<String, String>,
+    /// `None` for a repository without a commit, which git cannot bundle.
+    pub bundle: Option<Payload>,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct Entry {
+    pub path: String,
+    pub mode: u32,
+    #[serde(flatten)]
+    pub is: Is,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Is {
+    Folder,
+    Link(PathBuf),
+    File(Payload),
+}
+
+pub fn read(set: &Path) -> Result<Option<Manifest>, Error> {
+    let path = set.join(MANIFEST);
+    let text = match fs::read_to_string(&path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let unreadable = |e: String| Error::Storage(format!("{}: {e}", path.display()));
+    // An older format is refused by its number, before a field it lacks is.
+    let raw: serde_json::Value =
+        serde_json::from_str(&text).map_err(|e| unreadable(e.to_string()))?;
+    if raw["format"] != FORMAT {
+        return Err(unreadable(format!(
+            "format {}, and this program reads format {FORMAT}",
+            raw["format"]
+        )));
+    }
+    serde_json::from_value(raw)
+        .map(Some)
+        .map_err(|e| unreadable(e.to_string()))
+}
+
+/// Copies one file and answers what was copied.
+fn copy(from: &Path, to: &Path, mode: u32) -> io::Result<Payload> {
+    let (mut source, mut target) = (File::open(from)?, File::create(to)?);
+    let (mut sum, mut size, mut buffer) = (Sha256::new(), 0, vec![0; 1 << 20]);
+    loop {
+        let n = source.read(&mut buffer)?;
+        if n == 0 {
+            break;
+        }
+        sum.update(&buffer[..n]);
+        target.write_all(&buffer[..n])?;
+        size += n as u64;
+    }
+    target.set_permissions(fs::Permissions::from_mode(mode))?;
+    Ok(Payload {
+        size,
+        sha256: hex(&sum.finalize()),
+    })
+}
+
+pub fn payload(file: &Path) -> io::Result<Payload> {
+    let (mut sum, mut source) = (Sha256::new(), File::open(file)?);
+    let size = io::copy(&mut source, &mut HashWriter(&mut sum))?;
+    Ok(Payload {
+        size,
+        sha256: hex(&sum.finalize()),
+    })
+}
+
+struct HashWriter<'a>(&'a mut Sha256);
+
+impl io::Write for HashWriter<'_> {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// An earlier set in the same folder. A file it already holds is linked, not copied, so a daily set of a large store
+/// costs what changed that day.
+pub struct Earlier {
+    folder: PathBuf,
+    files: BTreeMap<String, (u32, Payload)>,
+    pub lost: Vec<String>,
+}
+
+pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
+    for (_, set, partial) in days(folder)?.into_iter().rev() {
+        if !partial && let Some(manifest) = read(&set)? {
+            let files = manifest.files.into_iter().filter_map(|e| match e.is {
+                Is::File(payload) => Some((e.path, (e.mode, payload))),
+                Is::Folder | Is::Link(_) => None,
+            });
+            return Ok(Some(Earlier {
+                folder: set.join(FILES),
+                files: files.collect(),
+                lost: manifest.lost_before.unwrap_or_default(),
+            }));
+        }
+    }
+    Ok(None)
+}
+
+/// Mirrors what of `home` a set holds into `into`. A file that goes away meanwhile is left out: whether the database
+/// still names it is the check's to say.
+pub fn copy_home(
+    home: &Path,
+    into: &Path,
+    objects: bool,
+    earlier: Option<&Earlier>,
+) -> Result<Vec<Entry>, Error> {
+    let mut copy = Copy {
+        home,
+        into,
+        earlier,
+        entries: Vec::new(),
+    };
+    fs::create_dir_all(into)?;
+    for name in KEPT {
+        copy.add(Path::new(name))?;
+    }
+    if objects {
+        for bucket in OBJECTS {
+            copy.parents(&Path::new(large_files::FOLDER).join(bucket))?;
+            copy.add(&Path::new(large_files::FOLDER).join(bucket))?;
+        }
+    }
+    let mut unknown: Vec<String> = fs::read_dir(home)?
+        .filter_map(|e| e.ok()?.file_name().into_string().ok())
+        .filter(|name| !KEPT.contains(&name.as_str()) && !LEFT.contains(&name.as_str()))
+        .collect();
+    unknown.sort();
+    if !unknown.is_empty() {
+        eprintln!(
+            "lina-core: not in the backup, because LINA does not know them: {}",
+            unknown.join(", ")
+        );
+    }
+    Ok(copy.entries)
+}
+
+struct Copy<'a> {
+    home: &'a Path,
+    into: &'a Path,
+    earlier: Option<&'a Earlier>,
+    entries: Vec<Entry>,
+}
+
+impl Copy<'_> {
+    fn parents(&mut self, path: &Path) -> Result<(), Error> {
+        let parent = path.parent().expect("a bucket is in a folder");
+        if self.entries.iter().all(|e| Path::new(&e.path) != parent)
+            && self.home.join(path).is_dir()
+        {
+            self.folder(parent)?;
+        }
+        Ok(())
+    }
+
+    fn folder(&mut self, path: &Path) -> Result<(), Error> {
+        let mode = fs::metadata(self.home.join(path))?.permissions().mode() & 0o7777;
+        fs::create_dir_all(self.into.join(path))?;
+        self.push(path, mode, Is::Folder)
+    }
+
+    fn push(&mut self, path: &Path, mode: u32, is: Is) -> Result<(), Error> {
+        let name = path.to_str().ok_or_else(|| {
+            Error::Storage(format!("{} has a name that is not UTF-8", path.display()))
+        })?;
+        self.entries.push(Entry {
+            path: name.to_owned(),
+            mode,
+            is,
+        });
+        Ok(())
+    }
+
+    fn add(&mut self, path: &Path) -> Result<(), Error> {
+        match self.try_add(path) {
+            Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
+    fn try_add(&mut self, path: &Path) -> Result<(), Error> {
+        let (from, to) = (self.home.join(path), self.into.join(path));
+        let found = fs::symlink_metadata(&from)?;
+        let mode = found.permissions().mode() & 0o7777;
+        if found.is_symlink() {
+            let target = fs::read_link(&from)?;
+            symlink(&target, &to)?;
+            return self.push(path, mode, Is::Link(target));
+        }
+        if found.is_dir() {
+            self.folder(path)?;
+            let mut names: Vec<_> = fs::read_dir(&from)?
+                .map(|e| e.map(|e| e.file_name()))
+                .collect::<Result<_, _>>()?;
+            names.sort();
+            for name in names {
+                self.add(&path.join(name))?;
+            }
+            return Ok(());
+        }
+        // A socket or a pipe holds nothing to keep.
+        if !found.is_file() {
+            return Ok(());
+        }
+        let payload = match self.linked(path, &from, &to, (mode, found.len()))? {
+            Some(payload) => payload,
+            None => copy(&from, &to, mode)?,
+        };
+        self.push(path, mode, Is::File(payload))
+    }
+
+    /// Links the earlier set's copy when it is the same file. An object of the large-file store is named by its hash,
+    /// so its size is enough; anything else is read.
+    fn linked(
+        &self,
+        path: &Path,
+        from: &Path,
+        to: &Path,
+        (mode, size): (u32, u64),
+    ) -> Result<Option<Payload>, Error> {
+        let had = self
+            .earlier
+            .and_then(|e| Some((e, e.files.get(path.to_str()?)?)));
+        let Some((earlier, (was, payload))) = had else {
+            return Ok(None);
+        };
+        let same = *was == mode
+            && payload.size == size
+            && (path.starts_with(large_files::FOLDER) || self::payload(from)? == *payload);
+        // Not every disk takes links, and the earlier file can be gone: then it is copied.
+        let linked = same && fs::hard_link(earlier.folder.join(path), to).is_ok();
+        Ok(linked.then(|| payload.clone()))
+    }
+}
+
+impl Manifest {
+    /// Every payload the set should hold and does not, or holds with another size. Reads no contents.
+    pub fn missing(&self, set: &Path) -> Vec<String> {
+        let bundles = self
+            .repositories
+            .iter()
+            .filter_map(|r| Some((format!("{}.bundle", r.name), r.bundle.as_ref()?)));
+        let files = self.files.iter().filter_map(|e| match &e.is {
+            Is::File(payload) => Some((format!("{FILES}/{}", e.path), payload)),
+            Is::Folder | Is::Link(_) => None,
+        });
+        [("db.dump".to_owned(), &self.dump)]
+            .into_iter()
+            .chain(bundles)
+            .chain(files)
+            .filter(|(path, payload)| {
+                !fs::metadata(set.join(path))
+                    .is_ok_and(|found| found.is_file() && found.len() == payload.size)
+            })
+            .map(|(path, _)| path)
+            .collect()
+    }
+
+    pub fn bytes(&self) -> u64 {
+        self.files
+            .iter()
+            .map(|e| match &e.is {
+                Is::File(payload) => payload.size,
+                Is::Folder | Is::Link(_) => 0,
+            })
+            .sum()
+    }
+
+    /// Writes the set's files into `home`, each checked against what the backup read.
+    pub fn restore_files(&self, set: &Path, home: &Path) -> Result<(), Error> {
+        for entry in &self.files {
+            let (from, to) = (set.join(FILES).join(&entry.path), home.join(&entry.path));
+            match &entry.is {
+                Is::Folder => fs::create_dir_all(&to)?,
+                Is::Link(target) => symlink(target, &to)?,
+                Is::File(payload) => {
+                    if copy(&from, &to, entry.mode)? != *payload {
+                        return Err(Error::Storage(format!(
+                            "{} is damaged: it is not the file the backup read",
+                            from.display()
+                        )));
+                    }
+                }
+            }
+        }
+        // Last and from the inside out, because a folder can be read-only.
+        for entry in self.files.iter().rev() {
+            if matches!(entry.is, Is::Folder) {
+                fs::set_permissions(
+                    home.join(&entry.path),
+                    fs::Permissions::from_mode(entry.mode),
+                )?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `lina-core storage list <folder>`.
+pub fn list(folder: &Path) -> Result<(), Error> {
+    for (day, set, partial) in days(folder)? {
+        let manifest = if partial { None } else { read(&set)? };
+        let holds = match manifest {
+            _ if partial => "unfinished: this backup stopped before its end".to_owned(),
+            Some(m) => match m.missing(&set).as_slice() {
+                [] => format!(
+                    "whole: {} rows, {} repositories, {} files of {} bytes, taken {} by lina-core {}",
+                    m.database.rows(),
+                    m.repositories.len(),
+                    m.files.len(),
+                    m.bytes(),
+                    m.database.taken_at(),
+                    m.lina
+                ),
+                gone => format!("not restorable: {} of its files are gone", gone.len()),
+            },
+            None if set.join("db.dump").is_file() => {
+                "database and repositories only: restore it by hand".to_owned()
+            }
+            None => "Desk repositories only: its database is past its 30 days".to_owned(),
+        };
+        println!("{day}\t{holds}");
+    }
+    Ok(())
+}

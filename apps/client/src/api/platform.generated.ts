@@ -1534,6 +1534,18 @@ export interface components {
             ok: true;
         };
         Settings: {
+            /** @description Backups the core takes by itself. Off until a target is set. */
+            backup?: {
+                /** @default 30 */
+                keep_days: number;
+                /**
+                 * @default daily
+                 * @enum {string}
+                 */
+                schedule: "daily" | "weekly";
+                /** @description Absolute path of the folder that holds the backups. */
+                target?: string;
+            };
             /** @description One message a day when the day's known prompt-cache rewrite cost passes the threshold. Off unless set. */
             cache_break_alert?: {
                 /** @default false */

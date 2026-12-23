@@ -303,7 +303,7 @@ impl Git {
     }
 
     /// Where `repo` lives on this machine, or `None` on a forge the core has no way to make a repository on.
-    fn local_folder(&self, repo: &str) -> Option<String> {
+    pub fn local_folder(&self, repo: &str) -> Option<String> {
         let url = self.url(repo);
         // git reads a file URL percent-decoded, so the folder made must be the decoded one.
         if url.starts_with("file://") {

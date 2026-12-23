@@ -1,0 +1,573 @@
+//! `lina-core storage restore`: one backup set into a clean cluster and a clean `LINA_HOME` (docs/core/storage.md).
+//!
+//! Everything is restored beside its place first: the database under another name, the files and the repositories in
+//! folders nothing reads. Only once the contents are checked and the withdrawals made since are applied do they get
+//! their names, the database last, so no reader can open a restore that stopped half way. The next run starts it over.
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+
+use deadpool_postgres::ClientWrapper;
+use lina_core::forge::{self, Git};
+use lina_core::large_files::Address;
+use lina_core::memory::pages;
+use lina_core::store::{CoreLock, Store};
+use lina_core::withdrawals::{self, Withdrawals};
+use serde::{Deserialize, Serialize};
+use tokio_postgres::error::SqlState;
+use tokio_postgres::{Client, Config, IsolationLevel};
+
+use super::storage_check::{Places, inspect};
+use super::storage_set::{self, Manifest, Repository, payload};
+use super::storage_tool::{failed, finish, git, postgres, remove, run_postgres};
+use super::{data_report, storage_rights};
+use crate::{
+    DEFAULT_LARGE_FILES_REGION, Error, MIGRATIONS, home, large_files, migrate_run, owner_config,
+    parse_pairs, pg_connect, required,
+};
+
+/// Where the files are put together, in `LINA_HOME` so that giving them their names is a rename.
+const STAGE: &str = ".restoring";
+/// Everything this restore makes outside the database, written before it makes any of it.
+const MADE: &str = "made.json";
+
+#[derive(Default, Deserialize, Serialize)]
+struct Made {
+    paths: Vec<PathBuf>,
+}
+
+struct Restore<'a> {
+    set: PathBuf,
+    manifest: Manifest,
+    withdrawals: Option<Withdrawals>,
+    owner: Config,
+    app_dsn: String,
+    /// The database readers open, and the one this restore fills.
+    database: String,
+    staging: String,
+    container: Option<&'a str>,
+    forge: &'a str,
+    home: PathBuf,
+    large_files: Option<Address>,
+    region: &'a str,
+}
+
+pub async fn run(folder: &str, day: &str, flags: &[&str]) -> Result<(), Error> {
+    let (mut forge, mut container, mut large_files) = (None, None, None);
+    let mut region = DEFAULT_LARGE_FILES_REGION;
+    parse_pairs(flags, |flag, value| {
+        match flag {
+            "--forge" => forge = Some(value),
+            "--store-container" => container = Some(value),
+            "--large-files" => large_files = Some(Address::parse(value).ok_or(Error::Usage)?),
+            "--large-files-region" => region = value,
+            _ => return Err(Error::Usage),
+        }
+        Ok(())
+    })?;
+    let (folder, forge) = (Path::new(folder), forge.ok_or(Error::Usage)?);
+    let set = folder.join(day);
+    let manifest = storage_set::read(&set)?.ok_or_else(|| {
+        refused(&format!(
+            "{} is not a whole backup set: see `lina-core storage list {}`",
+            set.display(),
+            folder.display()
+        ))
+    })?;
+    let owner = owner_config()?;
+    let database = owner.get_dbname().ok_or(Error::OwnerDsn)?.to_owned();
+    let restore = Restore {
+        withdrawals: withdrawals::read(folder)?,
+        staging: format!("{database}_restoring"),
+        app_dsn: required("LINA_STORE_DSN")?,
+        home: home()?,
+        set,
+        manifest,
+        owner,
+        database,
+        container,
+        forge,
+        large_files,
+        region,
+    };
+    restore.check_set()?;
+    restore.run().await
+}
+
+fn refused(why: &str) -> Error {
+    Error::Storage(format!("{why}. Nothing was restored"))
+}
+
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// `dsn` with another database: the last one named wins in both forms.
+fn with_database(dsn: &str, database: &str) -> String {
+    if dsn.starts_with("postgres://") || dsn.starts_with("postgresql://") {
+        let and = if dsn.contains('?') { '&' } else { '?' };
+        return format!("{dsn}{and}dbname={database}");
+    }
+    format!(
+        "{dsn} dbname='{}'",
+        database.replace('\\', "\\\\").replace('\'', "\\'")
+    )
+}
+
+impl Restore<'_> {
+    /// What the backup folder alone can tell, before anything is changed.
+    fn check_set(&self) -> Result<(), Error> {
+        let newest = MIGRATIONS.last().map_or("", |(v, ..)| *v);
+        if self.manifest.schema.as_str() > newest {
+            return Err(refused(&format!(
+                "the set is of store migration {} and this lina-core knows {newest} at most: use the lina-core in its \
+                 files folder",
+                self.manifest.schema
+            )));
+        }
+        let missing = self.manifest.missing(&self.set);
+        if !missing.is_empty() {
+            return Err(refused(&format!(
+                "{} lacks {}",
+                self.set.display(),
+                missing.join(", ")
+            )));
+        }
+        let whole = |name: &str, was: &storage_set::Payload| -> Result<(), Error> {
+            if payload(&self.set.join(name))? == *was {
+                return Ok(());
+            }
+            Err(refused(&format!("{name} of the set is damaged")))
+        };
+        whole("db.dump", &self.manifest.dump)?;
+        for repo in &self.manifest.repositories {
+            if let Some(bundle) = &repo.bundle {
+                whole(&format!("{}.bundle", repo.name), bundle)?;
+            }
+        }
+        if self.manifest.large_files_elsewhere != self.large_files.is_some() {
+            return Err(refused(if self.manifest.large_files_elsewhere {
+                "the set's large files are in an external store: name it with --large-files"
+            } else {
+                "the set holds its large files itself: leave --large-files out"
+            }));
+        }
+        // Without them a restore would bring back what the person withdrew, and nobody would know.
+        let Some(withdrawals) = &self.withdrawals else {
+            return if self.manifest.installation.is_none() {
+                Ok(())
+            } else {
+                Err(refused(&format!(
+                    "{} is not beside the set",
+                    withdrawals::FILE
+                )))
+            };
+        };
+        if self
+            .manifest
+            .installation
+            .is_some_and(|id| id != withdrawals.installation)
+        {
+            return Err(refused(&format!(
+                "{} is another installation's",
+                withdrawals::FILE
+            )));
+        }
+        Ok(())
+    }
+
+    fn at(&self, database: &str) -> Config {
+        let mut config = self.owner.clone();
+        config.dbname(database);
+        config
+    }
+
+    fn stage(&self) -> PathBuf {
+        self.home.join(STAGE)
+    }
+
+    /// The address of each repository while it is not in its place yet.
+    fn staged_forge(&self) -> String {
+        format!("{}.restoring", self.forge)
+    }
+
+    fn folder_of(&self, url: &str, repo: &str) -> Result<PathBuf, Error> {
+        Git::new(url, &self.home)
+            .local_folder(repo)
+            .map(PathBuf::from)
+            .ok_or_else(|| refused("--forge must name a folder of this machine"))
+    }
+
+    async fn run(&self) -> Result<(), Error> {
+        let (server, _) = pg_connect(self.at("postgres")).await?;
+        let alone = "SELECT pg_try_advisory_lock(hashtextextended('lina.restore', 0))";
+        if !server.query_one(alone, &[]).await?.get::<_, bool>(0) {
+            return Err(refused("another restore into this cluster is running"));
+        }
+        self.check_store(&server).await?;
+        self.clear(&server).await?;
+        self.check_folders()?;
+        self.write_made()?;
+
+        self.restore_database(&server).await?;
+        self.restore_repositories().await?;
+        let files = self.stage().join("home");
+        fs::create_dir_all(&files)?;
+        self.manifest.restore_files(&self.set, &files)?;
+        println!(
+            "files: {} of {} bytes, each as the backup read it",
+            self.manifest.files.len(),
+            self.manifest.bytes()
+        );
+        self.reconcile(&files).await?;
+        self.check_references(&files).await?;
+        self.publish(&server, &files).await
+    }
+
+    async fn exists(&self, server: &Client, database: &str) -> Result<bool, Error> {
+        let sql = "SELECT EXISTS (SELECT FROM pg_database WHERE datname = $1)";
+        Ok(server.query_one(sql, &[&database]).await?.get(0))
+    }
+
+    /// The database of this name must be absent, or as the first start of a cluster leaves it.
+    async fn check_store(&self, server: &Client) -> Result<(), Error> {
+        if !self.exists(server, &self.database).await? {
+            return Ok(());
+        }
+        let (client, _) = pg_connect(self.at(&self.database)).await?;
+        // The first start makes roles, schemas and functions, and no table. Any table is somebody's data.
+        let sql = "SELECT NOT EXISTS (SELECT FROM pg_tables
+                WHERE schemaname NOT IN ('pg_catalog', 'information_schema')),
+            to_regclass('talk.turns') IS NOT NULL AND to_regclass('goals.runs') IS NOT NULL";
+        let found = client.query_one(sql, &[]).await?;
+        if found.get(0) {
+            return Ok(());
+        }
+        let holds_data = refused(&format!(
+            "the store {} already holds data: restore into a clean cluster",
+            self.database
+        ));
+        if !found.get::<_, bool>(1) {
+            return Err(holds_data);
+        }
+        let (turns, runs) = (
+            lina_core::talk::queries::running_turns(&client).await?,
+            lina_core::goals::running_runs(&client).await?,
+        );
+        let serving = CoreLock::is_held(&client).await?;
+        if turns + runs > 0 || serving {
+            return Err(refused(&format!(
+                "the store {} is at work ({turns} conversation turns and {runs} runs in progress, lina-core {}): wait \
+                 for the work to end and stop lina-core",
+                self.database,
+                if serving { "running" } else { "stopped" }
+            )));
+        }
+        Err(holds_data)
+    }
+
+    /// Removes what a restore that stopped half way made. Its list was written before it made anything, when none of it
+    /// was there.
+    async fn clear(&self, server: &Client) -> Result<(), Error> {
+        let list = self.stage().join(MADE);
+        let text = match fs::read_to_string(&list) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                // Without the list nothing says that a restore made it.
+                return if self.exists(server, &self.staging).await? {
+                    Err(refused(&format!(
+                        "the database {} is there and this LINA_HOME has no restore to start over: drop it if it is \
+                         of an earlier restore",
+                        self.staging
+                    )))
+                } else {
+                    Ok(())
+                };
+            }
+            other => other?,
+        };
+        let made: Made = serde_json::from_str(&text)
+            .map_err(|e| Error::Storage(format!("{}: {e}", list.display())))?;
+        println!("starting over a restore that stopped half way");
+        let staging = ident(&self.staging);
+        let drop = format!("DROP DATABASE IF EXISTS {staging} WITH (FORCE)");
+        server.batch_execute(&drop).await?;
+        for path in &made.paths {
+            remove(path)?;
+        }
+        Ok(remove(&self.stage())?)
+    }
+
+    fn check_folders(&self) -> Result<(), Error> {
+        if self.home.is_dir() && fs::read_dir(&self.home)?.next().is_some() {
+            return Err(refused(&format!(
+                "LINA_HOME {} is not empty: restore into a clean folder",
+                self.home.display()
+            )));
+        }
+        for repo in &self.manifest.repositories {
+            let folder = self.folder_of(self.forge, &repo.name)?;
+            if folder.exists() {
+                return Err(refused(&format!("{} is already there", folder.display())));
+            }
+        }
+        Ok(())
+    }
+
+    /// The top folders and files of the set, by the name each gets in `LINA_HOME`.
+    fn tops(&self) -> impl Iterator<Item = &Path> {
+        self.manifest
+            .files
+            .iter()
+            .map(|e| Path::new(&e.path))
+            .filter(|p| p.components().count() == 1)
+    }
+
+    fn write_made(&self) -> Result<(), Error> {
+        let mut made = Made::default();
+        for repo in &self.manifest.repositories {
+            for url in [self.forge, &self.staged_forge()] {
+                // git makes the folders above a repository too.
+                let folder = self.folder_of(url, &repo.name)?;
+                let above = folder.ancestors().take_while(|path| !path.exists());
+                made.paths.extend(above.last().map(Path::to_owned));
+            }
+        }
+        made.paths
+            .extend(self.tops().map(|top| self.home.join(top)));
+        let json = serde_json::to_vec_pretty(&made).map_err(std::io::Error::other)?;
+        fs::create_dir_all(self.stage())?;
+        fs::set_permissions(self.stage(), fs::Permissions::from_mode(0o700))?;
+        Ok(fs::write(self.stage().join(MADE), json)?)
+    }
+
+    async fn restore_database(&self, server: &Client) -> Result<(), Error> {
+        let app: Config = self.app_dsn.parse().map_err(|_| Error::Connect)?;
+        let user = app.get_user().unwrap_or_default().to_owned();
+        let password = String::from_utf8_lossy(app.get_password().unwrap_or_default()).into_owned();
+        storage_rights::ensure(server, &self.manifest.rights.roles, (&user, &password)).await?;
+        let create = format!(
+            "CREATE DATABASE {} TEMPLATE template0 ENCODING {} LC_COLLATE {} LC_CTYPE {}",
+            ident(&self.staging),
+            literal(&self.manifest.encoding),
+            literal(&self.manifest.collate),
+            literal(&self.manifest.ctype)
+        );
+        server.batch_execute(&create).await?;
+        let mut cmd = postgres(&self.at(&self.staging), self.container, "pg_restore");
+        cmd.arg("--exit-on-error")
+            .stdin(fs::File::open(self.set.join("db.dump"))?)
+            .stdout(Stdio::null());
+        run_postgres(cmd, "pg_restore", self.container, "restore there").await?;
+
+        let (mut client, _) = pg_connect(self.at(&self.staging)).await?;
+        let tx = client
+            .build_transaction()
+            .isolation_level(IsolationLevel::RepeatableRead)
+            .read_only(true)
+            .start()
+            .await?;
+        let rights = storage_rights::read(&tx).await?;
+        let rows = data_report::take(&tx, None).await?;
+        tx.commit().await?;
+        let mut wrong = rows.differences(&self.manifest.database);
+        let had = &self.manifest.rights.held;
+        let lacks = had.iter().filter(|l| !rights.held.contains(l));
+        wrong.extend(lacks.map(|l| format!("not in the restored store: {l}")));
+        let more = rights.held.iter().filter(|l| !had.contains(l));
+        wrong.extend(more.map(|l| format!("not in the set: {l}")));
+        self.all_right("the restored database is not the one backed up", &wrong)?;
+        println!(
+            "database: {} tables and {} rows, each table as in the set\nrights: {} roles and {} grants and rules, as in \
+             the set",
+            rows.tables(),
+            rows.rows(),
+            rights.roles.len(),
+            rights.held.len()
+        );
+        Ok(())
+    }
+
+    fn all_right(&self, what: &str, wrong: &[String]) -> Result<(), Error> {
+        for line in wrong {
+            eprintln!("lina-core: {line}");
+        }
+        if wrong.is_empty() {
+            return Ok(());
+        }
+        Err(Error::Storage(format!(
+            "{what}, so {} was not opened",
+            self.database
+        )))
+    }
+
+    async fn restore_repositories(&self) -> Result<(), Error> {
+        for repo in &self.manifest.repositories {
+            let folder = self.folder_of(&self.staged_forge(), &repo.name)?;
+            self.repository(repo, &folder)
+                .await
+                .map_err(|e| failed(&format!("restoring the repository {}", repo.name), &e))?;
+            println!(
+                "repository {}: {} refs, as in the set",
+                repo.name,
+                repo.refs.len()
+            );
+        }
+        Ok(())
+    }
+
+    async fn repository(&self, repo: &Repository, folder: &Path) -> Result<(), String> {
+        let branch = repo.head.trim_start_matches("refs/heads/");
+        let format = format!("--object-format={}", repo.object_format);
+        let mut init = git();
+        init.args([
+            "init",
+            "--quiet",
+            "--bare",
+            &format,
+            "--initial-branch",
+            branch,
+            "--",
+        ])
+        .arg(folder);
+        finish(&mut init).await?;
+        if repo.bundle.is_none() {
+            return Ok(());
+        }
+        let inside = || {
+            let mut c = git();
+            c.arg("--git-dir").arg(folder);
+            c
+        };
+        let bundle = fs::canonicalize(self.set.join(format!("{}.bundle", repo.name)))
+            .map_err(|e| e.to_string())?;
+        let mut fetch = inside();
+        fetch
+            .args(["fetch", "--quiet", "--"])
+            .arg(bundle)
+            .arg("+refs/*:refs/*");
+        finish(&mut fetch).await?;
+        finish(inside().args(["fsck", "--connectivity-only", "--no-dangling"])).await?;
+        let args = ["for-each-ref", "--format=%(refname) %(objectname)"];
+        let refs = finish(inside().args(args)).await?;
+        let is = String::from_utf8_lossy(&refs);
+        let was: Vec<_> = repo
+            .refs
+            .iter()
+            .map(|(n, id)| format!("{n} {id}"))
+            .collect();
+        if is.lines().ne(was.iter().map(String::as_str)) {
+            return Err("its refs are not the ones the backup read".to_owned());
+        }
+        Ok(())
+    }
+
+    /// Applies the withdrawals made since the backup, to the database and to the Brain repository.
+    async fn reconcile(&self, files: &Path) -> Result<(), Error> {
+        let (client, task) = pg_connect(self.at(&self.staging)).await?;
+        let mut client = ClientWrapper::new(client, task);
+        migrate_run(&mut client).await?;
+        let Some(withdrawals) = &self.withdrawals else {
+            return Ok(());
+        };
+        if self.manifest.installation.is_none() {
+            // The store had no id when it was backed up. It is the one these backups are of.
+            let sql = "UPDATE public.installation SET installation_id = $1";
+            client.execute(sql, &[&withdrawals.installation]).await?;
+        }
+        let applied = withdrawals.apply(&mut client).await?;
+        if self
+            .manifest
+            .repositories
+            .iter()
+            .any(|r| r.name == forge::BRAIN)
+        {
+            let dsn = with_database(&self.app_dsn, &self.staging);
+            let store = Store::connect(&dsn, 2).await?;
+            let git = Git::new(&self.staged_forge(), files);
+            pages::drain_pending_repo_purges(&store, &git)
+                .await
+                .map_err(|e| {
+                    Error::Storage(format!("the Brain repository keeps withdrawn text: {e}"))
+                })?;
+            // The clones it worked in.
+            remove(&git.scratch)?;
+        }
+        println!(
+            "withdrawals since the backup: {} forgotten, {} rooms left out, {} access revoked, known through {}",
+            applied.forgotten,
+            applied.left_out,
+            applied.revoked,
+            withdrawals.through.format("%F %H:%M:%S UTC")
+        );
+        Ok(())
+    }
+
+    async fn check_references(&self, files: &Path) -> Result<(), Error> {
+        let (client, _) = pg_connect(self.at(&self.staging)).await?;
+        let store = large_files(self.large_files.clone(), None, self.region, files)?;
+        let forge = self.staged_forge();
+        let places = Places {
+            forge: &forge,
+            home: files,
+            store: &store,
+            scratch: &self.stage(),
+        };
+        let found = inspect(&client, &places).await?;
+        let known = self.manifest.lost_before.clone().unwrap_or_default();
+        let (before, new): (Vec<_>, Vec<_>) =
+            found.lost().into_iter().partition(|l| known.contains(l));
+        self.all_right("the restored store names what nothing holds", &new)?;
+        for line in &before {
+            println!("already lost before the backup: {line}");
+        }
+        for repo in &found.repos {
+            let head = repo.head.as_ref().map_or("-", |(commit, _)| commit);
+            println!("head {} {head}", repo.name);
+        }
+        println!("references: every other one has its commit or file");
+        Ok(())
+    }
+
+    /// Gives everything its name, the database last: until then nothing can open the store.
+    async fn publish(&self, server: &Client, files: &Path) -> Result<(), Error> {
+        for repo in &self.manifest.repositories {
+            let from = self.folder_of(&self.staged_forge(), &repo.name)?;
+            fs::rename(from, self.folder_of(self.forge, &repo.name)?)?;
+        }
+        for top in self.tops() {
+            fs::rename(files.join(top), self.home.join(top))?;
+        }
+        // Somebody may have started an install here since the first look.
+        self.check_store(server).await?;
+        let (name, staging) = (ident(&self.database), ident(&self.staging));
+        let empty = format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)");
+        server.batch_execute(&empty).await?;
+        let sql = "SELECT pg_terminate_backend(pid, 5000) FROM pg_stat_activity WHERE datname = $1";
+        server.query(sql, &[&self.staging]).await?;
+        let open = format!("ALTER DATABASE {staging} RENAME TO {name}");
+        if let Err(error) = server.batch_execute(&open).await {
+            if error.code() == Some(&SqlState::OBJECT_IN_USE) {
+                return Err(Error::Storage(format!(
+                    "{} is still in use, so it was not opened: run the restore again",
+                    self.staging
+                )));
+            }
+            return Err(error.into());
+        }
+        remove(&self.stage())?;
+        println!(
+            "restored: {} of {} into the store {} and {}",
+            self.set.display(),
+            self.manifest.database.taken_at(),
+            self.database,
+            self.home.display()
+        );
+        Ok(())
+    }
+}

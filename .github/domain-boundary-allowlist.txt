@@ -227,8 +227,8 @@ storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.messages
 storage/postgres/migrations/0313_handoff_work.sql:goals.bound_display read talk.turns
 storage/postgres/migrations/0320_receipt_tokens_at_least.sql:goals.goal_receipts read talk.turns
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.messages
-storage/postgres/migrations/0321_forget_source.sql:memory.forget_check_order read talk.turns
+storage/postgres/migrations/0390_backup_restore.sql:memory.forget_check_order read talk.messages
+storage/postgres/migrations/0390_backup_restore.sql:memory.forget_check_order read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.messages
 storage/postgres/migrations/0321_forget_source.sql:memory.forget_order_context read talk.turns
 storage/postgres/migrations/0321_forget_source.sql:memory.line_sources_prevent_forgotten read talk.messages

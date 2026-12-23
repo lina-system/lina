@@ -1,0 +1,148 @@
+//! Backups the core takes by itself: off on a new install, the recorded defaults, and one notice (lina#2225).
+
+use std::fs;
+use std::os::unix::fs::PermissionsExt as _;
+use std::path::{Path, PathBuf};
+
+use chrono::{DateTime, Duration, Utc};
+use lina_core::backup::{self, Launch};
+use lina_core::settings;
+use lina_core::store::Store;
+
+use crate::{cli_err, cli_ok, db_init, lina_cli, owner, store, support, tmp_dir};
+
+fn schedule(db: &support::Database, args: &[&str]) -> std::process::Output {
+    lina_cli(
+        &[("LINA_STORE_DSN", &db.app_dsn())],
+        &[&["storage", "schedule"], args].concat(),
+    )
+}
+
+/// A program that records its arguments and does what `then` says, in place of `lina-core`.
+fn program(dir: &Path, then: &str) -> Launch {
+    let path = dir.join("backup-program");
+    fs::write(
+        &path,
+        format!(
+            "#!/bin/sh\necho \"$@\" >> '{}/calls'\n{then}\n",
+            dir.display()
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    Launch {
+        program: path,
+        home: dir.to_owned(),
+        forge: Some("file:///forge/{repo}.git".to_owned()),
+        store_container: None,
+        large_files: None,
+    }
+}
+
+fn calls(dir: &Path) -> usize {
+    fs::read_to_string(dir.join("calls")).map_or(0, |c| c.lines().count())
+}
+
+async fn notices(s: &Store) -> Vec<(String, String, String)> {
+    sh! { s, |tx| Ok(tx.query("SELECT what, why, state FROM goals.todos WHERE starts_with(once_key, 'backup:') ORDER BY created_at", &[]).await?.iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()) }
+}
+
+struct Set {
+    db: support::Database,
+    s: Store,
+    dir: PathBuf,
+    target: PathBuf,
+}
+
+async fn set(name: &str) -> Set {
+    let db = db_init(name, &["alpha"]);
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    let (s, dir) = (store(&db, 2).await, tmp_dir(name));
+    let target = dir.join("target");
+    fs::create_dir(&target).unwrap();
+    Set { db, s, dir, target }
+}
+
+#[tokio::test]
+async fn backups_are_off_until_a_target_is_set_and_then_daily_for_30_days() {
+    let t = set("schedule_defaults").await;
+    let target = t.target.to_str().unwrap();
+    eq! { cli_ok(&schedule(&t.db, &[])), "backups are off\n" };
+    let launch = program(&t.dir, "exit 0");
+    let year: DateTime<Utc> = "2030-01-01T00:00:00Z".parse().unwrap();
+    backup::pass(&t.s, &launch, year).await.unwrap();
+    eq! { (calls(&t.dir), notices(&t.s).await.len()), (0, 0) };
+
+    eq! { cli_ok(&schedule(&t.db, &[target])), format!("backups go to {target} every day and are kept for 30 days\n") };
+    let plan = t.s.shared(settings::backup).await.unwrap().unwrap();
+    eq! { (plan.every, plan.keep_days), (Duration::days(1), 30) };
+    backup::pass(&t.s, &launch, plan.since).await.unwrap();
+    eq! { fs::read_to_string(t.dir.join("calls")).unwrap(), format!("storage backup {target} --forge file:///forge/{{repo}}.git --keep 30\n") };
+
+    eq! { cli_ok(&schedule(&t.db, &[target, "--every", "weekly", "--keep", "60"])), format!("backups go to {target} every 7 days and are kept for 60 days\n") };
+    for wrong in [
+        &["relative"][..],
+        &[target, "--every", "hourly"],
+        &[target, "--keep", "0"],
+    ] {
+        cli_err(&schedule(&t.db, wrong));
+    }
+    eq! { t.s.shared(settings::backup).await.unwrap().unwrap().keep_days, 60 };
+    eq! { cli_ok(&schedule(&t.db, &["off"])), "backups are off\n" };
+}
+
+#[tokio::test]
+async fn a_failing_backup_opens_one_notice_that_a_good_one_closes() {
+    let t = set("schedule_failing").await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let at = |minutes| start + Duration::minutes(minutes);
+
+    let fails = program(
+        &t.dir,
+        "echo 'lina-core: pg_dump failed: no space left on device' >&2; exit 1",
+    );
+    // Tried at once, not again within the hour, then once an hour.
+    for (minutes, tries) in [(0, 1), (59, 1), (60, 2), (120, 3)] {
+        backup::pass(&t.s, &fails, at(minutes)).await.unwrap();
+        eq! { calls(&t.dir), tries, "after {minutes} minutes" };
+    }
+    let said = notices(&t.s).await;
+    eq! { said.len(), 1, "{said:?}" };
+    ok! { said[0].0.contains(t.target.to_str().unwrap()) && said[0].1.contains("There is no good backup yet.") && said[0].1.contains("no space left on device") && said[0].2 == "open", "{said:?}" };
+
+    let works = program(&t.dir, "exit 0");
+    backup::pass(&t.s, &works, at(180)).await.unwrap();
+    eq! { notices(&t.s).await[0].2, "done" };
+    // A new outage is a new notice, and it names the last good backup.
+    let fails = program(&t.dir, "exit 1");
+    backup::pass(&t.s, &fails, at(180) + Duration::days(1))
+        .await
+        .unwrap();
+    let said = notices(&t.s).await;
+    ok! { said.len() == 2 && said[1].1.contains(&format!("The last good backup is from {}", at(180).format("%F %H:%M UTC"))), "{said:?}" };
+}
+
+#[tokio::test]
+async fn a_backup_that_never_ended_is_overdue_after_two_intervals_and_opens_one_notice() {
+    let t = set("schedule_overdue").await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
+    let works = program(&t.dir, "exit 0");
+    backup::pass(&t.s, &works, start).await.unwrap();
+    // A core that stopped during each later backup left rows with no end, the last one just now.
+    let c = owner(&t.db).await;
+    let late = start + Duration::days(2);
+    for (shift, open) in [
+        (Duration::seconds(-1), 0),
+        (Duration::zero(), 1),
+        (Duration::minutes(5), 1),
+    ] {
+        let now = late + shift;
+        ex! { c, "INSERT INTO public.backup_runs (target, started_at) VALUES ($1, $2)", t.target.to_str().unwrap(), std::time::SystemTime::from(now) };
+        backup::pass(&t.s, &works, now).await.unwrap();
+        eq! { notices(&t.s).await.len(), open, "{now}" };
+    }
+    eq! { calls(&t.dir), 1 };
+    ok! { notices(&t.s).await[0].0.starts_with("Backups are overdue") };
+}

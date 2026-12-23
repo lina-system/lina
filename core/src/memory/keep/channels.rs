@@ -39,6 +39,21 @@ const LEAVE_OUT: &str =
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
+const LEFT_OUT: &str = "SELECT own.channel, own.key, r.key FROM memory.channel_rooms AS r
+     JOIN memory.channel_accounts AS own USING (account_id) WHERE r.left_out ORDER BY 1, 2, 3";
+const ROOM_ID: &str = "WITH own AS (
+         INSERT INTO memory.channel_accounts (channel, key) VALUES ($1, $2)
+         ON CONFLICT (channel, key) DO UPDATE SET key = EXCLUDED.key RETURNING account_id)
+     INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, $3 FROM own
+     ON CONFLICT (account_id, key) DO UPDATE SET key = EXCLUDED.key RETURNING room_id, left_out";
+
+/// A room by the channel's own keys, which name the same room in every copy of the store.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
+pub struct Room {
+    pub channel: String,
+    pub account: String,
+    pub room: String,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChannelAttachment {
@@ -174,6 +189,46 @@ pub async fn ingest(client: &mut Client, messages: &[ChannelMessage]) -> Result<
     }
     intake.tx.commit().await?;
     Ok(wrote)
+}
+
+/// The rooms the person left out.
+pub(crate) async fn left_out(tx: &Transaction<'_>) -> Result<Vec<Room>, tokio_postgres::Error> {
+    let rows = tx.query(LEFT_OUT, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Room {
+            channel: r.get(0),
+            account: r.get(1),
+            room: r.get(2),
+        })
+        .collect())
+}
+
+async fn room(tx: &Transaction<'_>, at: &Room) -> Result<(i64, bool), tokio_postgres::Error> {
+    let row = tx
+        .query_one(ROOM_ID, &[&at.channel, &at.account, &at.room])
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+/// The id a room has in this store. A room it has not read yet gets its row now.
+pub(crate) async fn room_id(tx: &Transaction<'_>, at: &Room) -> Result<i64, tokio_postgres::Error> {
+    Ok(room(tx, at).await?.0)
+}
+
+/// Leaves `at` out of a restored store whose backup predates that choice, also when the store has not read the room
+/// yet. Answers whether it was still read.
+pub(crate) async fn leave_out_again(
+    tx: &Transaction<'_>,
+    at: &Room,
+) -> Result<bool, tokio_postgres::Error> {
+    let (id, left_out) = room(tx, at).await?;
+    if !left_out {
+        tx.execute(LEAVE_OUT, &[&at.channel, &at.account, &at.room])
+            .await?;
+        tx.execute(FORGET, &[&id]).await?;
+    }
+    Ok(!left_out)
 }
 
 pub async fn leave_out(

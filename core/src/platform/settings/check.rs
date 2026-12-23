@@ -16,6 +16,8 @@ enum Shape {
     Word(&'static [&'static str]),
     Last,
     Clock,
+    /// A folder named from the root, so it means the same to every program that reads it.
+    Folder,
     List(&'static Shape, Option<usize>),
     /// Arbitrary user keys; unlike `Fields`, keys here are names (e.g. a node or tool named `monkey`), not credential fields.
     Names(&'static Shape, Option<usize>),
@@ -185,7 +187,13 @@ const KITS: Object = obj!(true, [], [
     "research" => Shape::Fields(&RESEARCH_KIT),
     "operations" => Shape::Fields(&OPERATIONS_KIT),
 ]);
+const BACKUP: Object = obj!(true, [], [
+    "target" => Shape::Folder,
+    "schedule" => Shape::Word(crate::settings::BACKUP_SCHEDULES),
+    "keep_days" => Shape::Whole(Some(1)),
+]);
 const SETTINGS: Object = obj!(true, [], [
+    "backup" => Shape::Fields(&BACKUP),
     "model_uses" => Shape::Fields(&MODEL_USES),
     "cache_break_alert" => Shape::Fields(&CACHE_BREAK_ALERT),
     "channels" => Shape::Names(&Shape::Bool, None),
@@ -225,6 +233,9 @@ impl Shape {
             Shape::Word(words) => value.as_str().is_some_and(|t| words.contains(&t)),
             Shape::Last => value.is_boolean() || value.is_i64() || value.is_u64(),
             Shape::Clock => value.as_str().is_some_and(clock),
+            Shape::Folder => value
+                .as_str()
+                .is_some_and(|t| std::path::Path::new(t).is_absolute()),
             Shape::Any => true,
             Shape::List(..) | Shape::Names(..) | Shape::Fields(_) => false,
         }
@@ -242,6 +253,7 @@ impl Shape {
             Shape::Word(words) => format!("must be one of {}", words.join(", ")),
             Shape::Last => "must be true, false or a whole number".to_owned(),
             Shape::Clock => "must be a time HH:MM".to_owned(),
+            Shape::Folder => "must be the absolute path of a folder".to_owned(),
             Shape::List(..) => "must be a list".to_owned(),
             Shape::Names(..) | Shape::Fields(_) => "must be an object".to_owned(),
             Shape::Any => String::new(),

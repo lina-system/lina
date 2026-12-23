@@ -1,0 +1,240 @@
+//! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
+//! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
+//! applies them again before anyone can read the restored store. Ids and digests only, never what they name.
+
+use std::collections::BTreeMap;
+use std::fs::{self, File};
+use std::io;
+use std::path::Path;
+use std::time::SystemTime;
+
+use chrono::{DateTime, Days, Utc};
+use deadpool_postgres::ClientWrapper;
+use serde::{Deserialize, Serialize};
+use tokio_postgres::IsolationLevel;
+use uuid::Uuid;
+
+use super::backup;
+use crate::memory::forget::ForgetError;
+use crate::memory::forget::withdrawn::{self, Forgotten};
+use crate::memory::keep::channels::{self, Room};
+use crate::permissions::withdrawn::{Revoked, revoke_again, revoked};
+use crate::store::{StoreError, Transaction};
+
+pub const FILE: &str = "withdrawals.json";
+const LOCK: &str = ".withdrawals.lock";
+const FORMAT: u32 = 1;
+
+const INSTALLATION: &str = "SELECT installation_id FROM public.installation";
+/// Every sequence, so a restored store gives no new row an id that a withdrawal, or a row it lost, already had.
+const SEQUENCES: &str =
+    "SELECT format('%I.%I', schemaname, sequencename), last_value FROM pg_catalog.pg_sequences
+    WHERE last_value IS NOT NULL ORDER BY 1";
+const ADVANCE: &str = "SELECT setval(s.oid::regclass, $2) FROM pg_catalog.pg_class AS s
+    JOIN pg_catalog.pg_sequences AS q ON to_regclass(format('%I.%I', q.schemaname, q.sequencename)) = s.oid
+    WHERE s.oid = to_regclass($1) AND s.relkind = 'S' AND coalesce(q.last_value, 0) < $2";
+
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("{FILE}: {0}")]
+    File(#[from] io::Error),
+    #[error("{FILE} cannot be read: {0}")]
+    Unreadable(String),
+    #[error("{0} holds the backups of another installation")]
+    OtherInstallation(String),
+    #[error("a withdrawal could not be applied again: {0}")]
+    Refused(String),
+}
+
+impl From<tokio_postgres::Error> for Error {
+    fn from(error: tokio_postgres::Error) -> Self {
+        Self::Store(error.into())
+    }
+}
+
+impl From<ForgetError> for Error {
+    fn from(error: ForgetError) -> Self {
+        match error {
+            ForgetError::Refused { message, .. } | ForgetError::Repo(message) => {
+                Self::Refused(message)
+            }
+            ForgetError::Store(error) => Self::Store(error),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Withdrawals {
+    format: u32,
+    pub installation: Uuid,
+    /// The store's clock when it was last read: a withdrawal after this is not in here.
+    #[serde(with = "rfc3339")]
+    pub through: DateTime<Utc>,
+    sequences: BTreeMap<String, i64>,
+    pub forgotten: Vec<Forgotten>,
+    pub left_out: Vec<Room>,
+    pub revoked: Revoked,
+}
+
+/// chrono is built without serde here.
+mod rfc3339 {
+    use chrono::{DateTime, Utc};
+    use serde::{Deserialize as _, Deserializer, Serializer, de::Error as _};
+
+    pub fn serialize<S: Serializer>(at: &DateTime<Utc>, to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&at.to_rfc3339())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<DateTime<Utc>, D::Error> {
+        String::deserialize(from)?.parse().map_err(D::Error::custom)
+    }
+}
+
+/// How many withdrawals a restored store lacked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Applied {
+    pub forgotten: usize,
+    pub left_out: usize,
+    pub revoked: u64,
+}
+
+pub fn read(folder: &Path) -> Result<Option<Withdrawals>, Error> {
+    let text = match fs::read_to_string(folder.join(FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        other => other?,
+    };
+    let kept: Withdrawals =
+        serde_json::from_str(&text).map_err(|e| Error::Unreadable(e.to_string()))?;
+    if kept.format != FORMAT {
+        return Err(Error::Unreadable(format!(
+            "it has format {}, and this program reads format {FORMAT}",
+            kept.format
+        )));
+    }
+    Ok(Some(kept))
+}
+
+/// Brings the folder's withdrawals up to the store's. One that only the folder knows stays, because a store restored
+/// by hand from an earlier backup lacks it. What every dump in the folder already holds is dropped.
+pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawals, Error> {
+    // Read the store under the lock: of two writers, the later one always knows what the earlier one wrote.
+    let lock = File::create(folder.join(LOCK))?;
+    lock.lock()?;
+    let tx = client
+        .build_transaction()
+        .isolation_level(IsolationLevel::RepeatableRead)
+        .read_only(true)
+        .start()
+        .await?;
+    let installation: Uuid = tx.query_one(INSTALLATION, &[]).await?.get(0);
+    let kept = read(folder)?;
+    if let Some(kept) = &kept
+        && kept.installation != installation
+    {
+        return Err(Error::OtherInstallation(folder.display().to_string()));
+    }
+    let through: SystemTime = tx.query_one("SELECT now()", &[]).await?.get(0);
+    let through = DateTime::<Utc>::from(through);
+    // A withdrawal is dated by the start of its transaction, which a dump can miss although it is later.
+    let since = backup::oldest_dump(folder)?
+        .map_or(through, |day| {
+            day.and_time(chrono::NaiveTime::MIN).and_utc()
+        })
+        .min(through)
+        - Days::new(1);
+    let mut now = Withdrawals {
+        format: FORMAT,
+        installation,
+        through,
+        sequences: tx
+            .query(SEQUENCES, &[])
+            .await?
+            .iter()
+            .map(|r| (r.get(0), r.get(1)))
+            .collect(),
+        forgotten: withdrawn::ledger(&tx, since.into()).await?,
+        left_out: channels::left_out(&tx).await?,
+        revoked: revoked(&tx).await?,
+    };
+    if let Some(kept) = kept {
+        now.keep(&tx, kept, since).await?;
+    }
+    tx.commit().await?;
+    let partial = folder.join(format!("{FILE}.partial"));
+    let mut json = serde_json::to_vec_pretty(&now).map_err(io::Error::other)?;
+    json.push(b'\n');
+    fs::write(&partial, json)?;
+    File::open(&partial)?.sync_all()?;
+    fs::rename(&partial, folder.join(FILE))?;
+    Ok(now)
+}
+
+/// A value that differs whenever the store has a withdrawal the last look had not.
+pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    let forgotten = withdrawn::mark(tx).await?;
+    let rooms = channels::left_out(tx).await?.len();
+    let access = serde_json::to_string(&revoked(tx).await?).unwrap_or_default();
+    Ok(format!("{forgotten} {rooms} {access}"))
+}
+
+fn union<T: PartialEq>(into: &mut Vec<T>, from: Vec<T>) {
+    for one in from {
+        if !into.contains(&one) {
+            into.push(one);
+        }
+    }
+}
+
+impl Withdrawals {
+    async fn keep(
+        &mut self,
+        tx: &Transaction<'_>,
+        kept: Withdrawals,
+        since: DateTime<Utc>,
+    ) -> Result<(), StoreError> {
+        for (name, value) in kept.sequences {
+            let now = self.sequences.entry(name).or_insert(value);
+            *now = value.max(*now);
+        }
+        for entry in kept.forgotten {
+            let recent = entry.row["forgotten_at"]
+                .as_str()
+                .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+                .is_none_or(|at| at >= since);
+            if recent && !withdrawn::held(tx, &entry).await? {
+                self.forgotten.push(entry);
+            }
+        }
+        union(&mut self.left_out, kept.left_out);
+        union(&mut self.revoked.pairings, kept.revoked.pairings);
+        union(&mut self.revoked.desk_grants, kept.revoked.desk_grants);
+        union(
+            &mut self.revoked.mcp_registrations,
+            kept.revoked.mcp_registrations,
+        );
+        Ok(())
+    }
+
+    /// Applies to a restored store what it lacks, all of it or nothing. `client` is the store owner's connection. The
+    /// Brain repository still has to drop what the store lists as pending.
+    pub async fn apply(&self, client: &mut ClientWrapper) -> Result<Applied, Error> {
+        let tx = client.transaction().await?;
+        for (name, last) in &self.sequences {
+            tx.execute(ADVANCE, &[name, last]).await?;
+        }
+        let forgotten = withdrawn::replay(&tx, &self.forgotten).await?;
+        let mut left_out = 0;
+        for room in &self.left_out {
+            left_out += usize::from(channels::leave_out_again(&tx, room).await?);
+        }
+        let revoked = revoke_again(&tx, &self.revoked).await?;
+        tx.commit().await?;
+        Ok(Applied {
+            forgotten,
+            left_out,
+            revoked,
+        })
+    }
+}

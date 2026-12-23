@@ -462,7 +462,7 @@ pub(crate) async fn summary_original_by_id(
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,
-    (order, person): (i64, &str),
+    (order, person): (Option<i64>, &str),
 ) -> Result<Row, StoreError> {
     Ok(tx
         .query_one(

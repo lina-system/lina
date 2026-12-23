@@ -2,6 +2,8 @@
 //! The core supplies the current turn's ordering message and checks action, target, scope, and person authority
 //! before any deletion occurs.
 
+pub mod withdrawn;
+
 use std::collections::BTreeSet;
 
 use serde::Serialize;
@@ -295,6 +297,7 @@ impl From<tokio_postgres::Error> for ForgetError {
     }
 }
 
+#[derive(Default)]
 struct RepoWork {
     purged_pages: Vec<(i64, Option<String>, bool)>,
     in_file_lines: Vec<(String, String)>,
@@ -386,11 +389,7 @@ async fn run_tx(
     refs: &[TargetRef],
     scope: Scope,
 ) -> Result<Outcome, ForgetError> {
-    let mut repo_work = RepoWork {
-        purged_pages: Vec::new(),
-        in_file_lines: Vec::new(),
-        sync_refinements: false,
-    };
+    let mut repo_work = RepoWork::default();
     let order = load_order(tx, turn).await?;
     validate_order(&order, refs, scope)?;
 
@@ -423,29 +422,18 @@ async fn run_tx(
         TargetRef::Message(_) | TargetRef::Page(_) | TargetRef::Channel(_) => 3,
     });
     let mut removed = vec![false; refs.len()];
-    let include_history = scope == Scope::PageAndHistory;
-    let message = &order.message_id;
-    let person = &order.person_ref;
     for (index, target) in plan {
-        let row = match target {
-            TargetRef::Line(id) => {
-                tx.query_one(FORGET_LINE, &[id, message, person, &expected_line])
-                    .await?
-            }
-            TargetRef::Message(uid) => records::forget(tx, uid, (*message, person)).await?,
-            TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
-            TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
-            TargetRef::Page(slug) => {
-                tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
-                    .await?
-            }
-            TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
-            TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
-            TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
+        let by = OrderedBy {
+            message: Some(order.message_id),
+            person: &order.person_ref,
+            expected_line: expected_line.as_deref(),
         };
-        match row.get::<_, &str>(0) {
+        match erase(tx, target, scope, &by, &mut repo_work)
+            .await?
+            .as_str()
+        {
             "forgotten" => removed[index] = true,
-            "already_forgotten" => continue,
+            "already_forgotten" => {}
             "is_order" => {
                 return Err(ForgetError::refuse(
                     "cannot forget the message that requested deletion",
@@ -462,32 +450,6 @@ async fn run_tx(
                 ));
             }
         }
-        match target {
-            TargetRef::Line(_) => {
-                let page_path: Option<String> = row.get("page_path");
-                let line_text: Option<String> = row.get("line_text");
-                if row.get::<_, bool>("in_file")
-                    && let (Some(path), Some(text)) = (page_path, line_text)
-                {
-                    repo_work
-                        .in_file_lines
-                        .push((path, pages::line_digest(&text)));
-                }
-                repo_work.sync_refinements = true;
-            }
-            TargetRef::Page(_) => repo_work.purged_pages.push((
-                row.get("page_id"),
-                row.get("page_path"),
-                include_history,
-            )),
-            TargetRef::Message(_)
-            | TargetRef::Source(_)
-            | TargetRef::Span(_)
-            | TargetRef::Channel(_) => {
-                repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
-            }
-            TargetRef::Rule(_) | TargetRef::Style(_) => {}
-        }
     }
     let mut forgotten = Vec::new();
     let mut already_forgotten = Vec::new();
@@ -499,6 +461,79 @@ async fn run_tx(
         }
     }
 
+    enqueue_purges(tx, repo_work).await?;
+
+    Ok(Outcome {
+        forgotten,
+        already_forgotten,
+        reason: "forgotten",
+    })
+}
+
+/// Who ordered an erasure. No message is a restore replaying one the person ordered after the backup was taken.
+struct OrderedBy<'a> {
+    message: Option<i64>,
+    person: &'a str,
+    expected_line: Option<&'a str>,
+}
+
+/// Erases one target and adds what the Brain repository still has to drop to `work`. Answers the store's outcome.
+async fn erase(
+    tx: &Transaction<'_>,
+    target: &TargetRef,
+    scope: Scope,
+    by: &OrderedBy<'_>,
+    work: &mut RepoWork,
+) -> Result<String, StoreError> {
+    let include_history = scope == Scope::PageAndHistory;
+    let (message, person) = (&by.message, &by.person);
+    let row = match target {
+        TargetRef::Line(id) => {
+            tx.query_one(FORGET_LINE, &[id, message, person, &by.expected_line])
+                .await?
+        }
+        TargetRef::Message(uid) => records::forget(tx, uid, (*message, person)).await?,
+        TargetRef::Source(id) => tx.query_one(FORGET_SOURCE, &[id, message, person]).await?,
+        TargetRef::Span(id) => tx.query_one(FORGET_SPAN, &[id, message, person]).await?,
+        TargetRef::Page(slug) => {
+            tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
+                .await?
+        }
+        TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+        TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
+        TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
+    };
+    let outcome: String = row.get(0);
+    if outcome != "forgotten" {
+        return Ok(outcome);
+    }
+    match target {
+        TargetRef::Line(_) => {
+            let page_path: Option<String> = row.get("page_path");
+            let line_text: Option<String> = row.get("line_text");
+            if row.get::<_, bool>("in_file")
+                && let (Some(path), Some(text)) = (page_path, line_text)
+            {
+                work.in_file_lines.push((path, pages::line_digest(&text)));
+            }
+            work.sync_refinements = true;
+        }
+        TargetRef::Page(_) => {
+            work.purged_pages
+                .push((row.get("page_id"), row.get("page_path"), include_history));
+        }
+        TargetRef::Message(_)
+        | TargetRef::Source(_)
+        | TargetRef::Span(_)
+        | TargetRef::Channel(_) => {
+            work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
+        }
+        TargetRef::Rule(_) | TargetRef::Style(_) => {}
+    }
+    Ok(outcome)
+}
+
+async fn enqueue_purges(tx: &Transaction<'_>, repo_work: RepoWork) -> Result<(), StoreError> {
     for (page_id, page_path, include_history) in repo_work.purged_pages {
         tx.execute(
             ENQUEUE_REPO_PURGE,
@@ -538,12 +573,7 @@ async fn run_tx(
         )
         .await?;
     }
-
-    Ok(Outcome {
-        forgotten,
-        already_forgotten,
-        reason: "forgotten",
-    })
+    Ok(())
 }
 
 async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {

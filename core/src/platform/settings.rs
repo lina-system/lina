@@ -4,6 +4,7 @@ mod check;
 
 use std::collections::{BTreeMap, HashMap};
 use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::path::PathBuf;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike as _, NaiveDate, Utc};
@@ -430,9 +431,6 @@ pub async fn write_day_start_hour_for(
     by: &Value,
 ) -> Result<SettingsWrite, StoreError> {
     let current = newest(tx).await?;
-    let current_person = person(tx).await?;
-    let areas = crate::world::responsibilities::list_areas(tx).await?;
-    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
     let value = hour.map_or(Value::Null, |h| json!(h));
     let patch = if person_id == crate::day::OWNER_PERSON {
         // Clear any redundant per-person owner entry so top-level `day_start_hour` is the single value for owner.
@@ -444,7 +442,53 @@ pub async fn write_day_start_hour_for(
     } else {
         json!({ "day_start_hours": { person_id: value } })
     };
-    settings_write(tx, &expect, SettingsEdit::Patch(&patch), by, false).await
+    settings_patch(tx, &patch, by).await
+}
+
+/// The schedules `backup.schedule` takes. A backup is kept by its day, so none is shorter.
+pub(crate) const BACKUP_SCHEDULES: &[&str] = &["daily", "weekly"];
+/// The owner's recorded defaults (lina#587): a daily backup kept for 30 days, once a target is set.
+pub const BACKUP_KEEP_DAYS: i64 = 30;
+/// When the target in force was set: the first revision after the last one that named another one, or none.
+const BACKUP_SINCE: &str = "SELECT min(at) FROM public.settings WHERE rev > coalesce((
+        SELECT max(rev) FROM public.settings WHERE settings #>> '{backup,target}' IS DISTINCT FROM $1), 0)";
+
+/// The backups the core takes by itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BackupPlan {
+    pub target: PathBuf,
+    pub every: chrono::Duration,
+    pub keep_days: i64,
+    pub since: DateTime<Utc>,
+}
+
+/// The backup plan in force, or `None` while no target is set, as on a new install.
+pub async fn backup(tx: &Transaction<'_>) -> Result<Option<BackupPlan>, StoreError> {
+    let current = newest(tx).await?;
+    let set = &current.settings["backup"];
+    let Some(target) = set["target"].as_str() else {
+        return Ok(None);
+    };
+    let since: SystemTime = tx.query_one(BACKUP_SINCE, &[&target]).await?.get(0);
+    Ok(Some(BackupPlan {
+        target: PathBuf::from(target),
+        every: chrono::Duration::days(if set["schedule"] == "weekly" { 7 } else { 1 }),
+        keep_days: set["keep_days"].as_i64().unwrap_or(BACKUP_KEEP_DAYS),
+        since: since.into(),
+    }))
+}
+
+/// Writes `patch` over whatever the settings are now, for a command that read nothing first.
+pub async fn settings_patch(
+    tx: &Transaction<'_>,
+    patch: &Value,
+    by: &Value,
+) -> Result<SettingsWrite, StoreError> {
+    let current = newest(tx).await?;
+    let current_person = person(tx).await?;
+    let areas = crate::world::responsibilities::list_areas(tx).await?;
+    let expect = current.etag_with_responsibilities(&current_person, false, &areas);
+    settings_write(tx, &expect, SettingsEdit::Patch(patch), by, false).await
 }
 
 pub async fn channel_readers(
