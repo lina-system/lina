@@ -1,0 +1,345 @@
+/* An agent's activity and experiment notes inside the side panel. Every width comes from the panel, from 320 px up. */
+.side-activity,
+.note-list,
+.note-page {
+  padding: var(--inset);
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+}
+:is(.side-activity, .note-list, .note-page) :is(ul, ol) {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:is(.side-activity, .note-list, .note-page) :is(h3, h4, p) {
+  margin: 0;
+  color: var(--label);
+  font-weight: var(--w-strong);
+  letter-spacing: var(--ls-body);
+}
+:is(.side-activity, .note-list, .note-page) p {
+  font-weight: var(--w-regular);
+}
+:is(.side-activity, .note-list, .note-page) button:active {
+  transform: none;
+}
+.note-empty {
+  margin: 0;
+  padding: 24px var(--inset);
+  color: var(--label-2);
+}
+
+.side-activity {
+  display: grid;
+  gap: var(--inset);
+}
+.activity-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+.activity-head > .face {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--r-ctl);
+}
+.activity-head h3 {
+  flex: 1;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+.activity-scope {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border-radius: var(--r-block);
+  background: var(--tab-track);
+}
+.activity-scope button {
+  min-height: 28px;
+  padding: 0 var(--gap);
+  border-radius: var(--r-ctl);
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  font-weight: var(--w-strong);
+}
+.activity-scope button[aria-pressed='true'] {
+  background: var(--tab-current);
+  box-shadow: var(--shadow-raise);
+  color: var(--label);
+}
+.activity-goals,
+.activity-records {
+  border: var(--line) solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+}
+.activity-goals {
+  overflow: hidden;
+}
+.activity-goals li + li {
+  border-top: var(--line) solid var(--separator);
+}
+.activity-goal {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: var(--gap);
+  width: 100%;
+  padding: 14px var(--inset);
+  border-radius: 0;
+  color: var(--label);
+  font-weight: var(--w-regular);
+}
+.activity-goal > .face {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-block);
+}
+.activity-text {
+  display: grid;
+  flex: 1;
+  gap: 4px;
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+}
+.activity-who {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+}
+.activity-who strong {
+  font-weight: var(--w-strong);
+}
+.activity-target {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--accent);
+}
+.activity-target .icon {
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+.activity-when {
+  flex: none;
+  color: var(--label-2);
+}
+.activity-when::before {
+  content: '·';
+  margin-right: 6px;
+}
+.activity-latest {
+  padding: 8px var(--gap);
+  border: var(--line) solid var(--separator);
+  border-radius: var(--r-block);
+  background: var(--bg-2);
+}
+.activity-records {
+  display: grid;
+  gap: var(--inset);
+  padding: 18px var(--inset) 20px;
+}
+.activity-records h4 {
+  font-size: var(--t-label);
+  line-height: var(--lh-label);
+}
+.activity-records > p {
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+}
+.activity-records li {
+  position: relative;
+  display: grid;
+  grid-template-columns: 40px 20px minmax(0, 1fr);
+  gap: var(--gap);
+  padding-bottom: 20px;
+}
+.activity-records li:last-child {
+  padding-bottom: 0;
+}
+.activity-records li:not(:last-child)::before {
+  content: '';
+  position: absolute;
+  top: 20px;
+  bottom: 0;
+  left: calc(49px + var(--gap));
+  width: 2px;
+  background: var(--separator);
+}
+.activity-records li.is-done::before {
+  background: var(--accent-fill);
+}
+.activity-clock {
+  padding-top: 2px;
+  color: var(--label-2);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+  font-variant-numeric: tabular-nums;
+}
+.activity-mark {
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--field-line);
+  border-radius: var(--r-round);
+  background: var(--card-raised);
+}
+.is-done > .activity-mark {
+  border-color: var(--accent-fill);
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.activity-mark .icon {
+  width: 12px;
+  height: 12px;
+  stroke-width: 3;
+}
+.is-active > .activity-mark {
+  border-color: var(--accent-fill);
+}
+.is-active > .activity-mark::after {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: var(--r-round);
+  background: var(--accent-fill);
+}
+.activity-record {
+  display: grid;
+  gap: 3px;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  line-height: var(--lh-label);
+}
+.activity-record strong {
+  color: var(--label);
+  font-size: var(--t-body);
+  font-weight: var(--w-strong);
+  letter-spacing: var(--ls-body);
+}
+.is-pending .activity-record strong {
+  color: var(--label-2);
+}
+
+.note-list .note-count,
+.note-times {
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  line-height: var(--lh-label);
+  font-weight: var(--w-regular);
+}
+.note-list li:not(:last-child) {
+  border-bottom: var(--line) solid var(--separator);
+}
+.note-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
+  width: 100%;
+  padding: var(--inset) 0 14px;
+  color: var(--label);
+}
+.note-row strong {
+  margin-bottom: 8px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  letter-spacing: var(--ls-body);
+  font-weight: var(--w-strong);
+}
+.note-row:hover {
+  background: none;
+}
+.note-row:hover strong {
+  color: var(--accent);
+}
+.note-verdict {
+  flex: none;
+  padding: 3px 8px;
+  border-radius: var(--r-row);
+  background: var(--hover);
+  color: var(--accent);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+  font-weight: var(--w-strong);
+}
+.note-verdict.is-kept {
+  background: var(--soft);
+  color: var(--flat-ink);
+}
+.note-verdict.is-dropped {
+  background: var(--fill);
+  color: var(--label);
+}
+.note-page h3 {
+  margin-top: 8px;
+  font-size: var(--t-large-title);
+  line-height: 1.4;
+  letter-spacing: var(--ls-title);
+}
+.note-page .note-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin-top: 8px;
+}
+.note-page h4 {
+  margin: 24px 0 8px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+.note-page > p {
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+.note-page > .note-none {
+  color: var(--label-2);
+}
+.note-page li {
+  display: grid;
+  gap: 4px;
+  padding-block: var(--gap);
+  border-top: var(--line) solid var(--separator);
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+}
+.note-page li strong {
+  font-weight: var(--w-strong);
+}
+.note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 24px;
+}
+.note-actions button {
+  min-height: var(--hit, var(--row-dense));
+  padding: 0 var(--gap);
+  border-radius: var(--r-block);
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  font-weight: var(--w-strong);
+}
+.note-reopen,
+.note-reopen:hover {
+  background: var(--soft);
+  color: var(--flat-ink);
+}
+.note-drop,
+.note-drop:hover {
+  background: var(--red-fill);
+  color: var(--on-fill);
+}
+[data-layout='phone'] .activity-scope button {
+  min-height: var(--hit);
+}
