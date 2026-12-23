@@ -184,6 +184,8 @@ def main() -> int:
     partition = os.environ.get("TEST_PARTITION")
     if args.from_archive and (selection or not partition):
         parser.error("--from-archive takes TEST_PARTITION and no selection: the archive keeps the one it was built with")
+    if args.write_archive and partition:
+        parser.error("--write-archive takes no TEST_PARTITION: the archive holds every test")
     # An archive holds no doc tests: the run that writes it runs them.
     if not engine_batch and "--test" not in selection and not args.from_archive and (not partition or partition.startswith("hash:1/")):
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)

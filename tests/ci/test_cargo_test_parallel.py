@@ -207,6 +207,20 @@ def test_the_run_that_writes_an_archive_runs_the_doc_tests_and_no_part_repeats_t
         assert (tmp_path / "target/tmp").is_dir()
 
 
+def test_an_archive_is_never_written_for_one_partition(monkeypatch) -> None:
+    with pytest.raises(SystemExit):
+        _calls(monkeypatch, "--write-archive", "a.tar.zst", "--workspace", partition="hash:2/2")
+
+
+def test_the_macos_archive_holds_the_whole_workspace() -> None:
+    workflow = YAML(typ="safe").load((Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml").read_text(encoding="utf-8-sig"))
+    [script] = [step["run"] for step in workflow["jobs"]["rust_macos_build"]["steps"] if "--write-archive" in step.get("run", "")]
+    commands = [line.strip() for line in script.splitlines() if not line.strip().startswith("#")]
+    assert len(commands) == 2
+    assert all(command.endswith(" --workspace --features lina-node/test-tools") or
+               command == "cargo build --locked --workspace --bins --tests --features lina-node/test-tools" for command in commands)
+
+
 @pytest.mark.parametrize(("partition", "extra"), [(None, []), ("hash:1/2", ["--workspace"])])
 def test_an_archive_is_tested_only_by_partition_and_with_its_own_selection(monkeypatch, partition, extra) -> None:
     with pytest.raises(SystemExit):

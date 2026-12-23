@@ -78,7 +78,8 @@ Each Linux runner builds with the dependency cache warmed on `main`; the macOS c
 `cargo nextest list --partition` assigns each test by its name, so it runs in exactly one partition. `scripts/ci/cargo_test_parallel.py` runs the selected cases together
 with `--exact` so they share one Postgres cluster per binary. An ignored or missing case fails the
 run. The forge timing test runs alone at the end of its partition. Only the required aggregate
-name can suppress a repeat on an identical queue tree.
+name can suppress a repeat on an identical queue tree. The macOS partitions share one build, which is kept for a day:
+after that, re-run all jobs instead of the failed ones.
 
 ### Engine-only tests
 
@@ -150,7 +151,7 @@ The following checks stay in effect throughout the switch.
 
 - Node capacity, placement, goals, workers, judge checks, scheduler scripts and their selected tests. Under `core/`, `_PLATFORM_CORE_PATHS` also includes `src/memory/pages/history.rs`, `src/memory/reembed.rs`, `src/platform/models/model/parts.rs`, `src/adapters/serve/oauth.rs`, `src/adapters/tools/skill_view.rs`, `tests/engine_local/reembed.rs` and the `tests/talk/secrets` prefix.
 - Locale and platform paths under `core/`, `storage/`, `cognition-engine/`, and `services/`, and paths containing `macos`, `darwin`, `launchd` or `keychain` outside `apps/`, `agent-runtime/` and `tests/browser/`.
-- Rust toolchains, Cargo inputs, the core build script, engine native crates and build scripts, worker sources, package manifests, lockfiles and server packaging, plus `.github/workflows/ci.yml` and `.github/actions/`.
+- Rust toolchains, Cargo inputs, the core build script, engine native crates and build scripts, worker sources, package manifests, lockfiles and server packaging, plus `.github/workflows/ci.yml`, `.github/actions/`, `.config/` and `scripts/ci/cargo_test_parallel.py`.
 
 `Rust tests (macOS)`, `LINA Helper (macOS)`, and `Engine add-on and binary (darwin-arm64)` skip on ordinary pull requests. Their merge-queue entries run them on the lanes of the diff, and a failure there removes the entry from the queue, so they still block every merge. GitHub-hosted macOS runners are few: since 2026-12-18 pull requests used 158 of their minutes and the queue 102, running the same jobs twice ([lina#2003](https://github.com/lina-system/lina/issues/2003)). The Release workflow, which a pull request runs only when it changes the release, skips its macOS engine there too. Its [nightly run](#nightly-run) builds it. A pull request that touches macOS code can run them before the queue with a manual run (`gh workflow run ci.yml --ref <branch>`).
 
