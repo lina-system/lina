@@ -1235,8 +1235,8 @@ pub fn write_outputs(output_dir: &Path, output: &EvalOutput) -> Result<(), EvalE
     Ok(())
 }
 
-/// The fewest labelled items of a source a win must rest on before live intake may use the model there, so that
-/// one lucky item opens nothing.
+/// The fewest labelled items of a source the sample must hold before live intake may use the model there. It
+/// limits the size of the sample, not of the win: items a rule decided count too, and a win by one item qualifies.
 pub const MIN_LABELLED_ITEMS: usize = 30;
 
 /// Read a `report.json` that [`write_outputs`] wrote.
