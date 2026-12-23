@@ -1686,14 +1686,22 @@ async fn stays_stopped(s: &Store, m: &Magpie, goal: GoalId) {
 #[tokio::test]
 async fn a_message_that_does_not_ask_for_it_leaves_a_goal_stopped() {
     let (db, s, goal, _) = stopped_setup("goal_resume_other_words").await;
+    // A stopped goal's own conversation takes no message (409 goal_unavailable), so the words come from the agent's chat.
     let m = keyed(vec![
+        ("app", text("The goal is stopped.")),
+        ("app", goal_tell(goal)),
+        ("app", text("I passed that on.")),
         ("goal", call("goal_set", json!({"state": "open"}))),
         ("goal", text("Noted.")),
     ]);
     let core = driver(&db, &m);
     reads(&s, goal, Reading::Stopped, &["it used its 40 runs"]).await;
-    talk_item(&core, goal.0, "What did it cost so far? Leave it stopped.").await;
+    wait_app_complete(&s).await;
+    let words = "What did it cost so far? Leave it stopped.";
+    talk(&core, words).await;
     stays_stopped(&s, &m, goal).await;
+    let woken = wake_msg(&m, 0);
+    assert!(woken.contains(words), "{woken}");
 }
 
 #[tokio::test]
