@@ -19,6 +19,7 @@ use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
 use crate::application::display_rule::{self, Reading};
+use crate::application::inner_life::Refusals;
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
@@ -990,7 +991,7 @@ async fn make_agent(
     if let Reading::Refused(why) = within(
         limit,
         "the reading of the display rule",
-        display_rule::read(store, &services.model, id),
+        display_rule::read(store, &services.model, id, &mut Refusals::default()),
     )
     .await
     .unwrap_or_else(|why| Ok(Reading::Refused(why)))?
