@@ -163,6 +163,27 @@ describe("a press on an option", () => {
     expect(drawn.at(-1)).toBe("다음 질문");
   });
 
+  test.each(["before", "after"])("a connection that failed %s the next question is drawn says nothing over it", async (when) => {
+    const { lens, drawn, answers, streams, press, next } = asked();
+    const fail = async () => {
+      answers[0].settle({ ok: false, status: 409, code: "connection_unconfirmed", detail: "The connection is unconfirmed." });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    press();
+    await settle();
+    if (when === "before") {
+      await fail();
+      expect(drawn.at(-1)).toBe("The connection is unconfirmed.\n\n첫 질문");
+    }
+    next();
+    streams[0].message(batch("c1"));
+    await settle();
+    if (when === "after") await fail();
+    expect(drawn.at(-1)).toBe("다음 질문");
+  });
+
   test("a reply lost after the next question is drawn is still read back before that question is answered", async () => {
     const { lens, answers, log, streams, press, next } = asked();
     lens.start();
@@ -382,8 +403,8 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     expect(sent).toEqual(["화요일"]);
   });
 
-  test("a recorded approval whose connection was not saved says so until the person reads on", async () => {
-    const { drawn, press, streams, touch } = lossy((core, option) => ((core.answer = option), { ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." }));
+  test.each(["connection_not_saved", "connection_unconfirmed", "connection_changed"])("a recorded approval whose connection failed (%s) says so until the person reads on", async (code) => {
+    const { drawn, press, streams, touch } = lossy((core, option) => ((core.answer = option), { ok: false, status: 409, code, detail: "The connection could not be saved." }));
     await settle();
     await press(0);
     streams[0].message(batch("c1"));
@@ -558,6 +579,34 @@ describe("the agent the settings name", () => {
     await settle();
     expect(first.drawn.at(-1)).toBe("첫째 기록");
     expect(first.asked).toEqual(["ag-1"]);
+  });
+
+  test("a connection that failed for one agent is not told over another agent's words", async () => {
+    let agent = "ag-1", answered = false;
+    const streams: ChangeHandlers[] = [];
+    const source = {
+      read: async (name: string, id?: string) => {
+        if (name === "agents") return data(agents);
+        if (name === "settings") return data({ lina_agent: agent });
+        return data({ items: id === undefined && !answered ? [makeTodo({ id: "q1", title: "Connect Notion?", state: "waiting", on_person: true, todo: { options: ["approve", "reject"] } })] : [] });
+      },
+      agentTalkHistory: async (id: string) => data({
+        agent: id, session_id: "s",
+        messages: [{ id: "m1", role: "assistant", content: `Words of ${id}.`, timestamp: 1 }, ...(id === "ag-1" ? [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] : [])],
+      }),
+      answer: async () => ((answered = true), { ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." }),
+      changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
+    } as unknown as Source;
+    const { lens, drawn, touch } = glasses(source);
+    lens.start();
+    await settle();
+    touch({ listEvent: { currentSelectItemIndex: 0 } });
+    await settle();
+    expect(drawn.at(-1)).toBe("The connection could not be saved.\n\nWords of ag-1.");
+    agent = "ag-2";
+    streams[0].message(batch("c1"));
+    await settle();
+    expect(drawn.at(-1)).toBe("Words of ag-2.");
   });
 
   test("a user's line is prefixed with the person's name, or 나 when the settings read has none", async () => {
