@@ -9,6 +9,7 @@ use crate::application::{inner_events, relationship_line};
 use crate::services::Services;
 use crate::store::{self, StoreError};
 use crate::world::agent;
+use crate::world::context::system_clock;
 
 pub async fn run(services: &Services) {
     loop {
@@ -22,7 +23,7 @@ pub async fn run(services: &Services) {
         let woken = services.inner_life.notified();
         match due {
             Some(due) => {
-                let wait = (due - Utc::now()).to_std().unwrap_or_default();
+                let wait = (due - system_clock()()).to_std().unwrap_or_default();
                 let _ = tokio::time::timeout(wait, woken).await;
             }
             None => woken.await,
@@ -40,7 +41,7 @@ async fn pass(services: &Services) -> Result<Option<DateTime<Utc>>, StoreError> 
     let mut due = None;
     for agent in &agents {
         let config = AppraisalConfig::default();
-        match inner_events::pass(store, model, agent, Utc::now(), config).await {
+        match inner_events::pass(store, model, agent, system_clock()(), config).await {
             Ok(next) => due = due.into_iter().chain(next).min(),
             Err(error) => eprintln!(
                 "lina-core: the events of agent {} wait for the next pass: {error}",

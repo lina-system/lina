@@ -1701,6 +1701,22 @@ async fn the_live_mood_migrations_keep_existing_display_rules_and_bonds() {
 }
 
 #[tokio::test]
+async fn the_note_facts_migration_keeps_existing_inner_notes_and_gives_them_neither_fact() {
+    let (store, c) = store_below(&number_of("_memory_inner_note_facts.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO memory.inner_notes (agent_id, source_kind, source_timer_key, felt, plain_unsaid, held)
+        VALUES ('alpha', 'timer', 'earlier', 'a little left out', 'I wanted to come along', 'the trip');" };
+    let before: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance') FROM memory.inner_notes AS n" };
+    eq! { after, before };
+    let facts: Vec<bool> = rows! { c, "SELECT heavy_news OR reluctance FROM memory.inner_notes" };
+    eq! { facts, [false] };
+}
+
+#[tokio::test]
 async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
     let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
     batch! { c, &format!("
