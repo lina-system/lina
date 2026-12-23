@@ -1607,6 +1607,40 @@ async fn telegram_a_corrected_turn_is_answered_once_after_both_answers_are_lost(
     assert_eq!((owner_rows(&db).await, m.requests().len()), (2, 2));
 }
 
+#[tokio::test]
+async fn telegram_a_reply_with_a_report_is_whole_after_a_restart_in_the_middle() {
+    let (release, gate) = mpsc::channel();
+    let line = "Read the plan and tell me yes or no.";
+    let plan = json!({"title": "Plan", "summary": "Three steps.", "body": "Copy, check, switch.", "line": line});
+    let call = ("call_report".into(), "report".into(), plan.to_string());
+    let (db, m, core) = start_alpha(
+        "telegram_report_restart",
+        rs! {
+            Reply::Said(vec!["I wrote the plan.".into()], vec![call]),
+            Reply::Gated(vec!["Tell me when you have read it.".into()], gate)
+        },
+    );
+    let dir = scratch("telegram_report_restart");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    deliver(&bot, 1, OWNER, "Plan the calendar move.");
+    until("the report's line in the chat", || async {
+        let sent = bot.lock().unwrap().sent.clone();
+        sent.iter().any(|(_, text)| text == line).then_some(())
+    })
+    .await;
+    drop(cl);
+    until_requests(&m, 2).await;
+    release.send(()).unwrap();
+    ended_turns(&db, 1).await;
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    confirmed(&bot, polls, 1).await;
+    let whole = ["I wrote the plan.", line, "Tell me when you have read it."];
+    assert_eq!(bot.lock().unwrap().sent, whole.map(|t| (CHAT, t.into())));
+}
+
 async fn shows(bot: &Arc<Mutex<Bot>>, text: &str) {
     until(&format!("the chat to show {text:?}"), || async {
         (bot.lock().unwrap().sent == [(CHAT, text.to_owned())]).then_some(())

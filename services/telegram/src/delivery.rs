@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::RETRY;
 use crate::client::{Client, split};
@@ -16,11 +16,41 @@ const LATE: Duration = Duration::from_secs(10);
 /// Marks words that are not the whole answer yet, so a message left behind never passes for a final one.
 const UNFINISHED: &str = " \u{2026}";
 
+/// One message of an answer. What the core never stored, such as an error, has an empty id.
+#[derive(Default)]
+pub(crate) struct Message {
+    pub(crate) id: String,
+    pub(crate) text: String,
+}
+
+impl Message {
+    pub(crate) fn new(id: &Value, text: &Value) -> Self {
+        let owned = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        Self {
+            id: owned(id),
+            text: owned(text),
+        }
+    }
+}
+
+impl From<&Error> for Message {
+    fn from(error: &Error) -> Self {
+        Self {
+            id: String::new(),
+            text: error.to_string(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct Delivery {
     chat: i64,
     silent: bool,
     parts: Vec<String>,
+    /// The id of the core's message each part of a reply belongs to. The core streams an answer in another order than
+    /// it stores it, so after a restart a place in `parts` alone does not tell what was sent.
+    #[serde(default)]
+    of: Vec<String>,
     next: usize,
     /// The send of `parts[next]` started and no result of it is known.
     sending: bool,
@@ -53,6 +83,7 @@ impl Delivery {
                 .flat_map(|text| split(text))
                 .map(str::to_owned)
                 .collect(),
+            of: Vec::new(),
             next: 0,
             sending: false,
             unknown: Vec::new(),
@@ -84,27 +115,42 @@ impl Delivery {
         self.open
     }
 
-    /// One more message of an answer that goes on.
-    pub(crate) fn push(&mut self, text: &str) {
-        self.parts
-            .extend(split(text).into_iter().map(str::to_owned));
+    /// One more message of the answer, from where the parts already here end.
+    pub(crate) fn push(&mut self, message: &Message) {
+        if message.text.trim().is_empty() {
+            return;
+        }
+        let here = match message.id.as_str() {
+            "" => 0,
+            id => self.of.iter().filter(|of| *of == id).count(),
+        };
+        for part in split(&message.text).into_iter().skip(here) {
+            self.parts.push(part.to_owned());
+            self.of.push(message.id.clone());
+        }
     }
 
-    /// All the messages of the answer, those already sent among them.
-    pub(crate) fn finish(&mut self, texts: &[String]) {
-        self.parts.clear();
-        for text in texts {
-            self.push(text);
+    /// The whole answer: what was not sent yet follows in the order of `said`.
+    pub(crate) fn finish(&mut self, said: &[Message]) {
+        self.keep_sent();
+        for message in said {
+            self.push(message);
         }
-        self.next = self.next.min(self.parts.len());
         self.open = false;
     }
 
     /// No answer: `error` follows what was already sent.
     pub(crate) fn fail(&mut self, error: &Error) {
-        self.parts.truncate(self.next);
-        self.push(&error.to_string());
+        self.keep_sent();
+        self.push(&Message::from(error));
         self.open = false;
+    }
+
+    /// A part whose send has an unknown result counts as sent.
+    fn keep_sent(&mut self) {
+        let sent = self.next + usize::from(self.sending);
+        self.parts.truncate(sent);
+        self.of.truncate(sent);
     }
 
     fn passed(&mut self) {
@@ -124,6 +170,7 @@ impl Delivery {
     pub(crate) fn finished(&self) -> Self {
         Self {
             parts: Vec::new(),
+            of: Vec::new(),
             next: 0,
             ..self.clone()
         }
@@ -269,5 +316,33 @@ impl Client {
             }
             Err(error) => Err(error),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn message(id: &str, text: &str) -> Message {
+        Message::new(&json!(id), &json!(text))
+    }
+
+    #[test]
+    fn what_was_sent_is_neither_repeated_nor_taken_for_another_message() {
+        let mut reply = Delivery::begin(1);
+        reply.push(&message("report", "Read the plan."));
+        reply.push(&message("first", "I wrote the plan."));
+        // The first send worked, and the second was under way when the bridge stopped.
+        reply.passed();
+        reply.sending = true;
+
+        reply.finish(&[
+            message("first", "I wrote the plan."),
+            message("report", "Read the plan."),
+            message("last", "Tell me when you have read it."),
+        ]);
+        let last = "Tell me when you have read it.";
+        assert_eq!(reply.parts, ["Read the plan.", "I wrote the plan.", last]);
+        assert_eq!((reply.next, reply.sending), (1, true));
     }
 }

@@ -11,7 +11,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::RETRY;
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
@@ -163,7 +163,7 @@ impl Client {
         accepted: oneshot::Sender<()>,
         reply: &mut Delivery,
         save: Save<'_>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         let mut accepted = Some(accepted);
         let mut failures = 0;
         loop {
@@ -196,7 +196,7 @@ impl Client {
         failures: &mut u32,
         reply: &mut Delivery,
         save: Save<'_>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
             .json(message)
@@ -214,12 +214,13 @@ impl Client {
             self.preview_after.min(REFRESH),
         );
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut unread, mut texts, mut written) = (Vec::new(), Vec::new(), String::new());
+        let (mut unread, mut said) = (Vec::new(), Vec::new());
+        let mut writing = Message::default();
         loop {
             let chunk = tokio::select! {
                 chunk = body.next() => chunk,
                 _ = tick.tick() => {
-                    self.preview(reply, &written, save).await?;
+                    self.preview(reply, &writing.text, save).await?;
                     continue;
                 }
             };
@@ -234,34 +235,50 @@ impl Client {
                         let message = data["message_id"].as_str().unwrap_or_default();
                         return self.answered_before(agent, message, failures).await;
                     }
-                    "message.started" => written.clear(),
+                    // The core completes its own messages only when the turn ends, but starts one only after the last.
+                    "message.started" => {
+                        let whole = std::mem::take(&mut writing);
+                        self.say(reply, &mut said, whole, save).await?;
+                    }
                     "assistant.delta" => {
-                        written.push_str(data["delta"].as_str().unwrap_or_default());
+                        writing.id = data["message_id"].as_str().unwrap_or_default().to_owned();
+                        writing.text += data["delta"].as_str().unwrap_or_default();
                     }
                     "assistant.completed" => {
-                        written.clear();
-                        if let Some(text) = words(&data["content"]) {
-                            reply.push(&text);
-                            texts.push(text);
-                            match self.send(reply, save).await {
-                                Err(error @ Error::Receipts(_)) => return Err(error),
-                                // What is left goes out with the rest of the answer.
-                                Err(error) => self.log(error),
-                                Ok(()) => {}
-                            }
-                        }
+                        writing = Message::default();
+                        let whole = Message::new(&data["message_id"], &data["content"]);
+                        self.say(reply, &mut said, whole, save).await?;
                     }
-                    "error" => texts.extend(words(&data["message"])),
+                    "error" => said.push(Message::new(&Value::Null, &data["message"])),
                     "done" => {
                         // A stopped or failed answer keeps what it had said.
-                        if !written.trim().is_empty() {
-                            texts.push(written);
-                        }
-                        return Ok(texts);
+                        note(&mut said, writing);
+                        return Ok(said);
                     }
                     _ => {}
                 }
             }
+        }
+    }
+
+    /// Sends a message of an answer that goes on.
+    async fn say(
+        &self,
+        reply: &mut Delivery,
+        said: &mut Vec<Message>,
+        whole: Message,
+        save: Save<'_>,
+    ) -> Result<(), Error> {
+        reply.push(&whole);
+        note(said, whole);
+        match self.send(reply, save).await {
+            Err(error @ Error::Receipts(_)) => Err(error),
+            // What is left goes out with the rest of the answer.
+            Err(error) => {
+                self.log(error);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
         }
     }
 
@@ -272,7 +289,7 @@ impl Client {
         agent: &str,
         message: &str,
         failures: &mut u32,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         loop {
             let resp = self
                 .core_get(&format!("agents/{agent}/talk"))
@@ -298,17 +315,17 @@ impl Client {
                 Some(ended @ ("complete" | "interrupted")) => {
                     // Not up to the next user entry: the person may have steered this turn, and a turn the core
                     // opened by itself shows none.
-                    let mut texts: Vec<String> = entries
+                    let mut said: Vec<Message> = entries
                         .filter(|entry| {
                             entry["role"] == "assistant" && entry["turn_id"] == own["turn_id"]
                         })
-                        .filter_map(|entry| words(&entry["content"]))
+                        .map(|entry| Message::new(&entry["id"], &entry["content"]))
                         .collect();
                     // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
                     if ended == "interrupted" {
-                        texts.push(Error::Unanswered.to_string());
+                        said.push(Message::from(&Error::Unanswered));
                     }
-                    return Ok(texts);
+                    return Ok(said);
                 }
                 Some(_) => return Err(Error::Unanswered),
                 None => return Ok(Vec::new()),
@@ -386,7 +403,7 @@ impl Client {
                 }
             };
             match answered {
-                Ok(texts) => reply.finish(&texts),
+                Ok(said) => reply.finish(&said),
                 Err(error @ Error::Receipts(_)) => return Err(error),
                 Err(error) => reply.fail(&error),
             }
@@ -427,10 +444,15 @@ fn event(block: &str) -> Option<(String, Value)> {
     Some((field("event: ")?.to_owned(), data))
 }
 
-fn words(text: &Value) -> Option<String> {
-    text.as_str()
-        .filter(|t| !t.trim().is_empty())
-        .map(str::to_owned)
+/// Adds `message` to what the core `said`, or puts its final words in place of the ones already there.
+fn note(said: &mut Vec<Message>, message: Message) {
+    if message.text.trim().is_empty() {
+        return;
+    }
+    match said.iter_mut().find(|m| m.id == message.id) {
+        Some(earlier) => *earlier = message,
+        None => said.push(message),
+    }
 }
 
 pub(crate) fn split(text: &str) -> Vec<&str> {
