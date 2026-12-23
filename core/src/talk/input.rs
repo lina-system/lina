@@ -656,6 +656,28 @@ mod tests {
             })
     }
 
+    #[test]
+    fn a_scenario_that_takes_pasted_text_tells_the_person_how_much_a_message_holds() {
+        use crate::scenarios::{DocumentForm, Status, catalog};
+
+        let limit = format!("{},{:03}", MAX_CHARS / 1000, MAX_CHARS % 1000);
+        let mut pasted = catalog().scenarios().iter().filter(|scenario| {
+            scenario.availability.status == Status::Runnable
+                && scenario
+                    .inputs
+                    .iter()
+                    .any(|input| input.accepts.contains(&DocumentForm::PastedText))
+        });
+        let told = |scenario: &crate::scenarios::Scenario| {
+            scenario.steps.iter().any(|step| {
+                [&step.text.ko, &step.text.en]
+                    .iter()
+                    .all(|line| line.as_str().contains(&limit))
+            })
+        };
+        assert!(pasted.all(told), "a step names {limit} characters");
+    }
+
     fn inline(name: &str, media_type: &str, bytes: &[u8]) -> Sent {
         Sent::File {
             name: name.into(),

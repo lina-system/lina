@@ -92,6 +92,12 @@ impl TryFrom<Text> for Id {
 #[serde(try_from = "Text")]
 pub struct Line(String);
 
+impl Line {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<Text> for Line {
     type Error = String;
 

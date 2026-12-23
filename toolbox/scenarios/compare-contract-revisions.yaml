@@ -33,7 +33,7 @@ modes: [once]
 availability: {status: runnable}
 steps:
   - by: person
-    text: {ko: "두 계약서를 붙여 넣거나 텍스트 파일로 올립니다.", en: "Paste both contracts or attach them as text files."}
+    text: {ko: "두 계약서를 텍스트 파일로 올리거나 붙여 넣습니다. 한 메시지에 쓰고 붙여 넣는 글은 모두 합쳐 4,000자까지이니, 더 길면 파일로 올립니다.", en: "Attach both contracts as text files, or paste them. One message holds at most 4,000 characters of typed and pasted text in all, so attach longer contracts."}
   - by: lina
     text: {ko: "조항별로 달라진 내용과 두 문서에서의 위치를 정리합니다.", en: "List what changed clause by clause, with its place in both documents."}
   - by: lina

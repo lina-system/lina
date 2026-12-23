@@ -31,7 +31,7 @@ run result, and an unknown field is refused.
 | `text` | `max_length` in characters, from 1 |
 | `number` | `unit` (`krw`, `pieces`), `min`, `max` |
 | `date`, `time_window` | none |
-| `document` | `accepts` (`pasted_text`, `text_file`): a conversation reads no other file's content |
+| `document` | `accepts` (`pasted_text`, `text_file`): a conversation reads no other file's content. All text in one message shares [4,000 characters](../../docs/core/talk.md), so a runnable entry that takes `pasted_text` says so in a step |
 
 Any input may name another of its type in `differs_from`. No list names one value twice.
 
