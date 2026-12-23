@@ -1406,6 +1406,20 @@ const drivers = {
       await page.getByTestId("screen-nodes").waitFor();
       return "back on #/nodes";
     });
+    await step("a disconnected node shows its last values with their time, and Back returns to the list", async () => {
+      await rows().filter({ hasText: "연결 끊김" }).getByRole("link").click();
+      const status = await text(page.getByTestId("node-status")), facts = await text(page.getByTestId("node-facts")), permissions = await text(page.getByTestId("node-permissions"));
+      check(status === "연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전", "the status line reads " + status);
+      check(["마지막 값 3시간 전", "리눅스", "x86_64", "40 GB"].every((word) => facts.includes(word)), "the measured facts read " + facts);
+      check(permissions.split("확인 안 됨").length === 4 && permissions.includes("글결 시간 초과 · 탐색 정상 · 마지막 값 3시간 전"), "the permissions read " + permissions);
+      check(!(await text(page.getByTestId("device-page"))).includes("사용 가능"), "a disconnected node reads as usable");
+      await page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `offline-${page.viewportSize().width}.png`) });
+      await page.getByTestId("back").click();
+      await page.getByTestId("detail-frame").waitFor({ state: "detached" });
+      await page.getByTestId("screen-nodes").waitFor();
+      check(new URL(page.url()).hash === "#/nodes", "Back opened " + new URL(page.url()).hash);
+      return status + "; " + facts;
+    });
     const tool = page.getByTestId("machine-tool").filter({ hasText: "글결" });
     const captureLogin = (state) => page.screenshot({ animations: "disabled", path: path.join(evidenceRoot, "nodes", `login-${state}-${page.viewportSize().width}.png`) });
     await step("only the checked tool shows signed in", async () => {

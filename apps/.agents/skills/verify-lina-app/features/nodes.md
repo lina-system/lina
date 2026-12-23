@@ -20,6 +20,11 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 - When the machine runs the command, the core says so and the form turns to the joined state: the node's name, `참여함`, and what the node measured: the operating system, the architecture, the processors, the memory and the GPUs. The node's row now reads as a connected node. No reload is needed.
 - A refusal is shown in words under the name and the form stays on the name: `이름이 올바르지 않음` (400), `이미 참여한 이름` (409, a node of that name has joined), `맡을 에이전트 없음` (409, no agent can keep the node), and `이 기기에서는 보기만 가능` (403, not the owner's device).
 - On a phone use Back or the edge swipe. A desktop dialog closes with `취소`, `닫기`, Escape or a click outside. An invited node stays listed as `참여 대기`.
+- A node's page shows its state on one card: the node's name, one line that joins the connection, each failing tool and the last contact (`연결됨 · 탐색 로그인 필요 · 마지막 확인 방금`), and the free memory, CPU and GPUs. On a wide window the card stands under the owner's changes, on a phone over the settings.
+- `측정값` lists `운영체제`, `아키텍처`, `할당 방식`, `작업 조건` and `여유 공간`. `할당 방식` means container slots or a whole device; `GET /nodes` does not say which, so it reads `확인 안 됨`. `작업 조건` reads `macOS 작업만` for a node that takes only work which requires its system, else `없음`.
+- `여유 공간` is what the node may still use for work, not the disk's raw free space. With 16 GB or more it reads `사용 가능`. Below that, or when the measurement failed, it reads `디스크 공간 확인 필요`, because the core gives the node no work. Without a reading it is `측정 안 됨`.
+- `앱 권한` lists `화면 기록`, `화면 제어` and `브라우저`, which read `확인 안 됨` because `GET /nodes` does not return them, and `도구 접근` with each tool's last proof.
+- A disconnected node keeps its last values. `도구`, `측정값` and `도구 접근` then say `마지막 값 3시간 전`, and nothing reads `사용 가능`. A node that never reported reads `확인 안 됨` and `측정 안 됨`.
 - A waiting node's row also opens its page. A node's page holds its owner's changes, one row each: `노드 이름` and `맡은 에이전트` with `편집`, `토큰` with `교체`, and `노드` with `제거`. They are off on a device that may not change the settings.
 - `노드 이름` `편집` opens a form with the name; `저장` saves the trimmed name and the address becomes `#/settings/device/<new name>`. `맡은 에이전트` `편집` lists the agents; a tap saves.
 - `교체` and `제거` open a form that reads `<name> · 토큰 교체` or `<name> · 노드 제거` and turns its button on only when the node's name is typed. A new token turns the form into the join sheet with the new command; the node reads `참여 대기` until it joins again. Removal goes back to `#/nodes` without the node.
@@ -30,6 +35,7 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 
 - `nodes-list` the work nodes with their connection and each failing tool
 - `nodes-open` a row opens the node's page
+- `nodes-facts` a node's page: its state line, measured values and permissions
 - `nodes-join` the form: name, command with code and time, copy
 - `nodes-joined` the joined state with what the node measured
 - `nodes-refused` the route's refusals in words
@@ -50,6 +56,7 @@ Preconditions:
 - **List.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive nodes`. On `#/nodes` three `node-row` rows read, with their lines, `연결됨`, `연결됨 · 탐색 로그인 필요` and `연결 끊김 · 글결 시간 초과`.
 - **Sign in.** Open the connected node with no failing tools. Check the two login results, request `글결` sign-in, cancel it and verify `로그인 취소됨`. Press `로그인` again and check the pending state.
 - **Open.** The first row's link opens `#/settings/device/<name>`; on a wide window `settings-menu` marks that device as current; the browser's back returns to `#/nodes`.
+- **Last values.** Open the disconnected node. `node-status` reads `연결 끊김 · 글결 시간 초과 · 마지막 확인 3시간 전`, `node-facts` holds `마지막 값 3시간 전` and `40 GB`, `node-permissions` reads `확인 안 됨` three times, and the page never reads `사용 가능`. The page's own Back returns to `#/nodes`.
 - **Refused.** `노드 추가`, a name a node already has, `코드 받기`: `write-error` reads `이미 참여한 이름`, `node-sheet` keeps `data-step` `naming` and draws no `node-command`.
 - **Join.** `노드 추가`, the name `새 노드`, `코드 받기`: `node-command` reads `lina-node join http://127.0.0.1:<port> k7m2-p9x4`, `node-waiting` reads `참여 대기 · 10분 동안 유효`, and a `node-row` `새 노드` reads `참여 대기`. Within 10 seconds `node-sheet` turns to `data-step` `joined`; `node-measured` reads `리눅스 · x86_64 · 프로세서 8개 · 메모리 16 GB · GPU 0개` and the row reads `연결됨`. `window.__linaScene.devices.nodes` holds `새 노드` with `joined` true.
 - **Change.** Close the joined form with `닫기` on desktop or Back on a phone. Check that `새 노드` visibly reads `연결됨`. Open that row, select `node-rename`, enter `다른 노드` and press `node-save`. The address is `#/settings/device/<다른 노드>`. `node-renew`: `node-confirm-text` reads `다른 노드 · 토큰 교체` and `node-confirm` is off until the name is typed; then `node-command` reads the join command.
