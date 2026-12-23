@@ -1369,7 +1369,7 @@ async fn ask(
             // The dropped turn still counts as running, and its conversation takes no other turn until it ends.
             services
                 .store
-                .shared(async |tx| Ok(tx.execute("SELECT talk.recover_turns()", &[]).await?))
+                .shared(async |tx| crate::talk::recover_turns(tx).await)
                 .await
                 .map_err(store::stored)?;
             return Err(why);
