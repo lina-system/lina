@@ -236,6 +236,11 @@ test("Feed titles, reply spacing and scroll extent follow the reading column", a
   expect.soft(await share.evaluate(el => el.getBoundingClientRect().top - el.parentElement!.previousElementSibling!.lastElementChild!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(20);
   const scroll = (await page.locator(".feed-scroll").boundingBox())!;
   expect.soft(scroll.y + scroll.height).toBe(890);
+  // The notice for a core of another release stands between the header and the page.
+  await gotoSynthetic(page, "#/feed", `${fixture}&core=0.0.1-alpha.1.1`);
+  await expect(page.getByTestId("version-notice")).toBeVisible();
+  expect.soft((await page.getByTestId("screen-title").boundingBox())!.x).toBe(title.x);
+  expect.soft((await write.boundingBox())!.x).toBe(action.x);
 });
 
 test("Article headings, covers and the selected summary stay legible in the split list", async ({ page }) => {

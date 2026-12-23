@@ -146,7 +146,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 }
 @media (min-width: 900px) {
   /* The header spans the page while the content keeps its reading column. */
-  .page-header.toolbar:has(+ .panes > .list-pane > :is(.feed-list, .feed-compose)) { --column-width: 100%; }
+  .page-header.toolbar:has(~ .panes > .list-pane > :is(.feed-list, .feed-compose)) { --column-width: 100%; }
   .feed-write { display: flex; align-items: center; gap: 8px; height: 32px; padding-inline: 12px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); font-size: var(--t-sub); font-weight: var(--w-strong); white-space: nowrap; }
   .feed-write:hover { background: color-mix(in srgb, var(--flat-ink) 8%, var(--soft)); }
   .feed-write .icon { width: 15px; height: 15px; }
