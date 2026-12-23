@@ -6,3 +6,5 @@
 .connection-banner strong { font-size: var(--t-label); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); color: var(--tone); }
 .connection-banner small { font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); color: var(--label-2); font-variant-numeric: tabular-nums; }
 @media (prefers-reduced-motion: reduce) { .connection-banner:not(.is-offline) > .icon { animation: none; } }
+/* Without a top edge it would sit below the full-height app and let the page scroll by its 1px. */
+.connection-status { top: 0; }

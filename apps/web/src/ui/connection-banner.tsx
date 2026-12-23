@@ -23,5 +23,5 @@ export function ConnectionBanner() {
 /** Stays mounted on every screen with one fixed word, so an outage is read out once and not again on each return to the to-dos. */
 export function ConnectionStatus() {
   const { store, now } = useApp();
-  return <div class="visually-hidden" aria-live="polite" data-testid="connection-status">{connectionLost(store, now) ? W.offline : ""}</div>;
+  return <div class="visually-hidden connection-status" aria-live="polite" data-testid="connection-status">{connectionLost(store, now) ? W.offline : ""}</div>;
 }

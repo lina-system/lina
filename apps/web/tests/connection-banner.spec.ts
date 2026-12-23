@@ -44,7 +44,7 @@ test("a lost live connection shows over the to-dos with the time they last arriv
   await expect(said).toHaveText("연결 끊김");
   await expect(rows).toHaveCount(count);
   expect(await overflow(page)).toEqual(before);
-  expect(before[0]).toBeLessThanOrEqual(0);
+  expect(Math.max(...before)).toBeLessThanOrEqual(0);
 
   core.streamDown = false;
   await page.evaluate(() => { window.dispatchEvent(new Event("online")); });
