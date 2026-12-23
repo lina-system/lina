@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, cpSync, existsSync, lstatSync, mkdtempSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -84,6 +86,12 @@ const detections = {
   }],
   'an outcome that never happens': [[WEAKER, [RESET, '']], { 'tipped-end-resets': 'absent-outcome' }],
   'a tipped ending that keeps the point': [[WEAKER, [RESET, 'if (tilt > LEVEL_DEGREES) state.resets += 1;']], {
+    'tipped-end-resets': 'absent-outcome',
+  }],
+  'a glider let go on its side that counts as level': [[WEAKER, ['const LEVEL_DEGREES = 45;', 'const LEVEL_DEGREES = 89;']], {
+    'tipped-end-resets': 'absent-outcome',
+  }],
+  'a new start that is still tipped over': [[WEAKER, ['{ heading: 0, turned: 0, credit: 0, resets', '{ turned: 0, credit: 0, resets']], {
     'tipped-end-resets': 'absent-outcome',
   }],
   'a kick that is not a number': [[[KICK, 'const KICK = { x: 0.3, y: NaN };']], {
@@ -213,6 +221,10 @@ test('a change is judged between numbers only', () => {
   const text = copy('packing-list', ['observe: () => state,', "observe: () => ({ ...state, bag: 'none' }),"]);
   assert.deepEqual(problems(evaluate(record, text)), { 'more-bags': 'missing-observation' });
   assert.throws(() => createRecord(more('trace'), original('packing-list')), /compares a trace/);
+  const against = more('last');
+  against.choices[0].to = { measure: { ...measure, as: 'trace' } };
+  assert.throws(() => createRecord(against, original('packing-list')), /compares a trace/);
+  assert.deepEqual(problems(evaluate(createRecord(more('time'), original('packing-list')), text)), { 'more-bags': 'missing-observation' });
 });
 
 test('a revision covers hidden and linked files, and an artifact may print', () => {
@@ -296,6 +308,45 @@ test('a correction that arrives during a replay is kept and judged', () => {
   const saved = readRecord(file);
   for (const { length } of [report.instructions, saved.corrections, saved.attempts.at(-1).report.instructions]) assert.equal(length, 2);
   assert.deepEqual(saved.superseded.map(({ id }) => id), ['sideways-weaker-than-before']);
+});
+
+test('a record that another command starts during the baseline replay is kept', () => {
+  const dir = copy('glider');
+  const file = join(dir, '..', 'record.json');
+  const later = join(dir, '..', 'later.json');
+  const request = join(here, 'glider.request.json');
+  writeFileSync(later, JSON.stringify(reversedLater));
+  // Only the outer replay runs the other two commands, each to its end.
+  edit(dir, ['const FADE_MS = 120;', `const FADE_MS = 120;
+if (!process.env.INNER) {
+  const { execFileSync } = await import('node:child_process');
+  for (const args of ${JSON.stringify([['record', request, dir, file], ['supersede', file, later]])}) {
+    execFileSync(process.execPath, [${JSON.stringify(join(here, 'cli.mjs'))}, ...args], { env: { ...process.env, INNER: '1' } });
+  }
+}`]);
+  const result = cli('record', request, dir, file);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /already holds a record/);
+  assert.equal(readRecord(file).corrections.length, 2);
+  assert.equal(existsSync(`${file}.next`), false);
+});
+
+test('an update publishes a whole new file, also when the record is opened through a link', () => {
+  const file = join(mkdtempSync(join(temp, 'link-')), 'record.json');
+  const [link, later] = [`${file}.link`, `${file}.later`];
+  writeRecord(file, glider);
+  symlinkSync(file, link);
+  writeFileSync(later, JSON.stringify(reversedLater));
+  const before = readFileSync(file, 'utf8');
+  const reader = openSync(file, 'r');
+  try {
+    assert.equal(cli('supersede', link, later).status, 0);
+    assert.equal(readFileSync(reader, 'utf8'), before, 'a reader that was already there keeps the old record whole');
+  } finally {
+    closeSync(reader);
+  }
+  assert.equal(lstatSync(link).isSymbolicLink(), true);
+  assert.equal(readRecord(file).corrections.length, 2);
 });
 
 test('a command refuses to write over a record that another one is writing, or to start one over', () => {

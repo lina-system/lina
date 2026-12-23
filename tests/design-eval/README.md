@@ -71,6 +71,7 @@ An unmet condition names its reason: `unchanged`, `reversed`, `relation-not-met`
 ## Limits
 
 - `below` accepts any reduction. Whether a person can feel it is a preference, not a measurement.
+- Only the inputs in the action are judged. A rule that breaks at another angle or distance is not seen.
 - Only what `observe()` returns is checked. A page that draws the state wrongly needs its own browser check.
 - A person or an agent turns the words into choices. The replay cannot tell that a choice was left out or misread.
 - An artifact runs as ordinary code with your permissions. Replay only artifacts you trust.

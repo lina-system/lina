@@ -7,7 +7,7 @@
     {"id":"sideways-weaker-than-vertical","kind":"change","says":"The sideways kick is weaker than the up and down kick.","measure":{"path":"feedback.x","as":"peak","from":"start","to":"tipped-end"},"relation":"below","to":{"measure":{"path":"feedback.y","as":"peak","from":"vertical","to":"vertical-end"}}},
     {"id":"full-turn-earns","kind":"outcome","says":"A full turn while flying earns a point.","from":"flying","to":"turned","effect":[{"path":"credit","becomes":"higher"}]},
     {"id":"only-full-turn-earns","kind":"preserve","says":"A turn at rest or less than a full turn earns nothing.","measure":{"path":"credit","as":"trace","from":"start","to":"three-quarters"}},
-    {"id":"tipped-end-resets","kind":"outcome","says":"Letting go while tipped over starts again.","from":"tipped","to":"tipped-end","effect":[{"path":"resets","becomes":"higher"},{"path":"credit","becomes":{"value":0}}]},
+    {"id":"tipped-end-resets","kind":"outcome","says":"Letting go while tipped over starts again.","from":"tipped","to":"tipped-end","effect":[{"path":"resets","becomes":"higher"},{"path":"credit","becomes":{"value":0}},{"path":"heading","becomes":{"value":0}}]},
     {"id":"level-end-keeps-credit","kind":"preserve","says":"Letting go level keeps the point, until an ending that is tipped over.","measure":{"path":"credit","as":"trace","from":"turned","to":"tipped"}},
     {"id":"only-tipped-end-resets","kind":"preserve","says":"Nothing else starts Mara again.","measure":{"path":"resets","as":"trace","from":"start","to":"tipped"}},
     {"id":"look","kind":"open","says":"Colours and other styling are up to the maker."}
@@ -42,8 +42,8 @@
       {"t":600,"type":"up","mark":"level-end"},
       {"t":700,"type":"down"},
       {"t":716,"type":"move","dx":40,"dy":0},
-      {"t":740,"type":"turn","degrees":90},
-      {"t":760,"type":"turn","degrees":45,"mark":"tipped"},
+      {"t":740,"type":"turn","degrees":30},
+      {"t":760,"type":"turn","degrees":30,"mark":"tipped"},
       {"t":800,"type":"up","mark":"tipped-end"}
     ]
   }

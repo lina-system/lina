@@ -13,11 +13,13 @@ function read(step, path) {
   return value;
 }
 
-function number(step, path) {
+function typed(type, step, path) {
   const value = read(step, path);
-  if (typeof value !== 'number') throw new Missing(`"${path}" at t=${step.t} is not a number`);
+  if (typeof value !== type) throw new Missing(`"${path}" at t=${step.t} is not a ${type}`);
   return value;
 }
+
+const number = (step, path) => typed('number', step, path);
 
 function stepAt(evidence, mark) {
   const index = evidence.steps.findIndex((step) => step.mark === mark);
@@ -29,9 +31,9 @@ export const MEASURES = {
   last: (steps, path) => read(steps.at(-1), path),
   trace: (steps, path) => steps.map((step) => read(step, path)),
   peak: (steps, path) => Math.max(...steps.map((step) => Math.abs(number(step, path)))),
-  // Milliseconds during which the value was truthy.
+  // Milliseconds during which the value was true.
   time: (steps, path) => steps.reduce(
-    (total, step, i) => total + (read(step, path) && i + 1 < steps.length ? steps[i + 1].t - step.t : 0), 0),
+    (total, step, i) => total + (typed('boolean', step, path) && i + 1 < steps.length ? steps[i + 1].t - step.t : 0), 0),
 };
 
 function measure(evidence, { path, as, from, to }) {

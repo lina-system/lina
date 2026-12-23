@@ -1,5 +1,5 @@
 // The correction record: one JSON file that a fresh process can continue from.
-import { closeSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge, MEASURES } from './judge.mjs';
 
@@ -108,10 +108,17 @@ function replace(file, make) {
   }
 }
 
-export const writeRecord = (file, record) => replace(file, () => record);
+/** Starts a record. The check needs the lock: another command may have started one while the baseline was replayed. */
+export const writeRecord = (file, record) => replace(file, () => {
+  if (existsSync(file)) throw new Error(`${file} already holds a record`);
+  return record;
+});
 
-/** `change` gets the record as it is now, so an update never brings back an older copy. */
-export const updateRecord = (file, change) => replace(file, () => change(readRecord(file)));
+/**
+ * `change` gets the record as it is now, so an update never brings back an older copy.
+ * A link is followed first, because renaming over it would leave the real record behind.
+ */
+export const updateRecord = (file, change) => replace(realpathSync(file), () => change(readRecord(file)));
 
 /**
  * Replays the action on the artifact as it is now and saves the result. A saved report is history:
