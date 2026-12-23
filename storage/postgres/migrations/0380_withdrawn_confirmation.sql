@@ -1,6 +1,9 @@
 -- Forgetting or deleting the message that confirmed an external line withdraws the confirmation (lina#1924). A
 -- forgotten message keeps its row, so the ON DELETE SET NULL of memory.lines.confirmed_by never ran for it.
--- Rollback: DROP TRIGGER lines_confirmation_live ON memory.lines;
+-- Recording a read takes the source messages before the line or rule, the order of a forget.
+-- Rollback: DROP TRIGGER lock_read_sources ON memory.reads;
+--     restore memory.check_read_sources from 0365_learned_findings_delivery.sql;
+--     DROP TRIGGER lines_confirmation_live ON memory.lines;
 --     DROP TRIGGER confirmations_withdraw_on_message_delete ON talk.messages;
 --     DROP TRIGGER confirmations_withdraw_on_message_forget ON talk.messages;
 --     DROP FUNCTION memory.check_confirmation_live(), memory.messages_withdraw_confirmations(),
@@ -66,6 +69,51 @@ REVOKE ALL ON FUNCTION memory.check_confirmation_live() FROM PUBLIC;
 CREATE TRIGGER lines_confirmation_live BEFORE UPDATE OF confirmed_by ON memory.lines
     FOR EACH ROW WHEN (NEW.confirmed_by IS NOT NULL AND NEW.confirmed_by IS DISTINCT FROM OLD.confirmed_by)
     EXECUTE FUNCTION memory.check_confirmation_live();
+
+-- A forget locks messages before lines and rules. The foreign keys of memory.reads lock the line or rule after every
+-- BEFORE trigger of the statement, so the same check also runs before the insert and takes the messages. It leaves the
+-- rule to the check after the insert: a rule locked here would come before the message of the next row.
+CREATE OR REPLACE FUNCTION memory.check_read_sources() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    v_ids bigint[];
+    rule_source text;
+BEGIN
+    IF NEW.rule_id IS NOT NULL THEN
+        IF TG_WHEN = 'AFTER' THEN
+            PERFORM FROM memory.standing_rules
+            WHERE rule_id = NEW.rule_id AND version = NEW.rule_version FOR SHARE;
+        END IF;
+        SELECT source_uid INTO rule_source FROM memory.standing_rules
+        WHERE rule_id = NEW.rule_id AND version = NEW.rule_version AND forgotten_at IS NULL;
+        IF rule_source IS NULL THEN
+            RAISE EXCEPTION 'rule is unavailable' USING ERRCODE = 'insufficient_privilege';
+        END IF;
+    END IF;
+    SELECT coalesce(array_agg(mid), '{}')
+    INTO v_ids
+    FROM (
+        SELECT message_id AS mid FROM memory.line_sources WHERE line_id = NEW.line_id
+        UNION ALL
+        SELECT s.message_id FROM memory.spans p JOIN memory.sources s USING (source_id) WHERE p.span_id = NEW.span_id
+        UNION ALL
+        SELECT s.message_id
+        FROM memory.finding_version_spans fvs
+        JOIN memory.sources s ON s.source_id = fvs.source_id
+        WHERE NEW.finding_id IS NOT NULL
+          AND fvs.finding_id = NEW.finding_id
+          AND fvs.version = NEW.finding_version
+        UNION ALL
+        SELECT NEW.source_message_id WHERE NEW.source_message_id IS NOT NULL
+    ) AS refs
+    WHERE mid IS NOT NULL;
+    IF NOT talk.lock_readable_messages(v_ids, rule_source) THEN
+        RAISE EXCEPTION 'source is unavailable' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER lock_read_sources BEFORE INSERT ON memory.reads
+    FOR EACH ROW WHEN (NEW.skill IS NULL) EXECUTE FUNCTION memory.check_read_sources();
 
 -- Lines whose confirming message was forgotten before this migration.
 SELECT memory.withdraw_confirmations(m.message_id)

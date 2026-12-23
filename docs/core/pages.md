@@ -267,7 +267,7 @@ A talking style line records how the person prefers to be answered by one agent,
 
 ## Turn and run receipts (`memory.reads`)
 
-`memory.reads` records one append-only receipt per item a turn or a run brief received, tagged by how it arrived (`via`: `briefing`, `search`, `open`, `skill`, `rule`, `inner`, or `summary`). Each row belongs to one `turn_id` or one `run_id` and is scoped to its agent by `lina_agent_rows`. `lina_app` may select and insert rows, and never update or delete them, so a retry cannot replace an earlier receipt.
+`memory.reads` records one append-only receipt per item a turn or a run brief received, tagged by how it arrived (`via`: `briefing`, `search`, `open`, `skill`, `rule`, `inner`, or `summary`). Each row belongs to one `turn_id` or one `run_id` and is scoped to its agent by `lina_agent_rows`. `lina_app` may select and insert rows, and never update or delete them, so a retry cannot replace an earlier receipt. Recording a receipt locks its source messages before its line or rule, the same order a forget uses, and is refused when a source is forgotten.
 
 - **`briefing`, `search`, `open`:** record `line_id` (with `line_spans` frozen by `memory.capture_line_spans` to the spans visible at read time) or a direct `span_id`. `memory.received_spans(turn)` rechecks line visibility and span digests through `memory.read_span` and returns only intact passages.
 - **`skill`:** records the skill name and its content-addressed `skill_version` when loaded by `skill_view` or handed to a run.

@@ -2,12 +2,14 @@
 //! kept sources/spans (#1899), briefing freshness, and disposable Brain repository history purge (lina#95).
 
 use lina_core::forge::{Author, BRAIN, Change, Forge, Git};
-use lina_core::memory::briefing;
+use lina_core::memory::briefing::{self, RuleReceipt};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
-use lina_core::store::AgentId;
+use lina_core::memory::reads::{self, Target};
+use lina_core::store::{AgentId, Store, StoreError};
 use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
@@ -1516,6 +1518,237 @@ async fn forget_concurrent_batch_lines_do_not_deadlock() {
         ),
         0
     );
+}
+
+/// Two lines and two rules, each resting on its own message, and agent a's complete turn that may read them.
+struct Readable {
+    _db: crate::support::Database,
+    c: Client,
+    s: Store,
+    conv: Uuid,
+    turn: Uuid,
+    lines: [i64; 2],
+    rules: [RuleReceipt; 2],
+}
+
+impl Readable {
+    async fn new(name: &str) -> Self {
+        let db = db_init(name, &["a"]);
+        let c = owner(&db).await;
+        let s = store(&db, 2).await;
+        let conv = open_conv(&c, "a", "app").await;
+        let said = async |uid: &str| {
+            insert_turn_msg(
+                &c,
+                conv,
+                "a",
+                "complete",
+                uid,
+                Some("person:owner"),
+                "Use tables.",
+            )
+            .await
+        };
+        let (turn, first, _) = said("a:m1").await;
+        let (_, second, _) = said("a:m2").await;
+        said("a:m3").await;
+        said("a:m4").await;
+        ex!(
+            c,
+            "UPDATE talk.messages SET session_id = 's', grade = 'owner'"
+        );
+        let mut lines = [0; 2];
+        for (line, message) in lines.iter_mut().zip([first, second]) {
+            *line = q1!(
+                c,
+                "INSERT INTO memory.lines (agent_id, at, grade, text, who)
+                 VALUES ('*', current_date, 'agent', 'Tables help.', 'person:owner') RETURNING line_id"
+            );
+            ex!(
+                c,
+                "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+                *line,
+                message
+            );
+        }
+        let rules = [(); 2].map(|()| RuleReceipt {
+            rule_id: Uuid::new_v4(),
+            version: 1,
+            words: "Use tables.".into(),
+        });
+        for (rule, uid) in rules.iter().zip(["a:m3", "a:m4"]) {
+            sc!(&s, "a", |tx| {
+                tx.execute(
+                    "SELECT memory.record_standing_rule($1, $2, 'conduct', 'all', '*', NULL, 'Use tables.')",
+                    &[&rule.rule_id, &uid],
+                )
+                .await?;
+                Ok(())
+            });
+        }
+        Self {
+            _db: db,
+            c,
+            s,
+            conv,
+            turn,
+            lines,
+            rules,
+        }
+    }
+
+    async fn read_lines(&self) -> Result<(), StoreError> {
+        self.s
+            .scoped(&AgentId::new("a"), async |tx| {
+                reads::record_lines(tx, Target::Turn(self.turn), "search", &self.lines).await
+            })
+            .await
+    }
+
+    async fn read_rules(&self) -> Result<(), StoreError> {
+        self.s
+            .scoped(&AgentId::new("a"), async |tx| {
+                reads::record_rules(tx, Target::Turn(self.turn), &self.rules).await
+            })
+            .await
+    }
+
+    async fn forget(&self, refs: &[TargetRef]) -> Result<Vec<String>, ForgetError> {
+        let names: Vec<_> = refs.iter().map(TargetRef::display).collect();
+        let (turn, _, _) = insert_turn_msg(
+            &self.c,
+            self.conv,
+            "a",
+            "running",
+            "a:order",
+            Some("person:owner"),
+            &format!("Forget {}.", names.join(" and ")),
+        )
+        .await;
+        let out = forget::run(&self.s, None, &AgentId::new("a"), turn, refs, Scope::Item).await?;
+        assert_eq!(out.forgotten, names);
+        Ok(out.forgotten)
+    }
+
+    /// Runs `first` until it stops at a trigger `held_at`, then `second` until it waits for `first`, then lets both end.
+    async fn meet<A, B>(
+        &self,
+        held_at: &str,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> (A, B) {
+        let gate = owner(&self._db).await;
+        // "c_hold" fires after the foreign key triggers and before check_read_sources, were that an AFTER trigger.
+        batch!(
+            gate,
+            &format!(
+                "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                     BEGIN PERFORM pg_advisory_xact_lock_shared(1924); RETURN NULL; END $$;
+                 CREATE TRIGGER c_hold {held_at} FOR EACH ROW EXECUTE FUNCTION memory.hold();
+                 SELECT pg_advisory_lock(1924);"
+            )
+        );
+        let until = async |what: &str, q: &str| {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !gate.query_one(q, &[]).await.unwrap().get::<_, bool>(0) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("timed out: {what}"));
+        };
+        let second = async {
+            until(
+                "the first reaches the hold",
+                "SELECT EXISTS (SELECT FROM pg_stat_activity AS first
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))",
+            )
+            .await;
+            let waits = until(
+                "the second waits for the first",
+                "SELECT EXISTS (SELECT FROM pg_stat_activity AS second, unnest(pg_blocking_pids(second.pid)) AS first (pid)
+                 WHERE pg_backend_pid() = ANY (pg_blocking_pids(first.pid)))",
+            );
+            tokio::pin!(second);
+            tokio::select! {
+                _ = &mut second => panic!("the second did not wait for the first"),
+                () = waits => {}
+            }
+            batch!(gate, "SELECT pg_advisory_unlock(1924)");
+            second.await
+        };
+        tokio::join!(first, second)
+    }
+}
+
+const READ_RECORDED: &str = "AFTER INSERT ON memory.reads";
+
+#[tokio::test]
+async fn forgetting_a_line_and_its_message_while_a_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("forget_read_line").await;
+    let refs = [
+        TargetRef::Line(r.lines[0]),
+        TargetRef::Message("a:m1".into()),
+        TargetRef::Message("a:m2".into()),
+    ];
+    let (read, forgotten) = r.meet(READ_RECORDED, r.read_lines(), r.forget(&refs)).await;
+    read.unwrap();
+    forgotten.unwrap();
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
+}
+
+#[tokio::test]
+async fn forgetting_a_rule_and_its_message_while_a_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("forget_read_rule").await;
+    let refs = [
+        TargetRef::Rule(r.rules[0].rule_id),
+        TargetRef::Message("a:m3".into()),
+        TargetRef::Message("a:m4".into()),
+    ];
+    let (read, forgotten) = r.meet(READ_RECORDED, r.read_rules(), r.forget(&refs)).await;
+    read.unwrap();
+    forgotten.unwrap();
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
+}
+
+#[tokio::test]
+async fn a_read_that_waits_for_a_forget_of_its_message_is_refused() {
+    let r = Readable::new("forget_then_read_line").await;
+    let (forgotten, read) = r
+        .meet(
+            "AFTER UPDATE ON talk.messages",
+            r.forget(&[TargetRef::Message("a:m2".into())]),
+            r.read_lines(),
+        )
+        .await;
+    forgotten.unwrap();
+    assert_refused(&r, read).await;
+}
+
+#[tokio::test]
+async fn a_read_that_waits_for_a_forget_of_its_rule_is_refused() {
+    let r = Readable::new("forget_then_read_rule").await;
+    let (forgotten, read) = r
+        .meet(
+            "AFTER UPDATE ON memory.standing_rules",
+            r.forget(&[TargetRef::Rule(r.rules[0].rule_id)]),
+            r.read_rules(),
+        )
+        .await;
+    forgotten.unwrap();
+    assert_refused(&r, read).await;
+}
+
+async fn assert_refused(r: &Readable, read: Result<(), StoreError>) {
+    let Err(StoreError::Postgres(error)) = read else {
+        panic!("the read was not refused: {read:?}");
+    };
+    assert_eq!(
+        error.code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+        "{error:?}"
+    );
+    assert_eq!(cnt!(r.c, "memory.reads"), 0);
 }
 
 #[tokio::test]
