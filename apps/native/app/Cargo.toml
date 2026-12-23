@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 [package]
 name = "lina-native-app"
-description = "Skeleton native app entry points for macOS (M10 #35) and iOS (M11)."
+description = "GPUI screens for the LINA native apps, with entry points for macOS, iOS and the web."
 version.workspace = true
 edition.workspace = true
 license-file.workspace = true
@@ -20,5 +20,17 @@ path = "src/entry/mac.rs"
 name = "lina-proto-ios"
 path = "src/entry/ios.rs"
 
+[[bin]]
+name = "lina-proto-web"
+path = "src/entry/web.rs"
+
 [dependencies]
-lina-native-client.workspace = true
+futures.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }

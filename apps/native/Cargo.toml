@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
-# Skeleton Rust workspace for future native desktop and mobile apps (M10 #35, M11).
+# Rust workspace for the native desktop and mobile apps (M10 #35, M11).
 
 [workspace]
 resolver = "3"
@@ -10,7 +10,18 @@ version = "0.0.1"
 edition = "2024"
 license-file = "../LICENSE"
 publish = false
-rust-version = "1.99.1"
+rust-version = "1.100"
 
 [workspace.dependencies]
-lina-native-client = { path = "client" }
+# The official GPUI crates (Apache-2.0). Pin exactly: a 0.x minor may change the API.
+gpui = { version = "=0.3.0", default-features = false }
+# runtime_shaders compiles the shaders when the app starts, so no build needs Xcode's separate Metal
+# toolchain. Leaving out the default "multithreaded" lets the web build use stable Rust.
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+futures = "0.3.34"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+unicode-segmentation = "1.13.3"
+
+[profile.release]
+strip = "debuginfo"
