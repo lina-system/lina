@@ -307,7 +307,7 @@ body:has(#goal-board) .workspace > header {
   content: '';
   position: absolute;
   top: 34px;
-  bottom: 2px;
+  bottom: 0;
   left: 19px;
   border-left: var(--border);
 }
@@ -402,10 +402,8 @@ body:has(#goal-board) .workspace > header {
   border-left: var(--border);
   border-bottom: var(--border);
 }
-/* The line is translucent, so its pieces meet end to end and never overlap. */
 .g-item:not(:last-child):after {
-  top: 50%;
-  height: calc(50% - 2px);
+  height: calc(100% + 4px);
   border-left: var(--border);
 }
 .g-item:hover {

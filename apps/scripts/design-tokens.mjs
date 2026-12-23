@@ -43,7 +43,6 @@ export const ROLES = [
   ["card-raised", "light.card-raised"],
   ["card-shadow", "light.card-shadow"],
   ["flat-ink", "light.flat-ink"],
-  ["flat-rule", "light.flat-rule"],
   ["edge", "light.edge"],
   ["frame-shadow", "light.frame-shadow"],
   ["pane-divider-opacity", "shape.pane-divider-opacity"],
