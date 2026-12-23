@@ -41,7 +41,7 @@ function zip(files) {
 export const FORMULA = Symbol('formula');
 
 /** `sheets` maps a sheet's name to rows of strings (shared texts), numbers, FORMULA and undefined (no cell). */
-export function workbook(sheets) {
+export function workbook(sheets, { hidden = [] } = {}) {
   const texts = [];
   const cell = (value, ref) => {
     if (value === undefined) return '';
@@ -56,7 +56,7 @@ export function workbook(sheets) {
     return `<worksheet><sheetData>${rows.join('')}</sheetData></worksheet>`;
   });
   return zip({
-    'xl/workbook.xml': `<workbook><sheets>${names.map((n, i) => `<sheet name="${escape(n)}" sheetId="${i + 1}" r:id="r${i + 1}"/>`).join('')}</sheets></workbook>`,
+    'xl/workbook.xml': `<workbook><sheets>${names.map((n, i) => `<sheet name="${escape(n)}" sheetId="${i + 1}" r:id="r${i + 1}"${hidden.includes(n) ? ' state="hidden"' : ''}/>`).join('')}</sheets></workbook>`,
     'xl/_rels/workbook.xml.rels': `<Relationships>${names.map((_, i) => `<Relationship Id="r${i + 1}" Type="x/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rs" Type="x/sharedStrings" Target="sharedStrings.xml"/></Relationships>`,
     'xl/sharedStrings.xml': `<sst>${texts.map((t) => `<si><t>${escape(t)}</t></si>`).join('')}</sst>`,
     ...Object.fromEntries(parts.map((xml, i) => [`xl/worksheets/sheet${i + 1}.xml`, xml])),

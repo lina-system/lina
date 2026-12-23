@@ -170,6 +170,18 @@ test('changed or corrupted columns are never read as no trains', async () => {
   }
 });
 
+test('a hidden sheet is not read, and a train on the sheets of two lines is given once', async () => {
+  const sheets = { 가상선: SHEET, 다른선: [HEADER, SHEET[2].slice(0, 6), ['905', 'KTX', '08:40', '09:40', '11:10', '매일']] };
+  assert.deepEqual(numbers(await run({}, { bytes: workbook(sheets) })), ['901', '905']);
+  assert.deepEqual(numbers(await run({}, { bytes: workbook(sheets, { hidden: ['다른선'] }) })), ['901']);
+});
+
+test('a file above the size limit is not kept', async () => {
+  const { code, out, cwd } = await run({}, { bytes: Buffer.alloc(16 * 1024 * 1024 + 1) });
+  assert.deepEqual([code, out.result], [1, 'unreachable']);
+  assert.ok(!existsSync(join(cwd, 'timetable.xlsx')));
+});
+
 test('a file other than the reviewed one is not read', async () => {
   const { out } = await run({}, { bytes: withCell(2, fraction('08:20')), source: sourceOf(PLAN) });
   assert.deepEqual([out.result, out.reason], ['unreadable', 'not_the_reviewed_file']);
@@ -196,8 +208,9 @@ test('a lookup makes one GET of the workbook, and nothing in it tells what was s
   ]);
   const { headers } = received[0];
   for (const name of ['cookie', 'authorization', 'referer']) assert.equal(headers[name], undefined);
-  const sent = decodeURIComponent(JSON.stringify(received));
-  for (const value of Object.values(ASKED)) assert.ok(!sent.includes(value), value);
+  // A search that differs in every value sends the same request, so no value is in it under any encoding.
+  await run({ from: '대전', to: '서울', date: '2027-03-02', after: '10:00', before: '12:00' });
+  assert.deepEqual(received[1], received[0]);
   assert.ok(connected.length > 0 && connected.every((to) => to === port), `${connected}`);
 });
 
@@ -205,12 +218,14 @@ test('login, waitlist, hold, booking, payment, cancellation and repeat requests 
   const failing = (res) => res.writeHead(503).end();
   await run();
   await run({ after: '11:00', before: '12:00' });
+  await run({ to: '강릉' });
   await run({}, { bytes: Buffer.from('broken') });
   reply = failing;
   const { code, out } = await run();
   assert.deepEqual([code, out.result, out.detail], [1, 'unreachable', 'HTTP 503']);
-  assert.equal(received.length, 4, 'one request for each lookup');
+  assert.equal(received.length, 5, 'one request for each lookup');
   assert.deepEqual([...new Set(received.map((r) => `${r.method} ${r.path}`))], ['GET /files/plan.xlsx']);
+  assert.deepEqual([...new Set(connected)], [port], 'no connection to another place');
 });
 
 test('a receiver that never answers is a timeout, asked once', async () => {
@@ -218,6 +233,7 @@ test('a receiver that never answers is a timeout, asked once', async () => {
   const { code, out } = await run({}, { limitMs: 200 });
   assert.deepEqual([code, out.result], [1, 'timeout']);
   assert.equal(received.length, 1);
+  assert.deepEqual([...new Set(connected)], [port]);
 });
 
 test('nothing is sent without a confirmed permission or after it is revoked', async () => {
