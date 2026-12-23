@@ -18,7 +18,7 @@ Home is the goal list on both layouts ([#2156](https://github.com/lina-system/li
 |---|---|---|
 | Tasks | Home with To-dos, Feed with Timeline as a tab beside the articles, Desk, Search | Home with To-dos, Feed, Desk, Search |
 | Conversations | Home on both layouts: agent groups with their state, last line and open goals, under a face row that narrows the list to one agent. | Agent name and preview |
-| My Environment | On desktop, Settings below Search, and Nodes and Scenarios from Me. The phone menu is not settled. | Settings above Me in the rail, with Nodes inside it, and as two icons beside Me in the phone menu's foot bar |
+| My Environment | On desktop, Settings below Search, and Nodes and Scenarios from Me. A phone has a bottom bar with Home, To-dos, Desk, Feed and Me, and Search as the round button beside it. The final phone place of Settings and Me is open. | Settings above Me in the rail, with Nodes inside it, and as two icons beside Me in the phone menu's foot bar |
 | Me | Current user's portrait and name at the foot of the sidebar. It opens the profile menu: notices, do-not-disturb, the light or dark scheme and Settings. | Same |
 
 Open detail on request, a direct link or a restored selection. Keep notices and device controls reachable. Keep the [work-only build](../../apps/README.md#work-only-install) limited to its existing destinations.

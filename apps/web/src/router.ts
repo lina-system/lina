@@ -253,14 +253,35 @@ function move(tab: Destination, stack: readonly string[], direction: Direction) 
 }
 /** Where a tab's kept path starts, once it has been opened. */
 export const tabStart = (tab: Destination) => paths[tab]?.[0];
+function homeStart() {
+  const first = paths.home?.[0];
+  return first && homeList(parse(first)) ? first : roots.home;
+}
+function toTop() {
+  for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
+}
 export function selectTab(tab: Destination, first?: string) {
   if (!first && active === tab && currentPath().length === 1 && tabRoot(parse(currentHash()))) {
-    for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
+    toTop();
     return;
   }
   const stack = first || active === tab ? [first ?? roots[tab]] : paths[tab] ?? [roots[tab]];
   if (first) positions.delete(first);
   move(tab, stack, active === tab ? "none" : "tab");
+}
+const todosPath = (stack: readonly string[] = []) => stack.slice(0, 2).some(hash => parse(hash).name === "todos");
+/** The phone bar shows to-dos as a tab of their own. They stand on Home's path, one step above it, where Home's own row opens them too. */
+export const todosTab = () => active === "home" && todosPath(paths.home);
+export function selectTodos() {
+  if (currentHash() === "#/todos") return toTop();
+  // Back from another tab, they open where they were left.
+  if (active !== "home" && todosPath(paths.home)) return selectTab("home");
+  move("home", [homeStart(), "#/todos"], todosTab() ? "none" : "tab");
+}
+/** The phone bar's Home. A path kept in to-dos belongs to the tab beside it. */
+export function selectHome() {
+  if (todosPath(paths.home)) move("home", [homeStart()], "tab");
+  else selectTab("home");
 }
 function popped() {
   const depth = history.state?.i, direction = ownBack ? "pop" : "none";

@@ -14,7 +14,7 @@ import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
-import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
+import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, todosTab, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
 import { AppSidebar, SearchButton, SearchLayer, Sidebar } from "./screens/chat-list";
 import { GoalList, GoalStrip, GoalNavigation, useGoalNavigation, useGoals } from "./screens/goal-list";
@@ -355,7 +355,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
     <div class="stack" data-rail={rail || undefined} data-layout="phone" data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <PageHeader kind={talkAgent || panel || goalList ? "navbar is-talk" : "navbar"} inert={sideOpen || !!page}
         tools={<><InstallLabel />{route.name === "feed" && <FeedTool />}{talkAgent ? <TalkPanelButton agent={talkAgent} /> : null}{WORK_ONLY ? <Bell /> : !rail && conversation && !sideOpen && <SearchButton />}</>}>
-        {!panel && page !== "compose" && <PageBack stack={stack} />}
+        {!panel && page !== "compose" && !(!rail && todosTab() && route.name === "todos" && !route.panel) && <PageBack stack={stack} />}
         {route.name === "thread" ? <ThreadHead route={route} />
           : panel ? <TodoPanelHead panel={panel} bar />
           : talkAgent ? <TalkHead agent={talkAgent} />

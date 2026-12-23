@@ -292,7 +292,8 @@ test.describe("bottom strip and detail frame", () => {
         for (const query of ["", "&live=down"]) {
           await gotoSynthetic(page, "#/todos", `&todos=many${query}`, query ? "연결 중" : "");
           await expect(page.getByTestId("screen-title")).toHaveText("내 할 일");
-          await expect(page.getByTestId("back")).toHaveText("홈");
+          await expect(page.getByTestId("nav-todos")).toHaveAttribute("aria-current", "page");
+          await expect(page.getByTestId("back")).toHaveCount(0);
           await page.locator(".phone-main").evaluate((m) => (m.scrollTop = m.scrollHeight));
           const [row, top] = [(await page.locator(".phone-main .list > *").last().boundingBox())!, await stripTop(page)];
           const bar = (await page.getByTestId("tab-bar").boundingBox())!;

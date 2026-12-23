@@ -81,11 +81,11 @@ test("a goal correction has its own receipt and checked file in ordinary chat", 
   await expect(question.locator(".item-card-answer")).toHaveText("친구까지");
 });
 
-test("Home opens personal tasks in the body or pushes a page with Back, including legacy addresses", async ({ page }) => {
+test("Home opens personal tasks in the body or as the phone's own tab, including legacy addresses", async ({ page }) => {
   await page.goto(`${APP}&todos=prepared#/talk`);
   const row = page.getByTestId("home-todos"), tasks = page.getByTestId("screen-todos");
   await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
-  if (phoneViewport(page)) await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
+  if (phoneViewport(page)) await expect(page.getByTestId("nav-todos")).toHaveAccessibleName("할 일 " + await row.locator("small").innerText());
   await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
   await expect(list(page).getByText("전체", { exact: true })).toHaveCount(0);
   await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
@@ -100,8 +100,9 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
   expect(await page.evaluate(() => history.state.i)).toBe(1);
   if (phoneViewport(page)) {
     await expect(list(page)).toHaveCount(0);
-    await expect(page.getByTestId("back")).toHaveText("홈");
-    await page.getByTestId("back").click();
+    await expect(page.getByTestId("back")).toHaveCount(0);
+    await expect(page.getByTestId("nav-todos")).toHaveAttribute("aria-current", "page");
+    await page.goBack();
     await expect(row).toBeVisible();
     await expect(page).toHaveURL(/#\/talk$/);
   } else {
@@ -114,7 +115,7 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
     await expect(page).toHaveURL(/#\/todos$/);
     await expect(tasks.getByTestId("todo-quick-add")).toBeVisible();
     if (phoneViewport(page)) {
-      await page.getByTestId("back").click();
+      await page.getByTestId("nav-home").click();
       await expect(row).toBeVisible();
     } else await expect(row).toHaveAttribute("aria-current", "page");
   }
@@ -194,7 +195,7 @@ test("goal filter, independent menu, solo, private drafts and return", async ({ 
   await expect(page.getByTestId("todo-quick-add")).toBeVisible();
   if (phoneViewport(page)) {
     await expect(goal(page, "G12")).toHaveCount(0);
-    await page.getByTestId("back").click();
+    await page.getByTestId("nav-home").click();
   }
   await expect(goal(page, "G12")).toBeVisible();
   await list(page).getByLabel("Pesk 접기").click();

@@ -41,11 +41,11 @@ test("page headers follow the content column and share a surface", async ({ page
   }
 });
 
-test("phone badge clears the Home glyph and the tablet rail has one toggle icon", async ({ page }) => {
+test("the phone's to-dos dot clears its glyph and the tablet rail has one toggle icon", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/feed", "&todos=prepared");
-  const icon = (await page.getByTestId("nav-home").locator("svg").boundingBox())!;
-  expect.soft((await page.getByTestId("home-count").boundingBox())!.x - icon.x - icon.width).toBeGreaterThanOrEqual(3);
+  const icon = (await page.getByTestId("nav-todos").locator("svg").boundingBox())!;
+  expect.soft((await page.getByTestId("todos-dot").boundingBox())!.x - icon.x - icon.width).toBeGreaterThanOrEqual(2);
   await page.setViewportSize({ width: 768, height: 844 });
   await gotoSynthetic(page, "#/talk", "&chats=demo");
   const toggle = page.getByTestId("toggle-goals");

@@ -84,7 +84,7 @@ test("Home keeps personal tasks accessible without a count when nothing needs at
   const source = new SyntheticSource();
   source.scene.rows.length = 0;
   const view = await open("#/talk", { wide: false, source });
-  expect(view.queryByTestId("home-count")).toBeNull();
+  expect(view.queryByTestId("todos-dot")).toBeNull();
   const row = view.getByTestId("home-todos");
   expect(row.textContent).toBe("내 할 일");
   fireEvent.click(row);
