@@ -14,7 +14,7 @@ use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use crate::{db_init, git_cfg, open_conv, owner, store, tmp_dir};
+use crate::{cli_ok, db_init, git_cfg, lina_cli, open_conv, owner, store, tmp_dir};
 
 fn repository(root: &std::path::Path) -> Git {
     git_cfg(
@@ -2872,4 +2872,58 @@ async fn the_end_of_a_job_never_deadlocks_with_the_start_of_a_turn_in_its_conver
         app
     );
     assert_ne!(prompt, "");
+}
+
+#[tokio::test]
+async fn joining_two_people_never_deadlocks_with_a_forget_of_the_page_of_one() {
+    let db = db_init("join_forget_page", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(
+        c,
+        "INSERT INTO memory.people(name) VALUES ('Kim'),('Kim K');
+         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','kim'),('chat','kim');
+         INSERT INTO memory.person_links(account_id,person_id)
+             SELECT account_id,person_id FROM memory.channel_accounts JOIN memory.people
+                 ON people.name = CASE channel WHEN 'mail' THEN 'Kim' ELSE 'Kim K' END;
+         INSERT INTO memory.link_proposals(n,account_a,account_b,evidence)
+             SELECT 1,min(account_id),max(account_id),'{\"name\":\"Kim\"}' FROM memory.channel_accounts;
+         INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
+             SELECT 'kim','*','person','Kim','','roster:'||max(person_id) FROM memory.people WHERE name LIKE 'Kim%';
+         INSERT INTO goals.todos(todo_id,keeper,what,once_key,opened_by)
+             VALUES (gen_random_uuid(),'a','Same person?','linking','agent')"
+    );
+    let conv = open_conv(&c, "a", "app").await;
+    let who = Some("person:owner");
+    let (order, _, _) =
+        insert_turn_msg(&c, conv, "a", "running", "order", who, "Forget page:kim.").await;
+    let (agent, targets) = (AgentId::new("a"), [TargetRef::Page("kim".into())]);
+    let dsn = db.owner_dsn();
+    // The command reaches the page first. It must not wait for the events lock after that.
+    batch!(
+        c,
+        "BEGIN; SELECT FROM memory.pages WHERE slug='kim' FOR UPDATE"
+    );
+    let joined = tokio::task::spawn_blocking(move || {
+        lina_cli(
+            &[("LINA_STORE_OWNER_DSN", &dsn)],
+            &["roster", "answer", "1", "same"],
+        )
+    });
+    let (joined, forgotten, ()) = tokio::join!(
+        joined,
+        async {
+            waiting(&c, 1).await;
+            forget::run(&s, None, &agent, order, &targets, Scope::Item).await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    cli_ok(&joined.unwrap());
+    assert_eq!(forgotten.unwrap().forgotten, ["page:kim"]);
+    assert_eq!(cnt!(c, "memory.pages WHERE slug='kim'"), 0);
+    assert_eq!(cnt!(c, "memory.people_joined"), 1);
+    assert_eq!(cnt!(c, "goals.todos WHERE state='open'"), 0);
 }

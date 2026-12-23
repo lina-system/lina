@@ -3,6 +3,7 @@
 use deadpool_postgres::ClientWrapper;
 
 use super::keep::channels::LOCK;
+use crate::events;
 use crate::goals::cards;
 use crate::permissions::redact;
 use crate::store::{StoreError, Transaction};
@@ -191,6 +192,8 @@ pub async fn answer(
     answer: Answer,
 ) -> Result<(), PeopleError> {
     let tx = locked(owner).await?;
+    // A forget holds this lock when it reaches a page, and the card below needs it after the pages.
+    tx.execute(events::LOCK, &[]).await?;
     let Some(row) = tx.query_opt(TAKE, &[&pair]).await? else {
         return Err(PeopleError::NoPair(pair));
     };
