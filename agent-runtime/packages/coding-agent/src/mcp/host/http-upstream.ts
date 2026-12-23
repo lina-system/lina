@@ -516,9 +516,10 @@ export class HttpUpstream implements MCPTransport {
 			}
 
 			if (!response.ok) {
-				// A handshake-era server answers 404 to a session id it no longer knows.
+				// The transport spec has a server answer 404 to a session id it has ended, refusing
+				// the request unprocessed. A 404 to a POST without one proves nothing.
 				sessionExpired = sentSession !== null && response.status === 404;
-				throw await this.#statusError(response, traceId);
+				throw await this.#statusError(response, traceId, sessionExpired);
 			}
 			accepted = true;
 
@@ -544,10 +545,7 @@ export class HttpUpstream implements MCPTransport {
 			if (signal.aborted) throw abortError(signal);
 			if (error instanceof Error && error.name === "AbortError") throw error;
 			const normalized = normalizeMCPTransportError(error, { transport: "http", stage, traceId });
-			// A reset or EOF can follow the server reading the POST; only a
-			// connection-establishment failure or a refusing status proves it was not processed.
-			const lost = normalized.failure === "reset" || normalized.failure === "eof";
-			throw accepted || lost ? nonRetryableMCPTransportError(normalized) : normalized;
+			throw accepted ? nonRetryableMCPTransportError(normalized) : normalized;
 		} finally {
 			this.#progressCallbacks.delete(id);
 			releaseCaller?.();
@@ -575,7 +573,11 @@ export class HttpUpstream implements MCPTransport {
 	 * that error is surfaced as the server's own (`failure: "json_rpc"`), with
 	 * the status error as its `cause` for callers that classify by status.
 	 */
-	async #statusError(response: Response, traceId: string | undefined): Promise<MCPTransportError> {
+	async #statusError(
+		response: Response,
+		traceId: string | undefined,
+		sessionExpired: boolean,
+	): Promise<MCPTransportError> {
 		const status = response.status;
 		const text = await response.text();
 		const wwwAuthenticate = response.headers.get("WWW-Authenticate");
@@ -592,7 +594,8 @@ export class HttpUpstream implements MCPTransport {
 			stage: "receive",
 			failure: "http_status",
 			message: `HTTP ${status}: ${text}${suffix}`,
-			retryable: status === 404 || status === 502 || status === 503,
+			// Any other status can come from a proxy after the server got the request.
+			retryable: sessionExpired,
 			code: status,
 			traceId,
 		});
@@ -837,7 +840,7 @@ export class HttpUpstream implements MCPTransport {
 					stage,
 					failure: "http_status",
 					message: `HTTP ${response.status}: ${text}`,
-					retryable: response.status === 404 || response.status === 502 || response.status === 503,
+					retryable: false,
 					code: response.status,
 					traceId,
 				});

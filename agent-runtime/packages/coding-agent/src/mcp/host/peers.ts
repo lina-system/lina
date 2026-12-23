@@ -6,7 +6,7 @@
  */
 import { isRecord, logger } from "@lina-agent-runtime/utils";
 import type { ManagedChild, ManagedChildState } from "../spawn-child";
-import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError } from "../errors";
+import { type MCPTransportKind, MCPTransportError, normalizeMCPTransportError, UNAVAILABLE_STATUS } from "../errors";
 import {
 	isModernErrorCode,
 	MCP_LEGACY_PROTOCOL_VERSION,
@@ -91,20 +91,28 @@ function connectUpstream(upstream: Upstream, deps: McpPeerDeps, signal: AbortSig
 	return upstream.connect();
 }
 
-/** `error` as an {@link MCPTransportError}, with a subprocess's stderr tail appended: it usually names the cause. */
+/**
+ * `error` as an {@link MCPTransportError}, with a subprocess's stderr tail
+ * appended: it usually names the cause. The request that needed the upstream
+ * was never sent, so an unavailable server's status is retryable here.
+ */
 function startError(error: unknown, upstream: Upstream): MCPTransportError {
 	const normalized = normalizeMCPTransportError(error, {
 		transport: upstream instanceof StdioUpstream ? "stdio" : "http",
 		stage: "connect",
 	});
 	const stderr = upstream instanceof StdioUpstream ? upstream.stderrTail().trim() : "";
-	if (stderr.length === 0) return normalized;
+	const unavailable =
+		normalized.failure === "http_status" &&
+		typeof normalized.code === "number" &&
+		Object.hasOwn(UNAVAILABLE_STATUS, normalized.code);
+	if (stderr.length === 0 && !unavailable) return normalized;
 	return new MCPTransportError({
 		transport: normalized.transport,
-		stage: normalized.stage,
+		stage: unavailable ? "connect" : normalized.stage,
 		failure: normalized.failure,
-		message: `${normalized.message}\n${stderr}`,
-		retryable: normalized.retryable,
+		message: stderr.length === 0 ? normalized.message : `${normalized.message}\n${stderr}`,
+		retryable: normalized.retryable || unavailable,
 		code: normalized.code,
 		data: normalized.data,
 		traceId: normalized.traceId,

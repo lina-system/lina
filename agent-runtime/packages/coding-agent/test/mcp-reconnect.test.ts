@@ -34,6 +34,8 @@ function mockTransport(requestFn: (...args: Parameters<MCPTransport["request"]>)
 }
 
 const TOOL_DEF = { name: "do_stuff", inputSchema: { type: "object" as const } };
+const READ_ONLY_TOOL = { ...TOOL_DEF, name: "look_up", annotations: { readOnlyHint: true } };
+const IDEMPOTENT_TOOL = { ...TOOL_DEF, name: "set_label", annotations: { idempotentHint: true } };
 
 function toolCallResult(text: string, isError = false): MCPToolCallResult {
 	return { content: [{ type: "text", text }], isError };
@@ -330,6 +332,52 @@ describe("MCPTool.execute retry on connection error", () => {
 		expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining("retryable: no") });
 	});
 
+	it.each([
+		new Error("HTTP 404: Not Found"),
+		new Error("HTTP 502: Bad Gateway"),
+		new Error("HTTP 503: Service Unavailable"),
+		new Error("HTTP 502: connect ECONNREFUSED 192.0.2.1:443"),
+		new Error("ECONNRESET"),
+		new Error("EPIPE"),
+		new Error("Transport closed"),
+		new Error("network error"),
+		new Error("fetch failed"),
+		// Not the code servers refuse a lost session with: the tool may be speaking of a session of its own.
+		createMCPJsonRpcError("http", { code: -32603, message: "Order placed, but the shop session expired" }),
+	])("restores the connection without repeating the call after an ambiguous failure: %s", async error => {
+		const request = vi.fn(async () => {
+			throw error;
+		});
+		const next = vi.fn(async () => toolCallResult("ok"));
+		const reconnect = vi.fn(async () => makeConnection(mockTransport(next)));
+		const tool = new MCPTool(makeConnection(mockTransport(request)), TOOL_DEF, reconnect);
+
+		const failed = await tool.execute("call-1", {}, noop, noCtx);
+
+		expect(request).toHaveBeenCalledTimes(1);
+		expect(next).not.toHaveBeenCalled();
+		expect(failed.isError).toBe(true);
+		expect(failed.content[0]).toMatchObject({
+			type: "text",
+			text: expect.stringContaining("may already have run; check its effect before retrying"),
+		});
+
+		expect((await tool.execute("call-2", {}, noop, noCtx)).content[0]).toEqual({ type: "text", text: "ok" });
+		expect(reconnect).toHaveBeenCalledTimes(1);
+	});
+
+	it.each(["connect ECONNREFUSED 192.0.2.1:443", "Transport not connected", "HTTP 404: Session not found"])(
+		"repeats a call that certainly did not run: %s",
+		async message => {
+			const next = vi.fn(async () => toolCallResult("ok"));
+
+			const result = await execute(failing(new Error(message)), async () => makeConnection(mockTransport(next)));
+
+			expect(result.content[0]).toEqual({ type: "text", text: "ok" });
+			expect(next).toHaveBeenCalledTimes(1);
+		},
+	);
+
 	it("renders server, tool, protocol data, trace ID, retryability, and one next step", async () => {
 		const failTransport = mockTransport(async () => {
 			throw createMCPJsonRpcError("stdio", {
@@ -381,7 +429,7 @@ describe("MCPTool.execute retry on connection error", () => {
 	});
 
 	it.each([false, true])("uses refreshed provider metadata when supplied: %s", async refreshed => {
-		const before = failing(new Error("fetch failed"));
+		const before = failing(new Error("ECONNREFUSED"));
 		before._source = { provider: "old", providerName: "Old", path: "/old", level: "user" };
 		const after = makeConnection(mockTransport(async () => toolCallResult("ok")));
 		if (refreshed) after._source = { provider: "new", providerName: "New", path: "/new", level: "user" };
@@ -419,22 +467,34 @@ describe("MCPTool.execute retry on connection error", () => {
 	});
 });
 
+type RemoteKind = "http" | "sse" | "modern";
+
+interface RemoteServerOptions {
+	/** Streamable HTTP: issue an `Mcp-Session-Id` and answer 404 to one the server no longer knows. */
+	sessions?: boolean;
+	/** The HTTP answer to the nth tool call, which has run by then; the tool's result when undefined. */
+	answer?: (call: number) => Response | undefined;
+}
+
 /**
- * A handshake-era remote server, Streamable HTTP or HTTP+SSE, that counts the
- * tool calls reaching it.
+ * A remote server, handshake-era Streamable HTTP or HTTP+SSE or a sessionless
+ * 2026-07-28 one, that counts the tool calls it ran.
  */
-function startRemoteServer(type: "http" | "sse") {
+function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) {
 	const encoder = new TextEncoder();
 	const streams = new Map<string, ReadableStreamDefaultController<Uint8Array>>();
-	const seen = { toolCalls: 0 };
+	const sessions = new Set<string>();
+	const seen = { toolCalls: 0, unknownSessions: 0 };
+	let opened = 0;
 	const server = Bun.serve({
 		port: 0,
 		hostname: "127.0.0.1",
 		idleTimeout: 0,
 		async fetch(request) {
 			if (request.method === "GET") {
-				if (type === "http") return new Response(null, { status: 405 });
-				const session = String(streams.size + 1);
+				if (kind !== "sse") return new Response(null, { status: 405 });
+				const session = String(++opened);
+				sessions.add(session);
 				return new Response(
 					new ReadableStream<Uint8Array>({
 						start(controller) {
@@ -446,11 +506,28 @@ function startRemoteServer(type: "http" | "sse") {
 				);
 			}
 			if (request.method !== "POST") return new Response(null, { status: 200 });
+			const session =
+				kind === "sse" ? new URL(request.url).searchParams.get("session") : request.headers.get("Mcp-Session-Id");
+			if (session !== null && !sessions.has(session)) {
+				seen.unknownSessions++;
+				return new Response("Could not find session", { status: 404 });
+			}
 			const message = (await request.json()) as { id?: string | number; method: string };
 			if (message.id === undefined) return new Response(null, { status: 202 });
+			const headers = new Headers();
 			let result: unknown = {};
 			switch (message.method) {
+				case "server/discover":
+					if (kind === "modern") {
+						result = { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } };
+					}
+					break;
 				case "initialize":
+					if (options.sessions) {
+						const issued = String(++opened);
+						sessions.add(issued);
+						headers.set("Mcp-Session-Id", issued);
+					}
 					result = {
 						protocolVersion: "2025-03-26",
 						capabilities: { tools: {} },
@@ -458,24 +535,32 @@ function startRemoteServer(type: "http" | "sse") {
 					};
 					break;
 				case "tools/list":
-					result = { tools: [TOOL_DEF] };
+					result = { tools: [TOOL_DEF, READ_ONLY_TOOL, IDEMPOTENT_TOOL] };
 					break;
-				case "tools/call":
+				case "tools/call": {
 					seen.toolCalls++;
+					const answer = options.answer?.(seen.toolCalls);
+					if (answer) return answer;
 					result = toolCallResult("recovered");
 					break;
+				}
 			}
 			const response = { jsonrpc: "2.0", id: message.id, result };
-			if (type === "http") return Response.json(response);
-			const session = new URL(request.url).searchParams.get("session") ?? "";
-			streams.get(session)?.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(response)}\n\n`));
+			if (kind !== "sse") return Response.json(response, { headers });
+			streams.get(session ?? "")?.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(response)}\n\n`));
 			return new Response(null, { status: 202 });
 		},
 	});
-	return { url: `http://127.0.0.1:${server.port}/mcp`, seen, stop: () => server.stop(true) };
+	return {
+		url: `http://127.0.0.1:${server.port}/mcp`,
+		seen,
+		/** Forget every session, as a restarted server does; open streams stay open. */
+		forgetSessions: () => sessions.clear(),
+		stop: () => server.stop(true),
+	};
 }
 
-describe("a remote tool call that fails before it is sent", () => {
+describe("a remote tool call that fails", () => {
 	const noop = () => {};
 	const noCtx = {} as Parameters<MCPTool["execute"]>[3];
 	let cleanup: (() => Promise<void>) | undefined;
@@ -487,20 +572,29 @@ describe("a remote tool call that fails before it is sent", () => {
 		await disposeLocalMcpHost();
 	});
 
+	async function connect(kind: RemoteKind, options?: RemoteServerOptions) {
+		const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mcp-remote-call-"));
+		const remote = startRemoteServer(kind, options);
+		const manager = new MCPManager(workDir);
+		cleanup = async () => {
+			await manager.disconnectAll();
+			await remote.stop();
+			await removeWithRetries(workDir);
+		};
+		const type = kind === "sse" ? "sse" : "http";
+		await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000 } }, {});
+		expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
+		const call = (name = TOOL_DEF.name) => {
+			const tool = manager.getTools().find(candidate => candidate.mcpToolName === name);
+			if (!tool) throw new Error(`${name} not registered`);
+			return tool.execute(name, {}, noop, noCtx);
+		};
+		return { manager, remote, call };
+	}
+
 	for (const type of ["http", "sse"] as const) {
 		it(`reconnects after a pre-dispatch ${type} DNS failure and sends the tool call only once`, async () => {
-			const workDir = await fs.mkdtemp(path.join(os.tmpdir(), "omp-mcp-predispatch-"));
-			const remote = startRemoteServer(type);
-			const manager = new MCPManager(workDir);
-			cleanup = async () => {
-				await manager.disconnectAll();
-				await remote.stop();
-				await removeWithRetries(workDir);
-			};
-			await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000 } }, {});
-			expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
-			const tool = manager.getTools().find(candidate => candidate.mcpServerName === "remote");
-			if (!tool) throw new Error("remote tool not registered");
+			const { manager, remote, call } = await connect(type);
 			let reconnects = 0;
 			manager.addConnectionStatusListener(event => {
 				if (event.type === "connected") reconnects++;
@@ -521,7 +615,7 @@ describe("a remote tool call that fails before it is sent", () => {
 				}),
 			);
 
-			const result = await tool.execute("dns", {}, noop, noCtx);
+			const result = await call();
 
 			expect(result.details?.isError).toBeFalsy();
 			expect(result.content).toEqual([{ type: "text", text: "recovered" }]);
@@ -530,4 +624,59 @@ describe("a remote tool call that fails before it is sent", () => {
 			expect(remote.seen.toolCalls).toBe(1);
 		}, 20_000);
 	}
+
+	const ambiguous: [RemoteKind, number, string][] = [
+		...(["http", "sse", "modern"] as const).flatMap(kind =>
+			[502, 503, 404].map((status): [RemoteKind, number, string] => [kind, status, "upstream unavailable"]),
+		),
+		["http", 502, "the upstream session expired"],
+		["http", 502, "connect ECONNREFUSED 192.0.2.1:443"],
+		["http", 503, '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"unavailable"}}'],
+	];
+	it.each(ambiguous)(
+		"never sends a writing %s call again after HTTP %i: %s",
+		async (kind, status, body) => {
+			const { remote, call } = await connect(kind, {
+				answer: n => (n === 1 ? new Response(body, { status }) : undefined),
+			});
+
+			const failed = await call();
+
+			expect(remote.seen.toolCalls).toBe(1);
+			expect(failed.isError).toBe(true);
+			const text = failed.content[0]?.type === "text" ? failed.content[0].text : "";
+			expect(text).toContain("retryable: no");
+			expect(text).toContain("may already have run; check its effect before retrying");
+
+			// The next call is a new one, on a working connection.
+			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(remote.seen.toolCalls).toBe(2);
+		},
+		20_000,
+	);
+
+	it.each([READ_ONLY_TOOL.name, IDEMPOTENT_TOOL.name])(
+		"sends a repeatable call (%s) once more after HTTP 502",
+		async name => {
+			const { remote, call } = await connect("http", {
+				answer: n => (n === 1 ? new Response("bad gateway", { status: 502 }) : undefined),
+			});
+
+			expect((await call(name)).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(remote.seen.toolCalls).toBe(2);
+		},
+		20_000,
+	);
+
+	it.each(["http", "sse"] as const)(
+		"sends a writing %s call again when the server refused its lost session",
+		async kind => {
+			const { remote, call } = await connect(kind, { sessions: true });
+			remote.forgetSessions();
+
+			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(remote.seen).toEqual({ toolCalls: 1, unknownSessions: 1 });
+		},
+		20_000,
+	);
 });

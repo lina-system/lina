@@ -262,7 +262,7 @@ export class SseUpstream implements MCPTransport {
 					stage: "receive",
 					failure: "http_status",
 					message: `HTTP ${status}: ${await response.text()}`,
-					retryable: status === 404 || status === 502 || status === 503,
+					retryable: false,
 					code: status,
 				});
 			}
@@ -276,10 +276,7 @@ export class SseUpstream implements MCPTransport {
 				transport: "http",
 				stage: posted ? "receive" : "send",
 			});
-			// A reset or EOF can follow the server reading the POST; only a
-			// connection-establishment failure or a refusing status proves it was not processed.
-			const lost = normalized.failure === "reset" || normalized.failure === "eof";
-			throw posted || lost ? nonRetryableMCPTransportError(normalized) : normalized;
+			throw posted ? nonRetryableMCPTransportError(normalized) : normalized;
 		} finally {
 			signal.removeEventListener("abort", onAbort);
 		}
