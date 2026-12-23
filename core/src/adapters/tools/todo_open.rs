@@ -25,7 +25,7 @@ const BUDGET: usize = 1_000;
 /// The result of a decision the person already answered (lina#766).
 const ANSWERED_BEFORE: &str =
     "The person already answered this decision, and no to-do was opened: go on with their answer.";
-/// The result of a question asked again that the person put on hold (lina#607).
+/// The result of a question that the person put on hold, asked again or for another task or goal (lina#607).
 const ON_HOLD: &str = "The person put this question on hold: do not go on with your recommendation. Wait until they answer or \
 lift the hold.";
 const KEPT_ASK: &str = "SELECT coalesce(recommend, ''), judgement, what, on_hold_since IS NOT NULL
@@ -316,19 +316,11 @@ async fn open(
     // Outside the gate a question goes ahead on its recommendation (lina#112): at once in a goal's session, which
     // stays open for the person, and from a conversation when nobody answers before the wait is over.
     // A judgement waits for the person's own answer (lina#114).
-    // A card asked again keeps its recommendation, judgement and title (crate::goals::todo_same), and goes on with those.
-    let (kept, judgement, what, on_hold): (String, bool, String, bool) = match again {
-        true => {
-            let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
-            (row.get(0), row.get(1), row.get(2), row.get(3))
-        }
-        false => (
-            new.recommend.to_owned(),
-            args.judgement,
-            args.what.clone(),
-            false,
-        ),
-    };
+    // The stored card decides: one asked again keeps its recommendation, judgement and title (crate::goals::todo_same),
+    // and a new one for a decision on hold is on hold too (lina#607).
+    let row = tx.query_one(KEPT_ASK, &[&todo.0]).await?;
+    let (kept, judgement, what, on_hold): (String, bool, String, bool) =
+        (row.get(0), row.get(1), row.get(2), row.get(3));
     let go_on_with = (!kept.is_empty() && !judgement && !on_hold).then_some(kept.as_str());
     if let Some(recommend) = go_on_with {
         match &conv_goal {
@@ -347,6 +339,8 @@ async fn open(
         out["go_on_with"] = json!(recommend);
     }
     if on_hold {
+        // The person already said to wait, so asking does not notify them.
+        crate::outgoing::drop_for_item(tx, "todo", &todo.0.to_string()).await?;
         out["on_hold"] = json!(ON_HOLD);
     }
     Ok(out)

@@ -10,8 +10,8 @@ use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, Days, NaiveDate, Timelike as _, Utc};
 use chrono_tz::Tz;
 use lina_core::goals::{
-    self, Check, EndedBy, Filter, GoalId, NewRun, NewTask, NewTodo, OpenedBy, Reading, RunId, Same,
-    StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
+    self, Check, EndedBy, Filter, GoalId, HoldSet, NewRun, NewTask, NewTodo, OpenedBy, Reading,
+    RunId, Same, StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
 use lina_core::nodes::{self, MachineId};
 use lina_core::permissions;
@@ -2459,6 +2459,30 @@ fn owned_core(db: &Database, m: &Magpie, name: &str) -> Core {
     Core::start_with_args(db, m, &args)
 }
 
+async fn set_hold(core: &Core, todo: Uuid, hold: bool) {
+    let r = client()
+        .post(format!("{}/goals/items/{todo}/hold", api(core)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"hold": hold}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+}
+/// Waits for the `count`th turn of the goal's session that was opened for `why`.
+async fn woken(m: &Magpie, why: &str, count: usize) {
+    let why = format!("Why you are woken: {why}");
+    until(&why, async || {
+        let turns = asked(m, "goal");
+        let told = turns
+            .iter()
+            .filter(|r| opening::text(last(r)).contains(&why));
+        told.count() >= count
+    })
+    .await;
+}
+
 #[tokio::test]
 async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons_answer() {
     let name = "todo_hold_goal";
@@ -2470,6 +2494,8 @@ async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons
         ("goal", call("call-ask", "todo_open", ask.clone())),
         says("Going on with oak."),
         says("I will wait for the wood."),
+        says("Going on with oak again."),
+        says("Waiting again."),
     ];
     let m = Magpie::keyed(session, replies);
     let c = owned_core(&db, &m, name);
@@ -2477,25 +2503,13 @@ async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons
     let todo = todo_by_what(&s, "Which wood?").await;
     assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
 
-    let turns = asked(&m, "goal").len();
-    let r = client()
-        .post(format!("{}/goals/items/{todo}/hold", api(&c)))
-        .header("x-lina-token", TOKEN)
-        .header("x-forwarded-for", OWNER_ADDRESS)
-        .json(&json!({"hold": true}))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(r.status(), StatusCode::OK);
-    until("the hold did not reach the goal", async || {
-        asked(&m, "goal").len() > turns
-    })
-    .await;
-    let told = asked(&m, "goal").last().unwrap().body.to_string();
-    assert!(
-        told.contains("The person put") && told.contains("on hold"),
-        "{told}"
-    );
+    set_hold(&c, todo, true).await;
+    woken(&m, "The person put \"Which wood?\" on hold.", 1).await;
+    set_hold(&c, todo, false).await;
+    woken(&m, "The person lifted the hold on \"Which wood?\"", 1).await;
+    assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
+    set_hold(&c, todo, true).await;
+    woken(&m, "The person put \"Which wood?\" on hold.", 2).await;
     asked_count(&s, 1).await;
     drop(c);
 
@@ -2542,6 +2556,97 @@ async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons
         (rows[1].0.as_str(), rows[1].2.as_deref()),
         ("person", Some("corrects the default: Oak"))
     );
+}
+
+#[tokio::test]
+async fn a_decision_on_hold_asked_for_another_task_or_goal_waits_there_too_and_notifies_nobody() {
+    let (db, s) = store("todo_hold_same").await;
+    let parts = [one_task("Cut the legs"), one_task("Cut the lid")];
+    let (goal, _, tasks) = desk(&s, &parts).await;
+    let (shelf, _, _) = open_goal(&s, "Build the shelf", "do it well", &[]).await;
+    let woods = ["Oak".to_owned(), "Pine".to_owned()];
+    let wood = NewTodo {
+        why: "The order waits on it.",
+        recommend: "Oak",
+        ..new_todo(Some(goal), Some(tasks[0]), "Which wood?", &woods)
+    };
+    let first = insert_todo(&s, wood).await;
+    let hold =
+        async |todo, hold| shared(&s, async |tx| goals::todo_hold(tx, todo, hold).await).await;
+    shared(&s, async |tx| {
+        goals::went_ahead(tx, goal, first, "Which wood?", "Oak").await
+    })
+    .await;
+    assert_eq!(hold(first, true).await, HoldSet::Changed(Some(goal)));
+
+    let ask = |what: &str, more: Value| {
+        let mut args = json!({"what": what, "why": "The order waits on it.", "options": ["Oak", "Pine"], "recommend": "Oak"});
+        let fields = args.as_object_mut().unwrap();
+        fields.extend(more.as_object().unwrap().clone());
+        args
+    };
+    let lid = ask(
+        "Which wood for the lid?",
+        json!({"task": 2, "same_as": first.0}),
+    );
+    let board = ask("Which wood for the shelf?", json!({"same_as": first.0}));
+    let changed = ask("Which wood?", json!({"options": ["Oak", "Walnut"]}));
+    let replies = vec![
+        ("goal", call("call-lid", "todo_open", lid)),
+        says("Waiting."),
+        ("goal", call("call-shelf", "todo_open", board)),
+        says("Waiting."),
+        ("goal", call("call-changed", "todo_open", changed)),
+        says("Waiting."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start(&db, &m);
+    let mut cards = Vec::new();
+    for (of, id) in [
+        (goal, "call-lid"),
+        (shelf, "call-shelf"),
+        (goal, "call-changed"),
+    ] {
+        post_goal(&c, of, "What do you need from me?").await;
+        let out = tool_result(asked(&m, "goal").last().unwrap(), id);
+        assert!(
+            out.get("go_on_with").is_none() && out["on_hold"].is_string(),
+            "{id}: {out}"
+        );
+        cards.push(TodoId(out["todo"].as_str().unwrap().parse().unwrap()));
+    }
+    let [lid, board, again] = cards[..] else {
+        panic!()
+    };
+    assert!(again == first && lid != first && board != first);
+    let owed =
+        "SELECT count(*) FROM public.outgoing WHERE item_kind = 'todo' AND state <> 'dropped'";
+    assert_eq!(
+        scalar::<i64>(&s, owed).await,
+        0,
+        "a question on hold notifies the person"
+    );
+
+    // Each card has its own hold. Once the first is lifted, the person still sees the others on hold and waiting for them,
+    // and "all the rest as recommended" leaves them.
+    assert_eq!(hold(first, false).await, HoldSet::Changed(Some(goal)));
+    answer(&c, first.0, json!({"rest": "as_recommended"})).await;
+    for todo in [lid, board] {
+        let item = read_item(&c, todo.0).await;
+        assert_eq!(
+            (&item["todo"]["on_hold"], &item["on_person"]),
+            (&json!(true), &json!(true)),
+            "{item}"
+        );
+    }
+    // The shelf's never went ahead, so its wait starts. One answer ends both.
+    assert_eq!(hold(board, false).await, HoldSet::Changed(None));
+    let waits = "SELECT auto_at > now() FROM goals.todos WHERE todo_id = $1";
+    assert!(one_id::<Option<bool>>(&s, waits, board.0).await == Some(true));
+    answer(&c, lid.0, json!({"option": "Pine"})).await;
+    for todo in [lid, board] {
+        assert_eq!(read_item(&c, todo.0).await["todo"]["answer"], "Pine");
+    }
 }
 
 #[tokio::test]

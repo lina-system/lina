@@ -15,10 +15,13 @@ use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync}
 use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
 use crate::store::{AgentId, StoreError, Transaction};
 
+/// A question that is the same decision (`$13`) as one on hold opens on hold too (lina#607).
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
-                                           once_key, options, due, judgement, same_as, opened_by, shown_at)
+                                           once_key, options, due, judgement, same_as, opened_by, shown_at, on_hold_since)
     VALUES ($1, $2, coalesce((SELECT goal_id FROM goals.tasks WHERE task_id = $4), $3), $4, $5, $6, $7, $8, $9,
-            $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END)
+            $10, $11::text::date, $12, $13, $14, CASE WHEN $15 THEN NULL ELSE now() END,
+            CASE WHEN NOT $12 AND $7 <> '' THEN (SELECT min(other.on_hold_since) FROM goals.todos other
+                WHERE other.keeper = $2 AND other.state = 'open' AND coalesce(other.same_as, other.todo_id) = $13) END)
     ON CONFLICT (once_key) WHERE state = 'open' DO NOTHING
     RETURNING goal_id";
 const APPROVAL: &str = "UPDATE goals.todos SET approval = $2 WHERE todo_id = $1";

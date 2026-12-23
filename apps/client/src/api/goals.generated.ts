@@ -374,7 +374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer or lifting the hold ends it. A lifted question waits again from then, and one its goal's session had gone ahead on goes ahead again. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
+        /** @description The person puts an open question on hold (`hold: true`) or lifts the hold (`hold: false`), from an owner device (lina#607). While it is on hold the question never goes ahead on its recommendation: only an answer or lifting the hold ends it. A lifted question waits again from then, and one its goal's session had gone ahead on goes ahead again. Other cards of the same decision keep their own hold. Asking for what already stands changes nothing. 409 not_holdable when the to-do is not open or does not go ahead by itself: an approval, a judgement, a matching of accounts, or a to-do with no recommendation. */
         post: operations["holdQuestion"];
         delete?: never;
         options?: never;
@@ -1819,7 +1819,7 @@ export interface components {
                 judgement: boolean;
                 material: string;
                 note: string | null;
-                /** @description The person put this open question on hold (lina#607), so it does not go ahead on its recommendation. Absent when it is not on hold. */
+                /** @description This open question is on hold (lina#607), so it does not go ahead on its recommendation. The person put it on hold, or it was asked while the same decision was on hold on another card. Absent when it is not on hold. */
                 on_hold?: boolean;
                 /** @enum {string} */
                 opened_by: "person" | "agent";
