@@ -281,25 +281,68 @@ final class CaptureServiceTests: XCTestCase {
         XCTAssertFalse(CaptureControl(home: home.path).isOn(.clicks))
     }
 
+    func testCallersMaySwitchOffAndPauseButNeverTheReverse() throws {
+        let home = try makeTempDir()
+        func send(_ rig: CaptureRig, _ action: String, _ args: [String: JSONValue] = [:]) -> Response {
+            ActionDispatcher(actions: CaptureActions.registry(rig.service))
+                .dispatch(Request(action: action, args: args), policy: CaptureRig.granted)
+        }
+        func assertRefused(_ response: Response, _ name: String) {
+            XCTAssertFalse(response.ok, name)
+            XCTAssertEqual(response.error?.code, .notAllowed, name)
+            XCTAssertTrue(response.error?.detail.contains("only the owner") == true, name)
+        }
+        do {
+            let rig = try CaptureRig(home: home, on: [])
+            assertRefused(send(rig, "capture.clicks", ["on": .bool(true)]), "switch on")
+            XCTAssertEqual(rig.service.state(of: .clicks), .off)
+            try rig.service.perform(.toggle(.clicks, on: true))
+            try rig.service.perform(.toggle(.clipboard, on: true))
+            XCTAssertEqual(rig.service.state(of: .clicks), .on)
+            XCTAssertTrue(send(rig, "capture.clicks", ["on": .bool(false)]).ok)
+            XCTAssertEqual(rig.service.state(of: .clicks), .off)
+
+            // A shorter pause must not replace the owner's; a longer one may.
+            let start = rig.clock.withLock { $0 }
+            try rig.service.perform(.pause(900))
+            XCTAssertTrue(send(rig, "capture.pause", ["for_s": .number(1)]).ok)
+            XCTAssertEqual(rig.service.pausedUntil, start.addingTimeInterval(900))
+            XCTAssertTrue(send(rig, "capture.pause", ["for_s": .number(1800)]).ok)
+            XCTAssertEqual(rig.service.pausedUntil, start.addingTimeInterval(1800))
+            try rig.service.perform(.pause(nil))
+            XCTAssertTrue(send(rig, "capture.pause", ["for_s": .number(1)]).ok)
+            XCTAssertEqual(rig.service.pausedUntil, .distantFuture)
+            assertRefused(send(rig, "capture.resume"), "resume")
+            XCTAssertEqual(rig.service.state(of: .clipboard), .paused)
+        }
+        let restarted = try CaptureRig(home: home, on: [])
+        assertRefused(send(restarted, "capture.resume"), "resume after a restart")
+        assertRefused(send(restarted, "capture.clicks", ["on": .bool(true)]), "switch on after a restart")
+        XCTAssertEqual(restarted.service.pausedUntil, .distantFuture)
+        XCTAssertEqual(restarted.service.state(of: .clipboard), .paused)
+        try restarted.service.perform(.resume)
+        XCTAssertEqual(restarted.service.state(of: .clipboard), .on)
+        XCTAssertEqual(restarted.service.state(of: .clicks), .off)
+    }
+
     func testActionsSwitchPauseAndReportThroughTheDispatcher() throws {
-        let rig = try CaptureRig(home: makeTempDir(), on: [])
+        let rig = try CaptureRig(home: makeTempDir(), on: [.clicks])
         let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: "/nonexistent-lina-test", capture: rig.service, probe: { [:] }))
         let clicksOnly = parsePolicy(#"{"actions":{"capture.clicks":{}}}"#)
         func send(_ action: String, _ args: [String: JSONValue] = [:], _ policy: Policy) -> Response {
             dispatcher.dispatch(Request(action: action, args: args), policy: policy)
         }
-        XCTAssertTrue(send("capture.clicks", ["on": .bool(true)], clicksOnly).ok)
-        XCTAssertEqual(rig.service.state(of: .clicks), .on)
-        XCTAssertEqual(send("capture.typed_text", ["on": .bool(true)], clicksOnly).error?.code, .notAllowed)
+        XCTAssertEqual(rig.service.indicator, .recording)
+        XCTAssertEqual(send("capture.typed_text", ["on": .bool(false)], clicksOnly).error?.code, .notAllowed)
         XCTAssertEqual(send("capture.clicks", ["on": .string("yes")], clicksOnly).error?.code, .badRequest)
         XCTAssertTrue(send("capture.pause", ["for_s": .number(900)], clicksOnly).ok)
         XCTAssertEqual(rig.service.state(of: .clicks), .paused)
         XCTAssertEqual(rig.service.indicator, .paused)
-        XCTAssertTrue(send("capture.resume", [:], clicksOnly).ok)
-        XCTAssertEqual(rig.service.indicator, .recording)
+        XCTAssertTrue(send("capture.clicks", ["on": .bool(false)], clicksOnly).ok)
+        XCTAssertEqual(rig.service.state(of: .clicks), .off)
         for policy in [Policy.observe, .restricted, parsePolicy(#"{"profile":"operate"}"#)] {
             XCTAssertEqual(send("capture.pause", [:], policy).error?.code, .notAllowed)
-            XCTAssertEqual(send("capture.clicks", ["on": .bool(true)], policy).error?.code, .notAllowed)
+            XCTAssertEqual(send("capture.clicks", ["on": .bool(false)], policy).error?.code, .notAllowed)
             XCTAssertNotNil(send("status", [:], policy).result?["capture"]?.object?["streams"])
         }
     }

@@ -173,6 +173,12 @@ public final class CaptureService: @unchecked Sendable {
         try control.pause(until: seconds.map { environment.now().addingTimeInterval($0) } ?? .distantFuture)
     }
 
+    /// A caller's pause. A shorter one than the owner's changes nothing, so it cannot end the owner's early.
+    func pauseForCaller(for seconds: TimeInterval?) throws {
+        defer { queue.sync { reconcile() } }
+        try control.extendPause(until: seconds.map { environment.now().addingTimeInterval($0) } ?? .distantFuture)
+    }
+
     public func resume() throws {
         defer { queue.sync { reconcile() } }
         try control.pause(until: nil)

@@ -38,7 +38,7 @@ public struct Policy: Sendable {
         return Policy(actions: actions, profile: profile, source: source)
     }
     public func allows(_ action: String) -> Bool {
-        // Whoever may capture anything may always pause it.
+        // Whoever may capture anything may always pause it. Resume passes here so that its refusal names the reason.
         if action == "capture.pause" || action == "capture.resume" {
             return CaptureStream.allCases.contains { actions[$0.rawValue]?.object != nil }
         }

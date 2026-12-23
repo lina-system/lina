@@ -1,7 +1,8 @@
 import Foundation
 
 enum CaptureActions {
-    /// One switch per stream, under the policy action that grants the stream, plus pause and resume.
+    /// What a caller other than the owner may do: switch a granted stream off, and pause. Switching
+    /// on and ending a pause are refused with a reason; the menu bar item does both (`perform(_:)`).
     static func registry(_ capture: CaptureService?) -> [String: Action] {
         @Sendable func service() throws -> CaptureService {
             guard let capture else { throw HelperError(.internalError, "capture unavailable") }
@@ -13,20 +14,22 @@ enum CaptureActions {
                 let seconds = try context.args["for_s"].map {
                     Double(try ActionArguments.integer($0, name: "for_s", range: 1...86_400))
                 }
-                try service().pause(for: seconds)
+                try service().pauseForCaller(for: seconds)
                 return try service().status()
             },
             "capture.resume": Action { context in
                 try ActionArguments.keys(context, [])
-                try service().resume()
-                return try service().status()
+                throw HelperError(.notAllowed, "only the owner can end a capture pause, in the LINA Helper menu bar item")
             },
         ]
         for stream in CaptureStream.allCases {
             actions[stream.rawValue] = Action { context in
                 try ActionArguments.keys(context, ["on"])
                 guard case .bool(let on)? = context.args["on"] else { throw HelperError(.badRequest, "on must be true or false") }
-                try service().set(stream, on: on)
+                guard !on else {
+                    throw HelperError(.notAllowed, "only the owner can switch capture on, in the LINA Helper menu bar item")
+                }
+                try service().set(stream, on: false)
                 return try service().status()
             }
         }
@@ -79,6 +82,7 @@ extension CaptureService {
         return items
     }
 
+    /// The owner's choice in the menu bar item.
     public func perform(_ command: CaptureMenuItem.Command) throws {
         switch command {
         case .toggle(let stream, let on): try set(stream, on: on)

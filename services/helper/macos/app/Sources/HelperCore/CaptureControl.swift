@@ -31,6 +31,11 @@ final class CaptureControl: Sendable {
 
     func pause(until: Date?) throws { try change { $0.pausedUntil = until } }
 
+    /// Never shortens a pause that is already set.
+    func extendPause(until: Date) throws {
+        try change { $0.pausedUntil = max($0.pausedUntil ?? until, until) }
+    }
+
     private func change(_ body: (inout Settings) -> Void) throws {
         try settings.withLock { settings in
             // Stopping takes effect even when the file cannot be written; starting does not.

@@ -7,7 +7,7 @@ LINA Helper can collect four streams of activity: finished typed text, app switc
 ## What has to be true before anything is read
 
 1. The root-owned policy file grants the stream. Neither `observe` nor `operate` does.
-2. The stream is switched on. Every switch starts off. [Who can switch it](#switches-pause-and-state) is wider than the owner at the menu.
+2. The stream is switched on. Every switch starts off, and [only the owner](#switches-pause-and-state) switches one on, in the menu bar.
 3. A policy decision and a sink are connected.
 4. macOS already granted the permissions the stream needs. The Helper never asks for one.
 5. Capture is not paused, and LINA's own computer use does not hold the input lease. What was copied or typed meanwhile is not collected afterwards.
@@ -27,16 +27,15 @@ For typed text the title is read again before each look at the field. If it chan
 ## Switches, pause and state
 
 ```sh
-lina-helperctl capture.typed_text --json '{"on":true}'
+lina-helperctl capture.typed_text --json '{"on":false}'
 lina-helperctl capture.pause --json '{"for_s":900}'   # without for_s: until resumed
-lina-helperctl capture.resume
 lina-helperctl status                                  # "capture" holds the state of each stream
 lina-helperctl permissions --arg open=input_monitoring
 ```
 
-The same switches and pauses are in a menu bar item, which appears once the policy grants a stream. Switches and pause are kept in `capture.json` in the Helper's home and survive a restart. A pause drops the text being typed.
+The menu bar item holds every switch, the pauses and Resume. It appears once the policy grants a stream. Switches and pause are kept in `capture.json` in the Helper's home and survive a restart. A pause drops the text being typed.
 
-**Who can do this.** Not only the owner at the menu bar. Every local caller the Helper accepts can use these actions: a process of the same user, or root, signed by the Helper's team; in a development build without a team, any validly signed one. It can switch a granted stream on or off, start a pause, and end a pause the owner started.
+**Who can do what.** Only the owner, in the menu bar item, can switch a stream on or end a pause. Every other local caller the Helper accepts can switch a stream off and pause, also after a restart. Its pause never shortens one that is already set. `capture.resume` and `{"on":true}` are refused with `not_allowed` and the reason. Accepted callers are processes of the same user, or root, signed by the Helper's team; in a development build without a team, any validly signed one.
 
 A stream reads `not_granted`, `off`, `not_connected`, `permission_missing`, `paused`, `driven_by_lina` or `on`. A denied permission leaves its stream off; no other source takes its place.
 
@@ -95,4 +94,4 @@ The clipboard is checked every half second and right before an app switch. One c
 - A click event without a window number falls back to the topmost window at that point, which may not be the one clicked.
 - A policy grant or macOS permission that disappears and returns between two checks, half a second apart, is not noticed.
 
-**Open question.** Whether callers other than the owner at the menu bar may switch a stream on or end a pause is not decided.
+**The settings file.** `capture.json` is an ordinary private file of the user. A process of the same user, or root, can change it and restart the Helper, which goes around the menu bar rule. The policy grant is root-owned and not affected.
