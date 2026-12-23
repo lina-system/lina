@@ -816,6 +816,46 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "앤은 카메라를 구매했다.",
             ),
             (
+                "주인은 2020년부터 서울에서 근무했다.",
+                "저는 2020년까지 서울에서 일했어요.",
+                "앤은 리옹에서 근무했다.",
+            ),
+            (
+                "The person resides in block C.",
+                "I live in block B.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person purchased a car from Mira.",
+                "I bought a car for Mira.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "주인은 세종에 산다.",
+                "저는 세종로에 거주해요.",
+                "앤은 리옹에 산다.",
+            ),
+            (
+                "The person completed Dune.",
+                "I finished all but Dune.",
+                "Ann completed Emma.",
+            ),
+            (
+                "The person purchased a car after 2020.",
+                "I bought a car before 2020.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a lamp for $9.",
+                "I bought a lamp for $9.50.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person relocated to Paris from Lyon.",
+                "I moved to Lyon from Paris.",
+                "Ann relocated to Rome.",
+            ),
+            (
                 "The person recently purchased a car.",
                 "I bought a car in 1995.",
                 "Ann purchased a boat.",
@@ -1037,6 +1077,26 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "주인은 파리에서 근무한다.",
                 "파리에서 일해요.",
                 "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 제주도에 살아요.",
+                "저는 제주도에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 종로에 산다.",
+                "종로에 거주합니다.",
+                "앤은 리옹에 산다.",
+            ),
+            (
+                "주인은 집에서 근무한다.",
+                "저는 집에서 일해요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "The person bought a lamp for $9.50.",
+                "I purchased a lamp for $9.50.",
+                "Ann bought a boat.",
             ),
         ] {
             assert!(!borrowed_from_context(text, own, &[outside]), "{text}");
