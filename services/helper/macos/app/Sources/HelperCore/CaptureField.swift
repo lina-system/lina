@@ -23,41 +23,38 @@ struct FieldMetadata: Equatable, Sendable {
         return .eligible(CaptureField(role: role, name: names.first, site: site))
     }
 
-    // English and Korean names, and the word for "password" in five more languages. A field named in
-    // any other language is not recognized. A space also matches where the name is written without it.
+    // The names the mask knows (`CaptureMask.protectedNames`) and those below, which only ever name a
+    // field. Both lists are in English and Korean, with the word for "password" in five more languages,
+    // and neither is complete. A space also matches where the name is written without it.
 
     /// Matched as whole words, because they also stand inside ordinary words.
     private static let protectedWords = [
         // Passwords and codes
-        "pass", "pwd", "pw", "pin", "otp", "totp", "secret", "api key", "private key",
-        "security code", "verification code", "one time code", "digit code", "recovery code", "backup code",
+        "pass", "pwd", "secret", "token", "recovery key",
+        "digit code", "recovery code", "backup code", "enter code", "enter the code", "enter your code",
         "seed phrase", "recovery phrase",
         // Cards, accounts and payment
-        "cc", "card", "credit", "debit", "cvv", "cvc", "csc", "payment", "billing",
-        "exp", "expiry", "expiration", "mm / yy", "mm / yyyy",
-        "account number", "account no", "routing", "sort code", "iban", "bic", "swift",
-        // National ID numbers
-        "ssn", "social security",
+        "cc", "credit", "debit", "cvv", "cvc", "csc", "payment", "billing",
+        "exp", "expiry", "expiration", "mm / yy", "mm / yyyy", "sort code", "bic", "swift",
     ]
     /// Matched anywhere, also inside an identifier in one case such as `newpassword`.
     private static let protectedParts = [
         "password", "passwd", "passcode", "passphrase",
         "cardnumber", "cardno", "creditcard", "accountnumber", "accountno", "apikey",
-        "비밀 번호", "비번", "암호", "패스워드", "핀 번호", "인증 번호", "인증 코드", "일회용 번호", "일회용 코드", "보안 코드",
-        "카드", "유효 기간", "계좌", "결제", "주민 번호", "주민 등록 번호", "외국인 등록 번호",
+        "인증 키", "비밀 키", "유효 기간", "결제",
         "passwort", "mot de passe", "contraseña", "パスワード", "密码",
     ]
     private static let protectedPattern: String = {
         func either(_ names: [String]) -> String { names.joined(separator: "|").replacingOccurrences(of: " ", with: " ?") }
-        return "(?:^|[^a-z])(?:\(either(protectedWords)))(?:$|[^a-z])|\(either(protectedParts))"
+        return "(?<![a-z])(?:\(either(protectedWords))|\(CaptureMask.protectedNames))(?![a-z])|\(either(protectedParts))"
     }()
 
     private static func namesProtectedField(_ name: String) -> Bool {
-        // Split `cardNumber`, `CVVCode`, `card_number` and `cc-number` into words before matching.
+        // Split `cardNumber`, `CVVCode`, `card_number`, `cc-number` and `my비밀번호` into words before matching.
         name.precomposedStringWithCanonicalMapping
             .replacingOccurrences(of: "([a-z])([A-Z])|([A-Z])(?=[A-Z][a-z])", with: "$1$3 $2", options: .regularExpression)
-            .replacingOccurrences(of: "[-_.0-9 ]+", with: " ", options: .regularExpression)
             .lowercased()
+            .replacingOccurrences(of: #"[-_. ]+|(?<=[a-z])(?=\p{Hangul})|(?<=\p{Hangul})(?=[a-z])"#, with: " ", options: .regularExpression)
             .range(of: protectedPattern, options: .regularExpression) != nil
     }
 }
@@ -73,11 +70,36 @@ struct FieldContent: Equatable, Sendable {
     var value: String
     var composition: Composition
 
+    /// False when the text being composed lies outside the value: then nobody knows what is finished.
+    var isConsistent: Bool {
+        guard case .marked(let range) = composition else { return true }
+        return Range(range, in: value) != nil
+    }
+
     /// The committed text, the uncommitted part, and where that part stands in the committed text.
     var parts: (committed: [Character], marked: [Character], markedAt: Int) {
         guard case .marked(let range) = composition, let marked = Range(range, in: value) else { return (Array(value), [], 0) }
         let before = Array(value[..<marked.lowerBound])
         return (before + value[marked.upperBound...], Array(value[marked]), before.count)
+    }
+}
+
+extension CaptureTitle {
+    /// Whether the title is made from the field's text, as a mail's subject names its window.
+    func names(_ text: String) -> Bool {
+        guard case .known(let title) = self, let line = text.split(whereSeparator: \.isNewline).first else { return false }
+        let start = line.trimmingCharacters(in: .whitespaces), name = title.trimmingCharacters(in: .whitespaces)
+        return !start.isEmpty && !name.isEmpty && (name.contains(start) || start.hasPrefix(name))
+    }
+
+    /// Whether both titles have a word in common, as "notes.txt" and "notes.txt - Edited" do.
+    func sharesWord(with other: CaptureTitle) -> Bool {
+        guard case .known(let one) = self, case .known(let two) = other else { return false }
+        func words(_ title: String) -> Set<String> {
+            Set(title.lowercased().split(whereSeparator: \.isWhitespace)
+                .map { $0.trimmingCharacters(in: .alphanumerics.inverted) }.filter { $0.count > 1 })
+        }
+        return !words(one).isDisjoint(with: words(two))
     }
 }
 
@@ -107,6 +129,47 @@ struct TypedTextTracker {
     private var typed: [Range<Int>] = []
 
     init(_ content: FieldContent) { (characters, marked, markedAt) = content.parts }
+
+    /// Whether the field holds text the person typed, committed or still being composed.
+    var hasText: Bool { !typed.isEmpty || (!marked.isEmpty && composer == .person) }
+
+    /// Whether the last typed character belongs to a number that may go on, as in "4111 1111 ".
+    var endsInNumber: Bool {
+        guard let end = typed.last?.upperBound else { return false }
+        return characters[..<end].last { $0 != " " && $0 != "-" }?.isNumber == true
+    }
+
+    /// The text with what is being composed in it.
+    private var whole: [Character] { characters[..<markedAt] + marked + characters[markedAt...] }
+
+    /// Whether this text left the field, which holds no more than what `keys` typed since.
+    func isGone(from content: FieldContent, keys: Int) -> Bool {
+        let old = whole, new = Array(content.value), shared = Self.shared(old, new)
+        return new.count <= keys && shared.prefix + shared.suffix < old.count
+    }
+
+    /// Whether `content` is this text after no more than `keys` edits, and not another text in its
+    /// place. A title made from the text vouches for a longer edit, as long as some of it still stands.
+    func continues(in content: FieldContent, keys: Int, named: Bool) -> Bool {
+        let old = whole, new = Array(content.value)
+        let shared = Self.shared(old, new)
+        if named, shared.prefix + shared.suffix > 0 { return true }
+        // A key can turn the whole composed text into something else.
+        let open = keys > 0 ? marked.count : 0
+        let removed = max(0, old.count - shared.prefix - shared.suffix - open)
+        let inserted = max(0, new.count - shared.prefix - shared.suffix - open)
+        return removed + inserted <= keys || (removed == 0 && keys > 0 && inserted <= keys + 1)
+    }
+
+    /// How many characters two texts have in common at the start, and at the end of the rest.
+    private static func shared(_ old: [Character], _ new: [Character]) -> (prefix: Int, suffix: Int) {
+        let shorter = min(old.count, new.count)
+        var prefix = 0
+        while prefix < shorter, old[prefix] == new[prefix] { prefix += 1 }
+        var suffix = 0
+        while suffix < shorter - prefix, old[old.count - 1 - suffix] == new[new.count - 1 - suffix] { suffix += 1 }
+        return (prefix, suffix)
+    }
 
     /// `keys` is the number of key presses that have not explained a change yet.
     @discardableResult
@@ -145,11 +208,7 @@ struct TypedTextTracker {
     /// Returns how many keys the change of the committed text needed, or nil when `keys` cannot explain it.
     private mutating func replace(with next: [Character], keys: Int) -> Int? {
         guard next != characters else { return 0 }
-        let shared = min(characters.count, next.count)
-        var prefix = 0
-        while prefix < shared, characters[prefix] == next[prefix] { prefix += 1 }
-        var suffix = 0
-        while suffix < shared - prefix, characters[characters.count - 1 - suffix] == next[next.count - 1 - suffix] { suffix += 1 }
+        let (prefix, suffix) = Self.shared(characters, next)
         let removed = prefix..<(characters.count - suffix)
         let inserted = prefix..<(next.count - suffix)
         let shift = inserted.count - removed.count

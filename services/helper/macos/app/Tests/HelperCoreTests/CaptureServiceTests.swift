@@ -99,6 +99,20 @@ final class CaptureServiceTests: XCTestCase {
         XCTAssertEqual(rig.count(.windowFocus), 0)
     }
 
+    func testAClickAndAnAppSwitchOfAShortLeaseAreNotTheOwners() throws {
+        let rig = try CaptureRig(home: makeTempDir())
+        rig.desk.state.withLock { $0.underPointer = editor }
+        // The lease began and ended before its input is handled.
+        rig.leases.withLock { $0 += 1 }
+        rig.tap.post(.leftMouseDown)
+        XCTAssertEqual(rig.count(.click), 0)
+        rig.switchTo(browser)
+        XCTAssertEqual(rig.count(.appSwitch), 0)
+        rig.tap.post(.leftMouseDown)
+        rig.switchTo(editor)
+        XCTAssertEqual(rig.events.map(\.content), [.click, .appSwitch])
+    }
+
     func testTypedTextOffLeavesOtherStreamsRunning() throws {
         let field = FakeField(1)
         let rig = try CaptureRig(home: makeTempDir(), field: field)
@@ -186,6 +200,15 @@ final class CaptureServiceTests: XCTestCase {
         XCTAssertEqual(WindowHit.owner(at: CGPoint(x: 5, y: 5), in: windows), 2)
         XCTAssertEqual(WindowHit.owner(at: CGPoint(x: 50, y: 50), in: windows), 3)
         XCTAssertNil(WindowHit.owner(at: CGPoint(x: 300, y: 300), in: windows))
+    }
+
+    func testAClickedWindowIsFoundByItsNumber() {
+        func window(_ number: UInt32, _ pid: Int32) -> [String: Any] {
+            [kCGWindowNumber as String: number, kCGWindowOwnerPID as String: pid]
+        }
+        let windows = [window(41, 1), window(42, 2)]
+        XCTAssertEqual(WindowHit.owner(ofWindow: 42, in: windows), 2)
+        XCTAssertNil(WindowHit.owner(ofWindow: 43, in: windows))
     }
 
     func testClipboardIsMaskedBoundedAndRefusedByRule() throws {

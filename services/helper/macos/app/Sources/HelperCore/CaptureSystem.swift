@@ -56,7 +56,11 @@ enum WindowHit {
         }.flatMap(pid)
     }
 
-    static func pid(of window: [String: Any]) -> Int32? { window[kCGWindowOwnerPID as String] as? Int32 }
+    static func owner(ofWindow number: UInt32, in windows: [[String: Any]]) -> Int32? {
+        windows.first { $0[kCGWindowNumber as String] as? UInt32 == number }.flatMap(pid)
+    }
+
+    private static func pid(of window: [String: Any]) -> Int32? { window[kCGWindowOwnerPID as String] as? Int32 }
 }
 
 /// Reads one attribute. Unlike the tree reader, a failed read is not "no value": a field whose
@@ -278,9 +282,9 @@ final class SystemCaptureDesk: CaptureDesk, @unchecked Sendable {
     }
 
     func app(at point: CGPoint, window: UInt32) -> CaptureApp? {
-        let list: CGWindowListOption = window == 0 ? [.optionOnScreenOnly] : [.optionIncludingWindow]
-        guard let windows = CGWindowListCopyWindowInfo(list, window) as? [[String: Any]],
-              let pid = window == 0 ? WindowHit.owner(at: point, in: windows) : windows.first.flatMap(WindowHit.pid)
+        // The full list, because a menu or popup may have left the screen by now.
+        guard let windows = CGWindowListCopyWindowInfo(window == 0 ? .optionOnScreenOnly : .optionAll, kCGNullWindowID) as? [[String: Any]],
+              let pid = window == 0 ? WindowHit.owner(at: point, in: windows) : WindowHit.owner(ofWindow: window, in: windows)
         else { return nil }
         return NSRunningApplication(processIdentifier: pid).map(Self.describe)
     }

@@ -168,6 +168,31 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    func testNamesOfCodeTokenKeyAndIdentityFieldsAreRecognized() {
+        func kind(_ label: String) -> FieldMetadata.Kind {
+            FieldMetadata(role: "AXTextField", subrole: nil, labels: [label], site: .host("shop.test")).kind
+        }
+        for name in ["Authentication code", "Authenticator code", "Login code", "Access code", "2FA code", "Enter code",
+                     "Enter the code", "Access token", "accessToken", "Recovery key", "Bank account", "bankAccount",
+                     "Passport number", "Driver's license number", "Driver\u{2019}s license number", "National ID", "nationalId",
+                     "여권번호", "운전면허번호", "운전 면허 번호", "인증키", "주민 등록 번호", "my비밀번호"] {
+            XCTAssertEqual(kind(name), .protected, name)
+        }
+        for name in ["Postcode", "Passenger name", "Subject", "Account name", "Promo code", "Country code", "Keyword", "Tokenizer",
+                     "National holiday", "Accessibility", "Cardinal", "우편번호", "전화번호"] {
+            XCTAssertEqual(kind(name), .eligible(CaptureField(role: "AXTextField", name: name, site: .host("shop.test"))), name)
+        }
+    }
+
+    func testAMarkedRangeOutsideTheValueIsNotFinishedText() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.key(field, "ㅎ", .marked(NSRange(location: 40, length: 1)))
+        rig.advance(3)
+        rig.switchTo(browser)
+        XCTAssertEqual(rig.texts, [])
+    }
+
     func testTheLastLetterBeforeASwitchByShortcutIsKept() throws {
         let field = FakeField(1)
         let rig = try CaptureRig(home: makeTempDir(), field: field)
@@ -226,6 +251,132 @@ final class CaptureTextTests: XCTestCase {
         XCTAssertFalse(rig.events.contains { $0.stream == .typedText && $0.windowTitle != .known("notes.txt") })
     }
 
+    private func typedTitles(_ rig: CaptureRig) -> [CaptureTitle] {
+        rig.events.filter { $0.stream == .typedText }.map(\.windowTitle)
+    }
+
+    /// Types in an app that changes the title with every letter, before or after the letter is seen.
+    private func type(_ text: String, in field: FakeField, _ rig: CaptureRig, titleFirst: Bool, title: (String) -> String) {
+        var value = field.state.withLock { $0.content?.value } ?? ""
+        for character in text {
+            value.append(character)
+            rig.elapse(0.1)
+            if titleFirst {
+                rig.tap.post(.keyDown)
+                rig.service.queue.sync {}
+                rig.rename(field, title(value))
+                rig.set(field, value)
+            } else {
+                rig.key(field, value)
+                rig.rename(field, title(value))
+            }
+        }
+    }
+
+    func testATitleThatFollowsTheTextDoesNotSplitTheBurst() throws {
+        let titles: [(String) -> String] = [{ $0.isEmpty ? "(no subject)" : $0 }, { "Write: \($0) - Mail" },
+                                          { $0.isEmpty ? "notes.txt" : "notes.txt - Edited" }]
+        for title in titles {
+            for titleFirst in [true, false] {
+                let field = FakeField(1, role: "AXTextField", labels: ["Subject"])
+                let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, title("")) }
+                type("Lunch at noom", in: field, rig, titleFirst: titleFirst, title: title)
+                rig.key(field, "Lunch at noo")
+                rig.rename(field, title("Lunch at noo"))
+                type("n", in: field, rig, titleFirst: titleFirst, title: title)
+                rig.advance(2)
+                let name = "\(title("x")), title first: \(titleFirst)"
+                XCTAssertEqual(rig.texts, ["Lunch at noon"], name)
+                XCTAssertEqual(typedTitles(rig), [.known(title(""))], name)
+                XCTAssertEqual(rig.service.status()["dropped"], .object([:]), name)
+            }
+        }
+    }
+
+    func testATitleThatKeepsChangingCutsABurstOnceAtMost() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        for (index, character) in "git push origin".enumerated() {
+            rig.type(String(character), in: field)
+            rig.elapse(0.1)
+            if index % 2 == 1 { rig.rename(field, "\(index)%") }
+        }
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["gi", "t push origin"])
+    }
+
+    func testACardNumberTypedAcrossATitleChangeIsMaskedWhole() throws {
+        let card = "4111 1111 1111 1111"
+        for cut in 1..<card.count {
+            for titleFirst in [true, false] {
+                let field = FakeField(1)
+                let rig = try CaptureRig(home: makeTempDir(), field: field)
+                type(card, in: field, rig, titleFirst: titleFirst) { $0.count < cut ? "notes.txt" : "other.txt" }
+                rig.advance(2)
+                XCTAssertEqual(rig.texts, [CaptureMask.mask], "\(cut), title first: \(titleFirst)")
+            }
+        }
+    }
+
+    func testAChatThatChangesConversationKeepsTheTextsApart() throws {
+        for (alice, bob) in [("Alice", "Bob"), ("Chat with Alice", "Chat with Bob")] {
+            for draft in ["", "hey", "hello Bob"] {
+                for how in ["together", "title first", "click"] {
+                    let field = FakeField(1), name = "\(bob), \(draft), \(how)"
+                    let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, alice) }
+                    rig.type("hello", in: field)
+                    if how == "click" { rig.tap.post(.leftMouseDown) }
+                    rig.rename(field, bob)
+                    if how == "title first" { rig.tick() }
+                    rig.set(field, draft)
+                    rig.type("!?", in: field)
+                    rig.advance(2)
+                    // After a click nobody can tell whether the text was left there or taken out.
+                    XCTAssertEqual(rig.texts, how == "click" ? ["!?"] : ["hello", "!?"], name)
+                    XCTAssertEqual(typedTitles(rig), (how == "click" ? [bob] : [alice, bob]).map(CaptureTitle.known), name)
+                }
+            }
+        }
+        // A chat that takes its title from the message that was just sent.
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field) { $0.rename(field, "New chat") }
+        rig.key(field, "안", .marked(NSRange(location: 0, length: 1)))
+        rig.key(field, "안녕", .marked(NSRange(location: 1, length: 1)))
+        rig.tap.post(.keyDown, isReturn: true)
+        rig.rename(field, "Greeting")
+        rig.set(field, "")
+        rig.type("next", in: field)
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["안녕", "next"])
+        XCTAssertEqual(typedTitles(rig), [.known("New chat"), .known("Greeting")])
+    }
+
+    func testAnExcludedTitleDropsTheBurstThatWentOnUnderIt() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field) {
+            $0.rename(field, "(no subject)")
+            $0.decisions.rule.withLock { $0 = { if case .known(let title) = $0.windowTitle { !title.contains("Kim") } else { true } } }
+        }
+        type("Dinner with Kim", in: field, rig, titleFirst: false) { $0 }
+        let reads = field.contentReads
+        type(" at 7", in: field, rig, titleFirst: false) { $0 }
+        rig.advance(3)
+        XCTAssertEqual(rig.texts, [])
+        XCTAssertEqual(field.contentReads, reads)
+
+        // At the hand-over the first and the last title both count.
+        for excluded in ["(no subject)", "Lunch"] {
+            let field = FakeField(1)
+            let rig = try CaptureRig(home: makeTempDir(), field: field) {
+                $0.rename(field, "(no subject)")
+                $0.decisions.rule.withLock { $0 = { $0.stage == .beforeRead || $0.windowTitle != .known(excluded) } }
+            }
+            type("Lunch", in: field, rig, titleFirst: false) { $0 }
+            rig.advance(2)
+            XCTAssertEqual(rig.texts, [], excluded)
+        }
+    }
+
     // MARK: Erased and sent text
 
     func testErasedTextIsNotRecordedAndSentTextIs() throws {
@@ -279,6 +430,7 @@ final class CaptureTextTests: XCTestCase {
         }
     }
 
+    /// A paste and then Return looks the same as a cut and then Return, so the text is dropped.
     func testAMessageSentRightAfterAPasteKeepsItsTypedPart() throws {
         let field = FakeField(1)
         let rig = try CaptureRig(home: makeTempDir(), field: field)
@@ -287,7 +439,50 @@ final class CaptureTextTests: XCTestCase {
         // The app has already sent the message when the key signal is handled.
         field.state.withLock { $0.content?.value = "" }
         rig.key(field, "", isReturn: true)
-        XCTAssertEqual(rig.texts, ["see "])
+        XCTAssertEqual(rig.texts, [])
+        XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]))
+    }
+
+    func testOnlyReturnAloneMeansThatAnEmptiedFieldWasSent() throws {
+        typealias Case = (name: String, typed: String, press: (CaptureRig) -> Void, texts: [String])
+        let shortcut: (CaptureRig) -> Void = { $0.tap.post(.keyDown, flags: .maskCommand) }
+        let cases: [Case] = [
+            ("select all and delete", "hunter2", { shortcut($0); $0.tap.post(.keyDown) }, []),
+            ("Option-Delete", "hunter2", { $0.tap.post(.keyDown, flags: .maskAlternate) }, []),
+            ("cut", "hunter2", shortcut, []),
+            ("select all and type hi", "hunter2", { shortcut($0); $0.tap.post(.keyDown); $0.tap.post(.keyDown) }, []),
+            ("last letters not seen", "hel", { $0.tap.post(.keyDown); $0.tap.post(.keyDown) }, []),
+            ("ordinary message", "hello", { _ in }, ["hello"]),
+        ]
+        // The app answers at once, or only after a tick has looked at the field in between.
+        for item in cases {
+            for wait in [0, 0.6] {
+                let field = FakeField(1), name = "\(item.name), \(wait) s"
+                let rig = try CaptureRig(home: makeTempDir(), field: field)
+                rig.type(item.typed, in: field)
+                item.press(rig)
+                rig.tap.post(.keyDown, isReturn: true)
+                rig.advance(wait)
+                rig.set(field, "")
+                rig.advance(3)
+                XCTAssertEqual(rig.texts, item.texts, name)
+                let dropped: [String: JSONValue] = item.texts.isEmpty ? ["text_unverified": .number(1)] : [:]
+                XCTAssertEqual(rig.service.status()["dropped"], .object(dropped), name)
+            }
+        }
+    }
+
+    func testAMessageReplacedByTheNextOneBeforeALookIsCounted() throws {
+        let field = FakeField(1)
+        let rig = try CaptureRig(home: makeTempDir(), field: field)
+        rig.type("hello", in: field)
+        rig.tap.post(.keyDown, isReturn: true)
+        // The app sent it only after the next key, and shows both changes at once.
+        rig.key(field, "h")
+        rig.type("i", in: field)
+        rig.advance(2)
+        XCTAssertEqual(rig.texts, ["hi"])
+        XCTAssertEqual(rig.service.status()["dropped"], .object(["text_unverified": .number(1)]))
     }
 
     // MARK: Text the app writes

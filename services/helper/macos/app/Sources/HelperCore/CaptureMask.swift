@@ -38,8 +38,12 @@ enum CaptureMask {
     private static let koreanSecretName = #"(?:비밀\s?번호|비번|암호|패스워드|패스코드|핀\s?(?:번호|코드)|api\s?키)"#
     /// Names that also head ordinary text, so their value must look random too.
     private static let hintName = #"(?:token|secret|key|auth|credentials?|pass|토큰|시크릿|(?:인증|비밀)\s?키)"#
-    private static let codeName = #"(?<![A-Za-z])(?:[th]?otp|cvv2?|cvc2?|(?:one[ -]?time|verification|security|login|sign[ -]?in|access|auth(?:entication)?|mfa|2fa)[ _-]?(?:code|pin)|인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드))"#
-    private static let accountName = #"(?<![A-Za-z])(?:(?:bank[ _-]?)?account(?:[ _-]?(?:number|no\.?|#))?|acct|routing(?:[ _-]?number)?|iban|card(?:[ _-]?(?:number|no\.?))?|ssn|social security(?: number)?|passport(?:[ _-]?(?:number|no\.?))?|driver'?s? licen[cs]e(?: number)?|계좌\s?(?:번호)?|카드\s?(?:번호)?|주민(?:등록)?\s?번호|외국인\s?등록\s?번호|여권\s?번호|(?:운전)?면허\s?번호)"#
+    private static let codeName = #"(?<![A-Za-z])(?:[th]?otp|cvv2?|cvc2?|(?:one[ -]?time|verification|security|login|sign[ -]?in|access|auth(?:entication|enticator)?|mfa|2fa)[ _-]?(?:code|pin)|인증\s?(?:번호|코드)|보안\s?코드|일회용\s?(?:번호|코드))"#
+    private static let numberName = #"(?:bank[ _-]?account(?:[ _-]?(?:number|no\.?|#))?|account[ _-]?(?:number|no\.?|#)|acct|routing(?:[ _-]?number)?|iban|card(?:[ _-]?(?:number|no\.?))?|ssn|social security(?: number)?|national[ _-]?id(?:[ _-]?(?:number|no\.?))?|passport(?:[ _-]?(?:number|no\.?))?|driver['’]?s? licen[cs]e(?: number)?|계좌\s?(?:번호)?|카드\s?(?:번호)?|주민\s?(?:등록\s?)?번호|외국인\s?등록\s?번호|여권\s?번호|(?:운전\s?)?면허\s?번호)"#
+    /// A plain "account" may also name a person or a login.
+    private static let accountName = #"(?<![A-Za-z])(?:account|"# + numberName + ")"
+    /// What a protected field is called as well (`FieldMetadata`). The languages are English and Korean.
+    static let protectedNames = [secretName, koreanSecretName, codeName, numberName].joined(separator: "|")
     /// What stands between a name and its value: `"password": "`, `비밀번호는 `, `the pin is `.
     private static let link = #"["']?(?:은|는|이|가)?(?:\s*[:=：]\s*|\s+is\s+)"#
     private static let value = #"(?:"([^"\n]+)|'([^'\n]+)|([^\s"',;&]+))"#
