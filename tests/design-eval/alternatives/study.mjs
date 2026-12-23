@@ -1,0 +1,132 @@
+// Checks a whole study: the comparison, the experiments, the choice and the finished artifact.
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
+import { Worker } from 'node:worker_threads';
+import { createRecord, supersede } from '../correction/record.mjs';
+import { runInOrder } from './order.mjs';
+import { feasibility, onCopy, tryOut } from './trial.mjs';
+
+function need(ok, problem) {
+  if (!ok) throw new Error(`invalid study: ${problem}`);
+}
+
+function validate(study) {
+  const { ask, question, success, representation, action, interaction, alternatives, recommendation } = study;
+  need(['inspiration', 'result'].includes(ask), 'ask is "inspiration" or "result"');
+  need(question && success, 'it needs a question and an example of success');
+  need(representation?.uses && representation.because, 'it needs a representation and why it suits the question');
+  need(alternatives.every(({ id, approach, dir }) => id && approach && dir), 'an alternative needs an id, an approach and a folder');
+
+  const turn = action.events.findIndex(({ mark }) => mark === interaction.turn);
+  need(turn >= 0, `the interaction check turns at the unknown mark "${interaction.turn}"`);
+  need(interaction.instead.length > 0 && interaction.instead.every(({ t }, i) => t === action.events[turn + 1 + i]?.t),
+    'the other input has to come at the same moments as the action');
+
+  need(!(study.settled && study.choice), 'a direction is either settled beforehand or chosen after comparing');
+  const picked = study.settled ?? study.choice;
+  if (picked) {
+    need(picked.by && picked.words, 'a choice needs the person and their exact words');
+    need(picked.by !== recommendation?.by, 'a recommendation is not the person\'s choice');
+  }
+  const ids = alternatives.map(({ id }) => id);
+  for (const named of [picked, recommendation, ...(study.experiments ?? []).map(({ on }) => ({ id: on })),
+    ...(study.unexpected ?? []).map(({ on }) => ({ id: on }))]) {
+    need(!named || ids.includes(named.id), `there is no alternative "${named?.id}"`);
+  }
+  return study;
+}
+
+const inThread = (workerData) => new Promise((resolve, reject) => {
+  const worker = new Worker(new URL('./trial-worker.mjs', import.meta.url), { workerData });
+  worker.once('message', resolve);
+  worker.once('error', reject);
+});
+
+const problems = ({ answers, conditions }) => [
+  ...(answers.verdict === 'met' ? [] : [`answers the hand: ${answers.reason}`]),
+  ...conditions.filter(({ verdict }) => verdict !== 'met').map(({ id, reason }) => `${id}: ${reason}`),
+];
+
+/** Every call runs everything again. Nothing is read from an earlier report. */
+export async function checkStudy(file, { limit = 4 } = {}) {
+  const study = validate(JSON.parse(readFileSync(file, 'utf8')));
+  const at = (dir) => resolve(dirname(file), dir);
+  const { ask, settled, interaction, recommendation, leftOut = [], unexpected = [] } = study;
+  const first = onCopy(at(study.original), {}, (copy) => createRecord(study, copy));
+  const record = (study.corrections ?? []).reduce(supersede, first);
+  const folderOf = (id) => at(study.alternatives.find((alternative) => alternative.id === id).dir);
+
+  const picked = settled ?? study.choice;
+  const compared = settled ? [] : study.alternatives;
+  const experiments = settled ? [] : study.experiments ?? [];
+  const named = (kind, id) => `${kind} ${id}`;
+  const results = await runInOrder([
+    { id: 'original', dir: at(study.original) },
+    ...compared.map(({ id, dir }) => ({ id: named('alternative', id), dir: at(dir) })),
+    ...experiments.map(({ id, on, after, set }) => ({
+      id: named('experiment', id), dir: folderOf(on), set, after: after && named('experiment', after),
+    })),
+    ...unexpected.map(({ id, on, set }) => ({ id: named('unexpected', id), dir: folderOf(on), set })),
+    ...(picked ? [{ id: 'chosen', dir: folderOf(picked.id), set: picked.set }] : []),
+    ...(study.finished ? [{ id: 'finished', dir: at(study.finished) }] : []),
+  ], ({ dir, values }) => inThread({ record, interaction, dir, values }), limit);
+
+  const summary = (id) => {
+    const { works, values, answers, conditions, error } = results.get(id);
+    return { works, values, problems: problems({ answers, conditions }), shown: answers.paths, error };
+  };
+  const alternatives = compared.map(({ id, approach }, i) => {
+    const result = summary(named('alternative', id));
+    // The same movement for both inputs is the same approach in other colours.
+    const twin = compared.slice(0, i).find((other) =>
+      isDeepStrictEqual(results.get(named('alternative', other.id)).answers.paths, result.shown));
+    const answers = results.get(named('alternative', id)).answers.verdict === 'met';
+    return {
+      id, approach, label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin?.id, ...result,
+    };
+  });
+  const left = leftOut.map(({ id, claim, probe, reason }) => ({ id, claim, reason, check: feasibility(probe, probe && at(probe.dir)) }));
+
+  const missing = [];
+  if (!settled) {
+    for (const { id, sameAs } of alternatives) if (sameAs) missing.push(`"${id}" moves exactly like "${sameAs}", so it is not another approach`);
+    if (alternatives.filter(({ sameAs, label }) => !sameAs && (ask === 'inspiration' || label === 'working study')).length < 2) {
+      missing.push('an open question needs at least two approaches to compare');
+    }
+  }
+  for (const { id, check, reason } of left) {
+    if (check.verdict === 'untried') missing.push(`"${id}" was called impossible without a check`);
+    if (check.verdict === 'works' && !reason) missing.push(`"${id}" was called impossible, but a small check works`);
+  }
+  if (ask === 'result') {
+    if (!picked) missing.push('the person has not chosen');
+    if (picked && !results.get('chosen').works) missing.push(`the chosen version fails: ${summary('chosen').problems.join(', ')}`);
+    if (!study.finished) missing.push('there is no finished artifact to use');
+    else if (!results.get('finished').works) missing.push(`the finished artifact fails: ${summary('finished').problems.join(', ')}`);
+    else if (picked && !isDeepStrictEqual(summary('finished').shown, summary('chosen').shown)) {
+      missing.push('the finished artifact no longer moves like the chosen version');
+    }
+  }
+
+  const versions = ['original', 'chosen', 'finished'].filter((id) => results.has(id));
+  return {
+    question: study.question,
+    ends: missing.length ? 'not finished' : ask === 'inspiration' ? 'labelled studies' : 'usable result',
+    missing,
+    comparison: settled ? 'skipped: the direction was settled' : 'run',
+    alternatives,
+    leftOut: left,
+    experiments: experiments.map(({ id, on, after }) => ({ id, on, after, ...summary(named('experiment', id)) })),
+    unexpected: unexpected.map(({ id, says, on }) => {
+      const result = summary(named('unexpected', id));
+      return { id, says, on, carriedForward: result.works, ...result };
+    }),
+    recommendation,
+    choice: picked,
+    sameAction: record.choices.filter(({ kind }) => kind !== 'open').map(({ id, says }) => ({
+      id, says, ...Object.fromEntries(versions.map((version) =>
+        [version, results.get(version).conditions.find((condition) => condition.id === id).verdict])),
+    })),
+  };
+}

@@ -1,0 +1,67 @@
+{
+  "ask": "result",
+  "question": "How should the seed drawer answer the hand?",
+  "success": "Pull the drawer halfway, change your mind, and it comes back with your hand and ends shut. Then pull it all the way out in one go.",
+  "representation": {"uses":"A flat drawing moved by a small state machine","because":"The question is how the drawer answers a pull. A picture cannot answer, and a three-dimensional model would not make it easier to judge."},
+  "by": "Wren Talbot",
+  "instruction": "I pull the seed drawer out to check a label, and half the time I change my mind and push it back. It has to turn round as soon as I do, and be shut when I've pushed it shut. I need to get it all the way out in one pull. Keep the labels in their order. How it should follow my hand, I can't tell you until I've tried it.",
+  "choices": [
+    {"id":"pull-opens","kind":"outcome","says":"Pulling opens the drawer.","from":"start","to":"turn","effect":[{"path":"open","becomes":"higher"}]},
+    {"id":"turns-round","kind":"outcome","says":"Pushing back halfway closes it from there.","from":"turn","to":"back","effect":[{"path":"open","becomes":"lower"}]},
+    {"id":"ends-shut","kind":"change","says":"It is shut after it was pushed shut.","measure":{"path":"open","as":"last","from":"back","to":"let-go"},"relation":"below","to":{"value":1}},
+    {"id":"all-out","kind":"change","says":"One pull takes it all the way out.","measure":{"path":"open","as":"last","from":"again","to":"all-out"},"relation":"above","to":{"value":239}},
+    {"id":"labels-in-order","kind":"preserve","says":"The labels keep their order.","measure":{"path":"labels","as":"last","from":"start","to":"all-out"}},
+    {"id":"how-it-follows","kind":"open","says":"How the drawer follows the hand is not settled."}
+  ],
+  "assumptions": [
+    {"about":"turns-round","says":"\"As soon as I do\" is read as within 200 ms of pushing back."}
+  ],
+  "action": {
+    "start": {"labels":["Basil","Borage","Chives","Dill","Fennel","Lovage"]},
+    "events": [
+      {"t":0,"type":"down"},
+      {"t":100,"type":"move","dy":40},
+      {"t":200,"type":"move","dy":40},
+      {"t":300,"type":"move","dy":40,"mark":"turn"},
+      {"t":400,"type":"move","dy":-30},
+      {"t":500,"type":"move","dy":-30,"mark":"back"},
+      {"t":600,"type":"move","dy":-40},
+      {"t":700,"type":"move","dy":-40},
+      {"t":800,"type":"frame"},
+      {"t":900,"type":"up","mark":"let-go"},
+      {"t":1200,"type":"down","mark":"again"},
+      {"t":1300,"type":"move","dy":40},
+      {"t":1400,"type":"move","dy":40},
+      {"t":1500,"type":"move","dy":40},
+      {"t":1600,"type":"move","dy":40,"mark":"one-hand"},
+      {"t":1700,"type":"move","dy":40},
+      {"t":1800,"type":"move","dy":40,"mark":"all-out"},
+      {"t":1900,"type":"up"}
+    ]
+  },
+  "interaction": {"watch":"open","turn":"turn","instead":[{"t":400,"type":"move","dy":30},{"t":500,"type":"move","dy":30}]},
+  "original": "artifacts/toggle",
+  "alternatives": [
+    {"id":"follow","approach":"The drawer is wherever the hand has pulled it.","dir":"artifacts/follow"},
+    {"id":"notches","approach":"The drawer jumps between stops as the hand passes them.","dir":"artifacts/notches"},
+    {"id":"lever","approach":"The further from where the hand took hold, the faster the drawer runs.","dir":"artifacts/lever"}
+  ],
+  "leftOut": [
+    {"id":"throw","claim":"The drawer cannot run on after it is let go, because the artifact has no clock.","probe":{"dir":"probes/throw","action":{"start":{},"events":[{"t":0,"type":"down"},{"t":50,"type":"move","dy":40},{"t":60,"type":"up","mark":"let-go"},{"t":100,"type":"frame"},{"t":200,"type":"frame","mark":"later"}]},"choices":[{"id":"runs-on","kind":"outcome","says":"It keeps opening after it is let go.","from":"let-go","to":"later","effect":[{"path":"open","becomes":"higher"}]}]},"reason":"It can be done. It is left out because a drawer that moves without the hand would not stay shut when pushed shut."}
+  ],
+  "corrections": [
+    {"by":"Wren Talbot","instruction":"Turning round is right now. But all the way out is too far to pull. One hand's length has to be enough.","choices":[{"id":"all-out","kind":"change","says":"A pull of one hand's length takes it all the way out.","measure":{"path":"open","as":"last","from":"again","to":"one-hand"},"relation":"above","to":{"value":239}}],"assumptions":[{"about":"all-out","says":"One hand's length is read as 160 pixels."}]}
+  ],
+  "experiments": [
+    {"id":"follow-reach","on":"follow","set":{"reach":1.5}},
+    {"id":"wider-stops","on":"notches","set":{"notch":80}},
+    {"id":"wider-stops-reach","on":"notches","after":"wider-stops","set":{"reach":1.5}}
+  ],
+  "unexpected": [
+    {"id":"two-labels","says":"With stops 80 apart, every stop shows two more whole labels.","on":"notches","set":{"notch":80,"reach":1.5}},
+    {"id":"flies-out","says":"At top speed a small pull sends the drawer flying out, which is fun.","on":"lever","set":{"speed":10}}
+  ],
+  "recommendation": {"by":"agent","id":"follow","set":{"reach":1.5},"because":"It answers every pixel of the hand, so turning round shows soonest."},
+  "choice": {"by":"Wren Talbot","words":"The one with the stops, two labels at a time. I can tell where I am without looking.","id":"notches","set":{"notch":80,"reach":1.5}},
+  "finished": "artifacts/seed-box"
+}
