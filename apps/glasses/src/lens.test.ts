@@ -805,6 +805,37 @@ describe("the glasses client's source", () => {
   });
 });
 
+test("an older history that arrives while a newer read is out does not come back with that read's 304 (lina#1683)", async () => {
+  type Reply = { kind: "data"; data: AgentTalkHistory; at: number } | { kind: "unchanged"; at: number };
+  const words = (content: string) => data({ ...HISTORY, messages: [{ id: "m1", role: "assistant" as const, content, timestamp: 1 }] }) as Reply;
+  const streams: ChangeHandlers[] = [], held: ((reply: Reply) => void)[] = [];
+  let next: Reply | null = words("First.");
+  const source = {
+    read: async (name: string) => (name === "agents" ? data(AGENTS) : name === "settings" ? data({}) : data({ items: [] })),
+    agentTalkHistory: async () => next ?? new Promise<Reply>((resolve) => held.push(resolve)),
+    changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }),
+  } as unknown as Source;
+  const { lens, drawn } = glasses(source);
+  const read = async (cursor: string, reply: Reply | null) => {
+    next = reply;
+    streams[0].message({ cursor, events: [{ source: "talk", kind: "message", id: "m1", at: null }] });
+    await settle();
+  };
+  lens.start();
+  await settle();
+  await read("c1", null);
+  await read("c2", words("Newest."));
+  expect(drawn.at(-1)).toBe("Newest.");
+  await read("c3", null);
+  expect(held).toHaveLength(2);
+  held[0](words("Old."));
+  await settle();
+  held[1]({ kind: "unchanged", at: 0 });
+  await settle();
+  expect(drawn.at(-1)).toBe("Newest.");
+  expect(drawn).not.toContain("Old.");
+});
+
 describe("the agent the settings name", () => {
   const agents = { agents: [{ id: "ag-1", name: "리나", specialty: "" }, { id: "ag-2", name: "민아", specialty: "" }] };
 
