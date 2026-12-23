@@ -12,6 +12,8 @@ use crate::memory::pages;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 
+mod korean;
+
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
         content, has_own_text, prev_msg_uid, prev_msg_count
@@ -641,8 +643,19 @@ async fn authorize_target(
         .trim()
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
-    let terms = significant_terms(&lower);
-    if is_deictic(&lower) {
+    let (terms, previous, elsewhere) = match korean::object(&lower) {
+        Some(object) => (
+            korean::terms(object),
+            korean::is_previous_message(object),
+            korean::asks_source_or_page(object),
+        ),
+        None => (
+            significant_terms(&lower),
+            is_deictic(&lower),
+            asks_source(&lower) || asks_page(&lower),
+        ),
+    };
+    if previous {
         if let TargetRef::Message(uid) = target
             && order.prev_msg_count == 1
             && order.prev_msg_uid.as_ref() == Some(uid)
@@ -651,15 +664,14 @@ async fn authorize_target(
         }
     } else if let TargetRef::Line(id) = target
         && !terms.is_empty()
-        && !asks_source(&lower)
-        && !asks_page(&lower)
+        && !elsewhere
     {
         let lines = tx.query(CANDIDATE_LINES, &[]).await?;
         let mut matches = lines.iter().filter(|row| {
             let text = row.get::<_, &str>(1).to_ascii_lowercase();
             terms.iter().all(|term| {
                 text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                    .any(|word| word == term)
+                    .any(|word| korean::same_word(word, term))
             })
         });
         if let Some(row) = matches.next()
@@ -670,15 +682,14 @@ async fn authorize_target(
         }
     } else if let TargetRef::Style(id) = target
         && !terms.is_empty()
-        && !asks_source(&lower)
-        && !asks_page(&lower)
+        && !elsewhere
     {
         let styles = crate::memory::style::list_for_agent(tx, "owner").await?;
         let mut matches = styles.iter().filter(|line| {
             let text = style_match_text(line);
             terms.iter().all(|term| {
                 text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                    .any(|word| word == term)
+                    .any(|word| korean::same_word(word, term))
             })
         });
         if let Some(line) = matches.next()
@@ -700,7 +711,7 @@ fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
         let token = raw
             .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
             .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`']);
-        if let Ok(parsed) = TargetRef::parse(token) {
+        if let Ok(parsed) = TargetRef::parse(korean::designated(token)) {
             found.insert(parsed);
         }
     }
@@ -722,6 +733,9 @@ fn has_forget_intent(text: &str) -> bool {
         })
     {
         return false;
+    }
+    if let Some(object) = korean::object(lower) {
+        return korean::is_clear(object, !explicit_refs(object).is_empty());
     }
     let negated = [
         "do not forget",
@@ -789,6 +803,10 @@ fn has_forget_intent(text: &str) -> bool {
 
 fn asks_history(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
+    let lower = lower.trim().trim_end_matches(['.', '!']);
+    if let Some(object) = korean::object(lower) {
+        return korean::asks_history(object);
+    }
     [
         " and its history",
         " and all its history",
@@ -796,7 +814,7 @@ fn asks_history(text: &str) -> bool {
         " and all versions",
     ]
     .iter()
-    .any(|p| lower.trim().trim_end_matches(['.', '!']).ends_with(p))
+    .any(|p| lower.ends_with(p))
 }
 
 fn asks_source(lower: &str) -> bool {

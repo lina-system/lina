@@ -939,6 +939,144 @@ async fn forget_cannot_use_external_words_or_a_proposal_to_disambiguate() {
 }
 
 #[tokio::test]
+async fn forget_obeys_korean_commands_and_ignores_negation_quotes_and_questions() {
+    let db = db_init("forget_korean", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&c, "a", "app").await;
+    let mut turns = 0;
+    let mut say = async |words: &str| {
+        turns += 1;
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE state = 'running'"
+        );
+        let uid = format!("a:ko{turns}");
+        insert_turn_msg(&c, conv, "a", "running", &uid, Some("person:owner"), words)
+            .await
+            .0
+    };
+    let add_line = async |text: &str| -> i64 {
+        q1!(
+            c,
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+             VALUES ('*',current_date,'owner',$1,'person:owner') RETURNING line_id",
+            text
+        )
+    };
+
+    let blue = add_line("파란 난초를 창가에서 키운다.").await;
+    let white = add_line("하얀 난초를 마당에서 키운다.").await;
+    let jerky = add_line("포를 좋아한다.").await;
+    for words in [
+        format!("line:{blue} 잊지 마"),
+        format!("line:{blue} 지우지 말아 주세요"),
+        format!("line:{blue} 삭제하면 안 돼"),
+        format!("line:{blue} 안 지워"),
+        "파란 난초 잊지 말아 줘".into(),
+        format!("엄마가 line:{blue} 지워 달라고 했어"),
+        format!("\"line:{blue} 잊어줘\""),
+        format!("친구가 \"line:{blue}\" 삭제해 줘"),
+        "'파란 난초' 잊어줘".into(),
+        format!("line:{blue} 언제 지웠어?"),
+        format!("line:{blue} 지워 달라고 내가 말했었나"),
+        format!("line:{blue} 왜 지워"),
+        format!("line:{blue} 말고 line:{white} 지워줘"),
+        format!("line:{blue}부터 line:{white}까지 지워줘"),
+        format!("line:{blue} 기록 보여줘"),
+        "난초 잊어줘".into(),
+        "포도 잊어줘".into(),
+        "방금 말한 거 잊어줘".into(),
+    ] {
+        let turn = say(&words).await;
+        for target in [blue, jerky] {
+            let result = forget::run(
+                &s,
+                None,
+                &agent,
+                turn,
+                &[TargetRef::Line(target)],
+                Scope::Item,
+            )
+            .await;
+            ok!(
+                matches!(result, Err(ForgetError::Refused { .. })),
+                "{words}: {result:?}"
+            );
+        }
+        eq!(cnt!(c, "memory.forgotten"), 0);
+    }
+
+    for command in [
+        "line:{} 잊어줘",
+        "line:{}를 잊어 주세요.",
+        "line:{} 삭제해 주세요",
+        "line:{}은 기억에서 지워줘",
+        "line:{} 기억하지 마",
+    ] {
+        let line = add_line("초록 난초를 키운다.").await;
+        let words = command.replace("{}", &line.to_string());
+        let turn = say(&words).await;
+        let result = forget::run(
+            &s,
+            None,
+            &agent,
+            turn,
+            &[TargetRef::Line(line)],
+            Scope::Item,
+        )
+        .await;
+        eq!(
+            result
+                .unwrap_or_else(|e| panic!("{words}: {e:?}"))
+                .forgotten,
+            vec![format!("line:{line}")]
+        );
+    }
+    for words in ["방금 말한 거 기억하지 마", "이 메시지 삭제해 주세요"] {
+        say("내 여권 번호는 M123이야.").await;
+        let said = format!("a:ko{}", cnt!(c, "talk.messages"));
+        let turn = say(words).await;
+        let result = forget::run(
+            &s,
+            None,
+            &agent,
+            turn,
+            &[TargetRef::Message(said.clone())],
+            Scope::Item,
+        )
+        .await;
+        eq!(
+            result
+                .unwrap_or_else(|e| panic!("{words}: {e:?}"))
+                .forgotten,
+            vec![format!("msg:{said}")]
+        );
+    }
+    let turn = say("파란 난초를 잊어줘").await;
+    let out = forget::run(
+        &s,
+        None,
+        &agent,
+        turn,
+        &[TargetRef::Line(blue)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+    eq!(out.forgotten, vec![format!("line:{blue}")]);
+    eq!(
+        cnt!(
+            c,
+            "memory.lines WHERE line_id = ANY($1)",
+            vec![white, jerky]
+        ),
+        2
+    );
+}
+
+#[tokio::test]
 async fn forget_history_treats_brackets_as_literal_filename_bytes() {
     let root = tmp_dir("forget_literal_path");
     let forge = repository(&root);
