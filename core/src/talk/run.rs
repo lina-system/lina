@@ -87,6 +87,10 @@ const PROTECTED_WORK: &str = "SELECT EXISTS (
 )";
 const GOAL_WORK: &str = "This call did not run: a goal session never does the work itself. Hand the work to a worker \
                          with plan.";
+/// A worker gets no MCP server, so `plan` cannot take over a send through one.
+const GOAL_SEND: &str = "This call did not run: a goal session only reads through a connection, and a worker has none. \
+                         Tell the person what you would send, and ask them to have you send it in your own \
+                         conversation, where they can approve it.";
 pub(super) const NO_OWN_TOOLS: &str = "This tool is not available here.";
 const READ_ROW: &str = "SELECT message_id FROM talk.messages
     WHERE turn_id = $1 AND role = 'tool' AND tool_call_id = $2 ORDER BY message_id DESC LIMIT 1";
@@ -1318,7 +1322,7 @@ async fn start(
             held_outputs: held_outputs.clone(),
         })
     };
-    // A goal session gets its agent's servers too, and may only read through them (`GOAL_WORK`). A worker's run gets none.
+    // A goal session gets its agent's servers too, and may only read through them (`GOAL_SEND`). A worker's run gets none.
     let granted = if setup.reset_reply || setup.final_record {
         Granted::default()
     } else {
@@ -2586,7 +2590,8 @@ impl<'a> Conversing<'a, '_> {
                             (Kind::App, AppTools::All) => None,
                             (Kind::App, AppTools::Cards) => Some(NO_OWN_TOOLS),
                             // `task` starts a subagent, whose own calls are asked here as the session's are and held to reads.
-                            (Kind::Goal, _) => (ask.tier != Tier::Read && ask.tool != "task").then_some(GOAL_WORK),
+                            (Kind::Goal, _) if ask.tier == Tier::Read || ask.tool == "task" => None,
+                            (Kind::Goal, _) => Some(if ask.server.is_some() { GOAL_SEND } else { GOAL_WORK }),
                         };
                         // Only a subagent asks about a host tool, which its `tool_call` holds to its own rules.
                         let hosted = host.tools.hosts(&ask.tool);
