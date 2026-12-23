@@ -1,14 +1,14 @@
 //! One backup set: `<folder>/<UTC date>/` with its `manifest.json` (docs/core/storage.md). The manifest is written last
 //! and says what the set holds, so a restore can tell a whole set from a damaged one and a restored store from another.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Read as _, Write as _};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use lina_core::backup::days;
-use lina_core::large_files;
+use lina_core::{forge, goals, large_files};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -139,9 +139,18 @@ pub fn read(set: &Path) -> Result<Option<Manifest>, Error> {
             raw["format"]
         )));
     }
-    serde_json::from_value(raw)
-        .map(Some)
-        .map_err(|e| unreadable(e.to_string()))
+    let manifest: Manifest = serde_json::from_value(raw).map_err(|e| unreadable(e.to_string()))?;
+    match manifest.leads_out() {
+        Some(name) => Err(unreadable(format!(
+            "{name} would be written outside its place"
+        ))),
+        None => Ok(Some(manifest)),
+    }
+}
+
+/// Whether `name` can be a repository of LINA's, and so a part of a path.
+pub fn known_repository(name: &str) -> bool {
+    [forge::INBOX, forge::BRAIN].contains(&name) || goals::valid_area(name)
 }
 
 /// Copies one file and answers what was copied.
@@ -195,7 +204,14 @@ pub struct Earlier {
 
 pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
     for (_, set, partial) in days(folder)?.into_iter().rev() {
-        if !partial && let Some(manifest) = read(&set)? {
+        if partial {
+            continue;
+        }
+        let manifest = read(&set).unwrap_or_else(|error| {
+            eprintln!("lina-core: this backup shares no file with a damaged one: {error}");
+            None
+        });
+        if let Some(manifest) = manifest {
             let files = manifest.files.into_iter().filter_map(|e| match e.is {
                 Is::File(payload) => Some((e.path, (e.mode, payload))),
                 Is::Folder | Is::Link(_) => None,
@@ -212,13 +228,18 @@ pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
 
 /// Whether `folder` is in a part of `home` that a set copies: a set there would copy itself without end.
 pub fn copies(home: &Path, folder: &Path) -> io::Result<bool> {
-    let (home, folder) = (fs::canonicalize(home)?, fs::canonicalize(folder)?);
-    let objects = OBJECTS.map(|bucket| Path::new(large_files::FOLDER).join(bucket));
-    Ok(KEPT
-        .iter()
-        .map(Path::new)
-        .chain(objects.iter().map(PathBuf::as_path))
-        .any(|kept| folder.starts_with(home.join(kept))))
+    let folder = fs::canonicalize(folder)?;
+    Ok(places(home)?.iter().any(|place| {
+        folder.starts_with(place)
+            || fs::canonicalize(place).is_ok_and(|behind| folder.starts_with(behind))
+    }))
+}
+
+/// The parts of `home` a set copies.
+fn places(home: &Path) -> io::Result<Vec<PathBuf>> {
+    let home = fs::canonicalize(home)?;
+    let objects = OBJECTS.map(|bucket| home.join(large_files::FOLDER).join(bucket));
+    Ok(KEPT.iter().map(|n| home.join(n)).chain(objects).collect())
 }
 
 /// Mirrors what of `home` a set holds into `into`. A file that goes away meanwhile is left out: whether the database
@@ -231,18 +252,20 @@ pub fn copy_home(
 ) -> Result<Vec<Entry>, Error> {
     let mut copy = Copy {
         home,
+        places: places(home)?,
+        followed: Vec::new(),
         into,
         earlier,
         entries: Vec::new(),
     };
     fs::create_dir_all(into)?;
     for name in KEPT {
-        copy.add(Path::new(name))?;
+        copy.top(Path::new(name))?;
     }
     if objects {
         for bucket in OBJECTS {
             copy.parents(&Path::new(large_files::FOLDER).join(bucket))?;
-            copy.add(&Path::new(large_files::FOLDER).join(bucket))?;
+            copy.top(&Path::new(large_files::FOLDER).join(bucket))?;
         }
     }
     let mut unknown: Vec<String> = fs::read_dir(home)?
@@ -261,6 +284,9 @@ pub fn copy_home(
 
 struct Copy<'a> {
     home: &'a Path,
+    places: Vec<PathBuf>,
+    /// What the links [`Copy::top`] copied lead to.
+    followed: Vec<PathBuf>,
     into: &'a Path,
     earlier: Option<&'a Earlier>,
     entries: Vec<Entry>,
@@ -295,6 +321,27 @@ impl Copy<'_> {
         Ok(())
     }
 
+    /// Adds a name of `KEPT` or a bucket. One that is a link to another disk is copied as what it leads to: on a new
+    /// machine the link alone would lead nowhere.
+    fn top(&mut self, path: &Path) -> Result<(), Error> {
+        let from = self.home.join(path);
+        let Ok(target) = fs::read_link(&from) else {
+            return self.add(path);
+        };
+        let real = fs::canonicalize(&from).map_err(|e| {
+            Error::Storage(format!(
+                "{} leads to {}, which cannot be read: {e}",
+                from.display(),
+                target.display()
+            ))
+        })?;
+        if target.is_relative() && self.places.iter().any(|place| real.starts_with(place)) {
+            return self.add(path);
+        }
+        self.followed.push(real);
+        self.put(path, &fs::metadata(&from)?)
+    }
+
     fn add(&mut self, path: &Path) -> Result<(), Error> {
         match self.try_add(path) {
             Err(Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -303,14 +350,27 @@ impl Copy<'_> {
     }
 
     fn try_add(&mut self, path: &Path) -> Result<(), Error> {
-        let (from, to) = (self.home.join(path), self.into.join(path));
+        let from = self.home.join(path);
         let found = fs::symlink_metadata(&from)?;
-        let mode = found.permissions().mode() & 0o7777;
-        if found.is_symlink() {
-            let target = fs::read_link(&from)?;
-            symlink(&target, &to)?;
-            return self.push(path, mode, Is::Link(target));
+        if !found.is_symlink() {
+            return self.put(path, &found);
         }
+        let target = fs::read_link(&from)?;
+        let mut held = self.places.iter().chain(&self.followed);
+        if fs::canonicalize(&from).is_ok_and(|real| !held.any(|place| real.starts_with(place))) {
+            eprintln!(
+                "lina-core: not in the backup, only the link to it: {} -> {}",
+                from.display(),
+                target.display()
+            );
+        }
+        symlink(&target, self.into.join(path))?;
+        self.push(path, found.permissions().mode() & 0o7777, Is::Link(target))
+    }
+
+    fn put(&mut self, path: &Path, found: &fs::Metadata) -> Result<(), Error> {
+        let (from, to) = (self.home.join(path), self.into.join(path));
+        let mode = found.permissions().mode() & 0o7777;
         if found.is_dir() {
             self.folder(path)?;
             let mut names: Vec<_> = fs::read_dir(&from)?
@@ -333,8 +393,9 @@ impl Copy<'_> {
         self.push(path, mode, Is::File(payload))
     }
 
-    /// Links the earlier set's copy when it is the same file. An object of the large-file store is named by its hash,
-    /// so its size is enough; anything else is read.
+    /// Links the earlier set's copy when it is the same file and still what that backup read: a copy that went bad on
+    /// the backup disk would go bad in every later set. An object of the large-file store is named by its hash, so of
+    /// the live file its size is enough.
     fn linked(
         &self,
         path: &Path,
@@ -348,16 +409,43 @@ impl Copy<'_> {
         let Some((earlier, (was, payload))) = had else {
             return Ok(None);
         };
+        let kept = earlier.folder.join(path);
         let same = *was == mode
             && payload.size == size
-            && (path.starts_with(large_files::FOLDER) || self::payload(from)? == *payload);
-        // Not every disk takes links, and the earlier file can be gone: then it is copied.
-        let linked = same && fs::hard_link(earlier.folder.join(path), to).is_ok();
+            && (path.starts_with(large_files::FOLDER) || self::payload(from)? == *payload)
+            && self::payload(&kept).is_ok_and(|is| is == *payload);
+        // Not every disk takes links: then it is copied.
+        let linked = same && fs::hard_link(kept, to).is_ok();
         Ok(linked.then(|| payload.clone()))
     }
 }
 
 impl Manifest {
+    /// The first name in the manifest that a restore would write outside `LINA_HOME` or the repositories' folder, by
+    /// itself or through a link of the set.
+    fn leads_out(&self) -> Option<&str> {
+        let repositories = self.repositories.iter().map(|r| r.name.as_str());
+        if let Some(name) = repositories
+            .into_iter()
+            .find(|name| !known_repository(name))
+        {
+            return Some(name);
+        }
+        let mut links = HashSet::new();
+        for entry in &self.files {
+            let path = Path::new(&entry.path);
+            let plain = !entry.path.is_empty()
+                && path.components().all(|c| matches!(c, Component::Normal(_)));
+            if !plain || path.ancestors().any(|above| links.contains(above)) {
+                return Some(&entry.path);
+            }
+            if matches!(entry.is, Is::Link(_)) {
+                links.insert(path);
+            }
+        }
+        None
+    }
+
     /// Every payload the set should hold and does not, or holds with another size. Reads no contents.
     pub fn missing(&self, set: &Path) -> Vec<String> {
         let bundles = self
@@ -423,12 +511,17 @@ impl Manifest {
 /// `lina-core storage list <folder>`.
 pub fn list(folder: &Path) -> Result<(), Error> {
     for (day, set, partial) in days(folder)? {
-        let manifest = if partial { None } else { read(&set)? };
+        let manifest = if partial { Ok(None) } else { read(&set) };
         let holds = match manifest {
             _ if partial => "unfinished: this backup stopped before its end".to_owned(),
-            Some(m) => match m.missing(&set).as_slice() {
+            Err(error) => format!("not restorable: {error}"),
+            Ok(Some(m)) => match m.missing(&set).as_slice() {
                 [] => format!(
-                    "whole: {} rows, {} repositories, {} files of {} bytes, taken {} by lina-core {}",
+                    "{}: {} rows, {} repositories, {} files of {} bytes, taken {} by lina-core {}",
+                    match m.lost_before.as_ref().map_or(0, Vec::len) {
+                        0 => "whole".to_owned(),
+                        lost => format!("whole but for {lost} files that were already lost"),
+                    },
                     m.database.rows(),
                     m.repositories.len(),
                     m.files.len(),
@@ -438,10 +531,10 @@ pub fn list(folder: &Path) -> Result<(), Error> {
                 ),
                 gone => format!("not restorable: {} of its files are gone", gone.len()),
             },
-            None if set.join("db.dump").is_file() => {
+            Ok(None) if set.join("db.dump").is_file() => {
                 "database and repositories only: restore it by hand".to_owned()
             }
-            None => "Desk repositories only: its database is past its 30 days".to_owned(),
+            Ok(None) => "Desk repositories only: its database is past its 30 days".to_owned(),
         };
         println!("{day}\t{holds}");
     }

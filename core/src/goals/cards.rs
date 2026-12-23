@@ -5,9 +5,36 @@ use crate::store::{AgentId, StoreError, Transaction};
 
 const LINKING: &str = "linking";
 const QUESTION: &str = "Which of these accounts are the same person?";
-const BACKUP: &str = "backup:";
-const BACKUP_FIX: &str =
-    "Check that the folder is there and has room, then run `lina-core storage backup` once.";
+
+/// What a notice about the backups says, each kind under its own key.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Backup {
+    /// Backups fail or are overdue.
+    Fails,
+    /// A backup is good, and files the store names were gone before it.
+    Lost,
+}
+
+impl Backup {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Fails => "backup:",
+            Self::Lost => "backup-lost:",
+        }
+    }
+
+    fn fix(self) -> &'static str {
+        match self {
+            Self::Fails => {
+                "Check that the folder is there and has room, then run `lina-core storage backup` once."
+            }
+            Self::Lost => {
+                "Look for them in an earlier backup (`lina-core storage list`) and copy them back. Each backup keeps \
+                 its files for 30 days at most."
+            }
+        }
+    }
+}
 
 pub(crate) async fn keeper(tx: &Transaction<'_>) -> Result<Option<AgentId>, StoreError> {
     Ok(super::person(tx).await?.lina_agent.map(AgentId::new))
@@ -60,27 +87,29 @@ pub(crate) async fn update_identity(
     Ok(())
 }
 
-/// Tells the person that backups fail or are overdue, once for each `outage`: the id of the last good backup, which
-/// changes only when one succeeds. Answers whether it is new.
+/// Tells the person about the backups, once for each `case`, in place of an open notice of that kind about an earlier
+/// one. Answers whether it is new.
 pub(crate) async fn open_backup(
     tx: &Transaction<'_>,
-    outage: i64,
+    kind: Backup,
+    case: &str,
     what: &str,
     why: &str,
 ) -> Result<bool, StoreError> {
-    let key = format!("{BACKUP}{outage}");
+    let key = format!("{}{case}", kind.key());
     let Some(keeper) = keeper(tx).await? else {
         return Ok(false);
     };
     if super::exists(tx, "SELECT FROM goals.todos WHERE once_key = $1", &[&key]).await? {
         return Ok(false);
     }
+    settle_backup(tx, kind).await?;
     let new = NewTodo {
         goal: None,
         task: None,
         what,
         why,
-        recommend: BACKUP_FIX,
+        recommend: kind.fix(),
         material: "",
         once_key: Some(&key),
         options: &[],
@@ -92,9 +121,9 @@ pub(crate) async fn open_backup(
     Ok(super::todo_open(tx, &keeper, new).await?.is_some())
 }
 
-/// Closes the notice once a backup succeeded or backups are off.
-pub(crate) async fn settle_backup(tx: &Transaction<'_>) -> Result<(), StoreError> {
-    for todo in super::todos_raised(tx, BACKUP).await? {
+/// Closes the notice of this kind once its cause is gone.
+pub(crate) async fn settle_backup(tx: &Transaction<'_>, kind: Backup) -> Result<(), StoreError> {
+    for todo in super::todos_raised(tx, kind.key()).await? {
         super::todo_close(tx, todo, None, EndedBy::Core, None).await?;
     }
     Ok(())

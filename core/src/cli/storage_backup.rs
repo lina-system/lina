@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fs::{File, TryLockError};
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -6,7 +7,7 @@ use std::time::SystemTime;
 use std::{env, fs, io};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use lina_core::backup::days;
+use lina_core::backup::{LOST, REPLACED, days};
 use lina_core::forge::{self, ForgeError};
 use lina_core::large_files::Address;
 use lina_core::withdrawals;
@@ -15,7 +16,8 @@ use uuid::Uuid;
 
 use super::storage_check::{Places, inspect};
 use super::storage_set::{
-    self, Earlier, FILES, FORMAT, MANIFEST, Manifest, Repository, copy_home, payload,
+    self, Earlier, FILES, FORMAT, MANIFEST, Manifest, Repository, copy_home, known_repository,
+    payload,
 };
 use super::storage_tool::{absent_is_removed, failed, finish, git, postgres, run_postgres};
 use super::{data_report, storage_rights};
@@ -25,11 +27,13 @@ use crate::{
 };
 
 /// DB dumps, brain bundles and copied files are pruned after 30 days to enforce forgetting regardless of `--keep`.
-const FORGET_DAYS: i64 = 30;
+pub const FORGET_DAYS: i64 = 30;
 /// How often a set is taken again when what the database names moved while it was copied.
 const ATTEMPTS: usize = 3;
 /// The bare clones the bundles are made from. They are gone from a finished set.
 const CLONES: &str = "clones";
+/// Held for a whole run, because two backups into one folder would write the same `<date>.partial`.
+const LOCK: &str = ".backup.lock";
 
 struct Source<'a> {
     config: Config,
@@ -60,12 +64,13 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         large_files,
         region,
     };
-    let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let folder = Path::new(folder);
-    let partial = folder.join(format!("{today}.partial"));
     fs::create_dir_all(folder)?;
+    let _alone = alone(folder)?;
+    let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
+    let partial = folder.join(format!("{today}.partial"));
 
-    match env::var_os("LINA_HOME").filter(|h| !h.is_empty()) {
+    let keeps_withdrawals = match env::var_os("LINA_HOME").filter(|h| !h.is_empty()) {
         Some(home) => source.set(&PathBuf::from(home), folder, &partial).await?,
         None => {
             empty(&partial)?;
@@ -76,13 +81,58 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
                 "lina-core: LINA_HOME is not set: this backup holds the database and the repositories, and no large \
                  files, installation files or uncommitted uploads"
             );
+            false
         }
-    }
+    };
 
-    let day = folder.join(today.to_string());
-    absent_is_removed(fs::remove_dir_all(&day))?;
-    fs::rename(&partial, &day)?;
-    Ok(prune(folder, today, keep)?)
+    to_disk(&partial)?;
+    publish(&partial, &folder.join(today.to_string()))?;
+    prune(folder, today, keep)?;
+    if keeps_withdrawals {
+        // The set does not know what was withdrawn while it was taken.
+        withdrawals::sync(&mut owner_store().await?, folder).await?;
+    }
+    Ok(())
+}
+
+fn alone(folder: &Path) -> io::Result<File> {
+    let lock = File::create(folder.join(LOCK))?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::WouldBlock) => {
+            eprintln!(
+                "lina-core: another backup into {} is running: this one starts after it",
+                folder.display()
+            );
+            lock.lock()?;
+        }
+        Err(TryLockError::Error(error)) => return Err(error),
+    }
+    Ok(lock)
+}
+
+/// A set replaces an older one only once a power loss cannot take its contents.
+fn to_disk(path: &Path) -> io::Result<()> {
+    let found = fs::symlink_metadata(path)?;
+    if found.is_dir() {
+        for entry in fs::read_dir(path)? {
+            to_disk(&entry?.path())?;
+        }
+    } else if found.is_file() {
+        File::open(path)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Gives the finished set its day's name. An earlier set of that day keeps a name [`days`] knows until then, so a stop
+/// between any two steps leaves a set to restore. [`prune`] removes it.
+fn publish(partial: &Path, day: &Path) -> io::Result<()> {
+    if day.exists() {
+        let replaced = day.with_extension(REPLACED);
+        absent_is_removed(fs::remove_dir_all(&replaced))?;
+        fs::rename(day, replaced)?;
+    }
+    fs::rename(partial, day)
 }
 
 fn empty(partial: &Path) -> io::Result<()> {
@@ -93,8 +143,8 @@ fn empty(partial: &Path) -> io::Result<()> {
 impl Source<'_> {
     /// Takes one consistent set: the dump, the counts beside it and the references checked at the end all see one
     /// snapshot, and what they name is copied after it. A running core can still move a file in between, so a set that
-    /// lacks one is taken again.
-    async fn set(&self, home: &Path, folder: &Path, partial: &Path) -> Result<(), Error> {
+    /// lacks one is taken again. Answers whether the folder has the store's withdrawals.
+    async fn set(&self, home: &Path, folder: &Path, partial: &Path) -> Result<bool, Error> {
         if storage_set::copies(home, folder)? {
             return Err(Error::Storage(format!(
                 "{} is in a part of LINA_HOME that the backup copies: choose another folder",
@@ -132,10 +182,12 @@ impl Source<'_> {
             if lost.iter().all(|l| known.contains(&l)) || before.as_ref() == Some(&lost) {
                 for line in &lost {
                     eprintln!("lina-core: the store names it and nothing holds it: {line}");
+                    println!("{LOST}{line}");
                 }
                 absent_is_removed(fs::remove_dir_all(partial.join(CLONES)))?;
                 let json = serde_json::to_vec_pretty(&manifest).map_err(io::Error::other)?;
-                return Ok(fs::write(partial.join(MANIFEST), json)?);
+                fs::write(partial.join(MANIFEST), json)?;
+                return Ok(current);
             }
             before = Some(lost);
         }
@@ -245,7 +297,7 @@ async fn bundle(
     into: &Path,
     required: bool,
 ) -> Result<Option<Repository>, Error> {
-    if repo != forge::INBOX && repo != forge::BRAIN && !lina_core::goals::valid_area(repo) {
+    if !known_repository(repo) {
         return Err(Error::Storage(format!(
             "invalid area repository name: {repo}"
         )));
@@ -300,6 +352,12 @@ async fn bundle(
 }
 
 fn prune(folder: &Path, today: NaiveDate, keep: i64) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let path = entry?.path();
+        if path.extension().is_some_and(|e| e == REPLACED) && path.with_extension("").is_dir() {
+            fs::remove_dir_all(path)?;
+        }
+    }
     for (date, path, partial) in days(folder)? {
         let age = today.signed_duration_since(date).num_days();
         if partial || age > keep {

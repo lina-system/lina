@@ -7,6 +7,7 @@ use lina_core::settings::{self, SettingsWrite};
 use lina_core::store::Store;
 use serde_json::{Map, Value, json};
 
+use super::storage_backup::FORGET_DAYS;
 use crate::{Error, parse_pairs, required};
 
 pub async fn run(args: &[&str]) -> Result<(), Error> {
@@ -53,14 +54,21 @@ async fn show(store: &Store) -> Result<(), Error> {
     match store.shared(settings::backup).await? {
         None => println!("backups are off"),
         Some(plan) => println!(
-            "backups go to {} every {} and are kept for {} days",
+            "backups go to {} every {} and are kept for {} days{}",
             plan.target.display(),
             if plan.every.num_days() == 1 {
                 "day".to_owned()
             } else {
                 format!("{} days", plan.every.num_days())
             },
-            plan.keep_days
+            plan.keep_days,
+            if plan.keep_days > FORGET_DAYS {
+                format!(
+                    ": the last {FORGET_DAYS} can be restored, older ones hold the Desk repositories only"
+                )
+            } else {
+                String::new()
+            }
         ),
     }
     Ok(())
