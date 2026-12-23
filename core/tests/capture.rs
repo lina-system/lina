@@ -388,6 +388,66 @@ fn summary(id: &str, from: i64, until: i64) -> String {
     .to_string()
 }
 
+async fn switch_outside(store: &Store, enabled: bool) {
+    let id = listed(store, outside::INSTANCE).await.source.id;
+    within(store, async |tx| {
+        sources::set_enabled(tx, id, enabled).await
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_on() {
+    let (_db, store, owner) = open("capture_outside_off").await;
+    let (program, calls) = stand_in(
+        "capture_outside_off",
+        &format!("echo '{}'", summary("s1", 21, 22)),
+    );
+    let pass = async |since: i64, now: i64| {
+        outside::import(&store, &program, LIMIT, "core", at(since), at(now))
+            .await
+            .unwrap()
+    };
+    for (since, now) in [(0, 10), (10, 20)] {
+        assert_eq!(pass(since, now).await, Import::Off);
+        let source = listed(&store, outside::INSTANCE).await;
+        assert_eq!(source.state(at(now)), Some((State::Off, None)));
+    }
+    assert!(!calls.exists(), "the program ran while its source was off");
+    assert_eq!(count(&owner, "capture.originals").await, 0);
+
+    switch_outside(&store, true).await;
+    let Import::Read(kept) = pass(20, 30).await else {
+        panic!("the program did not run once the source was on");
+    };
+    assert_eq!(outcomes(&kept), [Outcome::Kept]);
+    pass(30, 130).await;
+    pass(130, 140).await;
+
+    switch_outside(&store, false).await;
+    for (since, now) in [(140, 150), (150, 160)] {
+        assert_eq!(pass(since, now).await, Import::Off);
+    }
+    switch_outside(&store, true).await;
+    pass(160, 170).await;
+    // It asks an hour back, but never for time the source was off.
+    let asked =
+        |from: i64, until: i64| format!("{} {} none", rfc3339(at(from)), rfc3339(at(until)));
+    assert_eq!(
+        fs::read_to_string(&calls)
+            .unwrap()
+            .lines()
+            .collect::<Vec<_>>(),
+        [
+            asked(20, 30),
+            asked(20, 130),
+            asked(70, 140),
+            asked(160, 170)
+        ]
+    );
+}
+
 #[tokio::test]
 async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_reads() {
     let (_db, store, owner) = open("capture_outside").await;
@@ -405,6 +465,8 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
             .unwrap()
     };
     let elsewhere = rows_elsewhere(&owner).await;
+    assert_eq!(pass(19, 20).await, Import::Off);
+    switch_outside(&store, true).await;
     let Import::Read(kept) = pass(20, 21).await else {
         panic!("the summaries were not read");
     };
@@ -457,7 +519,11 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
     assert_eq!(fs::read_to_string(&calls).unwrap(), before);
     let ended = listed(&store, outside::INSTANCE).await;
     assert_eq!(ended.state(at(43)), Some((State::Off, None)));
+    // Switching it on again does not bring it back.
+    switch_outside(&store, true).await;
     assert_eq!(pass(43, 53).await, Import::Cut);
+    assert_eq!(fs::read_to_string(&calls).unwrap(), before);
+    assert!(!listed(&store, outside::INSTANCE).await.source.enabled);
     let off = ended.latest.unwrap();
     assert_eq!(
         (off.from, off.until, off.switch),
@@ -490,6 +556,10 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
             "output_invalid",
         ),
     ];
+    let missing = Path::new("/nonexistent/summaries");
+    let off = outside::import(&store, missing, LIMIT, "core", at(19), at(20)).await;
+    assert_eq!(off.unwrap(), Import::Off);
+    switch_outside(&store, true).await;
     for (n, (name, script, code)) in (0..).zip(cases) {
         let (program, _) = stand_in(name, &script);
         let (since, now) = (at(20 + n), at(21 + n));
@@ -500,7 +570,6 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
         let state = listed(&store, outside::INSTANCE).await.state(now);
         assert_eq!(state, Some((State::Blocked, Some(code.to_owned()))));
     }
-    let missing = Path::new("/nonexistent/summaries");
     let told = outside::import(&store, missing, LIMIT, "core", at(23), at(24))
         .await
         .unwrap();

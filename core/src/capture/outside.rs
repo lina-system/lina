@@ -3,6 +3,9 @@
 //! The operator names a program that wraps the tool's own command (`serve --screen-summaries <program>`). The core runs
 //! `<program> <from> <until>` with two RFC 3339 times, and the program prints one JSON object a line:
 //! `{"id", "from", "until", "text"}`, with an optional `"title"`. The core only reads what it prints.
+//!
+//! The source starts switched off, and only the owner switches it on: a summary names no app, so app and site
+//! exclusions cannot be enforced on it.
 
 use std::path::Path;
 use std::process::Stdio;
@@ -51,7 +54,7 @@ fn registration(device: &str) -> NewSource {
         raw_retention_days: Some(30),
         never_capture: sources::default_rules(),
         stall_after_seconds: 30 * 60,
-        enabled: true,
+        enabled: false,
     }
 }
 
@@ -139,14 +142,12 @@ async fn prepare(
         coverage::record(tx, &source, &off).await?;
         return Ok(Next::Stop(if cut { Import::Cut } else { Import::Off }));
     }
-    let last = sources::list(tx)
-        .await?
-        .into_iter()
-        .find(|listed| listed.source.id == source.id)
-        .and_then(|listed| listed.latest?.last_read_at);
+    let (read, off) = coverage::last_read_and_off(tx, &source).await?;
+    let from = read.unwrap_or(since) - LOOK_BACK;
+    // Time the source was off is never asked for, so switching it on does not bring that time in.
     Ok(Next::Run(
         Box::new(source),
-        last.unwrap_or(since) - LOOK_BACK,
+        off.map_or(from, |off| from.max(off)),
     ))
 }
 

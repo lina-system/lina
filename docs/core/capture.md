@@ -87,7 +87,9 @@ The current state is `not_recorded` once the last report is older than `stall_af
 
 ### Another tool's screen summaries
 
-`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. Every ten minutes the core runs `<program> <from> <until>` with two RFC 3339 times. The program wraps the tool's own command and prints one JSON object a line:
+`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. **It is off by default** (provisional), and the program does not run until the owner switches the source on with `PATCH /capture/sources/{id}`. The reason is a gap: a summary names no app, so app and site exclusions, password managers and banking included, cannot be enforced on it. Masking before storage still applies, but it covers only the [credentials and numbers it recognizes](#one-writer-for-each-kind). No pass switches the source on by itself.
+
+While it is on, every ten minutes the core runs `<program> <from> <until>` with two RFC 3339 times. The program wraps the tool's own command and prints one JSON object a line:
 
 ```json
 {"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
@@ -95,7 +97,7 @@ The current state is `not_recorded` once the last report is older than `stall_af
 
 - `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, a summary the writer refuses, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
 - The program gets `HOME` and `PATH` and no other variable of the core.
-- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the end of the last pass recorded as `off`, so switching the source on does not import what the tool noted while it was off.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`, which is what readers of originals must use.
 - **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. While the source is off, each pass is recorded as `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
@@ -263,6 +265,7 @@ No other domain call to or from `capture` is allowed.
 
 ## Undecided
 
+- **Whether the import of another tool's screen summaries may be on by default** ([#1966](https://github.com/lina-system/lina/issues/1966)). It is off, because app and site exclusions cannot be enforced on a summary that names no app.
 - **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
 - **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then.
 - **Whether text and links the owner imports on purpose expire after 30 days.** The table above keeps them until the owner deletes them, as a provisional default. Retention is one value per source, so a different answer changes that value.

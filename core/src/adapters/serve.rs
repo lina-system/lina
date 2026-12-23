@@ -110,7 +110,8 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// How long an address of a run's preview answers (docs/core/preview.md).
     pub preview_life: Duration,
-    /// The program that prints another tool's screen summaries (crate::capture::outside). Unset imports none.
+    /// The program that prints another tool's screen summaries (crate::capture::outside). It runs only while the owner
+    /// has its source switched on. Unset adds no source.
     pub screen_summaries: Option<PathBuf>,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,

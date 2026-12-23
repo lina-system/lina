@@ -292,6 +292,22 @@ pub async fn record(
     }
 }
 
+/// When the source last read well, and the end of the last interval it was switched off for.
+pub(super) async fn last_read_and_off(
+    tx: &Transaction<'_>,
+    source: &Source,
+) -> Result<(Option<DateTime<Utc>>, Option<DateTime<Utc>>), CaptureError> {
+    let row = tx
+        .query_one(
+            "SELECT max(last_read_at), max(until_at) FILTER (WHERE switch = 'off')
+             FROM capture.coverage WHERE source_id = $1",
+            &[&source.id],
+        )
+        .await?;
+    let at = |n: usize| row.get::<_, Option<SystemTime>>(n).map(Into::into);
+    Ok((at(0), at(1)))
+}
+
 /// The intervals that touch `[from, until)`, in the order they were recorded.
 pub async fn read(
     tx: &Transaction<'_>,
