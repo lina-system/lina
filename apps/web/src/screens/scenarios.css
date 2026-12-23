@@ -30,7 +30,7 @@
 .scenario-detail h3 { margin: var(--heading-before) 0 var(--heading-after); font-size: var(--t-body); line-height: var(--lh-body); }
 .scenario-example { white-space: pre-wrap; padding-block: var(--inset); }
 .scenario-agent { display: flex; align-items: center; gap: var(--gap); padding-block: var(--gap); }
-.scenario-agent > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
+.scenario-detail .scenario-agent > .mark { width: 36px; height: 36px; font-size: var(--t-body); }
 .scenario-start { margin-top: 20px; border-radius: var(--r-ctl); color: var(--label-2); background: var(--fill); }
 @media (min-width: 900px) {
   /* One 520 px column, and the page title on its edge. The list pane already gives the first part of the top gap. */
