@@ -981,7 +981,7 @@ const drivers = {
         return { index, offset: items[index].getBoundingClientRect().top - top, scroll: Math.round(scroller.scrollTop) };
       }, !wide);
     const waitFor = (fn, arg) => page.waitForFunction(fn, arg, { timeout: 5_000 });
-    await step("agent settings keep refused edits, save the six fields and return focus to the same draft", async () => {
+    await step("agent settings keep refused edits, save the five fields and return focus to the same draft", async () => {
       await openChat();
       const field = page.getByRole("textbox", { name: "메시지", exact: true });
       await field.fill("Draft");
@@ -992,7 +992,7 @@ const drivers = {
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
       };
       await settings();
-      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
+      const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "생각 깊이": "low", 시간대: "Asia/Seoul" };
       // A select's label also holds the words of its options, so it is found by its role and name.
       const input = (label) => label === "생각 깊이" ? side().getByRole("combobox", { name: label, exact: true }) : side().getByLabel(label, { exact: true });
       for (const [label, value] of Object.entries(edits)) {
@@ -1326,7 +1326,7 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("open the notice switch and inspect model choices and usage", async () => {
+    await step("open the notice switch and inspect usage, connections and the gateway", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
       // A wide window changes the page from the menu beside it. A phone goes Back to the index first.
       const wide = page.viewportSize().width > 900, back = header.getByRole("button", { name: "설정", exact: true });
@@ -1337,14 +1337,21 @@ const drivers = {
       };
       await section("alerts");
       await page.getByTestId("push-switch").waitFor();
-      await section("models");
-      await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
-      check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
       await section("usage");
       await page.getByTestId("usage-total").waitFor();
       await section("connections");
       await page.getByTestId("settings-connections").waitFor();
-      return "notice switch, model choices, totals and connections visible";
+      await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
+      return "notice switch, totals, connections and the gateway visible";
+    });
+    await step("open Settings from the removed models page's address and find nothing under its name", async () => {
+      await openApp(page, "#/settings/models");
+      await page.getByTestId("screen-settings").waitFor();
+      check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
+      check(!await page.locator("[data-testid=index-models], [data-testid=menu-models]").count(), "the models page is still listed");
+      await page.getByTestId("settings-search").fill("용도별 모델");
+      await page.getByTestId("settings-none").waitFor();
+      return "#/settings, no result";
     });
     await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
       await openApp(page, "#/settings");
@@ -2170,7 +2177,7 @@ const drivers = {
       const seen = [];
       for (const colorScheme of ["light", "dark"]) {
         await page.emulateMedia({ colorScheme });
-        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-models"]]) {
+        for (const [hash, drawn] of [["#/talk", "talk-preview"], ["#/todos", "todo-row"], ["#/settings", "index-usage"]]) {
           await openApp(page, hash);
           await page.getByTestId(drawn).first().waitFor();
           // The current row's fill fades in (--motion): read the colours it settles on. The running mark's loop never ends.
