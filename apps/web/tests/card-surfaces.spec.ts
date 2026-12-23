@@ -79,7 +79,11 @@ test("Desk only accents filters with applied values", async ({ page }) => {
   await expect(toggle).toHaveCSS("background-color", neutral);
   await toggle.click();
   await expect(toggle).toHaveCSS("color", ink);
-  await page.locator(".desk-filter select").first().selectOption({ index: 1 });
+  if (phone) await page.locator(".desk-filter select").first().selectOption({ index: 1 });
+  else {
+    await page.locator(".desk-filter").getByRole("combobox").first().click();
+    await page.locator(".desk-filter").getByRole("option").nth(1).click();
+  }
   await expect(toggle).not.toHaveCSS("color", ink);
   await toggle.click();
   await expect(toggle).toContainText(phone ? "(1)" : "1");

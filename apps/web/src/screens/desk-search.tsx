@@ -18,6 +18,8 @@ type Search =
   | { readonly kind: "failed" };
 
 const IDLE: Search = { kind: "idle" };
+/** The keys that open the search over everything (SearchLayer), shown in the empty field. */
+const KEYS = /Mac|iP/.test(navigator.platform) ? "⌘K" : "Ctrl K";
 
 /** `folded` puts the field away until it is asked for; one that holds text or a result stays. */
 export function DeskSearch({ children, folded = false, focused = false }: { children?: ComponentChildren; folded?: boolean; focused?: boolean }) {
@@ -52,6 +54,7 @@ export function DeskSearch({ children, folded = false, focused = false }: { chil
     <section class="desk-search" data-testid="desk-search" data-search>
       <form class="desk-search-form" role="search" hidden={folded && !text && search.kind === "idle"} onSubmit={(event) => void submit(event)}>
         <KoreanInput label={FILE_WORDS.search} value={text} onValue={edit} onEscape={clear} autoFocus={focused} inline />
+        {wide && !focused && !text && <span class="desk-search-keys" aria-hidden="true"><kbd>{KEYS}</kbd></span>}
         <button type="submit" class={wide ? "desk-search-go" : "settings-save"} aria-label={wide ? W.search : undefined} disabled={!text.trim()}>{wide ? <SearchIcon /> : W.search}</button>
         {text || search.kind !== "idle" ? <button type="button" class="text-button is-plain" onClick={clear}>{W.cancel}</button> : null}
         {children}

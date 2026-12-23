@@ -30,7 +30,7 @@ test("recent files open the same tree entry without preloading other files", asy
   const recent = await app.findByRole("region", { name: "최근 파일" });
   const first = within(recent).getAllByRole("button")[0];
   expect(first.textContent).toContain("take-1.txt");
-  expect(first.textContent).toContain("1.2\u00a0KB");
+  expect(first.textContent).toContain("1.2KB");
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(first);
   const file = await app.findByRole("link", { name: "take-1.txt" });
@@ -63,13 +63,47 @@ test("a filter in a window lists the matching files under the folder each stands
   const app = await openApp("#/desk");
   const desk = within(await app.findByTestId("screen-desk"));
   fireEvent.click(desk.getByRole("button", { name: "필터" }));
-  fireEvent.change(desk.getByRole("combobox", { name: "종류" }), { target: { value: "TXT" } });
+  const choose = (label: string, option: string) => {
+    fireEvent.click(desk.getByRole("combobox", { name: label }));
+    fireEvent.click(desk.getByRole("option", { name: option }));
+  };
+  choose("종류", "TXT");
   expect(within(desk.getByRole("heading", { name: "studio/notes/mix · TXT 1개" }).closest("section")!).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(["#/desk/studio/notes/mix/take-1.txt"]);
   expect(desk.queryByRole("button", { name: "studio" })).toBeNull();
-  fireEvent.change(desk.getByRole("combobox", { name: "수정자" }), { target: { value: "Owner" } });
+  choose("수정자", "Owner");
   expect(desk.getByText("결과 없음")).toBeTruthy();
-  fireEvent.click(desk.getByRole("button", { name: "필터 해제" }));
+  fireEvent.click(desk.getByRole("button", { name: "필터 지우기" }));
   expect(desk.getByRole("button", { name: "studio" })).toBeTruthy();
+});
+
+test("a window's filter menu is worked by keys alone, and Escape closes the menu but not the open file", async () => {
+  const app = await openApp("#/desk/studio/notes/mix/take-1.txt");
+  fireEvent.click(await app.findByRole("button", { name: "필터" }));
+  const type = app.getByRole("combobox", { name: "종류" });
+  type.focus();
+  const press = (key: string) => fireEvent.keyDown(type, { key });
+  const active = () => document.getElementById(type.getAttribute("aria-activedescendant") ?? "")?.textContent;
+  press("ArrowDown");
+  expect([type.getAttribute("aria-expanded"), active()]).toEqual(["true", "전체"]);
+  press("End");
+  const last = active();
+  press("ArrowDown");
+  expect(active()).toBe(last);
+  press("t");
+  expect(active()).toBe("TXT");
+  press("Escape");
+  expect(app.queryByRole("listbox")).toBeNull();
+  expect(type.textContent).toBe("전체");
+  expect(app.getByTestId("screen-file")).toBeTruthy();
+  press("p");
+  press("Enter");
+  expect(type.textContent).toBe("PDF");
+  expect(document.activeElement).toBe(type);
+  press("Enter");
+  expect(app.getByRole("option", { name: "PDF" }).getAttribute("aria-selected")).toBe("true");
+  press("Home");
+  press("Tab");
+  expect(type.textContent).toBe("전체");
 });
 
 test("an open folder shows the way to it, and a step of that way leads back", async () => {

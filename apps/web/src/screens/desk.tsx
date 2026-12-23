@@ -2,7 +2,7 @@ import { createContext, type ComponentChildren } from "preact";
 import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { DeskRepo, DeskTree } from "../../../client/src/api/client";
-import { areaKey, DESK_WORD, deskAncestors, deskNodes, deskPlace, folderKey, holdsLabel, kindLabel, previewOf, repoKey, sizeLabel, type DeskNode, type DeskSort } from "../../../client/src/model/desk";
+import { areaKey, DESK_WORD, deskAncestors, deskNodes, deskPlace, folderKey, holdsLabel, kindLabel, previewOf, repoKey, sizeLabel, type DeskNode, type DeskSort, type Preview } from "../../../client/src/model/desk";
 import { readJson, writeJson } from "../../../client/src/data/storage";
 import { href, isFrame, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../../../client/src/time";
@@ -11,6 +11,8 @@ import { ChevronIcon, FileIcon, FolderIcon, FunnelIcon, SearchIcon } from "../ui
 import { AgentMark, PersonMark, useApp } from "../ui/parts";
 import { useViews, ViewRows } from "../views/view-route";
 import { FILE_VERSION_WORD, FILE_WORDS, SEP, THREAD_WORD, VIEW_WORD, W } from "../../../client/src/words";
+import { DeskSelect } from "./desk-filter";
+import { ClosedFolderIcon, DownIcon, FileTextIcon, OpenFolderIcon, SortIcon, StarIcon, UpIcon, UploadIcon } from "./desk-icons";
 import { DeskSearch } from "./desk-search";
 import "./desk.css";
 
@@ -19,7 +21,7 @@ const pinsKey = "lina-app:desk-pins";
 type Step = { readonly key?: string; readonly name: string };
 type Toggle = (key: string, trail: readonly Step[]) => void;
 /** `tree` draws rows as the column beside an open file does: a name alone. `at` is the folder the trail ends on. */
-const List = createContext<{ pins: readonly string[]; toggle(key: string): void; tree: boolean; at?: string }>({ pins: [], toggle() {}, tree: false });
+const List = createContext<{ pins: readonly string[]; toggle(key: string): void; wide: boolean; tree: boolean; at?: string }>({ pins: [], toggle() {}, wide: false, tree: false });
 
 function RecentFiles({ tree, pinned = false }: { tree: DeskTree; pinned?: boolean }) {
   const { pins } = useContext(List), { wide } = useApp();
@@ -34,18 +36,28 @@ function RecentFiles({ tree, pinned = false }: { tree: DeskTree; pinned?: boolea
     <div class="desk-cards">{recent.map(({ repo, entry: { path, changed_at, size } }) => {
       const cut = path.lastIndexOf("/"), name = path.slice(cut + 1), open = () => navigate({ name: "file", repo, path }, { pick: "desk" });
       const bytes = size == null ? null : sizeLabel(size).replace(" ", "\u00a0");
-      if (wide) return <FileCard key={folderKey(repo, path)} name={name} line={[bytes, deskPlace(tree, repo, path).join("/"), dateClock(changed_at)].filter(Boolean).join(SEP)} onOpen={open} />;
+      if (wide) return <FileCard key={folderKey(repo, path)} name={name} line={[bytes?.replace("\u00a0", ""), deskPlace(tree, repo, path).join("/"), dateClock(changed_at)].filter(Boolean).join(SEP)} onOpen={open} />;
       const item = { title: name, source: cut < 0 ? repo : `${repo}/${path.slice(0, cut)}`, firstLine: [dateClock(changed_at), bytes].filter(Boolean).join(SEP) };
       return <ReferenceCard key={folderKey(repo, path)} item={item} onOpen={open} />;
     })}</div>
   </section>;
 }
 
+/** The page a card shows: its kind's shapes, never the file's own text. */
+function Art({ kind }: { kind: Preview | null }) {
+  return <svg width="200" height="140" viewBox="0 0 200 140" focusable="false">
+    <rect class="paper" width="200" height="150" rx="6" />
+    {kind === "sheet" ? [0, 1, 2, 3, 4, 5].flatMap((row) => [0, 1, 2, 3].map((col) => <rect key={`${row}-${col}`} class={row ? undefined : "ink"} x={12 + col * 46} y={14 + row * 20} width="40" height="14" rx="2" />))
+      : kind === "image" || kind === "video" ? <><path class="ink" d="M14 126 70 64l38 38 28-26 50 50Z" /><circle class="ink" cx="150" cy="38" r="14" /></>
+      : <><rect class="ink" x="16" y="18" width="110" height="10" rx="3" />{[168, 120, 168, 168, 120].map((width, i) => <rect key={i} x="16" y={36 + i * 18} width={width} height="7" rx="3" />)}</>}
+  </svg>;
+}
+
 /** The picture shows the kind of file, which its mark names, so the title leaves the extension to it. */
 function FileCard({ name, line, onOpen }: { name: string; line: string; onOpen: () => void }) {
-  const kind = kindLabel(name), stem = kind ? name.slice(0, -kind.length - 1) : name;
+  const kind = kindLabel(name), stem = kind ? name.slice(0, -kind.length - 1) : name, preview = kind === "CSV" ? "sheet" : previewOf(name);
   return <button type="button" class="desk-card" onClick={onOpen}>
-    <span class="desk-art" data-kind={previewOf(name) ?? undefined} aria-hidden="true">{kind && <b>{kind}</b>}<i /></span>
+    <span class="desk-art" data-kind={preview ?? undefined} aria-hidden="true">{kind && <b>{kind}</b>}<Art kind={preview} /></span>
     <strong>{stem}{kind && <span class="visually-hidden">{name.slice(stem.length)}</span>}</strong>{" "}
     <small>{line}</small>
   </button>;
@@ -64,7 +76,7 @@ function Upload({ repo }: { repo: string }) {
     setBusy(false);
   };
   return <>
-    <label class="desk-upload" aria-busy={busy}>{DESK_WORD.upload}<input type="file" disabled={busy} onChange={(event) => {
+    <label class="desk-upload" aria-busy={busy}><UploadIcon />{DESK_WORD.upload}<input type="file" disabled={busy} onChange={(event) => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = "";
       if (file) void send(file);
@@ -155,10 +167,13 @@ export function DeskScreen() {
     else if (at >= 0) setTrail(trail.slice(0, at));
   };
   const files = [tree.inbox, ...tree.areas.flatMap(area => area.repos)].flatMap(repo => repo.entries.filter(entry => entry.kind === "file"));
-  const select = (label: string, values: (string | null | undefined)[], value: string, change: (next: string) => void) =>
-    <label>{label} <select value={value} data-active={value ? "" : undefined} onChange={e => change(e.currentTarget.value)}><option value="">{THREAD_WORD.all}</option>
-      {[...new Set(values)].sort().map(name => name && <option key={name} value={name}>{name}</option>)}
+  const select = (label: string, values: (string | null | undefined)[], value: string, change: (next: string) => void) => {
+    const names = [...new Set(values)].filter((name) => name != null && name !== "").sort() as string[];
+    if (wide) return <DeskSelect label={label} value={value} options={names} onChange={change} />;
+    return <label>{label} <select value={value} onChange={e => change(e.currentTarget.value)}><option value="">{THREAD_WORD.all}</option>
+      {names.map(name => <option key={name} value={name}>{name}</option>)}
     </select></label>;
+  };
   const list = (repo: DeskRepo): Held => {
     const nodes = deskNodes(repo, sort);
     return { repo: repo.repo, nodes: filterCount ? filterNodes(nodes, type, author) : nodes };
@@ -187,13 +202,13 @@ export function DeskScreen() {
   const filterRow = filters && <div class="desk-filter">
     {select(FILE_WORDS.columns.type, files.map(entry => kindLabel(entry.path)), type, setType)}
     {select(FILE_WORDS.columns.author, files.map(entry => entry.changed_by?.name), author, setAuthor)}
-    {wide && filterCount > 0 && <button type="button" class="text-button" onClick={() => { setType(""); setAuthor(""); }}>{THREAD_WORD.clear}</button>}
+    {wide && filterCount > 0 && <button type="button" class="text-button" onClick={() => { setType(""); setAuthor(""); }}>{DESK_WORD.clear}</button>}
   </div>;
   const group = (title: string, rows: ComponentChildren, some: boolean) =>
     <section class="list-section"><h2 class="section-head"><span>{title}</span></h2>{some ? <ul class="rows desk-tree">{rows}</ul> : <p class="empty">{W.empty}</p>}</section>;
   const places = wide && filterCount ? [...placesOf(inbox, W.deskInbox), ...areas.flatMap((a) => a.repos.flatMap((r) => placesOf(r, r.repo)))] : null;
   return (
-    <List.Provider value={{ pins, toggle: pin, tree: beside, at: inside ? trail[trail.length - 1].key : undefined }}><div class="list desk" ref={root} data-testid="screen-desk">
+    <List.Provider value={{ pins, toggle: pin, wide, tree: beside, at: inside ? trail[trail.length - 1].key : undefined }}><div class="list desk" ref={root} data-testid="screen-desk">
       <DeskSearch folded={beside && !finding} focused={beside && finding}>
         {!beside && filterButton(<>{W.filterFiles}{filterCount ? wide ? <> <span class="desk-filter-count">{filterCount}</span></> : ` (${filterCount})` : null}{wide && <ChevronIcon />}</>, "settings-save")}
         {wide && !beside && <Upload repo={tree.inbox.repo} />}
@@ -212,13 +227,13 @@ export function DeskScreen() {
           </ul>
         </section>
       </> : <>
-        {inside ? <nav class="desk-trail" aria-label={FILE_WORDS.columns.name}><FolderIcon /><button type="button" onClick={() => setTrail([])}>{W.desk}</button>{trail.map((step, i) => <span key={step.key ?? step.name}><ChevronIcon />
+        {inside ? <nav class="desk-trail" aria-label={FILE_WORDS.columns.name}><OpenFolderIcon /><button type="button" onClick={() => setTrail([])}>{W.desk}</button>{trail.map((step, i) => <span key={step.key ?? step.name}><ChevronIcon />
           {i === trail.length - 1 ? <b aria-current="location">{step.name}</b> : step.key ? <button type="button" onClick={() => setTrail(trail.slice(0, i + 1))}>{step.name}</button> : step.name}</span>)}</nav>
           : <><RecentFiles tree={tree} pinned /><RecentFiles tree={tree} /></>}
         <div class="desk-scroll"><div class="desk-table">
           <div class="desk-columns">{columns.map((column) => (
             <button key={column} type="button" aria-pressed={column === sort.column} onClick={() => setSort({ column, direction: column === sort.column && sort.direction === 1 ? -1 : 1 })}>
-              {FILE_WORDS.columns[column]}{column === sort.column ? (sort.direction === 1 ? " ↑" : " ↓") : wide && <span aria-hidden="true">↕</span>}
+              {FILE_WORDS.columns[column]}{wide ? column !== sort.column ? <SortIcon /> : sort.direction === 1 ? <UpIcon /> : <DownIcon /> : column === sort.column && (sort.direction === 1 ? " ↑" : " ↓")}
             </button>
           ))}</div>
           {places ? (places.length ? places.map(({ place, repo, files: found }) => <div key={`${repo}/${place}`}>{group([place, type ? DESK_WORD.kinds(type, found.length) : DESK_WORD.files(found.length)].join(SEP), <Nodes repo={repo} nodes={found} depth={0} open={open} toggle={toggle} />, true)}</div>) : <p class="empty" role="status">{W.searchNone}</p>) : <>
@@ -236,15 +251,16 @@ export function Nodes({ repo, nodes, depth, open, toggle, trail = [] }: { repo: 
   return <>{nodes.map((node) => {
     const key = folderKey(repo, node.path);
     if (node.kind === "file") return <File key={key} repo={repo} node={node} depth={depth} />;
-    const steps = [...trail, { key, name: node.name }];
-    return <Folder key={key} id={key} name={node.name} depth={depth} open={open.has(key)} note={holdsLabel(node.children)} empty={node.children.length === 0} onToggle={() => toggle(key, steps)}><Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} trail={steps} /></Folder>;
+    // A goal's folder stands under the goal's title, so its row also gives the name it has on disk.
+    const steps = [...trail, { key, name: node.name }], own = node.path.slice(node.path.lastIndexOf("/") + 1);
+    return <Folder key={key} id={key} name={node.name} depth={depth} open={open.has(key)} note={[own !== node.name && own, holdsLabel(node.children)].filter(Boolean).join(SEP)} empty={node.children.length === 0} onToggle={() => toggle(key, steps)}><Nodes repo={repo} nodes={node.children} depth={depth + 1} open={open} toggle={toggle} trail={steps} /></Folder>;
   })}</>;
 }
 
 function Folder({ id, name, depth, open, note, empty, onToggle, children }: { id: string; name: string; depth: number; open: boolean; note?: string; empty?: boolean; onToggle: () => void; children: ComponentChildren }) {
-  const { tree, at } = useContext(List);
+  const { wide, tree, at } = useContext(List), Mark = !wide ? FolderIcon : open ? OpenFolderIcon : ClosedFolderIcon;
   return <li><button type="button" class="desk-row" style={{ "--depth": depth }} aria-label={name} aria-description={tree ? undefined : note} aria-expanded={open} aria-current={at === id ? "true" : undefined} onClick={onToggle}>
-    {tree && <ChevronIcon />}<span class="desk-name"><FolderIcon /><span>{name}</span></span>{!tree && note && <span class="desk-holds">{note}</span>}
+    {tree && <ChevronIcon />}<span class="desk-name"><Mark /><span>{name}</span></span>{!tree && note && <span class="desk-holds">{note}</span>}
   </button>{open ? <ul>{empty ? <li><p class="empty">{W.empty}</p></li> : children}</ul> : null}</li>;
 }
 
@@ -256,11 +272,11 @@ export function Author({ by }: { by: NonNullable<Extract<DeskNode, { kind: "file
 function File({ repo, node, depth }: { repo: string; node: Extract<DeskNode, { kind: "file" }>; depth: number }) {
   const { selected } = useApp(), to = href({ name: "file", repo, path: node.path });
   const { changed_at, changed_by, size } = node.entry;
-  const { pins, toggle, tree } = useContext(List), key = folderKey(repo, node.path), pinned = pins.includes(key);
+  const { pins, toggle, wide, tree } = useContext(List), key = folderKey(repo, node.path), pinned = pins.includes(key);
   const link = { href: to, style: { "--depth": depth }, "aria-label": node.name, "aria-current": selected === to ? "page" as const : undefined, onClick: (e: MouseEvent) => linkClick(e, "desk") };
-  if (tree) return <li><a {...link} class="desk-row"><span class="desk-name"><FileIcon /><span>{node.name}</span></span></a></li>;
-  return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{pinned ? "★" : "☆"}</button><a {...link} class="desk-row desk-entry">
-    <span class="desk-name"><FileIcon /><span>{node.name}</span></span>
+  if (tree) return <li><a {...link} class="desk-row"><span class="desk-name"><FileTextIcon /><span>{node.name}</span></span></a></li>;
+  return <li class="desk-file-row"><button type="button" class="desk-pin" aria-label={`${node.name} ${W.pinned}`} aria-pressed={pinned} onClick={() => toggle(key)}>{wide ? <StarIcon /> : pinned ? "★" : "☆"}</button><a {...link} class="desk-row desk-entry">
+    <span class="desk-name">{wide ? <FileTextIcon /> : <FileIcon />}<span>{node.name}</span></span>
     <span>{changed_by ? <Author by={changed_by} /> : null}</span>
     <time dateTime={new Date(changed_at * 1000).toISOString()}>{dateClock(changed_at)}</time>
     <span>{size != null && sizeLabel(size)}</span>

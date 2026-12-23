@@ -4,7 +4,8 @@ import { SEP, W } from "../words";
 export const DESK_WORD = {
   upload: "파일 올리기", exists: "같은 이름의 파일 있음", empty: "비어 있음", code: "코드",
   folders: (n: number) => `폴더 ${n}개`, files: (n: number) => `파일 ${n}개`, kinds: (kind: string, n: number) => `${kind} ${n}개`,
-  current: "현재", comparing: "비교 중", editing: "편집 중",
+  current: "현재 판", comparing: "비교 중", editing: "편집 중", history: "판 기록", restore: "복원", before: "변경 전", after: "변경 후",
+  clear: "필터 지우기", get: "내려받기", openOut: "새 창에서 열기", changedAt: (at: string) => `${at} 수정`,
 } as const;
 
 export type DeskNode = { readonly name: string; readonly path: string; readonly children: readonly DeskNode[] } & (
@@ -49,9 +50,12 @@ export function holdsLabel(nodes: readonly Pick<DeskNode, "kind">[]): string {
   return [folders && DESK_WORD.folders(folders), files && DESK_WORD.files(files)].filter(Boolean).join(SEP) || DESK_WORD.empty;
 }
 
+export const deskEntries = (tree: DeskTree | undefined, repo: string) =>
+  [tree?.inbox, ...(tree?.areas ?? []).flatMap((area) => area.repos)].find((held) => held?.repo === repo)?.entries;
+
 /** The folders above a file by the names the Desk shows: the inbox by its word and a goal's folder by its title. */
 export function deskPlace(tree: DeskTree | undefined, repo: string, path: string): string[] {
-  const entries = [tree?.inbox, ...(tree?.areas ?? []).flatMap((area) => area.repos)].find((held) => held?.repo === repo)?.entries;
+  const entries = deskEntries(tree, repo);
   const folders = path.split("/").slice(0, -1);
   return [tree?.inbox.repo === repo ? W.deskInbox : repo, ...folders.map((name, i) => {
     const at = folders.slice(0, i + 1).join("/");

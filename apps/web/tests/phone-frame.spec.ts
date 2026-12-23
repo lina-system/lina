@@ -487,7 +487,8 @@ for (const width of [390, 768, 1024, 1440]) {
       await gotoSynthetic(page, `#/${path}`, "&chats=demo&todos=prepared");
       await page.evaluate(() => document.fonts.ready);
     }
-    async function gap(from: string, to: string, role: keyof typeof roles) {
+    /** `role` is a shared gap by name, or the pixels a screen of its own rhythm keeps. */
+    async function gap(from: string, to: string, role: keyof typeof roles | number) {
       const { distance, token } = await page.evaluate(({ from, to, role }) => {
         function edge(selector: string) {
           const text = selector.startsWith("@");
@@ -500,10 +501,10 @@ for (const width of [390, 768, 1024, 1440]) {
         }
         return {
           distance: edge(to).top - edge(from).bottom,
-          token: parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--${role}`)),
+          token: typeof role === "number" ? role : parseFloat(getComputedStyle(document.documentElement).getPropertyValue(`--${role}`)),
         };
       }, { from, to, role });
-      expect(token).toBe(roles[role]);
+      if (typeof role === "string") expect(token).toBe(roles[role]);
       expect.soft(Math.abs(distance - token), `${width} ${from} → ${to}: ${distance}px, --${role}`).toBeLessThanOrEqual(1);
     }
     await open("");
@@ -518,17 +519,31 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(".todo-section .rows", "@.todo-section + .todo-section h3", "heading-before");
     await open("desk");
     await expect(page.getByTestId("desk-views")).toBeVisible();
-    await gap(head, ".desk-search input", "control-gap");
-    await gap(".desk-search input", "@.desk-recent h2", "heading-before");
-    await gap("@.desk-recent h2", ".desk-cards > *", "heading-after");
-    await gap(".desk-cards > *", ".desk-columns", "heading-before");
-    await gap(".desk-scroll", "@[data-testid=desk-views] h2 span", "heading-before");
-    await gap("@[data-testid=desk-views] h2 span", ".view-list", "heading-after");
-    await gap(".desk-columns", "@.desk-table h2 span", "heading-before");
-    await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
-    await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
+    if (phone) {
+      await gap(head, ".desk-search input", "control-gap");
+      await gap(".desk-search input", "@.desk-recent h2", "heading-before");
+      await gap("@.desk-recent h2", ".desk-cards > *", "heading-after");
+      await gap(".desk-cards > *", ".desk-columns", "heading-before");
+      await gap(".desk-scroll", "@[data-testid=desk-views] h2 span", "heading-before");
+      await gap("@[data-testid=desk-views] h2 span", ".view-list", "heading-after");
+      await gap(".desk-columns", "@.desk-table h2 span", "heading-before");
+      await gap("@.desk-table h2 span", ".desk-tree .desk-row", "heading-after");
+      await gap(".desk-tree", "@.desk-table .list-section + .list-section h2 span", "heading-before");
+    } else {
+      // A window's Desk is drawn with its own rhythm: 14 px between blocks, and group names in 34 px rows of the table.
+      await gap(head, ".desk-search input", 16);
+      await gap(".desk-search input", ".desk-recent h2", 14);
+      await gap(".desk-recent h2", ".desk-cards > *", 4);
+      await gap(".desk-cards > *", ".desk-columns", 14);
+      await gap(".desk-columns", ".desk-table h2", 0);
+      await gap(".desk-table h2", ".desk-tree .desk-row", 0);
+      await gap(".desk-tree", ".desk-table .list-section + .list-section h2", 0);
+      await gap(".desk-scroll", "[data-testid=desk-views] h2", 0);
+      await gap("[data-testid=desk-views] h2", ".view-list", 0);
+      for (const label of await page.locator(".desk-table h2, [data-testid=desk-views] h2").all()) expect.soft((await label.boundingBox())!.height).toBeCloseTo(34, 0);
+    }
     await open("desk/inbox/quote.pdf");
-    await gap(head, phone ? "@.file-path" : ".desk-files", "control-gap");
+    await gap(head, phone ? "@.file-path" : ".desk-files", phone ? "control-gap" : 15);
     await serveCore(page);
     for (const view of ["articles", "timeline"]) {
       await page.goto(`/app/#/feed?view=${view}`);

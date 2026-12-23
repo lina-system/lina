@@ -1295,7 +1295,8 @@ const drivers = {
       await way.getByRole("button", { name: "데스크", exact: true }).click();
       await way.waitFor({ state: "detached" });
       await tree.getByRole("button", { name: "필터", exact: true }).click();
-      await tree.getByRole("combobox", { name: "종류" }).selectOption("TXT");
+      await tree.getByRole("combobox", { name: "종류" }).click();
+      await tree.getByRole("option", { name: "TXT", exact: true }).click();
       const place = tree.getByRole("heading", { name: "studio/notes/mix · TXT 1개", exact: true });
       await place.waitFor();
       return text(place);
@@ -1309,7 +1310,7 @@ const drivers = {
       await versions.first().click();
       const sum = await text(file.getByTestId("version-diff-sum"));
       check(sum === "v1 → v3 · 추가 2줄 · 삭제 2줄", "the compare reads " + sum);
-      check((await file.getByRole("button", { name: "v1 복원", exact: true }).count()) === 1, "the earlier version has no restore");
+      check((await file.getByRole("region", { name: "파일 버전" }).getByRole("button", { name: "v1 복원", exact: true }).count()) === 1, "the earlier version has no restore");
       await file.getByRole("button", { name: "비교 닫기", exact: true }).click();
       await file.getByTestId("version-diff").waitFor({ state: "detached" });
       return names.join(" ") + "; " + sum;

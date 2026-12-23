@@ -305,12 +305,12 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
+test("Desk opens with its title, search, recent cards and sortable columns before tools", async ({ page }) => {
   const phone = page.viewportSize()!.width < 900;
   await gotoSynthetic(page, "#/desk");
   const title = page.getByTestId("screen-title");
   await expect(title).toHaveText("데스크");
-  await expect(title).toHaveCSS("font-size", "23px");
+  await expect(title).toHaveCSS("font-size", phone ? "23px" : "17px");
   await expect(page.locator(".desk-search input")).toBeVisible();
   await expect(page.locator(`.desk-search + .desk-recent ${phone ? ".canon-ref" : ".desk-card"}`).first()).toBeVisible();
   const columns = page.locator(".desk-recent + .desk-scroll .desk-columns");
@@ -318,16 +318,25 @@ test("Desk opens with a large title, search, recent cards and sortable columns b
   await expect(columns).toHaveCSS("border-top-width", "1px");
   await expect(page.locator(".desk-scroll + [data-testid=desk-views] .view-list")).toBeVisible();
   await expect(page.locator(".desk .underline-tabs, .desk .group-card")).toHaveCount(0);
-  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter select");
+  const toggle = page.locator(".desk-filter-toggle"), selects = page.locator(".desk-filter").getByRole("combobox");
   await toggle.press("Enter");
   await expect(toggle).toHaveAttribute("aria-expanded", "true");
   await expect(selects).toHaveCount(2);
-  const [value] = await selects.first().selectOption({ index: 1 });
+  if (phone) await selects.first().selectOption({ index: 1 });
+  else {
+    await selects.first().press("Enter");
+    await selects.first().press("ArrowDown");
+    await selects.first().press("Enter");
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+  }
+  const chosen = () => selects.first().evaluate(el => el instanceof HTMLSelectElement ? el.value : el.textContent);
+  const value = await chosen();
+  expect(value).not.toBe(phone ? "" : "전체");
   await toggle.press("Space");
   await expect(selects).toHaveCount(0);
   await expect(toggle).toContainText(phone ? "(1)" : "1");
   await toggle.click();
-  await expect(selects.first()).toHaveValue(value);
+  expect(await chosen()).toBe(value);
 });
 
 test("task grouping uses the Feed switch and keeps keyboard selection", async ({ page }) => {

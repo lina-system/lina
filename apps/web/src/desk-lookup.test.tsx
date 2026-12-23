@@ -99,7 +99,7 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
   const source = Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile });
   const files = vi.spyOn(source, "deskFile"), lookups = vi.spyOn(source, "deskLookup");
   const app = await openApp("#/desk/inbox/G1/changes.md", { source });
-  const click = async (name: string) => fireEvent.click(await app.findByRole("button", { name }));
+  const click = async (name: string) => fireEvent.click((await app.findAllByRole("button", { name }))[0]);
   await app.findByText(original);
   const first = tag();
   await click("편집");
@@ -135,7 +135,8 @@ test.each([["a compare", ["v1", "v1 복원"]], ["the history list", ["v1 복원"
   const files = vi.spyOn(source, "deskFile"), lookups = vi.spyOn(source, "deskLookup");
   const app = await openApp("#/desk/inbox/G1/changes.md", { source });
   const restore = async () => {
-    for (const name of steps) fireEvent.click(await app.findByRole("button", { name }));
+    // While a version is compared, both the compare and its history row offer to restore it; the compare's stands first.
+    for (const name of steps) fireEvent.click((await app.findAllByRole("button", { name }))[0]);
   };
   await app.findByText("Initial verse");
   await restore();
@@ -148,4 +149,22 @@ test.each([["a compare", ["v1", "v1 복원"]], ["the history list", ["v1 복원"
   await app.findByText("Restored verse");
   expect(attempts).toEqual([first, latest]);
   expect(within(app.getByTestId("screen-file")).queryByRole("alert")).toBeNull();
+});
+
+test.each([[3, ["추가 2줄 · 삭제 1줄", "추가 2줄 · 삭제 1줄", undefined]], [11, []]])("a window's history of %i versions counts each step's lines only while that stays a few requests", async (length, counts) => {
+  const asked: string[] = [];
+  const versions = Array.from({ length }, (_, i) => ({ commit: `c${length - i}`, at: 60 * (length - i), author: { kind: "person", name: "Editor" }, message: "Save" }));
+  const http = new HttpSource("web", { fetch: async (url) => {
+    const { pathname, searchParams } = new URL(String(url), location.href);
+    if (pathname.endsWith("/history")) return Response.json({ versions });
+    if (pathname.endsWith("/file")) return new Response("Verse", { headers: { ETag: `"${"a".repeat(40)}"` } });
+    asked.push(`${searchParams.get("from")} ${searchParams.get("to")}`);
+    return Response.json({ diff: "@@ -1,2 +1,3 @@\n-old\n+new\n+more\n" });
+  } });
+  const app = await openApp("#/desk/inbox/G1/changes.md", { source: Object.assign(new SyntheticSource(), { deskVersions: http.deskVersions, deskFile: http.deskFile }) });
+  const history = (await app.findByRole("heading", { name: new RegExp(`^판 기록\\s*${length}$`) })).closest("section")!;
+  const read = () => [...history.querySelectorAll("li")].map((row) => row.querySelector(".version-counts .visually-hidden")?.textContent);
+  if (counts.length) await waitFor(() => expect(read()).toEqual(counts));
+  else expect(read()).toEqual(versions.map(() => undefined));
+  expect(asked).toEqual(counts.length ? ["c2 c3", "c1 c2"] : []);
 });

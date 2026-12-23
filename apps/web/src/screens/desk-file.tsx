@@ -1,13 +1,16 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useMemo, useState } from "preact/hooks";
 import type { DeskFile, Source } from "../../../client/src/data/source";
 import { docBlocks, type DocRules } from "../markdown";
-import { DESK_WORD, deskPlace, kindLabel, previewOf, sizeLabel, type Preview } from "../../../client/src/model/desk";
+import { DESK_WORD, deskEntries, deskPlace, kindLabel, previewOf, sizeLabel, type Preview } from "../../../client/src/model/desk";
+import { dateClock } from "../../../client/src/time";
 import { CodeBlock } from "../kit/code-block";
 import { blockFence } from "../report/blocks";
+import { CheckIcon } from "../ui/icons";
 import { useApp } from "../ui/parts";
 import { href, linkClick } from "../router";
-import { FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
+import { CODE_WORD, FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
+import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon } from "./desk-icons";
 import { AudioPreview, download, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
@@ -48,8 +51,10 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
   const framed = head && wide, places = framed ? deskPlace(store.get("desk"), repo ?? "", path) : [repo, ...path.slice(0, Math.max(cut, 0)).split("/").filter(Boolean)];
   const above = repo ? <p class="file-path" data-testid="file-path">{places.join(" › ")}</p> : null;
   const line = file?.ok ? <>{[sizeLabel(file.size), kindLabel(name)].filter(Boolean).join(SEP)}{state ? <>{SEP}<span class="file-state" data-state={state} data-testid="file-state">{FILE_VERSION_WORD[state]}</span></> : null}</> : null;
-  const download = content ? (label: string) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined;
-  const preview = <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} sheet={framed} /></RetryPreview.Provider></div>;
+  const entry = framed ? deskEntries(store.get("desk"), repo ?? "")?.find((held) => held.kind === "file" && held.path === path) : undefined;
+  const about = [name, entry?.changed_by?.name, entry && DESK_WORD.changedAt(dateClock(entry.changed_at))].filter(Boolean).join(SEP);
+  const download = content ? (label: ComponentChildren) => <RetryPreview.Provider value={() => reload()}><FileDownload content={content} name={name} label={label} /></RetryPreview.Provider> : undefined;
+  const preview = <div class="desk-preview"><RetryPreview.Provider value={() => reload()}><FilePreview file={file} name={name} about={framed ? about : undefined} /></RetryPreview.Provider></div>;
   const versions = repo ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
@@ -80,7 +85,7 @@ function FileView({ repo, run, path, read, head = true, reload, notice }: FilePr
   );
 }
 
-function FileDownload({ content, name, label }: { content: Content; name: string; label: string }) {
+function FileDownload({ content, name, label }: { content: Content; name: string; label: ComponentChildren }) {
   const url = useAddress(content);
   if (!url) return null;
   if (typeof content === "string") {
@@ -91,7 +96,7 @@ function FileDownload({ content, name, label }: { content: Content; name: string
   return <a class="desk-download" href={url} download={name} target="_blank" rel="noreferrer">{label}</a>;
 }
 
-function ExternalDownload({ url, name, label }: { url: string; name: string; label: string }) {
+function ExternalDownload({ url, name, label }: { url: string; name: string; label: ComponentChildren }) {
   const [state, setState] = useState<"idle" | "loading" | ReturnType<typeof readFailure>>("idle");
   useEffect(() => {
     if (state !== "loading") return;
@@ -115,7 +120,8 @@ function ExternalDownload({ url, name, label }: { url: string; name: string; lab
     : <PreviewStatus state={state} />;
 }
 
-function FilePreview({ file, name, sheet }: { file: DeskFile | null; name: string; sheet: boolean }) {
+/** `about` is the line under a document's name in a window's own pane; elsewhere the text stands alone. */
+function FilePreview({ file, name, about }: { file: DeskFile | null; name: string; about?: string }) {
   if (!file) return <PreviewStatus state="loading" />;
   if (!file.ok) return <PreviewStatus state={readFailure(file)} />;
   const preview = previewOf(name);
@@ -124,7 +130,7 @@ function FilePreview({ file, name, sheet }: { file: DeskFile | null; name: strin
   const content = file.kind === "bytes" ? file.blob : file.url;
   if (!content) return <PreviewStatus state="no-url" />;
   const kind = kindLabel(name);
-  if (sheet && kind && kind !== "CSV" && (preview === "text" || preview === "markdown")) return <TextPreview content={content} markdown={preview === "markdown"} sheet={kind} />;
+  if (about && kind && kind !== "CSV" && (preview === "text" || preview === "markdown")) return <TextPreview content={content} markdown={preview === "markdown"} sheet={{ name, kind, about }} />;
   return <Contents preview={preview} name={name} content={content} size={file.size} />;
 }
 
@@ -140,7 +146,9 @@ export function Contents({ preview, name, content, size }: { preview: Preview; n
 
 const RULES: DocRules = { fence: blockFence((l) => docBlocks(l, RULES)), image: (i, k) => <span key={k}>{i.alt}</span>, gallery: (imgs, k) => <span key={k}>{imgs}</span> };
 
-function TextPreview({ content, markdown, sheet }: { content: Content; markdown: boolean; sheet?: string }) {
+type Sheet = { name: string; kind: string; about: string };
+
+function TextPreview({ content, markdown, sheet }: { content: Content; markdown: boolean; sheet?: Sheet }) {
   const [read, setRead] = useState<{ text: string } | { state: "loading" | ReturnType<typeof readFailure> }>({ state: "loading" });
   useEffect(() => {
     let live = true;
@@ -151,19 +159,43 @@ function TextPreview({ content, markdown, sheet }: { content: Content; markdown:
     return () => { live = false; };
   }, [content]);
   if ("state" in read) return <PreviewStatus state={read.state} />;
-  if (sheet) return <TextSheet text={read.text} markdown={markdown} kind={sheet} />;
+  if (sheet) return markdown ? <TextSheet {...sheet} text={read.text} content={content} /> : <Lines {...sheet} text={read.text} />;
   return markdown ? <div class="md report-body">{docBlocks(read.text, RULES)}</div> : <pre class="desk-text">{read.text}</pre>;
 }
 
-/** Text as numbered lines; a document as it reads, with its lines one press away. */
-function TextSheet({ text, markdown, kind }: { text: string; markdown: boolean; kind: string }) {
-  const [raw, setRaw] = useState(false), lines = <CodeBlock lang={kind} lines={text.replace(/\r?\n$/, "").split(/\r?\n/)} />;
-  if (!markdown) return lines;
+function CopyText({ text, words = false }: { text: string; words?: boolean }) {
+  const [copied, setCopied] = useState(false), word = copied ? CODE_WORD.copied : CODE_WORD.copy;
+  const copy = () => void navigator.clipboard?.writeText(text).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); });
+  return <button type="button" class={words ? "desk-copy" : "tool"} aria-label={words ? undefined : word} onClick={copy}>{copied ? <CheckIcon /> : <CopyIcon />}{words && word}</button>;
+}
+
+/** Text as numbered lines under the file's name. The chat's block numbers them; its own head, which knows no file, is hidden. */
+function Lines({ text, name, kind }: { text: string; name: string; kind: string }) {
+  return <div class="desk-code">
+    <div class="desk-code-head"><b>{name}</b><span>{kind}</span><CopyText text={text} words /></div>
+    <CodeBlock lang={kind} lines={text.replace(/\r?\n$/, "").split(/\r?\n/)} />
+  </div>;
+}
+
+/** A document as it reads, with its lines one press away. */
+function TextSheet({ text, name, kind, about, content }: Sheet & { text: string; content: Content }) {
+  const [raw, setRaw] = useState(false);
+  // Opened beside the app the text stays text: a file's own type could make the browser run it here.
+  const plain = useAddress(useMemo(() => new Blob([text], { type: "text/plain;charset=utf-8" }), [text]));
   return <div class="desk-sheet">
-    <div class="desk-segments" role="group" aria-label={W.preview}>
-      {[false, true].map((shown) => <button key={String(shown)} type="button" aria-pressed={raw === shown} onClick={() => setRaw(shown)}>{shown ? DESK_WORD.code : W.preview}</button>)}
-    </div>
-    {raw ? lines : <div class="md report-body">{docBlocks(text, RULES)}</div>}
+    <header>
+      <span class="desk-sheet-mark"><FileCodeIcon /></span>
+      <div><strong class="one-line">{name}</strong><small class="one-line">{about}</small></div>
+      <div class="desk-segments" role="group" aria-label={W.preview}>
+        {[false, true].map((shown) => <button key={String(shown)} type="button" aria-pressed={raw === shown} onClick={() => setRaw(shown)}>{shown ? <><SourceIcon />{DESK_WORD.code}</> : <><EyeIcon />{W.preview}</>}</button>)}
+      </div>
+      <div class="desk-sheet-tools">
+        <CopyText text={text} />
+        <FileDownload content={content} name={name} label={<><DownloadIcon /><span class="visually-hidden">{DESK_WORD.get}</span></>} />
+        {plain && <a href={plain} target="_blank" rel="noreferrer" aria-label={DESK_WORD.openOut}><OpenOutIcon /></a>}
+      </div>
+    </header>
+    {raw ? <Lines text={text} name={name} kind={kind} /> : <div class="md report-body">{docBlocks(text, RULES)}</div>}
   </div>;
 }
 

@@ -772,7 +772,7 @@ test.describe("conversation surfaces", () => {
     await filter.click();
     await expect(filter).toHaveAttribute("aria-expanded", "true");
     expect(await fill()).not.toBe(closed);
-    await expect(page.locator(".desk-filter select")).toHaveCount(2);
+    await expect(page.locator(".desk-filter").getByRole("combobox")).toHaveCount(2);
   });
 
   test("light table stripes, code header and kind labels keep text contrast", async ({ page }, info) => {
