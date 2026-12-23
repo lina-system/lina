@@ -273,14 +273,26 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
         (
             "birthday",
             "My birthday is 3 May 1990.",
-            &["1990"][..],
-            &["3 May 1990"][..],
+            &[][..],
+            &["1990", "3 May 1990"][..],
+        ),
+        (
+            "birthday",
+            "My birthday is 1990-05-03.",
+            &["1990-05-03"][..],
+            &[][..],
+        ),
+        (
+            "door code",
+            "My door code is 2099, not 2100 or 1899.",
+            &["1899", "2100"][..],
+            &["2099"][..],
         ),
         (
             "birthday",
             "3 May 1990 is my birthday.",
-            &["1990"][..],
-            &["3 May 1990"][..],
+            &[][..],
+            &["1990", "3 May 1990"][..],
         ),
         (
             "studio room number",

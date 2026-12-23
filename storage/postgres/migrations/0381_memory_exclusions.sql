@@ -195,7 +195,8 @@ CREATE FUNCTION memory.stated(content text, scope text) RETURNS TABLE (reach tex
     WITH said AS MATERIALIZED (SELECT s FROM memory.statements(content, stated.scope) AS s)
     SELECT 'statement', s FROM said
     UNION
-    SELECT v.reach, v.value
+    -- A plain year stands on too many pages to delete them for it.
+    SELECT CASE WHEN v.value ~ '^(?:19|20)[0-9]{2}$' THEN 'turn' ELSE v.reach END, v.value
     FROM (
         SELECT 'wide' AS reach, btrim(t[1], '.,:/+-') AS value
         FROM said, unnest(ARRAY[
