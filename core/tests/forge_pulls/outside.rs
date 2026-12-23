@@ -532,8 +532,16 @@ async fn many_deletions_the_host_hangs_up_on_get_further_with_each_restart() {
     let h = Hosts::setup("sync_many_gone").await;
     h.copy_many().await;
     h.push_many("");
+    h.sync().drive(&h.store, &h.forge).await;
+    // The last names go first.
+    let refused: Vec<_> = h.refused().await.into_iter().map(|r| r.0).collect();
+    assert!(!refused.is_empty());
+    let last: Vec<_> = (14 - refused.len()..14)
+        .map(|n| format!("refs/heads/bad{n:02}"))
+        .collect();
+    assert_eq!(refused, last);
     // Each core starts with what the store says was refused, and `a` is the last of the others.
-    for _ in 0..4 {
+    for _ in 0..3 {
         h.sync().drive(&h.store, &h.forge).await;
     }
     assert_eq!(h.at("a"), None);
