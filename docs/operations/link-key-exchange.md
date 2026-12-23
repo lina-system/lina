@@ -10,24 +10,23 @@ Traffic recorded today can be read later if its key exchange is broken. A hybrid
 
 | Mark | Meaning |
 | --- | --- |
-| Required | The path must use the hybrid exchange, and is not used for vault values until verified. |
+| Required | The path carries LINA's own traffic with the person or a node: conversations, work and credentials. It must use the hybrid exchange, and is not used for vault values until verified. |
 | Compatible | The path uses the hybrid exchange when both ends support it and falls back to a classical one without a warning. |
 | Unknown | One end depends on the installation or on a service the person chooses, and has not been checked. |
 
 ## Paths
 
-The core serves [plain HTTP](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/serve.rs#L509) and has no TLS of its own. "Core front" below means what stands before it: nothing, so only the private network encrypts the link, or an HTTPS proxy such as `tailscale serve`.
+The core serves [plain HTTP](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/serve.rs#L510-L514) and has no TLS of its own. "Core front" below means what stands before it: nothing, so only the private network encrypts the link, or an HTTPS proxy such as `tailscale serve`.
 
 | Path | Where TLS ends | Private network | Plaintext after a proxy | On `main` today | Mark |
 | --- | --- | --- | --- | --- | --- |
-| Node join and claim | At the core front. With no proxy there is no TLS. | Yes, if the node joined with a private address. Both ends need v1.106. | Proxy to core | The node-to-core session itself has not been observed. | **Required** |
-| Node to core: polls, results, model calls | Same as join and claim | Same | Same | Uses the [same address and client](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L320-L345). Worker [model calls](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L547-L549) also go through the core. | Compatible |
-| App to core | At the core front | Yes, if the app opens a private address. Every phone and computer needs v1.106. | Proxy to core | The app uses the [address it was opened at](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/apps/client/src/data/http-source.ts#L37-L43). No app session was observed, on a computer or a phone. | Compatible |
+| Node to core: join, polls, results, model calls | At the core front. With no proxy there is no TLS. | Yes, if the node joined with a private address. Both ends need v1.106. | Proxy to core | All of them use the [same address and client](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L320-L345). Worker [model calls](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L547-L549) also go through the core. The node-to-core session itself has not been observed. | **Required** |
+| App to core | At the core front | Yes, if the app opens a private address. Every phone and computer needs v1.106. | Proxy to core | The app uses the [address it was opened at](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/apps/client/src/data/http-source.ts#L37-L43). No app session was observed, on a computer or a phone. | **Required** |
 | Helper | At the core front. Its local commands use a Unix socket and no network. | Depends on `LINA_CORE_URL` | Proxy to core | It contacts the core only when [an address and token are set](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/helper/macos/app/Sources/HelperApp/main.swift#L20-L34). | Unknown |
 | Model gateway | At the gateway, if its address is HTTPS | Depends on `MAGPIE_BASE_URL` | The default is [plain HTTP on loopback](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/main.rs#L290). The gateway opens its own connection to the model provider. | Classical, if HTTPS | Unknown |
 | OAuth for MCP servers | At the provider | No, for a public server | Engine to the core's [sign-in proxy](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/permissions/mcp_oauth/proxy.rs#L127), on loopback | Classical. A public server [must use HTTPS](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/permissions/mcp_oauth/ssrf.rs#L112-L114). A private one may use HTTP. | Unknown |
 | Object storage | At the store, if its address is HTTPS. The built-in store has no link of its own and uses the node or app path. | Depends on `--large-files` and `--large-files-app` | Depends on the store | Classical from the core and nodes, if HTTPS. Nodes and apps [connect to an external store directly](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/storage/src/large_files.rs#L718-L728). | Unknown |
-| Push | At the push service | No | None in LINA | Classical. [HTTPS only](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/serve/push.rs#L122-L137). The push service cannot read the message, but its own encryption also uses a classical exchange. | Compatible |
+| Push | At the push service | No | None in LINA | Classical until #1224, whatever the push service supports. [HTTPS only](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/serve/push.rs#L122-L137). The push service cannot read the message, but its own encryption also uses a classical exchange. | Compatible |
 
 ## Private network
 
