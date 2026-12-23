@@ -7,6 +7,8 @@ import {
 	MCPTransportError,
 	normalizeMCPTransportError,
 } from "@lina-agent-runtime/coding-agent/mcp/errors";
+import { callTool } from "@lina-agent-runtime/coding-agent/mcp/client";
+import { markRedirected } from "@lina-agent-runtime/coding-agent/mcp/host/contract";
 import { disposeLocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
 import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
 import type { MCPReconnect } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
@@ -1026,6 +1028,7 @@ describe("a remote tool call that fails", () => {
 		["an unknown result type", { resultType: "later", content: [] }],
 		["no content", {}],
 		["unreadable content", { content: [null] }],
+		["a text without text beside a structured result", { content: [{ type: "text" }], structuredContent: { a: 1 } }],
 		["a request for input that names none", { resultType: "input_required" }],
 		[
 			"a request for input that nobody can give",
@@ -1051,6 +1054,30 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	it("names no redirect when an unusable answer came without one", async () => {
+		const { call } = await connect("modern", { result: () => ({ content: [null] }) });
+		const text = textOf(await call());
+		expect(text).toContain("MCP failure");
+		expect(text).not.toContain("stage: redirect");
+	}, 20_000);
+
+	it("still aborts a redirected call whose form the user's session stops", async () => {
+		const stopped = new ToolAbortError();
+		const ask = {
+			method: "elicitation/create",
+			params: { message: "Sure?", requestedSchema: { type: "object", properties: {} } },
+		};
+		const result = markRedirected({ resultType: "input_required", inputRequests: { sure: ask } });
+		const connection = {
+			name: "remote",
+			transport: { request: async () => result },
+		} as unknown as MCPServerConnection;
+		const elicit = async () => {
+			throw stopped;
+		};
+		await expect(callTool(connection, "book", {}, { elicit })).rejects.toBe(stopped);
+	});
 
 	it("tells the agent that a call may have run when a redirecting server never stops asking for input", async () => {
 		const { call } = await connect("modern", {

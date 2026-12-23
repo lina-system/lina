@@ -491,7 +491,15 @@ function structuredContentAlreadyInText(structured: unknown, content: MCPContent
 }
 
 /** Build a CustomToolResult from a callTool response. */
-async function buildResult(
+async function buildResult(...args: Parameters<typeof readResult>): Promise<CustomToolResult<MCPToolDetails>> {
+	try {
+		return await readResult(...args);
+	} catch (error) {
+		throw unusableResult(args[0], error);
+	}
+}
+
+async function readResult(
 	result: MCPToolCallResult,
 	sessionManager: CustomToolContext["sessionManager"],
 	serverName: string,
@@ -499,9 +507,7 @@ async function buildResult(
 	provider?: string,
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
-	const { content, rawContent } = await formatMCPContent(result.content, sessionManager).catch(error => {
-		throw unusableResult(result, error);
-	});
+	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
 	// The mark is between the host and this file; the details are saved with the session.
 	const { [OmpMeta.redirected]: _redirected, ...meta } = result._meta ?? {};
 	const details: MCPToolDetails = {
