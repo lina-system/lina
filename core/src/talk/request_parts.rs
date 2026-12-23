@@ -137,7 +137,8 @@ const STOPPED: &str = "UPDATE talk.request_parts \
     WHERE conversation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'open' \
       AND (carried_turn_id = $2 OR origin_turn_id = $2 OR updated_turn_id = $2)";
 
-const REOPEN: &str = "UPDATE talk.request_parts SET state = 'open', updated_at = now() \
+// An earlier turn may have carried the part at this revision, so that mark goes too.
+const REOPEN: &str = "UPDATE talk.request_parts SET state = 'open', carried_revision = NULL, updated_at = now() \
     WHERE conversation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'complete' \
       AND updated_turn_id = $2";
 
