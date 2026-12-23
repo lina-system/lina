@@ -607,10 +607,7 @@ pub(crate) async fn withholds(
     text: &str,
 ) -> Result<bool, StoreError> {
     Ok(tx
-        .query_one(
-            "SELECT EXISTS (SELECT FROM talk.withheld_values($1) WHERE reach = 'wide' AND $2::text ~* pattern)",
-            &[&turn, &text],
-        )
+        .query_one("SELECT talk.withholds($1, $2)", &[&turn, &text])
         .await?
         .get(0))
 }

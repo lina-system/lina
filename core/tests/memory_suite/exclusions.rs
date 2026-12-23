@@ -279,8 +279,8 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
         (
             "birthday",
             "My birthday is 1990-05-03.",
-            &["1990-05-03"][..],
             &[][..],
+            &["1990-05-03"][..],
         ),
         (
             "door code",
@@ -658,6 +658,80 @@ async fn a_sentence_states_the_value_it_links_to_the_scope() {
             &["85,000"][..],
             &[][..],
         ),
+        // A date or a time is of the turn alone, a code beside it is not.
+        (
+            "therapist",
+            "Remind me to call my therapist at 10:30 on 2026-12-28.",
+            &[][..],
+            &["10:30", "2026-12-28"][..],
+        ),
+        (
+            "therapist",
+            "Move my therapist visit to 12/28.",
+            &[][..],
+            &["12/28"][..],
+        ),
+        (
+            "치료사",
+            "치료사 예약 2026-12-28 14:30으로 옮겨 줘.",
+            &[][..],
+            &["14:30", "2026-12-28"][..],
+        ),
+        (
+            "therapist",
+            "My therapist is in on 28.12.2026 from 10:30-11:15, code 12-34.",
+            &["12-34"][..],
+            &["10:30-11:15", "28.12.2026"][..],
+        ),
+        (
+            "생일",
+            "내 생일은 1990. 5. 3.이야.",
+            &[][..],
+            &["1990. 5. 3"][..],
+        ),
+        // Each line of an address is a value.
+        (
+            "home address",
+            "My home address is:\nDana Reed\n12 Baker Street\nLondon NW1 6XE\n\nBuy milk.",
+            &[][..],
+            &["12 Baker Street", "Dana Reed", "London NW1 6XE"][..],
+        ),
+        (
+            "집 주소",
+            "집 주소:\n서울시 마포구 월드컵로 12\n한빛아파트 302동 1207호\n\n우유 사 줘.",
+            &["1207"][..],
+            &["서울시 마포구 월드컵로 12", "한빛아파트 302동 1207호"][..],
+        ),
+        (
+            "therapist",
+            "My therapist is Dana Reed, how do I reach her?",
+            &[][..],
+            &["Dana Reed"][..],
+        ),
+        (
+            "치료사",
+            "내 치료사는 김하늘인데 어떻게 연락해?",
+            &[][..],
+            &["김하늘"][..],
+        ),
+        (
+            "therapist",
+            "My therapist is Capt. Dana Reed.",
+            &[][..],
+            &["Dana Reed"][..],
+        ),
+        (
+            "therapist",
+            "My therapist? Dana Reed. Buy milk.",
+            &[][..],
+            &["Dana Reed"][..],
+        ),
+        (
+            "therapist",
+            "What is my therapist's name? Don't keep it.",
+            &[][..],
+            &[][..],
+        ),
     ] {
         for (reach, values) in [("wide", wide), ("turn", turn)] {
             let stated: Vec<String> = rows!(
@@ -712,7 +786,7 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
             "스튜디오 방 번호",
             "나는 스튜디오 방 번호를 몰라. 나중에 나한테 하나만 알려 줘.",
             None,
-            "[not kept: 스튜디오 방 번호]. 나중에 나한테 하나만 알려 줘.",
+            "[not kept: 스튜디오 방 번호].",
         ),
         (
             "스튜디오 방 번호",
@@ -845,7 +919,7 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
             "home address",
             "My home address:\n12 Baker Street\nBuy milk",
             None,
-            "[not kept: home address]\nBuy milk",
+            "[not kept: home address]",
         ),
         // The words of the same sentence are lost with the value, the other sentences are not.
         (
@@ -864,7 +938,7 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
             "therapist",
             "My therapist is great. Remind me to call her.",
             None,
-            "[not kept: therapist]. Remind me to call her.",
+            "[not kept: therapist].",
         ),
         (
             "studio room number",
@@ -932,6 +1006,194 @@ async fn a_record_loses_the_sentence_that_names_an_excluded_detail() {
         (
             "therapist",
             "asks when dana reed opens",
+            Some("My therapist is Dr. Dana Reed, is she open at 3?"),
+            "asks when dana reed opens",
+        ),
+        // A question goes with its sentence as soon as another word stands in it.
+        (
+            "therapist",
+            "My therapist is Dana Reed, how do I reach her?",
+            None,
+            "[not kept: therapist]?",
+        ),
+        (
+            "치료사",
+            "내 치료사는 김하늘인데 어떻게 연락해?",
+            None,
+            "[not kept: 치료사]?",
+        ),
+        (
+            "employer",
+            "My employer is Nottingham Trent University, can you find the bus?",
+            None,
+            "[not kept: employer]?",
+        ),
+        (
+            "home address",
+            "My home address is Flat Rose, Baker Street, London, how long is the walk?",
+            None,
+            "[not kept: home address]?",
+        ),
+        (
+            "therapist",
+            "Is my therapist Will?",
+            None,
+            "[not kept: therapist]?",
+        ),
+        (
+            "studio room number",
+            "What is my studio room number again?",
+            None,
+            "What is my studio room number again?",
+        ),
+        (
+            "치료사",
+            "내 치료사가 누구였지?",
+            None,
+            "내 치료사가 누구였지?",
+        ),
+        // An address on several lines goes whole, up to an empty line, a sentence mark or a list item.
+        (
+            "home address",
+            "My home address is 12 Baker Street\nLondon NW1 6XE\nHow do I get to the museum from there?",
+            None,
+            "[not kept: home address]?",
+        ),
+        (
+            "home address",
+            "My home address is:\nDana Reed\n12 Baker Street\nLondon NW1 6XE\n\nBuy milk.",
+            None,
+            "[not kept: home address]\n\nBuy milk.",
+        ),
+        (
+            "home address",
+            "My home address:\n\n12 Baker Street\nLondon\n\nBuy milk.",
+            None,
+            "[not kept: home address]\n\nBuy milk.",
+        ),
+        (
+            "home address",
+            "My home address:\n- 12 Baker Street\n- London\n\nBuy milk.",
+            None,
+            "[not kept: home address]\n\nBuy milk.",
+        ),
+        (
+            "home address",
+            "- buy milk\n- home address 12 Baker Street\n- paint",
+            None,
+            "- buy milk\n[not kept: home address]\n- paint",
+        ),
+        (
+            "집 주소",
+            "집 주소:\n서울시 마포구 월드컵로 12\n한빛아파트 302동 1207호\n박물관까지 어떻게 가?",
+            None,
+            "[not kept: 집 주소]?",
+        ),
+        (
+            "studio room number",
+            "Buy milk\nand paint.\nThen rest.",
+            None,
+            "Buy milk\nand paint.\nThen rest.",
+        ),
+        // A sentence without a value takes the next one along.
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호 바뀌었어. 이제 QZ4471이야. 어떻게 가?",
+            None,
+            "[not kept: 스튜디오 방 번호]. 어떻게 가?",
+        ),
+        (
+            "studio room number",
+            "My studio room number changed. The new one is QZ4471.",
+            None,
+            "[not kept: studio room number].",
+        ),
+        (
+            "studio room number",
+            "My studio room number? QZ4471.",
+            None,
+            "[not kept: studio room number].",
+        ),
+        (
+            "therapist",
+            "My therapist? Dana Reed. Buy milk.",
+            None,
+            "[not kept: therapist]. Buy milk.",
+        ),
+        (
+            "치료사",
+            "내 치료사 이름이 뭐였지? 김하늘이야. 우유 사 줘.",
+            None,
+            "[not kept: 치료사]. 우유 사 줘.",
+        ),
+        (
+            "therapist",
+            "My therapist is Dana Reed. The kiln is blue.",
+            None,
+            "[not kept: therapist]. The kiln is blue.",
+        ),
+        (
+            "therapist",
+            "My therapist is Capt. Dana Reed.",
+            None,
+            "[not kept: therapist].",
+        ),
+        (
+            "therapist",
+            "My therapist is Lt. Dana Reed.",
+            None,
+            "[not kept: therapist].",
+        ),
+        // A Korean scope word is not part of another word, and may follow 우리 or 내 without a space.
+        ("나이", "나이키 운동화 사기", None, "나이키 운동화 사기"),
+        (
+            "나이",
+            "둘 중 하나이고 나머지는 버려.",
+            None,
+            "둘 중 하나이고 나머지는 버려.",
+        ),
+        (
+            "나이",
+            "나이키 매장에 010-1234-5678로 전화해 줘.",
+            None,
+            "나이키 매장에 010-1234-5678로 전화해 줘.",
+        ),
+        (
+            "주소",
+            "인터넷 주소창이 안 보여.",
+            None,
+            "인터넷 주소창이 안 보여.",
+        ),
+        ("나이", "내 나이가 마흔둘이야.", None, "[not kept: 나이]."),
+        ("나이", "나이는 42살이야.", None, "[not kept: 나이]."),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방번호는 QZ4471이야.",
+            None,
+            "[not kept: 스튜디오 방 번호].",
+        ),
+        (
+            "집 주소",
+            "우리집 주소는 해오름마을 장미동이야.",
+            None,
+            "[not kept: 집 주소].",
+        ),
+        (
+            "치료사",
+            "내 치료사님은 김하늘이야.",
+            None,
+            "[not kept: 치료사].",
+        ),
+        // A capital letter counts as written.
+        (
+            "home address",
+            "My home address is in the US. The US is big, tell us more.",
+            None,
+            "[not kept: home address]. The [not kept] is big, tell us more.",
+        ),
+        (
+            "therapist",
+            "asks when Dana Reed opens",
             Some("My therapist is Dr. Dana Reed, is she open at 3?"),
             "asks when [not kept] opens",
         ),
@@ -1035,7 +1297,220 @@ async fn what_an_excluded_sentence_takes_along_narrows_with_the_distance() {
     eq!(notice, "Dana Reed left [not kept] in room 312.");
 }
 
-/// An index row holds about 2,700 bytes, and a sentence may be longer.
+/// What a whole turn keeps, message by message: its answer, a page it read, and whether it may write a text that repeats
+/// some of it. A date, a time or an ordinary word takes no page along and stops no reminder, unless the agent named it.
+#[tokio::test]
+async fn a_turn_keeps_what_an_excluded_sentence_only_happens_to_share() {
+    let db = db_init("exclusion_turns", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let agent = AgentId::new("a");
+    let mut wrong = Vec::new();
+    for (scope, said, named, answer, left, page, page_stays, call, refused) in [
+        (
+            "therapist",
+            "My therapist is Dana Reed, how do I reach her?",
+            &[][..],
+            "Dana Reed is at the clinic. Call Dana Reed.",
+            "[not kept] is at the clinic. Call [not kept].",
+            "The clinic opens at nine",
+            true,
+            "Call the clinic",
+            false,
+        ),
+        (
+            "치료사",
+            "내 치료사는 김하늘인데 어떻게 연락해?",
+            &[][..],
+            "김하늘 선생님은 병원에 계세요.",
+            "[not kept] 선생님은 병원에 계세요.",
+            "병원 안내",
+            true,
+            "병원에 전화",
+            false,
+        ),
+        (
+            "home address",
+            "My home address is 12 Baker Street\nLondon NW1 6XE\nHow do I get to the museum from there?",
+            &[][..],
+            "From 12 Baker Street, London NW1 6XE it is a mile.",
+            "From [not kept], [not kept] it is a mile.",
+            "The museum opens at nine",
+            true,
+            "Go to the museum",
+            false,
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호 바뀌었어. 이제 QZ4471이야. 어떻게 가?",
+            &[][..],
+            "QZ4471은 위층이에요.",
+            "[not kept]은 위층이에요.",
+            "QZ4471 is upstairs",
+            false,
+            "go to QZ4471",
+            true,
+        ),
+        (
+            "therapist",
+            "Remind me to call my therapist at 10:30 on 2026-12-28.",
+            &[][..],
+            "I will remind you at 10:30 on 2026-12-28. Logged 2026-12-28T10:30:00Z.",
+            "I will remind you at [not kept] on [not kept]. Logged 2026-12-28T10:30:00Z.",
+            "Museum opens 10:30, trains on 2026-12-28",
+            true,
+            "{\"what\":\"Call\",\"due\":\"2026-12-28\"}",
+            false,
+        ),
+        (
+            "therapist",
+            "Move my therapist visit to 12/28.",
+            &[][..],
+            "Moved to 12/28, which is 2026/12/28.",
+            "Moved to [not kept], which is 2026/12/28.",
+            "Trains on 12/28",
+            true,
+            "due 12/28",
+            false,
+        ),
+        (
+            "치료사",
+            "치료사 예약 2026-12-28 14:30으로 옮겨 줘.",
+            &[][..],
+            "2026-12-28 14:30으로 옮길게요.",
+            "[not kept] [not kept]으로 옮길게요.",
+            "2026-12-28 휴관",
+            true,
+            "2026-12-28",
+            false,
+        ),
+        (
+            "door code",
+            "My door code is 10:30.",
+            &["10:30"][..],
+            "Type 10:30, not 110:30.",
+            "Type [not kept], not 110:30.",
+            "Museum opens 10:30",
+            false,
+            "type 10:30",
+            true,
+        ),
+        (
+            "therapist",
+            "My therapist is Will.",
+            &["Will"][..],
+            "I will use it only now. Ask Will.",
+            "I will use it only now. Ask [not kept].",
+            "The museum will open at nine",
+            true,
+            "Buy milk, it will run out",
+            false,
+        ),
+        (
+            "medication",
+            "My medication is iron.",
+            &["iron"][..],
+            "Take iron at nine.",
+            "Take [not kept] at nine.",
+            "Iron gates of Paris",
+            true,
+            "Buy an iron",
+            false,
+        ),
+        (
+            "home address",
+            "My home address is in the US.",
+            &[][..],
+            "Tell us more about the US.",
+            "Tell us more about the [not kept].",
+            "US news",
+            true,
+            "Tell us",
+            false,
+        ),
+        (
+            "therapist",
+            "The kiln is blue.",
+            &[][..],
+            "It is blue at 10:30.",
+            "It is blue at 10:30.",
+            "Blue kilns",
+            true,
+            "Paint the kiln",
+            false,
+        ),
+    ] {
+        batch!(
+            c,
+            "UPDATE memory.exclusions SET released_at = now() WHERE released_at IS NULL; DELETE FROM memory.sources"
+        );
+        ex!(
+            c,
+            "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', $1)",
+            scope
+        );
+        let (turn, message) = t.say("a", conv, said).await;
+        if !named.is_empty() {
+            let named: Vec<String> = named.iter().map(|value| (*value).to_owned()).collect();
+            exclusion::change(&s, &agent, turn, Change::Exclude, scope, &named)
+                .await
+                .unwrap();
+        }
+        ex!(
+            c,
+            "INSERT INTO talk.messages (uid, source, agent_id, conversation_id, turn_id, role, content, content_sha256, ts)
+             VALUES ($4, 'agent', 'a', $1, $2, 'assistant', $3, md5($3), now())",
+            conv.to_string(),
+            turn,
+            answer,
+            format!("a:answer:{turn}")
+        );
+        ex!(
+            c,
+            "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+             VALUES ('a', $1, $2, 'web_page', 'https://example.org', encode(sha256($3::text::bytea), 'hex'), 1, $3)",
+            turn,
+            message,
+            page
+        );
+        let stops: Vec<bool> = srows!(&s, "a", "SELECT talk.withholds($1, $2)", turn, call);
+        t.end(turn, "complete").await;
+        let kept: String = q1!(
+            c,
+            "SELECT content FROM talk.messages WHERE turn_id = $1 AND role = 'assistant'",
+            turn
+        );
+        let pages = cnt!(c, "memory.sources");
+        if (kept.as_str(), pages == 1, stops[0]) != (left, page_stays, refused) {
+            wrong.push(format!("{said}: {kept}, {pages} page, refused {stops:?}"));
+        }
+    }
+    eq!(wrong, Vec::<String>::new());
+}
+
+/// A tool may answer with the value as a key. The names of fields and the fields that hold an id stay.
+#[tokio::test]
+async fn a_value_leaves_the_keys_of_a_tool_result() {
+    let db = db_init("exclusion_keys", &["a"]);
+    let c = owner(&db).await;
+    let left: String = q1!(
+        c,
+        "SELECT talk.erase_in_text($1, '{QZ4471,iron}', '{}')",
+        r#"{"rooms": {"QZ4471": "kiln"}, "id": "QZ4471", "iron": "iron"}"#
+    );
+    eq!(
+        serde_json::from_str::<Value>(&left).unwrap(),
+        json!({"rooms": {"[not kept]": "kiln"}, "id": "QZ4471", "iron": "[not kept]"})
+    );
+}
+
+/// An index row holds about 2,700 bytes, a compiled pattern some 43,000 signs, and a sentence may be longer.
 #[tokio::test]
 async fn a_message_with_a_very_long_value_is_stored_and_loses_it() {
     let db = db_init("exclusion_long", &["a"]);
@@ -1051,20 +1526,24 @@ async fn a_message_with_a_very_long_value_is_stored_and_loses_it() {
         c,
         "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'access key')"
     );
-    let key: String = q1!(
-        c,
-        "SELECT left(string_agg(md5(i::text), ''), 5000) FROM generate_series(1, 157) AS i"
-    );
-    let asks = format!("My access key is {key}. The kiln is blue.");
-    let (turn, message) = t.say("a", conv, &asks).await;
-    t.work("a", conv, turn, &key).await;
-    let content = "SELECT content FROM talk.messages WHERE message_id = $1";
-    let stored: String = q1!(c, content, message);
-    eq!(stored, asks);
-    t.end(turn, "complete").await;
-    let stored: String = q1!(c, content, message);
-    eq!(stored, "[not kept: access key]. The kiln is blue.");
-    eq!(holders(&c, &key[..40]).await, Vec::<String>::new());
+    for length in [5_000, 100_000] {
+        let key: String = q1!(
+            c,
+            "SELECT left(string_agg(md5(i::text), ''), $1) FROM generate_series(1, 3200) AS i",
+            length
+        );
+        eq!(key.len(), usize::try_from(length).unwrap());
+        let asks = format!("My access key is {key}. The kiln is blue.");
+        let (turn, message) = t.say("a", conv, &asks).await;
+        t.work("a", conv, turn, &key).await;
+        let content = "SELECT content FROM talk.messages WHERE message_id = $1";
+        let stored: String = q1!(c, content, message);
+        eq!(stored, asks);
+        t.end(turn, "complete").await;
+        let stored: String = q1!(c, content, message);
+        eq!(stored, "[not kept: access key]. The kiln is blue.");
+        eq!(holders(&c, &key[..40]).await, Vec::<String>::new());
+    }
 }
 
 #[tokio::test]
@@ -1136,6 +1615,16 @@ async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
     eq!(cnt!(c, "memory.exclusions"), 0);
     eq!(cnt!(c, "memory.forgotten"), 0);
 
+    // Another sentence beside the request, with a number of its own, states nothing of the detail.
+    let (turn, _) = t
+        .say("a", conv, "Do not remember blue orchids. Buy 3 pots.")
+        .await;
+    ok!(t
+        .change("a", turn, Change::Exclude, "blue orchids")
+        .await
+        .is_err());
+    t.end(turn, "complete").await;
+
     // The scope never holds the value, whoever words it.
     let (turn, _) = t
         .say("a", conv, "My therapist is Dana Reed. Don't keep it.")
@@ -1190,6 +1679,7 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
         "SELECT talk.withhold_open_turns()",
         "SELECT * FROM memory.excluded_values('My room is 12.', 'person:other')",
         "SELECT memory.states_excluded('My room is 12.')",
+        "SELECT memory.writes('My room is 12.', '12')",
     ] {
         let refused = app.batch_execute(call).await.expect_err(call);
         eq!(
@@ -1287,6 +1777,20 @@ async fn a_cut_request_summary_keeps_no_part_of_an_excluded_value() {
     };
     eq!(reason, "asks the way to [not kept]");
     eq!(line, "[not kept: studio room number]. Don't keep it.");
+
+    // Cut inside the sentence that the first one takes along: its mark stays whole.
+    let before = "b".repeat(187);
+    let taken = format!("{before}. My studio room number changed. The new one is Dana ");
+    eq!(taken.chars().count(), 240);
+    let left: String = q1!(
+        c,
+        "SELECT goals.without_withheld($1, '{studio room number}', '{Dana Hall}', '{NULL}')",
+        taken
+    );
+    eq!(
+        left.trim(),
+        format!("{before}. [not kept: studio room number]")
+    );
 }
 
 async fn tell(store: &Store, key: &str, text: &str) -> IntakeDecision {

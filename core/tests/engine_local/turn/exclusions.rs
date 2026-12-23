@@ -64,9 +64,25 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
         .lina_core(&["agent", "set", "beta", "--model", "test-model"]);
     c.core = c.stand_in.core(&c.database, &c.magpie, &[]);
 
-    // The turn that excludes it may answer and look things up with it, but keep nothing of it.
-    let saved = c.stand_in.home.join("tool-results/long.txt");
-    fs::create_dir_all(saved.parent().unwrap()).unwrap();
+    // The conversation has its folder from here on.
+    c.stand_in.next(&[answer_frame("n0", Some(2), "Hello.")]);
+    c.post("Hello.").await;
+    let conv: Uuid = c
+        .scalar(
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = 'alpha'",
+            &[],
+        )
+        .await;
+
+    // The turn that excludes it may answer and look things up with it, but keep nothing of it. The stand-in saves no long
+    // result, so the test puts one where the core saves its own and one where agent-runtime/lina/result-bound.ts does:
+    // under the TMPDIR of an app conversation.
+    let saved = [
+        c.stand_in.home.join("tool-results/long.txt"),
+        c.stand_in
+            .home
+            .join(format!("scratch/{conv}/tool-results/long.txt")),
+    ];
     let mut frames = Vec::new();
     frames.extend(step(
         "ex",
@@ -98,11 +114,14 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
         "Go up to QZ4471. The kiln is blue.",
     ));
     c.stand_in.next(&frames);
-    fs::write(&saved, format!("Room {VALUE} is upstairs")).unwrap();
-    // As if this turn had saved it: a file older than the turn is not its copy.
+    // As if this turn had saved them: a file older than the turn is not its copy.
     let during = std::time::SystemTime::now() + Duration::from_secs(60);
-    let file = fs::File::options().write(true).open(&saved).unwrap();
-    file.set_modified(during).unwrap();
+    for saved in saved {
+        fs::create_dir_all(saved.parent().unwrap()).unwrap();
+        fs::write(&saved, format!("Room {VALUE} is upstairs")).unwrap();
+        let file = fs::File::options().write(true).open(&saved).unwrap();
+        file.set_modified(during).unwrap();
+    }
     let stream = c
         .post("The kiln is blue. My studio room number is QZ4471. Use it for directions but don't keep it.")
         .await;

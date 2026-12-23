@@ -1227,6 +1227,8 @@ pub async fn run(
                 .join(policy::ENGINE)
                 .join("sessions")
                 .join(turn.conversation.to_string()),
+            // The engine saves its own long results under the folder an app conversation gets as TMPDIR.
+            secrets::scratch(&services.home, turn.conversation).join("tool-results"),
         ];
         let removed = tokio::task::spawn_blocking(move || {
             exclusion::remove_files(folders.to_vec(), &withheld, began);

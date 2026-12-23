@@ -60,6 +60,9 @@ static RELEASED: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+static SENTENCE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[^\n.!?;]*(?:\.\w[^\n.!?;]*)*[.!?;]*").unwrap());
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Change {
     Exclude,
@@ -145,9 +148,9 @@ async fn change_tx(
             }))
         }
         Change::Release => {
-            if !asks_release(&order.content) {
+            if !asks_release(&order.content, detail, &earlier) {
                 return Err(ForgetError::refuse(
-                    "the person's message does not release an exclusion; repeating a detail is no release",
+                    "the person's message does not clearly say that this detail may be kept again; ask whether it may",
                     true,
                 ));
             }
@@ -168,6 +171,16 @@ async fn change_tx(
     }
 }
 
+/// The sentences of `text` that state `scope`, and the values in them.
+async fn stated(
+    tx: &Transaction<'_>,
+    text: &str,
+    scope: &str,
+) -> Result<(Vec<String>, Vec<String>), StoreError> {
+    let row = tx.query_one(STATED, &[&text, &scope]).await?;
+    Ok((row.get(0), row.get(1)))
+}
+
 async fn exclude(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -181,12 +194,17 @@ async fn exclude(
         match asked(&order.content) {
             Some(Asked::FromNowOn) => {}
             Some(Asked::Now) => {
-                let row = tx.query_one(STATED, &[&order.content, &detail]).await?;
-                let (statements, told): (Vec<String>, Vec<String>) = (row.get(0), row.get(1));
-                if values.is_empty()
-                    && told.is_empty()
-                    && !statements.iter().any(|said| states_beside(said, detail))
-                {
+                // The sentence that asks must not count as the statement, nor take along the one after it.
+                let (beside, asking): (Vec<&str>, Vec<&str>) = SENTENCE
+                    .find_iter(&order.content)
+                    .map(|found| found.as_str())
+                    .partition(|sentence| states_beside(sentence, detail));
+                let mut clear =
+                    !values.is_empty() || !stated(tx, &beside.concat(), detail).await?.0.is_empty();
+                for sentence in asking {
+                    clear = clear || !stated(tx, sentence, detail).await?.1.is_empty();
+                }
+                if !clear {
                     return Err(ForgetError::refuse(forget::UNCLEAR, true));
                 }
             }
@@ -199,11 +217,7 @@ async fn exclude(
         }
         let mut told: Vec<String> = Vec::new();
         for word in detail.split(' ') {
-            told.extend(
-                tx.query_one(STATED, &[&said, &word])
-                    .await?
-                    .get::<_, Vec<String>>(1),
-            );
+            told.extend(stated(tx, said, word).await?.1);
         }
         if holds_value(said, detail, told) {
             return Err(ForgetError::refuse(
@@ -271,9 +285,9 @@ pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool,
     Ok(false)
 }
 
-/// Whether `text` adds or releases an exclusion, which only an agent's turn can do.
+/// Whether `text` may add or release an exclusion, which only an agent's turn can do.
 pub(crate) fn changes(text: &str) -> bool {
-    asked(text).is_some() || asks_release(text)
+    asked(text).is_some() || sentences(text).any(|sentence| RELEASED.is_match(&sentence))
 }
 
 /// Whether `text` holds a value the open turn withholds from everything it writes: one the agent named or a long number.
@@ -289,7 +303,10 @@ pub(crate) async fn withholds(
 /// session's own copies, which no row records. The folder of long results is shared by all agents, so only what
 /// [`withholds`] looks for belongs here.
 pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: SystemTime) {
-    let written: Vec<Regex> = values.iter().map(|value| as_written(value)).collect();
+    let written: Vec<(&String, Option<Regex>)> = values
+        .iter()
+        .map(|value| (value, as_written(value)))
+        .collect();
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -305,7 +322,10 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
             }
             let holds = std::fs::read(&path).is_ok_and(|bytes| {
                 let text = String::from_utf8_lossy(&bytes);
-                written.iter().any(|value| value.is_match(&text))
+                written.iter().any(|(value, pattern)| match pattern {
+                    Some(pattern) => pattern.is_match(&text),
+                    None => text.contains(value.as_str()),
+                })
             });
             if holds && let Err(error) = std::fs::remove_file(&path) {
                 eprintln!("lina-core: removing {}: {error}", path.display());
@@ -314,11 +334,35 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
     }
 }
 
-/// The places a text writes `value`: the pattern of `memory.value_pattern` in the store.
-fn as_written(value: &str) -> Regex {
-    let words: Vec<String> = value.split_whitespace().map(regex::escape).collect();
-    let mut inner = words.join(r"\s+");
-    if value.contains(|c: char| c.is_ascii_digit()) && value.chars().count() <= 200 {
+/// A year, a date or a time, or a span of them: `memory.when_pattern` in the store.
+static WHEN: LazyLock<Regex> = LazyLock::new(|| {
+    let (month, day) = ("(?:0?[1-9]|1[0-2])", "(?:0?[1-9]|[12][0-9]|3[01])");
+    let year = "(?:19|20)[0-9]{2}";
+    let one = format!(
+        "{year}(?:[/-]{month}(?:[/-]{day})?|[.] ?{month}[.] ?{day}[.]?)?\
+        |(?:{month}[./-]{day}|{day}[./-]{month})(?:[./-](?:{year}|[0-9]{{2}}))?\
+        |(?:[01]?[0-9]|2[0-4])[:.][0-5][0-9](?::[0-5][0-9](?:[.][0-9]+)?)?(?:[AaPp][Mm]|Z|[+-][0-9]{{2}}:[0-9]{{2}})?"
+    );
+    Regex::new(&format!("^(?:{one})(?:[T~–-](?:{one}))*$")).unwrap()
+});
+
+/// The places a text writes `value`: the pattern of `memory.value_pattern` in the store. `None` when it is too long for
+/// a pattern and is looked for as it stands, as `memory.writes` does.
+fn as_written(value: &str) -> Option<Regex> {
+    if value.chars().count() > 200 {
+        return None;
+    }
+    let is_when = WHEN.is_match(value);
+    let has_digit = value.contains(|c: char| c.is_ascii_digit());
+    let sign = |c: char| match c {
+        ' ' => r"\s+".to_owned(),
+        // "US" is not "us", while "iron" may start a sentence.
+        'a'..='z' => format!("[{c}{}]", c.to_ascii_uppercase()),
+        _ => regex::escape(&c.to_string()),
+    };
+    let words: Vec<&str> = value.split_whitespace().collect();
+    let mut inner: String = words.join(" ").chars().map(sign).collect();
+    if has_digit && !is_when {
         let signs: Vec<String> = value
             .chars()
             .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '가'..='힣'))
@@ -326,15 +370,30 @@ fn as_written(value: &str) -> Regex {
             .collect();
         inner = format!("{inner}|{}", signs.join(r"(?:[ ./-]|\) )?"));
     }
-    let korean = if value.starts_with(|c: char| matches!(c, '가'..='힣')) {
-        "가-힣"
+    let case = if has_digit { "(?i)" } else { "" };
+    let korean = value.starts_with(|c: char| matches!(c, '가'..='힣'));
+    // The regex crate looks neither back nor ahead, so the signs around the value are part of the match.
+    let (before, after) = if is_when {
+        (
+            r"^[./:~–-]?|[^0-9A-Za-z./:~–-]|[^0-9][./:~–-]",
+            r"[./:~–-]?$|[^0-9A-Za-z./:~–-]|[./:~–-][^0-9]",
+        )
     } else {
-        ""
+        (
+            if korean {
+                "^|[^0-9A-Za-z가-힣]"
+            } else {
+                "^|[^0-9A-Za-z]"
+            },
+            "$|[^0-9A-Za-z]",
+        )
     };
-    Regex::new(&format!(
-        r"(?i)(?:^|[^0-9A-Za-z{korean}]|\\[nrt])(?:{inner})(?:$|[^0-9A-Za-z])"
-    ))
-    .expect("a value of letters and digits is a pattern")
+    Some(
+        Regex::new(&format!(
+            r"{case}(?:{before}|\\[nrt])(?:{inner})(?:{after})"
+        ))
+        .expect("a value of up to 200 signs is a pattern"),
+    )
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -362,56 +421,105 @@ fn asked(text: &str) -> Option<Asked> {
     })
 }
 
-fn asks_release(text: &str) -> bool {
-    /// "저장하면 안 된다는 걸 기억해 줘", "다시 말하지만": the sentence forbids it, hides it or only says something again.
-    static WITHHOLDS: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?:^|\s)안(?:\s|돼|되|된|됩)|못|않|지\s*(?:마|말)|말고|금지|비밀|비공개|몰래|잊|지워|지우|삭제|빼|없|다시\s*말")
-            .unwrap()
-    });
+/// Whether `text` lets LINA keep `detail` again: a sentence that allows keeping and names it, or a message that says no more
+/// than "you can keep it" right after `earlier` named it.
+fn asks_release(text: &str, detail: &str, earlier: &str) -> bool {
+    let whole = text.trim().trim_end_matches(['.', '!']).to_lowercase();
     sentences(text).any(|sentence| {
-        // "Remember, never store it again" and "you can keep it secret" say the opposite. A doubt is no release.
+        let points_back = sentence
+            .split_whitespace()
+            .any(|word| matches!(word, "it" | "that" | "exclusion" | "이제" | "이젠" | "다시"));
         RELEASED.is_match(&sentence)
-            && !WITHHOLDS.is_match(&sentence)
-            && !sentence.split(|c: char| !c.is_alphanumeric()).any(|word| {
-                matches!(
-                    word,
-                    "not"
-                        | "never"
-                        | "no"
-                        | "nothing"
-                        | "don"
-                        | "dont"
-                        | "t"
-                        | "cannot"
-                        | "without"
-                        | "out"
-                        | "off"
-                        | "stop"
-                        | "avoid"
-                        | "forget"
-                        | "forgetting"
-                        | "delete"
-                        | "erase"
-                        | "secret"
-                        | "secretly"
-                        | "private"
-                        | "privately"
-                        | "confidential"
-                        | "hidden"
-                        | "safe"
-                        | "yourself"
-                        | "but"
-                        | "only"
-                )
-            })
+            && only_allows(&sentence, detail)
+            && (names(&sentence, detail)
+                || points_back && sentence == whole && names(earlier, detail))
     })
+}
+
+/// Whether a sentence that allows keeping says nothing else. Any other word may take the permission back or give it for
+/// something else: "keep it secret", "keep it from being stored", "지도는 저장해도 돼".
+fn only_allows(sentence: &str, detail: &str) -> bool {
+    static KOREAN: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?x)(?:(?:기억|저장|기록|보관)\s*해(?:\s*(?:줘요?|주세요|주십시오)|도\s*(?:돼요?|됩니다|괜찮아요?|좋아요?))?
+                |제외(?:를|는)?\s*(?:풀어|해제\s*해|취소\s*해)(?:\s*(?:줘요?|주세요|주십시오))?)$",
+        )
+        .unwrap()
+    });
+    let detail = detail.to_lowercase();
+    let sentence = sentence.replace("from now on", "");
+    KOREAN
+        .replace(&sentence, "")
+        .split(|c: char| !c.is_alphanumeric())
+        .all(|word| {
+            // A Korean compound may be closed and carries its particle: 방번호는.
+            let mut rest = word;
+            while let Some(left) = detail
+                .split_whitespace()
+                .find_map(|own| rest.strip_prefix(own))
+            {
+                rest = left;
+            }
+            let is_detail = rest.is_empty() || rest != word && "은는이가을를도".contains(rest);
+            is_detail
+                || matches!(
+                    word,
+                    "please"
+                        | "ok"
+                        | "okay"
+                        | "yes"
+                        | "you"
+                        | "can"
+                        | "may"
+                        | "now"
+                        | "again"
+                        | "keep"
+                        | "remember"
+                        | "save"
+                        | "store"
+                        | "record"
+                        | "start"
+                        | "resume"
+                        | "keeping"
+                        | "remembering"
+                        | "saving"
+                        | "storing"
+                        | "lift"
+                        | "release"
+                        | "cancel"
+                        | "remove"
+                        | "end"
+                        | "exclusion"
+                        | "the"
+                        | "that"
+                        | "it"
+                        | "my"
+                        | "our"
+                        | "on"
+                        | "of"
+                        | "for"
+                        | "네"
+                        | "응"
+                        | "그래"
+                        | "좋아"
+                        | "이제"
+                        | "이젠"
+                        | "다시"
+                        | "앞으로"
+                        | "앞으로는"
+                        | "내"
+                        | "제"
+                        | "우리"
+                        | "그거"
+                        | "그건"
+                )
+        })
 }
 
 /// The message's sentences that speak for the person, folded and without their final mark.
 fn sentences(text: &str) -> impl Iterator<Item = String> + '_ {
-    static END: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"[^\n.!?;]*(?:\.\w[^\n.!?;]*)*[.!?;]*").unwrap());
-    END.find_iter(text)
+    SENTENCE
+        .find_iter(text)
         .map(|found| found.as_str().trim().to_lowercase())
         .filter(|sentence| {
             !sentence.contains(['?', '"', '“', '”', '「', '」', '`'])
@@ -538,7 +646,12 @@ mod tests {
             ("QZ4471", "go to qz-4471, then left", true),
             ("QZ4471", "{\"room\":\"QZ4471\"}", true),
             ("QZ4471", "part QZ44715", false),
-            ("Dana Reed", "ask dana  reed.", true),
+            // A capital letter counts as written, a small one may start a sentence.
+            ("Dana Reed", "ask Dana  Reed.", true),
+            ("Dana Reed", "ask DANA REED.", true),
+            ("Dana Reed", "ask dana  reed.", false),
+            ("US", "tell us more", false),
+            ("baker house", "Baker House opens at 9", true),
             // One separator at most, so the numbers of a list are no value.
             ("12 Baker Street", "12, Baker Street", false),
             ("12 Baker Street", "at 12  Baker Street.", true),
@@ -550,9 +663,20 @@ mod tests {
             ("QZ4471", "{\"text\":\"My room:\\nQZ4471\"}", true),
             ("하늘", "김하늘", false),
             ("김하늘", "김하늘이 왔다", true),
+            // A date or a time counts only as it stands.
+            ("10:30", "opens 10:30, closes 18:00", true),
+            ("10:30", "{\"text\":\"Open:\\n10:30\"}", true),
+            ("10:30", "at 10:30.", true),
+            ("10:30", "at 2026-12-28T10:30:00", false),
+            ("10:30", "1030 people", false),
+            ("12/28", "due 2026/12/28", false),
+            ("2026-12-28", "20261228", false),
+            ("14:30", "14:30으로", true),
         ] {
-            assert_eq!(as_written(value).is_match(text), holds, "{value} in {text}");
+            let pattern = as_written(value).unwrap();
+            assert_eq!(pattern.is_match(text), holds, "{value} in {text}");
         }
+        assert!(as_written(&"QZ4471".repeat(20_000)).is_none());
     }
 
     #[test]
@@ -630,14 +754,16 @@ mod tests {
 
     #[test]
     fn only_an_explicit_release_releases() {
-        for text in [
-            "You can remember my room number again.",
-            "Release the exclusion on my room number.",
-            "이제 방 번호 기억해도 돼",
-            "방 번호 다시 기억해 줘",
-            "방 번호 제외 해제해 줘",
+        for (text, detail) in [
+            ("You can remember my room number again.", "room number"),
+            ("Release the exclusion on my room number.", "room number"),
+            ("이제 방 번호 기억해도 돼", "방 번호"),
+            ("방 번호 다시 기억해 줘", "방 번호"),
+            ("방 번호 제외 해제해 줘", "방 번호"),
+            ("From now on, you can keep my room number.", "room number"),
+            ("방번호는 이제 저장해도 돼요", "방 번호"),
         ] {
-            assert!(asks_release(text), "{text}");
+            assert!(asks_release(text, detail, ""), "{text}");
         }
         for text in [
             "My room number is 1207.",
@@ -655,8 +781,42 @@ mod tests {
             "방 번호는 1207호야",
             "방 번호 기억해 줘",
             "방 번호 기억해도 돼?",
+            "You can keep my studio room number from being stored.",
+            "You can keep my studio room number between us.",
+            "Remember my studio room number is excluded again.",
+            "스튜디오 방 번호는 제외라고 다시 기억해 줘.",
+            "스튜디오 방 번호는 저장하면 곤란하다는 걸 다시 기억해 줘.",
         ] {
-            assert!(!asks_release(text), "{text}");
+            for detail in [
+                "room number",
+                "studio room number",
+                "방 번호",
+                "스튜디오 방 번호",
+            ] {
+                assert!(!asks_release(text, detail, text), "{text}");
+            }
+        }
+
+        // "It" is what the message just before named, and only when nothing else was said since.
+        let named = "My room number is 1207, 방 번호는 1207호야.";
+        for (text, detail, earlier, releases) in [
+            ("You can keep it.", "room number", named, true),
+            ("Remember that again.", "room number", named, true),
+            ("이제 기억해도 돼", "방 번호", named, true),
+            ("다시 저장해 줘", "방 번호", named, true),
+            ("You can keep it.", "room number", "The map is old.", false),
+            (
+                "The map is old. You can keep it.",
+                "room number",
+                named,
+                false,
+            ),
+            ("You can keep the map.", "room number", named, false),
+            ("기억해도 돼", "방 번호", named, false),
+            ("지도는 저장해도 돼.", "방 번호", named, false),
+            ("이제 지도는 저장해도 돼.", "방 번호", named, false),
+        ] {
+            assert_eq!(asks_release(text, detail, earlier), releases, "{text}");
         }
     }
 }
