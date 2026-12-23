@@ -189,10 +189,11 @@
 .settings.settings-page .group-card > .row:has(> .settings-quota) { border-bottom: 0; }
 .settings-quota > progress.is-low::-webkit-progress-value { background: var(--orange-text); }
 .settings-quota > progress.is-low::-moz-progress-bar { background: var(--orange-text); }
-.settings-quota > progress { flex: 1 0 100%; height: 6px; appearance: none; border: 0; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-2); }
-.settings-quota > progress::-webkit-progress-bar { background: var(--bg-2); }
-.settings-quota > progress::-webkit-progress-value { background: var(--accent-fill); }
-.settings-quota > progress::-moz-progress-bar { background: var(--accent-fill); }
+:is(.settings-quota, .usage-use) > progress { height: 6px; appearance: none; border: 0; border-radius: var(--r-pill); overflow: hidden; background: var(--bg-2); }
+.settings-quota > progress { flex: 1 0 100%; }
+:is(.settings-quota, .usage-use) > progress::-webkit-progress-bar { background: var(--bg-2); }
+:is(.settings-quota, .usage-use) > progress::-webkit-progress-value { background: var(--accent-fill); }
+:is(.settings-quota, .usage-use) > progress::-moz-progress-bar { background: var(--accent-fill); }
 
 .settings-body :is(.settings-form label, .settings-form legend) { color: var(--label); font-weight: var(--w-strong); }
 /* A card that carries its own title inside, over its rows. */
@@ -248,12 +249,4 @@ body:has(.settings-side) > .settings-sheet.settings-ask { width: 540px; max-widt
 .settings-ask-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .settings-body .settings-save:disabled { background: var(--fill); }
 .settings-save.is-danger { background: var(--error-text); color: var(--bg); }
-/* Nodes: a table with a tinted head, then each node's health. */
-.settings-body .nodes .rows { grid-auto-rows: auto; margin-top: 0; }
-.settings-body .nodes .settings-head { padding-inline: var(--group-inset); }
-.settings-body .nodes .rows:has(> .node-head) { padding: 8px; }
-.settings-body .node-head { min-height: 40px; margin: 0; padding: 0 12px; border-top-left-radius: var(--r-ctl); border-top-right-radius: var(--r-ctl); background: var(--bg-2); font-size: var(--t-meta); }
-.settings-body .nodes .rows .row > a.node-cells { align-items: center; min-height: 48px; padding: 10px 12px; }
-.settings-body .node-cells:not(.node-head) > .title { color: var(--label-2); }
-.settings-body .node-cells > .sub, .settings-body .node-cells > .sub.is-red { color: var(--label); font-size: inherit; }
 .settings-body .nodes .settings-row { flex-direction: row; flex-wrap: nowrap; align-items: center; gap: var(--gap); }

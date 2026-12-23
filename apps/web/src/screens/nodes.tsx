@@ -4,10 +4,10 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, hasReport, joinCommand, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, failureWords, hasReport, joinCommand, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
-import { ErrorLine, Link, useApp, useDismiss } from "../ui/parts";
+import { ErrorLine, useApp, useDismiss } from "../ui/parts";
 import { PhonePage } from "../ui/phone-page";
 import { useSettingsEdits } from "../ui/settings-edits";
 import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
@@ -82,25 +82,26 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
   );
 }
 
-function NodeRow({ name, load, assigned = "", state, alert = false, live }: { name: string; load?: string; assigned?: string; state: string; alert?: boolean; live?: RecordNode["live"] }) {
-  const { selected } = useApp(), to = pageHref(`device/${name}`);
-  return (
-    <li class="row" data-testid="node-row">
-      <Link href={to} class="node-cells" current={selected === to} label={[name, load && `${W.nodeLoad} ${load}`, assigned && `${W.nodeAssigned} ${assigned}`, state].filter(Boolean).join(SEP)}>
-        <span class="title wrap-line">{name}</span><span>{load}</span><span>{assigned}</span><span class={alert ? "sub wrap-line is-red" : "sub wrap-line"}>{state}</span>
-      </Link>
-      {live && <div class="sub node-capacity" data-testid="node-capacity">{[roomState(live), roomLine(live)].join(SEP)}</div>}
-    </li>
-  );
-}
-
 export const roomState = (live: NonNullable<RecordNode["live"]>) => live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure];
 export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
 
-function NodeHealth({ row, live }: { row: DeviceRow; live?: RecordNode["live"] }) {
-  const failing = row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
-  return <SettingRow to={pageHref(`device/${row.name}`)} lead={<span class="settings-lead"><LaptopIcon /></span>} title={row.name} sub={row.connected && live ? [roomState(live), roomLine(live)].join(SEP) : nodeLine(row)} testid="node-health"
-    control={row.connected && failing ? <ToolSignIn machine={row.name} tool={failing} /> : row.connected === null ? undefined : <Pill text={connectionWord(row)} tone={row.connected ? "done" : "failed"} />} />;
+export const nodeCap = (row: DeviceRow, live: RecordNode["live"]) => live?.cap ?? capOf(row);
+
+function stateOf(row: DeviceRow, live: RecordNode["live"]) {
+  const off = row.device.off && `${W.nodeAssigned} ${W.switchOff}`;
+  if (!row.connected || !live) return [off, nodeLine(row)].filter(Boolean).join(SEP);
+  const room = roomState(live), free = room === W.nodePressure.ok;
+  return [off, off && free ? W.connected : room, ...failureWords(row), roomLine(live)].filter(Boolean).join(SEP);
+}
+
+function NodeRow({ name, sub, control }: { name: string; sub: string; control?: ComponentChildren }) {
+  const { wide } = useApp();
+  return <SettingRow to={pageHref(`device/${name}`)} lead={wide ? <span class="settings-lead"><LaptopIcon /></span> : undefined} title={name} sub={sub} control={control} testid="node-row" />;
+}
+
+function WorkNode({ row, live }: { row: DeviceRow; live: RecordNode["live"] }) {
+  const signIn = row.connected && row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
+  return <NodeRow name={row.name} sub={stateOf(row, live)} control={signIn ? <ToolSignIn machine={row.name} tool={signIn} /> : <Pill text={connectionWord(row)} tone={row.connected ? "done" : "failed"} />} />;
 }
 
 export const NodesScreen = () => <SettingsShell page="nodes"><NodesPage /></SettingsShell>;
@@ -109,17 +110,13 @@ function NodesPage() {
   const { store, wide, page } = useApp(), edits = useSettingsEdits(), [joining, setJoining] = useState(false), devices = store.get("devices");
   if (!devices) return <div class="list settings nodes"><p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p></div>;
   const rows = devicesOf(edits.settings(), devices).filter((r) => r.role === "work"), waiting = devices.nodes.filter((n) => !hasReport(n));
-  const capOfRow = (name: string, fallback: number | undefined) => devices.nodes.find((node) => node.name === name)?.live?.cap ?? fallback;
+  const liveOf = (name: string) => devices.nodes.find((node) => node.name === name)?.live;
   const join = (look: string) => <button type="button" class={look} disabled={edits.view?.writable === false} onClick={() => wide ? setJoining(true) : openPage("join")} data-testid="node-join">{W.nodeJoin}</button>;
-  const table = (
-    <ul class="rows group-card" aria-label={W.nodes}>
-      <li class="node-cells node-head" aria-hidden="true"><span>{W.machine}</span><span>{W.nodeLoad}</span><span>{W.nodeAssigned}</span><span>{W.nodeState}</span></li>
-      {rows.map((row) => {
-        const live = devices.nodes.find((node) => node.name === row.name)?.live, cap = capOfRow(row.name, capOf(row));
-        return <NodeRow key={row.name} name={row.name} load={cap === undefined ? String(row.running) : `${row.running} / ${cap}`} live={row.connected && !wide ? live : undefined} assigned={row.device.off ? W.switchOff : W.switchOn} state={nodeLine(row)} alert={row.connected === false || row.tools.some((tool) => tool.state === "failing")} />;
-      })}
-      {waiting.map((node) => <NodeRow key={node.name} name={node.name} state={W.nodeWaiting} />)}
-    </ul>
+  const list = (
+    <Group title={S.health}>
+      {rows.map((row) => <WorkNode key={row.name} row={row} live={liveOf(row.name)} />)}
+      {waiting.map((node) => <NodeRow key={node.name} name={node.name} sub={W.nodeWaiting} />)}
+    </Group>
   );
   return (
     <div class="list settings nodes" data-testid="screen-nodes">
@@ -127,11 +124,11 @@ function NodesPage() {
       {rows.length || waiting.length ? (
         <>
           {wide ? null : <div class="node-bar">{join("text-button")}</div>}
-          {wide ? <Columns slim main={<>{table}{rows.length > 0 && <Group title={S.health} testid="nodes-health">{rows.map((row) => <NodeHealth key={row.name} row={row} live={devices.nodes.find((node) => node.name === row.name)?.live} />)}</Group>}</>} aside={<Stats testid="nodes-summary" rows={[
+          {wide ? <Columns slim main={list} aside={<Stats testid="nodes-summary" rows={[
             { name: S.running, value: rows.reduce((sum, row) => sum + row.running, 0), unit: S.unit.work },
-            { name: S.limit, value: rows.reduce((sum, row) => sum + (capOfRow(row.name, capOf(row)) ?? 0), 0), unit: S.unit.work },
+            { name: S.limit, value: rows.reduce((sum, row) => sum + nodeCap(row, liveOf(row.name)), 0), unit: S.unit.work },
             { name: S.offlineNodes, value: rows.filter((row) => row.connected === false).length, unit: S.unit.node },
-          ]} />} /> : table}
+          ]} />} /> : list}
         </>
       ) : <div class="nodes-empty"><h2>{W.nodesEmpty}</h2>{wide ? null : join("settings-save")}</div>}
       {wide ? <HeaderEnd>{join("settings-save")}</HeaderEnd> : null}

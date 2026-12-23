@@ -57,14 +57,16 @@ test("at scroll end the final raised card clears the floating bar and its shadow
   }
 });
 
-test("node headings and all rows share a card and an equal track, including live capacity", async ({ page }) => {
-  await open(page, "nodes", 390);
-  const rows = await page.getByTestId("node-row").evaluateAll(all => all.map(el => {
-    const card = el.closest(".group-card");
-    return { heading: !!card?.querySelector(".node-head"), height: el.getBoundingClientRect().height };
+for (const width of [390, 1440]) test(`every node stands once, in one card, with its state inside its row at ${width}`, async ({ page }) => {
+  await open(page, "nodes", width);
+  const cards = page.getByTestId("screen-nodes").locator(".group-card");
+  await expect(cards).toHaveCount(1);
+  await expect(cards.getByTestId("node-row")).toHaveCount(3);
+  const rows = await cards.getByTestId("node-row").evaluateAll(all => all.map(el => {
+    const row = el.getBoundingClientRect(), state = el.querySelector(".sub")!.getBoundingClientRect(), end = el.querySelector(".settings-pill, button")!.getBoundingClientRect();
+    return { left: el.querySelector(".title")!.getBoundingClientRect().left, tall: row.height >= 44, inside: state.bottom <= row.bottom && end.right <= row.right && end.bottom <= row.bottom, apart: state.right <= end.left };
   }));
-  expect(rows).toHaveLength(3);
-  expect(rows).toEqual(Array(3).fill({ heading: true, height: rows[0].height }));
+  expect(rows).toEqual(Array(3).fill({ left: rows[0].left, tall: true, inside: true, apart: true }));
 });
 
 test("the scenario empty state is a raised card", async ({ page }) => {

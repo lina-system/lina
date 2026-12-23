@@ -392,7 +392,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
 }
 .stack .settings-group:first-child { margin-top: 0; }
 .settings-warnings + .settings-groups { margin-top: var(--heading-before); }
-/* The index keeps the column of the pages it opens, its title with it. The nodes table runs from edge to edge. */
+/* The index keeps the column of the pages it opens, its title with it. The list of nodes runs from edge to edge. */
 .stack .nodes { width: 100%; }
 .settings-note { margin-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings-warnings { display: grid; gap: var(--control-gap); padding: var(--control-gap) var(--group-inset); background: color-mix(in srgb, var(--orange) 14%, var(--card-raised)); }

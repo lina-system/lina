@@ -576,16 +576,9 @@ for (const width of [390, 768, 1024, 1440]) {
     await open("nodes");
     if (phone) {
       await gap(head, ".node-bar button", "control-gap");
-      await gap(".node-bar button", ".nodes .rows", "list-start");
-    } else await gap(head, ".nodes .rows", 20);
-    const inset = await page.locator(".node-head").evaluate(el => {
-      const range = document.createRange();
-      range.selectNodeContents(el.firstElementChild!);
-      return range.getBoundingClientRect().top - el.getBoundingClientRect().top;
-    });
-    expect(Math.abs(inset - roles["control-gap"])).toBeLessThanOrEqual(1);
-    await gap("@.node-head span", ".nodes .row", phone ? "heading-after" : "control-gap");
-    if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
+      await gap(".node-bar button", "@.nodes .settings-head span", "heading-before");
+    } else await gap(head, "@.nodes .settings-head span", 20);
+    await gap("@.nodes .settings-head span", ".nodes .rows", "heading-after");
     await open("scenarios");
     await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
     await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");

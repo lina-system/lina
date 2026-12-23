@@ -10,9 +10,9 @@ The nodes screen lists the work machines that run LINA's work, each with whether
 
 ## Intended behavior
 
-- A connected node with a live report shows pressure, available memory, CPU and free GPU count below its row. Only an explicit cap supplies a denominator. Offline rows hide stale capacity.
+- A connected node with a live report shows pressure, available memory, CPU and free GPU count under its name. Offline rows hide stale capacity.
 
-- The screen is `#/nodes`. It is a table of the work nodes, one row each: the node's name, how many tasks it runs out of its limit (`1 / 2`), whether it takes work (`켜짐`, `꺼짐`), and its state. The state says whether it is connected (`연결됨`) or not (`연결 끊김`), then names each tool that fails and what failed (`탐색 로그인 필요`, `글결 시간 초과`). A node that was invited and has not joined shows `참여 대기` as its state and leaves the two middle cells empty. With no node the screen holds `노드 없음` and the add button. The screen opens no to-do and no card for a failing tool.
+- The screen is `#/nodes`. It is one list, `노드 상태`, with a row for each work node: its name and, under it, its state. The state says `배정 꺼짐` when the node takes no new work, then its room (`사용 가능`, `배정 대기`, `배정 중단` or `디스크 공간 확인 필요`) or whether it is connected (`연결됨`, `연결 끊김`), then each tool that fails and what failed (`탐색 로그인 필요`, `글결 시간 초과`). At its end a row shows the connection, or the sign-in of a tool that needs one. A node that was invited and has not joined shows `참여 대기`. How many tasks a node runs out of its limit (`작업 / 한도`) and whether it takes new work stand on its own page. With no node the screen holds `노드 없음` and the add button. The screen opens no to-do and no card for a failing tool.
 - Only a checked `signed_in` reads `로그인됨`. An unchecked result reads `로그인 여부 미확인`. An active request with an ID offers `로그인 취소`. Without an ID the pending button stays disabled. Cancellation leaves the tool ready for a separate retry.
 - A wide window keeps the settings menu at the left and a summary at the right: `실행 중인 작업`, `동시 작업 한도` and `연결 끊긴 노드`.
 - A node row opens `#/settings/device/<name>`. A wide window shows it beside the menu, whose device list marks it as current. A phone opens a full page. Back returns to the list.
