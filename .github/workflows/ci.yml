@@ -816,8 +816,10 @@ jobs:
       - name: Prepare the pinned Rust toolchain for browser tests
         run: cargo --version
 
-      - name: Get the core tests' Postgres image
-        uses: ./.github/actions/test-image
+      # Chromium drops a page load (ERR_NETWORK_CHANGED) when a container's network interface comes or goes, so the
+      # core behind the owner-core specs must not start its Postgres in a container (lina#2320).
+      - name: Build pgvector for the runner's Postgres
+        uses: ./.github/actions/runner-postgres
 
       - name: Capture at 1280 and 390, chat layout at 1440, 1280 and 390, chat in WebKit at 1280 and 390
         run: npx playwright test -c web/playwright.config.ts
@@ -884,23 +886,9 @@ jobs:
         with:
           shared-key: engine-contract
           save-if: ${{ github.event_name == 'push' }}
-      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server. The store needs the pgvector
-      # of storage/postgres/compose.yaml (the distribution's package is older), built from its release tarball.
+      # scripts/mock-core.sh starts its own throwaway Postgres from the runner's server.
       - name: Build pgvector for the runner's Postgres
-        env:
-          PGVECTOR_VERSION: 0.8.7
-          PGVECTOR_SHA256: cac0b10c360f05b2d521200105ba3697e773d4cd3731f5a915a7e37ebe0bea85
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          sudo apt-get install -y postgresql-server-dev-16
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/pgvector.tar.gz" "https://github.com/pgvector/pgvector/archive/refs/tags/v${PGVECTOR_VERSION}.tar.gz"
-          echo "${PGVECTOR_SHA256}  $RUNNER_TEMP/pgvector.tar.gz" | sha256sum -c -
-          mkdir "$RUNNER_TEMP/pgvector"
-          tar -xzf "$RUNNER_TEMP/pgvector.tar.gz" -C "$RUNNER_TEMP/pgvector" --strip-components=1
-          # No LLVM bitcode (the runner has no matching clang), and no -march=native.
-          make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS=""
-          sudo make -C "$RUNNER_TEMP/pgvector" with_llvm=no OPTFLAGS="" install
+        uses: ./.github/actions/runner-postgres
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "24"
