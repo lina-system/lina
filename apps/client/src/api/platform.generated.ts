@@ -2832,6 +2832,7 @@ export interface operations {
             403: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             412: components["responses"]["Stale"];
+            422: components["responses"]["InvalidSettings"];
             428: components["responses"]["PreconditionRequired"];
             500: components["responses"]["StoreError"];
         };
