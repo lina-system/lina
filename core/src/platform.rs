@@ -8,5 +8,6 @@ pub(crate) mod process;
 pub(crate) mod quoted;
 pub mod scheduler;
 pub mod settings;
+pub mod storage_results;
 pub(crate) mod text;
 pub mod views;

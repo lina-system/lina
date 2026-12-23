@@ -101,8 +101,9 @@ const USAGE: &str = "usage: lina-core --version
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
+                                [--record <name>]
        lina-core storage check --forge <git url with {repo}> [--large-files <S3 endpoint url>/<bucket>]
-                               [--large-files-region <name>] [--snapshot <name>]
+                               [--large-files-region <name>] [--snapshot <name> | --record <name>]
        lina-core voice check --engine <lina-agent-runtime> [--briefing none|before|after] [--briefing-cap <chars>] [--learned-findings on|off] [--transcripts] [--secrets <vault>] <set folder> <output folder> [--all-tools on|off]
        lina-core voice blind prepare [--comparison model|state] [--seed <u64>] <set folder> <replies folder> <output folder>
        lina-core voice blind score <set folder> <replies folder> <key file> <scores file> <output folder>
@@ -254,6 +255,14 @@ fn parse_pairs<'a>(
         f(flag, value)?;
     }
     Ok(())
+}
+
+fn storage_target(value: &str) -> Result<&str, Error> {
+    if lina_core::storage_results::valid_target(value) {
+        Ok(value)
+    } else {
+        Err(Error::Usage)
+    }
 }
 
 fn switch(value: &str) -> Result<bool, Error> {

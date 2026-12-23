@@ -16,7 +16,7 @@ One schema per domain of [ARCHITECTURE.md](ARCHITECTURE.md), plus `public` for s
 | `learning` | learning review evidence, pending review queue, and append-only `learning.reviews` outcomes ([learn.md](core/learn.md)) |
 | `world` | agents, the owner, tastes |
 | `permissions` | call grants, decisions, writes a run may make outside its task folder (`write_grants`), pairings, secret store connections and uses |
-| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`) and the node registry (`nodes`, `node_asks`, `node_probes`); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
+| `public` | shared core tables: `schema_migrations`, `events`, `model_calls`, `settings`, web push (`push_subscriptions`, `pushes`), the scheduler (`routines`, `fires`), the node registry (`nodes`, `node_asks`, `node_probes`) and the last backup and check results (`storage_results`); migration `0220` moved `routines`, `fires`, `nodes` and `node_asks` out of `goals` |
 
 The `report` tool saves inline Markdown images such as `![Sales](charts/sales.png)` with the version in `goals.report_images`. The file must pass the same working folder check as `@file:`. A report can have up to 16 PNG, JPEG, GIF or WebP pictures totaling 20 MiB. Each file must match its extension and decode within 8192 pixels per side and a 64 MiB allocation limit. The stored body uses `images/0`, `images/1` and so on. `GET /api/lina/reports/{id}/images/{position}?version=1` reads through `goals.report_items` with the same access as the report. Omit `version` for the latest version.
 
@@ -57,11 +57,11 @@ A `turn`, `goal_turn` or `subagent` row also keeps `conversation_id`, since a le
 ## Backups and integrity checks
 
 ```sh
-lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>]
-lina-core storage check --forge <git url with {repo}>
+lina-core storage backup <folder> --forge <git url with {repo}> [--store-container <name>] [--record <name>]
+lina-core storage check --forge <git url with {repo}> [--record <name>]
 lina-core data report <file> [--before <report>]
 ```
 
 - `data report` inspects all user tables inside one read-only snapshot transaction (`LINA_STORE_OWNER_DSN`), recording column lists, row counts, and order-independent MD5 row digests. With `--before`, it exits `0` only on `"only additions"` and `1` if any row changed or vanished. Two kinds of rows a migration writes again in place count as `rewritten by a migration`: a table `storage/postgres/renames.tsv` marks `rows`, when the report was taken before it moved; and a column a migration of `IN_PLACE` in `core/src/data_report.rs` sets from one value to another (`0212`, `public.events.source`), only when that migration ran after the report and only for the rows its transaction wrote (their `xmin` is its ledger row's), which must hold the new value and, with the old one put back, give the report's count and digest.
-- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects after restore.
+- `storage backup` writes `db.dump` (`pg_dump`, or the store container's with `--store-container`) and Forge bundles under `<folder>/<UTC date>/`. `storage check` verifies DB, Forge refs/blobs, and large-file objects, after a restore or at any time. [Their results](core/storage.md#stored-results) are stored: always for a backup, only with `--record` for a check.
 - Restoring a dump taken before migration `0204` or `0205` into a fresh cluster requires `CREATE ROLE honcho NOLOGIN` (pre-`0204`) or `CREATE ROLE lina_refiner NOLOGIN` (pre-`0205`) first; `lina-core migrate` drops them afterward.

@@ -81,6 +81,7 @@ NODE_API = ("goals::contract", "nodes", "wire", "large_files",
 PLATFORM = {
     "scheduler": {("public", "routines"), ("public", "fires")},
     "nodes": {("public", "nodes"), ("public", "node_asks"), ("public", "node_probes")},
+    "storage_results": {("public", "storage_results")},
 }
 SRC = "core/src"
 NODE_SRC = "services/node/src"

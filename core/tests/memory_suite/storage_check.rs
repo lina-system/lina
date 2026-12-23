@@ -106,11 +106,14 @@ impl Scratch {
         self.check_with(&["--large-files", url], &key).await
     }
     async fn check_with(&self, store: &[&str], key: &[(&str, &str)]) -> Output {
+        self.check_as(&[store, &["--snapshot", "snap-1"]].concat(), key)
+            .await
+    }
+    async fn check_as(&self, flags: &[&str], key: &[(&str, &str)]) -> Output {
         let forge = format!("file://{}/{{repo}}.git", self.dir.display());
         tokio::process::Command::new(env!("CARGO_BIN_EXE_lina-core"))
             .args(["storage", "check", "--forge", &forge])
-            .args(store)
-            .args(["--snapshot", "snap-1"])
+            .args(flags)
             .env("LINA_STORE_DSN", self.db.app_dsn())
             .env("LINA_HOME", self.dir.join("home"))
             .env_remove("LINA_LARGE_FILES_KEY_ID")
@@ -278,6 +281,46 @@ async fn a_check_with_no_store_named_reads_the_built_in_store_and_changes_nothin
     eq! { listed, ["pointers whose object the store lacks", gone.as_str(), PULLS, "objects no pointer names"] };
     ok! { unnamed.starts_with(&format!("files\t{stray}\t5\t")) && unnamed.ends_with("Z\t-"), "{unnamed}" };
     eq! { (held(), before.len()), (before, 5) };
+}
+
+#[tokio::test]
+async fn a_check_stores_its_result_only_when_asked_and_never_that_of_a_restored_copy() {
+    let (s, run) = Scratch::init("storage_check_result", "result", &["inbox", "films"]).await;
+    s.db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    s.row(run, "lost.md", b"lost", None, false).await;
+    let alerts = async || -> Vec<bool> {
+        rows! { s.o, "SELECT resolved_at IS NULL FROM public.outgoing WHERE kind = 'risk'" }
+    };
+    let code = async || -> Option<String> {
+        q1! { s.o, "SELECT code FROM public.storage_results WHERE operation = 'check' AND target = 'main'" }
+    };
+
+    // Whoever checks a restored copy names its snapshot or asks for no record.
+    for flags in [
+        &[][..],
+        &["--snapshot", "snap-1"],
+        &["--snapshot", "snap-1", "--record", "main"],
+    ] {
+        eq! { s.check_as(flags, &[]).await.status.code(), Some(1), "{flags:?}" };
+        eq! { cnt!(s.o, "public.storage_results"), 0, "{flags:?}" };
+        eq! { cnt!(s.o, "talk.notices"), 0, "{flags:?}" };
+        eq! { alerts().await, Vec::<bool>::new(), "{flags:?}" };
+    }
+
+    let record = ["--record", "main"];
+    cli_err(&s.check_as(&record, &[]).await);
+    eq! { (code().await.as_deref(), alerts().await), (Some("lost"), vec![true]) };
+
+    // A forge that does not answer shows no loss, and no recovery either.
+    let (inbox, away) = (s.dir.join("inbox.git"), s.dir.join("away.git"));
+    fs::rename(&inbox, &away).unwrap();
+    cli_err(&s.check_as(&record, &[]).await);
+    eq! { (code().await.as_deref(), alerts().await), (Some("unfinished"), vec![true]) };
+
+    fs::rename(&away, &inbox).unwrap();
+    ex! { s.o, "DELETE FROM goals.artifacts" };
+    cli_ok(&s.check_as(&record, &[]).await);
+    eq! { (code().await, alerts().await), (None, vec![false]) };
 }
 
 #[tokio::test]
