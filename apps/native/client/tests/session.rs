@@ -12,8 +12,8 @@ use lina_native_fake_core::{CODE, FakeCore, QUICK, TOKEN, settled, texts, until}
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Handle};
-use tokio::sync::oneshot;
-use tokio::time::{interval, pause, resume, timeout};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::{Instant, interval, pause, resume, timeout};
 
 fn alpha() -> ConversationKey {
     ConversationKey::Agent(AgentId::new("alpha"))
@@ -296,12 +296,21 @@ async fn a_stream_that_falls_silent_is_given_up() {
 async fn a_core_that_only_says_it_is_there_does_not_hold_a_message_up() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let server = ServerUrl::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    let (let_in, mut message_let_in) = mpsc::unbounded_channel();
     tokio::spawn(async move {
         loop {
             let (mut connection, _) = listener.accept().await.unwrap();
+            let let_in = let_in.clone();
             tokio::spawn(async move {
+                let mut request = Vec::new();
+                while !request.ends_with(b"\r\n\r\n") {
+                    request.push(connection.read_u8().await.unwrap());
+                }
                 let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
                 connection.write_all(head.as_bytes()).await.unwrap();
+                if String::from_utf8(request).unwrap().contains("/talk ") {
+                    let_in.send(()).unwrap();
+                }
                 let mut every = interval(Duration::from_secs(10));
                 loop {
                     every.tick().await;
@@ -320,10 +329,13 @@ async fn a_core_that_only_says_it_is_there_does_not_hold_a_message_up() {
         silence: rarely,
     };
     let session = Session::start(&Handle::current(), api, None, timing);
-    pause();
+    let start = Instant::now();
     let sent = session.send(alpha(), OutgoingMessage::new("hi"));
+    message_let_in.recv().await.unwrap();
+    pause();
     let ended = timeout(Duration::from_secs(45), sent).await.expect("given up");
     assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+    assert!(start.elapsed() >= Duration::from_secs(29), "ended by the limit");
     timeout(Duration::from_secs(1), session.all_sent())
         .await
         .expect("nothing is on its way");
