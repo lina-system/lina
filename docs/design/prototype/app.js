@@ -136,6 +136,7 @@ function content(route) {
       return id === 'studio' ? studio() : scenarios(id)
     case 'talk': {
       if (besideChat.includes(sub)) return mobile.matches ? agentPage(id, sub) : conversation()
+      if (sub === 'monitor') return monitorPage(id)
       const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
       return pick ? `<div class="page">${references(pick)}</div>` : sub ? runChat(runs[sub]) : conversation()
     }
@@ -175,13 +176,13 @@ function screen(route) {
         : sub === 'share'
           ? '공유'
           : p === 'talk'
-          ? { assign: '목표 지정', attach: '파일 추가' }[talkPick] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
+          ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
           : id === 'studio'
             ? '스튜디오'
             : large
               ? labels[p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
-  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && !statePage ? composer(route) : ''
+  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && !statePage && sub !== 'monitor' ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
   const root = p === 'menu' && m4,
     // A settings or node page names its way back in its own column.

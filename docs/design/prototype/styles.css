@@ -851,6 +851,51 @@ main,
 .fileCard .covers2 {
   max-width: 240px;
 }
+.monitorCard {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  min-height: 68px;
+  padding: 8px 16px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--raised);
+  box-shadow: var(--card-shadow);
+  color: var(--label);
+  font-weight: 400;
+  text-align: left;
+}
+.monitorCard .tile {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-block);
+  background: var(--soft);
+  color: var(--flat-ink);
+}
+.monitorCard .icon {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.monitorCard > .icon {
+  color: var(--label-2);
+}
+.monitorCard strong,
+.monitorCard .grow > span {
+  display: block;
+}
+.monitorCard strong {
+  font-size: 15px;
+  font-weight: 600;
+}
+.monitorCard .grow > span {
+  color: var(--label-2);
+  font-size: 13px;
+}
 .task {
   display: flex;
   align-items: center;

@@ -1140,6 +1140,20 @@ const drivers = {
       await side().getByTestId("side-back").click();
       return `G1 before G4, opened G4, ran the paused routine once (${count} to ${count + 1} runs), resumed, saw ${history.join(", ")}`;
     });
+    await step("a monitor's card shows its name and value and opens the monitor above the agent's recurring work", async () => {
+      await openChat();
+      const monitor = page.getByRole("button", { name: "Paper stock Restock the shelf: Paper is 8 units (below 10 units)", exact: true });
+      await monitor.click();
+      await waitFor(() => /^#\/talk\/ag-1\/automations\/.+/.test(location.hash));
+      const opened = hash();
+      await side().getByTestId("automation-detail").getByText("Paper stock", { exact: true }).waitFor();
+      check((await text(side().getByTestId("side-title"))) === "반복 작업", "the head reads " + (await text(side().getByTestId("side-title"))));
+      await side().getByTestId("side-back").click();
+      await side().getByRole("list", { name: "반복 작업" }).waitFor();
+      await side().getByTestId("side-back").click();
+      await side().getByTestId("side-agent").waitFor();
+      return opened + " -> recurring work -> the agent's page";
+    });
     await step("the status line opens the activity; a goal stacks on top and back returns to the activity", async () => {
       await openChat();
       await page.getByTestId("doing-line").click();

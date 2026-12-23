@@ -258,6 +258,21 @@ function FireItem({ fire }: { fire: Fire }) {
   );
 }
 
+/** A monitor's crossing card in a chat (MessageRef kind `monitor`): its name and the core's line, which holds the observed
+ *  value inside free text and so is shown whole. A goal's thread has no sidebar: there it opens beside the agent's chat. */
+export function MonitorCard({ agent, id, title, line }: { agent: string; id: string; title?: string; line: string }) {
+  const side = useSideNav();
+  return (
+    <button type="button" class="item-card is-row monitor-card" data-testid="monitor-card" onClick={() => side.open(agent, { kind: "automation", id }, "chat")}>
+      <span class="item-card-row">
+        <span class="monitor-card-mark"><ActivityIcon /></span>
+        <span class="item-card-text"><span class="item-card-title">{title || AUTOMATION.monitor}</span> <span class="item-card-status"><span class="one-line">{line}</span></span></span>
+        <Disclosure />
+      </span>
+    </button>
+  );
+}
+
 export function AutomationDetail({ agent, id }: { agent: string; id: string }) {
   const { store } = useApp(), { pending, refused, change } = useAutomationChange(agent, id);
   const automation = store.get("automations", agent)?.automations.find((entry) => entry.id === id);

@@ -86,3 +86,12 @@ button.agent-now:hover { background: var(--hover); }
 .fire.is-failed strong { color: var(--red-text); }
 .fire.is-skipped .fire-dot { border-color: var(--separator); background: var(--card-raised); }
 .fire.is-skipped strong { color: var(--label-2); }
+
+.agent-talk-turns .item-card.is-row.monitor-card { border: 1px solid var(--edge); text-align: left; }
+.talk-card > .item-card.is-row.monitor-card > .item-card-row { min-height: 66px; gap: 12px; }
+.monitor-card-mark { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); }
+.monitor-card-mark > .icon { width: 17px; height: 17px; }
+.monitor-card .item-card-title { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }
+.monitor-card .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); }
+.monitor-card .disclosure { color: var(--label-2); }
+.monitor-card .disclosure > .icon { width: 18px; height: 18px; }
