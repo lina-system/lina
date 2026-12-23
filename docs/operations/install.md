@@ -90,6 +90,14 @@ Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.m
 [docs/core/engine.md](../core/engine.md#cut-over-a-database), [docs/core/README.md](../core/README.md)). A shipped
 upgrade command with automated rollback is tracked in #554.
 
+If `LINA_SERVE_FLAGS` in `~/lina-server/env` names no owner device, set both `--owner-login` and `--owner-devices` before
+you upgrade, as shown above. Earlier releases took answers to approval requests without them. Now those answers are
+refused with `403`, so nothing can be approved until both are set.
+
+A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
+for one run. To withdraw it, reopen its card. An approved command or tool call of an agent also stays valid for that one
+call, until 24 hours after the approval.
+
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with
    `GET /api/lina/goals/items`, and wait until any active conversation turn settles. Then stop `lina-server` so no row

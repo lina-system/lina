@@ -419,6 +419,47 @@ async fn a_prepare_leaves_a_held_to_do_that_went_ahead_held_and_wakes_nobody() {
 }
 
 #[tokio::test]
+async fn a_core_without_owner_flags_takes_no_answer_to_an_approval() {
+    let db = db_init("approval_no_owner", &["alpha"]);
+    let (s, m) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let core = Core::start_with_args(&db, &m, NO_OWNER);
+    let todo = open_todo(
+        &s,
+        "alpha",
+        NewTodo {
+            judgement: true,
+            opened_by: OpenedBy::Agent,
+            options: &["approve".into(), "reject".into()],
+            ..new_todo(None, None, "Review the request")
+        },
+    )
+    .await
+    .unwrap();
+    sc!(&s, "alpha", |tx| cg::todo_approval(
+        tx,
+        todo,
+        &json!({"target": "two pages"})
+    )
+    .await);
+    let path = format!("/goals/items/{}/answer", todo.0);
+    for option in ["approve", "reject"] {
+        let answer = json!({"option": option});
+        let (status, body) = api_json(&core, Method::POST, &path, None, Some(&answer)).await;
+        assert_eq!(
+            (status, &body["error"]["code"]),
+            (403, &json!("not_owner_device")),
+            "{option}: {body}"
+        );
+        let message = body["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("--owner-login") && message.contains("--owner-devices"),
+            "{message}"
+        );
+        assert_eq!(todo_row(&s, todo).await.1, None);
+    }
+}
+
+#[tokio::test]
 async fn expired_approval_from_an_open_view_cannot_authorize_work() {
     let db = db_init("expired_approval", &["alpha"]);
     let (s, m) = (store(&db, 1).await, Magpie::start(Vec::new()));

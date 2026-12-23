@@ -16,7 +16,10 @@ use serde_json::json;
 use crate::magpie::Magpie;
 use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::support::Database;
-use crate::{api_json, db_init, facts, new_task, open_goal, plan, queue, start_gated, store};
+use crate::{
+    api_json, db_init, facts, new_task, new_todo, open_goal, open_todo, plan, queue, start_gated,
+    store,
+};
 
 const LEASE: Duration = Duration::from_secs(600);
 const TARGET: &str = "/srv/site/index.html";
@@ -158,6 +161,20 @@ async fn only_an_owner_device_answers_a_write_card() {
     assert_eq!(status, 200, "{said}");
     let (_, write) = r.next_run(task, node).await;
     assert_eq!(write.as_deref(), Some(TARGET));
+
+    // A to-do of the same goal that asks for no approval is still answered from any device.
+    let todo = open_todo(&r.s, "alpha", new_todo(Some(r.goal), None, "Buy stamps"))
+        .await
+        .unwrap();
+    let path = format!("/goals/items/{}/answer", todo.0);
+    let done = json!({"text": "done"});
+    let (status, body) =
+        api_json(&core, Method::POST, &path, Some(OTHER_ADDRESS), Some(&done)).await;
+    assert_eq!(
+        (status, r.state(todo).await.as_str()),
+        (200, "done"),
+        "{body}"
+    );
 }
 
 #[tokio::test]
