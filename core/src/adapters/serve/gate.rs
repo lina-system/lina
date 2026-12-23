@@ -101,7 +101,8 @@ impl Lookup {
     }
 }
 
-/// Why a card behind `gate` takes no answer from the device that asks. Item reads and the answer route both ask here.
+/// Why a card behind `gate` takes no answer from the device that asks, and lets it take none back. Item reads, the answer
+/// route and the reopen route all ask here.
 /// With no owner devices set no device is the owner's, so only ordinary cards are answered.
 pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     let request = match gate {
@@ -121,7 +122,7 @@ pub(super) fn refusal(gate: AnswerGate, asking: &Lookup) -> Option<Refusal> {
     Some(Refusal::new(
         StatusCode::FORBIDDEN,
         NOT_OWNER_DEVICE,
-        format!("Only an owner device can answer {request} request{but}"),
+        format!("Only an owner device can answer or reopen {request} request{but}"),
     ))
 }
 

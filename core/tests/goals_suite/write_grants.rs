@@ -178,6 +178,44 @@ async fn only_an_owner_device_answers_a_write_card() {
 }
 
 #[tokio::test]
+async fn only_an_owner_device_reopens_an_answered_write_card() {
+    let r = Rec::new("write_grant_reopen_device").await;
+    r.node("web").await;
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-reopen-device");
+    let owner = Some(OWNER_ADDRESS);
+    for (option, allowed) in [("approve", true), ("reject", false)] {
+        let task = r.task(option).await;
+        let card = r.card(task, "web", TARGET).await.unwrap();
+        let path = format!("/goals/items/{}", card.0);
+        let (answer, reopen) = (format!("{path}/answer"), format!("{path}/reopen"));
+        let body = json!({"option": option});
+        let (status, said) = api_json(&core, Method::POST, &answer, owner, Some(&body)).await;
+        assert_eq!(status, 200, "{said}");
+        let stands = async || {
+            let granted: bool = q1! { &r.s, "SELECT granted_at IS NOT NULL FROM permissions.write_grants WHERE todo_id = $1", card.0 };
+            (r.state(card).await, granted)
+        };
+        assert_eq!(stands().await, ("done".to_owned(), allowed), "{option}");
+        for from in [Some(OTHER_ADDRESS), None] {
+            let (status, said) = api_json(&core, Method::POST, &reopen, from, None).await;
+            assert_eq!(
+                (status, &said["error"]["code"], stands().await),
+                (
+                    403,
+                    &json!("not_owner_device"),
+                    ("done".to_owned(), allowed)
+                ),
+                "{option}, reopened from {from:?}: {said}"
+            );
+        }
+        let (status, said) = api_json(&core, Method::POST, &reopen, owner, None).await;
+        assert_eq!(status, 200, "{said}");
+        assert_eq!(stands().await, ("open".to_owned(), false), "{option}");
+    }
+}
+
+#[tokio::test]
 async fn a_write_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
     let r = Rec::new("write_grant_accepts").await;
     let task = r.task("publish").await;

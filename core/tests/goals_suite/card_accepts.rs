@@ -206,6 +206,11 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
             let (status, refused) = answer(&core, card, OTHER_ADDRESS, option).await;
             eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
         }
+        // Reopening takes an answer back, so it asks the same gate whatever kind of card it is.
+        let path = format!("/goals/items/{}/reopen", card.0);
+        let (status, refused) =
+            api_json(&core, Method::POST, &path, Some(OTHER_ADDRESS), None).await;
+        eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
         eq! { &accepts(&core, card, OWNER_ADDRESS).await, all_of(card), "a refused answer ends nothing" };
     }
     for (card, from, option) in [

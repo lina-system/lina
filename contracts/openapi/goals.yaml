@@ -121,8 +121,9 @@ paths:
   /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
+      description: 'Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened.'
       parameters: [{$ref: '#/components/parameters/Id'}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/undo:
     post:
       operationId: undoGoalDone

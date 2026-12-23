@@ -216,6 +216,27 @@ async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
     accepts(&asking, items);
 }
 
+/// The item as it stands and the device that asks, when that device may decide on its card: answer it, or take an answer
+/// back. whois runs only for a card behind a gate.
+async fn decided_by(app: &App, asker: &Asker, id: Uuid) -> Result<(Option<Item>, Lookup), Refusal> {
+    let found = app
+        .shared(async |tx| goals::item(tx, id, app.hold).await)
+        .await?;
+    let gate = found
+        .as_ref()
+        .and_then(Item::card)
+        .map_or(AnswerGate::Anyone, |card| card.gate);
+    let asking = if gate == AnswerGate::Anyone {
+        Lookup::Unknown
+    } else {
+        asker.device(&app.owner).await
+    };
+    match refusal(gate, &asking) {
+        Some(refusal) => Err(refusal),
+        None => Ok((found, asking)),
+    }
+}
+
 async fn agents(State(app): AppState, headers: HeaderMap) -> Res {
     let agents = app.shared(async |tx| goals::agents(tx).await).await?;
     Ok(tagged(&headers, &json!({"agents": agents})))
@@ -639,18 +660,8 @@ async fn answer(
         ),
     };
     let todo = TodoId(id);
-    let found = app
-        .shared(async |tx| goals::item(tx, id, app.hold).await)
-        .await?;
+    let (found, asking) = decided_by(&app, &asker, id).await?;
     let card = found.as_ref().and_then(Item::card);
-    let asking = if card.is_some_and(|c| c.gate != AnswerGate::Anyone) {
-        asker.device(&app.owner).await
-    } else {
-        Lookup::Unknown
-    };
-    if let Some(refusal) = card.and_then(|c| refusal(c.gate, &asking)) {
-        return Err(refusal);
-    }
     let spend = card.is_some_and(|c| c.gate == AnswerGate::Spending);
     let keeper = found.filter(|_| card.is_some() && !spend);
     if let Some(keeper) = keeper.and_then(|item| item.agent()) {
@@ -718,6 +729,7 @@ async fn check(State(app): AppState, asker: Asker, body: Bytes) -> JsonRes {
 
 async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
+    let (_, asking) = decided_by(&app, &asker, id).await?;
     let mut item = app
         .shared(async |tx| {
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
@@ -737,7 +749,7 @@ async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> J
         })
         .await??;
     for_the_person(&app, std::slice::from_mut(&mut item)).await?;
-    accepts_from(&app, &asker, std::slice::from_mut(&mut item)).await;
+    accepts(&asking, std::slice::from_mut(&mut item));
     Ok(Json(item))
 }
 

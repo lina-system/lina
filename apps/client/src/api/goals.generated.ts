@@ -374,6 +374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /** @description Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. */
         post: operations["reopenItem"];
         delete?: never;
         options?: never;
@@ -2968,6 +2969,7 @@ export interface operations {
                 };
             };
             401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
