@@ -1260,15 +1260,22 @@ pub(crate) async fn admit_owner_turn(
     native: Option<Value>,
 ) -> Result<Turn, StoreError> {
     let reply = item.and_then(|_| input.view_reply());
-    let (went, answered) = questions::heard(
+    let plain =
+        input.is_plain_text() && native.as_ref().is_none_or(|n| n.get("reply_to").is_none());
+    let questions::Heard {
+        went,
+        answered,
+        held,
+    } = questions::heard(
         tx,
         conversation,
         item,
         reply.as_deref().unwrap_or_else(|| input.words()),
+        plain,
     )
     .await?;
     let mut native = native;
-    if !answered.is_empty() {
+    if held || !answered.is_empty() {
         native.get_or_insert_with(|| json!({}))["admission_effect"] = json!(true);
     }
     for (keeper, key, answer) in answered {

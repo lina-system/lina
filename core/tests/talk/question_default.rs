@@ -458,3 +458,112 @@ async fn a_question_on_hold_lets_the_next_one_be_asked_and_waits_again_once_lift
         (Some("Friday"), Some("core"))
     );
 }
+
+#[tokio::test]
+async fn a_message_that_only_says_to_decide_later_holds_the_question_and_a_near_miss_does_not() {
+    let words = |answer: &str, by: &str| {
+        (
+            "done".to_owned(),
+            Some(answer.to_owned()),
+            Some(by.to_owned()),
+            None,
+        )
+    };
+    let held = || ("open".to_owned(), None, None, None);
+    let unsure = "I'll decide later, probably Monday";
+    for (name, message, by_item, row) in [
+        ("hold_said_en", "I'll decide later.", false, held()),
+        ("hold_said_ko", "나중에 정할게요", false, held()),
+        ("hold_said_reply", "나중에 정할게", true, held()),
+        (
+            "hold_near_longer",
+            "I'll decide later whether to come, order lunch.",
+            false,
+            words("Friday", "core"),
+        ),
+        ("hold_near_bare", "Hold on", false, words("Friday", "core")),
+        ("hold_near_reply", unsure, true, words(unsure, "person")),
+    ] {
+        let (db, _m, core) = start_alpha(
+            name,
+            rs! { asks_day("call_ask"), says("I asked."), says("Noted."), says("Lunch is ordered.") },
+        );
+        ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+        let card = on_person(&core).await.remove(0);
+        let id = vs(&card, "id");
+        let sent = if by_item {
+            reply_to(&core, id, message).await
+        } else {
+            say(&core, message).await
+        };
+        ev_end(&sent, "run.completed done");
+        assert_eq!(todo_row(&db, DAY).await, row, "{message}");
+        let on_hold = item_json(&core, id).await["todo"]["on_hold"] == true;
+        assert_eq!(on_hold, row.0 == "open", "{message}");
+        if on_hold {
+            ev_end(&say(&core, "Also order lunch.").await, "run.completed done");
+            assert_eq!(a_day_later(&db).await, 0, "{message}");
+            assert_eq!(todo_row(&db, DAY).await, row, "{message}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn deciding_later_with_two_cards_open_holds_neither() {
+    let name = "hold_said_two_open";
+    let db = alpha_db(name);
+    let room = call1(
+        "call_room",
+        "clarify",
+        json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."}),
+    );
+    let (_m, core) = gated(
+        name,
+        &db,
+        rs! { asks_day("call_ask"), room, says("I asked."), says("Noted.") },
+    );
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    // A hold set and lifted again leaves both cards shown and waiting.
+    let day = cards(&hist(&core).await).remove(0);
+    hold(&core, &day, true).await;
+    hold(&core, &day, false).await;
+    ev_end(&say(&core, "I'll decide later").await, "run.completed done");
+    for (what, recommended) in [(DAY, "Friday"), ("Which room?", "A")] {
+        let row = todo_row(&db, what).await;
+        assert_eq!(
+            (row.1.as_deref(), row.2.as_deref()),
+            (Some(recommended), Some("core")),
+            "{what}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn deciding_later_about_a_forwarded_text_or_another_message_is_no_hold() {
+    for (name, forwards) in [("hold_said_forward", true), ("hold_said_to_other", false)] {
+        let (db, _m, core) = start_alpha(
+            name,
+            rs! { asks_day("call_ask"), says("I asked."), says("Noted.") },
+        );
+        ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+        let mut body = typed("I'll decide later");
+        if forwards {
+            let note = json!({"type": "forwarded", "text": "Dinner on Sunday?", "from": "Ann Lee", "date": "2026-03-04T05:06:07Z"});
+            body["parts"].as_array_mut().unwrap().push(note);
+        } else {
+            let history = hist(&core).await;
+            let earlier = arr(&history["messages"])
+                .iter()
+                .find(|m| m["role"] == "assistant" && vs(m, "content").starts_with("I asked"))
+                .unwrap_or_else(|| panic!("{history}"));
+            body["reply_to"] = earlier["id"].clone();
+        }
+        done(&frames(&whole(talk(&core, "alpha", body).await).await));
+        let row = todo_row(&db, DAY).await;
+        assert_eq!(
+            (row.1.as_deref(), row.2.as_deref()),
+            (Some("Friday"), Some("core")),
+            "{name}"
+        );
+    }
+}
