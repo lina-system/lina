@@ -101,6 +101,12 @@ export function find(file, session, id) {
   return view(project, momentOf(project, id));
 }
 
+/**
+ * Chinese and Japanese put no spaces between words, so a quote runs on into what follows it. A shorter run is often a
+ * single name or an ordinary word.
+ */
+const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{8,}/gu;
+
 const wordsOf = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const textsIn = (value) => (typeof value === 'string' ? [value]
@@ -111,6 +117,7 @@ function quotes(says, { start, frames, speech }) {
   const said = ` ${wordsOf(says).join(' ')} `;
   const holds = (words, size) => words.some((_, i) => i + size <= words.length && said.includes(` ${words.slice(i, i + size).join(' ')} `));
   return speech.some(({ text = '' }) => { const words = wordsOf(text); return holds(words, Math.min(3, words.length)); })
+    || speech.some(({ text = '' }) => (text.match(UNSPACED) ?? []).some((run) => says.includes(run)))
     || textsIn([start, frames]).some((text) => holds(wordsOf(text), 3));
 }
 

@@ -507,6 +507,12 @@ test('a quote is refused wherever the recording holds the words, and a name from
   }
 });
 
+test('a quote in a script without spaces is refused when the sentence goes on, and a short name is not', () => {
+  const file = decided(inventRecording(shelf, { speech: speechWith('jumped', { text: 'シダ、ここで鉢が急に跳ねました。' }) }));
+  assert.throws(() => decide(file, nell, 'reed-jumped', { ...DECISION, says: 'ここで鉢が急に跳ねましたので直す' }), /quotes the recording/);
+  decide(file, nell, 'reed-jumped', { ...DECISION, says: 'シダの鉢は置いた場所に残す' });
+});
+
 test('removing the source keeps the decision and its interval, and says the source is gone', () => {
   const file = decided();
   const { correction } = handOver(file, nell, 'reed-jumped', shelf, request);

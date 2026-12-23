@@ -78,9 +78,8 @@ For that reason `decide` and `note` refuse a decision or a reading that repeats 
 of a shorter comment. The name of a removed recording cannot be given to another one while a moment refers to it.
 
 Both are refused while a command writes one of the recording's correction records, so that it cannot come back. A refusal
-changes no file. If a command was killed, its
-`.next` file can still hold words from the recording: delete the file that the message names, then restrict or remove again.
-A `resume` whose record was deleted or replaced while it replayed saves nothing and exits 2.
+changes no file. If a command was killed, its `.next` file can still hold words from the recording: delete the file that the
+message names, then restrict or remove again. A `resume` whose record was deleted or replaced while it replayed saves nothing and exits 2.
 
 ## Limits
 
@@ -91,6 +90,9 @@ A `resume` whose record was deleted or replaced while it replayed saves nothing 
 - A frame after a withheld part can still show the result of what happened in it. Withhold those frames too.
 - A copy somebody made of the recording, the output or the correction record is out of reach of `restrict` and `remove`.
 - A decision in a person's own words can still paraphrase the recording, and that echo stays after `remove`. A quote in
-  another spelling or language, from another recording, or from a part already withheld is not noticed either.
+  another spelling or language, from another recording, or from a part already withheld is not noticed either. Nor are one
+  or two words that were typed or shown on screen, or text typed one key at a time.
+- In a script without spaces, a quote that runs on into other words is noticed only for a comment in Chinese or Japanese,
+  and only if it holds a whole stretch of eight or more characters between two breaks: less would refuse ordinary words.
 - Only one command at a time writes a project, and `hand-over` holds it while it replays. Another command is refused
   meanwhile, and has to be run again.
