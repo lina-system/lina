@@ -47,7 +47,7 @@ const PAGES: Record<string, string> = {
   "/fields": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}`,
   "/in-field": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>`,
   "/frame-beside": `${STYLE}<input type="password" ${field(PW)}><iframe src="CROSS/in" ${at(FRAME)}></iframe>`,
-  "/frames": `${STYLE}${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-field" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
+  "/frames": `${STYLE}<input type="password" ${field(PW)}>${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-field" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
   "/styled": `${STYLE}<style>.s::after{content:"${CARD}"}[data-n]{--n:attr(data-n)}.v::after{content:var(--n)}.b::after{content:"";width:200px;height:30px;background:url("${image(CARD)}")}
     .s::after,.v::after,.b::after{position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style>
     <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}>
@@ -78,6 +78,8 @@ const PAGES: Record<string, string> = {
     <svg ${at([40, 260, 400, 200])}><text id="t" x="0" y="30" font-size="20" fill="rgb(${RED})">${CARD}</text><use href="#t" y="100"/></svg>
     <button aria-label="Pay with 4242\u20134242\u20134242\u20134242" ${field([300, 200, 50, 30])}></button>
     <button aria-label="Use my  s3cret! pass now" ${field([400, 200, 50, 30])}></button>${plain(ORDINARY)}`,
+  "/steps": `${STYLE}<input type="password" value="hunter22" aria-label="Password" ${field(PW)}>
+    <button ${at([40, 100, 200, 30])} onclick="done.textContent = 'Step 2'">Next</button><p id="done" ${at([40, 160, 200, 30])}>Step 1</p>${plain(ORDINARY)}`,
   "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
   "/short-drawn": `${STYLE}<input autocomplete="cc-csc" value="739" ${field(PW)}><div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("739")}&quot;)`)}></div>${plain(ORDINARY)}`,
   "/short-overlay": `${STYLE}<style>.h::after{content:"";position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div style="width:100%"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
@@ -487,6 +489,7 @@ describe("a screenshot of a page with sensitive fields", () => {
           await inTime(20_000, shooting);
           const shot = await shooting;
           for (const i of [0, 1, 2, 3]) shot.filled([400 + 200 * i, 300, 150, 100], BLACK, "the slow frame");
+          shot.filled(PW, BLACK, "the field of the page");
           shot.filled([60, 320, 100, 30], BLACK, "the field in the quick frame");
           shot.filled([190, 320, 50, 30], PLAIN, "the quick frame's ordinary region");
           shot.filled(ORDINARY, PLAIN, "the ordinary region");
@@ -637,15 +640,25 @@ describe("a screenshot of a page with sensitive fields", () => {
     }
   });
 
-  it("returns no image when painting fails, or when the page cannot be read", async () => {
-    await withRun("/form", async (run, page) => {
+  it("leaves out only the image when painting fails or the page cannot be read, says so, and goes on with the run", { timeout: 30_000 }, async () => {
+    await withRun("/steps", async (run, page) => {
       const newContext = browser.newContext.bind(browser);
       browser.newContext = () => Promise.reject(new Error("no scratch page"));
       try {
-        await assert.rejects(run.call({ action: "screenshot", save: "failed.png" }), /^Error: screenshot withheld, mask_failed: /);
+        const said = "screenshot withheld, mask_failed: its sensitive fields could not be painted over; no image was returned or saved";
+        await assert.rejects(run.call({ action: "screenshot", save: "failed.png" }), { message: said });
+        assert.deepEqual(run.observations.at(-1), { kind: "result", text: `error: ${said}` });
+        assert.equal(await exists("failed.png"), false);
       } finally {
         browser.newContext = newContext;
       }
+      assert.match((await run.call({ action: "snapshot" })).text, /Step 1/);
+      await run.call({ action: "click", role: "button", name: "Next" });
+      assert.match((await run.call({ action: "snapshot" })).text, /Step 2/);
+      const later = await shoot(run);
+      later.filled(PW, BLACK, "the field");
+      later.filled(ORDINARY, PLAIN, "the ordinary region");
+
       const context = page.context();
       context.newCDPSession = () => Promise.reject(new Error("no session"));
       await assert.rejects(run.call({ action: "screenshot", save: "failed.png" }), /^Error: screenshot withheld, unreadable: /);
