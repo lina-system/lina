@@ -85,7 +85,7 @@ test("Home opens personal tasks in the body or pushes a page with Back, includin
   await page.goto(`${APP}&todos=prepared#/talk`);
   const row = page.getByTestId("home-todos"), tasks = page.getByTestId("screen-todos");
   await expect(row).toHaveAccessibleName(/^내 할 일 \d+$/);
-  await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
+  if (phoneViewport(page)) await expect(row.locator("small")).toHaveText(await page.getByTestId("home-count").innerText());
   await expect(list(page).getByRole("radiogroup")).toHaveCount(0);
   await expect(list(page).getByText("전체", { exact: true })).toHaveCount(0);
   await expect(list(page).locator(".goal-filters + .home-todos + .goals-body")).toHaveCount(1);
@@ -166,7 +166,8 @@ test("the face row sits above personal tasks and every group offers chat, status
   await expect(list(page).locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
   const first = list(page).getByTestId("goal-talk-0");
   await expect(first.locator(".goal-agent-state")).toHaveText("진행 중");
-  await expect(first.getByTestId("talk-wait")).toBeVisible();
+  await expect(first.getByTestId("talk-running")).toBeVisible();
+  await expect(first.getByTestId("talk-wait")).toHaveCount(0);
   await expect(first.getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByTestId("talk-preview")).toHaveAttribute("title", "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
   await expect(first.getByRole("link", { name: "Pesk 대화" })).toHaveAttribute("href", "#/talk/ag-1");

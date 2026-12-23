@@ -113,7 +113,7 @@ describe("a card that went ahead on its recommendation", () => {
   test.each([
     { day: "Wednesday", date: 16, count: "4" },
     { day: "Sunday", date: 20, count: "5" },
-  ])("a question that went ahead stays off both $day badges and still takes a correction", async ({ date, count }) => {
+  ])("a question that went ahead stays off the $day count and still takes a correction", async ({ date, count }) => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date(2026, 11, date, 12));
     const src = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
@@ -126,7 +126,6 @@ describe("a card that went ahead on its recommendation", () => {
     const answer = vi.spyOn(src, "answer");
     const v = await openApp("#/talk/ag-1", { source: src });
     expect(v.getByTestId("home-todos").querySelector("small")?.textContent).toBe(count);
-    expect(v.getByTestId("home-count").textContent).toBe(count);
     const card = await waitFor(() => within(v.getByTestId("agent-talk")).getByTestId("item-card"));
     expect(card.classList.contains("is-folded")).toBe(false);
     expect(card.querySelector(".item-card-status .one-line")?.textContent).toBe(`${W.byDefault}${SEP}금요일`);

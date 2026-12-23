@@ -11,6 +11,7 @@ function MeIcon() {
   const { store } = useApp(), quiet = useDndStatus().value?.active;
   return <span class="tab-face"><PersonMark />
     {quiet && <span class="person-quiet" aria-label={`${W.dnd} ${W.dndOn}`} data-testid="tab-quiet"><QuietIcon /></span>}
+    {!quiet && <span class="state-dot" data-tone={store.live === "open" && !store.offline ? "online" : undefined} data-testid="tab-presence" aria-hidden="true" />}
     {!!store.get("notices")?.unread && <span class="person-unread" aria-label={W.bell} data-testid="bell-dot" />}
   </span>;
 }

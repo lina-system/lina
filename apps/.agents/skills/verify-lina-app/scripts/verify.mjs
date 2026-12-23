@@ -187,7 +187,7 @@ async function checkInstance(state) {
     // The build string is no screen text (lina-app#207): the sidebar carries it as data-version.
     const version = await page.getByTestId("sidebar").first().getAttribute("data-version");
     if (version !== state.version) problems.push(`page shows version ${version}, the build of this run has ${state.version}`);
-    const todos = (await page.getByTestId("home-count").textContent())?.trim();
+    const todos = (await page.getByTestId("home-todos").locator("small").textContent())?.trim();
     const labels = [];
     for (const index of [0, 1, 2]) {
       const label = await page.getByTestId(`goal-talk-${index}`).locator(".goal-agent-name").innerText();
@@ -1237,10 +1237,11 @@ const drivers = {
       check(!after.includes(prefix + 2), "the dot came back after a reload: " + JSON.stringify(after));
       return "order " + order.join(" ") + "; dots " + first.join(" ") + " -> " + after.join(" ");
     });
-    await step("the same four tabs reach the nodes list through settings", async () => {
+    await step("the destinations reach the nodes list through settings", async () => {
       await openApp(page, "#/talk");
       const order = await page.locator(".destinations > button").evaluateAll(rows => rows.map(row => row.dataset.testid));
-      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", "nav-settings"]), "unexpected tabs " + order);
+      const rail = page.viewportSize().width >= 900 ? ["chat-search", "nav-preferences"] : [];
+      check(JSON.stringify(order) === JSON.stringify(["nav-home", "nav-feed", "nav-desk", ...rail, "nav-settings"]), "unexpected tabs " + order);
       await page.getByTestId("nav-settings").click();
       await page.getByTestId("nav-nodes").getByRole("link").click();
       await page.getByTestId("screen-nodes").waitFor();
@@ -1668,7 +1669,8 @@ const drivers = {
       check(await page.getByTestId("agent-talk").count() === Number(wide), "wrong chat visibility");
       const tasks = page.getByTestId("home-todos");
       check(!await page.getByTestId("goal-list").getByRole("radiogroup").count(), "unexpected Home filter");
-      check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
+      if (wide) check(!await page.getByTestId("home-count").count(), "a second count on the rail");
+      else check(await page.getByTestId("home-count").innerText() === await tasks.locator("small").innerText(), "different counts");
       await tasks.click();
       await page.getByTestId("todo-quick-add").waitFor();
       check(wide ? await tasks.getAttribute("aria-current") === "page" : !await tasks.count(), "wrong task layout");
@@ -1867,7 +1869,7 @@ const drivers = {
       check(first === "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", "the first row reads " + first);
       check((await row(1).getByTestId("talk-preview").count()) === 0, "a row with no message draws a second line");
       const previews = [first, ""];
-      // A row is the name, a mark while one of its goals runs, a dot when that agent waits, and one line. No count sits on the name (lina-app#339).
+      // A row is the name, one dot for its state (working, else waiting on the person), and one line. No count sits on the name (lina-app#339).
       const running = [];
       const waits = [];
       const widths = [];
@@ -1882,7 +1884,7 @@ const drivers = {
           check(await text(one.locator(".goal-agent-state")) === (index === 1 ? "결정 대기" : "진행 중"), "wrong agent status");
           check(Number(await text(one.locator("small"))) === await one.locator("..").locator(".goal-row").count(), "wrong goal count");
         }
-        check((await one.getByTestId("talk-wait").count()) === 1, "row " + index + " has no wait mark");
+        check((await one.getByTestId("talk-wait").count()) === Number(index === 1), "row " + index + " has the wrong wait mark");
         running.push(await one.getByTestId("talk-running").count());
         waits.push(shown);
         const preview = one.getByTestId("talk-preview");

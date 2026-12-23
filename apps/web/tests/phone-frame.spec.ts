@@ -508,7 +508,7 @@ for (const width of [390, 768, 1024, 1440]) {
       expect.soft(Math.abs(distance - token), `${width} ${from} → ${to}: ${distance}px, --${role}`).toBeLessThanOrEqual(1);
     }
     await open("");
-    await gap(phone ? head : ".goals-head", ".goal-everyone", "control-gap");
+    await gap(phone ? head : ".goals-head", ".goal-everyone + button", "control-gap");
     await gap(".goal-everyone", ".home-todos", "list-start");
     await open("todos");
     if (!phone) await gap(".goal-everyone", ".home-todos", "list-start");
@@ -591,7 +591,7 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap(head, ".talk-waiting", "control-gap");
     if (!phone) {
       await open("threads/ag-1/G1");
-      await gap(".goals-head", ".goal-everyone", "control-gap");
+      await gap(".goals-head", ".goal-everyone + button", "control-gap");
       await gap(".goal-everyone", ".home-todos", "list-start");
     }
     await open("?page=search");
