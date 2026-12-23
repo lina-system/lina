@@ -20,7 +20,7 @@ export type SourceDef =
 export type Action = "add" | "set" | "remove";
 export interface LayoutField { readonly key: string; readonly label: string }
 export interface LayoutPart {
-  readonly id: string; readonly kind: string; readonly of?: string; readonly source?: string; readonly fields?: readonly LayoutField[];
+  readonly id: string; readonly kind: string; readonly label?: string; readonly of?: string; readonly source?: string; readonly fields?: readonly LayoutField[];
   readonly hide?: readonly string[]; readonly one?: boolean; readonly key?: string; readonly filter?: boolean; readonly labels?: "shown" | "hidden";
 }
 export const partsOf = (def: ViewDefinition): readonly LayoutPart[] => def.layout;

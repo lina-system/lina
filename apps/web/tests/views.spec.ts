@@ -2,7 +2,9 @@
 // Chromium and WebKit, used by keyboard on the Mac and by touch on the phone. Captures go to captures/view-*.png.
 import { mkdirSync } from "node:fs";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
-import { gotoSynthetic, phoneViewport, settledAnimations } from "./helpers";
+import { deskFilePath, viewPath } from "../../client/src/api/client";
+import { SyntheticViews, VIEW_EXAMPLES } from "../src/data/synthetic-views";
+import { gotoSynthetic, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 
 const QUEUE = "#/views/view_7c2e91a04b6d", COMPARE = "#/views/view_3f9a1c20b7de";
 const tag = (page: Page, info: TestInfo, dark = false) => `${phoneViewport(page) ? "390" : "1280"}${dark || info.project.name.includes("dark") ? "-dark" : ""}${info.project.name.includes("webkit") ? "-webkit" : ""}`;
@@ -77,4 +79,43 @@ test("by touch on the phone: every control is a full touch target, and a tap mov
   const add = part(page, "memo").getByRole("button");
   expect((await add.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   await shot(page, "compare-touch", info);
+});
+
+/** Two seconds of 8 kHz mono sound, silent in its second half. */
+function wav(): Buffer {
+  const rate = 8000, samples = rate * 2, file = Buffer.alloc(44 + samples, 128);
+  file.write("RIFF", 0); file.writeUInt32LE(36 + samples, 4); file.write("WAVEfmt ", 8); file.writeUInt32LE(16, 16); file.writeUInt16LE(1, 20); file.writeUInt16LE(1, 22);
+  file.writeUInt32LE(rate, 24); file.writeUInt32LE(rate, 28); file.writeUInt16LE(1, 32); file.writeUInt16LE(8, 34); file.write("data", 36); file.writeUInt32LE(samples, 40);
+  for (let i = 0; i < rate; i += 1) file[44 + i] = 128 + Math.round(100 * Math.sin((2 * Math.PI * 220 * i) / rate));
+  return file;
+}
+
+test.describe("audio over HTTP", () => {
+  test.use({ serviceWorkers: "block" });
+  test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
+    const shown = { ...VIEW_EXAMPLES.compare, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
+    const core = new SyntheticViews().put(shown), files = new Set(shown.sources.mixes.kind === "files" ? shown.sources.mixes.files.map((f) => deskFilePath(f.repo, f.path)) : []);
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["desk"]],
+      onApi: async (route, url) => {
+        if (`${url.pathname}${url.search}` === viewPath(shown.id)) { const read = await core.open(shown.id); if (read.ok) await route.fulfill({ json: read.view }); return read.ok; }
+        if (!files.has(`${url.pathname}${url.search}`)) return false;
+        await route.fulfill({ contentType: "audio/wav", body: wav() });
+        return true;
+      },
+    });
+    await page.goto(`/app/${COMPARE}`);
+    const listen = part(page, "listen"), row = listen.getByRole("listitem").nth(1);
+    await row.getByRole("button").click();
+    await expect(row).toContainText("0:02");
+    await expect(page.getByTestId("view-player-left")).toHaveText("-0:02");
+    const loudness = await listen.locator("canvas").evaluate((canvas: HTMLCanvasElement) => {
+      const { width, height } = canvas, painted = (from: number) => canvas.getContext("2d")!.getImageData(from, 0, width / 2, height).data.filter((_, i) => i % 4 === 3).filter((a) => a > 0).length;
+      return { sound: painted(0), silence: painted(Math.floor(width / 2)) };
+    });
+    expect(loudness.sound).toBeGreaterThan(loudness.silence * 4);
+    await listen.getByRole("slider").press("End");
+    await expect(page.getByTestId("view-player-at")).toHaveText("0:02");
+    expect(await fits(page)).toBe(true);
+  });
 });

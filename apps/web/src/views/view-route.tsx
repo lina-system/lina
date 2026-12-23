@@ -5,7 +5,9 @@ import { href, linkClick } from "../router";
 import { agentName, Box, useApp } from "../ui/parts";
 import { PanelIcon } from "../ui/icons";
 import type { Agent } from "./view-sharing";
-import { VIEW_WORD } from "../../../client/src/words";
+import { SEP, VIEW_WORD } from "../../../client/src/words";
+import { dateClock } from "../../../client/src/time";
+import type { DeskTree } from "../../../client/src/api/client";
 import type { ViewSummary } from "../../../client/src/views/view-model";
 import { ViewScreen, type ViewHost } from "./view";
 
@@ -15,11 +17,17 @@ export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost =>
   ...(agents ? { agents } : {}),
 });
 
+function fileLine(tree: DeskTree | undefined, repo: string, path: string): string | null {
+  const held = tree && [tree.inbox, ...tree.areas.flatMap((a) => a.repos)].find((r) => r.repo === repo)?.entries.find((e) => e.kind === "file" && e.path === path);
+  return held?.kind === "file" ? [held.changed_by?.name, dateClock(held.changed_at)].filter(Boolean).join(SEP) : null;
+}
+
 export function ViewRoute({ id }: { id: string }) {
   const { store, model } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
   const host = useMemo<ViewHost>(() => ({
     ...viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))),
     watch: listener => store.watchView(listener),
+    about: ({ repo, path }) => fileLine(store.get("desk"), repo, path),
   }), [store, names]);
   return <ViewScreen id={id} io={host} />;
 }

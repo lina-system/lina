@@ -2,6 +2,7 @@
 // file, for the file each row showed. What a row shows is what the core answered when read, never what was sent.
 import { useEffect, useState } from "preact/hooks";
 import { VIEW_WORD } from "../../../client/src/words";
+import { PeopleIcon } from "../ui/icons";
 import { allowanceOf, applyAccess, byGoal, summary, type AccessCan, type AccessIO, type AccessRead, type FileResult } from "../../../client/src/views/access-model";
 import { itemLabel, sourceFiles, type ViewDefinition, type ViewRead } from "../../../client/src/views/view-model";
 
@@ -53,7 +54,7 @@ export function Sharing({ def, view, hidden, io, agents }: { def: ViewDefinition
   const none = chosen.size === 0 || busy || files.some((s) => !reads[fileKey(s.file)]);
   return (
     <details class="view-sharing" data-testid="view-sharing">
-      <summary>{VIEW_WORD.share}</summary>
+      <summary><PeopleIcon />{VIEW_WORD.share}</summary>
       <label class="view-field"><span>{VIEW_WORD.agent}</span>
         <select value={agent} disabled={busy} onChange={(e) => { setAgent(e.currentTarget.value); setChosen(new Set()); }}>{others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
       </label>
