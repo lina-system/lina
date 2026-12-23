@@ -13,7 +13,7 @@ This section describes the target. For the current host tools and slot counts, s
 | Source | Report |
 | --- | --- |
 | `lina-node` measures at join and refreshes on polls | `os` (`linux` or `macos`), `arch`, logical `cpus`, `memory` in MiB, and each GPU's `index`, `memory` in MiB, and `vendor` (`nvidia`, `amd`, or `apple`). Linux in a virtual machine reports Linux. Windows is outside the supported set. |
-| The person grants rights in the OS | `permissions` lists the grants the daemon actually holds. On a Mac, `screen_recording` and `accessibility` belong to `lina-node` on the work machine. |
+| The person grants rights in the OS | `permissions` lists the grants the daemon actually holds. On a Mac, `screen_recording` and `accessibility` belong to `lina-node` on the work machine. On a [user computer](machines.md#the-roster) the core offers neither to runs. |
 | The person sets marks at join | **Unsteady** sets `facts.steady` to false. **Slow link** sets `facts.fast_link` to false. Both facts default to true. |
 | The node checks tools and capacity | `tools` lists tools that passed proof. `failing` lists failed proofs. A separate `live` object reports free memory, free CPUs, free GPUs and the pressure level on every poll ([Live capacity and placement](machines.md#live-capacity-and-placement)). |
 

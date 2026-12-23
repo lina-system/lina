@@ -59,8 +59,31 @@ const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() 
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
 const NAME: &str = "SELECT name FROM public.nodes WHERE node_id = $1";
-const FACTS: &str = "UPDATE public.nodes SET facts = $2
-    WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+/// Whether the newest roster has an entry for the node `$node` that meets the condition.
+macro_rules! in_roster {
+    ($node:literal, $($holds:literal),+) => {
+        concat!(
+            "EXISTS (SELECT FROM (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1) newest,
+                jsonb_array_elements(newest.machines) entry
+            WHERE entry->>'name' = ",
+            $node,
+            ".name AND ",
+            $($holds),+,
+            ")"
+        )
+    };
+}
+
+/// Only the helper controls the screen of a user computer (docs/ARCHITECTURE.md, Services), so the node beside the
+/// server there offers no screen rights to runs, whatever the OS granted it.
+const FACTS: &str = concat!(
+    "UPDATE public.nodes n SET facts = told.facts
+    FROM (SELECT $2::jsonb || CASE WHEN ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    " THEN '{\"permissions\": []}'::jsonb ELSE '{}'::jsonb END AS facts
+        FROM public.nodes n WHERE n.node_id = $1) told
+    WHERE n.node_id = $1 AND n.facts IS DISTINCT FROM told.facts"
+);
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -1182,17 +1205,14 @@ pub(crate) async fn machines_with_contacts(
 /// the server takes runs from the server's share, and its pressure closes admission while the person is there.
 macro_rules! takes_runs {
     ($node:literal) => {
-        concat!(
-            "EXISTS (SELECT FROM (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1) newest,
-                jsonb_array_elements(newest.machines) entry
-            WHERE entry->>'name' = ",
+        in_roster!(
             $node,
-            ".name AND entry->>'lifecycle' NOT IN ('draining', 'retired')
+            "entry->>'lifecycle' NOT IN ('draining', 'retired')
               AND (entry->'roles' ?| ARRAY['linux_build_server', 'mac_build_machine', 'gpu_server']
                 OR (entry->'roles' ?& ARRAY['main_core', 'user_computer']
                     AND coalesce((",
             $node,
-            ".facts->>'beside_server')::boolean, false))))"
+            ".facts->>'beside_server')::boolean, false)))"
         )
     };
 }
