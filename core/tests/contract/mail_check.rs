@@ -475,7 +475,7 @@ async fn release_does_not_wait_for_backfill_read() {
         );
         source.gate = Some(gate.clone());
     }
-    tokio::join!(f.reader_pass(), async {
+    let ((), profiles) = tokio::join!(f.reader_pass(), async {
         tokio::time::timeout(Duration::from_secs(5), gate.wait())
             .await
             .unwrap();
@@ -484,8 +484,16 @@ async fn release_does_not_wait_for_backfill_read() {
             .await
             .expect("release blocked on the pending mailbox read");
         assert_eq!(status, 204);
-        gate.wait().await;
+        let profiles = f.source.lock().unwrap().profiles;
+        tokio::time::timeout(Duration::from_secs(5), gate.wait())
+            .await
+            .unwrap();
+        profiles
     });
+    assert!(
+        f.source.lock().unwrap().profiles > profiles,
+        "the held read did not go on to its closing profile check"
+    );
     period_restart::pass(&f).await;
     assert_eq!(period_restart::counts(&f).await, [1, 0, 0, 0]);
     assert!(f._model.requests().is_empty());
