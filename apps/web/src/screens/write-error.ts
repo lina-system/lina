@@ -1,7 +1,7 @@
 import type { WriteResult } from "../../../client/src/data/source";
 import { W } from "../../../client/src/words";
 
-export type WriteKind = "comment" | "answer" | "reopen" | "signIn" | "invite" | "node" | "branch";
+export type WriteKind = "comment" | "answer" | "reopen" | "signIn" | "invite" | "node" | "pair" | "branch";
 
 const GUIDE = /(?:^|\n)\s*(?:Guide|가이드): .* · work fields (.+)$/;
 const RULE_HIT = /(?:Rule hit|걸린 규칙): (.+)/g;
@@ -46,6 +46,7 @@ const CONFLICT: Partial<Record<WriteKind, string>> = {
 
 const CODE_WORDS: Partial<Record<WriteKind, Readonly<Record<string, string>>>> = {
   invite: { invalid_name: W.errNodeName, node_exists: W.errNodeExists, no_keeper: W.errNoKeeper },
+  pair: { invalid_name: W.errNodeName },
   node: { invalid_name: W.errNodeName, node_exists: W.errNameTaken, invalid_keeper: W.errNoAgent, node_not_found: W.notFound },
 };
 

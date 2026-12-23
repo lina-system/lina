@@ -8,8 +8,8 @@
   {
     "file": "web/src/app.css",
     "value": "#fff",
-    "count": 3,
-    "reason": "The report image viewer: white controls and caption on its near-black cover, and a white backing under transparent images, the same in both schemes."
+    "count": 4,
+    "reason": "The report image viewer: white controls and caption on its near-black cover, and a white backing under transparent images, the same in both schemes. The pairing QR's light ground, which a camera needs in both schemes."
   },
   {
     "file": "web/src/app.css",
@@ -26,8 +26,8 @@
   {
     "file": "web/src/app.css",
     "value": "#000",
-    "count": 1,
-    "reason": "Letterbox behind a Desk video, which a player shows black in both schemes."
+    "count": 2,
+    "reason": "Letterbox behind a Desk video, which a player shows black in both schemes. The pairing QR's dark squares, which a camera needs in both schemes."
   },
   {
     "file": "web/src/chat.css",

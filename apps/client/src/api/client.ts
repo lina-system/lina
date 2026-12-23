@@ -51,6 +51,7 @@ export type CodexDevicePrompt = Platform["schemas"]["CodexDevicePrompt"];
 export type DeviceAsk = Platform["schemas"]["DeviceAsk"];
 export type RecordNode = Platform["schemas"]["RecordNode"]; export type NodeInvite = Platform["schemas"]["NodeInvite"];
 export type NodeUpdate = Platform["schemas"]["NodeUpdate"]; export type NodeDetails = Platform["schemas"]["NodeDetails"]; export type NodeChange = Platform["schemas"]["NodeChange"];
+export type PairingStarted = Json<PermissionPaths["/pairings"]["post"]>; export type PairingRemoved = Json<PermissionPaths["/pairings/{id}/remove"]["post"]>; export type Paired = Json<PermissionPaths["/pair"]["post"]>;
 export type Automation = Platform["schemas"]["Automation"];
 export type AutomationAction = "pause" | "resume" | "run";
 export type PreviewAddress = Goals["schemas"]["PreviewAddress"];
@@ -67,12 +68,15 @@ export type Routes = {
   desk: Json<GoalsPaths["/desk/tree"]["get"]>; notices: Json<TalkPaths["/notices"]["get"]>;
   automations: Json<PlatformPaths["/agents/{agent}/automations"]["get"]>;
   previews: Json<GoalsPaths["/previews"]["get"]>;
+  pairings: Json<PermissionPaths["/pairings"]["get"]>;
 };
 export type RouteName = keyof Routes;
 
 export const BOARD_BASE = "/api/lina", NOTICE_PAGE = 100, FINAL_LIMIT = 50, ITEMS_PATH = `${BOARD_BASE}/goals/items`, ITEMS_CHECK_PATH = `${ITEMS_PATH}/check`;
 export const SETTINGS_PATH = `${BOARD_BASE}/settings`, SETTINGS_ROLLBACK_PATH = `${SETTINGS_PATH}/rollback`;
 export const SETTINGS_HISTORY = { recent: "5", all: "500" } as const;
+/** Answers a device that has no token yet, so it stands beside the paths that need one. */
+export const PAIR_PATH = `${BOARD_BASE}/pair`, PAIRINGS_PATH = `${BOARD_BASE}/pairings`;
 export const EVENTS_PATH = `${BOARD_BASE}/events`, EVENTS_TICKET_PATH = `${BOARD_BASE}/events/ticket`;
 export const NOTICES_READ_PATH = `${BOARD_BASE}/notices/read`;
 export const PUSH_KEY_PATH = `${BOARD_BASE}/push/key`, PUSH_SUBSCRIPTIONS_PATH = `${BOARD_BASE}/push/subscriptions`, PUSH_REMOVE_PATH = `${PUSH_SUBSCRIPTIONS_PATH}/remove`;
@@ -142,7 +146,7 @@ export function routePath(name: RouteName, id?: string): string {
     settingsModels: `${SETTINGS_PATH}/models`, devices: `${BOARD_BASE}/nodes`, status: `${BOARD_BASE}/status/checks`,
     reports: `${BOARD_BASE}/reports?item=${enc}`, desk: `${BOARD_BASE}/desk/tree`,
     automations: `${BOARD_BASE}/agents/${enc}/automations`,
-    previews: `${BOARD_BASE}/previews`,
+    previews: `${BOARD_BASE}/previews`, pairings: PAIRINGS_PATH,
   }[name];
 }
 

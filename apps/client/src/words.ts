@@ -39,6 +39,15 @@ export const SCENARIO_WORD = {
   title: "시나리오", search: "시나리오 검색", mine: "내 시나리오", official: "공식",
   example: "결과 예시", inputs: "필요한 재료", steps: "실행 단계", agent: "추천 에이전트", start: "대화로 시작",
 } as const;
+/** What a device says that opened a pairing QR, before and just after it is let in. */
+export const PAIR_WORD = {
+  title: "기기 연결", pairing: "연결 중",
+  check: { address: "주소 연결", core: "LINA 응답", code: "코드 확인" },
+  state: { done: "확인됨", failed: "실패", skipped: "확인 안 함" },
+  failed: { address: "이 주소에 연결하지 못함", core: "LINA가 응답하지 않음", code: "쓸 수 없는 코드 · 새 QR 필요" },
+  connected: "이미 연결된 기기", replaceLoss: "바꾸면 보내지 않은 글이 사라질 수 있음", replace: "연결 바꾸기", typeToken: "앱 토큰 입력",
+  limits: "이 기기에서는 읽기와 대화만 가능 · 승인 불가", understood: "확인",
+} as const;
 const JUST_NOW = "방금";
 export const CRUMB = " › ";
 

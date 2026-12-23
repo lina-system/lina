@@ -221,16 +221,13 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
     // The scrollport must clear the whole stack, including the jump while reading up.
-    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    document.documentElement.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
     chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  useLayoutEffect(() => {
-    const stack = controls.current?.closest<HTMLElement>(".stack");
-    return () => { stack?.style.removeProperty("--chat-controls-height"); };
-  }, []);
+  useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--chat-controls-height"); }, []);
   return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 

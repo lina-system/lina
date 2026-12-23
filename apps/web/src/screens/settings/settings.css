@@ -87,6 +87,7 @@
 .settings-none { padding: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
 
 .settings-columns { display: grid; grid-template-columns: minmax(0, 1fr); }
+.node-bar + .settings-columns { margin-top: 16px; }
 .settings-column { min-width: 0; }
 .settings-body > .settings > .settings-group:first-child, .settings-columns > .settings-column > :first-child { margin-top: 0; }
 .settings-column + .settings-column:not(:empty) { margin-top: 16px; }

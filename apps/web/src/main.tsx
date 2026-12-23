@@ -3,6 +3,7 @@ import { Boot } from "./boot";
 import { bootstrapLabel } from "../../client/src/data/http-source";
 import { chooseSource } from "./data/select";
 import { bindKeyboardInset } from "./keyboard-inset";
+import { bindPairLink } from "./pair-link";
 import { registerServiceWorker } from "./pwa";
 import { bindTheme } from "./theme";
 import "./design/tokens.css";
@@ -11,6 +12,7 @@ import "./chat.css";
 import "./ui/canon/canon.css";
 import "./views/view.css";
 
+bindPairLink();
 bindTheme();
 bindKeyboardInset();
 registerServiceWorker();

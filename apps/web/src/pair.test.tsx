@@ -1,0 +1,268 @@
+import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import decodeQR from "qr/decode.js";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { ITEMS_PATH, routePath, type RouteName, type Routes } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
+import { routesFor } from "../../client/src/data/live";
+import type { ReadResult } from "../../client/src/data/source";
+import { Store } from "../../client/src/data/store";
+import { TOKEN_KEY } from "../../client/src/data/token";
+import { SETTINGS_WORD as S } from "../../client/src/settings-words";
+import { PAIR_WORD as P, W } from "../../client/src/words";
+import { App } from "./app";
+import { SyntheticSource } from "./data/synthetic-source";
+import { bindPairLink } from "./pair-link";
+import { openApp, openGate, setWide, typeText } from "./test/helpers";
+
+const CODE = "ABCDEFGHJK", TOKEN = "paired-device-token", NAME = "거실 태블릿", PAIR = "/api/lina/pair";
+
+let unbind = () => {};
+beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
+afterEach(async () => {
+  await act(async () => cleanup());
+  unbind();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  localStorage.clear(); sessionStorage.clear();
+});
+
+/** Reads the drawn code as a camera does: its strokes become pixels, and the pixels are decoded. */
+function scan(svg: Element): string {
+  const size = Number(svg.getAttribute("viewBox")!.split(" ")[2]), scale = 6, side = size * scale;
+  const data = new Uint8ClampedArray(side * side * 4).fill(255);
+  for (const [, x, y, steps] of svg.querySelector("path")!.getAttribute("d")!.matchAll(/M(\d+) (\d+)\.5((?:h\d+|m\d+ 0)+)/g)) {
+    let at = Number(x);
+    for (const [, dark, gap] of steps.matchAll(/h(\d+)|m(\d+) 0/g)) {
+      if (dark) for (let py = Number(y) * scale; py < (Number(y) + 1) * scale; py += 1) for (let px = at * scale; px < (at + Number(dark)) * scale; px += 1) data.fill(0, (py * side + px) * 4, (py * side + px) * 4 + 3);
+      at += Number(dark ?? gap);
+    }
+  }
+  return decodeQR({ width: side, height: side, data });
+}
+
+describe("the device that shows the QR", () => {
+  class Core extends SyntheticSource {
+    /** Holds the next answer of the list back, as a slow link does. */
+    hold: Promise<void> | null = null;
+    override async read<N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> {
+      const answer = await super.read(name, id), hold = this.hold;
+      if (name === "pairings" && hold) { this.hold = null; await hold; }
+      return answer;
+    }
+  }
+  const core = () => new Core({ now: Math.floor(Date.now() / 1000), pairAlone: true });
+  async function offer(source = core(), wide = true) {
+    const view = await openApp("#/settings/devices", { source, wide });
+    fireEvent.click(await view.findByTestId("device-pair"));
+    typeText(await view.findByLabelText(S.pairName) as HTMLInputElement, NAME);
+    fireEvent.click(view.getByTestId("pair-start"));
+    return { view, source, address: scan(await view.findByRole("img", { name: S.pairQr })) };
+  }
+  const codeIn = (address: string) => new URL(address).hash.replace("#pair=", "");
+
+  test("the QR reads as this server's address with the code in its fragment alone", async () => {
+    for (const wide of [true, false]) {
+      const { view, address } = await offer(core(), wide), url = new URL(address);
+      expect(url.origin).toBe(window.location.origin);
+      expect(url.search).toBe("");
+      expect(codeIn(address)).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
+      expect(view.getByTestId("pair-sheet").textContent).toContain(W.nodeValid("10분"));
+      expect(view.getByTestId("pair-sheet").outerHTML).not.toContain(codeIn(address));
+      await act(async () => cleanup());
+    }
+  });
+
+  test("a redeemed code takes the QR away and offers to remove the pairing under the name it was given", async () => {
+    const { view, source, address } = await offer(), second = new SyntheticSource({ scene: source.scene });
+    const paired = await second.pair(codeIn(address));
+    expect(paired).toMatchObject({ ok: true, data: { name: NAME } });
+    expect(await second.pair(codeIn(address))).toEqual({ ok: false, check: "code" });
+    await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("joined"));
+    expect(view.queryByRole("img", { name: S.pairQr })).toBeNull();
+    expect(view.getByTestId("pair-done").textContent).toBe(`${NAME} · ${S.paired}`);
+    fireEvent.click(view.getByTestId("pair-remove"));
+    await waitFor(() => expect(view.queryByTestId("pair-sheet")).toBeNull());
+    expect(await source.read("pairings")).toMatchObject({ data: { pairings: [] } });
+    expect(view.getByTestId("toast").textContent).toContain(S.unpaired(NAME));
+  });
+
+  test("the QR stays through a refresh, a reconnect and a late older answer, and a late answer brings no removed QR back", async () => {
+    const { view, source, address } = await offer(), shown = () => scan(view.getByRole("img", { name: S.pairQr }));
+    await act(() => view.store.refresh());
+    expect(shown()).toBe(address);
+    await act(async () => { source.dropStreams(); window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(source.stream.at(-1)?.open).toBe(true));
+    expect(shown()).toBe(address);
+
+    const read = vi.spyOn(source, "read");
+    await act(async () => { source.dropStreams(); window.dispatchEvent(new Event("online")); });
+    await waitFor(() => expect(read.mock.calls.filter(([name]) => name === "pairings")).toHaveLength(1));
+    read.mockRestore();
+
+    const gate = openGate();
+    source.hold = gate.promise;
+    const older = view.store.invalidate([["pairings"]]);
+    await new SyntheticSource({ scene: source.scene }).pair(codeIn(address));
+    expect(shown()).toBe(address);
+    await act(async () => { gate.open(); await older; });
+    await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("joined"));
+    // The other device is removed elsewhere: the list no longer names it, and its spent QR stays away.
+    const listed = await source.read("pairings");
+    if (listed.kind !== "data" && listed.kind !== "unchanged") throw new Error("no list");
+    for (const { id } of view.store.get("pairings")!.pairings) await source.removePairing(id);
+    await act(() => view.store.invalidate([["pairings"]]));
+    expect(view.getByTestId("pair-sheet").dataset.step).toBe("joined");
+  });
+
+  test("an old offer that ends or is redeemed late neither hides the new QR nor names itself", async () => {
+    const { view, source, address } = await offer();
+    const clock = vi.spyOn(Date, "now"), later = Date.now() + 601_000;
+    clock.mockReturnValue(later);
+    await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("late"), { timeout: 3000 });
+    expect(view.queryByRole("img", { name: S.pairQr })).toBeNull();
+    fireEvent.click(view.getByTestId("pair-start"));
+    const next = scan(await view.findByRole("img", { name: S.pairQr }));
+    expect(codeIn(next)).not.toBe(codeIn(address));
+    // The core took the first code just before its end, and the news of it comes only now.
+    clock.mockReturnValue(later - 602_000);
+    expect(await new SyntheticSource({ scene: source.scene }).pair(codeIn(address))).toMatchObject({ ok: true });
+    clock.mockReturnValue(later + 1000);
+    await act(() => view.store.invalidate([["pairings"]]));
+    expect(view.store.get("pairings")?.pairings).toHaveLength(1);
+    expect(scan(view.getByRole("img", { name: S.pairQr }))).toBe(next);
+    expect(view.queryByTestId("pair-done")).toBeNull();
+  });
+
+  test("a device that may only look cannot start a pairing, and a refused name keeps the form", async () => {
+    const readonly = await openApp("#/settings/devices", { source: new SyntheticSource({ settings: "readonly" }) });
+    expect((await readonly.findByTestId("device-pair") as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => cleanup());
+    const view = await openApp("#/settings/devices", { source: core() });
+    fireEvent.click(await view.findByTestId("device-pair"));
+    typeText(await view.findByLabelText(S.pairName) as HTMLInputElement, "가".repeat(65));
+    fireEvent.click(view.getByTestId("pair-start"));
+    expect((await view.findByRole("alert")).textContent).toBe(W.errNodeName);
+    expect(view.getByTestId("pair-sheet").dataset.step).toBe("naming");
+  });
+
+  test("a pairing event reads the pairings alone, and a failed read is tried again", async () => {
+    const source = core(), store = new Store(source);
+    expect(routesFor([{ source: "goals", kind: "pairing", id: "p-1", at: 0 }], store)).toEqual([["pairings"]]);
+    const read = vi.spyOn(source, "read");
+    await store.invalidate([["pairings"]]);
+    expect(read).not.toHaveBeenCalled();
+    await store.refresh();
+    read.mockImplementation(async () => ({ kind: "failed", offline: false, at: 0 }));
+    store.want([["pairings"]]);
+    await store.invalidate([["pairings"]]);
+    expect(store.healable()).toBe(true);
+  });
+});
+
+describe("the device that opens the QR's address", () => {
+  type Answer = () => Response | Promise<Response>;
+  const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+  const accepted: Answer = () => json({ token: TOKEN, id: "00000000-0000-4000-8000-000000000001", name: NAME });
+  const refused: Answer = () => json({ error: { code: "bad_code", message: "the pairing code is unknown, used or past its time" } }, 401);
+
+  async function open(pair: Answer, { writable = true, hash = `#pair=${CODE}` } = {}) {
+    setWide(true);
+    window.history.replaceState(null, "", `/app/${hash}`);
+    unbind = bindPairLink();
+    const scene = new SyntheticSource(), requests: { url: string; body: string; token: string | null }[] = [];
+    const bodies = new Map<string, unknown>();
+    for (const name of ["items", "agents", "settings", "notices"] as const) {
+      const read = await scene.read(name);
+      if (read.kind === "data") bodies.set(routePath(name), name === "settings" ? { ...read.data, writable } : read.data);
+    }
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      requests.push({ url, body: String(init?.body ?? ""), token: new Headers(init?.headers).get("X-Lina-Token") });
+      if (url === PAIR) return pair();
+      const body = bodies.get(url.split("?")[0]);
+      return body === undefined ? json({}, 404) : json(body);
+    }) as typeof fetch;
+    const store = new Store(new HttpSource("web", { fetch: fetchImpl, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
+    const view = render(<App store={store} />);
+    return { view, store, requests, sent: () => requests.filter((r) => r.url === PAIR) };
+  }
+  const checks = (view: { getByTestId(id: string): HTMLElement }) => [...view.getByTestId("pair-checks").children].map((row) => row.getAttribute("data-state"));
+
+  test("the code leaves the address at once, is sent once in a body, and its token enters as a typed one does", async () => {
+    const log = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
+    const { view, requests, sent } = await open(accepted);
+    expect(window.location.href).not.toContain(CODE);
+    await waitFor(() => expect(view.queryByTestId("pair-entry")).toBeNull());
+    await waitFor(() => expect(requests.some((r) => r.url === ITEMS_PATH && r.token === TOKEN)).toBe(true));
+    expect(sent()).toEqual([{ url: PAIR, body: JSON.stringify({ code: CODE }), token: null }]);
+    expect(requests.map((r) => r.url).join()).not.toContain(CODE);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(JSON.stringify([{ ...localStorage }, { ...sessionStorage }, history.state, window.location.href])).not.toContain(CODE);
+    expect(JSON.stringify(log.map((spy) => spy.mock.calls))).not.toMatch(new RegExp(`${CODE}|${TOKEN}`));
+  });
+
+  test("a refused code stops at the code check and never reads as a connection error", async () => {
+    const { view, sent } = await open(refused);
+    await waitFor(() => expect(checks(view)).toEqual(["done", "done", "failed"]));
+    expect(view.getByRole("alert").textContent).toBe(P.failed.code);
+    expect(view.queryByRole("button", { name: W.retry })).toBeNull();
+    fireEvent.click(view.getByTestId("pair-leave"));
+    expect(view.getByTestId("token-entry")).toBeTruthy();
+    expect(sent()).toHaveLength(1);
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+  });
+
+  test("an unreachable address and a server that is not LINA stop at their own check and can be tried again", async () => {
+    let answer: Answer = () => { throw new TypeError("no route"); };
+    const { view } = await open(() => answer());
+    await waitFor(() => expect(checks(view)).toEqual(["failed", "skipped", "skipped"]));
+    expect(view.getByRole("alert").textContent).toBe(P.failed.address);
+    for (const other of [() => new Response("<html>", { status: 200 }), () => new Response("", { status: 502 }), () => json({ detail: "Not Found" }, 404), () => json({ error: { code: "store_error", message: "" } }, 500)]) {
+      answer = other;
+      fireEvent.click(view.getByRole("button", { name: W.retry }));
+      await waitFor(() => expect(checks(view)).toEqual(["done", "failed", "skipped"]));
+      expect(view.getByRole("alert").textContent).toBe(P.failed.core);
+    }
+    answer = accepted;
+    fireEvent.click(view.getByRole("button", { name: W.retry }));
+    await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN));
+  });
+
+  test("a device that is signed in is asked first, and keeps its sign-in when it declines", async () => {
+    localStorage.setItem(TOKEN_KEY, "token-a");
+    const { view, sent } = await open(accepted);
+    expect(view.getByTestId("pair-entry").textContent).toContain(P.replaceLoss);
+    expect(sent()).toHaveLength(0);
+    fireEvent.click(view.getByTestId("pair-leave"));
+    expect(view.queryByTestId("pair-entry")).toBeNull();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("token-a");
+
+    // The same tab opens another QR while the app runs.
+    await act(async () => { window.location.hash = `#pair=${CODE}`; await new Promise((done) => window.addEventListener("hashchange", done, { once: true })); });
+    expect(window.location.href).not.toContain(CODE);
+    expect(JSON.stringify({ ...sessionStorage })).not.toContain(CODE);
+    fireEvent.click(await view.findByTestId("pair-replace"));
+    await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN));
+    expect(sent()).toEqual([{ url: PAIR, body: JSON.stringify({ code: CODE }), token: null }]);
+  });
+
+  test("a device that may not write is told once what it can do, and one that may write is told nothing", async () => {
+    const limited = await open(accepted, { writable: false });
+    const told = await limited.view.findByTestId("device-limits");
+    expect(told.textContent).toContain(P.limits);
+    fireEvent.click(limited.view.getByRole("button", { name: P.understood }));
+    expect(limited.view.queryByTestId("device-limits")).toBeNull();
+    await act(async () => cleanup());
+    unbind();
+    const kept = await open(accepted, { writable: false, hash: "" });
+    await waitFor(() => expect(kept.store.get("settings")?.writable).toBe(false));
+    expect(kept.view.queryByTestId("device-limits")).toBeNull();
+    await act(async () => cleanup());
+    unbind();
+    localStorage.clear();
+    const owner = await open(accepted);
+    await waitFor(() => expect(owner.store.get("settings")?.writable).toBe(true));
+    expect(owner.view.queryByTestId("device-limits")).toBeNull();
+  });
+});

@@ -10,12 +10,13 @@ interface Entry { data?: unknown; receivedAt?: number; status: Status; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
-export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
+export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations", "pairings"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
-const agentList = ([name, id]: Want[number]) => name === "automations" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
+/** Read only while a screen shows it, and again each time one opens. */
+const onlyShown = ([name, id]: Want[number]) => name === "automations" || name === "pairings" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
 const sameRoute = (a: Want[number], b: Want[number]) => a[0] === b[0] && a[1] === b[1];
 const hasRoute = (list: Want, target: Want[number]) => list.some((r) => sameRoute(r, target));
 const allowed = (routes: Want) => (WORK_ONLY ? routes.filter(([name]) => !AGENT_OPS_ROUTES.has(name)) : routes);
@@ -151,7 +152,7 @@ export class Store {
     return this.queue(async () => {
       const keys = new Map<string, readonly [RouteName, string?]>();
       for (const route of allowed(routes)) {
-        if (agentList(route) && !hasRoute(this.wanted, route)) continue;
+        if (onlyShown(route) && !hasRoute(this.wanted, route)) continue;
         const [name, id] = route, key = this.key(name, id);
         if (id === undefined || this.entries.has(key)) keys.set(key, route);
       }
@@ -170,7 +171,8 @@ export class Store {
 
   healable(): boolean {
     if (this.refused || this.denied) return false;
-    return [...this.lists(), ["notices"] as const].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
+    // A pairing is announced once, so a read of it that failed is not made up for by a later event.
+    return [...this.lists(), ["notices"] as const, ...this.wanted.filter(([name]) => name === "pairings")].some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed") || this.ensuredFailed();
   }
   ensuredFailed = () => this.ensured.some(([n, id]) => this.entries.get(this.key(n, id))?.status === "failed");
   unread(name?: RouteName): boolean {
@@ -236,8 +238,8 @@ export class Store {
     const previous = this.wanted;
     this.wanted = distinct(allowed(routes));
     const entering = this.wanted.filter((route) =>
-      (agentList(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
-    this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
+      (onlyShown(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
+    this.loadMissing(this.wanted.filter((route) => !onlyShown(route)), false);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
   input = () => this.shown;

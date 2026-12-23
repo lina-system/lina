@@ -35,7 +35,7 @@
 .stack[data-rail] > .phone-main { border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 .stack[data-rail] > .bottombar { left: var(--rail); right: var(--frame-inset); bottom: var(--frame-inset); border-bottom-left-radius: var(--r-frame); border-bottom-right-radius: var(--r-frame); }
 /* The phone bar floats above a constant bottom clearance, so shrinking it never scrolls the page. */
-.stack:has(> .app-sidebar[data-mode=bar]) {
+.stack:has(> .app-sidebar[data-mode=bar]), .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot {
   --bar-height: 64px;
   --bar-bottom: calc(var(--phone-end) + var(--control-gap));
   --scroll-end: calc(var(--bar-bottom) + var(--bar-height) + var(--control-gap));

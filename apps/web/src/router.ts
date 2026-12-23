@@ -145,6 +145,7 @@ export function pageOf(hash: string) {
   if (route.name === "feed" && page === "compose") return page;
   if (route.name === "setting" && route.page === "me" && (page === "profile" || page === "notices")) return page;
   if ((route.name === "nodes" || (route.name === "setting" && route.page === "device")) && page === "join") return page;
+  if (route.name === "setting" && route.page === "devices" && page === "pair") return page;
   return route.name === "setting" && isFrame(route) && ["rename", "keeper", "renew", "remove"].includes(page) ? page : null;
 }
 export function openPage(page: string) {

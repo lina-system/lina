@@ -1,14 +1,18 @@
+import { useState } from "preact/hooks";
 import type { RecordNode, SettingsPatch } from "../../../../client/src/api/client";
 import { CAP_MAX, CAP_MIN, capField, capOf, connectionWord, devicesOf, type DeviceRow } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { ago } from "../../../../client/src/time";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
+import { back, openPage } from "../../router";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
 import { NodeActions, roomLine, roomState } from "../nodes";
 import { Group, Lines, pageHref, Pill, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
+import { PairSheet } from "./pair-sheet";
 import { Columns, Facts, Notice } from "./parts";
+import { HeaderEnd } from "./shell";
 import { useSettings } from "./state";
 
 const failingTools = (row: DeviceRow) => row.tools.filter((tool) => tool.state === "failing").map((tool) => tool.name);
@@ -33,10 +37,12 @@ function Summary({ rows }: { rows: readonly DeviceRow[] }) {
 }
 
 export function DevicesPage() {
-  const { settings, store } = useSettings(), devices = store.get("devices"), rows = devicesOf(settings, devices);
+  const { settings, store, locked, wide, page } = useSettings(), devices = store.get("devices"), rows = devicesOf(settings, devices), [pairing, setPairing] = useState(false);
+  const pair = (look: string) => <button type="button" class={look} disabled={locked} onClick={() => wide ? setPairing(true) : openPage("pair")} data-testid="device-pair">{S.pair}</button>;
   const groups = [{ title: W.workMachines, role: "work", testid: "devices-work" }, { title: W.fileMachines, role: "files", testid: "devices-files" }, { title: W.myDevices, role: "person", testid: "devices-mine" }];
   return (
     <>
+      {wide ? <HeaderEnd>{pair("settings-save")}</HeaderEnd> : <div class="node-bar">{pair("text-button")}</div>}
       {rows.length ? <Columns
         main={groups.map(({ title, role, testid }) => {
           const own = rows.filter((r) => r.role === role);
@@ -48,6 +54,7 @@ export function DevicesPage() {
         </>}
       /> : <p class="empty">{store.status("devices") === "pending" ? W.loading : store.status("devices") === "ok" ? W.empty : W.readFailed()}</p>}
       <ThisDeviceGroup />
+      {(wide ? pairing : page === "pair") ? <PairSheet onClose={wide ? () => setPairing(false) : back} /> : null}
     </>
   );
 }

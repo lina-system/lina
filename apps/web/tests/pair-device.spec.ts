@@ -1,0 +1,189 @@
+import { expect, test, type Browser, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import decodeQR from "qr/decode.js";
+import { talkPath, type SettingsView } from "../../client/src/api/client";
+import { SyntheticSource } from "../src/data/synthetic-source";
+import { findClippedText, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
+
+const NAME = "거실 태블릿", GOAL = "G1", PAIR = "/api/lina/pair";
+
+test.use({ serviceWorkers: "block" });
+
+/** One core that several devices reach: it holds the codes, tells every open stream and keeps what each request carried. */
+class SharedCore {
+  readonly source = new SyntheticSource({ pairAlone: true });
+  readonly requests: string[] = [];
+  readonly redeemed: string[] = [];
+  private readonly streams = new Set<WebSocketRoute>();
+  private told = 1;
+
+  async serve(page: Page, { writable = true } = {}): Promise<void> {
+    page.on("request", (request) => this.requests.push(request.url()));
+    page.on("websocket", (socket) => this.requests.push(socket.url()));
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["settings"], ["devices"], ["notices"], ["item", GOAL]],
+      mutate: (_source, bodies) => bodies.set("/api/lina/settings", { ...(bodies.get("/api/lina/settings") as SettingsView), writable }),
+      onSocket: (socket) => { this.streams.add(socket); socket.onClose(() => this.streams.delete(socket)); },
+      onApi: async (route, url) => {
+        if (url.pathname === talkPath(GOAL)) { await route.fulfill({ json: { agent: "ag-1", session_id: `conv-${GOAL}`, messages: [] } }); return true; }
+        const request = route.request(), removal = /\/pairings\/([^/]+)\/remove$/.exec(url.pathname);
+        if (url.pathname === PAIR) {
+          const { code } = request.postDataJSON() as { code: string }, result = await this.source.pair(code);
+          if (!result.ok) await route.fulfill({ status: 401, json: { error: { code: "bad_code", message: "the pairing code is unknown, used or past its time" } } });
+          else { this.redeemed.push(code); await route.fulfill({ json: result.data }); this.tell(result.data.id); }
+          return true;
+        }
+        if (removal) { const result = await this.source.removePairing(removal[1]); if (result.ok) await route.fulfill({ json: result.data }); this.tell(removal[1]); return true; }
+        if (!url.pathname.endsWith("/pairings")) return false;
+        if (request.method() === "POST") {
+          const result = await this.source.startPairing((request.postDataJSON() as { name: string }).name);
+          if (result.ok) { await route.fulfill({ json: result.data }); this.tell(result.data.id); }
+          return true;
+        }
+        const listed = await new SyntheticSource({ scene: this.source.scene }).read("pairings");
+        if (listed.kind === "data") await route.fulfill({ json: listed.data });
+        return true;
+      },
+    });
+  }
+
+  private tell(id: string): void {
+    this.told += 1;
+    for (const stream of this.streams) stream.send(JSON.stringify({ cursor: `c${this.told}`, events: [{ source: "goals", kind: "pairing", id, at: 0 }] }));
+  }
+  async dropStreams(): Promise<void> { for (const stream of [...this.streams]) { this.streams.delete(stream); await stream.close(); } }
+  get open(): number { return this.streams.size; }
+}
+
+/** Photographs the drawn code and reads the picture. */
+async function scan(page: Page): Promise<string> {
+  await settledAnimations(page);
+  const picture = (await page.getByRole("img", { name: "기기 연결 QR" }).screenshot()).toString("base64");
+  const { width, height, pixels } = await page.evaluate(async (data) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${data}`)).blob()), canvas = new OffscreenCanvas(image.width, image.height), pen = canvas.getContext("2d")!;
+    pen.drawImage(image, 0, 0);
+    return { width: image.width, height: image.height, pixels: [...pen.getImageData(0, 0, image.width, image.height).data] };
+  }, picture);
+  return decodeQR({ width, height, data: Uint8Array.from(pixels) }, { effort: Infinity, timeLimit: Infinity });
+}
+
+/** The room from the bottom of one box down to the top of another; negative while the first covers the second. */
+async function gapUnder(above: Locator, below: Locator): Promise<number> {
+  const upper = await above.boundingBox(), lower = await below.boundingBox();
+  return upper && lower ? lower.y - upper.y - upper.height : Number.NEGATIVE_INFINITY;
+}
+
+async function showQr(page: Page): Promise<string> {
+  await page.goto("/app/#/settings/devices");
+  await page.getByTestId("device-pair").click();
+  await page.getByRole("textbox", { name: "기기 이름" }).fill(NAME);
+  await page.getByTestId("pair-start").click();
+  return scan(page);
+}
+
+async function newDevice(browser: Browser, core: SharedCore, options?: { writable: boolean }): Promise<{ page: Page; said: string[] }> {
+  const page = await (await browser.newContext({ storageState: { cookies: [], origins: [] } })).newPage(), said: string[] = [];
+  page.on("console", (message) => said.push(message.text()));
+  page.on("pageerror", (error) => said.push(String(error)));
+  await core.serve(page, options);
+  return { page, said };
+}
+
+test("a second device pairs through the QR once, and the first one drops the QR and can remove it", async ({ page, browser }) => {
+  const core = new SharedCore();
+  await core.serve(page);
+  const address = await showQr(page), code = new URL(address).hash.replace("#pair=", "");
+  expect(address).toBe(`${new URL(page.url()).origin}/app/#pair=${code}`);
+  await expect.poll(() => core.open).toBe(1);
+  await core.dropStreams();
+  await expect.poll(() => core.open).toBe(1);
+  expect(await scan(page)).toBe(address);
+
+  const second = await newDevice(browser, core);
+  await second.page.goto(address);
+  await expect(second.page.getByTestId("freshness-line")).toHaveText("");
+  const left = await second.page.evaluate(() => JSON.stringify([location.href, history.state, { ...localStorage }, { ...sessionStorage }]));
+  expect(left).not.toContain(code);
+  await second.page.reload();
+  await expect(second.page.getByTestId("freshness-line")).toHaveText("");
+  await expect(second.page.getByTestId("pair-entry")).toHaveCount(0);
+
+  const sheet = page.getByTestId("pair-sheet");
+  await expect(sheet.getByTestId("pair-done")).toHaveText(`${NAME} · 연결됨`);
+  await expect(page.getByRole("img", { name: "기기 연결 QR" })).toHaveCount(0);
+
+  const third = await newDevice(browser, core);
+  await third.page.goto(address);
+  await expect(third.page.getByTestId("pair-checks").locator("li")).toHaveText(["주소 연결확인됨", "LINA 응답확인됨", "코드 확인실패"]);
+  await expect(third.page.getByRole("alert")).toHaveText("쓸 수 없는 코드 · 새 QR 필요");
+  expect(core.redeemed).toEqual([code]);
+  expect(core.requests.filter((url) => url.includes(code))).toEqual([]);
+  expect([...second.said, ...third.said].filter((line) => line.includes(code) || line.includes("synthetic-paired"))).toEqual([]);
+
+  await sheet.getByRole("button", { name: "연결 해제" }).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByTestId("toast")).toHaveText(`${NAME} 연결 해제됨`);
+  await second.page.context().close();
+  await third.page.context().close();
+});
+
+test("a new device that cannot reach the address stops at the first check and pairs on a later try", async ({ page, browser }) => {
+  const core = new SharedCore();
+  await core.serve(page);
+  const address = await showQr(page), second = await newDevice(browser, core);
+  let cut = true;
+  await second.page.route(`**${PAIR}`, (route) => (cut ? route.abort("connectionrefused") : route.fallback()));
+  await second.page.goto(address);
+  await expect(second.page.getByTestId("pair-checks").locator("li")).toHaveText(["주소 연결실패", "LINA 응답확인 안 함", "코드 확인확인 안 함"]);
+  await expect(second.page.getByRole("alert")).toHaveText("이 주소에 연결하지 못함");
+  cut = false;
+  await second.page.getByRole("button", { name: "다시 시도" }).click();
+  await expect(second.page.getByTestId("freshness-line")).toHaveText("");
+  await second.page.context().close();
+});
+
+test("a device that may not write is told what it can do, clear of the bar and the message field", async ({ page, browser }) => {
+  const core = new SharedCore();
+  await core.serve(page);
+  const second = await newDevice(browser, core, { writable: false });
+  await second.page.goto(await showQr(page));
+  const told = second.page.getByTestId("device-limits");
+  await expect(told).toContainText("이 기기에서는 읽기와 대화만 가능 · 승인 불가");
+  expect(await findClippedText(told)).toEqual([]);
+  const box = (await told.boundingBox())!, view = second.page.viewportSize()!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(view.width);
+  const close = told.getByRole("button", { name: "확인" }), touch = phoneViewport(second.page) ? 44 : 24;
+  expect((await close.boundingBox())!.height).toBeGreaterThanOrEqual(touch);
+  if (phoneViewport(second.page)) await expect.poll(() => gapUnder(told, second.page.locator(".app-sidebar[data-mode=bar] .destinations"))).toBeGreaterThanOrEqual(0);
+  await second.page.evaluate(() => { location.hash = "#/talk/ag-1"; });
+  await expect.poll(() => gapUnder(told, second.page.locator(".agent-talk-form"))).toBeGreaterThanOrEqual(0);
+  await close.click();
+  await expect(told).toHaveCount(0);
+  await second.page.reload();
+  await expect(second.page.getByTestId("freshness-line")).toHaveText("");
+  await expect(told).toHaveCount(0);
+  await second.page.context().close();
+});
+
+test("a signed-in device keeps its goal draft when it declines a QR and loses it when it takes the new sign-in", async ({ page }) => {
+  const core = new SharedCore(), thread = `#/threads/ag-1/${GOAL}`, field = page.getByTestId("goal-thread").locator("textarea");
+  await core.serve(page);
+  const started = await core.source.startPairing(NAME);
+  if (!started.ok) throw new Error("no code");
+  const open = (hash: string) => page.evaluate((next) => { location.hash = next; }, hash);
+  await page.goto(`/app/${thread}`);
+  await field.fill("보내기 전 글");
+  await open(`#pair=${started.data.code}`);
+  await expect(page.getByTestId("pair-entry")).toContainText("바꾸면 보내지 않은 글이 사라질 수 있음");
+  expect(page.url()).not.toContain(started.data.code);
+  await page.getByTestId("pair-leave").click();
+  await open(thread);
+  await expect(field).toHaveValue("보내기 전 글");
+  await open(`#pair=${started.data.code}`);
+  await page.getByTestId("pair-replace").click();
+  await expect(page.getByTestId("pair-entry")).toHaveCount(0);
+  await open(thread);
+  await expect(field).toHaveValue("");
+  expect(await page.evaluate(() => localStorage.getItem("lina-app:token"))).toBe("synthetic-paired");
+  if (phoneViewport(page)) await expect(page.locator("[data-layout=phone]")).toHaveCount(1);
+});

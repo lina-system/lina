@@ -3,6 +3,15 @@ export const SETTINGS_WORD = {
   results: "검색 결과",
   menu: "설정 메뉴",
   deviceList: "기기 목록",
+  pair: "기기 추가",
+  pairName: "기기 이름",
+  pairStart: "QR 만들기",
+  pairQr: "기기 연결 QR",
+  pairLate: "QR 유효 시간 지남",
+  pairAgain: "새 QR 만들기",
+  paired: "연결됨",
+  unpair: "연결 해제",
+  unpaired: (name: string) => `${name} 연결 해제됨`,
   pathMark: " › ",
   unread: (what: string) => `${what} · 읽기 실패`,
   reading: (what: string) => `${what} · 불러오는 중`,
@@ -60,7 +69,7 @@ export const SETTINGS_WORD = {
   signIn: (tool: string) => `${tool} 로그인`,
   copyDetail: "세부 정보 복사",
   notChanged: "설정을 바꾸지 못함",
-  example: { specialty: "예: 릴리스 담당", node: "예: 등대", server: "예: 사내 문서함", label: "예: 급함" },
+  example: { specialty: "예: 릴리스 담당", node: "예: 등대", device: "예: 거실 태블릿", server: "예: 사내 문서함", label: "예: 급함" },
 } as const;
 
 export const SETTINGS_ALIAS = {

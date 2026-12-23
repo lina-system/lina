@@ -60,10 +60,10 @@ The release job makes that file at build time. What each build links, as the loc
 - **`lina-agent-runtime`.** The engine names its own in the two `THIRD-PARTY-NOTICES.txt` files of the engine row.
 - **`lina-core` and the binaries beside it.** The crates of `Cargo.lock`. `crates/` has no notice file for them and
   `deny.toml` does not check licences.
-- **The web app.** The seven packages `apps/package.json` depends on and what they pull in, about 150 packages in
+- **The web app.** The eight packages `apps/package.json` depends on and what they pull in, about 150 packages in
   `apps/package-lock.json`: most are MIT, ISC or BSD-3-Clause. Some are Apache-2.0 (`pdfjs-dist`, `docx-preview`,
-  `xlsx`, `echarts`, `chevrotain`), which is why the `lina-server` archive carries `LICENSES/Apache-2.0.txt`. Three give a
-  choice, and LINA takes the first named here: `dompurify` (Apache-2.0 or MPL-2.0), `jszip` (MIT or
+  `xlsx`, `echarts`, `chevrotain`), which is why the `lina-server` archive carries `LICENSES/Apache-2.0.txt`. Four give a
+  choice, and LINA takes the first named here: `dompurify` (Apache-2.0 or MPL-2.0), `qr` (MIT or Apache-2.0), `jszip` (MIT or
   GPL-3.0-or-later), `elkjs` (GPL-3.0-or-later or EPL-2.0). `khroma` states no licence in the lockfile; its
   repository must be read before a release names it.
 

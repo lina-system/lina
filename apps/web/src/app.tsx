@@ -8,6 +8,8 @@ import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
 import { WORK_ONLY } from "./mode";
+import { PairEntry } from "./pair-entry";
+import { usePairCode } from "./pair-link";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
@@ -36,7 +38,7 @@ import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/t
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
-import { TokenEntry } from "./token-entry";
+import { DeviceLimits, TokenEntry } from "./token-entry";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
@@ -107,7 +109,8 @@ function wantsFor(route: Route, store: Store): Want {
   if (route.name === "desk" || route.name === "file" || route.name === "view") return [["desk"]];
   if (route.name === "nodes") return [["settings"], ["devices"]];
   if (route.name === "settings" || route.name === "setting") {
-    const want: Want = [["settings"], ["settingsModels"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent]];
+    const paired: Want = route.name === "setting" && route.page === "devices" ? [["pairings"]] : [];
+    const want: Want = [["settings"], ["settingsModels"], ["agentUsage"], ["connections"], ["devices"], ["status"], ["settingsHistory", SETTINGS_HISTORY.recent], ...paired];
     return route.name === "setting" && route.page === "history" ? [...want, ["settingsHistory", SETTINGS_HISTORY.all]] : want;
   }
   return [];
@@ -202,7 +205,7 @@ export function Toast() {
   const actions = useActions(), toast = actions.toast;
   return (
     <div class="toast-slot" aria-live="polite">
-      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : null}
+      {toast ? <div class="toast" role="status" data-testid="toast" key={toast.id}><span>{toast.text}</span>{toast.onUndo ? <button type="button" class="toast-undo" onClick={() => actions.undoToast()}>{W.undo}</button> : null}</div> : <DeviceLimits />}
     </div>
   );
 }
@@ -392,10 +395,14 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  const [pairCode, dropPairCode] = usePairCode();
+  const clearAccount = () => { clearPreviews(store.source); clearGoalDrafts(store); };
+  // A paired token can take the place of one that still works, so no token screen came before it to clear what the old one left.
+  const signIn = (token: string) => { clearAccount(); setKept(token); };
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
+    if (entry) clearAccount();
     else return startLive(store);
-  }, [store, entry]);
+  }, [store, entry, kept]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
@@ -420,7 +427,8 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (entry) return <TokenEntry store={store} onKept={setKept} />;
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={kept !== null && !store.denied} onKept={signIn} onLeave={dropPairCode} />;
+  if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
