@@ -231,6 +231,7 @@ async fn a_call_id_used_twice_in_one_turn_gives_each_call_its_own_verdict() {
 async fn a_call_let_through_with_no_hold_names_its_rule() {
     let database = support::database("engine_turn_verdict_paths");
     alpha(&database);
+    database.lina_core(&["agent", "set", "alpha", "--mcp-servers", "files"]);
     let owner = owner_client(&database).await;
     let store = Store::connect(&database.app_dsn(), 2).await.unwrap();
     let agent = AgentId::new("alpha");
@@ -330,6 +331,39 @@ async fn a_call_let_through_with_no_hold_names_its_rule() {
             .await;
             assert_eq!(stored, rule, "{call}");
         }
+    }
+    for (call, change, rule) in [
+        (
+            "removed",
+            "UPDATE world.agents SET mcp_servers = '{}' WHERE agent_id = 'alpha'",
+            "policy.block.mcp_removed",
+        ),
+        (
+            "unread",
+            "REVOKE SELECT ON world.agents FROM lina_app",
+            "policy.block.mcp_unread",
+        ),
+    ] {
+        owner.batch_execute(change).await.unwrap();
+        let mut frame = ask("mcp", "list_files", json!({}), "read", Some(&[]));
+        frame["id"] = json!(call);
+        frame["call"] = json!(call);
+        frame["server"] = json!("files");
+        let verdict: Verdict = host(&own)
+            .ask(&serde_json::from_value(frame).unwrap())
+            .await
+            .into();
+        assert!(
+            matches!(verdict, Verdict::Block { .. }),
+            "{call}: {verdict:?}"
+        );
+        let stored: String = scalar(
+            &owner,
+            "SELECT evidence ->> 'rule' FROM permissions.decisions WHERE evidence ->> 'call' = $1",
+            &[&call],
+        )
+        .await;
+        assert_eq!(stored, rule, "{call}");
     }
     fs::remove_dir_all(dir).unwrap();
 }
