@@ -160,6 +160,22 @@ enum What {
     },
 }
 
+impl What {
+    /// The words of it the store would keep.
+    fn words(&self) -> Vec<&str> {
+        match self {
+            Self::Liking { label, .. } | Self::About { label, .. } => vec![label],
+            Self::Place { label, time, days } | Self::Stated { label, time, days } => {
+                let when = time.iter().chain(days);
+                std::iter::once(label)
+                    .chain(when)
+                    .map(String::as_str)
+                    .collect()
+            }
+        }
+    }
+}
+
 pub(super) struct Finding {
     /// The index of the message in the batch.
     line: usize,
@@ -561,7 +577,7 @@ impl Refiner for Episodes<'_> {
         let (spec, subject) = (&batch.model, batch.read.subject());
         let answer = match ask(model, agent, spec, &subject, READ, &batch.input()).await {
             Call::Text(text) => text,
-            Call::TooLong => return Some(Outcome::Passed("too long for the model")),
+            Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
         };
         let Some(found) = refine::parse_json::<Found>(&answer) else {
@@ -574,7 +590,7 @@ impl Refiner for Episodes<'_> {
         let asked = batch.check_input(&findings);
         let answer = match ask(model, agent, spec, &subject, CHECK, &asked).await {
             Call::Text(text) => text,
-            Call::TooLong => return Some(Outcome::Passed("too long for the model")),
+            Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
         };
         let Some(checked) = refine::parse_json::<Checked>(&answer) else {
@@ -672,6 +688,12 @@ async fn record(
 ) -> Result<(), StoreError> {
     let mut acts = HashSet::new();
     for (finding, verdict) in findings {
+        // The store's own rule has the last word on a label. One it refuses costs that finding, not the reading.
+        if !tastes::takes_words(tx, &finding.what.words()).await? {
+            let subject = batch.read.subject();
+            refine::note(tx, Episodes::NAME, &subject, "a label the store refuses").await?;
+            continue;
+        }
         let at = cite(&batch.read, finding.line);
         let stated = verdict.source == Source::Stated;
         match &finding.what {

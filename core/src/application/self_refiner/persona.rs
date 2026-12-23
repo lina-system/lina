@@ -147,7 +147,7 @@ impl Refiner for Persona<'_> {
         let asked = input(&batch.persona);
         let reading = match ask(model, agent, spec, SUBJECT, READ, &asked).await {
             Call::Text(text) => text,
-            Call::TooLong => return Some(Outcome::Passed("too long for the model")),
+            Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
         };
         let Some(read) = refine::parse_json::<Reading>(&reading) else {
@@ -159,7 +159,7 @@ impl Refiner for Persona<'_> {
         });
         let stated = match ask(model, agent, spec, SUBJECT, CHECK, &asked.to_string()).await {
             Call::Text(text) => text,
-            Call::TooLong => return Some(Outcome::Passed("too long for the model")),
+            Call::Never(reason) => return Some(Outcome::Passed(reason)),
             Call::Failed => return None,
         };
         let Some(stated) = refine::parse_json::<Stated>(&stated) else {

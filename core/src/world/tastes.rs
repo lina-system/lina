@@ -343,6 +343,13 @@ pub fn is_protected_ground(label: &str) -> bool {
     PROTECTED_EN.is_match(label) || PROTECTED_KO.is_match(label)
 }
 
+/// Whether the store takes every one of `words` as a label. Its rule and the two above read a few letters differently,
+/// such as an accent written as a character of its own, and a refused write would end the caller's transaction.
+pub(crate) async fn takes_words(tx: &Transaction<'_>, words: &[&str]) -> Result<bool, StoreError> {
+    let sql = "SELECT world.takes_taste_words($1)";
+    Ok(tx.query_one(sql, &[&words]).await?.get(0))
+}
+
 /// Input to record one episode reaction (or non-qualifying attempt) against a taste or
 /// episode-backed whereabouts target.
 #[derive(Clone, Debug, PartialEq, Eq)]

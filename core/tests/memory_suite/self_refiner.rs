@@ -3,7 +3,8 @@
 //! the gate accepted. No test here writes a taste row itself.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, SystemTime};
 
 use chrono::DateTime;
@@ -1285,6 +1286,95 @@ async fn a_stop_holds_for_a_liking_that_was_not_on_record_yet() {
     .await;
     life.night().await;
     eq!(life.block("alpha").await, [JAZZ_LINE]);
+}
+
+/// A model that answers by `rules`, except where `refuses` gives the status it refuses a request of the self refiner with.
+fn refusing(rules: Vec<Rule>, refuses: impl Fn(&str) -> Option<u16> + Send + 'static) -> Magpie {
+    Magpie::answering(move |request| {
+        let system = system(request);
+        let asked = request.body["messages"][1]["content"].as_str().unwrap();
+        if ![EXTRACT, CHECK].iter().any(|p| system.starts_with(p)) {
+            return says(
+                &json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}),
+            );
+        }
+        if let Some(status) = refuses(asked) {
+            return Reply::Status(status, json!({"error": {"message": "refused"}}).to_string());
+        }
+        let input = input(request);
+        if input["messages"].is_null() {
+            says(&json!({}))
+        } else if system.starts_with(EXTRACT) {
+            says(&extracted(&rules, &input))
+        } else {
+            says(&checked(&rules, &input))
+        }
+    })
+}
+
+#[tokio::test]
+async fn one_reading_that_never_succeeds_holds_up_no_later_one() {
+    // The accent is a character of its own, where the store's rule on protected words sees another word than the code.
+    let sauces = "I love sauces lie\u{301}es";
+    let rules = vec![
+        likes(sauces, "topic", "sauces lie\u{301}es", "own"),
+        likes(JAZZ, "media", "quiet jazz", "own"),
+    ];
+    let magpie = refusing(rules, |asked| {
+        asked.contains("the refused day").then_some(400)
+    });
+    let life = Life::on("self_refiner_never", &["alpha"], magpie).await;
+    life.switch("alpha", "on");
+    for (day, said) in [
+        ("2026-12-01", format!("{sauces}. {JAZZ}.")),
+        ("2026-12-02", "This was the refused day.".to_owned()),
+        ("2026-12-03", format!("{JAZZ}.")),
+    ] {
+        life.turn("alpha", &format!("{day}T20:00:00Z"), "Well?", &said)
+            .await;
+    }
+    life.night().await;
+    ok!(
+        life.taste("alpha", "quiet jazz").await.is_some(),
+        "one reading held up the agent"
+    );
+    // The refused label cost that finding alone, and the refused day itself alone.
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 2);
+    ok!(life.taste("alpha", "sauces lie\u{301}es").await.is_none());
+    let asked = life.asked(EXTRACT).len();
+    life.night().await;
+    eq!(life.asked(EXTRACT).len(), asked);
+    // Each leaves its reason where the owner can look, and none of its text.
+    let left: Vec<String> = rows!(
+        life.owner,
+        "SELECT reason FROM memory.refine_passed WHERE refiner = 'self' ORDER BY reason"
+    );
+    eq!(
+        left,
+        [
+            "a label the store refuses",
+            "the provider refuses this text"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refusal_of_every_request_loses_no_reading() {
+    let locked = Arc::new(AtomicBool::new(true));
+    let refuses = Arc::clone(&locked);
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let magpie = refusing(rules, move |_| {
+        refuses.load(Ordering::SeqCst).then_some(401)
+    });
+    let life = Life::on("self_refiner_locked_out", &["alpha"], magpie).await;
+    life.switch("alpha", "on");
+    life.turn("alpha", "2026-12-01T20:00:00Z", "Music?", JAZZ)
+        .await;
+    life.night().await;
+    ok!(life.shown(JAZZ));
+    locked.store(false, Ordering::SeqCst);
+    life.night().await;
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
 }
 
 #[tokio::test]

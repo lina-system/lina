@@ -9,7 +9,7 @@ mod persona;
 use tokio::sync::Notify;
 
 use crate::memory::refine::{self, Night};
-use crate::model::{Magpie, ModelError, Purpose};
+use crate::model::{Cause, Magpie, ModelError, Purpose};
 use crate::services::Services;
 use crate::store::{self, AgentId};
 use crate::world::agent;
@@ -64,8 +64,8 @@ async fn pass(services: &Services) {
 /// What a call came to.
 enum Call {
     Text(String),
-    /// Longer than the model takes: it never fits, so the subject is passed over.
-    TooLong,
+    /// The model never takes this text, for the reason given: the subject is passed over.
+    Never(&'static str),
     /// Failed: the subject waits for a later night.
     Failed,
 }
@@ -79,25 +79,38 @@ async fn ask(
     input: &str,
 ) -> Call {
     let purpose = Purpose::SelfRefinement { agent };
-    match refine::ask(
-        model,
-        purpose,
-        &spec.name,
-        &spec.effort,
-        subject,
-        system,
-        input,
-    )
-    .await
-    {
-        Ok(text) => Call::Text(text),
-        Err(ModelError::TooLong { .. }) => Call::TooLong,
-        Err(error) => {
-            eprintln!(
-                "lina-core: the self refiner leaves {subject} for a later night: {}",
-                error.into_message()
-            );
-            Call::Failed
+    let send = async |input| {
+        refine::ask(
+            model,
+            purpose,
+            &spec.name,
+            &spec.effort,
+            subject,
+            system,
+            input,
+        )
+        .await
+    };
+    let error = match send(input).await {
+        Ok(text) => return Call::Text(text),
+        Err(ModelError::TooLong { .. }) => return Call::Never("too long for the model"),
+        Err(error) => error,
+    };
+    // A refusal may also be of the key, the model or its settings, which the owner can put right. It is of this text
+    // only when the same request with nothing in it is answered.
+    let refused = matches!(
+        error,
+        ModelError::Final {
+            cause: Cause::Refused,
+            ..
         }
+    );
+    if refused && send("{}").await.is_ok() {
+        return Call::Never("the provider refuses this text");
     }
+    eprintln!(
+        "lina-core: the self refiner leaves {subject} for a later night: {}",
+        error.into_message()
+    );
+    Call::Failed
 }
