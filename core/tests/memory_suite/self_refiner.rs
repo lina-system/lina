@@ -1405,6 +1405,34 @@ async fn a_finding_the_check_does_not_clear_in_full_is_left_out() {
     ok!(life.taste("alpha", "rushing").await.is_none());
 }
 
+#[tokio::test]
+async fn a_night_stops_at_twenty_readings_and_a_long_record_does_not_use_it_up() {
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let life = Life::start("self_refiner_limits", &["alpha"], rules).await;
+    life.switch("alpha", "on");
+    for day in 1..=22 {
+        let said = if day == 22 { JAZZ } else { "Fine." };
+        let at = format!("2026-11-{day:02}T20:00:00Z");
+        life.turn("alpha", &at, "Well?", said).await;
+    }
+    life.night().await;
+    eq!(life.asked(EXTRACT).len(), 20);
+    ok!(life.taste("alpha", "quiet jazz").await.is_none());
+
+    // Years of one-off likings, which alone are longer than a night may read.
+    let many: i64 = sc!(&life.store, "alpha", |tx| {
+        let sql = "SELECT count(*) FROM generate_series(1, 1500) AS n, LATERAL world.record_taste_evidence(
+                'taste', 'topic', 'rather long name of thing ' || n, 'like', 1::smallint, 'conversation:' || n,
+                'conversation', '2026-10-01', 'agent_reaction', 'msg:old:' || n, '1', NULL, NULL, NULL, NULL, 'real',
+                false, '{}', NULL, '{}', NULL, NULL)";
+        Ok(tx.query_one(sql, &[]).await?.get(0))
+    });
+    eq!(many, 1500);
+    life.night().await;
+    eq!(life.asked(EXTRACT).len(), 22);
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+}
+
 /// Waits until `count` sessions of this store wait for a lock.
 async fn waiting(owner: &Client, count: i64) {
     let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";

@@ -602,25 +602,6 @@ pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, St
     Ok(rows.into_iter().map(decode_record).collect())
 }
 
-/// The calling agent's records with evidence left, oldest first, for the self refiner to match what it reads against.
-/// A record whose every source was forgotten is left out, so its label reaches no model again.
-pub(crate) async fn evidenced(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
-                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
-                    is_person_entry, adopted_on::text, last_evidenced_at::text
-             FROM world.tastes AS t
-             WHERE entry_mode = 'episode' AND status <> 'forgotten'
-               AND EXISTS (SELECT FROM world.taste_evidence AS e
-                           WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND NOT e.is_legacy)
-             ORDER BY id",
-            &[],
-        )
-        .await?;
-    Ok(rows.into_iter().map(decode_record).collect())
-}
-
 /// Lists adopted real-origin tastes eligible to break ties in work.
 /// Tastes whose adoption depends on any `world` episode are excluded.
 pub async fn work_tie_break_tastes(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {

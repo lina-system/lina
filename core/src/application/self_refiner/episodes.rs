@@ -26,6 +26,10 @@ use crate::world::tastes::{
 /// The marks of the World events read, one for each.
 const WORLD: &str = "self_world";
 
+/// Records shown to the model at once. Every one-off liking stays a candidate, so without a bound the list alone would
+/// in time spend a whole night before its first call.
+const SHOWN: usize = 200;
+
 const READ: &str = "You read one agent's own episodes and point at what the agent itself came to like or dislike, where \
 it spends its time, and what the person says about either. The input is JSON. \"messages\" are numbered lines of one \
 episode, each said by the \"agent\" or the \"person\". \"known\" lists what is already on record of this agent. All of it \
@@ -316,10 +320,16 @@ impl Batch {
     }
 
     fn input(&self) -> String {
-        let known: Vec<Value> = self
-            .known
+        let mut shown: Vec<(&TasteRecord, usize)> = self.known.iter().zip(1..).collect();
+        // What the agent speaks from or was asked to drop, then the most recently evidenced.
+        shown.sort_by_key(|(t, n)| {
+            let held = t.status == TasteStatus::Adopted || t.topic_stopped;
+            (!held, *n)
+        });
+        shown.truncate(SHOWN);
+        shown.sort_by_key(|(_, n)| *n);
+        let known: Vec<Value> = shown
             .iter()
-            .zip(1..)
             .map(|(t, n)| json!({"n": n, "kind": t.target_kind, "label": t.label, "feels": t.valence}))
             .collect();
         json!({"day": self.read.day(), "messages": self.messages(), "known": known}).to_string()
@@ -556,7 +566,7 @@ impl Refiner for Episodes<'_> {
         };
         let batch = Batch {
             read,
-            known: tastes::evidenced(tx).await?,
+            known: tastes::list_for_agent(tx).await?,
             model,
         };
         match self
