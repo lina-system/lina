@@ -334,7 +334,7 @@ pub(crate) fn ground(
         return Some(json!({
             "status": "refused",
             "reason": "forwarded",
-            "error": "Nothing was written: that detail appears only in forwarded or pasted text, not in the person's own words."
+            "error": "Nothing was written: that detail appears only in forwarded or pasted text, a file or a page, not in the person's own words."
         }));
     }
     if let Some(reply) = prev_reply

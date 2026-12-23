@@ -6,6 +6,7 @@ use serde_json::Value;
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
+use crate::quoted;
 use crate::store::{StoreError, Transaction};
 use crate::talk::Turn;
 
@@ -148,11 +149,15 @@ const CITED_OWNER_MESSAGE: &str = "SELECT message_id FROM talk.messages
     ORDER BY message_id DESC LIMIT 1";
 
 const REMEMBER_SOURCE: &str = "SELECT m.message_id,
-        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), coalesce(m.content, '')
+        to_char(coalesce(m.ts, m.observed_at) AT TIME ZONE $2::text, 'YYYY-MM-DD'), coalesce(m.content, ''),
+        CASE WHEN m.native -> 'input' IS NOT NULL THEN (
+            SELECT coalesce(string_agg(part ->> 'text', E'\\n\\n' ORDER BY n), '')
+            FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+            WHERE part ->> 'type' = 'text') END
     FROM talk.messages AS m
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
-    ORDER BY m.message_id DESC LIMIT 1";
+    ORDER BY m.message_id DESC";
 
 /// When the person last wrote message `m`: when the core received it, or saved its last edit. A row can be stored later.
 macro_rules! written_at {
@@ -525,15 +530,48 @@ pub(crate) async fn cited_owner_message(
         .map(|r| r.get(0)))
 }
 
+/// The person's newest message of a turn, which a kept line comes from.
+pub(crate) struct RememberSource {
+    pub message_id: i64,
+    pub date: String,
+    /// What the model read of it: what the person typed, then what the core put beside that.
+    pub content: String,
+    /// What the person typed.
+    pub words: String,
+    /// The text of files and pages the core put beside the person's messages of the turn.
+    pub attached: Vec<String>,
+}
+
 pub(crate) async fn remember_source_message(
     tx: &Transaction<'_>,
     turn: Uuid,
     timezone: &str,
-) -> Result<Option<(i64, String, String)>, StoreError> {
-    Ok(tx
-        .query_opt(REMEMBER_SOURCE, &[&turn, &timezone])
-        .await?
-        .map(|r| (r.get(0), r.get(1), r.get(2))))
+) -> Result<Option<RememberSource>, StoreError> {
+    let rows = tx.query(REMEMBER_SOURCE, &[&turn, &timezone]).await?;
+    let Some(newest) = rows.first() else {
+        return Ok(None);
+    };
+    let split = |r: &Row| {
+        let (words, attached) = typed_and_attached(r.get(2), r.get(3));
+        (words.to_owned(), quoted::quotes(attached))
+    };
+    Ok(Some(RememberSource {
+        message_id: newest.get(0),
+        date: newest.get(1),
+        content: super::words(newest.get(2)).to_owned(),
+        words: split(newest).0,
+        attached: rows.iter().map(|r| split(r).1).collect(),
+    }))
+}
+
+/// Splits a stored message into what the person typed and what the core put after it. A message without input parts
+/// is the person's words alone.
+fn typed_and_attached<'a>(content: &'a str, typed: Option<&'a str>) -> (&'a str, &'a str) {
+    let content = super::words(content);
+    match typed {
+        Some(typed) => (typed, content.strip_prefix(typed).unwrap_or(content)),
+        None => (content, ""),
+    }
 }
 
 pub(crate) async fn rule_source_message(

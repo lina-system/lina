@@ -56,6 +56,12 @@ pub fn block_noted(note: &str, items: &[Quoted<'_>]) -> String {
     lines.join("\n")
 }
 
+/// The quoted lines of the blocks in `text`, without their notes and labels.
+pub(crate) fn quotes(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().filter_map(|l| l.strip_prefix(QUOTE)).collect();
+    lines.join("\n")
+}
+
 pub(crate) fn run_line(run: uuid::Uuid, origin: &str, text: &str) -> String {
     let text = escaped(&text.replace(BREAKS, " "));
     format!(

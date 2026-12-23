@@ -921,3 +921,53 @@ async fn remember_about_another_agent_shares_page_protects_sources_and_withdraws
         .await
     );
 }
+
+const FILED: &str = "Collects walnut spoons in Tromso.";
+
+/// The person says `words` beside a text file that holds [`FILED`], and the agent calls remember with `args`.
+async fn remember_beside_file(db: &Database, words: &str, args: Value) -> Value {
+    let (m, core) = run(
+        db,
+        rs! { call1("call_filed", "remember", args), says("Done.") },
+    );
+    let data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, FILED);
+    let body = json!({"parts": [
+        {"type": "text", "text": words},
+        {"type": "file", "name": "ann.txt", "media_type": "text/plain", "data": data},
+    ]});
+    done(&frames(&whole(talk(&core, "alpha", body).await).await));
+    res(m.requests().last().unwrap(), "call_filed")
+}
+
+#[tokio::test]
+async fn remember_refuses_what_only_an_attached_file_states() {
+    const SAID: &str = "Rowan lives in Lisbon.";
+    let (db, _, _) = start_agents("talk_remember_file", &["alpha"], vec![]);
+    page(&db, PAGE, "*").await;
+    let old = line(&db, PAGE, "owner", SAID).await;
+    for args in [
+        json!({"text": FILED}),
+        json!({"text": FILED, "replaces": format!("line:{old}")}),
+    ] {
+        let result = remember_beside_file(&db, "Look at this.", args).await;
+        assert_eq!(result["reason"], "forwarded", "{result}");
+    }
+    let lines: Vec<String> =
+        db_col(&db, "SELECT state || ': ' || text FROM memory.lines").await;
+    assert_eq!(lines, [format!("current: {SAID}")]);
+}
+
+/// The block that quotes the file has a note and a dated label; neither counts as text of the file.
+#[tokio::test]
+async fn remember_keeps_what_the_person_says_beside_a_file() {
+    let year = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).format("%Y");
+    let dated = format!("Prefers the {year} calendar.");
+    let (db, _, _) = start_agents("talk_remember_file_said", &["alpha"], vec![]);
+    for (words, fact) in [
+        ("I collect walnut spoons in Tromso.", FILED),
+        ("I like this year's calendar more.", dated.as_str()),
+    ] {
+        let result = remember_beside_file(&db, words, json!({"text": fact})).await;
+        assert!(result.get("kept").is_some(), "{result}");
+    }
+}
