@@ -15,7 +15,7 @@ pub(crate) const ASKING: &str = "Write one sentence for the person in the langua
 
 const DUE: &str = "SELECT kind, data FROM memory.channel_notices_due($1::text::timestamptz)";
 
-/// Writes due channel notices for the person's LINA agent (no-op if unset so nothing is marked told).
+/// Writes due channel notices for the agent that keeps the person's cards (no-op if unset so nothing is marked told).
 pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
     if let Err(error) = write(store, now).await {
         store::report(&error);
@@ -23,7 +23,7 @@ pub async fn channel_notices(store: &Store, now: DateTime<Utc>) {
 }
 
 async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreError> {
-    let Some(lina) = store.shared(async |tx| cards::keeper(tx).await).await? else {
+    let Some(keeper) = store.shared(async |tx| cards::keeper(tx).await).await? else {
         return Ok(());
     };
     store
@@ -36,7 +36,7 @@ async fn write(store: &Store, now: DateTime<Utc>) -> Result<(), store::StoreErro
                 } else {
                     Notice::ChannelSilent(&data)
                 };
-                talk::notice_add(tx, &lina, notice, None).await?;
+                talk::notice_add(tx, &keeper, notice, None).await?;
             }
             Ok(())
         })

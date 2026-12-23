@@ -92,6 +92,7 @@ impl SettingsRevision {
             lina_agent,
             watch_agent,
             name,
+            ..
         } = person;
         if lina_agent.is_some() || watch_agent.is_some() || name.is_some() || picture {
             lina_agent.hash(&mut hasher);

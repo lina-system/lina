@@ -345,7 +345,8 @@ static ITEM: LazyLock<String> = LazyLock::new(|| {
 const AGENT_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
-const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
+const PERSON: &str =
+    "SELECT lina_agent, watch_agent, name, todo_agent, first_lead, timezone FROM world.person";
 const TOLD: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos
     WHERE todo_id = $1 AND (once_key IS NOT NULL OR (goal_id IS NULL AND opened_by = 'agent'))";
 const WENT: &str = "SELECT keeper, what, once_key, coalesce(answer, ''), approval FROM goals.todos WHERE todo_id = $1";
@@ -621,9 +622,27 @@ pub struct Agent {
 
 #[derive(Debug, Default)]
 pub struct Person {
+    /// The lead: who answers what names no agent.
     pub lina_agent: Option<String>,
     pub watch_agent: Option<String>,
     pub name: Option<String>,
+    /// The agent the person chose for their to-dos.
+    pub todo_agent: Option<String>,
+    /// The lead before the first change of lead.
+    pub first_lead: Option<String>,
+    /// The person's own time zone; their lead's while unset.
+    pub timezone: Option<String>,
+}
+
+impl Person {
+    /// The agent that keeps what is the person's when nobody is named: the one they chose, else the first lead, so a
+    /// new lead takes none of it over (lina#1634).
+    pub fn keeper(&self) -> Option<&str> {
+        self.todo_agent
+            .as_deref()
+            .or(self.first_lead.as_deref())
+            .or(self.lina_agent.as_deref())
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -763,6 +782,9 @@ pub async fn person(tx: &Transaction<'_>) -> Result<Person, StoreError> {
             lina_agent: r.get(0),
             watch_agent: r.get(1),
             name: r.get(2),
+            todo_agent: r.get(3),
+            first_lead: r.get(4),
+            timezone: r.get(5),
         }))
 }
 

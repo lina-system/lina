@@ -629,6 +629,8 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents" => to("/agents");
         "world" "GET /agents/{agent}" => to("/agents/alpha"), to("/agents/nobody");
         "world" "PATCH /agents/{agent}" => with("/agents/alpha", col.clone()), with("/agents/nobody", col);
+        "world" "GET /person/assignments" => to("/person/assignments");
+        "world" "PATCH /person/assignments" => with("/person/assignments", json!({"timezone": "UTC"})), with("/person/assignments", json!({"lead": null}));
         "world" "GET /responsibilities" => to("/responsibilities");
         "world" "PUT /responsibilities" => with("/responsibilities", json!({"area": "accounts", "agent": "alpha", "keywords": ["statement"]})), with("/responsibilities", json!({"area": "", "agent": "alpha"}));
         "world" "DELETE /responsibilities" => to("/responsibilities?area=accounts&agent=alpha"), to("/responsibilities?area=accounts&agent=alpha").other_device();

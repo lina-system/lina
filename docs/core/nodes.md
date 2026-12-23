@@ -168,7 +168,7 @@ cannot enforce the sandbox, it does not start the command.
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.
-   - The nodes screen's join button calls `POST /api/lina/nodes/invites` with `{"name": "<name>"}` and shows `lina-node join <app origin> <code>` for the person to run on the work machine. Only the owner's device may call it (`403 not_owner_device` otherwise). The node is kept by the person's own agent (`world.person.lina_agent`), so the call answers `409 no_keeper` when none is set. The answer is `{name, code, expires_in}`.
+   - The nodes screen's join button calls `POST /api/lina/nodes/invites` with `{"name": "<name>"}` and shows `lina-node join <app origin> <code>` for the person to run on the work machine. Only the owner's device may call it (`403 not_owner_device` otherwise). The node is kept by [the agent that keeps the person's to-dos](world.md#the-persons-assignments), whoever leads, so the call answers `409 no_keeper` when none is set. The answer is `{name, code, expires_in}`.
    - On `lina-server`, run:
      ```sh
      lina-core node invite <name> --keeper <agent> --core <url>

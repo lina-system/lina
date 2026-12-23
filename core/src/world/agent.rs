@@ -84,7 +84,7 @@ impl Levels {
             .map(Vec::as_slice)
     }
 
-    fn unlisted(&self, model: &str) -> bool {
+    pub(super) fn unlisted(&self, model: &str) -> bool {
         self.listed.as_ref().is_some_and(|ids| !ids.contains(model))
     }
 }

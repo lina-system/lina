@@ -90,9 +90,7 @@ core/src/application/intake/store.rs read goals.todos 5
 core/src/application/intake/store.rs read public.nodes
 core/src/application/intake/store.rs read world.agent_list
 core/src/main.rs read goals.goals
-core/src/main.rs read world.agent_list
 core/src/main.rs read world.person
-core/src/main.rs write world.person
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelFailing
 core/src/memory/channel_notice.rs use crate::talk::Notice::ChannelSilent
 core/src/memory/channel_notice.rs use crate::talk::notice_add
