@@ -369,6 +369,7 @@ pub enum Fault {
 /// resident or account number, a phone or card number, and any run of nine digits. Spaces, dots, dashes and a closing
 /// bracket part their digits. A date written year first passes with a day, a time or another year after its month. Some
 /// harmless text is refused too, such as a month followed by a price of five digits or a price of nine: write a comma.
+/// Other shapes pass, so a reviewer looks for these numbers as well.
 static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?ix)
@@ -379,7 +380,9 @@ static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
         | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{3,}
         | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{7}
         | \d{3}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{4}[\p{Pd}\p{Zs}.)]{1,3}\d{3}
-        | \+\d{1,3}[\p{Pd}\p{Zs}.)]{1,3}\d{1,2}[\p{Pd}\p{Zs}.)]{1,3}\d{3,4}[\p{Pd}\p{Zs}.)]{1,3}\d{4}
+        | \d{3}[\p{Pd}\p{Zs}.)]{1,3}\d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{3}
+        | (?-u:\b)0\d{1,2}[\p{Pd}\p{Zs}.)]{1,3}\d{7,8}
+        | \+(?:\d[\p{Pd}\p{Zs}.()]{0,3}){9,}\d
         | \d{9,}",
     )
     .unwrap()
@@ -847,6 +850,15 @@ mod tests {
             "+82-2-123-4567",
             "+82 2 1234 5678",
             "+82-10-1234-5678",
+            "+82-2-1234567",
+            "+82 (0)2-1234-5678",
+            "+14155550123",
+            "123-456789-012",
+            "123 456789 012",
+            "123.456789.012",
+            "010-12345678",
+            "연락처010 12345678번",
+            "02-1234567",
         ] {
             assert!(refused(example, data).contains("a real account"), "{data}");
         }
@@ -862,6 +874,7 @@ mod tests {
             "18000원 3000원",
             "2032.12 10,000원",
             "100,000,000원",
+            "100 1000000원",
         ] {
             let text = shipped(ID).replace(example, invented);
             Catalog::parse(&[(ID, &text)], "").unwrap();

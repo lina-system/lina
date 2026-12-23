@@ -8,6 +8,9 @@ A definition says what a person gets, what a run asks for and what it may do. Th
 [playbook](../workflows/) and the [kit](../kits/) it names. It holds no script, account, secret, schedule, approval or
 run result, and an unknown field is refused.
 
+`lina-core` knows a mail address, a phone number and an account number only by its shape, and some shapes pass. The
+reviewer reads every text for them, and for real names and street addresses.
+
 | Field | Holds |
 | --- | --- |
 | `id` | Lowercase words joined by `-`, the same as the file name. It stays when the name changes. |
