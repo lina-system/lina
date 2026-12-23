@@ -526,7 +526,7 @@ test("on a phone an offline device says so before its settings", async () => {
 test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {
   const view = await open("#/settings", makeSrc("readonly"));
   await view.findByTestId("read-only");
-  const locked = ["alerts", "agents", "models", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
+  const locked = ["alerts", "agents", "language", "models", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
   expect(locked).toEqual(["agents", "models", "connections", "devices", "history", "advanced"]);
   view.unmount();
   const connections = await open("#/settings/connections", makeSrc("readonly"));

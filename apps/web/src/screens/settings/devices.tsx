@@ -19,7 +19,7 @@ function DeviceRowView({ row }: { row: DeviceRow }) {
   const { edits, locked, wide } = useSettings(), Icon = { work: LaptopIcon, files: DriveIcon, person: NodeIcon }[row.role], lead = wide ? <span class="settings-lead"><Icon /></span> : undefined;
   if (row.role === "person") return <SettingRow lead={lead} title={row.name} sub={W.statusOnly} />;
   const failing = failingTools(row), sub = [connectionWord(row), failing.length ? W.toolFailing(failing.join(", ")) : ""].filter(Boolean).join(SEP);
-  return <SwitchRow to={pageHref(`device/${row.name}`)} lead={lead} title={row.name} label={`${row.name} ${W.turnOn}`} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { nodes: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
+  return <SwitchRow to={pageHref(`device/${row.name}`)} lead={lead} title={row.name} label={W.act(row.name, W.turnOn)} sub={sub} on={row.device.off !== true} disabled={locked} onChange={(on) => edits.change(`device:${row.name}:off`, { devices: { nodes: { [row.name]: { off: on ? null : true } } } })} error={edits.error(`device:${row.name}:off`)} />;
 }
 
 function Summary({ rows }: { rows: readonly DeviceRow[] }) {
@@ -106,7 +106,7 @@ function MachineSettings({ row }: { row: DeviceRow }) {
         {flag("off", W.takesWork, device.off !== true, (on) => ({ off: on ? null : true }))}
         <li class="row settings-row has-control" data-testid="row">
           <span class="row-body"><span class="lines"><span class="title">{W.concurrency}</span></span></span>
-          <span class="settings-controls settings-stepper" role="group" aria-label={W.concurrency}><button type="button" class="text-button" aria-label={W.fewer(W.concurrency)} disabled={locked || cap <= CAP_MIN} onClick={() => save(capK, { [capK]: cap - 1 })}>−</button><span class="settings-stepper-value"><strong data-testid="stepper-value">{cap}</strong><span class="sub">{S.unit.work}</span></span><button type="button" class="text-button" aria-label={W.moreOf(W.concurrency)} disabled={locked || cap >= CAP_MAX} onClick={() => save(capK, { [capK]: cap + 1 })}>+</button></span>
+          <span class="settings-controls settings-stepper" role="group" aria-label={W.concurrency}><button type="button" class="text-button" aria-label={W.fewer(W.concurrency)} disabled={locked || cap <= CAP_MIN} onClick={() => save(capK, { [capK]: cap - 1 })}>−</button><span class="settings-stepper-value"><strong data-testid="stepper-value">{cap}</strong><span class="sub">{S.unit.work(cap)}</span></span><button type="button" class="text-button" aria-label={W.moreOf(W.concurrency)} disabled={locked || cap >= CAP_MAX} onClick={() => save(capK, { [capK]: cap + 1 })}>+</button></span>
           <ErrorLine line={edits.error(key(capK))} />
         </li>
         {flag("no_repo", W.repoWork, device.no_repo !== true, (on) => ({ no_repo: on ? null : true }))}

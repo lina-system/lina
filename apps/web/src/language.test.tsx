@@ -1,0 +1,79 @@
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { W } from "../../client/src/words";
+import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
+import { navigate } from "./router";
+import { openApp, typeText } from "./test/helpers";
+
+const KEY = "lina-app:language", DRAFT = "쓰던 말";
+afterEach(async () => {
+  await act(async () => cleanup());
+  vi.restoreAllMocks();
+  localStorage.clear();
+  sessionStorage.clear();
+});
+
+const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
+type View = Awaited<ReturnType<typeof openApp>>;
+const go = (page: string) => act(async () => navigate({ name: "setting", page }));
+async function choose(view: View, name: string) {
+  const group = within(await view.findByTestId("settings-language"));
+  await act(async () => { fireEvent.click(group.getByRole("radio", { name })); });
+  return group;
+}
+
+// This browser has no IndexedDB, so the drafts cannot be kept. The change that does keep them is in tests/language.spec.ts.
+test.each([[null], ["ko"]])("drafts that cannot be kept hold the change back, with %s chosen before", async (before) => {
+  if (before) localStorage.setItem(KEY, before);
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const view = await openApp("#/talk/ag-1"), field = async () => await view.findByRole("textbox", { name: W.talkField }) as HTMLTextAreaElement;
+  typeText(await field(), DRAFT);
+  await go("language");
+  const group = await choose(view, "English");
+  await waitFor(() => expect(group.getByText(W.updateFailed)).toBeTruthy());
+  expect(localStorage.getItem(KEY)).toBe(before);
+  expect(group.getByRole("radio", { name: "한국어" }).getAttribute("aria-checked")).toBe("true");
+  await act(async () => navigate({ name: "talk", id: "ag-1" }));
+  expect((await field()).value).toBe(DRAFT);
+});
+
+test("a setting that lost to another window's save holds the change back and is still offered", async () => {
+  const view = await openApp("#/settings/devices", { source: makeSrc("stale") });
+  fireEvent.click(await view.findByRole("switch", { name: "모래톱 켜기" }));
+  await view.findByTestId("settings-conflict");
+  await go("language");
+  const group = await choose(view, "English");
+  await waitFor(() => expect(group.getByText(W.updateSetting)).toBeTruthy());
+  expect(localStorage.getItem(KEY)).toBeNull();
+  expect(view.getByTestId("settings-conflict").textContent).toContain("모래톱");
+});
+
+test("a browser that cannot keep the choice says so and stays as it is", async () => {
+  const view = await openApp("#/settings/language"), write = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (key === KEY) throw new DOMException("full", "QuotaExceededError");
+    write.call(this, key, value);
+  });
+  const group = await choose(view, "English");
+  expect(group.getByText(W.languageUnkept)).toBeTruthy();
+});
+
+test.each([["readonly"], ["down"]] as const)("the language is this device's own choice: open with settings %s", async (script) => {
+  const source = makeSrc(script === "readonly" ? script : null);
+  if (script === "down") {
+    const read = source.read.bind(source);
+    vi.spyOn(source, "read").mockImplementation(((route: Parameters<typeof read>[0], id?: string) => (route === "settings" ? Promise.resolve({ kind: "failed", status: 500, offline: false, retryable: false }) : read(route, id))) as typeof source.read);
+  }
+  const view = await openApp("#/settings/language", { source }), group = within(await view.findByTestId("settings-language"));
+  expect(group.getAllByRole<HTMLButtonElement>("radio").map((each) => [each.textContent, each.disabled])).toEqual([["한국어", false], ["English", false]]);
+});
+
+test("the settings menu and index lead to the language, and the search finds it by either language", async () => {
+  const view = await openApp("#/settings");
+  expect(within(view.getByTestId("menu-language")).getByRole("link").getAttribute("href")).toBe("#/settings/language");
+  expect(view.getByTestId("index-language").textContent).toContain("한국어");
+  for (const query of ["언어", "영어", "language", "English"]) {
+    fireEvent.input(view.getByTestId("settings-search"), { target: { value: query } });
+    expect(view.getAllByTestId("settings-result")[0].querySelector("a")!.getAttribute("href")).toBe("#/settings/language");
+  }
+});

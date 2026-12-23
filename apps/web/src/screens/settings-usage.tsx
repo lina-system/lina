@@ -1,7 +1,7 @@
 import type { Routes } from "../../../client/src/api/client";
 import { agentName, useApp } from "../ui/parts";
 import { usageWords as U } from "../../../client/src/usage-words";
-import { W } from "../../../client/src/words";
+import { LOCALE, W } from "../../../client/src/words";
 import { SETTINGS_WORD as S } from "../../../client/src/settings-words";
 import { Group, SettingRow } from "./settings-parts";
 import { EmptyCard, Stats } from "./settings/parts";
@@ -21,7 +21,7 @@ function UsageRow({ name, sums, testid }: { name: string; sums: Sums; testid: st
             const calls = U.calls(sums.unmeasured[period], sums.failed[period]);
             return (
               <span key={period} class="usage-period">
-                <span class="sub">{U[period]}</span> {sums[period].toLocaleString("ko-KR")}
+                <span class="sub">{U[period]}</span> {sums[period].toLocaleString(LOCALE)}
                 {calls && <span class="sub usage-calls">{calls}</span>}
               </span>
             );

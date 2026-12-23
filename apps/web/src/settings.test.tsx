@@ -47,7 +47,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const scr = view.getByTestId("screen-settings");
     expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
-      [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
+      [W.settingsUse, "#/settings/alerts", "#/settings/agents", "#/settings/language"],
       [W.settingsData, "#/settings/models", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);

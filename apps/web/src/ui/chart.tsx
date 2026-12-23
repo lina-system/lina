@@ -1,5 +1,5 @@
 import { useRef, useState } from "preact/hooks";
-import { REPORT_WORD } from "../../../client/src/words";
+import { LOCALE, REPORT_WORD } from "../../../client/src/words";
 import { useResize } from "./parts";
 
 export type ChartKind = "bar" | "line" | "donut" | "stacked";
@@ -15,7 +15,7 @@ function useWidth(): [{ current: HTMLDivElement | null }, number] {
   return [ref, width];
 }
 
-export const chartNumber = (value: number) => value.toLocaleString("ko-KR", { maximumFractionDigits: 2 });
+export const chartNumber = (value: number) => value.toLocaleString(LOCALE, { maximumFractionDigits: 2 });
 
 function niceMax(value: number): number {
   if (value <= 0) return 1;

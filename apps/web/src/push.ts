@@ -3,6 +3,7 @@ import type { Source } from "../../client/src/data/source";
 import { noticeLine } from "../../client/src/model/notice";
 import { href } from "./router";
 import { isStandalone } from "./standalone";
+import { LANGUAGE } from "../../client/src/language";
 import { W } from "../../client/src/words";
 
 export interface PushSubscriptionLike { readonly endpoint: string; toJSON(): PushSubscriptionJSON; unsubscribe(): Promise<boolean>; }
@@ -30,7 +31,7 @@ export function browserPushHost(host: Host = window as unknown as Host, manager?
     close: (match) => { if (worker && production) void worker.ready.then((r) => r.active?.postMessage({ type: "lina-close", tags: [...(match.tags ?? [])], prefixes: [...(match.prefixes ?? [])] })); },
     // `navigate` (Declarative Web Push's notification option) opens the address where the browser does it itself.
     show: ({ tag, body, kind, target, navigate }) => {
-      if (worker && production) void worker.ready.then((r) => { const address = new URL(navigate, r.scope).href; return r.showNotification("LINA", { tag, body, lang: "ko", icon: new URL("icons/icon-192.png", r.scope).href, navigate: address, data: { kind, target, navigate: address } } as NotificationOptions); });
+      if (worker && production) void worker.ready.then((r) => { const address = new URL(navigate, r.scope).href; return r.showNotification("LINA", { tag, body, lang: LANGUAGE, icon: new URL("icons/icon-192.png", r.scope).href, navigate: address, data: { kind, target, navigate: address } } as NotificationOptions); });
     },
     onOpen: (listener) => {
       if (!worker) return () => {};

@@ -72,7 +72,7 @@ function Menu({ opener, dnd, onClose }: { opener: HTMLElement; dnd: ReturnType<t
     <dialog ref={ref} class="profile-menu" aria-label={W.profile} data-testid="profile-menu" onClick={(e) => { if (onBackdrop(ref.current, e)) onClose(); }} onCancel={(e) => { e.preventDefault(); onClose(); }} onKeyDown={(e) => { if (e.key === "Escape") e.stopPropagation(); }}>
       {reading ? <Notices onBack={() => setReading(false)} onClose={onClose} /> : (
         <>
-          <div class="profile-top"><span class="profile-me"><PersonMark /><span class="one-line">{personName(store)}</span></span><button type="button" class="tool" aria-label={`${W.profile} ${W.close}`} onClick={onClose} data-testid="profile-close"><CloseIcon /></button></div>
+          <div class="profile-top"><span class="profile-me"><PersonMark /><span class="one-line">{personName(store)}</span></span><button type="button" class="tool" aria-label={W.act(W.profile, W.close)} onClick={onClose} data-testid="profile-close"><CloseIcon /></button></div>
           <ProfileRows dnd={dnd} onRead={() => setReading(true)} onClose={onClose} />
         </>
       )}

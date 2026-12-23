@@ -117,7 +117,7 @@ export function SettingsMenu({ page, device = null, children }: { page: string; 
       <div class="settings-search">
         <SearchIcon />
         <input ref={field} type="search" value={find.query} placeholder={S.search} aria-label={S.search} autoComplete="off" spellcheck={false} onInput={(event) => search(event.currentTarget.value)} data-testid="settings-search" />
-        {asked && <button type="button" class="text-button" aria-label={W.searchClear} onClick={clear} data-testid="settings-search-clear">{W.delete}</button>}
+        {asked && <button type="button" class="text-button" aria-label={W.searchClear} onClick={clear} data-testid="settings-search-clear">{S.clear}</button>}
       </div>
       {asked ? <Results query={find.query} opened={find.row} /> : children ?? <Categories page={page} device={device} />}
     </nav>

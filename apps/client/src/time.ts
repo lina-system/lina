@@ -1,29 +1,29 @@
-import { W } from "./words";
+import { TIME_WORD as T, W } from "./words";
 
 const MIN = 60;
 const HOUR = 3600;
 const DAY = 86400;
 
 export function duration(seconds: number): string {
-  return `${seconds < MIN ? `1분 전` : ago(seconds)} 시작`;
+  return T.started(seconds < MIN ? T.minutesAgo(1) : ago(seconds));
 }
 
 export function ago(seconds: number): string {
   if (seconds < MIN) return W.justNow;
-  if (seconds < HOUR) return `${Math.floor(seconds / MIN)}분 전`;
-  if (seconds < DAY) return `${Math.floor(seconds / HOUR)}시간 전`;
-  return `${Math.floor(seconds / DAY)}일 전`;
+  if (seconds < HOUR) return T.minutesAgo(Math.floor(seconds / MIN));
+  if (seconds < DAY) return T.hoursAgo(Math.floor(seconds / HOUR));
+  return T.daysAgo(Math.floor(seconds / DAY));
 }
 
 export function span(seconds: number): string {
-  if (seconds >= DAY && seconds % DAY === 0) return `${seconds / DAY}일`;
-  if (seconds >= HOUR) return `${Math.round(seconds / HOUR)}시간`;
-  return `${Math.max(1, Math.round(seconds / MIN))}분`;
+  if (seconds >= DAY && seconds % DAY === 0) return T.days(seconds / DAY);
+  if (seconds >= HOUR) return T.hours(Math.round(seconds / HOUR));
+  return T.minutes(Math.max(1, Math.round(seconds / MIN)));
 }
 
 export function until(seconds: number): string {
-  if (seconds < DAY) return `${Math.max(1, Math.ceil(seconds / HOUR))}시간 후`;
-  return `${Math.max(1, Math.round(seconds / DAY))}일 후`;
+  if (seconds < DAY) return T.inHours(Math.max(1, Math.ceil(seconds / HOUR)));
+  return T.inDays(Math.max(1, Math.round(seconds / DAY)));
 }
 
 export function clock(epochSeconds: number): string {
@@ -33,7 +33,7 @@ export function clock(epochSeconds: number): string {
 
 export function dateClock(epochSeconds: number): string {
   const date = new Date(epochSeconds * 1000);
-  return `${date.getMonth() + 1}월 ${date.getDate()}일 ${clock(epochSeconds)}`;
+  return T.dayClock(T.monthDay(date.getMonth() + 1, date.getDate()), clock(epochSeconds));
 }
 
 export function clockAt(epochSeconds: number, now: number): string {
@@ -45,5 +45,5 @@ export function clockAt(epochSeconds: number, now: number): string {
 
 export function dayLabel(day: string): string {
   const [, month, date] = day.split("-").map(Number);
-  return `${month}월 ${date}일`;
+  return T.monthDay(month, date);
 }

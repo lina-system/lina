@@ -23,7 +23,7 @@ afterEach(() => {
 function shell(source: Source, store = new Store(source)) {
   const model = buildModel(store.input(), 0);
   return (children: ComponentChildren) => <Ctx.Provider value={{
-    store, model, now: 0, wide: true, selected: null, label: null, forgetDevice: null,
+    store, model, now: 0, wide: true, selected: null, label: null, forgetDevice: null, reload: async () => "failed",
   }}>{children}</Ctx.Provider>;
 }
 

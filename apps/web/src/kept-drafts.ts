@@ -6,12 +6,13 @@ import { readStorage, storageOf, writeStorage } from "../../client/src/data/stor
 import { readToken } from "../../client/src/data/token";
 import { goalDraftsBusy, keptGoalDrafts, restoreGoalDrafts, type KeptGoalDraft } from "./screens/goal-thread";
 import { chatsBusy, keptChats, restoreChats, type KeptChat } from "./screens/talk";
+import type { SettingsEdits } from "./ui/settings-edits";
 import { viewTextUnsaved } from "./views/view";
 
 // One build writes what the next one reads: a change to what a kept draft holds takes a new format.
 const FORMAT = 1;
 export interface KeptDrafts { readonly format: number; readonly account: string; readonly chats: readonly KeptChat[]; readonly goals: readonly KeptGoalDraft[]; }
-export type ReloadHeld = "busy" | "unsaved" | "failed" | "stopped";
+export type ReloadHeld = "busy" | "unsaved" | "setting" | "failed" | "stopped";
 
 // A random name for the stored sign-in, so that kept drafts name their account without a copy of its token.
 const ACCOUNT_KEY = "lina-app:drafts-account";
@@ -51,17 +52,19 @@ const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=r
 const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
   .some((field) => field.value !== (field.dataset.saved ?? "") && !field.closest(".talk-form, [data-search]"));
 
-function heldBy(store: Store): ReloadHeld | null {
-  if (store.writing > 0 || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
-  return unsavedText() ? "unsaved" : null;
+// A setting waits its turn between two writes, and one that lost to another window's save is offered again: neither is kept.
+function heldBy(store: Store, edits: SettingsEdits): ReloadHeld | null {
+  if (store.writing > 0 || edits.busy || edits.rollingBack || edits.dndBusy || chatsBusy(store) || goalDraftsBusy(store)) return "busy";
+  if (unsavedText()) return "unsaved";
+  return edits.held ? "setting" : null;
 }
 
 /** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */
-export async function reloadKeepingDrafts(store: Store, token: string | null): Promise<ReloadHeld> {
+export async function reloadKeepingDrafts(store: Store, token: string | null, edits: SettingsEdits): Promise<ReloadHeld> {
   // Named only now: windows that start together may each name the same sign-in, and the last name stays. The drafts here
   // are not those of a sign-in another window stored since, so they go under a name that nobody has.
   const key = `${Date.now()}:${newMessageId()}`, account = readToken() === token ? accountOf(store.source) : "";
-  let kept: string | null = null, held = heldBy(store);
+  let kept: string | null = null, held = heldBy(store, edits);
   try {
     if (account === null) throw new Error("local storage refused the account's name");
     // The page stays in use while a save runs, so the drafts are saved again until a save holds them as they are.
@@ -86,7 +89,7 @@ export async function reloadKeepingDrafts(store: Store, token: string | null): P
         held = "stopped";
         break;
       }
-      held = heldBy(store);
+      held = heldBy(store, edits);
     }
   } catch (error) {
     console.error("the drafts were not kept, so the page was not reloaded", error);

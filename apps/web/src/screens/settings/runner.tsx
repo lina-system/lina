@@ -60,7 +60,7 @@ export function RunnerPage({ name, field }: { name: string; field?: string }) {
     return beside(<>
       {refused && <Notice tone="error" title={S.notTurnedOff(title)} detail={S.isDefault} to={pageHref("default-runner")} action={W.defaultRunner} onDismiss={() => edits.dismiss(key("on"))} testid="runner-refused" />}
       <Group title={S.runner} error={refused}>
-        {runner.model ? <SwitchRow title={W.turnOn} label={`${title} ${W.turnOn}`} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={refused ? undefined : error} /> : null}
+        {runner.model ? <SwitchRow title={W.turnOn} label={W.act(title, W.turnOn)} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={refused ? undefined : error} /> : null}
         {opens("model", W.model, modelLabel(runner.model, settings, models))}
         {opens("effort", W.effort, effortLine(runner.model, settings))}
         <AccessRow name={name} runner={runner} title={W.access} />

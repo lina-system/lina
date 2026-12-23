@@ -16,6 +16,7 @@ import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
 import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
+import { en } from "../../client/src/words-en";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -287,9 +288,9 @@ describe("push notifications and bell notices", () => {
 
 describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
-  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
+  interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly lang?: string; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, query = "") {
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -298,9 +299,9 @@ describe("service worker & PWA manifest", () => {
     let shows = 0;
     const registration = {
       scope,
-      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
+      async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; lang?: string; navigate?: string; data: SwShown["data"] }) {
         shows += 1;
-        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
+        const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, lang: opts.lang, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
         shown = [...shown.filter((e) => e.tag !== opts.tag), note];
       },
       async getNotifications(f?: { tag?: string }) { return shown.filter((n) => !f?.tag || n.tag === f.tag); },
@@ -310,7 +311,7 @@ describe("service worker & PWA manifest", () => {
       async openWindow(u: string) { opened.push(u); return null; },
       async claim() {},
     };
-    const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
+    const self = { registration, clients, location: { href: `${SCOPE}sw.js${query}` }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
@@ -328,7 +329,7 @@ describe("service worker & PWA manifest", () => {
     const network = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response("subset")).mockRejectedValue(new Error("offline"));
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), {
-      self: { registration: { scope }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
+      self: { registration: { scope }, location: { href: `${scope}sw.js` }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
       URL, console, fetch: network, caches: { open: async () => cache },
     });
     function get(url: string) {
@@ -350,7 +351,7 @@ describe("service worker & PWA manifest", () => {
   test("sw.js network fetch, push deduplication, close, readable filter, client close & focus", async () => {
     const listeners = new Map<string, (e: object) => void>();
     const requested: unknown[] = [];
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self: { registration: { scope: SCOPE }, clients: {}, skipWaiting() {}, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) }, URL, console, fetch: async (req: unknown) => { requested.push(req); return "from the network"; } });
+    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self: { registration: { scope: SCOPE }, location: { href: `${SCOPE}sw.js` }, clients: {}, skipWaiting() {}, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) }, URL, console, fetch: async (req: unknown) => { requested.push(req); return "from the network"; } });
     const req = { method: "GET", url: `${SCOPE}index.html` };
     let ans: Promise<unknown> | undefined;
     listeners.get("fetch")?.({ request: req, respondWith: (p: Promise<unknown>) => (ans = p) });
@@ -388,7 +389,6 @@ describe("service worker & PWA manifest", () => {
     expect(swWords.shown().map((n) => [n.title, n.body])).toEqual([
       [words, `${PUSH_LINE.ask}\n에이전트`], ["LINA", `${PUSH_LINE.ask}\n에이전트`], ["오래된 스냅숏은 얼마나 남길까요?", `${PUSH_LINE.ask}\n${PUSH_RECOMMEND}${SEP}90일\n에이전트 · 백업`],
     ]);
-    expect(readFileSync("web/public/sw.js", "utf8")).toContain(`const PUSH_RECOMMEND = ${JSON.stringify(PUSH_RECOMMEND)};`);
 
     const swClose = worker();
     await swClose.push(show({ tag: "ask:T2:1" }));
@@ -444,6 +444,21 @@ describe("service worker & PWA manifest", () => {
       ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
       ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
     ]);
+  });
+
+  test.each([
+    ["", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=ko", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=xx", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=en", "en", en],
+  ] as const)("the worker registered at sw.js%s speaks %s", async (query, lang, words) => {
+    const sw = worker([], SCOPE, query);
+    for (const kind of Object.keys(words.PUSH_LINE) as (keyof typeof PUSH_LINE)[]) await sw.push(show({ kind, tag: kind, recommend: "90일", body: "" }));
+    expect(sw.shown().map((n) => [n.tag, n.body, n.lang])).toEqual(Object.entries(words.PUSH_LINE).map(([kind, line]) => [kind, `${line}\n${words.PUSH_RECOMMEND}${SEP}90일`, lang]));
+  });
+
+  test("an English notification shows English words and still folds a path", async () => {
+    const sw = worker([], SCOPE, "?language=en");
+    await sw.push(show({ tag: "a", title: "Pick a release day", body: "Ship it this evening?" }));
+    await sw.push(show({ tag: "b", title: "src/app.tsx changed", body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body])).toEqual([["Pick a release day", "Needs decision\nShip it this evening?"], ["LINA", "Needs decision"]]);
   });
 
   // lina#33: every notification carries the absolute address of what it is about, so a browser that navigates the

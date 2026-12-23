@@ -1,7 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
 import { W } from "../../../client/src/words";
-import { readToken } from "../../../client/src/data/token";
-import { reloadKeepingDrafts } from "../kept-drafts";
 import { useActions } from "./actions";
 import { useApp } from "./parts";
 
@@ -19,8 +17,7 @@ async function newBuildServed(): Promise<boolean> {
 
 /** An open tab asks when it comes back to the front and at every live connection, since a deploy breaks the last one. */
 export function UpdateOffer({ covered }: { covered: boolean }) {
-  // Read once, while the drafts here can only be this sign-in's: another window may store another one later.
-  const { store } = useApp(), [token] = useState(() => readToken()), actions = useActions(), [ready, setReady] = useState(false), [saving, setSaving] = useState(false);
+  const { store, reload } = useApp(), actions = useActions(), [ready, setReady] = useState(false), [saving, setSaving] = useState(false);
   useEffect(() => {
     if (ready || !import.meta.env.PROD) return;
     let current = true;
@@ -33,9 +30,9 @@ export function UpdateOffer({ covered }: { covered: boolean }) {
   if (!ready || covered) return null;
   const update = async () => {
     setSaving(true);
-    const held = await reloadKeepingDrafts(store, token);
+    const held = await reload();
     setSaving(false);
-    actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, failed: W.updateFailed, stopped: W.updateStopped }[held]);
+    actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, setting: W.updateSetting, failed: W.updateFailed, stopped: W.updateStopped }[held]);
   };
   return <div class="toast update-offer" role="status" data-testid="update-offer"><span>{W.updateReady}</span><button type="button" class="toast-undo" disabled={saving} onClick={() => void update()}>{W.updateNow}</button></div>;
 }

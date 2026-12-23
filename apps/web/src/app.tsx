@@ -7,7 +7,7 @@ import { nextSeen, readSeen, writeSeen } from "./data/seen";
 import { nowSeconds } from "../../client/src/data/source";
 import { useClock, useStore, type Store, type Want } from "../../client/src/data/store";
 import { forgetToken, readToken } from "../../client/src/data/token";
-import { clearKeptDrafts } from "./kept-drafts";
+import { clearKeptDrafts, reloadKeepingDrafts } from "./kept-drafts";
 import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { itemAgent } from "../../client/src/model/items";
@@ -394,7 +394,8 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   latest.current = model;
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
-  const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  // Read once, while the drafts here can only be this sign-in's: another window may store another one later.
+  const [kept, setKept] = useState(() => readToken()), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
     if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
     else return startLive(store);
@@ -421,7 +422,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const selected = isFrame(nav.route) ? nav.hash : (stood.current?.hash ?? (isList(nav.route) ? null : nav.hash));
   const forgetDevice = store.source instanceof HttpSource ? () => { forgetToken(); setKept(null); void clearKeptDrafts().catch((error) => console.error("the kept drafts were not removed", error)); } : null;
   const page = pageOf(nav.hash);
-  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
+  const context: AppContext = { model, store, now, wide, selected, label, forgetDevice, reload: () => reloadKeepingDrafts(store, kept, settingsEdits),
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (

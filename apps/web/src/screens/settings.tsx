@@ -11,6 +11,7 @@ import { SettingsConflict } from "./settings/conflict";
 import { DevicePage, DevicesPage, ThisDeviceGroup } from "./settings/devices";
 import { HistoryPage } from "./settings/history";
 import { SettingsIndex } from "./settings/index-page";
+import { LanguagePage } from "./settings/language";
 import { DefaultRunnerPage, FallbackPage, ModelsPage } from "./settings/models";
 import { PAGES, pageParts, settingAncestors, settingTitle } from "./settings/pages";
 import { Columns, ReadOnly, StaleNote } from "./settings/parts";
@@ -50,6 +51,7 @@ function SettingPageBody({ page }: { page: string }) {
     case "alerts": return <AlertsPage />;
     case "agents": return <AgentsPage />;
     case "agent": return name ? <AgentPage id={name} /> : null;
+    case "language": return <LanguagePage />;
     case "models": return <ModelsPage />;
     case "default-runner": return <DefaultRunnerPage />;
     case "fallback": return <FallbackPage />;
@@ -86,7 +88,7 @@ export function SettingPage({ page }: { page: string }) {
       <ReadOnly />
       <SettingsConflict />
       {showsModels(page) && <StaleNote />}
-      {edits.view ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
+      {edits.view || kind === "language" ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
     </article></SettingsShell>
   );
 }

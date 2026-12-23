@@ -51,7 +51,7 @@ function RuleForm({ onAdd }: { onAdd: (label: string, size: RuleSize | null, run
 
 export function VersionGroup() {
   const { store } = useApp(), core = store.get("status")?.core_version;
-  const row = (name: string, version: string | undefined, testid: string) => [name, <span class="settings-version" data-testid={testid}>{version ?? (store.status("status") === "pending" ? W.loading : W.empty)}{version ? <CopyButton text={version} label={`${name} ${CODE_WORD.copy}`} /> : null}</span>] as const;
+  const row = (name: string, version: string | undefined, testid: string) => [name, <span class="settings-version" data-testid={testid}>{version ?? (store.status("status") === "pending" ? W.loading : W.empty)}{version ? <CopyButton text={version} label={W.act(name, CODE_WORD.copy)} /> : null}</span>] as const;
   return <Facts title={W.versionGroup} testid="version" rows={[row(W.appVersion, APP_VERSION, "version-app"), row(W.coreVersion, core, "version-core")]} />;
 }
 
