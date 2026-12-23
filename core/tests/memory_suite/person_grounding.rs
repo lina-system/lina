@@ -286,3 +286,56 @@ async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
     );
     assert_eq!(marked, 1, "the conversation is read");
 }
+
+/// One pass over the next conversation, with the model's `answers` as they are.
+async fn read_answers(s: &Store, answers: &[&str]) {
+    let batch = sc!(s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let mock = Magpie::start(
+        answers
+            .iter()
+            .map(|a| Reply::Stream(vec![(*a).to_owned()], None))
+            .collect(),
+    );
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::NIGHT
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+    assert_eq!(mock.requests().len(), answers.len());
+}
+
+#[tokio::test]
+async fn an_unreadable_answer_leaves_the_messages_for_another_try() {
+    const FACT: &str = r#"{"conclusions": [{"text": "The person keeps bees.", "messages": [1], "about": "person"}]}"#;
+    const CUT: &str = r#"{"conclusions": [{"text": "The person ke"#;
+    let db = db_init("person_unreadable", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    owner_says(&o, conv, "bees", "I keep bees.").await;
+
+    read_answers(&s, &[CUT]).await;
+    read_answers(&s, &[FACT, "They support it."]).await;
+    let marked: i64 = cnt!(o, "memory.refine_marks WHERE refiner = 'person'");
+    assert_eq!(marked, 0, "nothing was read");
+    read_answers(&s, &[FACT, r#"{"supported": [1]}"#]).await;
+    let stored: Vec<String> = rows! { o, LIVE };
+    assert_eq!(stored, ["The person keeps bees."]);
+
+    // A later batch starts its own count, and is passed over with a note after the third unreadable answer.
+    owner_says(&o, conv, "tea", "I like green tea.").await;
+    for _ in 0..3 {
+        read_answers(&s, &[CUT]).await;
+    }
+    assert!(sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).is_none());
+    let noted: i64 = cnt!(o, "memory.refine_passed WHERE refiner = 'person'");
+    assert_eq!(noted, 1);
+
+    // No fact in the messages is a normal answer.
+    owner_says(&o, conv, "thanks", "Thank you very much.").await;
+    read_answers(&s, &[r#"{"conclusions": []}"#]).await;
+    assert!(sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).is_none());
+    let noted: i64 = cnt!(o, "memory.refine_passed WHERE refiner = 'person'");
+    assert_eq!(noted, 1);
+}

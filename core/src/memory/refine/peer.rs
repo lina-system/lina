@@ -79,6 +79,7 @@ pub enum Outcome {
     Drew(Vec<String>),
     Cut(Vec<String>),
     Passed,
+    Unreadable,
 }
 
 enum Call {
@@ -90,6 +91,7 @@ enum Call {
 enum Draw {
     Lines(Vec<String>),
     TooLong,
+    Unreadable,
     Stop,
 }
 
@@ -183,20 +185,19 @@ impl Refiner for Peer {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
-        match drawn(model, agent, batch).await {
+        let read = |draw, outcome: fn(Vec<String>) -> Outcome| match draw {
+            Draw::Lines(lines) => Some(outcome(lines)),
+            Draw::TooLong => Some(Outcome::Passed),
+            Draw::Unreadable => Some(Outcome::Unreadable),
             Draw::Stop => None,
-            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, agent, batch, lines).await?)),
-            Draw::TooLong => match shortened(batch) {
-                Some(shorter) => match drawn(model, agent, &shorter).await {
-                    Draw::Lines(lines) => {
-                        Some(Outcome::Cut(kept(model, agent, &shorter, lines).await?))
-                    }
-                    Draw::TooLong => Some(Outcome::Passed),
-                    Draw::Stop => None,
-                },
-                None => Some(Outcome::Passed),
-            },
+        };
+        let draw = kept(model, agent, batch).await;
+        if matches!(draw, Draw::TooLong)
+            && let Some(shorter) = shortened(batch)
+        {
+            return read(kept(model, agent, &shorter).await, Outcome::Cut);
         }
+        read(draw, Outcome::Drew)
     }
 
     async fn store(
@@ -212,6 +213,13 @@ impl Refiner for Peer {
                 Some(format!("read from a {MAX_TEXT}-character window")),
             ),
             Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
+            Outcome::Unreadable => {
+                let task = batch.task_id.to_string();
+                if !refine::unreadable(tx, Self::NAME, &task, &batch.mark).await? {
+                    return Ok(());
+                }
+                (Vec::new(), Some(refine::UNREADABLE.to_owned()))
+            }
         };
         let subject = format!("agent:{}", batch.doer);
         for text in lines {
@@ -232,19 +240,20 @@ impl Refiner for Peer {
     }
 }
 
-async fn kept(
-    model: &Magpie,
-    agent: &AgentId,
-    batch: &Batch,
-    mut lines: Vec<String>,
-) -> Option<Vec<String>> {
+/// The lines drawn from the batch in the script of its text. It asks once more when a line is in another script.
+async fn kept(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
+    let mut lines = match drawn(model, agent, batch).await {
+        Draw::Lines(lines) => lines,
+        other => return other,
+    };
     if lines.iter().any(|l| !in_script(batch, l)) {
         lines = match drawn(model, agent, batch).await {
             Draw::Lines(lines) => lines,
-            Draw::TooLong | Draw::Stop => return None,
+            Draw::TooLong => return Draw::Stop,
+            other => return other,
         };
     }
-    Some(lines.into_iter().filter(|l| in_script(batch, l)).collect())
+    Draw::Lines(lines.into_iter().filter(|l| in_script(batch, l)).collect())
 }
 
 fn in_script(batch: &Batch, line: &str) -> bool {
@@ -350,8 +359,10 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,
     };
-    let drawn: Vec<String> = refine::parse_json::<Extracted>(&answer)
-        .map_or_else(Vec::new, |e| e.conclusions)
+    let Some(Extracted { conclusions }) = refine::parse_json(&answer) else {
+        return Draw::Unreadable;
+    };
+    let drawn: Vec<String> = conclusions
         .into_iter()
         .map(|d| d.text.trim().to_owned())
         .filter(|text| !text.is_empty() && !redact::would_mask(text))
@@ -369,7 +380,7 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::Stop => return Draw::Stop,
     };
     let Some(Verified { supported }) = refine::parse_json(&answer) else {
-        return Draw::Lines(Vec::new());
+        return Draw::Unreadable;
     };
     Draw::Lines(
         drawn

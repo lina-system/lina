@@ -35,6 +35,9 @@ const MARK: &str = "SELECT mark FROM memory.refine_marks WHERE refiner = $1 AND 
 const SET_MARK: &str =
     "INSERT INTO memory.refine_marks (refiner, subject, mark) VALUES ($1, $2, $3)
     ON CONFLICT (refiner, subject) DO UPDATE SET mark = excluded.mark";
+/// How many unreadable answers one batch may get before its refiner passes over it, so it cannot hold back the next.
+const UNREADABLE_TRIES: u32 = 3;
+const UNREADABLE: &str = "the answer could not be read";
 const NIGHT_CALLS: usize = 20;
 const NIGHT_CHARS: usize = 100_000;
 
@@ -242,6 +245,27 @@ pub async fn step<R: Refiner>(
         })
         .await?;
     Ok(Advance { more: true, passed })
+}
+
+/// Counts an unreadable answer for the batch `batch` of `subject`, and says whether to give up on that batch.
+pub(super) async fn unreadable(
+    tx: &Transaction<'_>,
+    refiner: &str,
+    subject: &str,
+    batch: &str,
+) -> Result<bool, StoreError> {
+    let counter = format!("{refiner}_unreadable");
+    let before = tx
+        .query_opt(MARK, &[&counter, &subject])
+        .await?
+        .and_then(|row| {
+            let mark: String = row.get(0);
+            mark.strip_prefix(batch)?.strip_prefix(' ')?.parse().ok()
+        })
+        .unwrap_or(0);
+    let tries: u32 = before + 1;
+    set_mark(tx, &counter, subject, &format!("{batch} {tries}")).await?;
+    Ok(tries >= UNREADABLE_TRIES)
 }
 
 pub(super) async fn note(

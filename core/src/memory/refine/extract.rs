@@ -22,7 +22,6 @@ const VERBATIM_RUN: usize = 40;
 const KEYS: [&str; 4] = ["who", "when", "what", "source_id"];
 const OPTIONAL_KEY: &str = "subject_key";
 const TOO_LONG: &str = "too long for the model";
-const UNREADABLE: &str = "the answer could not be read";
 
 static NEXT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
@@ -387,7 +386,7 @@ impl Refiner for Extract {
                     _ => read(batch, &answer).map(Outcome::Line),
                 }
                 .unwrap_or(if batch.invalid >= 2 {
-                    Outcome::Passed(UNREADABLE)
+                    Outcome::Passed(refine::UNREADABLE)
                 } else {
                     Outcome::Invalid
                 }),

@@ -145,6 +145,7 @@ pub enum Outcome {
     Drew(Vec<Conclusion>),
     Cut(Vec<Conclusion>),
     Passed,
+    Unreadable,
 }
 
 enum Call {
@@ -155,6 +156,7 @@ enum Call {
 enum Draw {
     Lines(Vec<Conclusion>),
     TooLong,
+    Unreadable,
     Stop,
 }
 
@@ -268,20 +270,19 @@ impl Refiner for Person {
     }
 
     async fn refine(&self, model: &Magpie, agent: &AgentId, batch: &Batch) -> Option<Outcome> {
-        match drawn(model, agent, batch).await {
+        let read = |draw, outcome: fn(Vec<Conclusion>) -> Outcome| match draw {
+            Draw::Lines(lines) => Some(outcome(lines)),
+            Draw::TooLong => Some(Outcome::Passed),
+            Draw::Unreadable => Some(Outcome::Unreadable),
             Draw::Stop => None,
-            Draw::Lines(lines) => Some(Outcome::Drew(kept(model, agent, batch, lines).await?)),
-            Draw::TooLong => match shortened(batch) {
-                Some(shorter) => match drawn(model, agent, &shorter).await {
-                    Draw::Lines(lines) => {
-                        Some(Outcome::Cut(kept(model, agent, &shorter, lines).await?))
-                    }
-                    Draw::TooLong => Some(Outcome::Passed),
-                    Draw::Stop => None,
-                },
-                None => Some(Outcome::Passed),
-            },
+        };
+        let draw = kept(model, agent, batch).await;
+        if matches!(draw, Draw::TooLong)
+            && let Some(shorter) = shortened(batch)
+        {
+            return read(kept(model, agent, &shorter).await, Outcome::Cut);
         }
+        read(draw, Outcome::Drew)
     }
 
     async fn store(
@@ -297,6 +298,14 @@ impl Refiner for Person {
                 Some(format!("read from the first {MAX_TEXT} characters")),
             ),
             Outcome::Passed => (Vec::new(), Some(TOO_LONG.to_owned())),
+            Outcome::Unreadable => {
+                let conversation = batch.conversation.to_string();
+                let first = batch.said[0].id.to_string();
+                if !refine::unreadable(tx, Self::NAME, &conversation, &first).await? {
+                    return Ok(());
+                }
+                (Vec::new(), Some(refine::UNREADABLE.to_owned()))
+            }
         };
         let served = if lines.iter().any(|c| matches!(c.subject, Subject::Agent(_))) {
             refine::served_rows(tx).await?
@@ -337,19 +346,20 @@ impl Refiner for Person {
     }
 }
 
-async fn kept(
-    model: &Magpie,
-    agent: &AgentId,
-    batch: &Batch,
-    mut lines: Vec<Conclusion>,
-) -> Option<Vec<Conclusion>> {
+/// The lines drawn from the batch in the script of its text. It asks once more when a line is in another script.
+async fn kept(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
+    let mut lines = match drawn(model, agent, batch).await {
+        Draw::Lines(lines) => lines,
+        other => return other,
+    };
     if lines.iter().any(|l| !in_script(batch, l)) {
         lines = match drawn(model, agent, batch).await {
             Draw::Lines(lines) => lines,
-            Draw::TooLong | Draw::Stop => return None,
+            Draw::TooLong => return Draw::Stop,
+            other => return other,
         };
     }
-    Some(lines.into_iter().filter(|l| in_script(batch, l)).collect())
+    Draw::Lines(lines.into_iter().filter(|l| in_script(batch, l)).collect())
 }
 
 fn shortened(batch: &Batch) -> Option<Batch> {
@@ -506,8 +516,10 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::TooLong => return Draw::TooLong,
         Call::Stop => return Draw::Stop,
     };
-    let drawn: Vec<Drawn> = refine::parse_json::<Extracted>(&answer)
-        .map_or_else(Vec::new, |e| e.conclusions)
+    let Some(Extracted { conclusions }) = refine::parse_json(&answer) else {
+        return Draw::Unreadable;
+    };
+    let drawn: Vec<Drawn> = conclusions
         .into_iter()
         .filter(|d| !d.text.trim().is_empty() && !redact::would_mask(&d.text))
         .collect();
@@ -524,7 +536,7 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         Call::Stop => return Draw::Stop,
     };
     let Some(Verified { supported }) = refine::parse_json(&answer) else {
-        return Draw::Lines(Vec::new());
+        return Draw::Unreadable;
     };
     Draw::Lines(
         drawn

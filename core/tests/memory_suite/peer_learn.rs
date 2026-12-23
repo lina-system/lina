@@ -493,3 +493,46 @@ async fn multitask_korean_digest_keeps_only_english_peer_outcome_as_evidence_and
     );
     assert_eq!(saved[0].get::<_, i64>(2), msg_id);
 }
+
+#[tokio::test]
+async fn an_unreadable_answer_leaves_the_ended_part_for_another_try() {
+    let db = db_init("peer_unreadable", &["a", "b"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let f = seed_handed_part(
+        &o,
+        Seed {
+            n: 1,
+            title: "Find vendors",
+            brief: "Check five chair suppliers.",
+            done_when: "vendors.md lists five vendors",
+            task_state: "planned",
+            task_line: "",
+            linked_state: "stopped",
+            linked_why: "No vendor ships here.",
+        },
+    )
+    .await;
+    insert_digest_row(
+        &o,
+        f.parent_conv,
+        "[LINA goal] 2026-12-21 12:02 UTC\n\nTasks:\n1. Find vendors [not_started] done when: vendors.md lists five vendors; handed to b, whose goal stopped: No vendor ships here.\n\nWhy you are woken: decide what is next",
+    )
+    .await;
+    for marked in [0, 0, 1] {
+        let batch = sc!(&s, "a", |tx| Peer.next(tx).await).expect("the part is still unread");
+        let mock = Magpie::start(vec![Reply::Stream(vec!["no JSON".to_owned()], None)]);
+        let gateway =
+            lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+        let outcome = Peer
+            .refine(&gateway, &AgentId::new("a"), &batch)
+            .await
+            .expect("outcome");
+        sc!(&s, "a", |tx| Peer.store(tx, batch, outcome).await);
+        let marks: i64 = cnt!(o, "memory.refine_marks WHERE refiner = 'peer'");
+        assert_eq!(marks, marked);
+    }
+    assert!(sc!(&s, "a", |tx| Peer.next(tx).await).is_none());
+    let noted: i64 = cnt!(o, "memory.refine_passed WHERE refiner = 'peer'");
+    assert_eq!(noted, 1);
+}
