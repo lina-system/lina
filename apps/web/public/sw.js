@@ -32,11 +32,24 @@ const FOLD_RULES = [
   /(?:…|\.\.\.)\s*$/,
 ];
 
+// Among Korean words any English one is taken for code. Where English is the language, only its marks and the usual
+// commands tell: a command that reads as a plain sentence, a password that is a word, or a name such as SettingsEdits shows.
+const LATIN_RULES = [
+  // An address: name@host, host:port, an IP address.
+  /[\w.-]@\w|\b[A-Za-z][\w.-]*:\d{2,5}\b|\blocalhost\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|::|\b(?:[0-9a-f]{1,4}:){7}/i,
+  // A name in code: max_retries, foldReason, KEY=value.
+  /\w_\w|\w=\S|\b(?!(?:mac|tv|watch|vision)OS\b)[a-z]{2,}[A-Z]/,
+  // A token: a known start, or a long run of mixed letters and digits, or of mixed case.
+  /\b(?:sk|pk|rk|glpat|xox[a-z])-\w|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]{16,}\b|(?<![\w-])(?=[\w-]{16})[\w-]*[a-z][A-Z]+[a-z]+[A-Z]/,
+  // A command. Those that are also English words need what usually follows them.
+  /\b(?:sudo|npm|npx|pnpm|git|docker|kubectl|ssh|scp|rsync|wget|chmod|chown|mkdir|rmdir|rm|grep|systemctl|journalctl|launchctl|psql|apt-get|pytest|vitest)\b/,
+  /\b(?:cargo (?:build|test|run|check|clippy|fmt)|(?:yarn|bun|brew|pip3?|apt) (?:add|install|uninstall|remove|update|upgrade|run|test|build))\b/,
+];
+
 function readable(text, language) {
   const body = String(text || "").trim();
   if (!body || FOLD_RULES.some((rule) => rule.test(body))) return false;
-  // An English word is out of place only among Korean ones.
-  if (language !== "ko") return true;
+  if (language !== "ko") return !LATIN_RULES.some((rule) => rule.test(body));
   const latin = (body.match(/[A-Za-z][A-Za-z0-9]*/g) || []).filter((word) => (word.match(/[A-Za-z]/g) || []).length >= 3 && !ALLOWED_LATIN.has(word));
   return latin.length === 0;
 }

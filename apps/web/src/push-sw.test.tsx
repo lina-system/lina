@@ -490,6 +490,30 @@ describe("service worker & PWA manifest", () => {
     expect(sw.shown().map((n) => [n.title, n.body])).toEqual([["Pick a release day", "Needs decision\nShip it this evening?"], ["LINA", "Needs decision"]]);
   });
 
+  async function inEnglish(text: string) {
+    const sw = worker([], SCOPE, "en");
+    await sw.push(show({ title: text, recommend: text, body: text }));
+    return sw.shown().map((n) => [n.title, n.body]);
+  }
+
+  test.each([
+    "git push origin main", "Run npm run build now", "sudo reboot the server", "cargo test failed", "Then bun install and brew upgrade",
+    "root@buildhost 배포", "Copy to root@buildhost", "Open localhost:4173 to check", "Open localhost 4173", "Port open on buildhost:8080",
+    "Server at 192.0.2.10 is down", "Server at 192.0.2.10:8443 is down", "Server at 2001:db8::1 is down",
+    "Set API_TOKEN=abcd1234efgh", "Set TOKEN=abcd", "Key sk-proj-AbCdEfGhIjKlMn is set", "Key Zx9Qw8Er7Ty6Ui5Op is set", "Token AbCdEfGh-IjKlMnOp is set",
+    "Fixed foldReason in talk", "The max_retries value is wrong", "Renamed SettingsEditsForStore",
+  ])("an English notification does not show %j", async (text) => {
+    expect(await inEnglish(text)).toEqual([["LINA", "Needs decision"]]);
+  });
+
+  test.each([
+    "Is the GitHub sign-in on iPhone and macOS ready?", "Update iPadOS, watchOS and iCloud tonight", "Post it on YouTube and LinkedIn, or teach JavaScript",
+    "Meet at 10:30 or 14:00?", "The vote was 3:1 on 2026-12-24", "Ask @mira about the B2B-and-B2C-marketing plan", "A well-thought-out, state-of-the-art follow-up",
+    "Book the cargo ship and buy yarn", "Make a test plan, then go for a run", "Note: 12 people said yes (4 did not)", "Move the Winston-Salem-based team to Q3?",
+  ])("an English notification shows %j", async (text) => {
+    expect(await inEnglish(text)).toEqual([[text, `Needs decision\nRecommended · ${text}\n${text}`]]);
+  });
+
   // lina#33: every notification carries the absolute address of what it is about, so a browser that navigates the
   // notification itself (no `notificationclick`, as iOS Safari is listed) opens the same card the worker would.
   test("each notification carries its absolute address: the item's card in its chat, or the first row of what waits", async () => {
