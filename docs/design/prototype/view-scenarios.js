@@ -76,20 +76,30 @@ let query = '',
   repeatRun = false,
   studioMode = 0,
   draft = null
+const scenarioRow = (r) =>
+  `<li>${btn('go:scenario/' + r.id, portrait(r.a) + `<span class="scenario-lines"><strong>${esc(r.name)}</strong><small>${esc(r.input)}</small></span>` + icon('next'), 'scenario-row')}</li>`
 function gallery() {
   return (
-    [false, true]
+    [true, false]
       .map((mine) => {
         const entries = recipes.filter(
-          (r) => !!r.mine === mine && (r.name + ' ' + r.input + ' ' + r.description).includes(query),
+          (r) => !!r.mine === mine && (r.name + ' ' + r.input + ' ' + r.description).toLowerCase().includes(query.trim().toLowerCase()),
         )
-        return entries.length
-          ? `<h3>${mine ? '내 시나리오' : '공식'}</h3><div class="grid">${entries.map((r) => btn('go:scenario/' + r.id, illustration(r.art) + `<strong>${esc(r.name)}</strong><small>${esc(r.input)}</small>`, 'tile')).join('')}</div>`
+        if (entries.length)
+          return `<section class="scenario-group"><h3>${mine ? '내 시나리오' : '공식'}<small>${entries.length}</small></h3><ul class="scenario-list">${entries.map(scenarioRow).join('')}</ul></section>`
+        return mine && !query
+          ? `<p class="scenario-empty framed"><span class="scenario-mark">${icon('scenario')}</span>저장한 시나리오 없음</p>`
           : ''
       })
-      .join('') || '<p>검색 결과 없음</p>'
+      .join('') || `<p class="scenario-empty"><span class="scenario-mark">${icon('search')}</span>결과 없음<button type="button" id="recipeClear">검색어 지우기</button></p>`
   )
 }
+document.addEventListener('click', ({ target }) => {
+  if (target.id !== 'recipeClear') return
+  query = $('#recipeSearch').value = ''
+  $('#gallery').innerHTML = gallery()
+  $('#recipeSearch').focus()
+})
 function scenarios(id) {
   if (id == null)
     return `<div class="page scenario"><div class="searchbox">${icon('search')}<input id="recipeSearch" placeholder="시나리오 검색" value="${esc(query)}"></div><div id="gallery">${gallery()}</div></div>`
@@ -189,6 +199,6 @@ function publish() {
   draft = null
   query = ''
   go('scenario')
-  $('#gallery .grid:last-child .tile:last-child')?.scrollIntoView({ block: 'nearest' })
+  $('#gallery .scenario-group li:last-child')?.scrollIntoView({ block: 'nearest' })
   notify('내 시나리오에 저장됨')
 }
