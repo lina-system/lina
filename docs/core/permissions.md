@@ -82,13 +82,13 @@ The approve button alone approves by default. The setting `approvals.passkey` ad
 
 To use it, start `serve` with `--passkey-origin`, the address the owner opens the app at (`https://<host>`, or `http://localhost` with a port). A passkey is bound to that host name. A new host name needs new passkeys, so turn the check off before you change it. A core started without the flag while the check is on refuses every approve with `409 no_passkey_origin`.
 
-1. `POST /api/lina/passkeys/challenge` issues 32 random bytes for one purpose (`register`, `approve` or `turn_off`) to one owner device. A challenge counts once and for 5 minutes. One for `approve` also holds a digest of the card, so it does not count once the card asks for something else.
+1. `POST /api/lina/passkeys/challenge` issues 32 random bytes for one purpose (`register`, `approve` or `switch`) to one owner device. A challenge counts once and for 5 minutes. One for `approve` also holds a digest of the card, so it does not count once the card asks for something else.
 2. The browser signs it with user verification required: `navigator.credentials.create` for a new passkey, `navigator.credentials.get` for one in use.
 3. The client sends the result: to `POST /passkeys` for a new passkey, in `passkey` of the answer to the card, or to `PUT /settings/approvals/passkey`.
 
 The core checks the purpose, the card and the device of the challenge, the origin and host name, that the person was present and verified, the ES256 signature, and that a signature counter grew when the passkey keeps one. The `approval_answer` row then has `method: passkey` and the credential ID in `passkey`. An answer the button alone gave has `method: button`.
 
-While the check is on, turning it off or adding a passkey needs a signature of a registered passkey, or an owner device alone could undo the check. `PATCH /settings` and a rollback do not change the setting. The last passkey cannot be removed while the check is on. If every passkey is lost, `lina-core passkey off` on the server turns the check off, with `LINA_STORE_DSN` set as for `serve`.
+Turning the check on needs a signature of a registered passkey, so it is never turned on with only passkeys that are lost or belong to another host name. While it is on, turning it off or adding a passkey needs one too, or an owner device alone could undo the check. `PATCH /settings` and a rollback do not change the setting. The last passkey cannot be removed while the check is on. If every passkey is lost, `lina-core passkey off` on the server turns the check off, with `LINA_STORE_DSN` set as for `serve`.
 
 ## A write outside a task folder
 

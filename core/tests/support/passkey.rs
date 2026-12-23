@@ -61,11 +61,11 @@ pub async fn register(core: &Core, new: &StandIn, by: Option<&StandIn>) -> (u16,
     send(core, Method::POST, "/passkeys", OWNER_ADDRESS, Some(&body)).await
 }
 
-/// Turns the check on or off; `by` signs that it may be turned off.
+/// Turns the check on or off; `by` signs that it may be switched.
 pub async fn switch(core: &Core, on: bool, by: Option<&StandIn>) -> (u16, Value) {
     let mut body = json!({"on": on});
     if let Some(by) = by {
-        body["passkey"] = by.sign(&challenge(core, json!({"purpose": "turn_off"})).await);
+        body["passkey"] = by.sign(&challenge(core, json!({"purpose": "switch"})).await);
     }
     let path = "/settings/approvals/passkey";
     send(core, Method::PUT, path, OWNER_ADDRESS, Some(&body)).await
@@ -76,7 +76,7 @@ pub async fn turned_on(core: &Core) -> StandIn {
     let passkey = StandIn::new(ORIGIN);
     let (status, said) = register(core, &passkey, None).await;
     assert_eq!(status, 200, "{said}");
-    let (status, said) = switch(core, true, None).await;
+    let (status, said) = switch(core, true, Some(&passkey)).await;
     assert_eq!(status, 200, "{said}");
     passkey
 }

@@ -188,7 +188,7 @@ components:
     PasskeyRemoved: {type: object, additionalProperties: false, required: [removed], properties: {removed: {type: boolean}}}
     PasskeyPurpose:
       oneOf:
-        - {type: object, additionalProperties: false, required: [purpose], properties: {purpose: {type: string, enum: [register, turn_off]}}}
+        - {type: object, additionalProperties: false, required: [purpose], properties: {purpose: {type: string, enum: [register, switch]}}}
         - {type: object, additionalProperties: false, required: [purpose, item], properties: {purpose: {type: string, enum: [approve]}, item: {type: string, format: uuid}}}
     PasskeyChallenge:
       type: object

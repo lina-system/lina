@@ -93,7 +93,8 @@ pub enum Purpose<'a> {
         todo: Uuid,
         digest: &'a str,
     },
-    TurnOff,
+    /// Turning the option on or off.
+    Switch,
 }
 
 impl Purpose<'_> {
@@ -101,7 +102,7 @@ impl Purpose<'_> {
         match self {
             Self::Register => ("register", None, None),
             Self::Approve { todo, digest } => ("approve", Some(*todo), Some(digest)),
-            Self::TurnOff => ("turn_off", None, None),
+            Self::Switch => ("switch", None, None),
         }
     }
 }
@@ -161,7 +162,7 @@ impl Method {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
-    /// The option is on and no passkey signed.
+    /// This needs a passkey's signature and none was sent.
     Required,
     /// What was signed proves nothing here. It does not say why, so nobody can probe for the reason.
     Invalid,
@@ -317,6 +318,25 @@ async fn confirmed(
     }))
 }
 
+/// A registered passkey's signature for `purpose` from `device`, whether the option is on or off.
+async fn required(
+    tx: &Transaction<'_>,
+    site: Option<&Site>,
+    purpose: Purpose<'_>,
+    device: Option<&str>,
+    assertion: Option<&Assertion>,
+) -> Result<Result<Signed, Refused>, StoreError> {
+    let Some(site) = site else {
+        return Ok(Err(Refused::NoOrigin));
+    };
+    let (Some(device), Some(assertion)) = (device, assertion) else {
+        return Ok(Err(Refused::Required));
+    };
+    Ok(confirmed(tx, site, purpose, device, assertion)
+        .await?
+        .ok_or(Refused::Invalid))
+}
+
 /// The one rule of the option: while it is on, `purpose` needs a registered passkey's signature from `device`.
 pub async fn check(
     tx: &Transaction<'_>,
@@ -328,16 +348,8 @@ pub async fn check(
     if !settings::passkey_approvals(tx).await? {
         return Ok(Ok(Method::Button));
     }
-    let Some(site) = site else {
-        return Ok(Err(Refused::NoOrigin));
-    };
-    let (Some(device), Some(assertion)) = (device, assertion) else {
-        return Ok(Err(Refused::Required));
-    };
-    Ok(confirmed(tx, site, purpose, device, assertion)
-        .await?
-        .map(Method::Passkey)
-        .ok_or(Refused::Invalid))
+    let signed = required(tx, site, purpose, device, assertion).await?;
+    Ok(signed.map(Method::Passkey))
 }
 
 /// Adds a passkey and returns its credential ID. While the option is on a registered passkey must sign the same
@@ -414,7 +426,8 @@ pub async fn remove(
     Ok(Ok(tx.execute(REMOVE, &[&id]).await? == 1))
 }
 
-/// Whether the option may be turned `on` or off: on needs a passkey to approve with, and off needs one that signs.
+/// Whether the option may be turned `on` or off. Turning it on always needs a registered passkey that signs, so it
+/// never locks approvals behind passkeys that are lost or belong to another host name.
 pub async fn may_switch(
     tx: &Transaction<'_>,
     site: Option<&Site>,
@@ -423,17 +436,14 @@ pub async fn may_switch(
     assertion: Option<&Assertion>,
 ) -> Result<Result<(), Refused>, StoreError> {
     if !on {
-        let off = check(tx, site, Purpose::TurnOff, Some(device), assertion).await?;
+        let off = check(tx, site, Purpose::Switch, Some(device), assertion).await?;
         return Ok(off.map(drop));
     }
-    if site.is_none() {
-        return Ok(Err(Refused::NoOrigin));
+    if site.is_some() && active(tx).await?.is_empty() {
+        return Ok(Err(Refused::NoPasskey));
     }
-    Ok(if active(tx).await?.is_empty() {
-        Err(Refused::NoPasskey)
-    } else {
-        Ok(())
-    })
+    let signed = required(tx, site, Purpose::Switch, Some(device), assertion).await?;
+    Ok(signed.map(drop))
 }
 
 #[cfg(test)]

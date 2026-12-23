@@ -573,7 +573,7 @@ export interface components {
         };
         PasskeyPurpose: {
             /** @enum {string} */
-            purpose: "register" | "turn_off";
+            purpose: "register" | "switch";
         } | {
             /** Format: uuid */
             item: string;

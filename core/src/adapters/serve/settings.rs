@@ -254,7 +254,7 @@ async fn rollback(State(app): AppState, device: Device, headers: HeaderMap) -> R
     write(&app, &if_match(&headers)?, SettingsEdit::Rollback, &device).await
 }
 
-/// Whether an approval needs a passkey. While it does, only a registered passkey turns that off (lina#84).
+/// Whether an approval needs a passkey. Only a registered passkey turns that on, or off again (lina#84).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PasskeyApprovals {
@@ -273,7 +273,7 @@ async fn put_passkey_approvals(
     let Json(wanted) = Json::<PasskeyApprovals>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_passkey_approvals",
-            "the body holds on and, to turn the check off, passkey",
+            "the body holds on and passkey, which signed that the check may be switched",
         )
     })?;
     let (by, name, picture) = (

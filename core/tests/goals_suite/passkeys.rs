@@ -225,7 +225,12 @@ async fn while_the_check_is_on_only_a_registered_passkey_adds_one_or_turns_it_of
     assert_refused(&add().await, 403, "passkey_invalid");
     let again = register(&o.core, &first, None).await;
     assert_refused(&again, 409, "passkey_known");
-    assert_eq!(switch(&o.core, true, None).await.0, 200);
+    assert_refused(&switch(&o.core, true, None).await, 403, "passkey_required");
+    let stranger = switch(&o.core, true, Some(&StandIn::new(ORIGIN))).await;
+    assert_refused(&stranger, 403, "passkey_invalid");
+    assert!(!o.is_on().await, "no registered passkey signed");
+    let (status, said) = switch(&o.core, true, Some(&first)).await;
+    assert_eq!(status, 200, "{said}");
 
     let second = StandIn::new(ORIGIN);
     let alone = register(&o.core, &second, None).await;
@@ -264,7 +269,12 @@ async fn while_the_check_is_on_only_a_registered_passkey_adds_one_or_turns_it_of
     assert_refused(&switch(&o.core, false, None).await, 403, "passkey_required");
     let stranger = switch(&o.core, false, Some(&StandIn::new(ORIGIN))).await;
     assert_refused(&stranger, 403, "passkey_invalid");
-    assert!(o.is_on().await);
+    let adding = challenge(&o.core, json!({"purpose": "register"})).await;
+    let body = json!({"on": false, "passkey": first.sign(&adding)});
+    let path = "/settings/approvals/passkey";
+    let reused = send(&o.core, Method::PUT, path, OWNER_ADDRESS, Some(&body)).await;
+    assert_refused(&reused, 403, "passkey_invalid");
+    assert!(o.is_on().await, "it was signed to add a passkey");
 
     let gone = send(&o.core, Method::POST, &remove(&first), OWNER_ADDRESS, None).await;
     assert_eq!(gone, (200, json!({"removed": true})));
@@ -278,7 +288,8 @@ async fn while_the_check_is_on_only_a_registered_passkey_adds_one_or_turns_it_of
     assert!(!o.is_on().await);
 
     // With every passkey lost, the server itself is the way back.
-    assert_eq!(switch(&o.core, true, None).await.0, 200);
+    let (status, said) = switch(&o.core, true, Some(&second)).await;
+    assert_eq!(status, 200, "{said}");
     assert!(o.is_on().await);
     o.db.lina_core(&["passkey", "off"]);
     assert!(!o.is_on().await);

@@ -17,7 +17,7 @@ CREATE TABLE permissions.passkeys (
 
 CREATE TABLE permissions.passkey_challenges (
     challenge bytea PRIMARY KEY CHECK (length(challenge) = 32),
-    purpose text NOT NULL CHECK (purpose IN ('register', 'approve', 'turn_off')),
+    purpose text NOT NULL CHECK (purpose IN ('register', 'approve', 'switch')),
     todo_id uuid REFERENCES goals.todos (todo_id),
     digest text,
     device text NOT NULL,

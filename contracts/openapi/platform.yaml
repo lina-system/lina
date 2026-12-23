@@ -241,7 +241,7 @@ paths:
   /settings/approvals/passkey:
     put:
       operationId: putPasskeyApprovals
-      description: 'An owner device turns the passkey check on approvals on or off. Turning it on needs a registered passkey (409 no_passkey) and a core started with --passkey-origin (409 no_passkey_origin). Turning it off needs passkey, which signed a challenge with purpose turn_off: 403 passkey_required without it, 403 passkey_invalid when it does not hold. PATCH /settings and a rollback do not change this setting.'
+      description: 'An owner device turns the passkey check on approvals on or off. Turning it on, and turning it off while it is on, needs passkey, which signed a challenge with purpose switch: 403 passkey_required without it, 403 passkey_invalid when it does not hold. Either also needs a core started with --passkey-origin (409 no_passkey_origin), and turning it on needs a registered passkey (409 no_passkey). PATCH /settings and a rollback do not change this setting.'
       parameters: [{$ref: '#/components/parameters/IfMatch'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/PasskeyApprovals'}}}}
       responses:

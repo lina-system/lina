@@ -84,14 +84,14 @@ async fn list(State(app): AppState, _device: Device) -> JsonRes {
 enum Wanted {
     Register,
     Approve { item: Uuid },
-    TurnOff,
+    Switch,
 }
 
 async fn challenge(State(app): AppState, device: Device, body: Bytes) -> JsonRes {
     let Json(wanted) = Json::<Wanted>::from_bytes(&body).map_err(|_| {
         Refusal::bad_request(
             "invalid_challenge",
-            "the body holds purpose: register, turn_off, or approve with the item it approves",
+            "the body holds purpose: register, switch, or approve with the item it approves",
         )
     })?;
     let site = site(&app)?;
@@ -102,7 +102,7 @@ async fn challenge(State(app): AppState, device: Device, body: Bytes) -> JsonRes
             let digest;
             let purpose = match wanted {
                 Wanted::Register => Purpose::Register,
-                Wanted::TurnOff => Purpose::TurnOff,
+                Wanted::Switch => Purpose::Switch,
                 Wanted::Approve { item } => {
                     let card = goals::approval_card_meta(tx, TodoId(item)).await?;
                     let Some(card) = card.filter(|card| {
