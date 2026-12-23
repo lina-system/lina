@@ -843,6 +843,7 @@ where
     let mut images: BTreeMap<String, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut temp_dirs: BTreeMap<PathBuf, (Uuid, i64, i64, u64)> = BTreeMap::new();
     let mut protected_temp_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut live_ids: HashSet<(ObjectKind, String)> = HashSet::new();
     let mut processes: BTreeMap<String, (Uuid, i64, i64, Option<ProcessIdentity>)> =
         BTreeMap::new();
 
@@ -860,6 +861,8 @@ where
                     if entry.kind == ObjectKind::TempDir {
                         let path = PathBuf::from(&entry.id);
                         protected_temp_dirs.insert(fs::canonicalize(&path).unwrap_or(path));
+                    } else {
+                        live_ids.insert((entry.kind, entry.id));
                     }
                     continue;
                 }
@@ -907,15 +910,22 @@ where
 
     if query_runtime && let Some(rt) = runtime {
         // A failed listing is reported and skipped: the ledger still names what this node recorded.
-        let mut listed = |kind: &str, rows: Result<Vec<_>, String>| {
+        // It cannot tell who owns a name now, so a name a live assignment recorded stays, and the
+        // stale entry waits for a listing that works.
+        let mut listed = |kind: ObjectKind,
+                          stale: &mut BTreeMap<String, (Uuid, i64, i64, u64)>,
+                          rows: Result<Vec<_>, String>| {
             rows.unwrap_or_else(|err| {
                 report.listing_errors.push(format!("list {kind}s: {err}"));
+                stale.retain(|name, _| !live_ids.contains(&(kind, name.clone())));
                 Vec::new()
             })
         };
-        for (name, run, expires, claim_gen) in
-            listed("container", query_labelled_containers(rt, &node_id))
-        {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Container,
+            &mut containers,
+            query_labelled_containers(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 containers
                     .entry(name)
@@ -924,26 +934,33 @@ where
                 containers.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in
-            listed("volume", query_labelled_volumes(rt, &node_id))
-        {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Volume,
+            &mut volumes,
+            query_labelled_volumes(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 volumes.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 volumes.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in
-            listed("network", query_labelled_networks(rt, &node_id))
-        {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Network,
+            &mut networks,
+            query_labelled_networks(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 networks.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
                 networks.remove(&name);
             }
         }
-        for (name, run, expires, claim_gen) in listed("image", query_labelled_images(rt, &node_id))
-        {
+        for (name, run, expires, claim_gen) in listed(
+            ObjectKind::Image,
+            &mut images,
+            query_labelled_images(rt, &node_id),
+        ) {
             if should_reclaim_assignment(run, claim_gen, expires, is_active_assignment, now) {
                 images.entry(name).or_insert((run, claim_gen, expires, 0));
             } else {
@@ -2560,6 +2577,149 @@ esac
             // Any other error is logged every time.
             assert_eq!(lines.len(), logged + 1, "{reason:?}: {lines:?}");
             assert_eq!(lines.last(), report.errors.last());
+        }
+    }
+
+    /// Names of the container, volume and network that both attempts recorded.
+    const SHARED: [(ObjectKind, &str); 3] = [
+        (ObjectKind::Container, "custom-c"),
+        (ObjectKind::Volume, "custom-v"),
+        (ObjectKind::Network, "custom-n"),
+    ];
+
+    /// A node whose ledger holds `SHARED` for attempts 1 and 2 of one run, in the given order. The
+    /// objects carry the labels of attempt 2. Every listing fails while `down` exists; removals work.
+    struct SharedNames {
+        temp: TestDir,
+        run: Uuid,
+        now: i64,
+    }
+
+    impl SharedNames {
+        fn new(order: [i64; 2]) -> Self {
+            let temp = TestDir::new("slot_shared_names");
+            let (dir, run, now) = (temp.path(), Uuid::new_v4(), unix_now());
+            let state = dir.join("state");
+            let inner = fake_slot_runtime(dir, &state, &dir.join("log"));
+            write_exec(
+                &dir.join("docker"),
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in 'ps '*|*' ls '*) [ ! -f '{}' ] || {{ echo 'listing refused' >&2; exit 1; }} ;; esac\nexec '{}' \"$@\"\n",
+                    dir.join("down").display(),
+                    inner.display()
+                ),
+            );
+            fs::write(dir.join("down"), "").unwrap();
+            let shared = Self { temp, run, now };
+            for claim_gen in order {
+                for (kind, name) in SHARED {
+                    shared.record(kind, name, claim_gen);
+                }
+            }
+            let node = node_id_for_folder(shared.temp.path());
+            for (kind, name) in SHARED {
+                fs::write(
+                    state.join(format!("{name}.{kind}")),
+                    format!("{name}\t{run}\t{}\t{node}\t2\n", now + 3600),
+                )
+                .unwrap();
+            }
+            shared
+        }
+
+        fn ledger(&self) -> Ledger {
+            Ledger::in_folder(self.temp.path())
+        }
+
+        fn record(&self, kind: ObjectKind, name: &str, claim_gen: i64) {
+            let owner = Owner::new(self.run, None, self.now + 3600)
+                .unwrap()
+                .with_node(node_id_for_folder(self.temp.path()))
+                .with_claim_generation(claim_gen);
+            self.ledger()
+                .record_with_size(kind, name, &owner, 1)
+                .unwrap();
+        }
+
+        /// Sweeps once and returns the report with the removal commands the runtime got.
+        fn sweep(&self, live: Option<i64>) -> (SweepReport, Vec<String>) {
+            let log = self.temp.path().join("log");
+            let _ = fs::remove_file(&log);
+            let report = sweep_once_with_assignments(
+                self.temp.path(),
+                Some(&Runtime::new(self.temp.path().join("docker"))),
+                true,
+                &|run, claim_gen| run == self.run && Some(claim_gen) == live,
+                &OsProcessTable,
+                self.now,
+            );
+            let removals = fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .filter(|call| call.split(' ').any(|word| word == "rm"))
+                .map(str::to_owned)
+                .collect();
+            (report, removals)
+        }
+    }
+
+    #[test]
+    fn a_failed_listing_never_removes_names_a_live_attempt_recorded() {
+        for order in [[1, 2], [2, 1]] {
+            let shared = SharedNames::new(order);
+            let before = shared.ledger().read_all().unwrap().len();
+            // Names only the ended attempt recorded are still cleaned up during the failure.
+            for (kind, name) in [
+                (ObjectKind::Container, "old-c"),
+                (ObjectKind::Volume, "old-v"),
+                (ObjectKind::Network, "old-n"),
+            ] {
+                shared.record(kind, name, 1);
+            }
+            let (report, removals) = shared.sweep(Some(2));
+            assert_eq!(
+                removals,
+                ["rm -f old-c", "volume rm -f old-v", "network rm old-n"],
+                "ledger order {order:?}: only names without a live owner may be removed"
+            );
+            assert_eq!(report.total_removed(), 3);
+            assert_eq!(report.errors, report.listing_errors);
+
+            // The stale entries wait: nothing is removed, reported or added as an error again.
+            let (report, removals) = shared.sweep(Some(2));
+            assert_eq!(removals, [""; 0]);
+            assert_eq!(report.total_removed(), 0);
+            assert!(report.reports.is_empty(), "{:?}", report.reports);
+            assert_eq!(report.errors, report.listing_errors);
+            assert_eq!(shared.ledger().read_all().unwrap().len(), before);
+        }
+    }
+
+    #[test]
+    fn names_kept_during_a_failed_listing_are_removed_once_nobody_owns_them() {
+        for order in [[1, 2], [2, 1]] {
+            let shared = SharedNames::new(order);
+            shared.sweep(Some(2));
+            fs::remove_file(shared.temp.path().join("down")).unwrap();
+
+            // The listing works again while the attempt still runs.
+            let (report, removals) = shared.sweep(Some(2));
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(removals, [""; 0]);
+
+            let (report, removals) = shared.sweep(None);
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+            assert_eq!(
+                removals,
+                [
+                    "rm -f custom-c",
+                    "volume rm -f custom-v",
+                    "network rm custom-n"
+                ]
+            );
+            // One sweep retires one entry per name, so the other attempt's entries go in the next.
+            shared.sweep(None);
+            assert!(shared.ledger().read_all().unwrap().is_empty());
         }
     }
 
