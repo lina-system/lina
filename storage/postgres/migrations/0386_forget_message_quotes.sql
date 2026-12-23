@@ -2,9 +2,11 @@
 -- open results. A learned finding leaves them when the forget removes it or it quotes the forgotten text (lina#2505).
 -- Rollback: DROP TRIGGER forget_withdrawn_finding ON memory.findings; DROP TRIGGER forget_quoting_findings ON
 --     memory.spans; DROP TRIGGER forget_quoting_findings ON memory.sources; DROP FUNCTION
---     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(), memory.quotes(text, text); restore
---     memory.forget_channel from 0321_forget_source.sql, and memory.forget_message_results and talk.forget_quoted_results from 0381_forget_call_arguments.sql; then
---     DROP FUNCTION memory.source_quotes(bigint, bigint).
+--     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(); restore memory.forget_channel from
+--     0321_forget_source.sql, and memory.forget_message_results and talk.forget_quoted_results from
+--     0381_forget_call_arguments.sql; then DROP FUNCTION memory.source_quotes(bigint, bigint),
+--     talk.message_said(bigint), memory.clean_quoting_findings(text, text, text, bigint[], bigint[]),
+--     memory.quotes(text, text[]), memory.quote_marks(text[], text[]).
 
 -- From 0381: p_gone_refs now also count for search and open results.
 CREATE OR REPLACE FUNCTION talk.forget_quoted_results(
@@ -574,7 +576,14 @@ CREATE FUNCTION memory.source_quotes(message bigint, channel_message bigint)
 $$;
 REVOKE ALL ON FUNCTION memory.source_quotes(bigint, bigint) FROM PUBLIC;
 
--- From 0381, with everything source_quotes finds.
+-- The words of a message and whose they are.
+CREATE FUNCTION talk.message_said(message bigint) RETURNS TABLE (said text, holder text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT m.content, m.holder FROM talk.messages AS m WHERE m.message_id = message;
+$$;
+REVOKE ALL ON FUNCTION talk.message_said(bigint) FROM PUBLIC;
+
+-- From 0381, with everything source_quotes finds, and the findings that quote the message.
 CREATE OR REPLACE FUNCTION memory.forget_message_results(msg_id bigint, msg_uid text, msg_turn uuid, msg_shared boolean) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -608,9 +617,11 @@ BEGIN
         quotes.lines, quotes.spans, '{}'::text[], quotes.cleared_pages, quotes.touched_pages, quotes.entries, gone_refs,
         talk.calls_from(msg_id)
     );
+    PERFORM memory.clean_quoting_findings(m.said, m.holder, 'extract:kept:' || msg_id || ':', quotes.lines, quotes.spans)
+    FROM talk.message_said(msg_id) AS m;
 END $$;
 
--- From 0321, with earlier results cleared.
+-- From 0321, with earlier results and quoting findings cleaned.
 CREATE OR REPLACE FUNCTION memory.forget_channel(target_chan bigint, order_message bigint, actor_person text)
     RETURNS TABLE (outcome text, affected_pages bigint[])
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -630,7 +641,7 @@ BEGIN
         RETURN;
     END IF;
 
-    SELECT cm.room_id, cm.key INTO row_chan
+    SELECT cm.room_id, cm.key, cm.text INTO row_chan
     FROM memory.channel_messages AS cm
     WHERE cm.message_id = target_chan
     FOR UPDATE;
@@ -652,6 +663,8 @@ BEGIN
     -- Before the page text is cleared and the delete below takes the lines drawn from this message with it.
     PERFORM talk.forget_quoted_results(q.lines, q.spans, '{}'::text[], q.cleared_pages, q.touched_pages, q.entries,
         ARRAY['chan:' || target_chan])
+    FROM memory.source_quotes(NULL, target_chan) AS q;
+    PERFORM memory.clean_quoting_findings(row_chan.text, 'owner', 'extract:channel:' || target_chan || ':', q.lines, '{}')
     FROM memory.source_quotes(NULL, target_chan) AS q;
 
     FOR affected_slug, first_event IN
@@ -685,94 +698,164 @@ BEGIN
     RETURN QUERY SELECT 'forgotten'::text, pages;
 END $$;
 
--- Whether *body* repeats *passage*: three words in a row, a shorter passage as a whole, or a number or code of four or
--- more characters. A code can hold hyphens (AB-12). A number in groups of three counts without its separators: 45,000 is
--- 45000. Four digits that read as a year on both sides do not count; 2,000 is an amount.
-CREATE FUNCTION memory.quotes(body text, passage text) RETURNS boolean
-    LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    WITH folded AS (
-        SELECT memory.fold(body) AS said, memory.fold(passage) AS heard
-    ), plain AS (
-        SELECT ' ' || btrim(regexp_replace(said, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS said,
-            ' ' || btrim(regexp_replace(heard, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS heard
-        FROM folded
-    ), words AS (
-        SELECT string_to_array(btrim(said), ' ') AS said, cardinality(string_to_array(btrim(heard), ' ')) AS heard
-        FROM plain
+-- The marks in each of *texts*, by its position. Two texts that share a mark share a quote. A mark is
+-- - three or five words in a row, unless all of them are very common (written with a leading space, as every run is);
+-- - a code or number of four or more characters. A number in groups of three counts without its separators: 45,000 is
+--   45000. Four digits that read as a year do not count; 2,026 is an amount. Of a hyphenated code each part that is a
+--   code itself counts too: AB-12 in AB-12-CD.
+-- Without *wanted* the texts are kept ones, and every run of one or two words is added. With *wanted*, the marks of the
+-- kept texts, the texts are forgotten ones: only wanted marks are returned, and one or two words count as a whole.
+-- A *strong* mark is unmistakable: five words, a number of five or more digits, digit groups with hyphens from nine
+-- digits, or a code that mixes letters and digits and is no amount with a unit (10am, 10-day).
+-- The word list and these limits are provisional. jit stays off: compiling takes longer than the work.
+CREATE FUNCTION memory.quote_marks(texts text[], wanted text[] DEFAULT NULL)
+    RETURNS TABLE (at bigint, mark text, strong boolean)
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp SET jit = off AS $$
+    WITH folded AS MATERIALIZED (
+        SELECT t.at, memory.fold(t.body) AS line FROM unnest(texts) WITH ORDINALITY AS t(body, at)
+    ), plain AS MATERIALIZED (
+        SELECT folded.at, btrim(regexp_replace(line, '[^[:alnum:]]+', ' ', 'g')) AS said FROM folded
+    ), runs AS (
+        SELECT plain.at, w.word AS one, lead(w.word) OVER ahead AS two, lead(w.word, 2) OVER ahead AS three,
+            lead(w.word, 3) OVER ahead AS four, lead(w.word, 4) OVER ahead AS five,
+            lead(w.n, 2) OVER ahead = w.n + 2 AS three_run, lead(w.n, 4) OVER ahead = w.n + 4 AS five_run
+        FROM plain, string_to_table(said, ' ') WITH ORDINALITY AS w(word, n)
+        WHERE wanted IS NULL OR w.word IN (SELECT string_to_table(btrim(want), ' ') FROM unnest(wanted) AS want)
+        WINDOW ahead AS (PARTITION BY plain.at ORDER BY w.n)
+    ), long_runs AS (
+        SELECT runs.at, concat_ws(' ', '', one, two, three) AS mark FROM runs WHERE three_run
+        UNION ALL
+        SELECT runs.at, concat_ws(' ', '', one, two, three, four, five) FROM runs WHERE five_run
     ), codes AS (
-        SELECT side.is_body, code.value, code.bare
-        FROM folded, LATERAL (VALUES (true, folded.said), (false, folded.heard)) AS side(is_body, line),
-        LATERAL (
-            SELECT m[1], true FROM regexp_matches(side.line, '([a-z0-9]*[0-9][a-z0-9]*)', 'g') AS m
-            UNION ALL
-            SELECT m[1], false FROM regexp_matches(side.line, '([a-z0-9]+(?:-[a-z0-9]+)+)', 'g') AS m
-            WHERE m[1] ~ '[0-9]'
-            UNION ALL
-            SELECT translate(m[1], ',.', ''), false FROM regexp_matches(side.line,
-                '(?<![0-9.,])([0-9]{1,3}(?:(?:,[0-9]{3})+(?![0-9]|,[0-9])|(?:[.][0-9]{3})+(?![0-9]|[.][0-9])))', 'g') AS m
-        ) AS code(value, bare)
-        WHERE length(code.value) >= 4
+        SELECT folded.at, m[1] AS mark FROM folded, regexp_matches(line, '([a-z0-9]*[0-9][a-z0-9]*)', 'g') AS m
+        WHERE m[1] !~ '^(19|20)[0-9]{2}$'
+        UNION ALL
+        SELECT folded.at, m[1] FROM folded, regexp_matches(line, '([a-z0-9]+(?:-[a-z0-9]+)+)', 'g') AS m
+        WHERE m[1] ~ '[0-9]'
+        UNION ALL
+        -- A part of digits only counts from seven digits, so the year and month of a date are no code.
+        SELECT folded.at, part.value FROM folded, regexp_matches(line, '([a-z0-9]+(?:-[a-z0-9]+){2,})', 'g') AS m,
+            string_to_array(m[1], '-') AS piece, generate_series(1, cardinality(piece) - 1) AS a,
+            generate_series(a + 1, cardinality(piece)) AS z, array_to_string(piece[a:z], '-') AS part(value)
+        WHERE length(m[1]) <= 100 AND part.value ~ '[0-9]' AND part.value ~ '[a-z]|([0-9]-?){7}'
+        UNION ALL
+        SELECT folded.at, translate(substring(m[1] FROM '^(?:[0-9]+(?:,[0-9]{3})+|[0-9]+(?:[.][0-9]{3})+)'), ',.', '')
+        FROM folded, regexp_matches(line, '([0-9]+(?:[.,][0-9]+)+)', 'g') AS m
+        WHERE m[1] ~ '^[0-9]{1,3}(?:(?:,[0-9]{3})+(?:[.][0-9]+)?|(?:[.][0-9]{3})+(?:,[0-9]+)?)$'
+    ), marks AS (
+        SELECT long_runs.at, long_runs.mark FROM long_runs
+        WHERE wanted IS NOT NULL OR mark !~ ('^(?: (?:'
+            || 'a|an|the|this|that|these|those|it|its|i|you|he|she|we|they|me|him|her|us|them|my|your|his|our|'
+            || 'their|and|or|but|if|so|as|than|then|not|no|yes|of|in|on|at|to|for|from|by|with|about|into|over|'
+            || 'up|out|off|is|are|was|were|be|been|being|am|do|does|did|done|have|has|had|will|would|can|could|'
+            || 'should|may|might|must|one|some|any|all|each|every|more|most|much|many|very|just|also|only|there|'
+            || 'here|now|what|which|who|when|where|how|why|s|t|m|d|re|ve|ll|like|know|want|need|let|get|got|go|'
+            || 'going|make|use|see|please|thanks|그|이|저|것|수|있다|있는|있어|있어요|있습니다|없다|없는|하는|한|할|해|해요|하고|합니다|그리고|또는|또|'
+            || '및|더|안|못|잘|좀|다|때|등|위해|대한|이런|그런|저는|나는|내|제|우리|오늘'
+            || '))+$')
+        UNION ALL
+        SELECT codes.at, codes.mark FROM codes WHERE length(mark) >= 4
+        UNION ALL
+        SELECT runs.at, run FROM runs, unnest(ARRAY[' ' || one, ' ' || one || ' ' || two]) AS run
+        WHERE wanted IS NULL AND run IS NOT NULL
+        UNION ALL
+        SELECT plain.at, ' ' || said FROM plain WHERE wanted IS NOT NULL AND said ~ '^[^ ]+( [^ ]+)?$'
     )
-    SELECT EXISTS (
-        SELECT 1 FROM plain, words, generate_series(1, cardinality(words.said) - 2) AS n
-        WHERE strpos(plain.heard, ' ' || array_to_string(words.said[n:n + 2], ' ') || ' ') > 0
-    ) OR EXISTS (
-        SELECT 1 FROM plain, words
-        WHERE words.heard BETWEEN 1 AND 2 AND strpos(plain.said, plain.heard) > 0
-    ) OR EXISTS (
-        SELECT 1 FROM codes AS kept JOIN codes AS gone USING (value)
-        WHERE kept.is_body AND NOT gone.is_body
-            AND NOT (kept.bare AND gone.bare AND value ~ '^(19|20)[0-9]{2}$')
-    );
+    SELECT marks.at, marks.mark, CASE
+        WHEN starts_with(mark, ' ') THEN mark ~ '^(?: [^ ]+){5}$'
+        WHEN mark ~ '[a-z]' THEN mark !~ ('^[0-9]+(?:' || unit || ')?(?:-(?:[0-9]+(?:' || unit || ')?|' || unit || '))*$')
+        ELSE length(translate(mark, '-', '')) >= CASE WHEN strpos(mark, '-') > 0 THEN 9 ELSE 5 END END
+    FROM marks, (VALUES ('(?:am|pm|st|nd|rd|th|s|ms|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|days?|weeks?|months?|years?|old'
+        || '|mm|cm|km|ft|in|mg|g|kg|lbs?|ml|l|kb|mb|gb|tb|p|px|x|k|w|kw|kwh|usd|eur|krw|won)')) AS u(unit)
+    WHERE wanted IS NULL OR mark IN (SELECT unnest(wanted));
 $$;
-REVOKE ALL ON FUNCTION memory.quotes(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION memory.quote_marks(text[], text[]) FROM PUBLIC;
 
--- Before the passage is gone: a finding that quotes it leaves earlier results and loses the quoting text, also when it
--- keeps enough other sources. Every version is compared: a later one can repeat the words without citing the passage.
--- A quoting title becomes the start of the summary. A version left without a summary is withdrawn; the finding is not,
--- unless memory.withdraw_finding_spans then counts too few sources. Links to the deleted source stay for that trigger.
-CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
-    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+CREATE FUNCTION memory.quotes(body text, marks text[]) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT 1 FROM memory.quote_marks(ARRAY[body]) AS m WHERE m.mark = ANY (marks));
+$$;
+REVOKE ALL ON FUNCTION memory.quotes(text, text[]) FROM PUBLIC;
+
+-- Before *gone* is deleted: every finding of the same person that quotes it leaves earlier results and loses the quoting
+-- text, in every version, whether or not it cites the text and whichever agent learned it, because lines and pages are
+-- shared between agents. A finding that cites the text, or came from a review that was shown it, is compared by every
+-- mark. For any other finding only a strong mark counts, because removed text cannot come back.
+-- A quoting title becomes the start of the summary. A version left without a summary is withdrawn; the finding is when
+-- fewer than two sources hold it. Links to *gone_spans* stay for memory.withdraw_finding_spans, which runs when they go.
+CREATE FUNCTION memory.clean_quoting_findings(
+    gone text, person text, evidence_key text, gone_lines bigint[], gone_spans bigint[]
+) RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp SET jit = off AS $$
 DECLARE
-    passage text;
-    gone_span bigint;
-    cited uuid[];
+    linked uuid[];
+    quoting_ids uuid[];
+    every_mark text[];
+    strong_marks text[];
+    marks text[];
     quoting memory.finding_versions%ROWTYPE;
     kept jsonb;
     fields record;
     clean_title text;
     refs text[] := '{}';
+    withdrawn uuid[];
+    cards uuid[];
 BEGIN
-    IF TG_TABLE_NAME = 'sources' THEN
-        passage := OLD.body;
-    ELSE
-        gone_span := OLD.span_id;
-        -- Nothing when the source itself was deleted: its own trigger has compared the whole text.
-        SELECT substr(s.body, OLD.start_char + 1, OLD.end_char - OLD.start_char) INTO passage
-        FROM memory.sources AS s WHERE s.source_id = OLD.source_id;
+    linked := ARRAY(
+        SELECT fvs.finding_id FROM memory.finding_version_spans AS fvs WHERE fvs.span_id = ANY(gone_spans)
+        UNION
+        SELECT v.finding_id FROM memory.finding_versions AS v
+        WHERE v.review_id IN (
+            SELECT e.shown_in_review_id FROM learning.evidence AS e
+            WHERE starts_with(e.event_key, evidence_key) OR e.line_id = ANY(gone_lines) OR e.span_ids && gone_spans
+            UNION
+            SELECT s.review_id FROM learning.review_spans AS s WHERE s.span_id = ANY(gone_spans)
+        )
+    );
+
+    WITH texts AS MATERIALIZED (
+        SELECT t.finding_id, t.body, row_number() OVER () AS at
+        FROM (
+            SELECT v.finding_id, unnest(ARRAY[v.title, v.previous_summary]
+                || ARRAY(SELECT item->>'text' FROM jsonb_array_elements(v.passages) AS item)) AS body
+            FROM memory.finding_versions AS v WHERE v.holder = person
+            UNION ALL
+            SELECT f.finding_id, f.finding_key FROM memory.findings AS f WHERE f.holder = person
+        ) AS t
+    ), said AS MATERIALIZED (
+        SELECT texts.finding_id, m.mark
+        FROM memory.quote_marks(ARRAY(SELECT body FROM texts ORDER BY texts.at)) AS m JOIN texts USING (at)
+        WHERE m.strong OR texts.finding_id = ANY(linked)
+    ), heard AS (
+        SELECT DISTINCT m.mark, m.strong FROM memory.quote_marks(ARRAY[gone], ARRAY(SELECT DISTINCT mark FROM said)) AS m
+    )
+    SELECT array_agg(DISTINCT said.finding_id), array_agg(DISTINCT mark),
+        coalesce(array_agg(DISTINCT mark) FILTER (WHERE heard.strong), '{}')
+    INTO quoting_ids, every_mark, strong_marks
+    FROM said JOIN heard USING (mark);
+    IF quoting_ids IS NULL THEN
+        RETURN;
     END IF;
-    IF passage IS NULL THEN
-        RETURN OLD;
-    END IF;
-    SELECT array_agg(DISTINCT fvs.finding_id) INTO cited
-    FROM memory.finding_version_spans AS fvs
-    WHERE fvs.source_id = OLD.source_id AND (gone_span IS NULL OR fvs.span_id = gone_span);
 
     FOR quoting IN
-        SELECT v.* FROM memory.finding_versions AS v
-        WHERE v.finding_id = ANY(cited)
-            AND memory.quotes(
-                concat_ws(' ', v.title, v.summary, v.when_applies, array_to_string(v.steps, ' '),
-                    array_to_string(v.checks, ' '), array_to_string(v.limits, ' '), v.rationale),
-                passage)
-        ORDER BY v.finding_id, v.version
+        SELECT v.* FROM memory.finding_versions AS v WHERE v.finding_id = ANY(quoting_ids) ORDER BY v.finding_id, v.version
     LOOP
-        refs := refs || ('finding:' || quoting.finding_id || '@v' || quoting.version);
+        marks := CASE WHEN quoting.finding_id = ANY(linked) THEN every_mark ELSE strong_marks END;
         SELECT coalesce(jsonb_agg(item ORDER BY pos), '[]') INTO kept
         FROM jsonb_array_elements(quoting.passages) WITH ORDINALITY AS p(item, pos)
-        WHERE NOT memory.quotes(coalesce(item->>'text', ''), passage);
+        WHERE NOT memory.quotes(item->>'text', marks);
         SELECT * INTO fields FROM memory.rebuild_finding_fields(kept);
-        clean_title := CASE WHEN memory.quotes(quoting.title, passage) THEN left(fields.summary, 80) ELSE quoting.title END;
+        clean_title := CASE WHEN memory.quotes(quoting.title, marks) THEN left(fields.summary, 80) ELSE quoting.title END;
+        UPDATE memory.finding_versions SET previous_summary = NULL
+        WHERE finding_id = quoting.finding_id AND version = quoting.version AND memory.quotes(previous_summary, marks);
+        UPDATE learning.reviews
+        SET status = 'deferred', reason_code = 'evidence_withdrawn', rationale = '', finding = NULL
+        WHERE (review_id = quoting.review_id
+                OR (finding->>'finding_id' = quoting.finding_id::text AND finding->>'version' = quoting.version::text))
+            AND memory.quotes(concat_ws(' ', rationale, finding::text), marks);
+        CONTINUE WHEN kept = quoting.passages AND clean_title = quoting.title;
+
+        refs := refs || ('finding:' || quoting.finding_id || '@v' || quoting.version);
         UPDATE memory.finding_versions
         SET passages = kept, title = clean_title, summary = fields.summary, when_applies = fields.when_applies,
             steps = fields.steps, checks = fields.checks, limits = fields.limits, rationale = fields.rationale,
@@ -781,22 +864,63 @@ BEGIN
         WHERE finding_id = quoting.finding_id AND version = quoting.version;
         DELETE FROM memory.finding_version_spans AS fvs
         WHERE fvs.finding_id = quoting.finding_id AND fvs.version = quoting.version
-            AND fvs.source_id <> OLD.source_id
+            AND fvs.span_id <> ALL (gone_spans)
             AND fvs.passage_key <> ALL (ARRAY(SELECT coalesce(item->>'id', '') FROM jsonb_array_elements(kept) AS item));
-        UPDATE learning.reviews
-        SET status = 'deferred', reason_code = 'evidence_withdrawn', rationale = '', finding = NULL
-        WHERE (review_id = quoting.review_id
-                OR (finding->>'finding_id' = quoting.finding_id::text AND finding->>'version' = quoting.version::text))
-            AND memory.quotes(concat_ws(' ', rationale, finding::text), passage);
     END LOOP;
-    UPDATE memory.finding_versions SET previous_summary = NULL
-    WHERE finding_id = ANY(cited) AND memory.quotes(previous_summary, passage);
     UPDATE memory.findings SET finding_key = 'withdrawn:' || finding_id, updated_at = now()
-    WHERE finding_id = ANY(cited) AND memory.quotes(finding_key, passage);
+    WHERE finding_id = ANY(quoting_ids)
+        AND memory.quotes(finding_key, CASE WHEN finding_id = ANY(linked) THEN every_mark ELSE strong_marks END);
+
+    -- A review that is still running was shown the old text. Without its spans its answer is not saved.
+    DELETE FROM learning.review_spans AS s USING learning.reviews AS r, memory.findings AS f
+    WHERE r.review_id = s.review_id AND r.finished_at IS NULL AND f.agent_id = r.agent_id AND f.finding_id = ANY(quoting_ids);
+
+    WITH low AS (
+        UPDATE memory.findings AS f SET status = 'withdrawn', updated_at = now()
+        WHERE f.finding_id = ANY(quoting_ids) AND f.status = 'active' AND (
+            SELECT count(DISTINCT (s.kind, s.sha256))
+            FROM memory.finding_version_spans AS fvs JOIN memory.sources AS s USING (source_id)
+            WHERE fvs.finding_id = f.finding_id AND fvs.version = f.current_version AND fvs.span_id <> ALL (gone_spans)
+        ) < 2
+        RETURNING f.finding_id
+    )
+    SELECT array_agg(finding_id) INTO withdrawn FROM low;
+    IF withdrawn IS NOT NULL THEN
+        WITH retracted AS (
+            UPDATE learning.proposals
+            SET state = 'withdrawn', title = '', body = '', evidence_span_ids = '{}', updated_at = now()
+            WHERE finding_id = ANY(withdrawn)
+            RETURNING approval_todo_id
+        )
+        SELECT array_agg(approval_todo_id) FILTER (WHERE approval_todo_id IS NOT NULL) INTO cards FROM retracted;
+        PERFORM learning.retract_proposal_cards(cards);
+        UPDATE learning.custom_skill_offers SET state = 'withdrawn', name = '', summary = '', evidence_span_ids = '{}'
+        WHERE finding_id = ANY(withdrawn);
+        refs := refs || ARRAY(SELECT 'finding:' || v.finding_id || '@v' || v.version
+                              FROM memory.finding_versions AS v WHERE v.finding_id = ANY(withdrawn));
+    END IF;
 
     IF cardinality(refs) > 0 THEN
         PERFORM talk.forget_quoted_results('{}'::bigint[], '{}'::bigint[], '{}'::text[], '{}'::text[],
             p_gone_refs => refs);
+    END IF;
+END $$;
+REVOKE ALL ON FUNCTION memory.clean_quoting_findings(text, text, text, bigint[], bigint[]) FROM PUBLIC;
+
+CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF TG_TABLE_NAME = 'sources' THEN
+        PERFORM memory.clean_quoting_findings(OLD.body, OLD.holder, 'extract:source:' || OLD.source_id || ':', '{}',
+            ARRAY(SELECT span_id FROM memory.spans WHERE source_id = OLD.source_id));
+    ELSE
+        -- Nothing when the source itself was deleted: its own trigger has compared the whole text. Passages that overlap
+        -- this one go with it (memory.forget_span).
+        PERFORM memory.clean_quoting_findings(substr(s.body, OLD.start_char + 1, OLD.end_char - OLD.start_char),
+            OLD.holder, NULL, '{}',
+            ARRAY(SELECT span_id FROM memory.spans
+                  WHERE source_id = OLD.source_id AND start_char < OLD.end_char AND OLD.start_char < end_char))
+        FROM memory.sources AS s WHERE s.source_id = OLD.source_id;
     END IF;
     RETURN OLD;
 END $$;

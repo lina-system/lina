@@ -1380,11 +1380,585 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             "We moved house in 2026.",
             false,
         ),
+        ("Read AB-12 first.", "The code is AB-12-CD.", true),
+        ("Set aside 45,000 first.", "pantry,45,000", true),
+        ("Plan for 2,026 jars.", "We moved in 2026.", false),
+        (
+            "Check one of the shelves.",
+            "Lunch was one of the best.",
+            false,
+        ),
+        (
+            "그것은 할 수 있다 하고 끝낸다.",
+            "나는 할 수 있다 하고 말했다.",
+            false,
+        ),
     ] {
-        let found: bool = c
-            .scalar("SELECT memory.quotes($1, $2)", &[&body, &passage])
+        assert_eq!(
+            quotes(&c, body, passage, true).await,
+            quoted,
+            "{body} / {passage}"
+        );
+    }
+    // Without a link only an unmistakable quote counts.
+    for (body, passage, quoted) in [
+        ("Read AB-12 first.", "The code is AB-12-CD.", true),
+        ("보증금 45,000원 준비", "보증금은 45,000원이야.", true),
+        (
+            "Call 010-1234-5678 first.",
+            "My number is 010-1234-5678.",
+            true,
+        ),
+        (
+            "Always count the blue pantry jars twice.",
+            "I count the blue pantry jars.",
+            true,
+        ),
+        (
+            "Count the blue pantry jars.",
+            "The blue pantry is new.",
+            false,
+        ),
+        ("Say thanks first.", "Thanks", false),
+        ("Eat at 2000.", "Lunch at 2000", false),
+        ("Count at 10am.", "Lunch at 10am", false),
+        ("Plan a 10-day count.", "A 10-day trip", false),
+        ("Count on 2026-12-24.", "Home on 2026-12-24.", false),
+    ] {
+        assert_eq!(
+            quotes(&c, body, passage, false).await,
+            quoted,
+            "{body} / {passage}"
+        );
+    }
+}
+
+/// Whether a finding's text counts as a quote of a forgotten one, compared as memory.clean_quoting_findings does.
+async fn quotes(c: &TurnCtx, body: &str, passage: &str, linked: bool) -> bool {
+    c.scalar(
+        "SELECT memory.quotes($1, ARRAY(
+             SELECT mark FROM memory.quote_marks(ARRAY[$2::text], ARRAY(SELECT mark FROM memory.quote_marks(ARRAY[$1::text])))
+             WHERE $3 OR strong))",
+        &[&body, &passage, &linked],
+    )
+    .await
+}
+
+/// A message with a file attached. Returns the file's passages at `parts`.
+async fn attach(c: &TurnCtx, name: &str, file: &str, parts: &[(i32, i32)]) -> Vec<i64> {
+    say(c, name, "See the attachment.").await;
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let source: i64 = tx
+                .query_one(
+                    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+                     SELECT 'alpha', turn_id, message_id, 'file', uid, encode(sha256(convert_to($2, 'UTF8')), 'hex'), octet_length($2), $2
+                     FROM talk.messages WHERE uid = $1
+                     RETURNING source_id",
+                    &[&format!("alpha:{name}"), &file],
+                )
+                .await?
+                .get(0);
+            let mut spans = Vec::new();
+            for (start, end) in parts {
+                let row = tx
+                    .query_one("SELECT memory.add_span($1, $2, $3)", &[&source, start, end])
+                    .await?;
+                spans.push(row.get(0));
+            }
+            Ok(spans)
+        })
+        .await
+        .unwrap()
+}
+
+/// Adds a message to the turn that `seed_finding_with` made for "base-note".
+async fn say(c: &TurnCtx, name: &str, text: &str) -> i64 {
+    c.scalar(
+        "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, grade, content, content_sha256, ts, native, turn_id)
+         SELECT $1, source, agent_id, session_id, conversation_id, role, speaker, grade, $2, encode(sha256(convert_to($2, 'UTF8')), 'hex'), now(), native, turn_id
+         FROM talk.messages WHERE uid = 'alpha:base-note-1'
+         RETURNING message_id",
+        &[&format!("alpha:{name}"), &text],
+    )
+    .await
+}
+
+/// Saves the next version of the finding `key` from (field, text, spans).
+async fn save(
+    c: &TurnCtx,
+    key: &str,
+    title: &str,
+    review: Option<Uuid>,
+    base: Option<i32>,
+    passages: &[(&str, &str, &[i64])],
+) -> Uuid {
+    let passages: Vec<Value> = passages
+        .iter()
+        .enumerate()
+        .map(|(n, (field, text, spans))| {
+            json!({"id": format!("{field}:{n}"), "field": field, "text": text, "by": "review", "span_ids": spans})
+        })
+        .collect();
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let row = tx
+                .query_one(
+                    "SELECT outcome, finding_id FROM memory.save_finding($1, $2, $3, $4, $5)",
+                    &[&key, &review, &title, &json!(passages), &base],
+                )
+                .await?;
+            let outcome: String = row.get(0);
+            assert_eq!(outcome, if base.is_some() { "refined" } else { "saved" });
+            Ok(row.get(1))
+        })
+        .await
+        .unwrap()
+}
+
+/// Makes the calls in one turn, stores their results as the engine would, and returns them.
+async fn read(c: &TurnCtx, turn: u64, calls: &[(&str, &str, Value)]) -> Vec<String> {
+    let mut frames: Vec<Value> = calls
+        .iter()
+        .map(|(id, tool, arguments)| tool_call(id, tool, arguments.clone()))
+        .collect();
+    frames.push(answer_frame(&format!("a{turn}"), Some(turn), "Read."));
+    c.stand_in.next(&frames);
+    c.post("Run a routine greeting.").await;
+    let mut results = Vec::new();
+    for (id, tool, _) in calls {
+        let result = c.answer(id)["text"].as_str().unwrap().to_owned();
+        store_result(c, id, tool, &result).await;
+        results.push(result);
+    }
+    results
+}
+
+async fn forget_refs(c: &TurnCtx, turn: u64, refs: &[&str]) {
+    let call = format!("q_forget_{turn}");
+    c.stand_in.next(&[
+        tool_call(&call, "forget", json!({"refs": refs})),
+        answer_frame(&format!("a{turn}"), Some(turn), "Forgotten."),
+    ]);
+    c.post(&format!("Forget {}.", refs.join(" and "))).await;
+    let result: Value = serde_json::from_str(c.answer(&call)["text"].as_str().unwrap()).unwrap();
+    assert_eq!(result["forgotten"], json!(refs), "{result}");
+}
+
+async fn stored(c: &TurnCtx, call: &str) -> String {
+    c.scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])
+        .await
+}
+
+/// The finding's status, and the text of all its versions.
+async fn kept_text(c: &TurnCtx, finding: Uuid) -> (String, String) {
+    let row = c
+        .owner
+        .query_one(
+            "SELECT f.status, string_agg(to_jsonb(v)::text, ' ')
+             FROM memory.findings AS f JOIN memory.finding_versions AS v USING (finding_id)
+             WHERE f.finding_id = $1 GROUP BY f.finding_id",
+            &[&finding],
+        )
+        .await
+        .unwrap();
+    (row.get(0), row.get(1))
+}
+
+fn open_version(finding: Uuid, version: i32) -> Value {
+    json!({"ref": format!("finding:{finding}@v{version}")})
+}
+
+/// A review is shown the lines drawn from a message and from a channel message, but has no passage of them to cite. The
+/// finding it writes loses the words with the message. A finding nobody was shown the message for keeps a shared phrase.
+#[tokio::test]
+async fn forgetting_a_message_or_a_channel_message_cleans_a_finding_that_does_not_cite_it() {
+    const SHARED: &str = "Walk to the spare shelf, then to the cellar key.";
+    let c = TurnCtx::with_env(
+        "learned_uncited",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+    let cited = [sp1, sp2];
+    let noted = "The spare shelf code is MN70031 now.";
+    let sent = "The cellar key tag is KT55120 now.";
+    let message = say(&c, "spare-note", noted).await;
+    c.owner
+        .batch_execute(
+            "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES ('talk', 'local', '2025-01-01');
+             INSERT INTO memory.channel_rooms (account_id, key) SELECT account_id, 'port' FROM memory.channel_accounts;
+             INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('stores', '*', 'concept', 'Stores', '')",
+        )
+        .await
+        .unwrap();
+    let channel_message: i64 = c
+        .scalar(
+            "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+             SELECT room_id, 'tag', account_id, now(), $1, true FROM memory.channel_rooms RETURNING message_id",
+            &[&sent],
+        )
+        .await;
+    let mut findings = Vec::new();
+    for (key, text, link, event, words, step) in [
+        (
+            "shelf-count",
+            noted,
+            "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, '*')",
+            format!("extract:kept:{message}:stores"),
+            "Look up shelf code MN70031 before a count.",
+            "Walk to the spare shelf.",
+        ),
+        (
+            "cellar-count",
+            sent,
+            "INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES ($1, $2)",
+            format!("extract:channel:{channel_message}:stores"),
+            "Take tag KT55120 before a count.",
+            "Return the cellar key.",
+        ),
+    ] {
+        let line: i64 = c
+            .scalar(
+                "INSERT INTO memory.lines (agent_id, page_slug, who, at, grade, text)
+                 VALUES ('*', 'stores', 'owner', '2026-11-20', 'agent', $1) RETURNING line_id",
+                &[&text],
+            )
             .await;
-        assert_eq!(found, quoted, "{body} / {passage}");
+        let origin = if text == noted {
+            message
+        } else {
+            channel_message
+        };
+        c.owner.execute(link, &[&line, &origin]).await.unwrap();
+        let review: Uuid = c
+            .scalar(
+                "INSERT INTO learning.reviews (agent_id, status, reason_code, rationale, reached_model, finished_at)
+                 VALUES ('alpha', 'kept', 'pattern_kept', 'ok', true, now()) RETURNING review_id",
+                &[],
+            )
+            .await;
+        c.owner
+            .execute(
+                "INSERT INTO learning.evidence (agent_id, kind, event_key, session_id, sources, subjects, summary, page_slug, line_id, shown_in_review_id)
+                 VALUES ('alpha', 'page_change', $1, 'one', '{note}', '{stores}', $2, 'stores', $3, $4)",
+                &[&event, &text, &line, &review],
+            )
+            .await
+            .unwrap();
+        let passages: [(&str, &str, &[i64]); 3] = [
+            ("summary", words, &cited),
+            ("step", step, &cited),
+            ("step", "Write the total down.", &cited),
+        ];
+        findings.push(save(&c, key, "Count", Some(review), None, &passages).await);
+    }
+    let other = save(
+        &c,
+        "round",
+        "Round",
+        None,
+        None,
+        &[("summary", SHARED, &cited)],
+    )
+    .await;
+
+    let calls = [
+        ("q_shelf", "open", open_version(findings[0], 1)),
+        ("q_cellar", "open", open_version(findings[1], 1)),
+        ("q_other", "open", open_version(other, 1)),
+        ("q_search", "search", json!({"query": "shelf cellar tag"})),
+    ];
+    let before = read(&c, 1, &calls).await;
+    assert!(
+        before[0].contains("MN70031") && before[1].contains("KT55120"),
+        "{before:?}"
+    );
+    assert!(
+        ["MN70031", "KT55120", SHARED]
+            .iter()
+            .all(|text| before[3].contains(text)),
+        "{}",
+        before[3]
+    );
+
+    forget_refs(&c, 2, &["msg:alpha:spare-note"]).await;
+    forget_refs(&c, 3, &[&format!("chan:{channel_message}")]).await;
+
+    for (finding, words) in findings
+        .iter()
+        .zip([["MN70031", "spare shelf"], ["KT55120", "cellar key"]])
+    {
+        let (status, text) = kept_text(&c, *finding).await;
+        assert_eq!(status, "active", "two sources still hold the last step");
+        assert!(words.iter().all(|word| !text.contains(word)), "{text}");
+        assert!(text.contains("Write the total down."), "{text}");
+    }
+    let again = read(
+        &c,
+        4,
+        &[("q_again", "search", json!({"query": "shelf cellar tag"}))],
+    )
+    .await;
+    for result in [
+        &again[0],
+        &stored(&c, "q_shelf").await,
+        &stored(&c, "q_cellar").await,
+        &stored(&c, "q_search").await,
+    ] {
+        assert!(
+            !result.contains("MN70031") && !result.contains("KT55120"),
+            "{result}"
+        );
+    }
+    assert!(again[0].contains(SHARED), "{}", again[0]);
+    assert!(stored(&c, "q_search").await.contains(SHARED));
+    assert_eq!(stored(&c, "q_other").await, before[2]);
+}
+
+/// Forgetting one source removes every link of the version that cited it. A later version repeats the words of a second
+/// source without citing it, so forgetting that one next, or both at once, has no link to follow. A review that is still
+/// running was shown the words, so its answer must not be saved.
+#[tokio::test]
+async fn a_forget_reaches_a_finding_whose_links_an_earlier_forget_removed() {
+    for together in [false, true] {
+        let name = if together {
+            "learned_both"
+        } else {
+            "learned_second"
+        };
+        let c = TurnCtx::with_env(
+            name,
+            &[],
+            |_| Vec::new(),
+            &[("LINA_LEARNED_FINDINGS", "on")],
+        )
+        .await;
+        let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+        let first = attach(
+            &c,
+            "shelf",
+            "The pantry shelf code is QX88214 today.",
+            &[(0, 39)],
+        )
+        .await[0];
+        let second = attach(
+            &c,
+            "gate",
+            "The garage gate code is ZK55120 today.",
+            &[(0, 38)],
+        )
+        .await[0];
+        let all = [first, second, sp1, sp2];
+        let finding = save(
+            &c,
+            "gate",
+            "Gate",
+            None,
+            None,
+            &[("summary", "Look up ZK55120 first.", &all)],
+        )
+        .await;
+        let refined: [(&str, &str, &[i64]); 2] = [
+            ("summary", "Look up ZK55120 twice.", &[sp1, sp2]),
+            ("step", "Close the garage door.", &[sp1, sp2]),
+        ];
+        save(&c, "gate", "Gate", None, Some(1), &refined).await;
+        let calls = [
+            ("q_open", "open", open_version(finding, 2)),
+            ("q_search", "search", json!({"query": "garage"})),
+        ];
+        for result in read(&c, 1, &calls).await {
+            assert!(result.contains("ZK55120"), "{result}");
+        }
+
+        if !together {
+            forget_refs(&c, 2, &["msg:alpha:shelf"]).await;
+            let links: i64 = c
+                .scalar(
+                    "SELECT count(*) FROM memory.finding_version_spans WHERE span_id = $1",
+                    &[&second],
+                )
+                .await;
+            assert_eq!(
+                links, 0,
+                "the first forget removed the links to the second source"
+            );
+        }
+        let review: Uuid = c
+            .scalar(
+                "INSERT INTO learning.reviews (agent_id, status, reason_code, reached_model)
+                 VALUES ('alpha', 'failed', 'in_progress', true) RETURNING review_id",
+                &[],
+            )
+            .await;
+        c.owner
+            .execute(
+                "INSERT INTO learning.review_spans (review_id, agent_id, span_id) SELECT $1, 'alpha', unnest($2::bigint[])",
+                &[&review, &vec![sp1, sp2]],
+            )
+            .await
+            .unwrap();
+        let refs: &[&str] = if together {
+            &["msg:alpha:shelf", "msg:alpha:gate"]
+        } else {
+            &["msg:alpha:gate"]
+        };
+        forget_refs(&c, 3, refs).await;
+
+        let (status, text) = kept_text(&c, finding).await;
+        assert_eq!(status, "active");
+        assert!(
+            !text.contains("ZK55120") && text.contains("Close the garage door."),
+            "{text}"
+        );
+        let running: String = c
+            .scalar(
+                "SELECT reason_code || ' ' || (SELECT count(*) FROM learning.review_spans AS s WHERE s.review_id = r.review_id)
+                 FROM learning.reviews AS r WHERE review_id = $1",
+                &[&review],
+            )
+            .await;
+        assert_eq!(running, "evidence_withdrawn 0");
+        let again = read(&c, 4, &[("q_again", "search", json!({"query": "garage"}))]).await;
+        for result in [
+            &again[0],
+            &stored(&c, "q_open").await,
+            &stored(&c, "q_search").await,
+        ] {
+            assert!(!result.contains("ZK55120"), "{result}");
+        }
+    }
+}
+
+/// Removed text cannot come back, so very common words, a short text, a time or a duration remove nothing.
+#[tokio::test]
+async fn a_short_or_common_forgotten_text_leaves_a_finding_alone() {
+    const DAILY: &str = "Check one of the shelves daily.";
+    const LATER: &str = "Say thanks after lunch at 2000, or at 10am on a 10-day count.";
+    let c = TurnCtx::with_env(
+        "learned_common",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+    let best = attach(&c, "best", "Lunch was one of the best.", &[(0, 26)]).await[0];
+    let among = attach(&c, "among", "Lunch was among our best.", &[(0, 25)]).await[0];
+    let all = [best, among, sp1, sp2];
+    let finding = save(
+        &c,
+        "daily",
+        "Daily",
+        None,
+        None,
+        &[("summary", "Eat early.", &all)],
+    )
+    .await;
+    let refined: [(&str, &str, &[i64]); 2] = [
+        ("summary", DAILY, &[sp1, sp2]),
+        ("step", LATER, &[sp1, sp2]),
+    ];
+    save(&c, "daily", "Daily", None, Some(1), &refined).await;
+    for (name, text) in [
+        ("polite", "Thanks"),
+        ("lunch", "Lunch at 2000"),
+        ("trip", "Lunch at 10am, a 10-day trip"),
+    ] {
+        say(&c, name, text).await;
+    }
+    let before = read(&c, 1, &[("q_open", "open", open_version(finding, 2))]).await;
+    assert!(
+        before[0].contains(DAILY) && before[0].contains(LATER),
+        "{}",
+        before[0]
+    );
+
+    for (turn, name) in (2..).zip(["best", "among", "polite", "lunch", "trip"]) {
+        forget_refs(&c, turn, &[&format!("msg:alpha:{name}")]).await;
+        assert_eq!(kept_text(&c, finding).await.0, "active", "{name}");
+        assert_eq!(stored(&c, "q_open").await, before[0], "{name}");
+    }
+    let again = read(&c, 7, &[("q_again", "search", json!({"query": "shelves"}))]).await;
+    assert!(
+        again[0].contains(DAILY) && again[0].contains(LATER),
+        "{}",
+        again[0]
+    );
+}
+
+/// A step that quotes the forgotten passage cites another passage of the same source. With the step gone that source no
+/// longer counts, so a finding with one other source is withdrawn and one with two stays.
+#[tokio::test]
+async fn forgetting_a_passage_counts_only_the_sources_that_are_left() {
+    let c = TurnCtx::with_env(
+        "learned_passage",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+    let parts = attach(
+        &c,
+        "parts",
+        "The code is QX88214. Then a second part.",
+        &[(0, 20), (21, 40)],
+    )
+    .await;
+    let mut findings = Vec::new();
+    for (key, first, then, sources) in [
+        ("recount", "Recount often.", "Recount often now.", vec![sp1]),
+        ("weigh", "Weigh often.", "Weigh often now.", vec![sp1, sp2]),
+    ] {
+        let id = save(
+            &c,
+            key,
+            "Habit",
+            None,
+            None,
+            &[("summary", first, &[parts[0], sp1, sp2])],
+        )
+        .await;
+        let refined: [(&str, &str, &[i64]); 2] = [
+            ("summary", then, &sources),
+            ("step", "Read QX88214.", &parts[1..]),
+        ];
+        save(&c, key, "Habit", None, Some(1), &refined).await;
+        findings.push(id);
+    }
+    let calls = [
+        ("q_first", "open", open_version(findings[0], 1)),
+        ("q_then", "open", open_version(findings[0], 2)),
+        ("q_weigh", "open", open_version(findings[1], 2)),
+    ];
+    let before = read(&c, 1, &calls).await;
+    assert!(
+        before[0].contains("Recount often.") && before[2].contains("QX88214"),
+        "{before:?}"
+    );
+
+    forget_refs(&c, 2, &[&format!("span:{}", parts[0])]).await;
+
+    assert_eq!(kept_text(&c, findings[0]).await.0, "withdrawn");
+    assert_eq!(kept_text(&c, findings[1]).await.0, "active");
+    let again = read(&c, 3, &[("q_again", "search", json!({"query": "often"}))]).await;
+    assert!(again[0].contains("Weigh often now."), "{}", again[0]);
+    for result in [
+        &again[0],
+        &stored(&c, "q_first").await,
+        &stored(&c, "q_then").await,
+        &stored(&c, "q_weigh").await,
+    ] {
+        assert!(
+            !result.contains("QX88214") && !result.contains("Recount often"),
+            "{result}"
+        );
     }
 }
 
