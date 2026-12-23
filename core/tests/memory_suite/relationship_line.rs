@@ -1,9 +1,9 @@
 //! A quarrel is kept as relationship memory and nowhere in World (lina#179), and the sentence of the right panel comes
 //! from that memory alone.
 
-use super::extraction::wait_for;
 use super::forget::insert_turn_msg;
 use crate::magpie::{Magpie, Reply};
+use crate::turn_extraction::wait_for;
 use crate::{db_init, open_conv, owner};
 use lina_core::application::display_rule::Reading;
 use lina_core::application::inner_life::Refusals;
