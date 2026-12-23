@@ -22,7 +22,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 
 use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
@@ -40,19 +40,42 @@ pub struct ProxyRouteGrant {
     pub masks: Arc<SecretMasker>,
 }
 
+/// Whoever needs both locks takes `turn` first. Sign-out takes only `pub_lock`, which nobody holds during a request to
+/// the provider, so it never waits for one.
 struct GrantCoordinator {
     pub_lock: AsyncMutex<GrantLiveState>,
-    refresh: AsyncMutex<()>,
+    /// Held by the one refresh or sign-in that may ask the provider for this account's tokens.
+    turn: Arc<AsyncMutex<()>>,
 }
 
 struct GrantLiveState {
     record: GrantRecord,
+    /// The generation the last sign-in or sign-out left. Only refreshes made the later ones, so a sign-in that began at
+    /// one of them may still replace the grant. Flows end with the process, so this needs no place in the grant file.
+    signed_in: u64,
     issued_at: Option<i64>,
     active: bool,
     bearers: Vec<(std::sync::Weak<SecretMasker>, String)>,
 }
 
 impl GrantLiveState {
+    /// Hides the secrets of `record` from every open session.
+    fn mask(&self, record: &GrantRecord) {
+        for masks in self.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
+            mask_grant(&masks, record);
+        }
+    }
+
+    /// Replaces the copy in memory with a stored grant that differs from it.
+    fn adopt(&mut self, stored: GrantRecord) {
+        self.mask(&stored);
+        if stored.generation != self.record.generation {
+            self.signed_in = stored.generation;
+        }
+        self.issued_at = None;
+        self.record = stored;
+    }
+
     fn renewal_due(&self, now: i64) -> bool {
         let tokens = &self.record.tokens;
         let Some(expiry) = tokens.expires_at else {
@@ -75,7 +98,8 @@ impl GrantLiveState {
 type RefreshResult = Result<u64, RefreshError>;
 
 enum RefreshError {
-    /// The provider could not be asked or did not decide, so the sign-in still stands.
+    /// The provider was not asked or did not decide, or the refresh stopped. The sign-in still stands, and the next
+    /// request tries again.
     Unavailable(String),
     /// Only a new sign-in helps.
     Ended(String),
@@ -106,6 +130,9 @@ pub struct McpOAuthProxy {
     last_diagnostic: Mutex<Option<String>>,
     http: reqwest::Client,
     budget: Budget,
+    /// Tells a test that a refresh or sign-in found the turn taken.
+    #[cfg(test)]
+    pub(super) queued: tokio::sync::Notify,
 }
 
 impl McpOAuthProxy {
@@ -131,6 +158,8 @@ impl McpOAuthProxy {
             last_diagnostic: Mutex::new(None),
             budget: Budget::new(),
             http,
+            #[cfg(test)]
+            queued: tokio::sync::Notify::new(),
         }
     }
 
@@ -171,13 +200,75 @@ impl McpOAuthProxy {
             .with_state(Arc::clone(self))
     }
 
+    async fn take_turn(&self, coord: &GrantCoordinator) -> OwnedMutexGuard<()> {
+        #[cfg(test)]
+        if coord.turn.try_lock().is_err() {
+            self.queued.notify_one();
+        }
+        Arc::clone(&coord.turn).lock_owned().await
+    }
+
+    /// The generation a sign-in that begins now may replace. It is higher in memory than in the store after a sign-out
+    /// that could not be written.
+    pub(super) async fn generation(&self, grant_id: GrantId, key: &GrantKey) -> io::Result<u64> {
+        let live = self
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&grant_id)
+            .cloned();
+        let live = match live {
+            Some(coord) => coord.pub_lock.lock().await.record.generation,
+            None => 0,
+        };
+        let stored = self.store.get_by_key(key)?;
+        Ok(stored.map_or(0, |r| r.generation).max(live))
+    }
+
+    /// Waits for the account's turn and returns it with the grant that is stored then and the generation to replace.
+    /// Fails if anything but a refresh changed the grant since the sign-in began at generation `previous`. The caller
+    /// keeps the turn until it has published its grant or failed.
+    pub(super) async fn begin_sign_in(
+        &self,
+        grant_id: GrantId,
+        key: &GrantKey,
+        previous: u64,
+    ) -> io::Result<(OwnedMutexGuard<()>, Option<GrantRecord>, u64)> {
+        let known = self
+            .store
+            .known(grant_id)?
+            .filter(|record| record.key == *key)
+            .ok_or_else(|| io::Error::other("account changed"))?;
+        let coord = self.coordinator_for(&known);
+        let turn = self.take_turn(&coord).await;
+        let state = coord.pub_lock.lock().await;
+        let stored = self.store.get_by_key(key)?;
+        let generation = stored
+            .as_ref()
+            .map_or(0, |r| r.generation)
+            .max(state.record.generation);
+        let only_refreshed = state.record.generation == generation
+            && (state.signed_in..=generation).contains(&previous);
+        if generation != previous && !only_refreshed {
+            return Err(io::Error::other("account changed"));
+        }
+        Ok((turn, stored, generation))
+    }
+
+    /// Stores a sign-in's grant and makes it the live one. The caller holds the account's turn.
     pub(super) async fn publish(&self, record: GrantRecord, previous: u64) -> io::Result<()> {
-        let coord = self.coordinator_for(&record);
+        // Not from `record`: a live state made from it would count as a grant that is already there.
+        let known = self
+            .store
+            .known(record.grant_id)?
+            .ok_or_else(|| io::Error::other("account changed"))?;
+        let coord = self.coordinator_for(&known);
         let mut state = coord.pub_lock.lock().await;
         let current = self.store.get_by_key(&record.key)?;
-        if current.as_ref().map_or(0, |r| r.generation) != previous
-            || !self.store.enabled(&record).await
-        {
+        let generation = current
+            .map_or(0, |r| r.generation)
+            .max(state.record.generation);
+        if generation != previous || !self.store.enabled(&record).await {
             return Err(io::Error::other("sign-in changed"));
         }
         state.active = false;
@@ -185,6 +276,7 @@ impl McpOAuthProxy {
         self.store.commit(&record)?;
 
         state.issued_at = Some(now_epoch_secs());
+        state.signed_in = record.generation;
         state.record = record;
         state.active = true;
         Ok(())
@@ -201,9 +293,7 @@ impl McpOAuthProxy {
             .bound_addr()
             .ok_or_else(|| "MCP OAuth proxy listener is not started".to_owned())?;
         let masks = Arc::new(SecretMasker::new());
-        masks.register(&record.tokens.access_token);
-        masks.register_opt(record.tokens.refresh_token.as_deref());
-        masks.register_opt(record.client_secret.as_deref());
+        mask_grant(&masks, record);
         let coord = self.coordinator_for(record);
 
         let mut nonce = [0u8; 16];
@@ -233,26 +323,32 @@ impl McpOAuthProxy {
     /// Immediately invalidates a grant in memory and revokes it on disk.
     /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
     pub async fn revoke_grant(&self, grant_id: GrantId) -> io::Result<bool> {
-        let coord = self
+        let live = self
             .grants
             .lock()
             .expect("grants lock")
             .get(&grant_id)
             .cloned();
-        if let Some(coord) = coord {
-            let mut state = coord.pub_lock.lock().await;
-            state.active = false;
-            state.record.active = false;
-            state.record.client_secret = None;
-            state.record.generation = state.record.generation.saturating_add(1);
-            state.record.tokens = TokenPair {
-                access_token: String::new(),
-                refresh_token: None,
-                expires_at: None,
-            };
-            state.bearers.clear();
-            return self.store.revoke(grant_id);
-        }
+        // A live grant is closed even if its file cannot be read.
+        let coord = match live {
+            Some(coord) => coord,
+            None => match self.store.known(grant_id)? {
+                Some(known) => self.coordinator_for(&known),
+                None => return Ok(false),
+            },
+        };
+        let mut state = coord.pub_lock.lock().await;
+        state.active = false;
+        state.record.active = false;
+        state.record.client_secret = None;
+        state.record.generation = state.record.generation.saturating_add(1);
+        state.signed_in = state.record.generation;
+        state.record.tokens = TokenPair {
+            access_token: String::new(),
+            refresh_token: None,
+            expires_at: None,
+        };
+        state.bearers.clear();
         self.store.revoke(grant_id)
     }
 
@@ -275,9 +371,10 @@ impl McpOAuthProxy {
         let mut guard = self.grants.lock().expect("grants lock");
         Arc::clone(guard.entry(record.grant_id).or_insert_with(|| {
             Arc::new(GrantCoordinator {
-                refresh: AsyncMutex::new(()),
+                turn: Arc::new(AsyncMutex::new(())),
                 pub_lock: AsyncMutex::new(GrantLiveState {
                     record: record.clone(),
+                    signed_in: record.generation,
                     issued_at: None,
                     active: record.active,
                     bearers: Vec::new(),
@@ -342,17 +439,27 @@ impl McpOAuthProxy {
         grant_id: GrantId,
         expected_gen: u64,
     ) -> RefreshResult {
-        let _one = coord.refresh.lock().await;
-        let result = self.run_single_refresh(coord, grant_id, expected_gen).await;
-        if matches!(result, Err(RefreshError::Ended(_))) {
-            let mut state = coord.pub_lock.lock().await;
-            if state.record.generation == expected_gen {
-                state.active = false;
-                state.bearers.clear();
+        let (proxy, coord) = (Arc::clone(self), Arc::clone(coord));
+        // A provider may end the old refresh token when it answers. The new one must reach the store even if the
+        // engine's request, and this future with it, is gone by then.
+        tokio::spawn(async move {
+            let _turn = proxy.take_turn(&coord).await;
+            let result = proxy
+                .run_single_refresh(&coord, grant_id, expected_gen)
+                .await;
+            if matches!(result, Err(RefreshError::Ended(_))) {
+                let mut state = coord.pub_lock.lock().await;
+                if state.record.generation <= expected_gen {
+                    state.active = false;
+                    state.bearers.clear();
+                }
             }
-        }
-        result
+            result
+        })
+        .await
+        .unwrap_or_else(|e| Err(self.unavailable(&format!("token refresh stopped: {e}"))))
     }
+
     async fn run_single_refresh(
         &self,
         coord: &GrantCoordinator,
@@ -360,14 +467,28 @@ impl McpOAuthProxy {
         expected_gen: u64,
     ) -> RefreshResult {
         let snapshot = {
-            let state = coord.pub_lock.lock().await;
+            let signed_out = || Err(RefreshError::Ended("grant is signed out".to_owned()));
+            let mut state = coord.pub_lock.lock().await;
             if !state.active {
-                return Err(RefreshError::Ended("grant is signed out".to_owned()));
+                return signed_out();
             }
-            if !self.store.enabled(&state.record).await {
+            // Only the kind: a parse error may quote the file.
+            let stored = self.store.get_by_key(&state.record.key).map_err(|e| {
+                self.unavailable(&format!(
+                    "stored OAuth grant {grant_id} cannot be read: {}",
+                    e.kind()
+                ))
+            })?;
+            let Some(stored) = stored.filter(|record| record.active) else {
+                return signed_out();
+            };
+            if !self.store.enabled(&stored).await {
                 return Err(self.unavailable(NOT_ENABLED));
             }
-            if state.record.generation != expected_gen {
+            if state.record != stored {
+                state.adopt(stored);
+            }
+            if state.record.generation > expected_gen {
                 return Ok(state.record.generation);
             }
             state.record.clone()
@@ -412,6 +533,11 @@ impl McpOAuthProxy {
             form.push(("client_secret", csec.to_owned()));
         }
 
+        self.store.check_writable(&snapshot).map_err(|e| {
+            self.unavailable(&format!(
+                "token refresh not started, OAuth grant {grant_id} cannot be stored: {e}"
+            ))
+        })?;
         let resp = client
             .post(validated.url)
             .form(&form)
@@ -469,7 +595,7 @@ impl McpOAuthProxy {
             return Err(self.ended("token refresh returned an expired token"));
         }
         let mut state = coord.pub_lock.lock().await;
-        if !state.active || state.record.generation != expected_gen {
+        if !state.active || state.record.generation != snapshot.generation {
             return Err(self
                 .ended("grant was signed out or rotated during refresh; discarding stale tokens"));
         }
@@ -478,7 +604,7 @@ impl McpOAuthProxy {
         }
 
         let mut updated = state.record.clone();
-        updated.generation = expected_gen.saturating_add(1);
+        updated.generation = snapshot.generation.saturating_add(1);
         updated.tokens = TokenPair {
             access_token: new_access,
             refresh_token: new_refresh,
@@ -492,6 +618,8 @@ impl McpOAuthProxy {
             )));
         }
 
+        // Also a session that opened after the answer came.
+        state.mask(&updated);
         state.issued_at = Some(issued_at);
         state.record = updated;
         Ok(state.record.generation)
@@ -600,12 +728,12 @@ async fn handle_proxy_request(
     let changed = || json_rpc_error(&body, -32001, "MCP OAuth grant is no longer current");
     let resp = loop {
         if renew {
-            if let Err(err) = proxy
+            if let Err(failure) = proxy
                 .refresh_coalesced(&coord, grant_id, record.generation)
                 .await
             {
                 let account = &record.key.account;
-                let (code, msg) = match err {
+                let (code, msg) = match failure {
                     RefreshError::Ended(why) => (
                         -32001,
                         format!(
@@ -651,6 +779,12 @@ async fn handle_proxy_request(
         return changed();
     }
     relay_upstream_response(resp, &masks, grant)
+}
+
+fn mask_grant(masks: &SecretMasker, record: &GrantRecord) {
+    masks.register(&record.tokens.access_token);
+    masks.register_opt(record.tokens.refresh_token.as_deref());
+    masks.register_opt(record.client_secret.as_deref());
 }
 
 struct ResponseGrant {
