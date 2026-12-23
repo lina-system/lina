@@ -426,6 +426,29 @@ impl Tool {
             .filter(|_| unconfined)
             .map_or(self.web, |u| u.web)
     }
+
+    /// Why the tool may not run at the version `found` (`None` when it could not be read), or `None` when it may.
+    pub fn off_pin(&self, found: Option<&str>) -> Option<String> {
+        let pin = self.pin.filter(|&pin| found != Some(pin))?;
+        Some(match found {
+            Some(found) => {
+                // The line is whatever the program printed: an owner reads it, and the store takes no NUL.
+                let shown: String = found
+                    .chars()
+                    .take(200)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect();
+                format!("installed {shown}, pinned {pin}")
+            }
+            None => format!("installed version unknown, pinned {pin}"),
+        })
+    }
+}
+
+/// [`Tool::off_pin`] of the tool a run names, with that name; a tool with no pin runs at any version.
+pub(super) fn off_pin(name: &str, found: Option<&str>) -> Option<String> {
+    let why = lookup(name)?.off_pin(found)?;
+    Some(format!("{name}: {why}"))
 }
 
 fn lookup(name: &str) -> Option<&'static Tool> {
