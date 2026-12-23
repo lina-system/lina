@@ -7,8 +7,10 @@ import type { AddressInfo } from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
-import { type Browser, type CDPSession, type Page, chromium } from "playwright-core";
-import { scan } from "../src/contain.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { type Browser, type CDPSession, type Frame, type Page, chromium } from "playwright-core";
+import { collect, scan } from "../src/contain.ts";
+import { Deadline } from "../src/deadline.ts";
 import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
@@ -38,15 +40,14 @@ const ORDINARY: Rect = [300, 40, 200, 100];
 const FRAME: Rect = [40, 300, 300, 120];
 
 const STYLE = `<style>body{margin:0;background:#fff}</style>`;
-/** Keeps a page's thread busy for two seconds at a time once it has loaded, so every call is answered, but late. */
-const SLOW = `<script>onload = () => setInterval(() => { const end = performance.now() + 2000; while (performance.now() < end); }, 10);</script>`;
 /** An address of a red image that holds the text. */
 const image = (text: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%' height='30' fill='rgb(${RED})'/%3E%3Ctext%3E${text}%3C/text%3E%3C/svg%3E`;
 
 const PAGES: Record<string, string> = {
-  "/slow": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}${SLOW}`,
-  "/in-slow": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>${SLOW}`,
-  "/frames-slow": `${STYLE}${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-slow" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
+  "/fields": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}`,
+  "/in-field": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>`,
+  "/frame-beside": `${STYLE}<input type="password" ${field(PW)}><iframe src="CROSS/in" ${at(FRAME)}></iframe>`,
+  "/frames": `${STYLE}${["a", "b", "c", "d"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-field" ${at([400 + 200 * i, 300, 150, 100])}></iframe>`).join("")}<iframe src="CROSS/in" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
   "/styled": `${STYLE}<style>.s::after{content:"${CARD}"}[data-n]{--n:attr(data-n)}.v::after{content:var(--n)}.b::after{content:"";width:200px;height:30px;background:url("${image(CARD)}")}
     .s::after,.v::after,.b::after{position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}li::marker{color:rgb(${RED})}</style>
     <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}>
@@ -78,6 +79,7 @@ const PAGES: Record<string, string> = {
     <button aria-label="Pay with 4242\u20134242\u20134242\u20134242" ${field([300, 200, 50, 30])}></button>
     <button aria-label="Use my  s3cret! pass now" ${field([400, 200, 50, 30])}></button>${plain(ORDINARY)}`,
   "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
+  "/short-drawn": `${STYLE}<input autocomplete="cc-csc" value="739" ${field(PW)}><div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("739")}&quot;)`)}></div>${plain(ORDINARY)}`,
   "/short-overlay": `${STYLE}<style>.h::after{content:"";position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div style="width:100%"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
   "/short-table": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><table width="100%" style="margin-top:100px"><tr><td>cell</table>`,
   "/short-drawing": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><svg viewBox="0 0 100 100" ${at([0, 100, 600, 300])}></svg>`,
@@ -293,6 +295,14 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   }
 
+  it("finds a short value that the style of an element draws", async () => {
+    await withRun("/short-drawn", async (run) => {
+      const shot = await shoot(run);
+      shot.filled([40, 200, 200, 30], BLACK, "the element whose style draws the code");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
   it("still finds a long value in a size or a class", async () => {
     await withRun("/long-size", async (run) => {
       const shot = await shoot(run);
@@ -362,59 +372,143 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   }
 
-  // A screenshot has 20 seconds and the scan 10, whatever the page does. The margin is for a loaded machine: without
-  // the limit these pages take more than a minute.
-  const inTime = async (limit: number, work: () => Promise<void>) => {
-    const start = performance.now();
-    await work();
-    const took = performance.now() - start;
-    assert.ok(took < limit + 20_000, `took ${Math.round(took)} ms`);
+  /** Holds back what the page, or only the targets of `which`, answers to each call of the host. A real slow page would be
+   * quicker on a quick machine; this one takes the same time on any. */
+  const holdBack = (page: Page, ms: number, which: (target: Page | Frame) => boolean = () => true) => {
+    const context = page.context();
+    const newSession = context.newCDPSession.bind(context);
+    let free!: () => void;
+    const freed = new Promise<void>((resolve) => (free = resolve));
+    let sent = 0;
+    context.newCDPSession = async (target) => {
+      const session = await newSession(target);
+      const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>;
+      session.send = (async (method: string, params?: object) => {
+        sent++;
+        try {
+          return await send(method, params);
+        } finally {
+          // The browser answers for the target itself, however busy the page is.
+          if (which(target) && method !== "Target.getTargetInfo") await Promise.race([sleep(ms, undefined, { ref: false }), freed]);
+        }
+      }) as CDPSession["send"];
+      return session;
+    };
+    const end = () => {
+      context.newCDPSession = newSession;
+      free();
+    };
+    return { sent: () => sent, end };
+  };
+  /** Each answer comes within the time of a whole reading, but a reading needs at least eight of them, one after another. */
+  const SLOW_MS = 8_000;
+  const NEVER_MS = 600_000;
+
+  /** Fails when the work has not ended in its limit and a wide margin for a loaded machine. */
+  const inTime = async (limit: number, work: Promise<unknown>) => {
+    const ended = await Promise.race([work.then(() => true), sleep(limit + 20_000, false, { ref: false })]);
+    assert.ok(ended, `not ended ${limit + 20_000} ms after it began`);
   };
 
-  it("ends the screenshot of a page that is only slow in time, reads nothing after it, and serves the next call", { timeout: 200_000 }, async () => {
-    await withRun("/slow", async (run, page) => {
-      const context = page.context();
-      const newSession = context.newCDPSession.bind(context);
-      let sent = 0;
-      context.newCDPSession = async (target) => {
-        const session = await newSession(target);
-        const send = session.send.bind(session) as (...args: unknown[]) => Promise<unknown>;
-        session.send = ((...args: unknown[]) => (sent++, send(...args))) as CDPSession["send"];
-        return session;
-      };
-      await inTime(20_000, () => assert.rejects(run.call({ action: "screenshot", save: "slow.png" })));
-      assert.equal(await exists("slow.png"), false);
-      const before = sent;
-      assert.ok(before > 0);
-      context.newCDPSession = newSession;
-      await run.call({ action: "open", url: `${base}/short` });
-      assert.equal((await shoot(run)).count(FIELD), 0);
-      assert.equal(sent, before, "the failed call went on reading");
+  it("ends the screenshot of a page that is only slow in time, reads nothing after it, and serves the next call", { timeout: 120_000 }, async () => {
+    await withRun("/fields", async (run, page) => {
+      const held = holdBack(page, SLOW_MS);
+      try {
+        await inTime(20_000, assert.rejects(run.call({ action: "screenshot", save: "slow.png" }), /^Error: screenshot withheld, unreadable: /));
+        assert.equal(await exists("slow.png"), false);
+        const before = held.sent();
+        assert.ok(before > 0);
+        held.end();
+        await run.call({ action: "open", url: `${base}/short` });
+        assert.equal((await shoot(run)).count(FIELD), 0);
+        assert.equal(held.sent(), before, "the failed call went on reading");
+      } finally {
+        held.end();
+      }
     });
   });
 
-  it("paints frames that are too slow whole, and still reads the others", { timeout: 200_000 }, async () => {
+  it("withholds the image when the time is used up before the second reading", { timeout: 120_000 }, async () => {
+    await withRun("/form", async (run, page) => {
+      const real = page.screenshot.bind(page);
+      const held = holdBack(page, 0);
+      let before = 0;
+      page.screenshot = async (options) => {
+        const png = await real(options);
+        await sleep(20_500);
+        before = held.sent();
+        return png;
+      };
+      await assert.rejects(run.call({ action: "screenshot", save: "late.png" }), /^Error: screenshot withheld, unreadable: /);
+      assert.equal(await exists("late.png"), false);
+      assert.ok(before > 0);
+      assert.equal(held.sent(), before, "the page was read after the time was over");
+    });
+  });
+
+  it("asks the page nothing more when the time ends while a frame is read", { timeout: 120_000 }, async () => {
     const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
     try {
-      await withRun("/frames-slow", async (run) => {
-        await inTime(20_000, async () => {
-          const shot = await shoot(run);
-          for (const i of [0, 1, 2, 3]) shot.filled([400 + 200 * i, 300, 150, 100], BLACK, "the slow frame");
-          shot.filled([60, 320, 100, 30], BLACK, "the field in the quick frame");
-          shot.filled([190, 320, 50, 30], PLAIN, "the quick frame's ordinary region");
-          shot.filled(ORDINARY, PLAIN, "the ordinary region");
-        });
+      await withRun("/frame-beside", async (_run, page) => {
+        const context = page.context();
+        const newSession = context.newCDPSession.bind(context);
+        const time = new Deadline(60_000);
+        let over = false;
+        const late: string[] = [];
+        context.newCDPSession = async (target) => {
+          const session = await newSession(target);
+          const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>;
+          session.send = ((method: string, params?: object) => {
+            if (over) late.push(method);
+            if (target === page || method !== "DOM.getDocument") return send(method, params);
+            over = true;
+            time.stop();
+            return new Promise(() => {});
+          }) as CDPSession["send"];
+          return session;
+        };
+        await assert.rejects(collect(page, new Secrets(), time), /did not answer in time/);
+        assert.ok(over, "the frame was not read");
+        assert.deepEqual(late, []);
       }, own);
     } finally {
       await own.close();
     }
   });
 
-  it("counts a slow page as showing a vault value when the scan cannot finish in time", { timeout: 200_000 }, async () => {
-    await withRun("/slow", async (_run, page) => {
+  it("paints frames that are too slow whole, and still reads the others", { timeout: 120_000 }, async () => {
+    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    try {
+      await withRun("/frames", async (run, page) => {
+        const held = holdBack(page, NEVER_MS, (target) => target.url().endsWith("/in-field"));
+        try {
+          // Without a share of their own the frames use up the page's time, and the image is withheld.
+          const shooting = shoot(run);
+          await inTime(20_000, shooting);
+          const shot = await shooting;
+          for (const i of [0, 1, 2, 3]) shot.filled([400 + 200 * i, 300, 150, 100], BLACK, "the slow frame");
+          shot.filled([60, 320, 100, 30], BLACK, "the field in the quick frame");
+          shot.filled([190, 320, 50, 30], PLAIN, "the quick frame's ordinary region");
+          shot.filled(ORDINARY, PLAIN, "the ordinary region");
+        } finally {
+          held.end();
+        }
+      }, own);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("counts a slow page as showing a vault value when the scan cannot finish in time", { timeout: 120_000 }, async () => {
+    await withRun("/fields", async (_run, page) => {
       const secrets = new Secrets();
       secrets.add(PASSWORD);
-      await inTime(10_000, async () => assert.equal(await scan(page, secrets, true), "shows"));
+      const held = holdBack(page, SLOW_MS);
+      try {
+        await inTime(10_000, scan(page, secrets, true).then((found) => assert.equal(found, "shows")));
+      } finally {
+        held.end();
+      }
     });
   });
 
