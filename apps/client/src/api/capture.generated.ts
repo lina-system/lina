@@ -45,7 +45,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description The state of every moment of a range of at most 31 days. Time the source was switched off reads `off`, whatever the source reported about it. */
+        /** @description The state of every moment of a range of at most 31 days. Reported time for which the source was switched off reads `off`, whatever the source reported about it. */
         get: operations["getCaptureCoverage"];
         put?: never;
         /** @description Appends the interval since the source's last report, without the time the source did not run, as when the machine slept. A stream names at most `stall_after_seconds` at once, unless it was switched off or blocked; a longer interval returns 400 invalid_capture. The answer says whether the source is switched on, which a device has to follow. A submission source has no coverage. */

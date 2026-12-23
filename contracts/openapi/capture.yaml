@@ -28,7 +28,7 @@ paths:
   /capture/sources/{id}/coverage:
     get:
       operationId: getCaptureCoverage
-      description: The state of every moment of a range of at most 31 days. Time the source was switched off reads `off`, whatever the source reported about it.
+      description: The state of every moment of a range of at most 31 days. Reported time for which the source was switched off reads `off`, whatever the source reported about it.
       parameters:
         - {$ref: '#/components/parameters/SourceId'}
         - {name: from, in: query, required: true, schema: {type: string, format: date-time}}

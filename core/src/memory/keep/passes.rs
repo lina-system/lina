@@ -55,7 +55,7 @@ pub struct Reader {
     pub channel: String,
     /// `None` before the first pass.
     pub node: Option<String>,
-    /// `None` when the settings say nothing about the channel.
+    /// `None` when the settings say nothing about this messenger.
     pub enabled: Option<bool>,
     pub good_at: Option<DateTime<Utc>>,
     pub failed_at: Option<DateTime<Utc>>,
