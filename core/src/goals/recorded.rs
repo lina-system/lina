@@ -121,11 +121,13 @@ pub(crate) async fn run(
     };
     let (text, kind, failed): (&str, Option<&str>, bool) = (row.get(2), row.get(3), row.get(4));
     let ended_with: Option<&str> = row.get(14);
-    let code = failed.then(|| run::recorded_cause(text)).flatten();
+    // An agent's verdict is kept as the cause too. Only the core cancels a run or records that it was lost.
+    let by_core = row.get::<_, &str>(1) == "cancelled" || kind == Some("lost");
+    let code = run::recorded_cause(text).filter(|_| by_core);
     let kind = kind
         .filter(|_| failed)
         .map(|k| super::recovery::Cause::recorded(k).as_str());
-    let stopped = run::by_person(text) || ended_with.is_some();
+    let stopped = by_core && run::by_person(text) || ended_with.is_some();
     let acts = query_map(tx, RUN_ACTS, &[&id], |r| (r.get(0), r.get(1), r.get(2))).await?;
     Ok(Some(RecordedRun {
         attempt: row.get(0),

@@ -633,6 +633,48 @@ async fn a_run_the_person_refused_on_its_card_is_a_stop() {
     }
 }
 
+/// An agent rejects a run with words the core itself writes on a run it ends. They stay the agent's words.
+#[tokio::test]
+async fn a_note_that_repeats_a_cause_of_the_core_is_not_read_as_one() {
+    let s = Setup::new("recorded_failure_note").await;
+    let core = s.start();
+    let node = s.node().await;
+    let by = AgentId::new("alpha");
+    for note in [outward::REFUSED, "stopped by the person", "lost"] {
+        let task = s.task("alpha", "Ask the vendors").await;
+        let lost = s.run(node, task).await;
+        s.lose(lost.run).await;
+        let rejected = s.run(node, task).await;
+        let end = goals::End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: None,
+            head: None,
+        };
+        let review = Check::Unverified("exit: done_when needs review by the goal session");
+        s.store
+            .shared(async |tx| {
+                assert!(goals::run_end(tx, rejected.run, rejected.claim, end).await?);
+                assert!(goals::run_check(tx, rejected.run, review).await?);
+                assert!(
+                    goals::run_verdict(tx, rejected.run, &by, goals::Verdict::Rejected, note)
+                        .await?
+                );
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let found = s.look_up(&core, &format!("run:{}", rejected.run.0)).await;
+        assert_eq!(found["record"]["cause"], "other", "{note}: {found}");
+        assert_eq!(found["record"]["reason_in_words"], true, "{note}: {found}");
+        assert_eq!(
+            found["start"],
+            format!("run:{}", lost.run.0),
+            "{note}: {found}"
+        );
+    }
+}
+
 /// The list's limit counts the agent's own failures only: newer runs that wait for review, and newer failures of another
 /// agent, push none of them out.
 #[tokio::test]

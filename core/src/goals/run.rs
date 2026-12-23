@@ -640,7 +640,8 @@ const ROUNDS: &str = "round_limit";
 const STOPPED_BY_PERSON: &str = "stopped by the person";
 const BRANCH_TAKEN: &str = "the person took the branch over";
 
-/// The code of a cause the core itself writes on a run, or None when `cause` is a text of the run or of its check.
+/// The code of a cause the core itself writes on a run, or None when `cause` is any other text. An agent's verdict can hold
+/// the same words, so the caller checks that the core ended the run.
 pub(super) fn recorded_cause(cause: &str) -> Option<&'static str> {
     match cause {
         LOST => Some("lost"),
