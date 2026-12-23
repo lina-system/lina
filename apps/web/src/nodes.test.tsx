@@ -217,7 +217,9 @@ describe("a node's state and measured facts", () => {
     ])("%s", async (_, reporting, status) => {
       const view = await openApp(device(NODE), { source: coreLike(reporting).source });
       await waitFor(() => expect(view.getByTestId("node-status").textContent).toBe("연결됨 · 마지막 확인 방금"));
-      await pass(20 * 60_000);
+      await pass(9 * 60_000);
+      expect(view.getByTestId("node-status").textContent).toBe(reporting.includes(NODE) ? status : "연결됨 · 마지막 확인 9분 전");
+      await pass(11 * 60_000);
       expect(view.getByTestId("node-status").textContent).toBe(status);
       expect(view.getByTestId("device-page").textContent?.includes("사용 가능")).toBe(reporting.includes(NODE));
     });

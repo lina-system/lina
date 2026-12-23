@@ -54,6 +54,13 @@ describe("HttpSource, SyntheticSource and Store", () => {
     expect(responses).toHaveLength(0);
   });
 
+  test("the node list never comes from the browser's cache, whose copy holds an old reading's time", async () => {
+    const asked: [string, RequestCache | undefined][] = [];
+    const source = new HttpSource("web", { fetch: async (url, init) => { asked.push([String(url), init?.cache]); return Response.json({}); }, token: () => "token-a" });
+    await source.read("devices");
+    expect(asked).toEqual([["/api/lina/nodes", "no-store"]]);
+  });
+
   test("reads each route on /api/lina with token & ETag, and distinguishes offline/failed/denied/missing", async () => {
     const calls: { url: string; headers: Record<string, string> }[] = [];
     const fetchImpl = (async (url: string, init?: RequestInit) => {
