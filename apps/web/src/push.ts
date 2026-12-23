@@ -104,7 +104,7 @@ export class Outgoing {
   private readonly shown = new Set<SeenRequest>(); private readonly refused = new Set<SeenRequest>();
   constructor(private readonly source: Source, private readonly host: PushHost) {}
 
-  /** The data changed or the stream connected: refused seen calls go again, and the number is read. */
+  /** The data or the core's record changed, or the stream connected: refused seen calls go again, and the number is read. */
   update(): Promise<void> {
     for (const item of [...this.refused]) void this.seen(item);
     return this.refresh();

@@ -393,9 +393,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
-  useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version]);
-  // The stream also sends an empty batch every few seconds; only a new connection or a resync is worth a read here.
-  useEffect(() => store.watchView((urgent) => { if (urgent && !entry) void outgoing.update(); }), [outgoing, entry]);
+  useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version, store.outgoingChanges]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
     if (WORK_ONLY) return;

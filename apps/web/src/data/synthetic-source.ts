@@ -779,6 +779,8 @@ export class SyntheticSource implements Source {
     const notice = this.scene.notices.find((e) => e.id === id);
     if (notice && notice.sentence !== sentence) { notice.sentence = sentence; this.changed(work("notice", id)); }
   }
+  /** The core's dispatcher sent notifications, which leaves `now` open items to count; no list changes with it. */
+  outgoingDispatched(now: number): void { this.outgoing.now = now; this.changed({ source: "outgoing", kind: "dispatched", id: "batch" }); }
   noticeArrives(notice: Omit<Notice, "read">): void { this.scene.notices.unshift({ ...notice, read: false }); this.changed(work("notice", notice.id)); }
 
   stopAgentTalk(agent: string, message?: string): Promise<WriteResult<null>> {

@@ -31,7 +31,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting";
+  version = 0; refreshes = 0; outgoingChanges = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting";
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -129,6 +129,8 @@ export class Store {
     return () => this.viewListeners.delete(listener);
   }
   refreshViews(urgent: boolean): void { for (const listener of this.viewListeners) listener(urgent); }
+  /** The core's notification record may have changed with no data change: it sent some, or the stream missed events. */
+  outgoingChanged(): void { this.outgoingChanges += 1; this.notify(); }
   talkTailed(): void { this.talkTails += 1; this.notify(); }
   reportsChanged(ids?: readonly string[]): void { if (!ids) this.reportResyncs += 1; else for (const id of ids) this.reportEvents.set(id, (this.reportEvents.get(id) ?? 0) + 1); this.notify(); }
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }

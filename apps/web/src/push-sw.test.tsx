@@ -227,13 +227,15 @@ describe("push notifications and bell notices", () => {
     expect(without.icon.number).toBe(9);
   });
 
-  test("the app icon's number is read again on a resync, and is cleared on the token screen (lina#177)", async () => {
+  test("the app icon's number is read again when the core sends and on a resync, and is cleared on the token screen (lina#177)", async () => {
     const source = new SyntheticSource(), { host, icon } = device();
     source.outgoing.now = 2;
     const view = await open(source, host);
     await waitFor(() => expect([icon.number, source.stream.at(-1)?.open]).toEqual([2, true]));
-    // Only the count changes, so no data change can stand in for the resync.
+    // Only the count changes from here on, so no data change can stand in for the event or the resync.
     await act(async () => { await view.store.refresh(); });
+    source.outgoingDispatched(3);
+    await waitFor(() => expect(icon.number).toBe(3));
     source.outgoing.now = 5;
     source.resyncStreams();
     await waitFor(() => expect(icon.number).toBe(5));
