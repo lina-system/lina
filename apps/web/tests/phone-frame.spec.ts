@@ -560,6 +560,7 @@ for (const width of [390, 768, 1024, 1440]) {
     await gap("@.node-head span", ".nodes .row", "heading-after");
     if (width === 390) await gap(".nodes .row", "@.nodes .row + .row .node-cells .sub", "heading-after");
     await open("scenarios");
+    await expect(page.locator(".scenario-catalog .empty")).toBeVisible();
     await gap(head, ".scenario-catalog .empty", phone ? "list-start" : "heading-before");
     await expect(page.locator(".scenario-catalog .empty")).toHaveCSS("height", phone ? "44px" : "176px");
     await open("talk/ag-1/me");
