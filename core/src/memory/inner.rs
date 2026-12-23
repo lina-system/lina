@@ -267,6 +267,24 @@ pub async fn list_current(
     Ok(rows.iter().map(note_of).collect())
 }
 
+/// Whether a note written from `since` on says that the person shared heavy news, whatever later notes say.
+pub async fn heavy_news_since(
+    tx: &Transaction<'_>,
+    person_id: &str,
+    since: DateTime<Utc>,
+) -> Result<bool, StoreError> {
+    let since: SystemTime = since.into();
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT FROM memory.inner_notes
+                 WHERE person_id = $1 AND heavy_news AND state <> 'withdrawn' AND written_at >= $2)",
+            &[&person_id, &since],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 fn note_of(row: &Row) -> InnerNoteRecord {
     let source = match row.get::<_, String>(4).as_str() {
         "message" => InnerSource::Message {

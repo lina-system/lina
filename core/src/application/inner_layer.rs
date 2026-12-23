@@ -12,7 +12,8 @@ use crate::talk::bond_guard::InnerStateReader;
 use crate::world::bonds::OWNER_PERSON_ID;
 use crate::world::context::{Clock, InnerUse, Live, Provider, SnapshotFuture};
 
-/// How long after the message heavy news or reluctance stays a fact of the next requests.
+/// How long heavy news stays a fact of the next requests, and the longest that reluctance does: that one goes with the
+/// next note.
 const FACT_HOURS: i64 = 12;
 
 /// The live World snapshot, with the inner layer wherever the snapshot may carry a private feeling.
@@ -37,19 +38,21 @@ impl Provider for LiveInner {
         Box::pin(async move {
             let mut snapshot = self.world.snapshot(agent).await?;
             if let Some(feeling) = snapshot.private_feeling.as_mut() {
-                let notes = self
+                let since = (self.clock)() - TimeDelta::hours(FACT_HOURS);
+                let (notes, heavy_news) = self
                     .store
                     .scoped(agent, async |tx| {
-                        inner::list_current(tx, OWNER_PERSON_ID).await
+                        let notes = inner::list_current(tx, OWNER_PERSON_ID).await?;
+                        let heavy = inner::heavy_news_since(tx, OWNER_PERSON_ID, since).await?;
+                        Ok((notes, heavy))
                     })
                     .await?;
-                let since = (self.clock)() - TimeDelta::hours(FACT_HOURS);
-                if let Some(latest) = notes.iter().find(|n| n.state != InnerState::Withdrawn)
-                    && latest.written_at >= since
-                    && let Some(bond) = feeling.bond.as_mut()
-                {
-                    bond.heavy_news = latest.heavy_news;
-                    bond.reluctant_reply = latest.reluctance;
+                if let Some(bond) = feeling.bond.as_mut() {
+                    bond.heavy_news = heavy_news;
+                    bond.reluctant_reply = notes
+                        .iter()
+                        .find(|n| n.state != InnerState::Withdrawn)
+                        .is_some_and(|latest| latest.reluctance && latest.written_at >= since);
                 }
                 if let Some(block) = inner::render_block(&notes) {
                     feeling.inner_text = Some(block.text);
