@@ -1,5 +1,5 @@
 const machines = [
-  { name: '편집실', running: 1, cap: 2, on: true, line: '연결됨', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
+  { name: '편집실', running: 1, cap: 2, on: true, line: '연결됨', room: '사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개', keeper: 0, tools: [['탐색', '정상 · 로그인됨', '로그인']] },
   {
     name: '조판실',
     running: 1,
@@ -59,13 +59,32 @@ const setCrumbs = (above, title) =>
   mobile.matches
     ? ''
     : `<nav class="set-crumbs" aria-label="설정">${icon('settings')}${btn('go:settings', '설정')}${icon('next')}${btn('go:settings/' + above, settingTitle(above))}${icon('next')}<b>${title}</b></nav>`
-const setPage = (title, body, { device, narrow, nested } = {}) =>
+const setPage = (title, body, { device, narrow, nested, end } = {}) =>
   setShell(
     `<div class="page settings${narrow ? ' is-narrow' : ''}">${nested ? setCrumbs(nested, title) : ''}${body}</div>`,
-    { title, device, nested },
+    { title, device, nested, end },
   )
 const setStats = (stats) =>
   `<dl class="set-stats">${stats.map(([name, value, unit]) => `<div><dt>${name}</dt><dd><strong>${value}</strong> ${unit}</dd></div>`).join('')}</dl>`
+
+const usageWindows = ['오늘', '이번 주', '이번 달']
+const usageUses = [
+  ['목표 작업', [100, 500, 1790]],
+  ['일반 대화', [50, 240, 840], '미집계 1건'],
+  ['하위 작업 · 검증', [30, 140, 520]],
+  ['기억 임베딩', [0, 30, 100], '실패 2건'],
+]
+let usagePeriod = 2
+const usageTotal = (period) => usageUses.reduce((sum, [, tokens]) => sum + tokens[period], 0)
+const usagePeriods = () =>
+  `<div class="set-periods" role="radiogroup" aria-label="기간">${usageWindows.map((name, i) => `<button type="button" role="radio" aria-checked="${i === usagePeriod}" data-do="period:${i}">${name}</button>`).join('')}</div>`
+const usageRows = () =>
+  usageUses
+    .filter(([, tokens]) => tokens[usagePeriod])
+    .map(([name, tokens, calls]) => {
+      const share = Math.round((tokens[usagePeriod] / usageTotal(usagePeriod)) * 100)
+      return `<div class="set-row set-use">${setLines(name, calls)}<progress max="100" value="${share}" aria-hidden="true"></progress><small>${share}%</small><b>${tokens[usagePeriod].toLocaleString('ko-KR')} 토큰</b></div>`
+    })
 
 const settingPages = {
   alerts: [
@@ -106,8 +125,12 @@ const settingPages = {
     '사용량',
     () => '오늘 180 · 이번 달 3,250',
     () =>
-      setGroup('토큰 사용량', [
-        setRow('합계', '오늘 180 · 이번 주 910 · 이번 달 3,250'),
+      (mobile.matches ? usagePeriods() : '') +
+      (mobile.matches
+        ? setGroup('토큰 사용량', [setRow('합계', usageWindows.map((name, i) => `${name} ${usageTotal(i).toLocaleString('ko-KR')}`).join(' · '))])
+        : setStats(usageWindows.map((name, i) => [name, usageTotal(i).toLocaleString('ko-KR'), '토큰']))) +
+      setGroup('항목별 사용량', usageRows()) +
+      setGroup('에이전트', [
         setRow(names[0], '오늘 120 · 이번 주 640 · 이번 달 2,100'),
         setRow(names[4], '오늘 60 · 이번 주 270 · 이번 달 1,150'),
       ]),
@@ -251,6 +274,7 @@ function settingsView(id) {
     return setPage(settingPages[id][0], settingPages[id][2](), {
       narrow: ['alerts', 'agents'].includes(id),
       nested: id === 'default-runner' ? 'advanced' : undefined,
+      end: id === 'usage' ? usagePeriods() : undefined,
     })
   const index = settingGroups
     .map(([title, keys]) =>
@@ -293,19 +317,12 @@ function nodesView(id) {
   if (id === 'join' && mobile.matches)
     return setPage(nodePages.join, joinFields() + '<button type="button" class="set-save" disabled>코드 받기</button>')
   if (id && id !== 'join') return nodePage(machines[id])
-  const rows = machines.map((m, i) =>
-    btn(
-      'go:nodes/' + i,
-      `<b>${m.name}</b><span>${m.running} / ${m.cap}</span><span>${m.on ? '켜짐' : '꺼짐'}</span><small class="${m.alert ? 'is-alert' : ''}">${m.line}</small>`,
-      'node-row',
-    ),
-  )
   const join = btn('go:nodes/join', nodePages.join, 'set-save')
-  const health = setGroup(
+  const list = setGroup(
     '노드 상태',
     machines.map(
-      (m) =>
-        `<div class="set-row">${setLead('devices')}${setLines(m.name, m.line)}${m.on && m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill(m.on ? '연결됨' : '연결 끊김', m.on ? 'done' : 'failed')}</div>`,
+      (m, i) =>
+        `<div class="set-row">${btn('go:nodes/' + i, (mobile.matches ? '' : setLead('devices')) + setLines(m.name, m.room || m.line), 'set-open')}${m.on && m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill(m.on ? '연결됨' : '연결 끊김', m.on ? 'done' : 'failed')}</div>`,
     ),
   )
   const stats = setStats([
@@ -314,7 +331,7 @@ function nodesView(id) {
     ['연결 끊긴 노드', machines.filter((m) => !m.on).length, '대'],
   ])
   return setShell(
-    `<div class="page settings">${mobile.matches ? `<div class="node-bar">${join}</div>` : ''}<div class="${mobile.matches ? '' : 'has-stats'}"><div><div class="node-table"><div class="node-row node-head" aria-hidden="true"><span>기기</span><span>작업 / 한도</span><span>배정</span><span>상태</span></div>${rows.join('')}</div>${mobile.matches ? '' : health}</div>${mobile.matches ? '' : stats}</div></div>`,
+    `<div class="page settings">${mobile.matches ? `<div class="node-bar">${join}</div>` : ''}${mobile.matches ? list : `<div class="has-stats"><div>${list}</div>${stats}</div>`}</div>`,
     {
       title: '노드',
       end: join,
@@ -335,6 +352,7 @@ function nodePage(m) {
   const flag = (title, on) => setRow(title, '', btn('flag:', on ? '켜짐' : '꺼짐'))
   const own = setGroup('작업 배정', [
     flag('새 작업 받기', m.on),
+    setRow('작업 / 한도', '', setValue(`${m.running} / ${m.cap}`)),
     setRow(`동시 작업 <strong>${m.cap}</strong>`, '', btn('flag:', '−', '', '동시 작업 줄이기') + btn('flag:', '+', '', '동시 작업 늘리기')),
     flag('저장소 작업', true),
     flag('빠른 머신', m.cap > 1),
