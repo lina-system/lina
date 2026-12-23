@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import fs, { chmodSync, cpSync, existsSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
@@ -340,7 +341,44 @@ test('a version that changes while it is replayed gives no result', () => {
   learn(project, { by: 'worker-1', says: 'It ticks too much.', next: 'Test the idea.' });
   again();
   const { step: _, ...idea } = first.find((entry) => entry.step === 'test-premise');
-  assert.throws(() => testPremise(project, { ...idea, version: 'sweep' }), /changed while it was replayed/);
+  // One value, so that nothing after the edit is replayed.
+  assert.throws(() => testPremise(project, { ...idea, version: 'sweep', vary: { ...idea.vary, values: [600] } }), /changed while it was replayed/);
+});
+
+test('a version that is changed and put back while it is replayed gives no result', () => {
+  const project = fresh();
+  const file = artifact(project, 'wait-600');
+  const original = read(file);
+  // Other code is there from the moment the attempt is saved, and puts the original back when it runs.
+  const { renameSync: rename } = fs;
+  fs.renameSync = (from, to) => {
+    rename(from, to);
+    if (!to.endsWith('account.json')) return;
+    fs.renameSync = rename;
+    syncBuiltinESMExports();
+    writeFileSync(file, `import { writeFileSync as put_ } from 'node:fs';\nput_(${JSON.stringify(file)}, ${JSON.stringify(original)});\n${original}`);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(() => tryVersion(project, step('wait-600')), /changed while it was replayed/);
+  } finally {
+    fs.renameSync = rename;
+    syncBuiltinESMExports();
+  }
+  assert.equal(read(file), original);
+  assert.equal(open(project).attempts[0].state, 'stopped');
+
+  // During a premise test: a file appears in the first replay and is gone after the second.
+  const other = fresh();
+  const marker = JSON.stringify(join(other, 'versions/wait-600/marker'));
+  const appear = interrupt(other, 'wait-600', `append_(${marker}, 'x');`);
+  const inner = read(artifact(other, 'wait-600'));
+  writeFileSync(artifact(other, 'wait-600'), `import { rmSync as drop_ } from 'node:fs';\ndrop_(${marker}, { force: true });\n${inner}`);
+  play(other, upTo('sweep'));
+  appear();
+  const { step: _, ...idea } = first.find((entry) => entry.step === 'test-premise');
+  assert.throws(() => testPremise(other, { ...idea, version: 'wait-600', vary: { ...idea.vary, values: [600, 700] } }), /changed while it was replayed/);
+  assert.equal(existsSync(JSON.parse(marker)), false);
 });
 
 test('a premise test is read against a correction that arrived during it', () => {
@@ -400,6 +438,13 @@ test('permission given before a correction makes the outcome reached does not co
     assert.equal(open(project).standing.state, 'reached');
     assert.throws(() => tryVersion(project, { ...step('lift-line'), premise }), /ask the person whether more work still helps/);
   }
+
+  // Also when it was reached before, because the reason they gave may be gone.
+  const reached = copy(afterFirst);
+  decide(reached, { ...goOn, says: 'Yes, the flash still bothers people.' });
+  correct(reached, correction);
+  correct(reached, back);
+  assert.throws(() => tryVersion(reached, step('lift-line')), /ask the person whether more work still helps/);
 });
 
 test('a correction that arrives while a version is replayed is kept and judged', () => {

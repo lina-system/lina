@@ -129,7 +129,8 @@ export function tryVersion(project, input) {
     ready(record, premise);
     const { state, plateaus, best, rows } = standing(record);
     const { versions, decisions } = record.experiment;
-    check(state !== 'reached' || decisions.some(({ continues, knew, after }) => continues && knew && after > (best.attempt ?? -1)),
+    check(state !== 'reached' || decisions.some(({ continues, corrections, after }) =>
+      continues && corrections === record.corrections.length && after > (best.attempt ?? -1)),
       'the outcome is reached: ask the person whether more work still helps them before polishing');
     check(!plateaus.includes(premise), `"${premise}" has stopped improving the task: test the premise or change the approach`);
     const link = linkTo(project, path);
@@ -144,7 +145,7 @@ export function tryVersion(project, input) {
     const dir = join(project, path);
     const evidence = capture(dir, action);
     const { revision } = attempts.at(-1);
-    check(revisionOf(dir) === revision, CHANGED);
+    check(evidence.revision === revision && revisionOf(dir) === revision, CHANGED);
     return (record) => ({ evidence, report: judge(record, { candidate: evidence, revision }) });
   });
 }
@@ -166,7 +167,7 @@ export function testPremise(project, input) {
     const dir = join(project, tried.path);
     const replays = vary.values.map((value) =>
       ({ value, ...capture(dir, { ...action, start: { ...action.start, [vary.start]: value } }) }));
-    check(stateOf(project, tried) === 'current', CHANGED);
+    check(replays.every(({ revision }) => revision === tried.revision) && stateOf(project, tried) === 'current', CHANGED);
     return (record) => {
       // Only the inputs differ, so the replay is read against the same expected rows.
       const cases = replays.map(({ value, steps, error, revision }) =>
@@ -186,7 +187,7 @@ export const learn = (project, { next, ...input }) => updateAccount(project, (re
 
 export const decide = (project, { chooses, rejects, drops, continues, ...input }) => updateAccount(project, (record) => {
   const { attempts } = record;
-  const { rows, best, state } = standing(record);
+  const { rows, best } = standing(record);
   const row = (id) => rows.find(({ version }) => version === id);
   const said = author(record, input, continues ? 'person' : undefined);
   check([chooses, rejects, drops, continues].filter(Boolean).length === 1, 'a decision chooses, rejects, drops or continues one thing');
@@ -196,7 +197,7 @@ export const decide = (project, { chooses, rejects, drops, continues, ...input }
     `"${chooses}" does worse on the recurring task than "${best.version}"; only a person can choose it`);
   // An attempt that is still running has shown nothing yet, so nobody could have decided about it.
   const after = attempts.length - (attempts.at(-1)?.state === 'started' ? 1 : 0);
-  record.experiment.decisions.push({ ...said, chooses, rejects, drops, continues, knew: continues && state === 'reached', after });
+  record.experiment.decisions.push({ ...said, chooses, rejects, drops, continues, corrections: record.corrections.length, after });
 });
 
 export const correct = (project, later) => updateAccount(project, (record) => {

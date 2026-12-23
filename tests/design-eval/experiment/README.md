@@ -60,7 +60,7 @@ An entry in `attempts` adds the plan, the `inputs` hash, the `reference` version
 - A new attempt stops one that is still running. A version that changes during its replay stops its own attempt.
 - A stopped attempt uses budget and is never a result. Ending the work never makes it reached.
 - After the outcome is reached, another try needs a person to say that more work still helps. Words from before it
-  was reached do not count.
+  was reached, or from before the latest correction, do not count.
 - A summary is only compared with the account and reported as `stale`. Nothing is read from it.
 
 ## Limits
@@ -73,5 +73,5 @@ An entry in `attempts` adds the plan, the `inputs` hash, the `reference` version
 - Only one process at a time writes an account. A command that meets another one writing is refused, and has to be run
   again. If that happens at the end of a replay, the attempt stays stopped. If it happens after `tell` got its reply, the
   message stays `unknown`. A correction that arrives while a version is replayed is kept, and the replay is judged against it.
-- A version runs as ordinary code with your permissions, and its revision covers only its own folder. One that writes into
-  that folder changes itself, so it never gets a result.
+- A version runs as ordinary code with your permissions, and its revision covers only its own folder. If a
+  replay leaves that folder different, its attempt is stopped, also when the version itself wrote there.
