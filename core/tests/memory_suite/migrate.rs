@@ -309,13 +309,13 @@ async fn the_assigned_and_prepared_migration_keeps_an_open_to_do_and_reads_it_as
     batch! { c, &format!("INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
         INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
         VALUES ('{OPEN_TODO}', 'alpha', 'Review the draft', 'It waits on it.', 'agent', now())") };
-    let row = "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' FROM goals.todos w";
+    let row =
+        "SELECT to_jsonb(w) - 'assigned_agent' - 'prepared' - 'owner_device' FROM goals.todos w";
     let before: Value = q1! { c, row };
     old.migrate("lina");
     let after: Value = q1! { c, row };
     eq! { after, before, "the row is as it was" };
-    let bare: bool =
-        q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL FROM goals.todos" };
+    let bare: bool = q1! { c, "SELECT assigned_agent IS NULL AND prepared IS NULL AND NOT owner_device FROM goals.todos" };
     ok! { bare };
     let migrated = Store::connect(&old.app_dsn("lina"), 1).await.unwrap();
 
