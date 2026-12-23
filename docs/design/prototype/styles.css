@@ -879,6 +879,15 @@ button:is(.set-row, .node-row):hover {
   stroke: #000;
   shape-rendering: crispEdges;
 }
+.pair-code {
+  text-align: center;
+}
+.pair-code b {
+  color: var(--label);
+  font-size: var(--t-title);
+  letter-spacing: 0.08em;
+  user-select: all;
+}
 .set-save.is-danger {
   background: var(--error-text);
   color: var(--bg);

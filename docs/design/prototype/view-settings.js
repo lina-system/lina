@@ -267,7 +267,7 @@ const pairMark =
   '<svg class="pair-qr" role="img" aria-label="기기 연결 QR" viewBox="0 0 37 37"><path d="M4 4.5h7m1 0h1m2 0h2m2 0h2m2 0h2m1 0h7M4 5.5h1m5 0h1m1 0h1m3 0h2m2 0h2m4 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m2 0h2m1 0h2m5 0h1m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h2m1 0h1m2 0h2m1 0h1m4 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m3 0h1m3 0h1m1 0h4m2 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m2 0h1m4 0h1m1 0h1m2 0h2m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h2m1 0h1m4 0h2m1 0h1M4 12.5h1m1 0h2m1 0h3m4 0h3m1 0h2m4 0h1m2 0h1m1 0h2M6 13.5h3m2 0h1m1 0h5m1 0h5m1 0h2m1 0h1m3 0h1M4 14.5h4m2 0h3m2 0h2m1 0h1m1 0h1m1 0h1m2 0h2m3 0h2M8 15.5h2m1 0h1m2 0h1m2 0h1m1 0h2m1 0h3m7 0h1M6 16.5h2m1 0h2m4 0h1m2 0h2m1 0h2m6 0h2M4 17.5h1m2 0h1m7 0h1m1 0h2m1 0h2m1 0h1m2 0h1m3 0h3M4 18.5h5m1 0h7m3 0h2m1 0h1m1 0h2m1 0h1m1 0h3M4 19.5h2m6 0h2m1 0h2m7 0h1m2 0h1m3 0h1M5 20.5h1m1 0h1m1 0h4m1 0h1m1 0h1m5 0h4m1 0h3m1 0h1M5 21.5h3m1 0h1m5 0h2m5 0h1m1 0h2m1 0h1m1 0h3M4 22.5h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h2m1 0h2m1 0h1m2 0h4m1 0h1M6 23.5h1m1 0h1m6 0h2m4 0h1m2 0h1m2 0h2m1 0h1M5 24.5h3m1 0h2m2 0h3m1 0h1m2 0h11M12 25.5h1m1 0h2m1 0h1m1 0h2m1 0h3m3 0h5M4 26.5h7m1 0h2m1 0h1m1 0h1m2 0h2m1 0h2m1 0h1m1 0h2m1 0h1M4 27.5h1m5 0h1m1 0h1m1 0h1m1 0h1m5 0h1m1 0h1m3 0h2m1 0h2M4 28.5h1m1 0h3m1 0h1m2 0h4m1 0h1m1 0h2m2 0h5m1 0h3M4 29.5h1m1 0h3m1 0h1m1 0h2m1 0h2m1 0h2m3 0h3m1 0h3m2 0h1M4 30.5h1m1 0h3m1 0h1m1 0h1m2 0h1m2 0h1m1 0h1m3 0h1m2 0h1m2 0h1m1 0h1M4 31.5h1m5 0h1m3 0h1m1 0h3m5 0h2m2 0h2m1 0h1M4 32.5h7m1 0h3m2 0h1m2 0h1m1 0h4m2 0h1m2 0h1"/></svg>'
 const pairSteps = {
   pair: () => ['<div class="set-form"><label>기기 이름<input placeholder="예: 거실 태블릿"></label></div>', '<button type="button" class="set-save" disabled>QR 만들기</button>'],
-  'pair-qr': () => [`${pairMark}<p>거실 태블릿 · 10분 동안 유효</p>`, btn('flag:', '링크 복사', 'set-save')],
+  'pair-qr': () => [`${pairMark}<p class="pair-code">연결 코드 <b>ABCDEFGHJK</b></p><p>거실 태블릿 · 10분 동안 유효</p>`, btn('flag:', '링크 복사', 'set-save')],
   'pair-late': () => ['<p>거실 태블릿 · QR 유효 시간 지남</p>', btn('go:settings/pair-qr', '새 QR 만들기', 'set-save')],
   'pair-done': () => ['<p>거실 태블릿 · 연결됨</p>', btn('go:settings/devices', '연결 해제', 'set-save is-danger')],
 }
@@ -279,10 +279,14 @@ function pairView(id) {
     over: `<div class="set-scrim"></div><div class="set-dialog" role="dialog" aria-modal="true" aria-label="기기 추가"><div class="set-dialog-head"><h2>기기 추가</h2>${btn('go:settings/devices', icon('close'), 'square', '닫기')}</div>${sheet}<div class="set-dialog-actions">${btn('go:settings/devices', ['pair', 'pair-late'].includes(id) ? '취소' : '닫기', 'set-plain')}${action}</div></div>`,
   })
 }
-// What the new device shows, before it has the app: the three checks up to the first that failed, or the choice to
-// replace the sign-in it already has.
+// What the new device shows, before it has the app: the field for a token or a typed code, the three checks up to the
+// first that failed, or the choice to replace the sign-in it already has. A token may be any text its owner chose, so
+// the person says which of the two they type.
 const enterChecks = ['주소 연결', 'LINA 응답', '코드 확인']
+const enterFields = { token: ['앱 토큰', '연결 코드 입력', 'type'], type: ['연결 코드', '앱 토큰 입력', 'token'] }
 const enterPages = {
+  token: '앱 토큰',
+  type: '연결 코드',
   address: '이 주소에 연결하지 못함',
   core: 'LINA가 응답하지 않음',
   code: '쓸 수 없는 코드 · 새 QR 필요',
@@ -293,6 +297,10 @@ function enterView(id) {
   // The first screen after the sign-in, on a device that may not write.
   if (id === 'limits')
     return `${screen(parse('home'))}<div class="device-limits" role="status"><span>${enterPages.limits}</span>${btn('go:home', '확인')}</div>`
+  if (Object.hasOwn(enterFields, id)) {
+    const [title, other, to] = enterFields[id]
+    return `<section class="workspace"><main><div class="pair-enter"><h1>${title}</h1><input ${id === 'token' ? 'type="password" ' : ''}placeholder="${title}" aria-label="${title}"><div class="pair-acts">${btn('go:home', '들어가기', 'set-save')}${btn('go:pair/' + to, other, 'set-plain')}</div></div></main></section>`
+  }
   const failed = ['address', 'core', 'code'].indexOf(id)
   const checks = enterChecks.map((name, i) => {
     const [state, word] = i < failed ? ['done', '확인됨'] : i === failed ? ['failed', '실패'] : ['neutral', '확인 안 함']
@@ -301,7 +309,7 @@ function enterView(id) {
   const [title, body, acts] =
     id === 'replace'
       ? ['이미 연결된 기기', '', btn('go:pair/code', '연결 바꾸기', 'set-save') + btn('go:home', '취소', 'set-plain')]
-      : ['기기 연결', `<ul>${checks.join('')}</ul>`, (id === 'code' ? '' : btn('flag:', '다시 시도', 'set-save')) + btn('go:home', '앱 토큰 입력', 'set-plain')]
+      : ['기기 연결', `<ul>${checks.join('')}</ul>`, (id === 'code' ? '' : btn('flag:', '다시 시도', 'set-save')) + btn('go:pair/token', '앱 토큰 입력', 'set-plain')]
   return `<section class="workspace"><main><div class="pair-enter"><h1>${title}</h1>${body}<p ${failed < 0 ? '' : 'class="is-alert" role="alert"'}>${enterPages[id]}</p><div class="pair-acts">${acts}</div></div></main></section>`
 }
 function settingsView(id) {
