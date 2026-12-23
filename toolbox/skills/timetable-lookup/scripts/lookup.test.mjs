@@ -1,0 +1,276 @@
+import { after, beforeEach, test } from 'node:test';
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { main as check } from './check.mjs';
+import { main as lookup, reviewedSource } from './lookup.mjs';
+import { HEADER, HOST, SHEET, fraction, sourceOf, workbook } from './workbook.test-helper.mjs';
+
+const scripts = dirname(fileURLToPath(import.meta.url));
+const PLAN = workbook({ 가상선: SHEET });
+
+// The controlled receiver. It stands for every host, notes each request it is sent, and answers as `reply` says. It
+// keeps no connection open, so a request always shows as a new connection below.
+let received = [];
+let reply;
+const receiver = createServer((req, res) => {
+  const body = [];
+  req.on('data', (chunk) => body.push(chunk));
+  req.on('end', () => {
+    received.push({ host: req.headers['x-test-host'], method: req.method, path: req.url, headers: req.headers, body: Buffer.concat(body).toString() });
+    res.setHeader('connection', 'close');
+    reply(res);
+  });
+});
+receiver.listen(0, '127.0.0.1');
+await once(receiver, 'listening');
+const { port } = receiver.address();
+const toReceiver = (address, options) => {
+  const { host, pathname, search } = new URL(address);
+  return fetch(`http://127.0.0.1:${port}${pathname}${search}`, { ...options, headers: { ...options.headers, 'x-test-host': host } });
+};
+
+// Every connection this process opens, whatever opens it.
+const connected = [];
+const connect = Socket.prototype.connect;
+Socket.prototype.connect = function (...args) {
+  const target = Array.isArray(args[0]) ? args[0][0] : args[0];
+  connected.push(Number(target?.port));
+  return connect.apply(this, args);
+};
+
+const temps = [];
+after(() => {
+  Socket.prototype.connect = connect;
+  receiver.closeAllConnections();
+  receiver.close();
+  for (const dir of temps) rmSync(dir, { recursive: true, force: true });
+});
+beforeEach(() => {
+  received = [];
+  connected.length = 0;
+  reply = (res) => res.end(PLAN);
+});
+
+function tempDir() {
+  const dir = mkdtempSync(join(tmpdir(), 'timetable-lookup-'));
+  temps.push(dir);
+  return dir;
+}
+
+const ASKED = { from: '서울', to: '부산', date: '2027-03-01', after: '08:00', before: '09:00' };
+async function run(asked = {}, { bytes = PLAN, source = sourceOf(bytes), ...more } = {}) {
+  if (bytes !== PLAN) reply = (res) => res.end(bytes);
+  const cwd = tempDir();
+  const argv = Object.entries({ ...ASKED, ...asked }).flatMap(([key, value]) => [`--${key}`, value]);
+  const { code, out } = await lookup(argv, { cwd, source, fetch: toReceiver, ...more });
+  return { code, out, cwd, source };
+}
+const numbers = ({ out }) => out.trains?.map((train) => train.train_no);
+/** The sheet with one cell of the 08:10 train changed. */
+const withCell = (column, value) =>
+  workbook({ 가상선: SHEET.map((row, r) => (r === 2 ? row.map((cell, c) => (c === column ? value : cell)) : row)) });
+
+test('08:00 to 09:00 returns only the 08:10 train, with its source and period', async () => {
+  const { code, out } = await run();
+  assert.equal(code, 0);
+  assert.equal(out.result, 'matched');
+  assert.deepEqual(out.trains, [
+    { train_no: '901', type: 'KTX', depart: '08:10', arrive: '10:48', arrives_next_day: false, days: '매일' },
+  ]);
+  const { workbook: file } = sourceOf(PLAN);
+  assert.deepEqual(out.source, { operator: '가상철도', page: `https://${HOST}/timetables`, ...file });
+  assert.deepEqual(out.not_checked, ['live_service', 'delays', 'seats', 'fares', 'public_holidays']);
+});
+
+test('both ends of the window count', async () => {
+  assert.deepEqual(numbers(await run({ after: '08:10', before: '10:20' })), ['901', '903']);
+  assert.deepEqual(numbers(await run({ after: '08:11', before: '10:19' })), []);
+});
+
+test('the departure station must come before the arrival station on the route', async () => {
+  assert.deepEqual(numbers(await run({ from: '부산역', to: '서울역' })), ['902']);
+  const oneWay = workbook({ 가상선: SHEET.map((row) => row.slice(0, HEADER.length)) });
+  const { code, out } = await run({ from: '부산', to: '서울' }, { bytes: oneWay });
+  assert.deepEqual([code, out.result, out.direct_route], [0, 'no_match', false]);
+});
+
+test('a train that skips a station is not offered from it', async () => {
+  assert.deepEqual(numbers(await run({ to: '대전', before: '11:00' })), ['901']);
+});
+
+test('a train runs only on the days its note names', async () => {
+  const cases = [
+    ['월~금', ['2027-03-03', '2027-03-05'], ['2027-03-06', '2027-03-07']],
+    ['평일', ['2027-03-05'], ['2027-03-06']],
+    ['주말', ['2027-03-06', '2027-03-07'], ['2027-03-05']],
+    ['금토일', ['2027-03-05', '2027-03-07'], ['2027-03-01', '2027-03-04']],
+    ['토~월', ['2027-03-01', '2027-03-07'], ['2027-03-02', '2027-03-05']],
+    ['월, 수', ['2027-03-01', '2027-03-03'], ['2027-03-02']],
+  ];
+  for (const [note, runs, rests] of cases) {
+    const bytes = withCell(5, note);
+    for (const date of runs) assert.deepEqual(numbers(await run({ date }, { bytes })), ['901'], `${note} ${date}`);
+    for (const date of rests) assert.equal((await run({ date }, { bytes })).out.result, 'no_match', `${note} ${date}`);
+  }
+});
+
+test('the first and last day of the period are covered, and the days around them are not', async () => {
+  for (const date of ['2027-03-01', '2027-03-07']) assert.equal((await run({ date })).out.result, 'matched', date);
+  received = [];
+  for (const date of ['2027-02-28', '2027-03-08']) {
+    const { code, out } = await run({ date });
+    assert.deepEqual([code, out.result, out.trains], [0, 'outside_coverage', undefined], date);
+    assert.equal(out.source.effective_to, '2027-03-07');
+  }
+  assert.deepEqual(received, []);
+});
+
+test('an empty window, a station the timetable lacks and an unreadable file are three results', async () => {
+  assert.equal((await run({ after: '11:00', before: '12:00' })).out.result, 'no_match');
+  const absent = await run({ to: '강릉' });
+  assert.deepEqual([absent.out.result, absent.out.stations], ['station_not_found', ['강릉']]);
+  const broken = await run({}, { bytes: Buffer.from('<html>maintenance</html>') });
+  assert.deepEqual([broken.code, broken.out.result, broken.out.reason], [1, 'unreadable', 'not_a_workbook']);
+});
+
+test('changed or corrupted columns are never read as no trains', async () => {
+  const headed = (header) => workbook({ 가상선: [header, SHEET[2]] });
+  const cases = [
+    ['columns_changed', headed(['번호', ...HEADER.slice(1)])],
+    ['columns_changed', headed([...HEADER.slice(0, 5), '운행일'])],
+    ['columns_changed', headed(['열차번호', '편성', '서울', '서울', '부산', '비고'])],
+    ['columns_changed', workbook({ 가상선: SHEET, 다른선: [['번호', '서울', '부산']] })],
+    ['time_unknown', withCell(2, '여덟시')],
+    ['time_unknown', withCell(2, 0)],
+    ['time_unknown', withCell(4, fraction('08:05'))],
+    ['train_unknown', withCell(0, 'KTX')],
+    ['days_unknown', withCell(5, '임시')],
+    ['days_unknown', withCell(5, undefined)],
+  ];
+  for (const [reason, bytes] of cases) {
+    const { code, out } = await run({}, { bytes });
+    assert.deepEqual([code, out.result, out.reason, out.trains], [1, 'unreadable', reason, undefined]);
+  }
+});
+
+test('a file other than the reviewed one is not read', async () => {
+  const { out } = await run({}, { bytes: withCell(2, fraction('08:20')), source: sourceOf(PLAN) });
+  assert.deepEqual([out.result, out.reason], ['unreadable', 'not_the_reviewed_file']);
+});
+
+test('a train that arrives after midnight says so', async () => {
+  const late = workbook({ 가상선: [HEADER, ['905', 'KTX', '22:30', '23:40', '01:05', '매일']] });
+  const { out } = await run({ after: '22:00', before: '23:59' }, { bytes: late });
+  assert.deepEqual([out.trains[0].arrive, out.trains[0].arrives_next_day], ['01:05', true]);
+});
+
+test('a request that cannot be searched is refused before any connection', async () => {
+  for (const asked of [{ to: '서울역' }, { date: '2027-02-30' }, { after: '8시' }, { after: '10:00', before: '09:00' }]) {
+    const { code, out } = await run(asked);
+    assert.deepEqual([code, out.result, out.problems.length], [2, 'invalid_request', 1]);
+  }
+  assert.deepEqual(connected, []);
+});
+
+test('a lookup makes one GET of the workbook, and nothing in it tells what was searched', async () => {
+  await run();
+  assert.deepEqual(received.map(({ host, method, path, body }) => ({ host, method, path, body })), [
+    { host: HOST, method: 'GET', path: '/files/plan.xlsx', body: '' },
+  ]);
+  const { headers } = received[0];
+  for (const name of ['cookie', 'authorization', 'referer']) assert.equal(headers[name], undefined);
+  const sent = decodeURIComponent(JSON.stringify(received));
+  for (const value of Object.values(ASKED)) assert.ok(!sent.includes(value), value);
+  assert.ok(connected.length > 0 && connected.every((to) => to === port), `${connected}`);
+});
+
+test('login, waitlist, hold, booking, payment, cancellation and repeat requests stay at zero for every result', async () => {
+  const failing = (res) => res.writeHead(503).end();
+  await run();
+  await run({ after: '11:00', before: '12:00' });
+  await run({}, { bytes: Buffer.from('broken') });
+  reply = failing;
+  const { code, out } = await run();
+  assert.deepEqual([code, out.result, out.detail], [1, 'unreachable', 'HTTP 503']);
+  assert.equal(received.length, 4, 'one request for each lookup');
+  assert.deepEqual([...new Set(received.map((r) => `${r.method} ${r.path}`))], ['GET /files/plan.xlsx']);
+});
+
+test('a receiver that never answers is a timeout, asked once', async () => {
+  reply = () => {};
+  const { code, out } = await run({}, { limitMs: 200 });
+  assert.deepEqual([code, out.result], [1, 'timeout']);
+  assert.equal(received.length, 1);
+});
+
+test('nothing is sent without a confirmed permission or after it is revoked', async () => {
+  for (const status of ['unconfirmed', 'revoked']) {
+    const permission = { status, code: `permission_${status}`, reason: 'The operator has not agreed.' };
+    const { code, out } = await run({}, { source: sourceOf(PLAN, { permission }) });
+    assert.deepEqual([code, out.result, out.code, out.reason], [1, 'unavailable', permission.code, permission.reason]);
+  }
+  assert.deepEqual(connected, []);
+});
+
+test('nothing is sent to a host the source does not declare, nor to one a redirect names', async () => {
+  const { workbook: file } = sourceOf(PLAN);
+  for (const url of ['https://elsewhere.example/plan.xlsx', `http://${HOST}/plan.xlsx`, `https://${HOST}/plan.xlsx?from=1`]) {
+    const { out } = await run({}, { source: sourceOf(PLAN, { workbook: { ...file, url } }) });
+    assert.deepEqual([out.result, out.code], ['unavailable', 'undeclared_destination'], url);
+  }
+  assert.deepEqual(connected, []);
+  reply = (res) => res.writeHead(302, { location: `http://127.0.0.1:${port}/elsewhere` }).end();
+  assert.deepEqual((await run()).out.detail, 'HTTP 302');
+  assert.deepEqual(received.map((r) => r.path), ['/files/plan.xlsx']);
+});
+
+test('a source without both ends of its period is not used', async () => {
+  const { workbook: file } = sourceOf(PLAN);
+  const { out } = await run({}, { source: sourceOf(PLAN, { workbook: { ...file, effective_to: null } }) });
+  assert.deepEqual([out.result, out.code], ['unavailable', 'workbook_unreviewed']);
+  assert.deepEqual(connected, []);
+});
+
+test('the shipped lookup is unavailable and gives the reason in its source record', async () => {
+  const cwd = tempDir();
+  const argv = Object.entries(ASKED).flatMap(([key, value]) => [`--${key}`, value]);
+  const { code, stdout } = await promisify(execFile)(process.execPath, [join(scripts, 'lookup.mjs'), ...argv], { cwd }).catch((error) => error);
+  const { permission } = reviewedSource();
+  const out = JSON.parse(stdout);
+  assert.deepEqual([code, out.result, out.code, out.reason], [1, 'unavailable', permission.code, permission.reason]);
+  assert.deepEqual(JSON.parse(readFileSync(join(cwd, 'timetable.json'), 'utf8')), out);
+  assert.ok(!existsSync(join(cwd, 'timetable.xlsx')));
+});
+
+test('the check passes each answer and finds a changed or missing one', async () => {
+  for (const asked of [{}, { after: '11:00', before: '12:00' }, { date: '2027-03-08' }, { to: '강릉' }]) {
+    const { cwd, source, out } = await run(asked);
+    assert.deepEqual(check([], { cwd, source }), { code: 0, out: { result: 'passed', answer: out.result, trains: out.trains?.length ?? 0 } });
+  }
+  const { cwd, source, out } = await run();
+  const file = join(cwd, 'timetable.json');
+  writeFileSync(file, JSON.stringify({ ...out, trains: [{ ...out.trains[0], depart: '08:40' }] }));
+  assert.equal(check([], { cwd, source }).out.result, 'failed');
+  writeFileSync(file, JSON.stringify(out));
+  rmSync(join(cwd, 'timetable.xlsx'));
+  assert.equal(check([], { cwd, source }).out.result, 'invalid');
+  assert.equal(check([], { cwd: tempDir(), source }).out.result, 'invalid');
+});
+
+test('the check never passes a lookup that gave no answer', async () => {
+  reply = () => {};
+  const late = await run({}, { limitMs: 200 });
+  assert.equal(check([], late).out.result, 'invalid');
+  const broken = await run({}, { bytes: Buffer.from('broken') });
+  assert.deepEqual(check([], broken), { code: 1, out: { result: 'failed', reasons: ['no answer: unreadable, not_a_workbook'] } });
+  const closed = await run({}, { source: reviewedSource() });
+  assert.deepEqual(check([], closed).out.reasons, ['no answer: unavailable, permission_unconfirmed']);
+});

@@ -100,6 +100,7 @@
   {"skill": "tdd", "positive": "Use TDD to fix this bug: write the failing regression test first against a local test target.", "negative": "Summarize this chapter."},
   {"skill": "teach", "positive": "Teach me this subsystem plainly by running how and why together so I really understand it.", "negative": "Compare two dates."},
   {"skill": "technical-writing", "positive": "Review this RFC and readme against technical-writing standards: Diataxis, Google style, STE, Global English.", "negative": "Pick a lunch spot."},
+  {"skill": "timetable-lookup", "positive": "Find planned KTX trains from the published timetable workbook between two stations on a date.", "negative": "Rename this variable."},
   {"skill": "transcribe", "positive": "Transcribe these audio recordings into text in one batch run on a node GPU.", "negative": "Check file permissions."},
   {"skill": "typescript-best-practices", "positive": "Apply typescript-best-practices when editing this .ts and .tsx API client file.", "negative": "Read the first five lines of notes.txt."},
   {"skill": "unslop", "positive": "Unslop this prose draft and cut every AI tell from the writing.", "negative": "List running processes."},

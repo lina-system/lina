@@ -6,6 +6,8 @@ mod operations;
 mod refs;
 #[path = "kits/research.rs"]
 mod research;
+#[path = "kits/timetable.rs"]
+mod timetable;
 
 use std::fs;
 use std::path::{Path, PathBuf};

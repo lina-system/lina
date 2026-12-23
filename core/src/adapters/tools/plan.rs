@@ -135,6 +135,7 @@ enum AddKind {
     Code,
     Research,
     Operations,
+    Timetable,
     Other,
 }
 
@@ -1091,6 +1092,7 @@ fn tasks_with_agent(
         let kit = match task.kind {
             AddKind::Research => Some("research"),
             AddKind::Operations => Some("operations"),
+            AddKind::Timetable => Some("timetable"),
             _ => None,
         };
         if let Some(kit) = kit {
@@ -1357,6 +1359,21 @@ mod tests {
             assert_eq!(planned, Ok(vec![entry.to_owned()]));
         }
         assert!(!offered.contains_key("recall"), "{offered:?}");
+    }
+
+    #[test]
+    fn an_unavailable_kind_is_refused_with_the_reason_its_kit_gives() {
+        let home = home_with(&[]);
+        let refused = planned(
+            &home,
+            json!({"kind": "timetable", "repo": null, "proof": [{"kind": "file", "what": "the trains"}]}),
+        );
+        std::fs::remove_dir_all(&home).unwrap();
+        let why = refused.err().expect("the timetable kit is unavailable");
+        assert!(
+            why.contains("the timetable kit is unavailable: permission_unconfirmed: "),
+            "{why}"
+        );
     }
 
     #[test]

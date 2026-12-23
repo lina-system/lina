@@ -503,6 +503,10 @@ pub fn bundled() -> &'static [Manifest] {
                 include_str!("../../../../toolbox/kits/research/manifest.yaml"),
             ),
             (
+                "timetable",
+                include_str!("../../../../toolbox/kits/timetable/manifest.yaml"),
+            ),
+            (
                 "transcribe",
                 include_str!("../../../../toolbox/kits/transcribe/manifest.yaml"),
             ),

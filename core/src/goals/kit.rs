@@ -6,6 +6,7 @@ pub mod operations;
 pub(crate) mod rerun;
 pub mod research;
 pub mod steps;
+pub mod timetable;
 
 use std::sync::LazyLock;
 
