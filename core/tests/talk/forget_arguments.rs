@@ -120,7 +120,7 @@ async fn forgetting_a_message_empties_the_call_in_a_running_goal() {
 }
 
 /// `agent` forgets while an engine of beta's, in the chat or in a goal, holds the call and waits on its next tool.
-async fn forget_while_running(holder: &str, agent: &str, forget: &str, words: &str) {
+async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, words: &str) {
     const KEPT: &str = "Rowan keeps coral whistles in the shed.";
     let kind = |r: &Request| match tool_names(&r.body).contains(&"plan") {
         true => "goal",
