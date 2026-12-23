@@ -29,6 +29,6 @@ Change a running service and prove it came back, with the health before and afte
 - Stopping or restarting a service asks no one. Wait for the work it is running to finish, then record it in `change.md`.
 - Ask first, through the task, before spending outside the approved budget, before sending anything to other people or to a public channel, and before deleting what a backup cannot bring back.
 - Change only the services the task or the owner's config names, on their machines. The kit declares no outbound host, secret or paid tool.
-- On Linux your shell reads only system folders, your own folder and the path you were allowed to write. When a step needs another file of the service, change nothing and name its folder in what you need.
+- On Linux your shell reads only system folders, your work and temp folders and the path you were allowed to write. When a step needs another file of the service, change nothing and name its folder in what you need.
 - Your shell opens no TCP connection to this machine or its private network. Check a service there on its Unix socket or with a local status command. A service with neither cannot be proven from here: change nothing and say so.
 - A health check reports what the service answered. Never mark a check healthy that did not run.
