@@ -43,10 +43,10 @@ export const DialogHead = ({ title, disabled, onClose }: { title: string; disabl
   <div class="settings-dialog-head"><h2>{title}</h2><button type="button" class="tool" aria-label={W.close} title={W.close} disabled={disabled} onClick={onClose}><CloseIcon /></button></div>
 );
 
-type NoticeProps = { tone: "warning" | "error" | "plain"; title: string; detail?: string; to?: string; action?: string; onAction?: () => void; locked?: boolean; onDismiss?: () => void; testid?: string };
-export function Notice({ tone, title, detail, to, action, onAction, locked = false, onDismiss, testid }: NoticeProps) {
+type NoticeProps = { tone: "warning" | "error" | "plain"; title: string; detail?: string; to?: string; action?: string; onAction?: () => void; locked?: boolean; announced?: boolean; onDismiss?: () => void; testid?: string };
+export function Notice({ tone, title, detail, to, action, onAction, locked = false, announced = false, onDismiss, testid }: NoticeProps) {
   return (
-    <div class={`settings-notice is-${tone}`} role={onAction && tone === "error" ? "alert" : undefined} data-testid={testid}>
+    <div class={`settings-notice is-${tone}`} role={announced ? "alert" : undefined} data-testid={testid}>
       {locked ? <LockIcon /> : tone === "error" ? <ErrorIcon /> : <AlertIcon />}
       <span class="lines"><strong class="title">{title}</strong>{detail ? <span class="sub">{detail}</span> : null}</span>
       {to && action ? <Link href={to} class="settings-plain">{action}</Link> : null}
