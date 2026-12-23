@@ -199,14 +199,31 @@ async fn accept(response: Response) -> Result<Response, ApiError> {
     if status.is_success() {
         return Ok(response);
     }
-    if status == StatusCode::UNAUTHORIZED {
-        return Err(ApiError::Unauthorized);
-    }
     // A proxy in front of the core answers with a page of its own, which names no reason.
     let Body { error } = response.json().await.unwrap_or_default();
+    // Only the core's own refusal is about the pairing. It ends the session and deletes the cache.
+    if status == StatusCode::UNAUTHORIZED && !error.code.is_empty() {
+        return Err(ApiError::Unauthorized);
+    }
     Err(ApiError::Refused {
         status: status.as_u16(),
         code: error.code,
         message: error.message,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_printed_request_does_not_show_the_token() {
+        let server = ServerUrl::parse("https://lina.example").unwrap();
+        let api = Api::new(server, ClientName::Desktop, Token::new("s3cret").unwrap()).unwrap();
+        let printed = format!("{:?}", api.get(&["agents"]));
+        assert!(
+            printed.contains(TOKEN_HEADER) && !printed.contains("s3cret"),
+            "{printed}"
+        );
+    }
 }

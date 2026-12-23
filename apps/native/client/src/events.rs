@@ -91,3 +91,27 @@ async fn upgrade(api: &Api, ticket: &str, since: Option<&Cursor>) -> Result<WebS
     let connection = response.upgrade().await.map_err(ApiError::unreachable)?;
     Ok(WebSocketStream::from_raw_socket(connection, Role::Client, None).await)
 }
+
+#[cfg(test)]
+mod tests {
+    use tokio::net::TcpListener;
+
+    use super::*;
+    use crate::{ClientName, ServerUrl, Token};
+
+    #[tokio::test]
+    async fn a_socket_that_cannot_be_opened_does_not_tell_its_ticket() {
+        // A port that was free a moment ago has no core on it.
+        let port = TcpListener::bind("127.0.0.1:0")
+            .await
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let server = ServerUrl::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        let api = Api::new(server, ClientName::Desktop, Token::new("t").unwrap()).unwrap();
+        let error = upgrade(&api, "s3cret", None).await.err().unwrap();
+        assert!(matches!(error, ApiError::Unreachable(_)));
+        assert!(!format!("{error:?}").contains("s3cret"), "{error:?}");
+    }
+}

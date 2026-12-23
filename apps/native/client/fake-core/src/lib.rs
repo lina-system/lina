@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, Query, Request, State};
-use axum::http::{HeaderMap, StatusCode, header};
+use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -71,6 +71,7 @@ struct Signal {
 struct Core {
     records: Mutex<Records>,
     signal: watch::Sender<Signal>,
+    reads_held: watch::Sender<bool>,
     opened: mpsc::UnboundedSender<Option<String>>,
 }
 
@@ -93,6 +94,7 @@ impl FakeCore {
         let core = Arc::new(Core {
             records: Mutex::default(),
             signal: watch::Sender::default(),
+            reads_held: watch::Sender::default(),
             opened: sender,
         });
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0))).await.unwrap();
@@ -152,6 +154,11 @@ impl FakeCore {
     /// While set, a message is taken but its sender is not told.
     pub fn lose_answers(&self, lose: bool) {
         self.core.records().lose_answers = lose;
+    }
+
+    /// While set, no read is answered. The events socket goes on.
+    pub fn hold_reads(&self, hold: bool) {
+        self.core.reads_held.send_replace(hold);
     }
 
     /// Cuts every socket. `change` runs first, so nothing can connect in between.
@@ -266,6 +273,10 @@ async fn gate(
         !records.revoked && (token || ticket)
     };
     if admitted {
+        if request.method() == Method::GET && request.uri().path() != "/events" {
+            let mut held = core.reads_held.subscribe();
+            held.wait_for(|held| !held).await.unwrap();
+        }
         next.run(request).await
     } else {
         refusal(StatusCode::UNAUTHORIZED, "unauthorized")

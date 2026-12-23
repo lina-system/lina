@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ClientState;
 use crate::resource::Resource;
-use crate::{Agent, Change, Conversation, Cursor, Item, SavedConversation};
+use crate::{Agent, Conversation, Cursor, Item, SavedConversation};
 
 /// What is kept for the next start. It holds everything up to its cursor.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,9 +26,7 @@ impl ClientState {
             conversation: snapshot.conversation.map(Conversation::restore),
             ..Self::new()
         };
-        for change in [Change::Agents, Change::Items, Change::Conversation] {
-            state.note(change);
-        }
+        state.note_all();
         state
     }
 

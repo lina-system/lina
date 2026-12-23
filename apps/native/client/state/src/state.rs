@@ -25,7 +25,8 @@ pub enum Connection {
     Online,
     /// The core does not answer. What is shown may be old, and the client keeps trying.
     Offline,
-    /// The core refused this device's token. Nothing more is tried: the device must be paired again.
+    /// The core refused this device's token. Nothing more is tried: the device must be paired again. The state holds
+    /// nothing then, since a device that was removed keeps nothing of the owner's.
     Refused,
 }
 
@@ -164,12 +165,21 @@ impl ClientState {
         }
     }
 
-    /// Records whether the core can be reached.
+    /// Records whether the core can be reached. [`Connection::Refused`] also forgets everything held.
     pub fn set_connection(&mut self, connection: Connection) {
-        if self.connection != connection {
-            self.connection = connection;
-            self.changes.push(Change::Connection);
+        if self.connection == connection {
+            return;
         }
+        if connection == Connection::Refused {
+            *self = Self {
+                last_read: self.last_read,
+                revision: self.revision,
+                ..Self::new()
+            };
+            self.note_all();
+        }
+        self.connection = connection;
+        self.changes.push(Change::Connection);
     }
 
     /// Takes a message of the events socket and marks what it makes old.
@@ -183,6 +193,7 @@ impl ClientState {
                 if let Some(open) = &mut self.conversation {
                     open.resync();
                 }
+                self.note_all();
             }
             ChangeMessage::Batch { cursor, events } => {
                 self.move_to(cursor);
@@ -324,6 +335,12 @@ impl ClientState {
         if self.cursor.as_ref() != Some(&cursor) {
             self.cursor = Some(cursor);
             self.revision = self.revision.wrapping_add(1);
+        }
+    }
+
+    fn note_all(&mut self) {
+        for change in [Change::Agents, Change::Items, Change::Conversation] {
+            self.note(change);
         }
     }
 

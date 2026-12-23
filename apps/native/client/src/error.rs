@@ -6,7 +6,8 @@ use std::error::Error;
 /// Why a call to the core failed. A refused token and a core that does not answer are never the same case.
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
-    /// 401: the token is missing, wrong or revoked, or a pairing code is wrong or used. Trying again does not help.
+    /// 401 from the core: the token is missing, wrong or revoked, or a pairing code is wrong or used. Trying again does
+    /// not help. A 401 from something in front of the core is [`Refused`](Self::Refused).
     #[error("the core does not accept this token or code")]
     Unauthorized,
     /// No answer came. Whether the core took a write is unknown, and a message may be sent again as it is.

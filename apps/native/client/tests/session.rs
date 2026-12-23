@@ -5,10 +5,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_native_client::{
-    AgentId, Answer, Api, ApiError, Cache, ClientName, Connection, ConversationKey, Delivery, LoadStatus, NewItem,
-    OutgoingMessage, ReadFailure, ServerUrl, Session, Timing, Token,
+    AgentId, Answer, Api, ApiError, Cache, ClientName, ClientState, Connection, ConversationKey, Delivery, LoadStatus,
+    NewItem, OutgoingMessage, ReadFailure, ServerUrl, Session, Timing, Token,
 };
 use lina_native_fake_core::{CODE, FakeCore, QUICK, TOKEN, settled, texts, until};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::Handle;
 use tokio::time::timeout;
@@ -29,6 +30,27 @@ async fn on_screen(core: &mut FakeCore, cache: Option<&Path>) -> Session {
     .await;
     settled(&session).await;
     session
+}
+
+/// Something that is not a core and gives every request this answer.
+async fn answers(head: String, body: &'static str) -> ServerUrl {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let answer = format!(
+        "HTTP/1.1 {head}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    tokio::spawn(async move {
+        loop {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(connection.read_u8().await.unwrap());
+            }
+            connection.write_all(answer.as_bytes()).await.unwrap();
+        }
+    });
+    ServerUrl::parse(&format!("http://{address}")).unwrap()
 }
 
 #[tokio::test]
@@ -120,6 +142,47 @@ async fn removing_the_pairing_ends_the_session_and_deletes_the_cache() {
     core.revoke();
     until(&session, "refused", |state| state.connection() == Connection::Refused).await;
     assert!(!path.exists());
+    assert!(session.read(|state| state.agents().is_empty() && state.conversation().is_none()));
+}
+
+#[tokio::test]
+async fn a_pairing_removed_while_the_app_was_closed_leaves_nothing_of_the_cache() {
+    let mut core = FakeCore::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cache.json");
+    on_screen(&mut core, Some(&path)).await.close().await;
+    core.revoke();
+
+    let cache = Cache::new(&path, &core.server);
+    let session = Session::start(&Handle::current(), core.api(), Some(cache), QUICK);
+    until(&session, "refused", |state| state.connection() == Connection::Refused).await;
+    assert!(!path.exists());
+    assert!(session.read(|state| state.agents().is_empty() && state.conversation().is_none()));
+}
+
+#[tokio::test]
+async fn a_401_that_is_not_the_cores_does_not_count_as_a_removed_pairing() {
+    let head = "401 Unauthorized\r\ncontent-type: text/html".to_owned();
+    let proxy = answers(head, "<html>Sign in</html>").await;
+    let api = Api::new(proxy, ClientName::Desktop, Token::new(TOKEN).unwrap()).unwrap();
+    let error = api.agents().await.unwrap_err();
+    assert!(matches!(error, ApiError::Refused { status: 401, .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn a_redirect_does_not_carry_the_token_to_another_host() {
+    let other = answers(
+        "200 OK\r\ncontent-type: application/json".to_owned(),
+        r#"{"agents": []}"#,
+    )
+    .await;
+    let core = answers(format!("307 Temporary Redirect\r\nlocation: {}", other.as_str()), "").await;
+    let api = Api::new(core, ClientName::Desktop, Token::new(TOKEN).unwrap()).unwrap();
+    let answer = api.agents().await;
+    assert!(
+        matches!(answer, Err(ApiError::Refused { status: 307, .. })),
+        "{answer:?}"
+    );
 }
 
 #[tokio::test]
@@ -285,4 +348,35 @@ async fn a_resync_replaces_what_the_cache_held() {
     session.close().await;
     let kept = std::fs::read_to_string(&path).unwrap();
     assert!(kept.contains("after the restart") && !kept.contains("hello"));
+}
+
+#[tokio::test]
+async fn what_a_resync_made_old_is_marked_and_not_kept_until_it_is_read_again() {
+    let mut core = FakeCore::start().await;
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("cache.json");
+    on_screen(&mut core, Some(&path)).await.close().await;
+    core.replace_history("alpha", "m9", "after the restart");
+    core.restart();
+    core.hold_reads(true);
+
+    let cache = Cache::new(&path, &core.server);
+    let session = Session::start(&Handle::current(), core.api(), Some(cache), QUICK);
+    let status = |state: &ClientState| (state.agents_status(), state.conversation().unwrap().status());
+    until(&session, "the resync", |state| state.connection() == Connection::Online).await;
+    assert_eq!(
+        session.read(|state| (status(state), texts(state).join(","))),
+        ((LoadStatus::Outdated, LoadStatus::Outdated), "hello".to_owned())
+    );
+    // The session opens another socket only once it is done with the resync.
+    core.next_socket().await;
+    core.cut(|_| {});
+    core.next_socket().await;
+    assert!(!path.exists());
+
+    core.hold_reads(false);
+    until(&session, "the new history", |state| {
+        texts(state) == ["after the restart"] && status(state) == (LoadStatus::Ready, LoadStatus::Ready)
+    })
+    .await;
 }

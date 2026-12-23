@@ -21,6 +21,8 @@ pub enum LoadStatus {
     Loading,
     /// The last read succeeded.
     Ready,
+    /// A resync said that what is held may be wrong, and it has not been read again yet.
+    Outdated,
     /// The last read failed.
     Failed(ReadFailure),
 }
@@ -39,53 +41,67 @@ enum Phase {
 
 /// One part has at most one read under way, so answers cannot arrive out of order.
 #[derive(Debug)]
-pub(crate) struct Freshness(Phase);
+pub(crate) struct Freshness {
+    phase: Phase,
+    /// Nothing was read since a resync.
+    outdated: bool,
+}
 
 impl Freshness {
     pub(crate) fn fresh() -> Self {
-        Self(Phase::Fresh)
+        Self {
+            phase: Phase::Fresh,
+            outdated: false,
+        }
     }
 
     pub(crate) fn due() -> Self {
-        Self(Phase::Due)
+        Self {
+            phase: Phase::Due,
+            outdated: false,
+        }
     }
 
     pub(crate) fn mark_due(&mut self) {
-        self.0 = match self.0 {
+        self.phase = match self.phase {
             Phase::Fresh | Phase::Due | Phase::Failed(_) => Phase::Due,
             Phase::Reading { read, .. } => Phase::Reading { read, again: true },
         };
     }
 
-    /// Asks for a read and gives up on the one under way.
+    /// After a resync: asks for a read and gives up on the one under way.
     pub(crate) fn restart(&mut self) {
-        self.0 = Phase::Due;
+        *self = Self {
+            phase: Phase::Due,
+            outdated: true,
+        };
     }
 
     pub(crate) fn retry(&mut self) {
-        if matches!(self.0, Phase::Failed(ReadFailure::Unavailable)) {
-            self.0 = Phase::Due;
+        if matches!(self.phase, Phase::Failed(ReadFailure::Unavailable)) {
+            self.phase = Phase::Due;
         }
     }
 
     /// Whether a read was due and is now under way as `read`.
     pub(crate) fn begin(&mut self, read: ReadId) -> bool {
-        let due = matches!(self.0, Phase::Due);
+        let due = matches!(self.phase, Phase::Due);
         if due {
-            self.0 = Phase::Reading { read, again: false };
+            self.phase = Phase::Reading { read, again: false };
         }
         due
     }
 
     /// Ends the read. False means this part does not wait for `read`, and its answer must not be used.
     pub(crate) fn settle(&mut self, read: ReadId, outcome: Result<(), ReadFailure>) -> bool {
-        let Phase::Reading { read: awaited, again } = self.0 else {
+        let Phase::Reading { read: awaited, again } = self.phase else {
             return false;
         };
         if awaited != read {
             return false;
         }
-        self.0 = match outcome {
+        self.outdated &= outcome.is_err();
+        self.phase = match outcome {
             _ if again => Phase::Due,
             Ok(()) => Phase::Fresh,
             Err(failure) => Phase::Failed(failure),
@@ -94,18 +110,19 @@ impl Freshness {
     }
 
     pub(crate) fn is_fresh(&self) -> bool {
-        matches!(self.0, Phase::Fresh)
+        matches!(self.phase, Phase::Fresh)
     }
 
     pub(crate) fn is_reading(&self) -> bool {
-        matches!(self.0, Phase::Reading { .. })
+        matches!(self.phase, Phase::Reading { .. })
     }
 
     pub(crate) fn status(&self, has_data: bool) -> LoadStatus {
-        match self.0 {
+        match self.phase {
             Phase::Failed(failure) => LoadStatus::Failed(failure),
-            Phase::Fresh | Phase::Due | Phase::Reading { .. } if has_data => LoadStatus::Ready,
-            Phase::Fresh | Phase::Due | Phase::Reading { .. } => LoadStatus::Loading,
+            Phase::Fresh | Phase::Due | Phase::Reading { .. } if !has_data => LoadStatus::Loading,
+            Phase::Fresh | Phase::Due | Phase::Reading { .. } if self.outdated => LoadStatus::Outdated,
+            Phase::Fresh | Phase::Due | Phase::Reading { .. } => LoadStatus::Ready,
         }
     }
 }

@@ -173,7 +173,7 @@ impl Shared {
             () = self.closing.notified() => None,
         };
         if let Some(Refused) = refused {
-            // A device that was removed keeps nothing of the owner's.
+            // A device that was removed keeps nothing of the owner's: not the file, and with `Refused` not the state.
             self.drop_cache().await;
             self.update(|state| state.set_connection(Connection::Refused));
         } else {

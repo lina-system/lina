@@ -57,6 +57,12 @@ impl OutgoingMessage {
         self
     }
 
+    /// The id its entry has in the history of `agent` (`SentMessageId` in `contracts/openapi/talk.yaml`), so the app
+    /// knows a message that arrived although its answer was lost.
+    pub fn id_in_history(&self, agent: &AgentId) -> MessageId {
+        MessageId::new(format!("agent:{}:{}", agent.as_str(), self.id.simple()))
+    }
+
     /// The typed text, to put back in the text field when sending failed.
     pub fn text(&self) -> &str {
         let [part] = &self.parts;
@@ -132,4 +138,19 @@ pub struct NewItem {
     /// The day it is due, as `YYYY-MM-DD`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub due: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_message_knows_the_id_the_contract_gives_it() {
+        let mut message = OutgoingMessage::new("hi");
+        message.id = Uuid::parse_str("0B9D1F8E-6A52-4C1E-9D3B-7F2A4C5E8B10").unwrap();
+        assert_eq!(
+            message.id_in_history(&AgentId::new("alpha")).as_str(),
+            "agent:alpha:0b9d1f8e6a524c1e9d3b7f2a4c5e8b10"
+        );
+    }
 }
