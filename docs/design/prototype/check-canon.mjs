@@ -49,11 +49,11 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art)),pairMark]`,
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys({...settingPages,...pairPages}).map(k=>'settings/'+k),...Object.keys(enterPages).map(k=>'pair/'+k),'nodes',...Object.keys(nodePages).map(k=>'nodes/'+k),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++

@@ -59,10 +59,10 @@ const setCrumbs = (above, title) =>
   mobile.matches
     ? ''
     : `<nav class="set-crumbs" aria-label="설정">${icon('settings')}${btn('go:settings', '설정')}${icon('next')}${btn('go:settings/' + above, settingTitle(above))}${icon('next')}<b>${title}</b></nav>`
-const setPage = (title, body, { device, narrow, nested } = {}) =>
+const setPage = (title, body, { device, narrow, nested, end, over } = {}) =>
   setShell(
     `<div class="page settings${narrow ? ' is-narrow' : ''}">${nested ? setCrumbs(nested, title) : ''}${body}</div>`,
-    { title, device, nested },
+    { title, device, nested, end, over },
   )
 const setStats = (stats) =>
   `<dl class="set-stats">${stats.map(([name, value, unit]) => `<div><dt>${name}</dt><dd><strong>${value}</strong> ${unit}</dd></div>`).join('')}</dl>`
@@ -145,6 +145,7 @@ const settingPages = {
     '기기',
     () => machines.map((m) => m.name).join(', '),
     () =>
+      (mobile.matches ? `<div class="node-bar">${pairButton()}</div>` : '') +
       setGroup(
         '일하는 컴퓨터',
         machines.map((m, i) => setLink('nodes/' + i, m.name, m.line)),
@@ -227,7 +228,7 @@ function settingNav(device) {
       'go:' + settingRoute(key),
       icon(settingIcons[key] || key) + settingTitle(key),
       'set-item' +
-        ((device === -1 && key === 'devices') ||
+        (((device === -1 || Object.hasOwn(pairPages, current?.id ?? '')) && key === 'devices') ||
         (device == null &&
           (current?.id === key ||
             (key === 'nodes' && page === 'nodes') ||
@@ -259,11 +260,57 @@ const setShell = (body, { title, device, nested, end = '', over = '' }) =>
   mobile.matches
     ? body
     : `<div class="set-side"><header><h2 class="grow">설정</h2>${btn('go:account', icon('back'), 'square', '프로필')}</header><nav class="set-menu" aria-label="설정">${settingField()}<div id="settingNav">${settingNav(device)}</div></nav></div><div class="set-body"><header>${nested || device != null ? btn('back', icon('back'), 'square', '뒤로') : ''}<h1 class="grow">${title}</h1>${end}${modeButton()}</header><main>${body}</main>${over}</div>`
+// A new device is paired from the devices page: its name, the QR with the code in it, then the paired device.
+const pairPages = { pair: '이름', 'pair-qr': 'QR', 'pair-late': '시간 지남', 'pair-done': '연결됨' }
+const pairButton = () => btn('go:settings/pair', '기기 추가', 'set-save')
+const pairMark =
+  '<svg class="pair-qr" role="img" aria-label="기기 연결 QR" viewBox="0 0 37 37"><path d="M4 4.5h7m1 0h1m2 0h2m2 0h2m2 0h2m1 0h7M4 5.5h1m5 0h1m1 0h1m3 0h2m2 0h2m4 0h1m5 0h1M4 6.5h1m1 0h3m1 0h1m2 0h2m1 0h2m5 0h1m2 0h1m1 0h3m1 0h1M4 7.5h1m1 0h3m1 0h1m1 0h2m1 0h1m2 0h2m1 0h1m4 0h1m1 0h3m1 0h1M4 8.5h1m1 0h3m1 0h1m3 0h1m3 0h1m1 0h4m2 0h1m1 0h3m1 0h1M4 9.5h1m5 0h1m2 0h1m4 0h1m1 0h1m2 0h2m1 0h1m5 0h1M4 10.5h7m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h7M12 11.5h2m1 0h1m4 0h2m1 0h1M4 12.5h1m1 0h2m1 0h3m4 0h3m1 0h2m4 0h1m2 0h1m1 0h2M6 13.5h3m2 0h1m1 0h5m1 0h5m1 0h2m1 0h1m3 0h1M4 14.5h4m2 0h3m2 0h2m1 0h1m1 0h1m1 0h1m2 0h2m3 0h2M8 15.5h2m1 0h1m2 0h1m2 0h1m1 0h2m1 0h3m7 0h1M6 16.5h2m1 0h2m4 0h1m2 0h2m1 0h2m6 0h2M4 17.5h1m2 0h1m7 0h1m1 0h2m1 0h2m1 0h1m2 0h1m3 0h3M4 18.5h5m1 0h7m3 0h2m1 0h1m1 0h2m1 0h1m1 0h3M4 19.5h2m6 0h2m1 0h2m7 0h1m2 0h1m3 0h1M5 20.5h1m1 0h1m1 0h4m1 0h1m1 0h1m5 0h4m1 0h3m1 0h1M5 21.5h3m1 0h1m5 0h2m5 0h1m1 0h2m1 0h1m1 0h3M4 22.5h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h1m1 0h2m1 0h2m1 0h1m2 0h4m1 0h1M6 23.5h1m1 0h1m6 0h2m4 0h1m2 0h1m2 0h2m1 0h1M5 24.5h3m1 0h2m2 0h3m1 0h1m2 0h11M12 25.5h1m1 0h2m1 0h1m1 0h2m1 0h3m3 0h5M4 26.5h7m1 0h2m1 0h1m1 0h1m2 0h2m1 0h2m1 0h1m1 0h2m1 0h1M4 27.5h1m5 0h1m1 0h1m1 0h1m1 0h1m5 0h1m1 0h1m3 0h2m1 0h2M4 28.5h1m1 0h3m1 0h1m2 0h4m1 0h1m1 0h2m2 0h5m1 0h3M4 29.5h1m1 0h3m1 0h1m1 0h2m1 0h2m1 0h2m3 0h3m1 0h3m2 0h1M4 30.5h1m1 0h3m1 0h1m1 0h1m2 0h1m2 0h1m1 0h1m3 0h1m2 0h1m2 0h1m1 0h1M4 31.5h1m5 0h1m3 0h1m1 0h3m5 0h2m2 0h2m1 0h1M4 32.5h7m1 0h3m2 0h1m2 0h1m1 0h4m2 0h1m2 0h1"/></svg>'
+const pairSteps = {
+  pair: () => ['<div class="set-form"><label>기기 이름<input placeholder="예: 거실 태블릿"></label></div>', '<button type="button" class="set-save" disabled>QR 만들기</button>'],
+  'pair-qr': () => [`${pairMark}<p>거실 태블릿 · 10분 동안 유효</p>`, btn('flag:', '링크 복사', 'set-save')],
+  'pair-late': () => ['<p>거실 태블릿 · QR 유효 시간 지남</p>', btn('go:settings/pair-qr', '새 QR 만들기', 'set-save')],
+  'pair-done': () => ['<p>거실 태블릿 · 연결됨</p>', btn('go:settings/devices', '연결 해제', 'set-save is-danger')],
+}
+function pairView(id) {
+  const [body, action] = pairSteps[id](), sheet = `<div class="pair-sheet">${body}</div>`
+  if (mobile.matches) return setPage('기기 추가', sheet + action)
+  return setPage(settingTitle('devices'), settingPages.devices[2](), {
+    end: pairButton(),
+    over: `<div class="set-scrim"></div><div class="set-dialog" role="dialog" aria-modal="true" aria-label="기기 추가"><div class="set-dialog-head"><h2>기기 추가</h2>${btn('go:settings/devices', icon('close'), 'square', '닫기')}</div>${sheet}<div class="set-dialog-actions">${btn('go:settings/devices', ['pair', 'pair-late'].includes(id) ? '취소' : '닫기', 'set-plain')}${action}</div></div>`,
+  })
+}
+// What the new device shows, before it has the app: the three checks up to the first that failed, or the choice to
+// replace the sign-in it already has.
+const enterChecks = ['주소 연결', 'LINA 응답', '코드 확인']
+const enterPages = {
+  address: '이 주소에 연결하지 못함',
+  core: 'LINA가 응답하지 않음',
+  code: '쓸 수 없는 코드 · 새 QR 필요',
+  replace: '바꾸면 보내지 않은 글이 사라질 수 있음',
+  limits: '이 기기에서는 읽기와 대화만 가능 · 승인 불가',
+}
+function enterView(id) {
+  // The first screen after the sign-in, on a device that may not write.
+  if (id === 'limits')
+    return `${screen(parse('home'))}<div class="device-limits" role="status"><span>${enterPages.limits}</span>${btn('go:home', '확인')}</div>`
+  const failed = ['address', 'core', 'code'].indexOf(id)
+  const checks = enterChecks.map((name, i) => {
+    const [state, word] = i < failed ? ['done', '확인됨'] : i === failed ? ['failed', '실패'] : ['neutral', '확인 안 함']
+    return `<li><span class="grow">${name}</span>${setPill(word, state)}</li>`
+  })
+  const [title, body, acts] =
+    id === 'replace'
+      ? ['이미 연결된 기기', '', btn('go:pair/code', '연결 바꾸기', 'set-save') + btn('go:home', '취소', 'set-plain')]
+      : ['기기 연결', `<ul>${checks.join('')}</ul>`, (id === 'code' ? '' : btn('flag:', '다시 시도', 'set-save')) + btn('go:home', '앱 토큰 입력', 'set-plain')]
+  return `<section class="workspace"><main><div class="pair-enter"><h1>${title}</h1>${body}<p ${failed < 0 ? '' : 'class="is-alert" role="alert"'}>${enterPages[id]}</p><div class="pair-acts">${acts}</div></div></main></section>`
+}
 function settingsView(id) {
+  if (Object.hasOwn(pairPages, id ?? '')) return pairView(id)
   if (id)
     return setPage(settingPages[id][0], settingPages[id][2](), {
       narrow: ['alerts', 'agents'].includes(id),
       nested: id === 'default-runner' ? 'models' : undefined,
+      end: id === 'devices' ? pairButton() : undefined,
     })
   const index = settingGroups
     .map(([title, keys]) =>

@@ -131,7 +131,7 @@ const goalSidebar = (() => {
     clearMarks()
     railY = layer.querySelector('.g-mini')?.scrollTop ?? railY
     treeY = layer.querySelector('.g-list')?.scrollTop ?? treeY
-    if (mobile.matches || m4) {
+    if (mobile.matches || m4 || page === 'pair') {
       host.style.paddingLeft = ''
       layer.innerHTML =
         mobile.matches && page === 'home'
