@@ -1069,7 +1069,10 @@ async fn a_plan_with_a_deadline_never_deadlocks_with_an_index_that_drops_a_line_
                     goals::plan_change_in(tx, GoalId(goal), &tasks, &[], None, &deadlines).await;
                 match added {
                     Err(DeadlineError::Store(error)) => Err(error),
-                    added => Ok(assert_eq!(added.unwrap().len(), 1)),
+                    added => {
+                        assert_eq!(added.unwrap().len(), 1);
+                        Ok(())
+                    }
                 }
             });
         },
