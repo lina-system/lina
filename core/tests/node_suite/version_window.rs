@@ -100,7 +100,12 @@ async fn a_join_outside_the_window_says_what_to_upgrade_and_leaves_the_code_unus
     let (h, _gate) = gated("window_join", &["--lease", LEASE]).await;
     let code = press(&h, "box").await;
     for (build, upgrade) in [(TOO_OLD, "Upgrade the node"), (AHEAD, "Upgrade the core")] {
-        let out = join(&h, &code, &h.dir(build), build).output().unwrap();
+        // A node the core takes goes on running, so without a bound a missing refusal would hang the test.
+        let mut node = tokio::process::Command::from(join(&h, &code, &h.dir(build), build));
+        let out = timeout(Duration::from_secs(30), node.kill_on_drop(true).output())
+            .await
+            .unwrap_or_else(|_| panic!("the core did not refuse a node of {build}"))
+            .unwrap();
         assert!(!out.status.success());
         let said = String::from_utf8(out.stderr).unwrap();
         eprintln!("{said}");
