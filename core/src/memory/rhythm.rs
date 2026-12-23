@@ -68,20 +68,19 @@ const MESSAGES: &str = "SELECT (extract(epoch FROM m.ts) * 1000000)::bigint, a.r
                                WHERE b.room_id = ANY($1) AND b.ts < $2::text::timestamptz), $2::text::timestamptz)
      ORDER BY m.ts, m.message_id";
 
-/// The recorded times without a read of at least a day, the span after which a channel counts as silent. The store
-/// keeps the last good and the last failed pass and the last told silence, so an older stop that ended is not here;
-/// append-only coverage (lina#1966) can replace this query. A silence that ended says only that its first day was
-/// not read.
+/// The recorded times without a good pass of at least a day, the span after which a channel counts as silent. A
+/// channel is stopped only when none of its machines has a good pass since, as for its silence notice. The store keeps
+/// each machine's last good and last failed pass and the last told silence, so an older stop that ended is not here,
+/// nor is a hold that was lifted; append-only coverage (lina#1966) can replace this query. A silence that ended says
+/// only that its first day had no good pass.
 const GAPS: &str = "WITH channels AS (
          SELECT DISTINCT a.channel FROM memory.channel_rooms AS r JOIN memory.channel_accounts AS a USING (account_id)
          WHERE r.room_id = ANY($1)
      ),
      passes AS (SELECT p.* FROM memory.channel_passes AS p JOIN channels USING (channel)),
      stops AS (
-         SELECT coalesce(good_at, failed_at) AS since, NULL::timestamptz AS until FROM passes
-         WHERE held_at IS NOT NULL OR failed_at > coalesce(good_at, '-infinity')
-         UNION ALL
-         SELECT max(good_at), NULL FROM passes GROUP BY channel
+         SELECT coalesce(max(good_at), min(failed_at)) AS since, NULL::timestamptz AS until
+         FROM passes GROUP BY channel
          UNION ALL
          SELECT s.since, CASE WHEN EXISTS (SELECT FROM passes AS p WHERE p.channel = s.channel AND p.good_at > s.since)
              THEN s.since + interval '1 day' END

@@ -136,6 +136,31 @@ async fn a_stopped_source_is_a_gap_and_not_a_quiet_week() {
 }
 
 #[tokio::test]
+async fn a_stopped_machine_is_no_gap_while_another_reads_the_channel() {
+    let (_db, o) = setup("rhythm_machines").await;
+    ten_weeks(&o).await;
+    batch! { o, "INSERT INTO memory.channel_passes
+            (channel, node, good_at, good_messages, failed_at, failed_code, held_at)
+        VALUES ('talk', 'failed', '2026-10-01Z', 0, '2026-10-02Z', 'timeout', NULL),
+            ('talk', 'held', '2026-10-01Z', 0, '2026-10-02Z', 'signed_out', '2026-10-02Z'),
+            ('talk', 'good', '2026-12-20T23:50:00Z', 0, NULL, NULL, NULL)" };
+    let read = ask(&o, "room", NOW).await;
+    eq! { gaps(&read), vec![false; 10] };
+    eq! { read["latest"]["coverage"], "not_known" };
+    eq! { read["gaps_left_out"], read["gaps_counted"] };
+
+    // Once every machine has stopped, the gap starts at the last good pass on any of them.
+    batch! { o, "UPDATE memory.channel_passes SET good_at = '2026-12-11Z' WHERE node = 'good'" };
+    let stopped = ask(&o, "room", NOW).await;
+    eq! { gaps(&stopped), [vec![false; 9], vec![true]].concat() };
+    eq! { stopped["latest"]["coverage"], "gap" };
+
+    // Without a good pass on any machine it starts at the first failure.
+    batch! { o, "UPDATE memory.channel_passes SET good_at = NULL, good_messages = NULL" };
+    eq! { gaps(&ask(&o, "room", NOW).await), vec![true; 10] };
+}
+
+#[tokio::test]
 async fn rooms_of_one_person_are_summed_only_after_the_owner_confirms() {
     let (db, o) = setup("rhythm_person").await;
     db.lina_core(&["keep", "channels", EXPORT]);
