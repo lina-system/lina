@@ -135,7 +135,8 @@
 
 .view-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .view-chips-label { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
-.view-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: var(--touch-min); max-width: 100%; min-height: var(--row-dense); padding: 4px 14px; border: var(--line) solid var(--separator); border-radius: var(--r-pill); background: var(--raised); box-shadow: var(--lift); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-row); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+/* Round ends on one line; a name on several lines stays inside its corners. */
+.view-chip { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: var(--touch-min); max-width: 100%; min-height: var(--row-dense); padding: 4px 14px; border: var(--line) solid var(--separator); border-radius: calc(var(--touch-min) / 2); background: var(--raised); box-shadow: var(--lift); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-row); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .view-chip:hover:not(:disabled) { background: var(--hover); }
 .view-chip[aria-pressed="true"], .view-chip[aria-pressed="true"]:hover:not(:disabled) { border-color: transparent; background: var(--soft); box-shadow: var(--sheen); color: var(--flat-ink); font-weight: var(--w-strong); }
 .view-chip.is-pending, .view-chip.is-pending[aria-pressed="true"] { border-style: dashed; border-color: var(--accent); }
