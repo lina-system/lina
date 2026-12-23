@@ -6,7 +6,6 @@
 use uuid::Uuid;
 
 use crate::store::{StoreError, Transaction};
-use crate::world::friendships;
 
 /// Input to record a new private interpretation. Carries no `origin` field because origin is
 /// always set to `"world"` by the server.
@@ -51,7 +50,7 @@ pub async fn record(
     input: &NewInterpretation,
 ) -> Result<RecordedInterpretation, StoreError> {
     // The switch before the event and observation rows.
-    friendships::active_since(tx).await?;
+    tx.execute("SELECT memory.hold_world_switch()", &[]).await?;
     let row = tx
         .query_one(
             "SELECT interpretation_id, revision, event_ids, source_keys, independent_source_count

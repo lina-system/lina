@@ -1060,7 +1060,21 @@ async fn while_world_is_off_no_interpretation_of_its_events_is_written() {
     assert!(record().await.is_err());
     assert_eq!(count(&world.own, HELD).await, 1);
     switch(&world.own, true).await;
-    record().await.unwrap();
+
+    // It waits for the switch before it locks the event it rests on.
+    let holder = owner(&world._db).await;
+    let hold = "BEGIN; SELECT FROM world.engine_state FOR UPDATE";
+    holder.batch_execute(hold).await.unwrap();
+    let person = async {
+        blocked(&world.own, 1).await;
+        let event = "SELECT FROM world.shared_events FOR UPDATE NOWAIT";
+        let free = world.own.batch_execute(event).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+        free
+    };
+    let (recorded, free) = tokio::join!(record(), person);
+    recorded.unwrap();
+    free.expect("the event is not locked before the switch");
 }
 
 /// Turns World off as the owner's `PUT` does, in its own transaction.

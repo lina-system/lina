@@ -25,7 +25,8 @@
 --       public.drop_reach_outs_on_world_switch(), public.drop_open_reach_outs(timestamptz),
 --       memory.withdraw_inner_deriver_on_world_switch(), memory.withdraw_open_inner_deriver(timestamptz),
 --       world.refuse_taste_evidence_while_off(), world.forms_taste_while_off(world.taste_evidence),
---       world.refuse_post_while_off(), world.refuse_while_off(), world.active_since();
+--       world.refuse_post_while_off(), world.refuse_while_off(), memory.hold_world_switch(),
+--       world.active_since();
 
 -- The time World has been on since, or NULL while it is off. Holds the engine_state lock of
 -- world.require_active_generation until commit, so a writer that saw World on finishes before it can be turned off.
@@ -42,6 +43,15 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION world.active_since() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION world.active_since() TO lina_app;
+
+-- Memory's own way to take the switch before it locks the World rows an interpretation rests on.
+CREATE FUNCTION memory.hold_world_switch() RETURNS void
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM world.active_since();
+END $$;
+REVOKE ALL ON FUNCTION memory.hold_world_switch() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.hold_world_switch() TO lina_app;
 
 -- The optional argument names the column that says when the new row's event happened.
 CREATE FUNCTION world.refuse_while_off() RETURNS trigger
