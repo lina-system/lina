@@ -3766,7 +3766,7 @@ async function relayWakeTurnOutput(args: {
 	yielded: boolean;
 	result: SingleResult | undefined;
 	turnText: string;
-	/** Short, attributed peer-visible error text (no stack) when the turn died on an error. */
+	/** Short peer-visible error text (no stack, provider or model) when the turn died on an error. */
 	error: string | undefined;
 	/** Whether the turn was aborted (runtime limit, cancellation, hard abort). */
 	aborted: boolean;
@@ -3814,8 +3814,8 @@ function wakeTurnFailed(outcome: { error: string | undefined; aborted: boolean; 
 /**
  * Body for a wake-turn relay, distinguishing the terminal outcomes a waiter
  * would otherwise see as the same generic "stopped without replying" note:
- * a real answer (yield summary or turn text), a provider failure carrying the
- * attributed `[provider/model] <error>`, a cancellation with its reason, a
+ * a real answer (yield summary or turn text), a provider failure carrying its
+ * error text, a cancellation with its reason, a
  * finalization throw, a completed turn whose only output was an IRC message
  * (`alreadyMessaged`, reached from the parent-owned wake job), or a turn that
  * ran and produced nothing. A turn that yielded an artifact before failing is
