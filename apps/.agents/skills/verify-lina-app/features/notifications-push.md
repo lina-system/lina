@@ -10,7 +10,7 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 
 ## Intended behavior
 
-- A push carries only a version and a random id, the same for every kind. The worker reads the message with `GET /api/lina/push/messages/{id}`. The app keeps the worker a copy of its session token in the `lina-session` cache and removes it when the device is forgotten.
+- A push carries only a version and a random id, the same for every kind. The worker reads the message with `GET /api/lina/push/messages/{id}`. The app keeps the worker a copy of its session token in the `lina-session` cache. It removes it when the device is forgotten or the core refuses the session, and shares it again, and saves the device's subscription again, once a token is entered.
 - When the worker cannot read the message (offline, locked before its storage opens, signed out, removed, or the item no longer waits), the notice is titled `LINA`, says `결정 필요` and opens `#/todos?at=first`. A worker from before lina#2146 shows the same notice for every push.
 - When the core refuses the session the device holds (`401`), the worker removes its copy of the token and ends the push subscription.
 - The message the worker reads carries `navigate`, the app's address of what it is about, relative to the app's scope: `#/talk/<agent>?card=<id>` for a to-do's or a goal's card, `#/talk/<agent>/reports/<id>` for a report, and `#/todos?at=first` for a push with no item of its own. The worker resolves it against its scope into the absolute address and gives it to the notification (`navigate`, and in its data), so a browser that opens the notification itself lands at the same place.
