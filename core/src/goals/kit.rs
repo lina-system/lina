@@ -239,6 +239,7 @@ mod tests {
             "ketchup-video",
             "recall",
             "reflect",
+            "report-document",
         ] {
             assert!(
                 !got.contains(&name),
@@ -253,7 +254,7 @@ mod tests {
             .collect();
         assert_eq!(
             got.len(),
-            folder.names().count() - 8 - entered_elsewhere.len()
+            folder.names().count() - 9 - entered_elsewhere.len()
         );
     }
 
