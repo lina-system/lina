@@ -673,20 +673,19 @@ impl OAuthRelay {
         }
         masker.register_opt(exchange.client_secret.as_deref());
         masker.register_opt(exchange.code_verifier.as_deref());
-        match self.store.get_by_key(&exchange.key) {
-            Ok(Some(existing))
-                if existing.grant_id == exchange.grant_id
-                    && existing.generation == exchange.previous =>
-            {
-                masker.register(&existing.tokens.access_token);
-                masker.register_opt(existing.tokens.refresh_token.as_deref());
-            }
-            Ok(None) if exchange.previous == 0 => {}
-            _ => {
-                self.mark_failed(flow_id, "Account changed.");
-                return Err(RelayError::conflict("account_conflict", "Account changed."));
-            }
+        let Ok((_turn, existing)) = self
+            .proxy
+            .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
+            .await
+        else {
+            self.mark_failed(flow_id, "Account changed.");
+            return Err(RelayError::conflict("account_conflict", "Account changed."));
+        };
+        if let Some(existing) = &existing {
+            masker.register(&existing.tokens.access_token);
+            masker.register_opt(existing.tokens.refresh_token.as_deref());
         }
+        let replaced = existing.map_or(0, |record| record.generation);
         let validated = check_oauth_endpoint(
             &exchange.upstream_url,
             &exchange.token_endpoint,
@@ -779,7 +778,7 @@ impl OAuthRelay {
         masker.register(&access_token);
         masker.register_opt(refresh_token.as_deref());
 
-        let next_gen = exchange.previous + 1;
+        let next_gen = replaced + 1;
         let record = GrantRecord {
             grant_id: exchange.grant_id,
             key: exchange.key,
@@ -796,7 +795,7 @@ impl OAuthRelay {
             active: true,
         };
 
-        if let Err(err) = self.proxy.publish(record, exchange.previous).await {
+        if let Err(err) = self.proxy.publish(record, replaced).await {
             let msg =
                 self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {err}"));
             self.mark_failed(flow_id, &msg);
