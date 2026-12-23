@@ -64,6 +64,13 @@ async function open(source: SyntheticSource, host: PushHost, hash = "#/todos") {
   return Object.assign(view, { store });
 }
 
+/** Moves to the address and returns once the browser has told the app, which it does a moment later. */
+const go = (hash: string) => act(async () => {
+  const told = new Promise((done) => window.addEventListener("hashchange", done, { once: true }));
+  window.location.hash = hash;
+  await told;
+});
+
 const ALERTS = "#/settings/alerts";
 const pushRow = (view: ReturnType<typeof render>) => within(view.getByTestId("setting-page")).getByTestId("push-row");
 async function openPush(source: SyntheticSource, host: PushHost) {
@@ -278,7 +285,6 @@ describe("push notifications and bell notices", () => {
     await view.findByTestId("report-lead");
     await act(async () => { await view.store.refresh(); });
     expect(source.outgoing.seen).toEqual([report]);
-    const go = (hash: string) => act(async () => { window.location.hash = hash; });
     await go(`#/todos?chat=${todo.agent}&card=T2`);
     await waitFor(() => expect(source.outgoing.seen).toEqual([report, { item_kind: "todo", item_id: "T2" }]));
     // The core drops the rows of an item whose detail it serves.
@@ -295,7 +301,6 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(row.querySelector<HTMLElement>(".todo-decision")!);
     expect(view.getByTestId("todo-open")).toBeTruthy();
     await waitFor(() => expect(source.outgoing.seen).toEqual([{ item_kind: "todo", item_id: "T2" }]));
-    const go = (hash: string) => act(async () => { window.location.hash = hash; });
     await go(`#/todos?chat=${goal.agent}&card=G1`);
     await waitFor(() => expect(source.outgoing.seen).toContainEqual({ item_kind: "goal", item_id: "G1" }));
     await go(`#/talk/${goal.agent}/reports/${REPORT_IDS.long}`);
@@ -304,7 +309,6 @@ describe("push notifications and bell notices", () => {
 
   test("an item opened again is read again, which is what drops its rows in the core (lina#177)", async () => {
     const source = new SyntheticSource(), view = await open(source, browser().host, "#/items/T2");
-    const go = (hash: string) => act(async () => { window.location.hash = hash; });
     await waitFor(() => expect(view.store.status("item", "T2")).toBe("ok"));
     await go("#/todos");
     await act(async () => { await view.store.refresh(); });
@@ -567,7 +571,7 @@ describe("service worker & PWA manifest", () => {
     expect(swWin.focused).toEqual([`${SCOPE}?source=synthetic#/running`]);
     expect(swWin.posted).toEqual([{ type: "lina-open", kind: "blocked", target: "k-101", hash: "#/talk/ag-1?card=k-101", tag: "blocked:k-101" }]);
 
-    // Passive interruptionLevel (later digests and DND summaries) sets silent: true; urgent notifications stay audible.
+    // Passive interruptionLevel (later digests) sets silent: true; urgent notifications stay audible.
     const swSilent = worker();
     await swSilent.push(show({ tag: "later-digest:1", interruptionLevel: "passive" }));
     await swSilent.push(show({ tag: "todo:urgent", interruptionLevel: "time-sensitive" }));
@@ -576,11 +580,10 @@ describe("service worker & PWA manifest", () => {
       ["todo:urgent", undefined],
     ]);
 
-    // LaterDigest and DndSummary keep their title and all item lines (including English agent IDs mixed with Korean
-    // titles or resolved display names) while staying silent (passive).
+    // LaterDigest keeps its title and all item lines (including English agent IDs mixed with Korean titles or resolved
+    // display names) while staying silent (passive).
     const swDigest = worker();
     const mixedDigestBody = "alpha - \uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694\n\uBBFC\uC218 - \uC77C\uC815\uC744 \uD655\uC778\uD574 \uC8FC\uC138\uC694";
-    const summaryBody = "Pick next week venue\n\uC608\uC0B0\uC744 \uC2B9\uC778\uD574 \uC8FC\uC138\uC694";
     await swDigest.push(
       show({
         tag: "later-digest:1700000000",
@@ -590,18 +593,8 @@ describe("service worker & PWA manifest", () => {
         interruptionLevel: "passive",
       }),
     );
-    await swDigest.push(
-      show({
-        tag: "dnd-summary:1700000001",
-        title: "While quiet",
-        worded: true,
-        body: summaryBody,
-        interruptionLevel: "passive",
-      }),
-    );
     expect(swDigest.shown().map((n) => [n.title, n.body, n.silent])).toEqual([
       ["Waiting items", `${PUSH_LINE.ask}\n${mixedDigestBody}`, true],
-      ["While quiet", `${PUSH_LINE.ask}\n${summaryBody}`, true],
     ]);
   });
 
@@ -615,7 +608,7 @@ describe("service worker & PWA manifest", () => {
     // A message from a core that sends no address yet: its item's card in whichever chat holds it, or the list.
     const { navigate: _drop, ...bare } = show({ tag: "todo:T6", target: "T6" });
     await sw.push(bare as PushShowMessage);
-    await sw.push({ ...bare, tag: "dnd-summary:1", target: "" } as PushShowMessage);
+    await sw.push({ ...bare, tag: "later-digest:2", target: "" } as PushShowMessage);
     const at = (hash: string) => `${SCOPE}?source=synthetic${hash}`;
     const want = [at("#/talk/ag-3?card=T5"), at("#/todos?at=first"), at("#/talk/ag-1/reports/rep-1"), at("#/talk?card=T6"), at("#/todos?at=first")];
     expect(sw.shown().map((n) => [n.navigate, n.data.navigate])).toEqual(want.map((w) => [w, w]));
@@ -623,12 +616,15 @@ describe("service worker & PWA manifest", () => {
     expect(sw.opened).toEqual(want);
   });
 
-  test("a pushed message's count goes on the app icon, and a message without one leaves the number (lina#177)", async () => {
+  test("a shown or closed message's count goes on the app icon, zero included, and a message without one leaves it (lina#177)", async () => {
     const sw = worker();
     await sw.push(show({ tag: "todo:T5", badge: 3 }));
     await sw.push(show({ tag: "todo:T6" }));
     await sw.push({ v: 1, type: "close", tag: "todo:T5" });
     expect(sw.badges).toEqual([3]);
+    await sw.push({ v: 1, type: "close", tag: "todo:T6", badge: 1 });
+    await sw.push(show({ tag: "later-digest:1", target: "", badge: 0 }));
+    expect(sw.badges).toEqual([3, 1, 0]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

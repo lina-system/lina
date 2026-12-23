@@ -40,11 +40,11 @@ function absolute(address) {
 }
 
 function isDigestTag(tag) {
-  return typeof tag === "string" && (tag.startsWith("later-digest:") || tag.startsWith("dnd-summary:"));
+  return typeof tag === "string" && tag.startsWith("later-digest:");
 }
 
 // An approval's title is the core's words for it (`worded`, lina#323): the action and what it is done to, a command
-// included, shown as written. Core-formatted digests and DND summaries (`later-digest:`, `dnd-summary:`) also keep
+// included, shown as written. Core-formatted digests (`later-digest:`) also keep
 // their title and item lines intact so mixed agent names and titles are not dropped. Anything else an agent wrote
 // passes the readable filter, as does a question's recommended option, which shows under the line so the question
 // can be judged from the lock screen.
@@ -87,13 +87,12 @@ async function onPush(data) {
   if (message.type === "show") {
     const { title, options } = notificationOf(message);
     await self.registration.showNotification(title, options);
-    // The icon's number while the app is closed (lina#177). A message without `badge` says nothing of the count, so the
-    // number stays until the next one that has it or until the app opens and reads the count.
-    if (message.badge && "setAppBadge" in self.navigator) await self.navigator.setAppBadge(message.badge).catch((error) => console.warn("push: the app badge was refused", error));
-    return;
   }
   // close: a tag with nothing open on this device (already dismissed, or never shown here) shows nothing.
   if (message.type === "close") for (const open of await self.registration.getNotifications({ tag: message.tag })) open.close();
+  // The icon's number while the app is closed (lina#177); zero takes it off. A core that sends no `badge` says nothing
+  // of the count, so the number stays until the app opens and reads it.
+  if (typeof message.badge === "number" && "setAppBadge" in self.navigator) await self.navigator.setAppBadge(message.badge).catch((error) => console.warn("push: the app badge was refused", error));
 }
 
 // The app's open window goes to the address (focused, so the screen comes forward); with no window open, a new one
