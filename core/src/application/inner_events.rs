@@ -83,16 +83,28 @@ pub async fn pass(
             } else {
                 EventKind::LongAbsence
             },
-            format!("absence:{message}"),
+            absence_key(message),
             at.date_naive(),
             at,
         );
         appraisal::apply_record_fact(store, agent, &fact).await?;
     }
-    let silence = seen
+    let mut silence = seen
         .absence
         .zip(seen.first_message.as_ref().and_then(|first| first.due_at))
         .map(|((message, _), at)| (message, at));
+    // A stored long absence already counts this silence. The store is asked and not the clock, because World may have
+    // been off when the absence came due.
+    if let Some((message, _)) = silence
+        && store
+            .scoped(agent, async |tx| {
+                let key = absence_key(message);
+                bonds::is_recorded(tx, agent, OWNER_PERSON_ID, EventKind::LongAbsence, &key).await
+            })
+            .await?
+    {
+        silence = None;
+    }
     if let Some((message, at)) = silence
         && at <= now
         && at >= seen.since
@@ -108,7 +120,7 @@ pub async fn pass(
     let spoke_first = seen.first_message.is_some();
     store
         .scoped(agent, async |tx| {
-            wait_for_answer(tx, agent, spoke_first, now, config).await
+            wait_for_answer(tx, agent, spoke_first, seen.since, now, config).await
         })
         .await?;
     appraisal::fire_due_timers(store, agent, OWNER_PERSON_ID, now, config).await?;
@@ -135,6 +147,11 @@ pub async fn pass(
     let silences = [seen.absence, silence].into_iter().flatten();
     let silences = silences.map(|(_, at)| at).filter(|at| *at > now);
     Ok(due.into_iter().chain(silences).min())
+}
+
+/// The key of the long absence that began after the person's message `last_from_person`.
+fn absence_key(last_from_person: i64) -> String {
+    format!("absence:{last_from_person}")
 }
 
 /// Nothing while World is off.
@@ -192,11 +209,13 @@ async fn unanswered_at(
 }
 
 /// Keeps one timer on the question that ends the conversation, and none once the person or the agent went on. After a
-/// message the agent sent first there is none either: that silence is one fact already.
+/// message the agent sent first there is none either: that silence is one fact already. A question from before `since`
+/// opens none.
 async fn wait_for_answer(
     tx: &Transaction<'_>,
     agent: &AgentId,
     spoke_first: bool,
+    since: DateTime<Utc>,
     now: DateTime<Utc>,
     config: AppraisalConfig,
 ) -> Result<(), StoreError> {
@@ -213,6 +232,9 @@ async fn wait_for_answer(
         return Ok(());
     }
     inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
+    if asked_at < since {
+        return Ok(());
+    }
     let wait = TimeDelta::minutes(config.no_answer_wait_minutes);
     let Some(due_at) = unanswered_at(tx, agent, asked_at, wait).await? else {
         return Ok(());
@@ -255,7 +277,8 @@ async fn appraise(
                     tx,
                     &NewDeriverJob {
                         person_id: OWNER_PERSON_ID.to_owned(),
-                        episode_key: format!("goal:{}", goal.id),
+                        // Names this ending: a goal that is resumed and ends again is another event.
+                        episode_key: format!("goal:{}:{}", goal.id, goal.at.timestamp_micros()),
                         source: InnerSource::Goal(goal.id),
                         event_kind: DeriverEventKind::GoalEnded,
                         occurred_at: goal.at,

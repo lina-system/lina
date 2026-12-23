@@ -1120,6 +1120,26 @@ pub async fn has_shared_history(
     Ok(row.get(0))
 }
 
+/// Whether the event `episode_key` of this kind is stored for `(agent, person)`.
+pub async fn is_recorded(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    person: &str,
+    kind: EventKind,
+    episode_key: &str,
+) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT EXISTS (
+                 SELECT 1 FROM world.bond_events
+                 WHERE agent_id = $1 AND person_id = $2 AND kind = $3 AND episode_key = $4 AND state = 'active'
+             )",
+            &[&agent.as_str(), &person, &kind.as_str(), &episode_key],
+        )
+        .await?;
+    Ok(row.get(0))
+}
+
 /// Second of the two narrow interface calls on `world.bonds`: applies one observed event through
 /// the `SECURITY DEFINER` SQL gate `world.bond_apply_event`.
 pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<ApplyResult, BondError> {

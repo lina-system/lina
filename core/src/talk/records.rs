@@ -363,7 +363,8 @@ pub(crate) async fn first_message_after(
     Ok(row.map(|row| row.get::<_, std::time::SystemTime>(0).into()))
 }
 
-/// The agent's question that ends its conversation with the person and has no answer yet.
+/// The agent's question that ends its conversation with the person and has no answer yet. The question comes from a
+/// finished turn that may be appraised. Any later message of the person answers it, whatever its own turn is.
 pub(crate) async fn open_question(
     tx: &Transaction<'_>,
 ) -> Result<Option<(i64, String, DateTime<Utc>)>, StoreError> {
@@ -388,13 +389,18 @@ pub(crate) async fn open_question(
             &[],
         )
         .await?;
-    Ok(row.map(|row| {
-        (
-            row.get(0),
-            row.get(1),
-            row.get::<_, std::time::SystemTime>(2).into(),
-        )
-    }))
+    let Some(row) = row else {
+        return Ok(None);
+    };
+    let question: i64 = row.get(0);
+    if last_owner_message(tx, None)
+        .await?
+        .is_some_and(|(message, _)| message > question)
+    {
+        return Ok(None);
+    }
+    let asked_at = row.get::<_, std::time::SystemTime>(2).into();
+    Ok(Some((question, row.get(1), asked_at)))
 }
 
 fn row_to_appraisal_candidate(row: Row) -> AppraisalCandidate {

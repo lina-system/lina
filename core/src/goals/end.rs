@@ -48,17 +48,19 @@ pub(crate) async fn ended_since(
         .collect())
 }
 
-/// How `goal` ended and its title, in plain words. `None` when it is gone or open again.
+/// How `goal` ended at `at` and its title, in plain words. `None` when it is gone, open again or ended anew since.
 pub(crate) async fn told_ending(
     tx: &Transaction<'_>,
     goal: Uuid,
+    at: DateTime<Utc>,
 ) -> Result<Option<String>, StoreError> {
+    let at: SystemTime = at.into();
     let row = tx
         .query_opt(
             "SELECT CASE state WHEN 'done' THEN 'A goal ended, completed: '
                  ELSE 'A goal ended, stopped before it was completed: ' END || title
-             FROM goals.goals WHERE goal_id = $1 AND state IN ('done', 'stopped')",
-            &[&goal],
+             FROM goals.goals WHERE goal_id = $1 AND state IN ('done', 'stopped') AND state_at = $2",
+            &[&goal, &at],
         )
         .await?;
     Ok(row.map(|row| row.get(0)))
