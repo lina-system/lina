@@ -1189,7 +1189,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
       }
       // Refused, nothing reached the goal: the words and their target come back to an empty field, never to the agent,
       // through the chat open now, or kept in the outbox for the next one when the chat was left meanwhile.
-      const outboxNow = outbox(store.source, agent), line = talkError(result);
+      // The outbox it was sent from: once another account signed in, the agent's current one is that account's.
+      const outboxNow = goalBox, line = talkError(result);
       // Leave a newer draft alone. The original line still owns its picture, destination and retry.
       const { draft, readingPictures } = outboxNow;
       if (readingPictures || draft.quote || (!sent.overPrior && (draft.text || hasAttached(draft.attached) || talkTarget(store, agent)))) {

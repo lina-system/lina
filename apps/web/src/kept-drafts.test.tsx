@@ -6,8 +6,9 @@ import { forgetToken, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
-import type { KeptDrafts } from "./kept-drafts";
+import { restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { navigate } from "./router";
+import { keptChats } from "./screens/talk";
 import { setWide } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
 
@@ -66,17 +67,15 @@ test("kept drafts are not restored once another account signed in from another w
   expect(await fields()).toEqual(["", ""]);
 });
 
-test("restored drafts do not pass to the account that signs in once the core refuses the token that wrote them", async () => {
-  let refusing = true;
-  await startAgain((core) => {
-    const read = core.read.bind(core);
-    core.read = ((name, id) => (refusing ? Promise.resolve({ kind: "failed", offline: false, denied: true, at: 0 }) : read(name, id))) as typeof core.read;
-  });
-  await screen.findByTestId("token-entry");
-  refusing = false;
-  await enter("token-b");
-  await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
-  expect(await fields()).toEqual(["", ""]);
+test.each([["another account's token", "token-b", 0], ["the same token", "token-a", 1]])("a chat restored for a sign-in the core then refuses, once %s is entered", async (_, token, left) => {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const store = new Store(new HttpSource("web"));
+  restoreDrafts(store, { format: 1, account: "account-a", goals: [], chats: [{ agent: "ag-1", target: { kind: "goal", id: "G1" }, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }] });
+  expect(keptChats(store)).toHaveLength(1);
+  render(<TokenEntry store={store} onKept={() => {}} />);
+  await enter(token);
+  expect(keptChats(store)).toHaveLength(left);
 });
 
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
