@@ -472,7 +472,7 @@ pub(crate) async fn forget(
         .await?)
 }
 
-/// Empties the calls that made or changed a rule the caller has forgotten.
+/// Empties the calls that made or changed a rule that the caller forgets next in `tx`.
 pub(crate) async fn forget_rule_calls(tx: &Transaction<'_>, rule: Uuid) -> Result<(), StoreError> {
     tx.execute("SELECT talk.forget_rule_calls($1)", &[&rule])
         .await?;

@@ -442,7 +442,29 @@ async fn a_call_forgotten_while_it_ran_is_emptied_after_a_restart() {
     forget_after_a_crash("ran", MESSAGE, "Jade ones hang", true).await;
 }
 
-/// The call kept its line and the core ended before the result came.
+#[tokio::test]
+async fn forgetting_a_rule_empties_its_call_whose_result_was_never_recorded() {
+    forget_after_a_crash("rule", RULE_ITSELF, LANTERNS, false).await;
+}
+
+#[tokio::test]
+async fn a_rule_call_whose_rule_was_forgotten_while_it_ran_is_emptied_after_a_restart() {
+    forget_after_a_crash("rule_ran", RULE_ITSELF, LANTERNS, true).await;
+}
+
+const LANTERNS: &str = "Rowan keeps jade lanterns in the loft.";
+/// As the core does it: the calls first, then the rule.
+const RULE_ITSELF: &str = "WITH r AS MATERIALIZED (SELECT rule_id, talk.forget_rule_calls(rule_id) AS calls FROM memory.standing_rules WHERE statement = $2)
+    SELECT memory.forget_rule(rule_id, $1, 'owner') FROM r";
+/// Turns the remember call of the crashed turn into the rule call that made a rule of the same words.
+const AS_RULE: &str = "DELETE FROM memory.lines;
+    UPDATE talk.messages SET tool_calls = '[{\"id\":\"call_keep\",\"type\":\"function\",\"function\":{\"name\":\"rule\",\"arguments\":\"{\\\"action\\\":\\\"add\\\",\\\"text\\\":\\\"Rowan keeps jade lanterns in the loft.\\\"}\"}}]' WHERE uid = 'agent:made';
+    UPDATE talk.tool_calls SET tool_name = 'rule';
+    BEGIN;
+    SELECT set_config('lina.agent_id', 'alpha', true), memory.record_standing_rule(gen_random_uuid(), 'owner:said', 'conduct', 'agent', 'agent:alpha', NULL, 'Rowan keeps jade lanterns in the loft.', 'active', '{}', NULL);
+    COMMIT;";
+
+/// The call kept its line or its rule and the core ended before the result came.
 async fn forget_after_a_crash(name: &str, forget: &str, words: &str, while_running: bool) {
     let (db, _, core) = start_alpha(
         &format!("talk_forget_args_unknown_{name}"),
@@ -470,6 +492,9 @@ async fn forget_after_a_crash(name: &str, forget: &str, words: &str, while_runni
     )
     .await
     .unwrap();
+    if forget == RULE_ITSELF {
+        own.batch_execute(AS_RULE).await.unwrap();
+    }
     if while_running {
         forget_as(&own, "alpha", forget, words).await;
         let calls: String = db_one(&db, "SELECT tool_calls::text FROM talk.messages WHERE uid = 'agent:made'").await;

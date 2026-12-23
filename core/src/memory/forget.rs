@@ -443,7 +443,11 @@ async fn run_tx(
                 tx.query_one(FORGET_PAGE, &[slug, &include_history, message, person])
                     .await?
             }
-            TargetRef::Rule(id) => tx.query_one(FORGET_RULE, &[id, message, person]).await?,
+            TargetRef::Rule(id) => {
+                // First, because forgetting the rule clears which message it was said in.
+                records::forget_rule_calls(tx, *id).await?;
+                tx.query_one(FORGET_RULE, &[id, message, person]).await?
+            }
             TargetRef::Style(id) => tx.query_one(FORGET_STYLE, &[id, message, person]).await?,
             TargetRef::Channel(id) => tx.query_one(FORGET_CHAN, &[id, message, person]).await?,
         };
@@ -490,8 +494,7 @@ async fn run_tx(
             | TargetRef::Channel(_) => {
                 repo_work.sync_refinements |= !row.get::<_, Vec<i64>>("affected_pages").is_empty();
             }
-            TargetRef::Rule(id) => records::forget_rule_calls(tx, *id).await?,
-            TargetRef::Style(_) => {}
+            TargetRef::Rule(_) | TargetRef::Style(_) => {}
         }
     }
     let mut forgotten = Vec::new();
