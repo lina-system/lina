@@ -189,7 +189,7 @@ for (const phone of [false, true]) {
   // A tool sits under Desk. Its parts come from its definition: the counts match the list and an empty list offers the form.
   assert.deepEqual(up('view/0').at(-1), 'desk')
   const tool = (id) => run(`current=parse('view/${id}');screen(current)`)
-  assert.match(tool(0), /전체<span class="view-count">0<[^]*검토할 항목 없음<\/p><button type="button" data-do="toolFocus"/)
+  assert.match(tool(0), /전체<span class="view-count">0<[^]*검토할 항목이 없어요<\/p><button type="button" data-do="toolFocus"/)
   assert.match(run(`addToTool({title:'계약서'});screen(current)`), /전체<span class="view-count">1<[^]*검토할 항목<span>1<[^]*<td>계약서<\/td>/)
   run('tools[0].sources.items.length=0')
   assert.equal((tool(1).match(/role="tab"/g) || []).length, 3)

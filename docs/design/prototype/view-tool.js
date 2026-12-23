@@ -13,6 +13,7 @@ const tools = [
   },
   {
     title: '믹스 비교',
+    folder: 'studio/notes/mix',
     fields: {},
     sources: {
       notes: [
@@ -35,6 +36,9 @@ const tools = [
 let tool = 0
 const rates = [1, 1.25, 1.5, 2, 0.75]
 const clock = (s) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`
+// The heights of a take's 60 bars, 0 to 1. The prototype has no sound to decode.
+const peaks = Array.from({ length: 60 }, (_, i) => 0.25 + 0.7 * Math.abs(Math.sin(i * 1.7) * Math.cos(i * 0.35)))
+const isPlayed = (t, i) => (i + 0.5) / peaks.length <= t.position / takes.find((x) => x.id === t.current).length
 const shownValue = (t, key, value = '') =>
   takes.find((x) => key === 'item' && x.id === value)?.name ?? t.fields[key]?.find(([v]) => v === value)?.[1] ?? value
 
@@ -51,7 +55,7 @@ const toolParts = {
     const rows = t.filter ? all.filter((r) => r.state === t.filter) : [...all]
     if (!rows.length) {
       const form = t.layout.find((x) => x.kind === 'input')
-      const title = (t.filter && all.length ? shownValue(t, 'state', t.filter) : p.label) + ' 없음'
+      const title = (t.filter && all.length ? shownValue(t, 'state', t.filter) + ' 항목' : p.label) + '이 없어요'
       const action = all.length ? btn('toolFilter:', '전체', 'view-quiet') : btn('toolFocus', icon('plus') + form.fields[0][1] + ' 추가', 'view-quiet')
       return `<div class="view-empty"><span class="view-empty-mark">${icon('list')}</span><p>${title}</p>${action}</div>`
     }
@@ -67,8 +71,8 @@ const toolParts = {
       `<li><button type="button" class="view-take" data-do="toolTake:${x.id}" ${x === now ? 'aria-current="true"' : ''}><span class="view-take-mark">${x === now ? icon(t.playing ? 'wave' : 'pause') : i + 1}</span><span class="view-take-name"><span>${x.name}</span><small>${x.by}</small></span><span class="view-take-time">${clock(x.length)}</span></button></li>`
     return `<div class="view-tabs" role="tablist">${p.of.map((x) => `<button type="button" role="tab" class="view-tab" data-do="toolTake:${x.id}" aria-selected="${x === now}">${x.name}</button>`).join('')}</div>
     <div class="view-takes"><ol>${p.of.map(row).join('')}</ol><div class="view-player"><div class="view-player-head"><span class="view-player-mark">${icon('sound')}</span><span class="view-take-name"><b>${now.name}</b><small>${now.by}</small></span></div>
-    <div class="view-wave"><input type="range" aria-label="${now.name}" min="0" max="${now.length}" value="${t.position}" data-tool-seek></div>
-    <div class="view-player-foot"><span data-tool-at>${clock(t.position)}</span><span class="view-player-keys">${btn('toolBack', icon('rewind') + '<span>15</span>', 'view-back', '15초 뒤로')}${btn('toolPlay', icon(t.playing ? 'pause' : 'play'), 'view-play', t.playing ? '일시 정지' : '재생')}${btn('toolRate', `<span>${t.rate}×</span>`, 'view-rate', '재생 속도 ' + t.rate + '배')}</span><span data-tool-left>-${clock((now.length - t.position) / t.rate)}</span></div></div></div>`
+    <div class="view-wave" style="--played:${t.position / now.length}"><div class="view-bars" aria-hidden="true">${peaks.map((h, i) => `<i class="${isPlayed(t, i) ? 'is-played' : ''}" style="height:${Math.round(h * 100)}%"></i>`).join('')}</div><input type="range" aria-label="${now.name}" min="0" max="${now.length}" value="${t.position}" data-tool-seek></div>
+    <div class="view-player-foot"><span data-tool-at>${clock(t.position)}</span><span class="view-player-keys">${btn('toolBack', icon('rewind') + '<span>15</span>', 'view-back', '15초 뒤로')}${btn('toolPlay', icon(t.playing ? 'pause' : 'play'), 'view-play', t.playing ? '일시 정지' : '재생')}${btn('toolRate', `<span>${t.rate}×</span>`, 'view-rate' + (t.rate === 1 ? '' : ' is-set'), '재생 속도 ' + t.rate + '배')}</span><span data-tool-left>-${clock((now.length - t.position) / t.rate)}</span></div></div></div>`
   },
   choice: (t, p) =>
     `<div class="view-chips" role="group" aria-label="${p.label}"><span class="view-chips-label">${p.label}</span>${p.of.map((x) => `<button type="button" class="view-chip" data-do="toolPick:${x.id}" aria-pressed="${x.id === t.chosen}">${x.id === t.chosen ? icon('check') : ''}${x.name}</button>`).join('')}</div>`,
@@ -76,7 +80,14 @@ const toolParts = {
 function toolView(id) {
   tool = +id
   const t = tools[tool]
-  return `<div class="view"><h2 class="view-title">${t.title}</h2>${t.layout.map((p) => `<section class="view-part">${toolParts[p.kind](t, p)}</section>`).join('')}</div>`
+  return `<div class="view">${mobile.matches ? `<h2 class="view-title">${t.title}</h2>` : ''}${t.layout.map((p) => `<section class="view-part">${toolParts[p.kind](t, p)}</section>`).join('')}</div>`
+}
+// A window's tool has one bar: where it is, its name and how much it holds, then what it offers and Close.
+function toolBar(id) {
+  const t = tools[id]
+  const place = t.folder ? '도구 · ' + t.folder : '도구'
+  const held = t.folder ? `파일 ${takes.length}개` : `항목 ${t.sources.items.length}개`
+  return `<header class="view-bar"><p class="view-place">${place}</p><h1 class="view-title">${t.title}</h1><p class="view-meta">보기 · ${held}</p>${btn('toolShare', icon('people') + '같이 쓰기', 'view-share')}${btn('back', icon('close'), 'square', '닫기')}</header>`
 }
 const toolRows = () =>
   `<h2>도구</h2><div class="view-list">${tools.map((t, i) => btn('tool:' + i, icon('panel') + t.title, 'row')).join('')}</div>`
@@ -90,11 +101,14 @@ function seekTool(seconds) {
   const t = tools[tool],
     { length } = takes.find((x) => x.id === t.current)
   t.position = Math.min(length, Math.max(0, seconds))
+  $('.view-wave').style.setProperty('--played', t.position / length)
+  document.querySelectorAll('.view-bars i').forEach((bar, i) => bar.classList.toggle('is-played', isPlayed(t, i)))
   $('[data-tool-at]').textContent = clock(t.position)
   $('[data-tool-left]').textContent = '-' + clock((length - t.position) / t.rate)
 }
 const toolActions = {
   tool: (i) => go('view/' + i),
+  toolShare: () => {},
   toolFilter: (v) => (tools[tool].filter = v),
   toolFocus: () => requestAnimationFrame(() => $('#tool-add input').focus()),
   toolSort: (key) => {
