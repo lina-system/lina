@@ -395,13 +395,12 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   mask-image: linear-gradient(to top, transparent var(--scroll-end), var(--label) calc(var(--scroll-end) + var(--control-gap)));
 }
 .stack .settings-group:first-child { margin-top: 0; }
-.settings-warnings + .settings-groups { margin-top: var(--heading-before); }
+:is(.settings-warnings, .settings-note) + .settings-groups { margin-top: var(--heading-before); }
 /* The index keeps the column of the pages it opens, its title with it. The list of nodes runs from edge to edge. */
 .stack .nodes { width: 100%; }
 .settings-note { margin-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings-warnings { display: grid; gap: var(--control-gap); padding: var(--control-gap) var(--group-inset); background: color-mix(in srgb, var(--orange) 14%, var(--card-raised)); }
 .settings-warning { color: var(--orange-text); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); overflow-wrap: anywhere; }
-.settings-warning > span { display: inline-block; max-width: 100%; white-space: pre-wrap; }
 .settings .empty { margin-top: 22px; padding: 18px 4px; border-block: var(--line) solid var(--separator); }
 .settings .write-error { margin-top: 8px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .settings .row > .write-error { margin: 0; padding: 0 4px 8px; }

@@ -174,7 +174,7 @@ export const W = {
   repoWork: "저장소 작업", fastMachine: "빠른 머신",
   quotaLeft: (left: number, reset: string | null) => [`남은 양 ${Math.round(left)}%`, reset].filter(Boolean).join(SEP),
   usedUp: "다 씀", quotaUnknown: "확인 못 함",
-  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, asOf: (time: string) => `${time} 기준`, noAccount: "계정 없음",
+  modelsDown: (time: string) => `모델 상태 읽기 실패 · ${time} 기준`, noAccount: "계정 없음",
   history: "기록", changes: "바꾼 기록",
   byKind: { app: "앱", cli: "CLI", outside: "바깥 편집", rollback: "되돌리기" } as Readonly<Record<string, string>>,
   noChange: "바뀐 것 없음", added: (what: string) => `${what} 추가`, rule: (name: string) => `${name} 규칙`,

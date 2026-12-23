@@ -1,5 +1,5 @@
 import type { SettingsRunner } from "../../../../client/src/api/client";
-import { ACCESS, defaultRunner, EFFORTS, effortOf, effortWord, parseModel, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, settingsWarnings, withEffort } from "../../../../client/src/model/settings";
+import { ACCESS, defaultRunner, EFFORTS, effortOf, effortWord, parseModel, ruleLabel, rulesOf, runnerName, runnerOn, runnerTable, withEffort } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { W } from "../../../../client/src/words";
 import { ChoiceRow, Group, pageHref, SettingRow, SwitchRow } from "../settings-parts";
@@ -29,16 +29,11 @@ function RunnerFacts({ name, runner }: { name: string; runner: SettingsRunner })
   ]} />;
 }
 
-function RunnerWarning({ name }: { name: string }) {
-  const { modelsView, settings } = useSettings(), warning = modelsView && settingsWarnings(modelsView, settings).find(({ runner }) => runner === name);
-  return warning ? <Notice tone="warning" title={warning.title} detail={warning.detail} testid="runner-warning" /> : null;
-}
-
 export function RunnerPage({ name, field }: { name: string; field?: string }) {
   const { edits, settings, locked } = useSettings(), runner = new Map(runnerTable(settings)).get(name);
   if (!runner) return <p class="empty">{W.notFound}</p>;
   const key = (f: string) => `runner:${name}:${f}`;
-  const beside = (main: preact.ComponentChildren, alone = false) => <Columns main={<><RunnerWarning name={name} />{main}</>} aside={alone ? undefined : <RunnerFacts name={name} runner={runner} />} />;
+  const beside = (main: preact.ComponentChildren, alone = false) => <Columns main={main} aside={alone ? undefined : <RunnerFacts name={name} runner={runner} />} />;
   if (!field) {
     const title = runnerName(name, settings), error = edits.error(key("on")), refused = edits.refusedPath(key("on")) === "worker.default_runner" && name === defaultRunner(settings) ? error : undefined;
     return beside(<>

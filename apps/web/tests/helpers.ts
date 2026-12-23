@@ -102,6 +102,12 @@ export interface ServeCoreOptions {
   onSocket?: (socket: WebSocketRoute) => void;
 }
 
+/** A core whose settings read itself warns of two values. */
+export const settingsWarned: ServeCoreOptions = {
+  routes: [...LIST_ROUTES, ["settings"]],
+  prepare: ({ scene }) => { for (const node of Object.values(scene.settings.revisions.at(-1)!.devices!.nodes!).slice(0, 2)) node.cap = 0; },
+};
+
 export async function serveCore(page: Page, opts: ServeCoreOptions = {}): Promise<void> {
   const source = new SyntheticSource();
   opts.prepare?.(source);

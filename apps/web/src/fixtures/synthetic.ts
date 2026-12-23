@@ -26,7 +26,7 @@ const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polyg
 
 export const LAST_MESSAGE_BEFORE_TODAY: readonly (number | undefined)[] = [0, undefined, 86_400], MANY_FINISHED = 60;
 const FINISHED_HOLED = 20, FINISHED_WORK = ["문서", "백업", "배포", "점검", "정리", "보고", "목록", "설정"], FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기", "고치기", "나누기", "올리기"];
-export type SettingsVariant = "readonly" | "empty" | "models-down" | "many-warnings";
+export type SettingsVariant = "readonly" | "empty" | "models-down";
 export interface SettingsScene { readonly writable: boolean; readonly revisions: Settings[]; readonly history: SettingsAuditLine[]; readonly models: SettingsModel[]; readonly modelsReadAt: number | null; readonly linaAgent?: string; readonly personName?: string; readonly personPicture?: boolean; }
 export interface Scene { readonly now: number; readonly rows: Item[]; readonly agents: Routes["agents"]; readonly devices: Routes["devices"]; readonly settings: SettingsScene; readonly reports: Record<string, SceneReport>; readonly notices: Notice[]; }
 
@@ -202,7 +202,6 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   r2.worker!.runners!.codex.model = "openai/model-c:medium";
   r3.worker!.runners!.codex.model = "openai/model-c:medium";
   r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" }); r3.devices!.nodes!.모래톱.cap = 2;
-  if (variant === "many-warnings") { r3.worker!.runners!.claude.model = "openai/model-d"; r3.worker!.models!.fallback = "openai/model-d"; }
   const revisions = [{}, r1, r2, r3];
   const by = [{ kind: "cli", principal: SYNTHETIC_OWNER.id, device: "local", at: now - 3 * DAY }, { kind: "app", principal: SYNTHETIC_OWNER.id, device: "나침반", at: now - DAY }, { kind: "outside", principal: "", device: "", at: now - 2 * HOUR }] as const;
   return { writable: variant !== "readonly", revisions, history: by.map(({ at, ...who }, i): SettingsAuditLine => ({ rev: `r${i + 1}`, base: `r${i}`, at, by: who, changes: diffSettings(revisions[i], revisions[i + 1]) })), models, modelsReadAt };

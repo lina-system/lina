@@ -42,17 +42,16 @@ afterEach(async () => {
 });
 
 describe("settings screen, controls, concurrency, readonly and history summary", () => {
-  test("groups order, model/warning counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
+  test("groups order, counts, history lines, toggles, steppers, readonly device and runner pages", async () => {
     const { view } = await openSet("#/settings");
     const scr = view.getByTestId("screen-settings");
-    expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
+    expect([...scr.children].map((c) => c.className)).toEqual(["settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
       [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
       [W.settingsData, "#/settings/accounts", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
     expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["Claude, ChatGPT", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
-    expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 한도 도달", "dsh 꺼짐"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);
@@ -72,11 +71,6 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     ]));
     expect(view.getByTestId("rollback").hasAttribute("disabled")).toBe(false);
     view.unmount();
-
-    const vMany = (await openSet("#/settings", { source: makeSrc("many-warnings") })).view;
-    expect(vMany.getAllByTestId("settings-warning")).toHaveLength(3);
-    expect(vMany.getByTestId("settings-warning-more").textContent).toBe("외 1개");
-    vMany.unmount();
 
     const vTog = await openSet("#/settings/devices");
     const patchTog = vi.spyOn(vTog.synthetic, "patchSettings");
@@ -323,10 +317,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const lineDown = `모델 상태 읽기 실패 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`;
     const vDown = (await openSet("#/settings", { source: sDown })).view;
     await waitFor(() => expect(vDown.getByTestId("models-stale").textContent).toBe(lineDown));
-    expect(vDown.getAllByTestId("settings-warning").map((e) => e.textContent)).toEqual([
-      `Codex 한도 도달 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
-      `dsh 꺼짐 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
-    ]);
+    expect(vDown.queryByTestId("settings-warnings")).toBeNull();
     vDown.unmount();
     const vLeft = (await openSet("#/settings/accounts", { source: again(sDown) })).view;
     await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toBe(lineDown));
@@ -340,9 +331,12 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
     await waitFor(() => expect(nowOn(vLive.view, "history")).toBe("모래톱 동시 작업 3"));
     expect(elsewhere.settingsPatchedElsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } })).toEqual({ ok: true, rev: "r5" });
-    await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 한도 도달"]));
+    await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r5"));
+    await go(vLive.view, "accounts");
+    const left = () => vLive.view.getAllByTestId("service-quota").map((row) => row.querySelector(".settings-value")?.textContent);
+    expect(left()[1]).toMatch(/^다 씀/);
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
-    await waitFor(() => expect(vLive.view.queryByTestId("settings-warnings")).toBeNull());
+    await waitFor(() => expect(left()[1]).toBe("남은 양 55%"));
     expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });
     vLive.view.unmount();
 

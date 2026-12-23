@@ -155,18 +155,18 @@
 .settings-notice.is-warning { background: color-mix(in srgb, var(--orange) 14%, var(--card-raised)); }
 .settings-notice.is-error { background: color-mix(in srgb, var(--red) 10%, var(--card-raised)); }
 .settings-notice > .icon { flex: none; width: 18px; height: 18px; color: var(--label-2); }
-.settings-notice.is-warning > .icon, .settings-notice.is-warning > .lines > .title { color: var(--orange-text); }
+.settings-notice.is-warning > .icon { color: var(--orange-text); }
 .settings-notice.is-error > .icon, .settings-notice.is-error > .lines > .title { color: var(--red-text); }
 .settings-notice > .lines { flex: 1 1 8em; min-width: 0; }
 .settings-notice > .settings-plain { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
 .settings-warnings > ul { display: grid; flex: 1 1 8em; gap: var(--control-gap); min-width: 0; }
 .settings-warnings.settings-notice { display: flex; gap: var(--control-gap); margin-bottom: 0; padding: 14px 14px 14px 16px; border-radius: var(--r-box); box-shadow: none; }
 .settings-warnings.settings-notice + .settings-groups { margin-top: 16px; }
+/* Collapses with the margin of the search field, which alone is that of a control. */
+.is-phone .settings-index > .settings-groups:first-child { margin-top: var(--heading-before); }
 .settings-body > .settings-index > .settings-groups { row-gap: 16px; }
 .settings-body .settings-warnings > ul { gap: 8px; }
-.settings-body .settings-warning > span { display: block; }
-.settings-body .settings-warning > span:first-child { font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
-.settings-body .settings-warning > span + span { color: var(--label); }
+.settings-body .settings-warning { font-size: var(--t-label); line-height: var(--lh-label); font-weight: var(--w-strong); }
 
 .settings-missing { display: grid; justify-items: center; gap: 12px; width: min(100%, 420px); margin: 96px auto 0; padding: 32px 24px 24px; border-radius: var(--r-item); background: var(--card-raised); box-shadow: var(--card-shadow); text-align: center; overflow-wrap: anywhere; }
 .stack .settings-missing { margin-top: var(--gap); }

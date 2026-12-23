@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { gotoSynthetic, settledAnimations } from "./helpers";
+import { gotoSynthetic, serveCore, settingsWarned, settledAnimations } from "./helpers";
 
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
@@ -25,30 +25,13 @@ test("both Me cards use one uninterrupted row rhythm and inset the mode selector
   expect(insets).toEqual([12, 12]);
 });
 
-test("model warnings have a distinct tint and keep the middle dot with its clause", async ({ page }) => {
-  await open(page, "settings", 390);
+test("the warnings of the settings read have a distinct tint", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await serveCore(page, settingsWarned);
+  await page.goto("/app/#/settings");
   await expect(page.getByTestId("settings-warning")).toHaveCount(2);
-  await page.evaluate(() => {
-    const unusable = { model: "openai/model-d", fallback_model: "openai/model-d" };
-    return (window as unknown as { __linaSettingsElsewhere: { write: (patch: unknown) => unknown } }).__linaSettingsElsewhere.write({ worker: { runners: { codex: unusable, "release-notes-and-handbook-writer": { type: "command", argv: ["writer"], ...unusable } } } });
-  });
-  await expect(page.getByTestId("settings-warning")).toHaveCount(3);
   const plain = await page.locator(".settings-group .rows").first().evaluate(el => getComputedStyle(el).backgroundColor);
-  expect.soft(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
-  const lines = await page.getByTestId("settings-warning").filter({ hasText: "·" }).evaluateAll(all => all.map(el => {
-    const range = document.createRange(), walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), tops: { letter: string; top: number }[] = [];
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) for (let at = 0; at < node.textContent!.length; at++) {
-      if (!node.textContent![at].trim()) continue;
-      range.setStart(node, at);
-      range.setEnd(node, at + 1);
-      tops.push({ letter: node.textContent![at], top: range.getBoundingClientRect().top });
-    }
-    const dot = tops.findIndex(({ letter }) => letter === "·");
-    return { wraps: tops[dot].top - tops[0].top > 15, apart: Math.abs(tops[dot + 1].top - tops[dot].top) };
-  }));
-  expect(lines).toHaveLength(2);
-  expect(lines.some(({ wraps }) => wraps)).toBe(true);
-  for (const { apart } of lines) expect(apart).toBeLessThanOrEqual(2);
+  expect(await page.getByTestId("settings-warnings").evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(plain);
 });
 
 test("at scroll end the final raised card clears the floating bar and its shadow", async ({ page }) => {

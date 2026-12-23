@@ -694,61 +694,43 @@ test("an agent's role saved elsewhere while the save reads the agent again is na
   expect(save).not.toHaveBeenCalled();
 });
 
-describe("a warning is worded from the check's own fields", () => {
-  type Worker = NonNullable<Settings["worker"]>;
-  const NONE = "쓸 수 있는 대체 수단 없음";
-  const STATES = { ok: "ok", low: "ok", spent: "out_of_quota", bare: "no_account", dim: "unknown" } as const;
-  const sourceOf = (worker: Worker) => {
-    const source = makeSrc();
-    currentSettings(source.scene.settings).worker = worker;
-    source.scene.settings.models.splice(0, Infinity, ...Object.entries(STATES).map(([id, state]) => ({ provider: "secret", id, state, left: null, resetAt: null, accounts: 1 })));
-    return source;
-  };
-  const codex = (model: string, fallback_model?: string, fallback?: string): Worker => ({
-    runners: { codex: { type: "command", argv: ["codex"], model, ...(fallback_model ? { fallback_model } : {}) } },
-    models: { aliases: { spare: { provider: "secret", id: "spent", thinking: "high" } }, ...(fallback ? { fallback } : {}) },
-  });
-  const lines = (view: View, id = "settings-warning") => view.queryAllByTestId(id).map((line) => line.textContent);
-  const shown = async (worker: Worker, wide = true) => {
-    const view = await openApp("#/settings", { source: sourceOf(worker), wide });
-    await waitFor(() => expect(view.store.status("settingsModels")).toBe("ok"));
-    const said = view.queryByTestId("settings-warnings")?.textContent ?? "";
-    expect(said).not.toMatch(/모델|secret|spent|spare|실행/);
-    return lines(view);
-  };
+describe.each([true, false])("warnings on the settings (wide %s)", (wide) => {
+  const box = (view: View) => [view.queryByTestId("settings-warnings"), view.container.querySelector(".settings-notice")];
 
-  test.each<[string, Worker, string[]]>([
-    ["used up", codex("secret/spent", "secret/ok"), ["Codex 한도 도달"]],
-    ["switched off", codex("secret/gone", "secret/ok"), ["Codex 꺼짐"]],
-    ["without an account", codex("secret/bare", "secret/ok"), ["Codex 계정 없음"]],
-    ["usable", codex("secret/ok", "secret/spent"), []],
-    ["unknown", codex("secret/dim", "secret/spent"), []],
-    ["no fallback", codex("secret/spent"), [`Codex 한도 도달 · ${NONE}`]],
-    ["the fallback used up", codex("secret/gone", "secret/spent:high"), [`Codex 꺼짐 · ${NONE}`]],
-    ["the fallback an alias of a used-up one", codex("secret/gone", "Spare"), [`Codex 꺼짐 · ${NONE}`]],
-    ["the fallback switched off", codex("secret/spent", "secret/gone:low"), [`Codex 한도 도달 · ${NONE}`]],
-    ["the fallback without an account", codex("secret/spent", "secret/bare"), [`Codex 한도 도달 · ${NONE}`]],
-    ["the fallback unknown", codex("secret/spent", "secret/dim"), ["Codex 한도 도달"]],
-    ["the fallback no model at all", codex("secret/spent", "default"), ["Codex 한도 도달"]],
-    ["its own usable fallback before a used-up shared one", codex("secret/spent", "secret/ok", "secret/spent"), ["Codex 한도 도달", "대체 수단 사용 불가 · 한도 도달"]],
-    ["the shared fallback used up", codex("secret/bare", undefined, "secret/spent"), [`Codex 계정 없음 · ${NONE}`, "대체 수단 사용 불가 · 한도 도달"]],
-    ["the shared fallback alone, switched off", codex("secret/ok", undefined, "secret/gone"), ["대체 수단 사용 불가 · 꺼짐"]],
-    ["the shared fallback alone, without an account", codex("secret/ok", undefined, "secret/bare"), ["대체 수단 사용 불가 · 계정 없음"]],
-    ["a mode with a usable fallback", { models: { defaults: { research: "secret/spent" }, fallback: "secret/ok" } }, ["research 한도 도달"]],
-    ["a mode without a fallback", { models: { defaults: { research: "secret/gone" } } }, [`research 꺼짐 · ${NONE}`]],
-  ])("%s", async (_, worker, expected) => {
-    expect(await shown(worker)).toEqual(expected);
+  test("saved models no run reads warn of nothing, and the accounts behind them stay on their page", async () => {
+    const source = makeSrc(), at = Math.floor(Date.now() / 1000);
+    currentSettings(source.scene.settings).worker = {
+      runners: { claude: { type: "claude", model: "anthropic/spent" }, codex: { type: "command", argv: ["codex"], model: "openai/bare", fallback_model: "anthropic/spent" } },
+      models: { defaults: { research: "openai/bare" }, fallback: "anthropic/spent" },
+    };
+    source.scene.settings.models.splice(0, Infinity,
+      { provider: "anthropic", id: "spent", state: "out_of_quota", left: 0, resetAt: at + 5 * 3600, accounts: 1 },
+      { provider: "openai", id: "bare", state: "no_account", left: null, resetAt: null, accounts: 0 });
+    const openAt = (hash: string) => openApp(hash, { source: new SyntheticSource({ scene: source.scene }), wide });
+    const index = await openAt("#/settings");
+    await waitFor(() => expect(index.getByTestId("index-accounts").textContent).toContain("Claude, ChatGPT"));
+    expect(index.store.get("settingsModels")?.warnings).toHaveLength(4);
+    expect(box(index)).toEqual([null, null]);
+    index.unmount();
+    for (const name of ["claude", "codex"]) {
+      const tool = await openAt("#/settings/runner/" + name);
+      await tool.findByTestId("runner-access");
+      await waitFor(() => expect(tool.store.status("settingsModels")).toBe("ok"));
+      expect(box(tool)).toEqual([null, null]);
+      tool.unmount();
+    }
+    const accounts = await openAt("#/settings/accounts");
+    expect((await accounts.findAllByTestId("service-quota")).map((row) => [".title", ".settings-value"].map((part) => row.querySelector(part)?.textContent))).toEqual([["Claude", "다 씀 · 5시간 후"], ["ChatGPT", "계정 없음"]]);
   });
 
-  test("two tools of one name keep their keys, and a phone reads the same line", async () => {
-    const worker: Worker = { runners: { one: { type: "command", argv: ["codex"], model: "secret/spent" }, two: { type: "command", argv: ["codex"], model: "secret/ok" } } };
-    expect(await shown(worker, false)).toEqual([`Codex · one 한도 도달 · ${NONE}`]);
-  });
-
-  test("a coding tool's page says the same of it alone", async () => {
-    const view = await open("#/settings/runner/codex", sourceOf(codex("secret/spent", undefined, "secret/bare")));
-    const notice = await view.findByTestId("runner-warning");
-    expect([notice.querySelector("strong")?.textContent, notice.querySelector(".sub")?.textContent]).toEqual(["Codex 한도 도달", NONE]);
+  test("what the settings read itself warns of is shown, three lines and the number of the rest", async () => {
+    const source = makeSrc(), { devices, worker } = currentSettings(source.scene.settings), names = ["모래톱", "솔방울", "징검돌"];
+    devices!.nodes!["모래톱"].cap = 0; devices!.nodes!["솔방울"].cap = 0; devices!.nodes!["징검돌"].named_cap = 0;
+    worker!.default_runner = "gone";
+    const view = await openApp("#/settings", { source, wide });
+    expect((await view.findAllByTestId("settings-warning")).map((line) => line.textContent)).toEqual(names.map((name, index) => "devices.nodes." + name + (index < 2 ? ".cap" : ".named_cap") + ": must be an integer of 1 or more"));
+    expect(view.getByTestId("settings-warning-more").textContent).toBe("외 1개");
+    expect(within(view.getByTestId("settings-warnings")).queryByRole("link")).toBeNull();
   });
 });
 

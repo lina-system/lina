@@ -1,9 +1,9 @@
 import levels from "../../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
-import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModelCheck, SettingsModels, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
 import { SETTINGS_WORD as S } from "../settings-words";
-import { READING_WORD, serviceName, SEP, W } from "../words";
+import { serviceName, SEP, W } from "../words";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
 export type RuleSize = (typeof RULE_SIZES)[number];
@@ -127,29 +127,6 @@ export function parseModel(value: string | undefined | null, settings: Settings)
 
 export const modelValue = (model: Pick<SettingsModel, "provider" | "id">, effort: string | null) => `${model.provider}/${model.id}${effort ? `:${effort}` : ""}`;
 export const findModel = (ref: ModelRef | null, models: readonly SettingsModel[]) => (ref ? models.find((m) => m.provider === ref.provider && m.id === ref.id) : undefined);
-
-export interface SettingsWarning { readonly runner?: string; readonly title: string; readonly detail?: string; }
-const STOPPED: Partial<Record<NonNullable<SettingsModelCheck["state"]>, string>> = { out_of_quota: READING_WORD.account_limit, off: W.switchOff, no_account: W.noAccount };
-
-/** The checks that failed, worded from their fields: the core's own sentence names models. */
-export function settingsWarnings(view: SettingsModels, settings: Settings): SettingsWarning[] {
-  // The core names a fallback without checking it for the row, so its state is looked up here. Unknown makes no claim.
-  const stateOf = (value: string) => {
-    if (value === view.fallback.model) return view.fallback.state;
-    const ref = parseModel(value, settings);
-    return ref ? (findModel(ref, view.models)?.state ?? "off") : "unknown";
-  };
-  const stopped = ({ state }: SettingsModelCheck) => (state && STOPPED[state]) ?? "";
-  const line = (name: string, check: SettingsModelCheck): SettingsWarning => {
-    const next = check.fallback === null ? "off" : stateOf(check.fallback);
-    return { title: `${name} ${stopped(check)}`, detail: next && STOPPED[next] ? S.noReplacement : undefined };
-  };
-  return [
-    ...view.runners.filter((c) => !c.usable).map((c) => ({ runner: c.name, ...line(runnerName(c.name, settings), c) })),
-    ...view.modes.filter((c) => !c.usable).map((c) => line(c.mode, c)),
-    ...(view.fallback.usable ? [] : [{ title: S.replacementUnusable, detail: stopped(view.fallback) }]),
-  ];
-}
 
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
 export const effortWord = (effort: string) => isEffort(effort) ? W.effortWord[effort] : effort;
