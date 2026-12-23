@@ -67,8 +67,22 @@ public final class CaptureService: @unchecked Sendable {
 
     private struct Live {
         struct Key { let at: Date, isReturn: Bool }
-        /// Whether Return was the last key, and the only input the field had not answered.
-        enum LastReturn { case none, alone, notAlone }
+        /// Input besides the pending keys that may still change or empty the field.
+        enum Doubt: Equatable {
+            case none
+            /// A shortcut or click. Until the next letter, no change of the field was typed.
+            case other(Date)
+            /// The same with a letter after it. The letter was typed, but nobody knows into what.
+            case typedAfter(Date)
+            /// Keys that were given up before the field had answered them.
+            case skipped(Date)
+            var since: Date? {
+                switch self {
+                case .none: return nil
+                case .other(let at), .typedAfter(let at), .skipped(let at): return at
+                }
+            }
+        }
         let source: any CaptureFieldSource
         let app: CaptureApp
         /// The title the window had when the burst began.
@@ -76,13 +90,18 @@ public final class CaptureService: @unchecked Sendable {
         /// The title it had at the last look, and since when.
         var shown: CaptureTitle
         var renamedAt = Date.distantPast
+        /// When something other than keys last changed the text. This and a new title, in either order,
+        /// are the two halves of a move to another document.
+        var replacedAt = Date.distantPast
+        /// Whether the typed text still stands, and no key came, since the first of the two. Later
+        /// keys may already belong to the other document.
+        var isWhole = true
         var field: CaptureField
         var tracker: TypedTextTracker
         var composition: FieldContent.Composition
-        /// A shortcut or click that may still change the field. A letter after it settles it; Return
-        /// does not, because an emptied field may then have been cut as well as sent.
-        var other: Date?
-        var returned = LastReturn.none
+        var doubt = Doubt.none
+        /// Whether Return was the last key.
+        var returned = false
         /// The keys that have not changed the field yet. Their times never leave the service: some
         /// may belong to the next field, whose focus the app has not reported yet.
         var keys: [Key] = []
@@ -92,13 +111,25 @@ public final class CaptureService: @unchecked Sendable {
         var isOpen: Bool { burst != nil || !keys.isEmpty }
         /// Whether the text may have changed or been erased since the last look. Return alone sends it.
         var isUnsettled: Bool {
-            other != nil || keys.count > (returned == .alone ? 1 : 0)
+            doubt != .none || keys.count > (returned ? 1 : 0)
+        }
+        /// The doubt that remains when the pending keys are given up now.
+        func doubtWithoutKeys(_ now: Date) -> Doubt {
+            if case .other = doubt { return doubt }
+            return isUnsettled ? .skipped(keys.last?.at ?? doubt.since ?? now) : .none
+        }
+        func isRecent(_ half: Date, _ now: Date) -> Bool { now.timeIntervalSince(half) < CaptureService.burstPause }
+        /// Notes one half of a move. The text is whole again if the other half is not recent.
+        mutating func noteHalf(_ half: WritableKeyPath<Live, Date>, _ now: Date) {
+            if !isRecent(max(renamedAt, replacedAt), now) { isWhole = true }
+            self[keyPath: half] = now
         }
         /// Nil without a Return among the keys.
         var keysAfterReturn: [Key]? { keys.lastIndex(where: \.isReturn).map { Array(keys[($0 + 1)...]) } }
         mutating func press(isReturn: Bool, at: Date) {
             if !isOpen { title = shown }
-            returned = isReturn ? .alone : .none
+            returned = isReturn
+            isWhole = false
             lastKeyAt = at
             keys.append(Key(at: at, isReturn: isReturn))
         }
@@ -373,12 +404,16 @@ public final class CaptureService: @unchecked Sendable {
         if case .known = title, title != current.shown { syncField() }
     }
 
-    /// Whether a new title over the same text stands for another document. A title that is made from
-    /// the text, or has a word in common with the last one, does not. Neither may a title cut a
-    /// number in two, which the mask could not recognize then, nor cut again and again.
-    private func isAnotherDocument(_ title: CaptureTitle, _ current: Live, _ content: FieldContent) -> Bool {
-        !title.names(content.value) && !title.sharesWord(with: current.shown) && !current.tracker.endsInNumber
-            && environment.now().timeIntervalSince(lastSplit) >= Self.burstPause
+    /// Whether a new title over the same text ends the burst. It may not cut a number in two, which the
+    /// mask could not recognize then, nor cut again and again. With input in doubt the burst is dropped
+    /// and not cut, so neither counts then. A letter typed since a shortcut or click may belong to
+    /// either document, whatever the title says.
+    private func splits(_ title: CaptureTitle, _ current: Live, _ content: FieldContent) -> Bool {
+        guard title != current.title else { return false }
+        if case .typedAfter = current.doubt { return true }
+        return title.isAnotherDocument(after: current.shown, text: content.value)
+            && (current.doubt != .none || (!current.tracker.endsInNumber
+                && environment.now().timeIntervalSince(lastSplit) >= Self.burstPause))
     }
 
     /// Returns false when the field could not be read again, or the burst ended with its title.
@@ -391,39 +426,62 @@ public final class CaptureService: @unchecked Sendable {
             return false
         case .gone: return false
         case .content(let title, let field, let content):
+            let renamed = title != current.shown, now = environment.now()
             // Only Return sends. A field emptied in any other way was erased.
             let next = current.keysAfterReturn
-            if current.tracker.hasText, next != nil || current.returned != .none,
+            if current.tracker.hasText, next != nil || current.returned,
                current.tracker.isGone(from: content, keys: next?.count ?? 0) {
-                messageLeft(current, title: title, field: field, next: next ?? [])
+                // Its title came too late to say where it was typed.
+                let moved = renamed && current.isRecent(current.replacedAt, now)
+                messageLeft(current, title: title, field: field, next: next ?? [], moved: moved)
                 return content.value.isEmpty || syncField()
             }
-            let keys = current.other == nil ? current.keys.count : 0
-            let renamed = title != current.shown, now = environment.now()
-            // An app may change the title first and the text a moment later.
-            if current.isOpen, title != current.title, renamed || now.timeIntervalSince(current.renamedAt) < Self.burstPause {
-                let continues = current.tracker.continues(in: content, keys: keys, named: title.names(content.value))
-                let splits = continues && renamed && isAnotherDocument(title, current, content)
+            var keys = current.keys.count
+            if case .other = current.doubt { keys = 0 }
+            let continues = current.tracker.continues(in: content, keys: keys)
+            if current.isOpen {
+                // Other text and a new title, in either order or at once, mean another document.
+                let moved = renamed ? !continues || current.isRecent(current.replacedAt, now)
+                    : !continues && title != current.title && current.isRecent(current.renamedAt, now)
+                let splits = !moved && renamed && self.splits(title, current, content)
                 if splits { lastSplit = now }
-                if splits || !continues {
-                    endBurst(readAgain: false)
+                if moved || splits {
+                    let first = !current.isRecent(max(current.renamedAt, current.replacedAt), now)
+                    endBurst(readAgain: false, isMixed: moved && !first && !current.isWhole)
                     dropLive()
                     attachField()
+                    live?.doubt = current.doubtWithoutKeys(now)
                     return false
                 }
             }
-            if renamed { (current.shown, current.renamedAt) = (title, now) }
+            if renamed {
+                current.shown = title
+                current.noteHalf(\.renamedAt, now)
+            }
             // Nothing typed under the first title is left.
             if content.value.isEmpty { current.title = title }
             current.field = field
             current.composition = content.composition
+            let lines = current.tracker.characters.count(where: \.isNewline)
             let change = current.tracker.update(content, keys: keys)
+            // Return made a line break, so it sent nothing.
+            if current.tracker.characters.count(where: \.isNewline) > lines { current.returned = false }
+            if !continues {
+                current.noteHalf(\.replacedAt, now)
+                if change.cut { current.isWhole = false }
+            }
+            if change.isOtherText {
+                count("text_unverified")
+                current.burst = nil
+            }
             if let used = change.keys, let first = current.keys.first {
                 let last = current.keys[max(1, used) - 1]
                 current.burst = (current.burst?.startedAt ?? first.at, last.at)
                 current.keys.removeFirst(used)
             } else if change.keys == nil, change.committed {
-                // The app wrote this, so these keys vouch for nothing that follows either.
+                // The app wrote this, so these keys vouch for nothing that follows either. What they
+                // do may still be to come.
+                current.doubt = current.doubtWithoutKeys(now)
                 current.keys = []
             }
             live = current
@@ -434,17 +492,21 @@ public final class CaptureService: @unchecked Sendable {
 
     /// The text is gone after Return. It was sent if nothing else can have emptied or changed the field
     /// since the last look. Otherwise it is dropped and counted: it may have been erased, or its last
-    /// letters were never seen. `next` are the keys of the message after it.
-    private func messageLeft(_ message: Live, title: CaptureTitle, field: CaptureField, next: [Live.Key]) {
+    /// letters were never seen. The same holds if it may have been typed under another title than its
+    /// own (`moved`). `next` are the keys of the message after it.
+    private func messageLeft(_ message: Live, title: CaptureTitle, field: CaptureField, next: [Live.Key], moved: Bool) {
         var message = message
-        if message.isUnsettled || message.returned == .notAlone {
+        let isUnverified = message.isUnsettled || moved
+        if isUnverified {
             count("text_unverified")
         } else if let text = message.tracker.takeSentText() {
             deliverText(text)
         }
-        live = Live(source: message.source, app: message.app, title: title, shown: title, field: field,
+        // Not a sent message, then perhaps a move to an empty document whose title is still to come.
+        live = Live(source: message.source, app: message.app, title: title, shown: title,
+                    replacedAt: isUnverified ? environment.now() : .distantPast, isWhole: next.isEmpty, field: field,
                     tracker: TypedTextTracker(FieldContent(value: "", composition: .none)), composition: .none,
-                    other: message.other, keys: next, lastKeyAt: message.lastKeyAt)
+                    doubt: message.doubt, keys: next, lastKeyAt: message.lastKeyAt)
         requestScreenRead(app: message.app, title: title)
     }
 
@@ -454,22 +516,30 @@ public final class CaptureService: @unchecked Sendable {
         guard let current = live, current.isOpen else { return }
         // Leaving a field commits what is being composed, so only then can an app that does not
         // report composition be trusted to hold finished text.
-        if !leaving, current.composition != .none || !readAgain { return }
+        if !leaving {
+            if current.composition != .none || !readAgain { return }
+            // The text has stood for a whole pause since the last key.
+            if current.keys.isEmpty { live?.doubt = .none }
+        }
         endBurst(readAgain: readAgain)
     }
 
     /// Hands over the finished text. Without a last look at the field it is the text of the look
-    /// before, unless input since then may have changed or erased it, or it may be unfinished.
-    private func endBurst(readAgain: Bool) {
+    /// before, unless input since then may have changed or erased it, or it may be unfinished. Text of
+    /// two documents (`isMixed`) is dropped as well. Only typed text that had been seen is counted.
+    private func endBurst(readAgain: Bool, isMixed: Bool = false) {
         guard var current = live, current.isOpen else { return }
-        if !readAgain, current.composition == .unknown || current.isUnsettled {
-            count("text_unverified")
+        // Input in doubt may be erasing the text although it still shows. Only a shortcut or click with
+        // nothing after it is trusted, because leaving by one looks the same.
+        var mayBeErasing = current.doubt != .none
+        if case .other = current.doubt, current.keys.isEmpty { mayBeErasing = false }
+        if isMixed || mayBeErasing || (!readAgain && (current.composition == .unknown || current.isUnsettled)) {
+            if current.burst != nil { count("text_unverified") }
             return
         }
         let text = current.tracker.takeText()
         current.keys = []
-        current.other = nil
-        current.returned = .none
+        current.returned = false
         live = current
         if let text { deliverText(text) } else { live?.burst = nil }
     }
@@ -489,8 +559,9 @@ public final class CaptureService: @unchecked Sendable {
         case .otherInput(let field):
             guard live?.source.id == field else { return }
             // Settle the keys before it: the last letter before a switch by shortcut was still typed.
+            // The doubt stands for a key without an answer as well.
             if live?.keys.isEmpty == false, syncField() { live?.keys = [] }
-            live?.other = at
+            live?.doubt = .other(at)
         case .click(let point, let window):
             // Around a lease that came and went, it may be LINA's own click.
             guard state(of: .clicks) == .on, environment.leases() == leases, let app = desk.app(at: point, window: window),
@@ -507,9 +578,12 @@ public final class CaptureService: @unchecked Sendable {
             return followTitle()
         }
         // Settle what came before this key: a paste, a sent message, or another title.
-        if current.other != nil || current.returned != .none { syncField() } else { followTitle() }
+        var isOther = false
+        if case .other = current.doubt { isOther = true }
+        if isOther || current.returned { syncField() } else { followTitle() }
         guard live?.source.id == field else { return }
-        live?.other = nil
+        // The letter is typed, but the shortcut or click may still show, and use up this key.
+        if case .other(let since) = live?.doubt { live?.doubt = .typedAfter(since) }
         live?.press(isReturn: false, at: at)
     }
 
@@ -529,15 +603,22 @@ public final class CaptureService: @unchecked Sendable {
         pollClipboard(at: now)
     }
 
-    /// A shortcut or key that changed nothing by now does not explain what the app writes later.
+    /// Input that changed nothing by now does not explain what the app writes later, and this look
+    /// settles the doubt about it.
     private func settleInput(before: Date) {
-        guard let current = live else { return }
-        let otherIsOld = current.other.map { $0 <= before } ?? false
-        guard otherIsOld || current.keys.contains(where: { $0.at <= before }), syncField() else { return }
-        // A Return that came with other unexplained input does not mean "sent" later either.
-        if live?.isUnsettled == true, live?.returned == .alone { live?.returned = .notAlone }
-        live?.keys.removeAll { $0.at <= before }
-        if otherIsOld { live?.other = nil }
+        guard let doubt = live?.doubt, let keys = live?.keys else { return }
+        let isOld = doubt.since.map { $0 <= before } ?? false
+        guard isOld || keys.contains(where: { $0.at <= before }), syncField(), var current = live else { return }
+        if current.returned, current.isUnsettled, current.tracker.hasText {
+            // A field that empties after this Return was sent or erased, and no time tells which.
+            if current.doubt == .none { current.doubt = .skipped(before) }
+            current.keys.removeAll { $0.at <= before }
+        } else {
+            current.keys.removeAll { $0.at <= before }
+            // Newer keys without an answer mean that the app is behind, so the doubt stays.
+            if isOld, current.doubt == doubt, current.keys.isEmpty { current.doubt = .none }
+        }
+        live = current
     }
 
     private func pollClipboard(at: Date) {

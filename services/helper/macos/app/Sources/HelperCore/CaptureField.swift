@@ -51,11 +51,13 @@ struct FieldMetadata: Equatable, Sendable {
 
     private static func namesProtectedField(_ name: String) -> Bool {
         // Split `cardNumber`, `CVVCode`, `card_number`, `cc-number` and `my비밀번호` into words before matching.
-        name.precomposedStringWithCanonicalMapping
+        let words = name.precomposedStringWithCanonicalMapping
             .replacingOccurrences(of: "([a-z])([A-Z])|([A-Z])(?=[A-Z][a-z])", with: "$1$3 $2", options: .regularExpression)
             .lowercased()
             .replacingOccurrences(of: #"[-_. ]+|(?<=[a-z])(?=\p{Hangul})|(?<=\p{Hangul})(?=[a-z])"#, with: " ", options: .regularExpression)
-            .range(of: protectedPattern, options: .regularExpression) != nil
+        // A number can be part of a name, as in "2FA code", or stand inside one, as in "Account 1 number".
+        return [words, words.replacingOccurrences(of: "[0-9 ]+", with: " ", options: .regularExpression)]
+            .contains { $0.range(of: protectedPattern, options: .regularExpression) != nil }
     }
 }
 
@@ -85,21 +87,23 @@ struct FieldContent: Equatable, Sendable {
 }
 
 extension CaptureTitle {
-    /// Whether the title is made from the field's text, as a mail's subject names its window.
-    func names(_ text: String) -> Bool {
-        guard case .known(let title) = self, let line = text.split(whereSeparator: \.isNewline).first else { return false }
-        let start = line.trimmingCharacters(in: .whitespaces), name = title.trimmingCharacters(in: .whitespaces)
-        return !start.isEmpty && !name.isEmpty && (name.contains(start) || start.hasPrefix(name))
-    }
-
-    /// Whether both titles have a word in common, as "notes.txt" and "notes.txt - Edited" do.
-    func sharesWord(with other: CaptureTitle) -> Bool {
-        guard case .known(let one) = self, case .known(let two) = other else { return false }
-        func words(_ title: String) -> Set<String> {
-            Set(title.lowercased().split(whereSeparator: \.isWhitespace)
-                .map { $0.trimmingCharacters(in: .alphanumerics.inverted) }.filter { $0.count > 1 })
+    /// Whether this title, following `last` over the same `text`, stands for another document: it has
+    /// another word in place of one, as "Bob - Chat" after "Alice - Chat". A title that only gains or
+    /// loses words, as by "Edited", does not, nor does one whose new words come from the text's first
+    /// line, as a mail's subject. A count in brackets is no word.
+    func isAnotherDocument(after last: CaptureTitle, text: String) -> Bool {
+        guard case .known(let title) = self, case .known(let old) = last else { return false }
+        func words(_ line: some StringProtocol) -> Set<String> {
+            Set(line.lowercased().split(whereSeparator: \.isWhitespace)
+                .filter { $0.range(of: #"^\([0-9]+\)$"#, options: .regularExpression) == nil }
+                .map { $0.trimmingCharacters(in: .alphanumerics.inverted) }.filter { !$0.isEmpty })
         }
-        return !words(one).isDisjoint(with: words(two))
+        let gained = words(title).subtracting(words(old)), lost = words(old).subtracting(words(title))
+        let typed = words(text.split(whereSeparator: \.isNewline).first ?? "")
+        // The app may cut the title inside a word, or be a few letters behind.
+        return !lost.isEmpty && !gained.allSatisfy { word in
+            typed.contains(word) || (word.count > 1 && typed.contains { $0.hasPrefix(word) })
+        }
     }
 }
 
@@ -115,6 +119,11 @@ struct TypedTextTracker {
         var committed = false
         /// How many of the given keys the change accounts for. Nil when they do not explain it.
         var keys: Int?
+        /// Some text the person typed is gone.
+        var cut = false
+        /// Keys do not explain the change, and most of what the person typed is gone. What is left is
+        /// what two texts have in common by chance, so it does not count as typed any more.
+        var isOtherText = false
     }
     /// Who wrote the text that is still being composed.
     private enum Composer { case person, app, unknown }
@@ -148,14 +157,13 @@ struct TypedTextTracker {
         return new.count <= keys && shared.prefix + shared.suffix < old.count
     }
 
-    /// Whether `content` is this text after no more than `keys` edits, and not another text in its
-    /// place. A title made from the text vouches for a longer edit, as long as some of it still stands.
-    func continues(in content: FieldContent, keys: Int, named: Bool) -> Bool {
+    /// Whether `content` is this text after no more than `keys` edits, and not another text in its place.
+    func continues(in content: FieldContent, keys: Int) -> Bool {
         let old = whole, new = Array(content.value)
         let shared = Self.shared(old, new)
-        if named, shared.prefix + shared.suffix > 0 { return true }
-        // A key can turn the whole composed text into something else.
-        let open = keys > 0 ? marked.count : 0
+        // A key can turn the whole composed text into something else, or the one syllable that may be
+        // open in an app that hides composition.
+        let open = keys > 0 ? max(marked.count, content.composition == .unknown ? 1 : 0) : 0
         let removed = max(0, old.count - shared.prefix - shared.suffix - open)
         let inserted = max(0, new.count - shared.prefix - shared.suffix - open)
         return removed + inserted <= keys || (removed == 0 && keys > 0 && inserted <= keys + 1)
@@ -180,7 +188,11 @@ struct TypedTextTracker {
             markedAt = next.markedAt
             return Change()
         }
-        let used = replace(with: next.committed, keys: keys)
+        let open = composer == .person && next.marked.isEmpty ? marked.count : 0
+        let before = typed.reduce(open) { $0 + $1.count }
+        let (used, standing) = replace(with: next.committed, keys: keys)
+        let isOtherText = used == nil && standing * 2 < before
+        if isOtherText { typed = [] }
         let left = keys - (used ?? keys)
         var composed = 0
         if next.marked.isEmpty {
@@ -193,9 +205,10 @@ struct TypedTextTracker {
             if letters > composedKeys { composer = .app } else if committed || marked.isEmpty { composer = .person }
         }
         (marked, markedAt) = (next.marked, next.markedAt)
-        guard let used else { return Change(committed: committed) }
+        let cut = standing < before
+        guard let used else { return Change(committed: committed, cut: cut, isOtherText: isOtherText) }
         // Ending a composition without a commit, as Delete does, also took a key.
-        return Change(committed: committed, keys: committed ? used + composed : max(composed, min(keys, 1)))
+        return Change(committed: committed, keys: committed ? used + composed : max(composed, min(keys, 1)), cut: cut)
     }
 
     /// The text of a message that the Return key just sent, which emptied the field. That key also
@@ -205,9 +218,10 @@ struct TypedTextTracker {
         return takeText()
     }
 
-    /// Returns how many keys the change of the committed text needed, or nil when `keys` cannot explain it.
-    private mutating func replace(with next: [Character], keys: Int) -> Int? {
-        guard next != characters else { return 0 }
+    /// Returns how many keys the change of the committed text needed, or nil when `keys` cannot explain
+    /// it, and how much of the text typed or composed before still stands.
+    private mutating func replace(with next: [Character], keys: Int) -> (keys: Int?, standing: Int) {
+        guard next != characters else { return (0, typed.reduce(0) { $0 + $1.count }) }
         let (prefix, suffix) = Self.shared(characters, next)
         let removed = prefix..<(characters.count - suffix)
         let inserted = prefix..<(next.count - suffix)
@@ -227,6 +241,7 @@ struct TypedTextTracker {
         let explained = rest <= (keys > 0 ? keys + 1 : 0)
         // A paste or a click may commit the composed text: that part was still typed.
         let from = composer == .person ? 0 : composed
+        let standing = ranges.reduce(composed - from) { $0 + $1.count }
         let count = explained ? inserted.count : (commits ? composed : 0)
         if count > from { ranges.append(prefix + from..<prefix + count) }
         typed = ranges.sorted { $0.lowerBound < $1.lowerBound }.reduce(into: []) { merged, range in
@@ -236,7 +251,7 @@ struct TypedTextTracker {
         }
         composedKeys = max(0, composedKeys - inserted.count)
         characters = next
-        return explained ? min(keys, inserted.isEmpty ? 1 : rest) : nil
+        return (explained ? min(keys, inserted.isEmpty ? 1 : rest) : nil, standing)
     }
 
     /// The finished text, masked by its context in the field, and a clean start for the next burst.
