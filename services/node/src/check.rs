@@ -570,7 +570,7 @@ fn sealed_command(binary: &Path, profile: String, loopback: &loopback::Loopback)
     cmd.arg("-p").arg(profile);
     // macOS drops DYLD_ variables when it starts a system program such as sandbox-exec, so `env` sets them after it.
     // `env` would read a program path that holds `=` as one more variable: that program starts without the ports.
-    if !binary.as_os_str().as_bytes().contains(&b'=') {
+    if !binary.as_os_str().as_bytes().contains(&b'=') && !loopback::starts_system_program(binary) {
         cmd.arg("/usr/bin/env").args(loopback.variables());
     }
     cmd.arg(binary);

@@ -759,8 +759,15 @@ async fn a_leased_port_is_free_when_taken_and_refused_to_a_later_host_listener()
         assert!(!other.contains(&port));
         let at = |ip: IpAddr| SocketAddr::from((ip, port));
         for ip in [Ipv4Addr::LOCALHOST.into(), Ipv6Addr::LOCALHOST.into()] {
-            let error = TcpStream::connect(at(ip)).unwrap_err();
-            assert_eq!(error.kind(), ErrorKind::ConnectionRefused, "{ip}");
+            // macOS drops a connection to a bound socket that does not listen.
+            let unanswered = if cfg!(target_os = "macos") {
+                ErrorKind::TimedOut
+            } else {
+                ErrorKind::ConnectionRefused
+            };
+            let error =
+                TcpStream::connect_timeout(&at(ip), Duration::from_millis(100)).unwrap_err();
+            assert_eq!(error.kind(), unanswered, "{ip}");
             let socket = if ip.is_ipv4() {
                 TcpSocket::new_v4()
             } else {
@@ -775,6 +782,22 @@ async fn a_leased_port_is_free_when_taken_and_refused_to_a_later_host_listener()
             assert_eq!(error.kind(), ErrorKind::AddrInUse, "{ip}");
         }
     }
+}
+
+#[test]
+fn the_loopback_library_goes_to_no_system_program() {
+    let dir = TempDir::new("check-system-program");
+    let named = |name: &str, body: &str| {
+        script(dir.path(), name, body);
+        loopback::starts_system_program(&dir.path().join(name))
+    };
+    assert!(loopback::starts_system_program(Path::new("/bin/sh")));
+    assert!(named("shell", "#!/bin/sh\nexit\n"));
+    assert!(named("spaced", "#! /usr/bin/env node\n"));
+    assert!(!named("own", "#!/usr/local/bin/node\n"));
+    assert!(!named("binary", "\u{7f}ELF"));
+    std::os::unix::fs::symlink("/bin/sh", dir.path().join("linked")).unwrap();
+    assert!(loopback::starts_system_program(&dir.path().join("linked")));
 }
 
 /// Runs `script` in a check with the machine's Node. `own` proves that the check reaches a listener it started, so a
@@ -801,6 +824,7 @@ async function own(host) {
 }
 const reach = (target) => new Promise((done) => {
   const client = net.connect(target);
+  client.setTimeout(1000, () => { client.destroy(); done('no answer'); });
   client.on('connect', () => { client.destroy(); done('connected'); });
   client.on('error', (error) => done(error.code));
 });
@@ -844,7 +868,7 @@ const ports = servers.map((server) => server.address().port);
 assert.equal(new Set(ports).size, 3);
 servers[0].close();
 await once(servers[0], 'close');
-assert.equal(await reach({ host: '127.0.0.1', port: ports[0] }), 'ECONNREFUSED');
+assert.equal(await reach({ host: '127.0.0.1', port: ports[0] }), 'no answer');
 (await own('127.0.0.1')).close();
 servers[1].close();
 servers[2].close();

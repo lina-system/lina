@@ -178,7 +178,8 @@ A TCP socket that binds `127.0.0.1` or `::1` with port zero gets a free leased p
 command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: without it, the sandbox refuses the bind.
 macOS removes that variable when it starts a system program, such as `/bin/sh`, `/usr/bin/env` or `/usr/bin/python3`,
 and everything started from one lacks the library. Name the runtime itself (`node --test`, not `npm test` or a shell
-script), or bind a port listed in `LINA_LOOPBACK_PORTS` with `SO_REUSEADDR` set.
+script), or bind a port listed in `LINA_LOOPBACK_PORTS` with `SO_REUSEADDR` set. The node itself sets no variable for a
+command that is a system program or a script run by one, which includes `#!/usr/bin/env node`.
 
 Limits:
 
@@ -188,6 +189,9 @@ Limits:
   that exact number on one address with `SO_REUSEADDR` during the check. macOS never assigns such a port by itself and
   refuses it to other users.
 - Host processes can connect to the check's listeners while they are open.
+- A connection to a leased port without a listener gets no answer and times out, where Linux refuses it at once.
+- With System Integrity Protection off, a system program that the command starts itself inherits the library and aborts,
+  because it accepts only Apple's libraries.
 
 ## Joining and polling
 

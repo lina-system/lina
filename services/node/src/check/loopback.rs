@@ -2,8 +2,12 @@
 //! address by its port alone, so the node picks ports nothing on the host listens on, keeps the host off them for as
 //! long as the check runs, and the profile allows those ports only.
 
-use std::io;
+use std::ffi::OsStr;
+use std::fs::{self, File};
+use std::io::{self, Read as _};
 use std::net::{Ipv6Addr, SocketAddr};
+use std::os::unix::ffi::OsStrExt as _;
+use std::path::Path;
 
 use tokio::net::TcpSocket;
 
@@ -15,7 +19,8 @@ const PORTS: usize = 16;
 /// The bind sets no `SO_REUSEADDR`, so it fails on a port anything on the host already has. Once held, XNU
 /// (`in_pcbbind`, `in6_pcbbind`) gives the port to no other user, to no wildcard listener and to nobody who asks for
 /// port zero. The check itself binds a loopback address on it with `SO_REUSEADDR`, which XNU allows beside a wildcard
-/// socket of the same user. A connection to a held port without a listener is refused.
+/// socket of the same user. A connection to a held port without a listener never succeeds, but macOS drops it instead of
+/// refusing it, so the caller sees a timeout.
 pub(super) struct Lease(Vec<(u16, TcpSocket)>);
 
 impl Lease {
@@ -42,6 +47,29 @@ impl Lease {
     pub(super) fn ports(&self) -> Vec<u16> {
         self.0.iter().map(|(port, _)| *port).collect()
     }
+}
+
+/// Whether `program`, or the interpreter its first line names, comes with macOS. Such a program never gets the library:
+/// macOS drops DYLD_ variables for it, and with System Integrity Protection off its loader aborts on any library that is
+/// not Apple's.
+pub(super) fn starts_system_program(program: &Path) -> bool {
+    let mut start = Vec::new();
+    if let Ok(file) = File::open(program) {
+        // XNU reads no more of an interpreter line.
+        let _ = file.take(512).read_to_end(&mut start);
+    }
+    let interpreter = start.strip_prefix(b"#!").and_then(|line| {
+        line.split(|b| *b == b'\n')
+            .next()?
+            .split(|b| b.is_ascii_whitespace())
+            .find(|word| !word.is_empty())
+    });
+    let starts = interpreter.map_or(program, |name| Path::new(OsStr::from_bytes(name)));
+    let starts = fs::canonicalize(starts).unwrap_or_else(|_| starts.to_owned());
+    !starts.starts_with("/usr/local")
+        && ["/bin", "/sbin", "/usr", "/System"]
+            .iter()
+            .any(|system| starts.starts_with(system))
 }
 
 #[cfg(target_os = "macos")]
