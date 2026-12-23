@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{Call, UNREADABLE, ask};
+use crate::memory::forget;
 use crate::memory::refine::episodes::{self, Episode};
 use crate::memory::refine::{self, Admit, ModelSpec, Night, Refiner};
 use crate::model::Magpie;
@@ -562,6 +563,8 @@ impl Refiner for Episodes<'_> {
     ) -> Result<(), StoreError> {
         // Held first and to the end, so World cannot be turned off between this check and the rows it allows.
         let since = events::on_since(tx).await?;
+        // A forget of several messages locks a taste between two of them, so the two never run side by side.
+        forget::serialize(tx).await?;
         // Switched off, forgotten or changed since it was read: nothing is kept, and a later night reads what stands.
         let stands = agent::self_refining(tx).await?
             && match (&batch.read, since) {

@@ -1141,6 +1141,62 @@ async fn a_message_changed_while_the_model_reads_it_is_read_again() {
     );
 }
 
+/// Waits until `count` sessions of this store wait for a lock.
+async fn waiting(owner: &Client, count: i64) {
+    let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let held = tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let now: i64 = q1!(owner, sql);
+            if now >= count {
+                break;
+            }
+        }
+    });
+    ok!(held.await.is_ok(), "{count} sessions never waited");
+}
+
+#[tokio::test]
+async fn forgetting_several_messages_beside_a_night_ends_without_a_deadlock() {
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let life = Life::start("self_refiner_forget_two", &["alpha"], rules).await;
+    life.switch("alpha", "on");
+    let (_, first) = life
+        .turn("alpha", "2026-12-01T20:00:00Z", "Music?", JAZZ)
+        .await;
+    life.night().await;
+    let (_, second) = life
+        .turn("alpha", "2026-12-02T20:00:00Z", "Music?", JAZZ)
+        .await;
+    // Holds the second message until the night waits for it and the forget, which has begun with the first, waits too.
+    let mut gate = owner(&life.db).await;
+    let gate = gate.transaction().await.unwrap();
+    let lock = "SELECT message_id FROM talk.messages WHERE uid = $1 FOR NO KEY UPDATE";
+    gate.query_one(lock, &[&second]).await.unwrap();
+    let from = life.core.stderr().len();
+    let beside = async {
+        waiting(&life.owner, 1).await;
+        let release = async {
+            let watch = owner(&life.db).await;
+            waiting(&watch, 2).await;
+            gate.commit().await.unwrap();
+        };
+        let uids = [first.as_str(), second.as_str()];
+        tokio::join!(life.forget("alpha", &uids), release);
+    };
+    tokio::join!(life.night(), beside);
+    let log = life.core.stderr().split_off(from);
+    ok!(
+        !log.iter().any(|l| l.contains("the self refiner stopped")),
+        "{log:?}"
+    );
+    let gone: i64 = q1!(
+        life.owner,
+        "SELECT count(*) FROM talk.messages WHERE uid = ANY($1) AND forgotten_at IS NOT NULL",
+        vec![first, second]
+    );
+    eq!(gone, 2);
+}
+
 #[tokio::test]
 async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win() {
     let quiet =
