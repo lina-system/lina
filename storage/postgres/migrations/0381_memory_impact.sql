@@ -1,8 +1,8 @@
 -- Record which task and reminder used which milestone value, and capture them when it changes (lina#1543).
 -- PostgreSQL is the authority: a change commits its claim, its captures and one ordered event together.
--- Lock order: events lock (goals writers, and a forget), the graph lock below, memory source rows, graph_scopes by
--- (agent_id, holder), milestones and claims, dependencies by dep_id, captures, goals.task_deadlines, follow-ups,
--- public.outgoing.
+-- Lock order: the forget lock, the messages a forget names, events lock (goals writers, and a forget), the graph lock
+-- below, memory source rows, graph_scopes by (agent_id, holder), milestones and claims, dependencies by dep_id, captures,
+-- goals.task_deadlines, follow-ups, public.outgoing.
 -- A transaction that needs several scopes, or the rows of several consumers, takes them in one call.
 -- Rollback: restore memory.correct_milestone from 0347 and memory.forget_unsupported_claims from 0325, drop
 -- trigger lock_milestone_scope, then drop the functions and the five tables created here.
@@ -144,8 +144,8 @@ SELECT agent_id, holder, 1, dep_id, consumer_kind, consumer_id FROM missed;
 
 -- The graph lock. A correction reads its source rows and then waits for a scope. A delete holds source rows as its cascade
 -- reaches a scope. Whatever the order of the rows, the two could deadlock, so they never overlap: corrections and
--- bindings share this lock, and a transaction that deletes pages, lines or what lines cite takes it alone. Each takes it
--- before its first such row.
+-- bindings share this lock before their first row, and a transaction that deletes pages, lines or what lines cite takes
+-- it alone before its first delete.
 CREATE FUNCTION memory.share_graph() RETURNS void
 LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
     SELECT pg_advisory_xact_lock_shared(hashtextextended('memory.graph', 0))

@@ -108,7 +108,7 @@ fn consumer(kind: &str, id: Uuid) -> Option<Consumer> {
 }
 
 /// Keep corrections and bindings out until the transaction ends. A transaction that deletes pages, lines or what lines cite
-/// takes this before the first of them.
+/// takes this before the first delete.
 pub(crate) const LOCK_GRAPH: &str = "SELECT memory.lock_graph()";
 
 /// Hold the scopes of these tasks' bindings, so no correction replaces a claim between reading it and
@@ -125,7 +125,8 @@ pub async fn lock_bindings(
     Ok(())
 }
 
-/// Register a use and return its binding. `None` when the input is absent or hidden from the caller.
+/// Register a use and return its binding. `None` when the input is absent or hidden from the caller. The caller holds
+/// `events::LOCK`, or two bindings at once could put one task in two scopes.
 pub async fn depend(
     tx: &Transaction<'_>,
     consumer: Consumer,
@@ -160,7 +161,8 @@ pub async fn undepend(
 
 /// The consumers that a committed change still waits to be applied to. Holds off a correction in
 /// flight for the rest of the caller's transaction, so a caller names every consumer it will check
-/// in one call. A shared transaction gets every answer, an agent's only for consumers it can read.
+/// in one call. A shared transaction gets every answer, an agent's only for consumers it can read. A
+/// caller that also needs `events::LOCK` takes it first.
 pub async fn fenced(
     tx: &Transaction<'_>,
     consumers: &[Consumer],

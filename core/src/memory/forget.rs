@@ -17,6 +17,9 @@ use crate::talk::records;
 pub(crate) const LOCK: &str =
     "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
 
+const LOCK_SHARED: &str =
+    "SELECT pg_advisory_xact_lock_shared(hashtextextended('talk.forget_quoted_results', 0))";
+
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
         content, has_own_text, prev_msg_uid, prev_msg_count
@@ -304,6 +307,12 @@ struct RepoWork {
     purged_pages: Vec<(i64, Option<String>, bool)>,
     in_file_lines: Vec<(String, String)>,
     sync_refinements: bool,
+}
+
+/// Keeps forgets out until `tx` ends. Call it before locking any row.
+pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(LOCK_SHARED, &[]).await?;
+    Ok(())
 }
 
 /// Snapshot of visible forget-ledger writes and shared invalidations so in-flight search/open results revalidate before delivery.

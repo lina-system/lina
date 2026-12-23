@@ -2177,7 +2177,7 @@ async fn scrub_racy_tool_result_in_tx(
     Ok(())
 }
 
-async fn scrub_racy_tool_result(
+pub(super) async fn scrub_racy_tool_result(
     store: &crate::store::Store,
     turn: &Turn,
     uid: &str,
@@ -2186,6 +2186,9 @@ async fn scrub_racy_tool_result(
     scrub_session_lines: bool,
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
+        // A forget holds the events lock when it reaches the results that quote its target. This update takes them the
+        // other way round.
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
         scrub_racy_tool_result_in_tx(
             tx,
             turn.agent.as_str(),
@@ -4012,11 +4015,7 @@ async fn completed(
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
                     // to talk.forget_quoted_results.
-                    tx.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-                        &[],
-                    )
-                    .await?;
+                    tx.execute(crate::memory::forget::LOCK, &[]).await?;
                 }
                 let running = tx
                     .query_opt(

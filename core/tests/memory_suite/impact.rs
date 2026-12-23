@@ -5,6 +5,7 @@ use crate::forget::{insert_turn_msg, repository};
 use crate::milestones::{MAKE, WRITE, line, project};
 use crate::{cli_ok, db_init, lina_cli, open_conv, owner, store, tmp_dir};
 use futures_util::future::join_all;
+use lina_core::Tools;
 use lina_core::forge::{Author, BRAIN, Change, Forge};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::impact::{self, Input, Root, Scope as ImpactScope};
@@ -13,6 +14,7 @@ use lina_core::memory::milestones::{self, MilestoneId};
 use lina_core::memory::ontology::{Comparison, Consumer};
 use lina_core::memory::pages;
 use lina_core::store::{AgentId, Store};
+use lina_core::talk::{self, TestServices, Turn, presend};
 use serde_json::{Value, json};
 use tokio_postgres::{Client, error::SqlState};
 use uuid::Uuid;
@@ -419,14 +421,16 @@ async fn correct_during(
 }
 
 #[tokio::test]
-async fn deleting_a_line_never_deadlocks_with_a_correction_that_cites_a_line_pointing_at_it() {
+async fn deleting_two_lines_never_deadlocks_with_a_correction_that_cites_a_line_pointing_at_one() {
     let db = db_init("impact_linked", &["a"]);
     let c = owner(&db).await;
     let (writer, forgetter) = (owner(&db).await, owner(&db).await);
     let pid: i32 = q1!(forgetter, "SELECT pg_backend_pid()");
     let page = project(&c, false).await;
     for (state, column) in [("contested", "contested_with"), ("replaced", "replaced_by")] {
-        let (gone, cited) = (line(&c, "*").await, line(&c, "*").await);
+        // The first delete takes a claim's evidence and so the scope, the second changes the cited line.
+        let (evidence, gone) = (line(&c, "*").await, line(&c, "*").await);
+        let cited = line(&c, "*").await;
         ex!(
             c,
             &format!("UPDATE memory.lines SET state='{state}', {column}=$1 WHERE line_id=$2"),
@@ -435,10 +439,12 @@ async fn deleting_a_line_never_deadlocks_with_a_correction_that_cites_a_line_poi
         );
         let supported: Uuid = q1!(c, MAKE, page, &format!("Supported {state}"), "demo");
         let moved: Uuid = q1!(c, MAKE, page, &format!("Moved {state}"), "demo");
-        correct(&c, supported, "2026-03-06", gone, "start").await;
+        correct(&c, supported, "2026-03-06", evidence, "start").await;
         let forget = async {
             batch!(forgetter, "BEGIN; SELECT memory.lock_graph()");
-            ex!(forgetter, "DELETE FROM memory.lines WHERE line_id=$1", gone);
+            for id in [evidence, gone] {
+                ex!(forgetter, "DELETE FROM memory.lines WHERE line_id=$1", id);
+            }
             batch!(forgetter, "COMMIT");
         };
         let corrected = correct_during(&c, &writer, forget, pid, moved, cited).await;
@@ -493,7 +499,7 @@ async fn leaving_a_room_out_never_deadlocks_with_a_correction_that_cites_one_of_
 }
 
 #[tokio::test]
-async fn indexing_never_deadlocks_with_a_correction_that_cites_a_line_of_a_removed_page() {
+async fn indexing_never_deadlocks_with_a_correction_that_cites_a_line_of_an_edited_page() {
     let db = db_init("impact_index", &["a"]);
     let c = owner(&db).await;
     let writer = owner(&db).await;
@@ -507,45 +513,42 @@ async fn indexing_never_deadlocks_with_a_correction_that_cites_a_line_of_a_remov
     };
     commit(Change::Write(&[("kept.md".into(), b"Kept.\n".to_vec())])).await;
     let page = project(&c, false).await;
-    // Only a claim on the page that is deleted first makes the index wait before it reaches the other
-    // page's line. The rows' order decides which one that is, so both take a turn.
-    for names in [["one", "two"], ["two", "one"]] {
-        let files = names.map(|name| {
-            let body = format!("Notes.\n---\n## Timeline\n- Delivery {name}\n");
-            (format!("{name}.md"), body.into_bytes())
-        });
-        commit(Change::Write(&files)).await;
-        pages::sync(&s, &forge).await.unwrap();
-        let mut held = Vec::new();
-        for name in names {
-            let cited: i64 = q1!(
-                c,
-                "SELECT line_id FROM memory.lines WHERE page_slug=$1",
-                name
-            );
-            let id: Uuid = q1!(c, MAKE, page, &format!("{name} {names:?}"), "demo");
-            held.push((id, cited));
-        }
-        correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
-        commit(Change::RemoveExact(&files)).await;
-
-        let pid = s
-            .shared(async |tx| {
-                let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
-                Ok(row.get::<_, i32>(0))
-            })
-            .await
-            .unwrap();
-        let index = async { pages::sync(&s, &forge).await.unwrap() };
-        let corrected = correct_during(&c, &writer, index, pid, held[1].0, held[1].1).await;
-        // The line it cites left with its page.
-        assert_eq!(
-            corrected.unwrap_err().code(),
-            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
-            "{names:?}"
+    let files = ["removed", "edited"].map(|name| {
+        let body = format!("Notes.\n---\n## Timeline\n- Delivery {name}\n");
+        (format!("{name}.md"), body.into_bytes())
+    });
+    commit(Change::Write(&files)).await;
+    pages::sync(&s, &forge).await.unwrap();
+    let mut held = Vec::new();
+    for name in ["removed", "edited"] {
+        let cited: i64 = q1!(
+            c,
+            "SELECT line_id FROM memory.lines WHERE page_slug=$1",
+            name
         );
-        assert_eq!(cnt!(c, "memory.claims"), 0);
+        let id: Uuid = q1!(c, MAKE, page, name, "demo");
+        held.push((id, cited));
     }
+    // The index removes the page and its claim in one statement, and the other page's line in a later one.
+    correct(&c, held[0].0, "2026-03-06", held[0].1, "start").await;
+    commit(Change::RemoveExact(&files[..1])).await;
+    commit(Change::Write(&[("edited.md".into(), b"Notes.\n".to_vec())])).await;
+
+    let pid = s
+        .shared(async |tx| {
+            let row = tx.query_one("SELECT pg_backend_pid()", &[]).await?;
+            Ok(row.get::<_, i32>(0))
+        })
+        .await
+        .unwrap();
+    let index = async { pages::sync(&s, &forge).await.unwrap() };
+    let corrected = correct_during(&c, &writer, index, pid, held[1].0, held[1].1).await;
+    // The line it cites left its page.
+    assert_eq!(
+        corrected.unwrap_err().code(),
+        Some(&SqlState::INSUFFICIENT_PRIVILEGE)
+    );
+    assert_eq!(cnt!(c, "memory.claims"), 0);
     assert_numbered(&c).await;
 }
 
@@ -744,6 +747,97 @@ async fn forgetting_a_line_and_a_message_never_deadlocks_with_a_binding() {
     assert_eq!(forgotten.unwrap().forgotten.len(), 2);
     bound.unwrap();
     assert_eq!(cnt!(c, "memory.claims"), 0);
+}
+
+#[tokio::test]
+async fn a_forget_never_deadlocks_with_a_turn_that_replaces_its_line_or_withdraws_a_result_that_quotes_it()
+ {
+    let db = db_init("impact_forget_turn", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let who = Some("person:owner");
+    ex!(
+        c,
+        "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,person)
+         VALUES ('person:owner','*','person','owner','','owner')"
+    );
+    let services = TestServices::new(
+        s.clone(),
+        tmp_dir("impact-forget-turn"),
+        std::sync::Arc::new(presend::Disabled),
+    );
+    let app = open_conv(&c, "a", "app").await;
+    let words = "The crate stands in the cellar now.";
+    let (id, _, _) = insert_turn_msg(&c, app, "a", "running", "said", who, words).await;
+    let turn = Turn::test_new(agent.clone(), app, id, "said".into(), words.into(), false);
+    for replaces in [true, false] {
+        let gone: i64 = q1!(
+            c,
+            "INSERT INTO memory.lines(agent_id,page_slug,at,grade,text,who)
+             VALUES ('*','person:owner','2026-01-01','owner','The crate stands in the attic.','person:owner')
+             RETURNING line_id"
+        );
+        let uid = format!("result-{replaces}");
+        ex!(
+            c,
+            "INSERT INTO talk.messages(uid,source,agent_id,conversation_id,turn_id,role,speaker,scope,content,
+                 content_sha256,ts,tool_call_id,tool_name)
+             VALUES ($1,'agent','a',$2,$3,'tool','gateway','agent',$4,'x',now(),$1,'search')",
+            uid,
+            app,
+            id,
+            json!({"hits": [{"ref": format!("line:{gone}"), "excerpt": "The crate stands in the attic."}]})
+                .to_string()
+        );
+        let mut targets = vec![TargetRef::Line(gone)];
+        if replaces {
+            targets.push(TargetRef::Message("said".into()));
+        }
+        let named: Vec<String> = targets.iter().map(TargetRef::display).collect();
+        let conv = open_conv(&c, "a", "goal").await;
+        let order = format!("Forget {}.", named.join(" and "));
+        let (order, _, _) = insert_turn_msg(&c, conv, "a", "running", &named[0], who, &order).await;
+        let forgetting = forget::run(&s, None, &agent, order, &targets, Scope::Item);
+        // Both reach the line or wait before it. The one that waits longer must hold nothing the other needs.
+        batch!(c, "BEGIN");
+        ex!(
+            c,
+            "SELECT 1 FROM memory.lines WHERE line_id=$1 FOR UPDATE",
+            gone
+        );
+        let release = async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        };
+        let forgotten = if replaces {
+            let arguments = json!({"text": "The crate stands in the cellar.", "replaces": format!("line:{gone}")});
+            let (kept, forgotten, ()) = tokio::join!(
+                Tools::test_run(&services, &turn, "remember", &arguments),
+                async {
+                    waiting(&c, 1).await;
+                    forgetting.await
+                },
+                release
+            );
+            assert!(kept["kept"].is_string(), "{kept}");
+            forgotten
+        } else {
+            let (forgotten, withdrawn, ()) = tokio::join!(
+                forgetting,
+                async {
+                    waiting(&c, 1).await;
+                    talk::test_scrub_tool_result(&s, &turn, &uid).await
+                },
+                release
+            );
+            withdrawn.unwrap();
+            forgotten
+        };
+        assert_eq!(forgotten.unwrap().forgotten, named);
+        let left: String = q1!(c, "SELECT content FROM talk.messages WHERE uid=$1", uid);
+        assert!(!left.contains("attic"), "{left}");
+    }
 }
 
 #[tokio::test]
