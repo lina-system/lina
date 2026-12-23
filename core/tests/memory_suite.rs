@@ -109,6 +109,8 @@ mod store;
 mod summaries;
 #[path = "memory_suite/extraction.rs"]
 mod turn_extraction;
+#[path = "memory_suite/withdrawal.rs"]
+mod withdrawal;
 
 #[allow(dead_code)]
 mod helpers {
