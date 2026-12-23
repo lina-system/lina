@@ -173,6 +173,7 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await button(page, "리나 대화").tap();
   await expect(button(page, "메뉴")).toHaveCount(0);
   await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#home");
   // The left edge drag pulls the menu in on home, and a leftward swipe on the menu returns home.
   await page.mouse.move(5, 400);
   await page.mouse.down();
