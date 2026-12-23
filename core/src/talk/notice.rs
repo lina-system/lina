@@ -4,8 +4,9 @@ use serde_json::Value;
 use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
-use crate::outgoing::{self, NewOutgoing, OutgoingError};
+use crate::outgoing::{self, NewOutgoing, NewRisk, OutgoingError};
 use crate::store::{AgentId, StoreError, Transaction};
+use crate::text::derived_id;
 use crate::{events, goals};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,6 +248,77 @@ pub async fn notice_add_once(
         return Err(err);
     }
     Ok(true)
+}
+
+/// Records an incident that a check of the core confirmed: a notice, which stays in the list whatever the notification
+/// switch says, and its alert. `key` names the episode, so finding the same one again adds nothing, also after a restart
+/// or once the person has seen it. Answers whether the episode is new.
+pub async fn incident_open(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    key: &str,
+    sentence: &str,
+) -> Result<bool, StoreError> {
+    let id = incident_id(key);
+    let listed = format!("notice:{}", id.0);
+    let (word, kind) = (Notice::Word(sentence), outgoing::Kind::Notice);
+    if !notice_add_once(tx, agent, id, word, None, kind, &listed, "UTC", false).await? {
+        return Ok(false);
+    }
+    notice_alert(tx, agent, id, key, sentence).await?;
+    Ok(true)
+}
+
+/// Alerts the person to the confirmed failure `notice` tells of, once for each `key`. Answers whether it is the first
+/// time. The caller holds the event lock, as after adding the notice.
+pub async fn notice_alert(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    notice: NoticeId,
+    key: &str,
+    title: &str,
+) -> Result<bool, StoreError> {
+    let item = notice.0.to_string();
+    let risk = NewRisk {
+        agent: agent.as_str(),
+        purpose: outgoing::Purpose::Answer,
+        item_kind: Some("notice"),
+        item_id: Some(&item),
+        title,
+        body: "",
+        attention: None,
+        once_key: Some(key),
+    };
+    match outgoing::record_risk(tx, risk, outgoing::now_utc()).await {
+        Ok(row) => Ok(row.is_some()),
+        Err(OutgoingError::Store(error)) => Err(error),
+        Err(error) => unreachable!("only an attention payload is refused: {error}"),
+    }
+}
+
+fn incident_id(key: &str) -> NoticeId {
+    NoticeId(derived_id(key.as_bytes()))
+}
+
+pub async fn incident_known(tx: &Transaction<'_>, key: &str) -> Result<bool, StoreError> {
+    Ok(tx.query_opt(KNOWN, &[&incident_id(key).0]).await?.is_some())
+}
+
+/// The failure `key` names is over. Answers whether it was ever recorded.
+pub async fn incident_over(tx: &Transaction<'_>, key: &str) -> Result<bool, StoreError> {
+    if !incident_known(tx, key).await? {
+        return Ok(false);
+    }
+    notice_over(tx, incident_id(key)).await?;
+    Ok(true)
+}
+
+/// What `notice` tells of is over: it is read and its alert is withdrawn on every device, both without the person.
+/// Nothing changes for one they have already read.
+pub async fn notice_over(tx: &Transaction<'_>, notice: NoticeId) -> Result<(), StoreError> {
+    lock_exec_event(tx, READ, &[&notice.0], notice.0).await?;
+    outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    Ok(())
 }
 
 /// Claims owed notices without an event (`''` and `NULL` read identically); skips goals with queued/running turns.
