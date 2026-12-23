@@ -1630,7 +1630,7 @@ impl Readable {
         Ok(out.forgotten)
     }
 
-    /// Runs `first` until it stops at a trigger `held_at`, then `second` until it waits for `first`, then lets both end.
+    /// Runs `first` until it stops at the trigger `held_at` (its name and event), then `second` until it waits for `first`, then lets both end.
     async fn meet<A, B>(
         &self,
         held_at: &str,
@@ -1638,13 +1638,12 @@ impl Readable {
         second: impl Future<Output = B>,
     ) -> (A, B) {
         let gate = owner(&self._db).await;
-        // "c_hold" fires after the foreign key triggers and before check_read_sources, were that an AFTER trigger.
         batch!(
             gate,
             &format!(
                 "CREATE FUNCTION memory.hold() RETURNS trigger LANGUAGE plpgsql AS $$
-                     BEGIN PERFORM pg_advisory_xact_lock_shared(1924); RETURN NULL; END $$;
-                 CREATE TRIGGER c_hold {held_at} FOR EACH ROW EXECUTE FUNCTION memory.hold();
+                     BEGIN PERFORM pg_advisory_xact_lock_shared(1924); RETURN NEW; END $$;
+                 CREATE TRIGGER {held_at} FOR EACH ROW EXECUTE FUNCTION memory.hold();
                  SELECT pg_advisory_lock(1924);"
             )
         );
@@ -1681,7 +1680,8 @@ impl Readable {
     }
 }
 
-const READ_RECORDED: &str = "AFTER INSERT ON memory.reads";
+/// By name this fires after the foreign key triggers and before the check after the insert.
+const READ_RECORDED: &str = "c_hold AFTER INSERT ON memory.reads";
 
 #[tokio::test]
 async fn forgetting_a_line_and_its_message_while_a_turn_records_reading_it_does_not_deadlock() {
@@ -1716,7 +1716,7 @@ async fn a_read_that_waits_for_a_forget_of_its_message_is_refused() {
     let r = Readable::new("forget_then_read_line").await;
     let (forgotten, read) = r
         .meet(
-            "AFTER UPDATE ON talk.messages",
+            "c_hold AFTER UPDATE ON talk.messages",
             r.forget(&[TargetRef::Message("a:m2".into())]),
             r.read_lines(),
         )
@@ -1730,13 +1730,42 @@ async fn a_read_that_waits_for_a_forget_of_its_rule_is_refused() {
     let r = Readable::new("forget_then_read_rule").await;
     let (forgotten, read) = r
         .meet(
-            "AFTER UPDATE ON memory.standing_rules",
+            "c_hold AFTER UPDATE ON memory.standing_rules",
             r.forget(&[TargetRef::Rule(r.rules[0].rule_id)]),
             r.read_rules(),
         )
         .await;
     forgotten.unwrap();
     assert_refused(&r, read).await;
+}
+
+#[tokio::test]
+async fn an_edit_of_a_running_turns_message_while_the_turn_records_reading_it_does_not_deadlock() {
+    let r = Readable::new("edit_read_line").await;
+    let model = crate::magpie::Magpie::start(vec![]);
+    let core = crate::server::Core::start(&r._db, &model);
+    // After the start of the core, which ends the turns it finds running.
+    ex!(
+        r.c,
+        "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+        r.turn
+    );
+    let edit = reqwest::Client::builder()
+        .no_proxy()
+        .default_headers(crate::support::client_headers("web"))
+        .build()
+        .unwrap()
+        .post(format!("{}/a/talk/messages/a:m1/edit/hold", core.agents))
+        .header("x-lina-token", crate::server::TOKEN)
+        .json(&serde_json::json!({}))
+        .send();
+    // By name this fires after lock_read_sources, with the messages locked and no foreign key checked yet.
+    let (read, edit) = r
+        .meet("m_hold BEFORE INSERT ON memory.reads", r.read_lines(), edit)
+        .await;
+    read.unwrap();
+    assert_eq!(edit.unwrap().status(), 409);
+    assert_eq!(cnt!(r.c, "memory.reads"), 2);
 }
 
 async fn assert_refused(r: &Readable, read: Result<(), StoreError>) {

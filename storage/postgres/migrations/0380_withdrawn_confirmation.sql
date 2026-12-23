@@ -73,12 +73,16 @@ CREATE TRIGGER lines_confirmation_live BEFORE UPDATE OF confirmed_by ON memory.l
 -- A forget locks messages before lines and rules. The foreign keys of memory.reads lock the line or rule after every
 -- BEFORE trigger of the statement, so the same check also runs before the insert and takes the messages. It leaves the
 -- rule to the check after the insert: a rule locked here would come before the message of the next row.
+-- The turn comes before its messages, the order of an edit of a queued message.
 CREATE OR REPLACE FUNCTION memory.check_read_sources() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_ids bigint[];
     rule_source text;
 BEGIN
+    IF TG_WHEN = 'BEFORE' AND NEW.turn_id IS NOT NULL THEN
+        PERFORM FROM talk.turns WHERE turn_id = NEW.turn_id FOR KEY SHARE;
+    END IF;
     IF NEW.rule_id IS NOT NULL THEN
         IF TG_WHEN = 'AFTER' THEN
             PERFORM FROM memory.standing_rules
