@@ -177,6 +177,14 @@ pub async fn apply(
     }
 
     let zone = args["zone"].as_str();
+    let on = args
+        .get("state")
+        .map(|v| match v.as_str() {
+            Some("on") => Ok(true),
+            Some("off") => Ok(false),
+            _ => Err(err("state must be on or off")),
+        })
+        .transpose()?;
     let kind = args
         .get("kind")
         .map(|v| {
@@ -290,7 +298,7 @@ pub async fn apply(
         builtin_check,
         condition: args["condition"].as_str(),
         prompt: args["prompt"].as_str(),
-        on: args["state"].as_str().map(|s| s == "on"),
+        on,
         reason: args["reason"].as_str(),
         measure: args["measure"].as_str(),
         direction,
