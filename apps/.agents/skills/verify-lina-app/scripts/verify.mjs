@@ -1383,8 +1383,32 @@ const drivers = {
       check(!read.join().includes("model-"), "a line names a model: " + JSON.stringify(read));
       return read.join(" / ");
     });
+    await step("read a gateway that could not be read as a failed read, not as no service", async () => {
+      await openApp(page, "#/settings/accounts", "&settings=models-down");
+      const list = page.getByTestId("settings-remaining");
+      await list.getByText("읽기 실패", { exact: true }).waitFor();
+      check(!await list.getByTestId("service-quota").count() && !(await list.innerText()).includes("없음"), "the list reads " + await list.innerText());
+      await openApp(page, "#/settings", "&settings=models-down");
+      await page.getByTestId("index-accounts").getByText("읽기 실패", { exact: true }).waitFor();
+      return "읽기 실패 on the page and on its row";
+    });
+    await step("name no model and no command in the history and before an undo", async () => {
+      await openApp(page, "#/settings/history");
+      await page.evaluate(() => {
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { provider: "openai", id: "hidden-old" } } } } });
+        window.__linaSettingsElsewhere.write({ worker: { models: { aliases: { quick: { id: "hidden-new" } } }, runners: { codex: { argv: ["codex", "--model", "hidden-new"] } } } });
+      });
+      const values = page.getByTestId("latest-values"), question = page.getByTestId("rollback-question");
+      await values.getByText("quick 별칭 바뀜", { exact: true }).waitFor();
+      await page.locator('[data-testid="rollback"]:enabled').click();
+      for (const place of [values, question]) for (const line of ["quick 별칭 바뀜", "Codex 명령 바뀜"]) await place.getByText(line, { exact: true }).waitFor();
+      check(!(await page.content()).includes("hidden-"), "a model's name is on the page");
+      const read = (await question.innerText()).replace(/\s+/g, " ");
+      await page.getByTestId("rollback-cancel").click();
+      return read;
+    });
     await step("open Settings from the removed model pages' addresses and find nothing under their names", async () => {
-      for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model"]) {
+      for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/a%2Fb/model"]) {
         await openApp(page, former);
         await page.getByTestId("screen-settings").waitFor();
         check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
@@ -1394,7 +1418,7 @@ const drivers = {
         await page.getByTestId("settings-search").fill(name);
         await page.getByTestId("settings-none").waitFor();
       }
-      return "#/settings three times, no result";
+      return "#/settings each time, no result";
     });
     await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
       await openApp(page, "#/settings");
