@@ -2355,7 +2355,8 @@ pub(crate) mod tests {
         node: &Path,
         sweep: impl Fn(&Path) -> Vec<String> + Sync,
     ) {
-        let owner = Owner::new(Uuid::new_v4(), None, unix_now() + 3600).unwrap();
+        let run = Uuid::new_v4();
+        let owner = Owner::new(run, Some(run), unix_now() + 3600).unwrap();
         let root = prepare_run_temp(node, &owner).unwrap().root;
         let lock = File::open(&root).unwrap();
         lock.lock().unwrap();
