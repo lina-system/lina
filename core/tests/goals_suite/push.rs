@@ -23,7 +23,7 @@ use p256::{PublicKey, SecretKey};
 use serde_json::{Value, json};
 use sha2::Sha256;
 use tokio::net::TcpListener;
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::magpie::Magpie;
 use crate::server::Core;
@@ -81,6 +81,11 @@ impl PushService {
             taken,
             gate,
         }
+    }
+    /// Lets the message on its way through and holds the one after it.
+    async fn next<'a>(&'a self, hold: SemaphorePermit<'a>) -> SemaphorePermit<'a> {
+        drop(hold);
+        self.gate.acquire().await.unwrap()
     }
     fn taken(&self) -> Vec<Pushed> {
         self.taken.lock().unwrap().clone()
@@ -264,6 +269,10 @@ impl Setup {
         let batch = sh! { &self.s, |tx| lina_core::outgoing::dispatch_due(tx, at, "UTC").await };
         eq! { batch.released.len(), 1 };
         asked
+    }
+    fn rename(&self, name: &str) {
+        self.db
+            .lina_core(&["agent", "set", "alpha", "--display-name", name]);
     }
     async fn recorded(&self, n: i64) {
         until("the core recorded its pushes", async || {
@@ -468,6 +477,71 @@ async fn notifications_turned_off_and_on_during_a_send_replay_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_answered_during_a_send_is_not_shown_after_it() {
     sent_after_a_change_during_a_send("push_answered", false, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_digest_with_a_line_opened_during_a_send_reaches_the_next_device_without_that_line() {
+    let (st, ds, core) = Setup::start("push_digest_opened", &["phone", "desk"]).await;
+    drop(core);
+    let [paper, _] = st.digest().await;
+    let hold = st.svc.gate.acquire().await.unwrap();
+    let core = st.core();
+    let (first, both) = text(&ds, &st.svc.after(1).await[0]);
+    eq! { both, "Alpha - Which paper?\nAlpha - Which cover?" };
+    open_item(&core, paper).await;
+
+    let hold = st.svc.next(hold).await;
+    let (second, left) = text(&ds, &st.svc.after(2).await[1]);
+    ok! { second != first, "{second} was passed over" };
+    eq! { left, "Alpha - Which cover?" };
+    // The first device then gets the shorter text too.
+    let _hold = st.svc.next(hold).await;
+    eq! { text(&ds, &st.svc.after(3).await[2]), (first, left) };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_urgent_question_whose_agent_is_renamed_during_a_send_is_sent_under_the_new_name() {
+    let (st, ds, core) = Setup::start("push_renamed", &["phone"]).await;
+    drop(core);
+    st.open("Pick the venue").await;
+    st.open("Book the band").await;
+    // Released before the core starts, so no event of the dispatcher is left for the sender.
+    let now = lina_core::outgoing::now_utc();
+    let batch = sh! { &st.s, |tx| lina_core::outgoing::dispatch_due(tx, now, "UTC").await };
+    eq! { batch.released.len(), 2 };
+    let hold = st.svc.gate.acquire().await.unwrap();
+    let _core = st.core();
+    let first = ds[0].read(&st.svc.after(1).await[0]);
+    st.rename("Beta");
+
+    let _hold = st.svc.next(hold).await;
+    let second = ds[0].read(&st.svc.after(2).await[1]);
+    let titles = BTreeSet::from([&first, &second].map(|m| m["title"].as_str().unwrap()));
+    eq! { titles, BTreeSet::from(["Book the band", "Pick the venue"]) };
+    eq! { (&first["body"], &second["body"]), (&json!("Alpha"), &json!("Beta")) };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_digest_that_changes_back_during_a_send_is_not_pushed_to_a_device_that_shows_it() {
+    let (st, ds, core) = Setup::start("push_changed_back", &["phone", "desk"]).await;
+    drop(core);
+    st.digest().await;
+    let core = st.core();
+    let (_, alpha) = text(&ds, &st.svc.after(2).await[0]);
+    st.recorded(2).await;
+    drop(core);
+    st.rename("Beta");
+    let hold = st.svc.gate.acquire().await.unwrap();
+    let _core = st.core();
+    // Both devices are owed the new text, and it is on its way to the first.
+    let (first, beta) = text(&ds, &st.svc.after(3).await[2]);
+    eq! { beta, alpha.replace("Alpha", "Beta") };
+    st.rename("Alpha");
+    st.open("Print the menu").await;
+
+    // The other device still shows the old text, so the next push is the first device's way back to it.
+    let _hold = st.svc.next(hold).await;
+    eq! { text(&ds, &st.svc.after(4).await[3]), (first, alpha) };
 }
 
 #[tokio::test(flavor = "multi_thread")]

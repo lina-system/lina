@@ -340,7 +340,7 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
                     .await,
             ) {
                 Some(Some(message)) => owed.message = message,
-                // What replaced it, if anything, came with an event, so the next sweep sends that.
+                // The device is owed nothing for this tag any more.
                 Some(None) => continue,
                 None => {
                     left = true;

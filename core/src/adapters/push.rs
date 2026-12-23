@@ -238,6 +238,10 @@ pub async fn push_remove_pairing(
 
 pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
     tx.execute(EXPIRE, &[]).await?;
+    owed_now(tx).await
+}
+
+async fn owed_now(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
     let wanted = wanted(tx).await?;
     Ok(tx
         .query(
@@ -267,31 +271,23 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
         .collect())
 }
 
-/// The message to send for `owed` right now, with the count of now, or `None` when it is no longer owed. The list it
-/// comes from was read before the sends ahead of it, and since then the person may have turned notifications off, or
-/// off and on, or opened or answered the item.
+/// The message `listed`'s device is owed for its tag right now, or `None` when it is owed none. The list was read before
+/// the sends ahead of it. Since then the person may have turned notifications off, or off and on, or opened or answered
+/// an item, and the text may have changed, back to what the device shows included.
 pub async fn push_still_owed(
     tx: &Transaction<'_>,
-    owed: &Owed,
+    listed: &Owed,
 ) -> Result<Option<String>, StoreError> {
     if !outgoing::read_notifications_enabled(tx).await? {
         return Ok(None);
     }
-    let shown = |message: &str| {
-        let mut shown: Value = serde_json::from_str(message).expect("a push is JSON");
-        if let Some(fields) = shown.as_object_mut() {
-            fields.remove("badge");
-            fields.remove("navigate");
-        }
-        shown
-    };
-    let wanted = wanted(tx).await?;
-    Ok(wanted
-        .tags
-        .iter()
-        .position(|tag| *tag == owed.tag)
-        .filter(|&at| wanted.released[at] && shown(&wanted.messages[at]) == shown(&owed.message))
-        .map(|at| wanted.messages[at].clone()))
+    Ok(owed_now(tx)
+        .await?
+        .into_iter()
+        .find(|now| {
+            !now.close && now.subscription.id == listed.subscription.id && now.tag == listed.tag
+        })
+        .map(|now| now.message))
 }
 
 pub async fn push_shown(
