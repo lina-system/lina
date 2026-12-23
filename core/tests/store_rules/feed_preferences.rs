@@ -705,14 +705,20 @@ async fn every_invisible_character_is_left_out_at_the_ends_of_a_name() {
         '\u{ffa0}'..='\u{ffa0}',
     ];
     for c in ranges.into_iter().flatten() {
-        for given in [
-            format!("example.com/club{c}"),
-            format!("{c}example.com/club"),
-            format!("{c}https://example.com/club"),
+        let club = "https://example.com/club/42".to_owned();
+        // At the end of an address a variation selector can belong to an emoji, so it names another page.
+        let ended = match c {
+            '\u{fe00}'..='\u{fe0f}' => format!("https://example.com/club{c}/42"),
+            _ => club.clone(),
+        };
+        for (given, page) in [
+            (format!("example.com/club{c}"), &ended),
+            (format!("{c}example.com/club"), &club),
+            (format!("{c}https://example.com/club"), &club),
         ] {
             let out = say(&s, Signal::Exclude, Target::Source, &given).await;
-            if !excluded(&s, "alpha", &[], &["https://example.com/club/42"]).await {
-                wrong.0.push(format!("{given:?} does not cover the club"));
+            if !excluded(&s, "alpha", &[], &[page]).await {
+                wrong.0.push(format!("{given:?} does not cover {page:?}"));
             }
             take_back(&s, out.feedback.id).await;
         }

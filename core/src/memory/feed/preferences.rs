@@ -305,14 +305,20 @@ fn is_blank(c: char) -> bool {
             | '\u{feff}' | '\u{ffa0}')
 }
 
+/// An address without the blanks around it. A variation selector at its end can belong to an emoji, so it stays.
+fn trim_address(name: &str) -> &str {
+    name.trim_start_matches(is_blank)
+        .trim_end_matches(|c| is_blank(c) && !matches!(c, '\u{fe00}'..='\u{fe0f}'))
+}
+
 /// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
 /// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
 fn compared(kind: Target, name: &str) -> Option<String> {
     if kind == Target::Item {
         return Some(name.to_owned());
     }
-    let name = name.trim_matches(is_blank);
     if kind == Target::Source {
+        let name = trim_address(name);
         let schemed = ["http://", "https://"].iter().any(|scheme| {
             name.get(..scheme.len())
                 .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
@@ -329,6 +335,7 @@ fn compared(kind: Target, name: &str) -> Option<String> {
             return Some(address);
         }
     }
+    let name = name.trim_matches(is_blank);
     let mut words = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if kind == Target::Source && words.starts_with('/') {
         // A path that is nothing but a fragment, such as "/#top".
@@ -619,7 +626,7 @@ fn pages(source: &str) -> Option<String> {
     // An escaped address is hard to read, so the person sees their own spelling.
     let escaped = address.contains('%') || address.contains("xn--");
     let shown = if escaped {
-        source.trim_matches(is_blank)
+        trim_address(source)
     } else {
         address
     };

@@ -837,6 +837,51 @@ async fn an_excluded_link_leaves_its_item_out() {
 }
 
 #[tokio::test]
+async fn an_excluded_address_that_ends_in_an_emoji_leaves_its_pages_out() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal, undo};
+    let w = World::new("feed_excluded_emoji").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut ids = Vec::new();
+    // The last one has no variation selector, so it is another page.
+    for page in ["\u{2764}\u{fe0f}", "\u{2764}\u{fe0f}/1", "\u{2764}"] {
+        let source = w
+            .page(turn, &format!("https://example.com/{page}"), PAGE)
+            .await;
+        ids.push(w.added("alpha", turn, source, &gala()).await);
+    }
+    let mut wrong = Vec::new();
+    for given in [
+        "https://example.com/\u{2764}\u{fe0f}",
+        "example.com/\u{2764}\u{fe0f}",
+        "https://example.com/\u{2764}\u{fe0f}\u{200b}",
+        "example.com/\u{2764}\u{fe0f}\u{200e} ",
+    ] {
+        let out = w
+            .store
+            .shared(async |tx| {
+                signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Source, given).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = w.ids("owner").await;
+        if listed != [ids[2]] {
+            wrong.push(format!("{given:?} leaves {listed:?}, not {:?}", [ids[2]]));
+        }
+        let said = out.explanation();
+        if !said.contains("example.com/\u{2764}\u{fe0f} ") {
+            wrong.push(format!("{given:?} is shown in {said:?}"));
+        }
+        w.store
+            .shared(async |tx| undo(tx, Uuid::new_v4(), out.feedback.id).await)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
 async fn an_agent_sees_and_fills_only_its_own_rows_from_before_the_migration() {
     let w = World::new("feed_unplaced").await;
     let (a_turn, a_page) = w.news("alpha").await;
