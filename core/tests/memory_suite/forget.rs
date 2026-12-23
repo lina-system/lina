@@ -2679,7 +2679,7 @@ async fn a_forget_never_deadlocks_with_a_turn_that_replaces_its_line_or_withdraw
                  content_sha256,ts,tool_call_id,tool_name)
              VALUES ($1,'agent','a',$2,$3,'tool','gateway','agent',$4,'x',now(),$1,'search')",
             uid,
-            app,
+            app.to_string(),
             id,
             json!({"hits": [{"ref": format!("line:{gone}"), "excerpt": "The crate stands in the attic."}]})
                 .to_string()
