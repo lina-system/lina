@@ -1,6 +1,6 @@
 import { CreateStartUpPageContainer, RebuildPageContainer, TextContainerUpgrade, type EvenAppBridge, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
 import { cut } from "./conversation";
-import { containers, type LensBridge } from "./lens";
+import { containers, field, type LensBridge } from "./lens";
 
 declare global {
   interface Window {
@@ -20,11 +20,8 @@ interface Seen { readonly step: Step | null; readonly order: number; readonly ms
 const ITEMS = ["Item 1", "Item 2", "Item 3"], LENS_ROWS = 5;
 const HEAD = "| Container | Gesture | Order | Time (ms) | Event kind | Event container | Raw type | Index | Raw event |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
 
-/** The raw payload's field, which the host names `eventType` or `Event_Type`; "-" when it sent none. */
-function field(raw: Record<string, unknown>, name: string): string {
-  const sent = Object.entries(raw).find(([key]) => key.replaceAll("_", "").toLowerCase() === name.toLowerCase());
-  return sent ? String(sent[1]) : "-";
-}
+/** The field as the glasses sent it; "-" when they sent none. */
+const sentField = (raw: Record<string, unknown>, name: string) => String(field(raw, name) ?? "-");
 
 /** The event in the phone app's message, or the whole message when it has another form. */
 function eventIn(message: unknown) {
@@ -81,7 +78,7 @@ export class InputCheck {
 
   private keep(event: EvenHubEvent): void {
     const raw = event.jsonData ?? {}, sent = eventIn(this.pushed);
-    this.seen.push({ step: this.step, order: this.seen.length + 1, ms: this.now(), kind: kindOf(sent), name: field(raw, "containerName"), type: field(raw, "eventType"), index: field(raw, "currentSelectItemIndex"), raw: JSON.stringify(sent) });
+    this.seen.push({ step: this.step, order: this.seen.length + 1, ms: this.now(), kind: kindOf(sent), name: sentField(raw, "containerName"), type: sentField(raw, "eventType"), index: sentField(raw, "currentSelectItemIndex"), raw: JSON.stringify(sent) });
     this.update();
     this.write();
   }

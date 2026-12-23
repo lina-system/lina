@@ -1,4 +1,4 @@
-import { OsEventTypeList } from "@evenrealities/even_hub_sdk";
+import { evenHubEventFromJson, OsEventTypeList } from "@evenrealities/even_hub_sdk";
 import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory, ChangeMessage, Item, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
@@ -592,6 +592,15 @@ describe("moving through the lens (lina#82)", () => {
     const { options } = await after(PRESS);
     await after(LIST);
     expect(sent).toEqual([options[0]]);
+  });
+
+  test("a gesture the SDK does not know answers nothing, and a press sent without a type answers", async () => {
+    const { sent, after } = await open(["화요일", "목요일"]);
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { containerID: 2, eventType: 42 } }));
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { Container_ID: 2, Event_Type: 42 } }));
+    expect(sent).toEqual([]);
+    await after(evenHubEventFromJson({ type: "listEvent", jsonData: { containerID: 2 } }));
+    expect(sent).toEqual(["화요일"]);
   });
 
   test("a page the glasses refuse is sent again at the next gesture, and until then no press answers from it", async () => {

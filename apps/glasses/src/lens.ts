@@ -36,10 +36,18 @@ export function containers(page: Page): Pick<CreateStartUpPageContainer, "contai
   return { containerTotalNum: 2, textObject: [text], listObject: [list] };
 }
 
+/** The raw payload's field, which the host names `eventType` or `Event_Type`. */
+export function field(raw: Record<string, unknown>, name: string): unknown {
+  return Object.entries(raw).find(([key]) => key.replaceAll("_", "").toLowerCase() === name.toLowerCase())?.[1];
+}
+
 function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } | null {
   const hit = event.listEvent ?? event.textEvent ?? event.sysEvent;
   if (!hit) return null;
-  return { type: OsEventTypeList.fromJson(hit.eventType) ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
+  const type = OsEventTypeList.fromJson(hit.eventType);
+  // The SDK gives no type for a plain press and for a gesture it does not know: only the raw event tells them apart.
+  if (type === undefined && field(event.jsonData ?? {}, "eventType") != null) return null;
+  return { type: type ?? OsEventTypeList.CLICK_EVENT, index: event.listEvent?.currentSelectItemIndex ?? 0 };
 }
 
 interface Kept { agents: AgentList | null; items: Items | null; ended: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
