@@ -1,42 +1,79 @@
+use crate::goals::connection;
 use crate::permissions::mcp_oauth::{
     GrantKey, McpOAuthRuntime, checks,
     registration::{self, CONFLICT, FAILED, Registration},
-    store::{Source, switched_off},
+    store::{GrantStore, Source, switched_off},
 };
-use crate::store::{AgentId, OwnerStore, Store, StoreError};
-use crate::wire::servers::seeded;
+use crate::store::{AgentId, OwnerStore, Store, StoreError, Transaction};
+use crate::wire::servers::{Access, seeded};
 use crate::world::agent;
 use serde_json::{Value, json};
+use std::path::Path;
 use uuid::Uuid;
 
 pub(crate) struct Registry(pub(crate) Store);
 
 impl Registry {
     pub(crate) async fn source(&self, agent: &str, route: &str) -> Result<Source, StoreError> {
-        let sql = concat!(
-            "WITH allowed AS (",
-            agent::allowed_mcp_agent!(),
-            ") ",
-            registration::active_mcp!()
-        );
         self.0
             .scoped(&AgentId::new(agent), async |tx| {
-                let Some(row) = tx.query_opt(sql, &[&agent, &route]).await? else {
-                    return Ok(Source::Disabled);
-                };
-                let Some(id) = row.get::<_, Option<Uuid>>(0) else {
-                    return Ok(Source::File);
-                };
-                let data = json!({
-                    "auth": "oauth",
-                    "url": row.get::<_, String>(1),
-                    "account": row.get::<_, String>(2),
-                    "oauth": row.get::<_, serde_json::Value>(3),
-                });
-                Ok(Source::Chat(id, data))
+                source(tx, agent, route).await
             })
             .await
     }
+}
+
+/// Where the server `route` on the list of `agent` is defined now.
+async fn source(tx: &Transaction<'_>, agent: &str, route: &str) -> Result<Source, StoreError> {
+    let sql = concat!(
+        "WITH allowed AS (",
+        agent::allowed_mcp_agent!(),
+        ") ",
+        registration::active_mcp!()
+    );
+    let Some(row) = tx.query_opt(sql, &[&agent, &route]).await? else {
+        return Ok(Source::Disabled);
+    };
+    let Some(id) = row.get::<_, Option<Uuid>>(0) else {
+        return Ok(Source::File);
+    };
+    let data = json!({
+        "auth": "oauth",
+        "url": row.get::<_, String>(1),
+        "account": row.get::<_, String>(2),
+        "oauth": row.get::<_, serde_json::Value>(3),
+    });
+    Ok(Source::Chat(id, data))
+}
+
+/// Starts the goal steps that wait for this connection, after `agent` read through it. The read counts only while the
+/// server is on the agent's list with the entry the turn was given, so one that ends after the connection was removed or
+/// changed starts nothing. The caller holds the sign-in.
+pub(crate) async fn read_worked(
+    tx: &Transaction<'_>,
+    home: &Path,
+    agent: &AgentId,
+    route: &str,
+    given: &Access,
+) -> Result<(), StoreError> {
+    // Taken before the checks: a removal or a stopped goal is either seen here or comes after the step has started.
+    tx.execute(crate::events::LOCK, &[]).await?;
+    let entry = match source(tx, agent.as_str(), route).await? {
+        Source::Chat(_, entry) => entry,
+        Source::File => match GrantStore::new(home.to_owned()).manual_file() {
+            Ok(file) => file["mcpServers"][route].clone(),
+            // The parser's own message can quote a value of the file.
+            Err(_) => {
+                eprintln!("lina-core: mcp.json cannot be read, so this read starts no goal step");
+                return Ok(());
+            }
+        },
+        Source::Disabled => return Ok(()),
+    };
+    if switched_off(&entry) || checks::fingerprint(&entry) != given.entry {
+        return Ok(());
+    }
+    connection::read(tx, agent, route, given.account.as_deref()).await
 }
 
 async fn lock_agent_settings(

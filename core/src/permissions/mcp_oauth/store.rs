@@ -68,21 +68,6 @@ pub struct GrantRecord {
     pub active: bool,
 }
 
-/// The sign-in a turn was given.
-#[derive(Clone)]
-pub(crate) struct SignIn {
-    pub(crate) store: std::sync::Arc<GrantStore>,
-    pub(crate) grant_id: GrantId,
-    pub(crate) id: Option<Uuid>,
-}
-
-impl SignIn {
-    /// Whether the account was signed in to again since.
-    pub(crate) fn replaced(&self) -> bool {
-        matches!(self.store.get_by_id(self.grant_id), Ok(Some(now)) if now.sign_in != self.id)
-    }
-}
-
 #[derive(Default, Serialize, Deserialize)]
 struct GrantIndex {
     entries: Vec<IndexEntry>,

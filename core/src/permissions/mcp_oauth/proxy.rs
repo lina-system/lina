@@ -22,7 +22,8 @@ use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
 use subtle::ConstantTimeEq as _;
 use tokio::net::TcpListener;
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
+use uuid::Uuid;
 
 use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
@@ -41,8 +42,42 @@ pub struct ProxyRouteGrant {
 }
 
 struct GrantCoordinator {
-    pub_lock: AsyncMutex<GrantLiveState>,
+    pub_lock: Arc<AsyncMutex<GrantLiveState>>,
     refresh: AsyncMutex<()>,
+}
+
+/// The sign-in a turn was given.
+#[derive(Clone)]
+pub(crate) struct SignIn {
+    pub(crate) proxy: Arc<McpOAuthProxy>,
+    pub(crate) grant_id: GrantId,
+    pub(crate) id: Option<Uuid>,
+}
+
+impl SignIn {
+    /// Keeps the account as it is until the result is dropped: no one signs it in or out meanwhile. None when the
+    /// account was signed in to again since.
+    pub(crate) async fn hold(&self) -> Option<HeldSignIn> {
+        let coord = self
+            .proxy
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&self.grant_id)
+            .cloned()?;
+        let state = Arc::clone(&coord.pub_lock).lock_owned().await;
+        (state.record.sign_in == self.id).then_some(HeldSignIn(state))
+    }
+}
+
+/// A sign-in that nothing changes while this is held.
+pub(crate) struct HeldSignIn(OwnedMutexGuard<GrantLiveState>);
+
+impl HeldSignIn {
+    /// Whether the account is still signed in.
+    pub(crate) fn active(&self) -> bool {
+        self.0.active
+    }
 }
 
 struct GrantLiveState {
@@ -276,12 +311,12 @@ impl McpOAuthProxy {
         Arc::clone(guard.entry(record.grant_id).or_insert_with(|| {
             Arc::new(GrantCoordinator {
                 refresh: AsyncMutex::new(()),
-                pub_lock: AsyncMutex::new(GrantLiveState {
+                pub_lock: Arc::new(AsyncMutex::new(GrantLiveState {
                     record: record.clone(),
                     issued_at: None,
                     active: record.active,
                     bearers: Vec::new(),
-                }),
+                })),
             })
         }))
     }

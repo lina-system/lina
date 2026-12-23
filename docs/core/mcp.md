@@ -2,7 +2,7 @@
 
 > Architecture: [Library](../ARCHITECTURE.md#library)
 
-MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). Today, `core/src/adapters/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. Malformed or missing entries are logged and omitted without aborting the turn.
+MCP servers are optional external tool extensions ([ARCHITECTURE.md](../ARCHITECTURE.md#library)). Today, `core/src/adapters/wire/servers.rs` loads server definitions from `LINA_HOME/mcp.json` (`mcpServers` object) and passes only the servers listed on the agent (`lina-core agent set --mcp-servers <name,name>`) in the engine `open` frame. The agent's conversation and its [goal sessions](goals.md#goal-sessions-and-the-driver-loop) get them. A goal session may only read through them, like its other tools. A worker's run gets none. Malformed or missing entries are logged and omitted without aborting the turn.
 
 ## Configuration fields (`LINA_HOME/mcp.json`)
 
@@ -87,6 +87,26 @@ A connection made in chat belongs to one agent. To use one account from several 
 `permissions.mcp_checks` keeps the last check of each kind. A check made before the current sign-in, or before the server's entry in `mcp.json` changed, is `null`. The table keeps a hash of the entry, not the entry. No result of a read is kept. The account is the owner's own label, since a provider does not say which account was used. The built-in web search entries that no turn connects to are left out. If `mcp.json` or a saved sign-in cannot be read, the answer is an error, not a list without them.
 
 After a provider refuses a refresh, `sign_in` is `needed`. The refusal is not saved. After a core restart, the row says `signed_in` and shows that sign-in's last checks until the next request, which the provider refuses again.
+
+### Goal steps that wait for a connection
+
+A goal step can wait until a connection works (lina#856). The agent names the server, and optionally its account label, in `waits_for_connection` of a task in `plan`. The plan refuses a server that is not on the agent's list, one that is not usable and a wrong account label. If the agent has already read through the connection since its current sign-in, the step starts at once.
+
+The core opens one to-do for each goal and connection and keeps the step from starting while it is open. To end the wait:
+
+1. Sign in if `GET /mcp/connections` says `needed`.
+2. Ask the agent to read something through the connection, in its conversation or in the goal. Nothing starts this read by itself.
+
+A read that works ends the to-do and starts the step. Nothing else does:
+
+- A sign-in, a list of tools and a read that fails leave the step waiting. The next read that works starts it without another sign-in.
+- The read must come from the agent that has the goal. Each agent signs in for itself, so another agent's read does not count, even with the same account. Neither does a read through another account on the same server.
+- An answer is refused with `409 waits_for_read`, and the agent's `todo_close` is refused too.
+- A read that ends after the goal stopped, after a newer sign-in, or after the server was removed or its entry changed starts nothing. The step goes on waiting for a new read.
+
+The core checks these facts in the transaction that ends the to-do, so a step starts once. The read gives no right to send: a tool that is not marked read-only still needs approval in a conversation and is refused in a goal session. If every step that waits for the connection is dropped, the core ends the to-do and starts nothing. While a goal is stopped, its to-do stays on your list.
+
+The task shows the connection in `task.waits_for_connection` and the to-do in `todo.connection` ([goals API](../../contracts/openapi/goals.yaml)).
 
 ### Flow API
 

@@ -9,12 +9,13 @@ use crate::talk;
 
 const BUDGET: usize = 1_000;
 /// Whether the to-do is an open judgement, whether it is a card at the gate: an approval card or a matching of
-/// people's accounts, as `todos_gated_wait` (0213) tells one, and whether it is the person's to end: one they opened,
-/// or one with evidence, as `todos_person_ends` holds.
+/// people's accounts, as `todos_gated_wait` (0213) tells one, whether it is the person's to end: one they opened,
+/// or one with evidence, as `todos_person_ends` holds, and whether a goal step waits on it for a connection.
 const KEEPER: &str = "SELECT judgement AND state = 'open',
         state = 'open' AND (approval IS NOT NULL OR coalesce(once_key = 'linking' OR once_key LIKE 'question:%:approval:%', false)),
         state = 'open' AND (opened_by = 'person'
-            OR EXISTS (SELECT FROM goals.todo_evidence AS e WHERE e.todo_id = goals.todos.todo_id))
+            OR EXISTS (SELECT FROM goals.todo_evidence AS e WHERE e.todo_id = goals.todos.todo_id)),
+        state = 'open' AND starts_with(coalesce(once_key, ''), 'connection:')
     FROM goals.todos WHERE todo_id = $1 AND keeper = $2";
 const ENDED: &str = "SELECT answer, ended_by FROM goals.todos
     WHERE todo_id = $1 AND keeper = $2 AND state = 'done'";
@@ -23,6 +24,8 @@ const GATE: &str = "this card is at the gate: only the person's own answer on it
 of one (lina#134). Leave it open; it stays on their list";
 const PERSONS: &str = "this to-do is the person's to check off: only their own check on it ends it, never a message, \
 earlier talk or evidence, nor your reading of one (lina#56). Leave it open; it stays on their list";
+const CONNECTION: &str = "a goal step waits here for a connection: only a read you make through it ends this, never an answer \
+or what you know of it (lina#856). Read through the connection, or drop the step";
 const NO_SOURCE: &str = "todo_close needs a source: this_turn, earlier or evidence";
 const NO_WORD: &str = "this turn holds no message of the person's: say earlier or evidence";
 const JUDGEMENT: &str = "a judgement is the person's to answer: close it only with this_turn, on their words of this turn; your reading of earlier talk or of evidence is not their answer";
@@ -59,6 +62,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
                 let kept = row.is_some();
                 ensure!(!row.as_ref().is_some_and(|r| r.get::<_, bool>(1)), GATE);
                 ensure!(!row.as_ref().is_some_and(|r| r.get::<_, bool>(2)), PERSONS);
+                ensure!(!row.as_ref().is_some_and(|r| r.get::<_, bool>(3)), CONNECTION);
                 ensure!(source.is_none() || !row.is_some_and(|r| r.get::<_, bool>(0)), JUDGEMENT);
                 let (source, stored) = match source {
                     Some(s) => (s, None),

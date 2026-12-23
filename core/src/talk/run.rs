@@ -1318,18 +1318,17 @@ async fn start(
             held_outputs: held_outputs.clone(),
         })
     };
-    let granted = match setup.kind {
-        Kind::App if setup.reset_reply => Granted::default(),
-        Kind::App => {
-            servers::read_for_agent(
-                &services.home,
-                turn.agent.as_str(),
-                &setup.mcp,
-                services.mcp_oauth.as_deref(),
-            )
-            .await
-        }
-        Kind::Goal => Granted::default(),
+    // A goal session gets its agent's servers too, and may only read through them (`GOAL_WORK`). A worker's run gets none.
+    let granted = if setup.reset_reply || setup.final_record {
+        Granted::default()
+    } else {
+        servers::read_for_agent(
+            &services.home,
+            turn.agent.as_str(),
+            &setup.mcp,
+            services.mcp_oauth.as_deref(),
+        )
+        .await
     };
     setup.servers = granted.servers;
     let (handle, reports) =

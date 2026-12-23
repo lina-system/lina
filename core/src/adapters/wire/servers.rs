@@ -10,8 +10,7 @@ use serde_json::Value;
 
 use super::frame::{McpServer, ToolLoadMode, Transport};
 use crate::permissions::mcp_oauth::{
-    GrantKey, McpOAuthRuntime, checks,
-    store::{SignIn, switched_off},
+    GrantKey, McpOAuthRuntime, checks, proxy::SignIn, store::switched_off,
 };
 
 /// Legacy seeded web search entries; web search is now the engine's own `web_search`.
@@ -35,7 +34,8 @@ pub struct Access {
     pub session: Option<std::sync::Arc<crate::permissions::mcp_oauth::SecretMasker>>,
     /// The [`checks::fingerprint`] of the entry it was opened with.
     pub(crate) entry: String,
-    /// The sign-in its requests use; none for a server without OAuth.
+    /// The owner's label of the account and the sign-in its requests use; none for a server without OAuth.
+    pub(crate) account: Option<String>,
     pub(crate) sign_in: Option<SignIn>,
 }
 impl Access {
@@ -178,7 +178,7 @@ async fn server_for_agent(
         serde_json::from_value(entry).map_err(|_| "its entry is malformed".to_owned())?;
     let mut secrets: Vec<String> = Vec::new();
     let mut session = None;
-    let mut sign_in = None;
+    let (mut signed_account, mut sign_in) = (None, None);
     let transport = match (entry.command, entry.url) {
         (Some(command), None) => Transport::Stdio {
             command,
@@ -226,10 +226,11 @@ async fn server_for_agent(
                 );
                 session = Some(route_grant.masks);
                 sign_in = Some(SignIn {
-                    store: std::sync::Arc::clone(&rt.store),
+                    proxy: std::sync::Arc::clone(&rt.proxy),
                     grant_id: grant.grant_id,
                     id: grant.sign_in,
                 });
+                signed_account = Some(account.to_owned());
             }
             Transport::Http {
                 url: effective_url,
@@ -256,6 +257,7 @@ async fn server_for_agent(
             secrets: hidden(secrets),
             session,
             entry: fingerprint,
+            account: signed_account,
             sign_in,
         },
     ))

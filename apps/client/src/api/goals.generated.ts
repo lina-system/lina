@@ -291,7 +291,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. */
+        /** @description An empty `text` ticks the to-do off, which only a to-do that asks the person to do something allows (`todo.endable`); any other to-do refuses it with 400 `not_endable`, since it needs their own answer. An approval card takes only `option` approve or reject, and refuses `text` with 400 `not_an_option`. A to-do with `todo.connection` takes no answer and refuses any with 409 `waits_for_read` (lina#856). */
         post: operations["answerItem"];
         delete?: never;
         options?: never;
@@ -1722,6 +1722,8 @@ export interface components {
                 owner_branch: components["schemas"]["OwnerBranch"];
                 purpose: string | null;
                 runs: components["schemas"]["Run"][];
+                /** @description The connection of the goal's agent this task waits for (lina#856), null when it waits for none. The task starts once that agent has read through the connection. `GET /mcp/connections` says whether the agent still has to sign in. */
+                waits_for_connection?: (components["schemas"]["WaitedConnection"] | null) | null;
             };
             /** Format: uuid */
             task_id: string | null;
@@ -1790,6 +1792,7 @@ export interface components {
                 assignedAgent: string | null;
                 /** @description A clarification that accepts a chat reply on its item while shown and open. */
                 clarification?: boolean;
+                connection?: components["schemas"]["WaitedConnection"];
                 /** Format: int64 */
                 decision?: number;
                 endable: boolean;
@@ -2011,6 +2014,12 @@ export interface components {
             label?: string;
             of: string;
             source: string;
+        };
+        /** @description A connection a goal task waits for. On a to-do it means that only the core ends it, after the read. */
+        WaitedConnection: {
+            /** @description The owner's label of the account, null for a server without a sign-in. */
+            account: string | null;
+            route: string;
         };
         WorkMatch: {
             agent: string;

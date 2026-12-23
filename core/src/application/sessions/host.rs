@@ -32,9 +32,10 @@ use crate::permissions::keep::{
     remote::{Operation, Outcome},
 };
 use crate::permissions::mcp_oauth::checks::{self, Check, Kind};
-use crate::permissions::mcp_oauth::store::SignIn;
+use crate::permissions::mcp_oauth::proxy::HeldSignIn;
 use crate::permissions::policy::{self, AllowRule, Roots, Rule, command, write};
 use crate::permissions::redact;
+use crate::services::mcp;
 use crate::store::{AgentId, Store, StoreError, Transaction, report};
 use crate::talk::kinds;
 use crate::talk::lines::{self, Derived};
@@ -311,14 +312,22 @@ impl Host<'_> {
     }
 
     /// Records a check of an MCP server with the entry and the sign-in this turn was given. A result that comes after a
-    /// newer sign-in is dropped, so it cannot replace what that one showed.
+    /// newer sign-in is dropped, so it cannot replace what that one showed. A read that worked also starts the goal
+    /// steps that wait for it, in the same transaction.
     async fn checked(&self, server: &str, kind: Kind, ok: bool, detail: &Value) {
         let Some(access) = self.servers.get(server) else {
             return;
         };
-        if access.sign_in.as_ref().is_some_and(SignIn::replaced) {
-            return;
-        }
+        // Held until the check is saved, so no sign-in or sign-out comes between the two.
+        let held = match &access.sign_in {
+            Some(sign_in) => match sign_in.hold().await {
+                Some(held) => Some(held),
+                None => return,
+            },
+            None => None,
+        };
+        let worked =
+            matches!(kind, Kind::Read) && ok && held.as_ref().is_none_or(HeldSignIn::active);
         let check = Check {
             kind,
             entry: &access.entry,
@@ -327,7 +336,13 @@ impl Host<'_> {
             detail,
         };
         if let Err(error) = self
-            .scoped(async |tx| checks::record(tx, self.agent, server, &check).await)
+            .scoped(async |tx| {
+                checks::record(tx, self.agent, server, &check).await?;
+                if worked {
+                    mcp::read_worked(tx, &self.home, self.agent, server, access).await?;
+                }
+                Ok(())
+            })
             .await
         {
             report(&error);
