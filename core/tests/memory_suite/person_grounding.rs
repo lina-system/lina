@@ -5,8 +5,9 @@
 
 use crate::magpie::{Magpie, Reply};
 use crate::{db_init, open_conv, owner};
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::{Person, Refiner};
-use lina_core::store::AgentId;
+use lina_core::store::{AgentId, Store};
 use serde_json::json;
 use tokio_postgres::Client;
 use uuid::Uuid;
@@ -159,4 +160,129 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
             "The person wants Sunday afternoon instead of Saturday morning.",
         ]
     );
+}
+
+async fn owner_says(o: &Client, conv: Uuid, uid: &str, words: &str) {
+    let content = format!("[LINA app] 2026-12-20 12:00 UTC\n\n{words}");
+    insert_turn(o, conv, "user", "owner", uid, &content, None).await;
+}
+
+/// The agent's own line on the person's page, from the message `uid`.
+async fn remembered(s: &Store, uid: &str, text: &str) -> i64 {
+    sc!(s, "a", |tx| {
+        Ok(tx
+            .query_one(
+                "SELECT memory.add_line(memory.page_of('person:owner', false), NULL, current_date, $1,
+                     ARRAY(SELECT message_id FROM talk.messages WHERE uid = $2))",
+                &[&text, &uid],
+            )
+            .await?
+            .get::<_, i64>(0))
+    })
+}
+
+/// Reads the next conversation with a model that states `facts`, all from its first message, and returns the request.
+async fn read_with(s: &Store, facts: &[&str]) -> String {
+    let batch = sc!(s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let drawn: Vec<_> = facts
+        .iter()
+        .map(|text| json!({"text": text, "messages": [1], "about": "person"}))
+        .collect();
+    let supported: Vec<usize> = (1..=facts.len()).collect();
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![json!({"conclusions": drawn}).to_string()], None),
+        Reply::Stream(vec![json!({"supported": supported}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::NIGHT
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+    mock.requests()[0].body.to_string()
+}
+
+const LIVE: &str =
+    "SELECT text FROM memory.lines WHERE state IN ('current', 'contested') ORDER BY line_id";
+
+#[tokio::test]
+async fn an_old_message_does_not_bring_back_a_replaced_fact() {
+    const OSLO: &str = "The person lives in Oslo.";
+    const BERGEN: &str = "The person lives in Bergen.";
+    let db = db_init("person_replaced_fact", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let unread = open_conv(&o, "a", "app").await;
+    let read = open_conv(&o, "a", "app").await;
+    owner_says(&o, unread, "oslo", "I live in Oslo.").await;
+    owner_says(&o, read, "bergen", "I moved to Bergen.").await;
+    ex!(
+        o,
+        "INSERT INTO memory.refine_marks (refiner, subject, mark)
+         SELECT 'person', conversation_id::text, seq::text FROM talk.turns WHERE conversation_id = $1",
+        read
+    );
+    let old = remembered(&s, "oslo", OSLO).await;
+    let new = remembered(&s, "bergen", BERGEN).await;
+    ex!(
+        o,
+        "UPDATE memory.lines SET state = 'replaced', replaced_by = $2 WHERE line_id = $1",
+        old,
+        new
+    );
+
+    let asked = read_with(&s, &[OSLO]).await;
+    assert!(asked.contains(&format!("(message 1) {OSLO}")), "{asked}");
+    let live: Vec<String> = rows! { o, LIVE };
+    assert_eq!(live, [BERGEN]);
+
+    // The person says it again later: that message is news.
+    owner_says(&o, unread, "back", "I moved back to Oslo.").await;
+    read_with(&s, &[OSLO]).await;
+    let live: Vec<String> = rows! { o, LIVE };
+    assert_eq!(live, [BERGEN, OSLO]);
+}
+
+#[tokio::test]
+async fn a_forgotten_line_does_not_stop_the_facts_beside_it() {
+    const BEES: &str = "The person keeps bees.";
+    const TEA: &str = "The person likes green tea.";
+    let db = db_init("person_forgotten_line", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    owner_says(&o, conv, "facts", "I keep bees and I like green tea.").await;
+    let line = remembered(&s, "facts", BEES).await;
+    let elsewhere = open_conv(&o, "a", "app").await;
+    let (order, _, _) = crate::forget::insert_turn_msg(
+        &o,
+        elsewhere,
+        "a",
+        "running",
+        "order",
+        None,
+        &format!("Forget line:{line}"),
+    )
+    .await;
+    forget::run(
+        &s,
+        None,
+        &AgentId::new("a"),
+        order,
+        &[TargetRef::Line(line)],
+        Scope::Item,
+    )
+    .await
+    .unwrap();
+
+    let asked = read_with(&s, &[BEES, TEA]).await;
+    assert!(!asked.contains(BEES), "{asked}");
+    let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(stored, [TEA]);
+    let marked: i64 = q1!(
+        o,
+        "SELECT count(*) FROM memory.refine_marks WHERE refiner = 'person' AND subject = $1",
+        conv.to_string()
+    );
+    assert_eq!(marked, 1, "the conversation is read");
 }

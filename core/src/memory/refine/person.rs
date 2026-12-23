@@ -59,9 +59,11 @@ fn wait_sql() -> String {
 }
 
 const LINE: &str = "SELECT memory.add_line(memory.page_of($1, $2), NULL, $3::text::date, $4, $5, subject_key => $6)";
-const HELD: &str = "SELECT l.text FROM memory.lines AS l
-    WHERE l.state IN ('current', 'contested')
-        AND EXISTS (SELECT 1 FROM memory.line_sources AS s WHERE s.line_id = l.line_id AND s.message_id = ANY($1))
+const HELD: &str =
+    "SELECT l.text, l.state IN ('replaced', 'ended'), array_agg(s.message_id ORDER BY s.message_id)
+    FROM memory.lines AS l JOIN memory.line_sources AS s ON s.line_id = l.line_id
+    WHERE s.message_id = ANY($1)
+    GROUP BY l.line_id
     ORDER BY l.line_id";
 
 const EXTRACT: &str = "You read the messages a person sent to their agent and write down the explicit atomic facts \
@@ -77,6 +79,9 @@ a suggestion, an inferred lasting taste or preference, or approval to act as the
 that joins independent facts. Never state one fact twice in other words.
 - Lines listed after the messages under \"Already kept\" are facts the agent wrote down from these messages \
 itself. State none of them again, in the same words or in others.
+- Lines listed under \"No longer true\" were written down from the messages numbered with them and were corrected or \
+ended since. State none of them again from those messages, in the same words or in others. Another message that \
+states the fact anew counts.
 - Resolve every relative date or time (\"yesterday\", \"next Friday\") to an absolute one against the date of the \
 message it comes from.
 - Write each conclusion so it stands alone for a reader who knows only the person: no pronoun or relative time left \
@@ -122,6 +127,8 @@ pub struct Batch {
     to_turn: i64,
     said: Vec<Said>,
     held: Vec<String>,
+    /// Lines from these messages that were replaced or ended since, each with the messages it cites.
+    past: Vec<(String, Vec<i64>)>,
     others: BTreeMap<String, String>,
     model: ModelSpec,
 }
@@ -231,12 +238,11 @@ impl Refiner for Person {
                 }));
             }
             let cited: Vec<i64> = said.iter().map(|s| s.id).collect();
-            let held = tx
+            let (closed, held): (Vec<_>, Vec<_>) = tx
                 .query(HELD, &[&cited])
                 .await?
-                .iter()
-                .map(|r| r.get(0))
-                .collect();
+                .into_iter()
+                .partition(|r| r.get(1));
             let others = tx
                 .query(refine::AGENTS, &[])
                 .await?
@@ -248,7 +254,8 @@ impl Refiner for Person {
                 conversation: conv[0].get(0),
                 to_turn,
                 said,
-                held,
+                held: held.iter().map(|r| r.get(0)).collect(),
+                past: closed.iter().map(|r| (r.get(0), r.get(2))).collect(),
                 others,
                 model,
             }));
@@ -378,6 +385,7 @@ fn shortened(batch: &Batch) -> Option<Batch> {
         to_turn: batch.to_turn,
         said,
         held: batch.held.clone(),
+        past: batch.past.clone(),
         others: batch.others.clone(),
         model: batch.model.clone(),
     })
@@ -470,6 +478,23 @@ async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
         for line in &batch.held {
             let _ = write!(asked, "\n- {line}");
         }
+    }
+    let past: Vec<String> = batch
+        .past
+        .iter()
+        .filter_map(|(line, cited)| {
+            let numbers: Vec<String> = batch
+                .said
+                .iter()
+                .zip(1..)
+                .filter(|(s, _)| cited.contains(&s.id))
+                .map(|(_, n): (_, usize)| n.to_string())
+                .collect();
+            (!numbers.is_empty()).then(|| format!("\n- (message {}) {line}", numbers.join(", ")))
+        })
+        .collect();
+    if !past.is_empty() {
+        let _ = write!(asked, "\n\nNo longer true:{}", past.concat());
     }
     let roster = serde_json::json!(batch.others);
     let _ = write!(
