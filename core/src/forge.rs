@@ -7,6 +7,7 @@ use std::ffi::OsStr;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Weak;
 use std::time::Duration;
 
 use serde_json::json;
@@ -257,6 +258,8 @@ pub struct Git {
     pub inbox: PathBuf,
     /// Serializes writes across repositories and protects the inbox working copy.
     writes: Mutex<()>,
+    /// The turn of each run that pushes now ([`Git::turn`]).
+    pushes: std::sync::Mutex<HashMap<Uuid, Weak<Mutex<()>>>>,
 }
 
 impl Git {
@@ -267,6 +270,7 @@ impl Git {
             scratch: home.join("forge"),
             inbox: home.join("desk").join("inbox"),
             writes: Mutex::new(()),
+            pushes: std::sync::Mutex::default(),
         }
     }
 

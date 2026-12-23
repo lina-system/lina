@@ -4,6 +4,7 @@
 
 use std::io::Read as _;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use axum::body::{Body, to_bytes};
 use axum::extract::Request;
@@ -23,6 +24,8 @@ use crate::forge::serving::{self, PushError, Service};
 
 /// A fetch names the commits it wants and has: git's own server stops reading one at this size too.
 const FETCH_LIMIT: usize = 10 * 1024 * 1024;
+/// How often the core asks again whether the claim holds the run while a push comes in.
+const CLAIM_AGAIN: Duration = Duration::from_secs(5);
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
@@ -49,6 +52,17 @@ enum Wants<'a> {
 impl Holder {
     /// The folder of the run's repository and the run's branch, while the claim holds the running run for this node.
     async fn reaches(self, app: &App, wants: Wants<'_>) -> Result<(PathBuf, String), Refusal> {
+        self.holds(app, wants, async |folder, branch| (folder, branch))
+            .await
+    }
+
+    /// Does `work` with them before the run can end: the claim is asked for in the transaction `work` runs in.
+    async fn holds<R>(
+        self,
+        app: &App,
+        wants: Wants<'_>,
+        work: impl AsyncFnOnce(PathBuf, String) -> R,
+    ) -> Result<R, Refusal> {
         let (machine, run) = (self.machine.0, self.run);
         let forge = app.services.forge.as_deref();
         let found = app
@@ -71,12 +85,26 @@ impl Holder {
                     return Ok(None);
                 }
                 let served = goals::runtime::served(tx, forge, Some(&code.repo)).await?;
-                Ok(Some((served, code.branch)))
+                let folder = served.map(|s| s.folder).filter(|folder| folder.is_dir());
+                Ok(Some(match folder {
+                    Some(folder) => Some(work(folder, code.branch).await),
+                    None => None,
+                }))
             })
             .await?;
-        let (served, branch) = found.ok_or_else(stale_claim)?;
-        let folder = served.map(|s| s.folder).filter(|folder| folder.is_dir());
-        Ok((folder.ok_or_else(unknown_repository)?, branch))
+        found
+            .ok_or_else(stale_claim)?
+            .ok_or_else(unknown_repository)
+    }
+
+    /// Ends when the claim no longer holds the run, with the refusal that says so.
+    async fn ended(self, app: &App) -> Refusal {
+        loop {
+            tokio::time::sleep(CLAIM_AGAIN).await;
+            if let Err(refusal) = self.reaches(app, Wants::Read).await {
+                return refusal;
+            }
+        }
     }
 }
 
@@ -207,23 +235,38 @@ async fn receive(
     };
     let (_, branch) = holder.reaches(&app, Wants::Push).await?;
     let body = request.into_body().into_data_stream();
-    let push = forge(&app)?
-        .read_push(body, &branch)
-        .await
-        .map_err(push_refused)?;
-    let Some(push) = push else {
+    let git = forge(&app)?;
+    let read = async {
+        let turn = git.turn(run).await;
+        let push = git.read_push(body, &branch).await?;
+        Ok(push.map(|push| (turn, push)))
+    };
+    let read = tokio::select! {
+        read = read => read.map_err(push_refused)?,
+        refusal = holder.ended(&app) => return Err(refusal),
+    };
+    let Some((turn, push)) = read else {
         return Ok(answer(Service::ReceivePack, "result", Body::empty()));
     };
     // Its own task: a node that hangs up does not kill git between taking the pack and moving the branch.
     let taken = tokio::spawn(async move {
+        let _turn = turn;
         let forge = forge(&app)?;
         let writes = forge.lock().await;
-        // Asked last, when nothing is left to wait for: the claim may have ended since the push began.
-        let (folder, _) = holder.reaches(&app, Wants::Move(&push.commit)).await?;
-        forge
-            .take_push(&writes, &folder, push)
+        // The claim may have ended since the push began, and the commit is kept before the Forge can hold it.
+        let commit = push.commit().to_owned();
+        let (folder, branch) = holder.reaches(&app, Wants::Move(&commit)).await?;
+        let checked = forge
+            .check_push(&writes, &folder, &branch, push)
             .await
-            .map_err(refused)
+            .map_err(refused)?;
+        // It may have ended while git took the pack, so it is asked for once more as the branch moves.
+        let land = async |_, branch: String| forge.land(&writes, &branch, &checked).await;
+        holder
+            .holds(&app, Wants::Move(&commit), land)
+            .await?
+            .map_err(refused)?;
+        Ok(checked.answer)
     });
     let said = taken.await.map_err(|error| {
         eprintln!("lina-core: run {run}: taking its push: {error}");

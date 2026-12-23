@@ -1,7 +1,6 @@
 //! A code task on a Forge area repository run by a node that has only its own credentials (lina#2084): the node reaches
 //! the repository through the core, and the core lets it read that repository and write the run's own branch, no more.
 
-use futures_util::StreamExt as _;
 use reqwest::Method;
 
 use super::lina_node::{git, tip};
@@ -14,6 +13,18 @@ const SCRIPT: &str = "echo hello > hello.txt; git add hello.txt; git commit -qm 
 const NOTING: &str = r#"#!/bin/sh
 printf '%s\n' "$*" >> "$0.args"
 [ -z "$LINA_GIT_HEADER_CLAIM" ] || printf '%s\n' "$LINA_GIT_HEADER_CLAIM" >> "$0.claims"
+exec /usr/bin/git "$@"
+"#;
+
+/// Git on the core's path: while `hold` stands beside it, it waits with a node's push before the real one takes it, and
+/// while `stuck` does, it never comes to move a branch.
+const WAITING: &str = r#"#!/bin/sh
+at=$(dirname "$0")
+case " $* " in
+*" --advertise-refs "*) ;;
+*" receive-pack "*) [ ! -e "$at/hold" ] || { touch "$at/inside"; while [ -e "$at/hold" ]; do sleep 0.05; done; } ;;
+*" update-ref "*) [ ! -e "$at/stuck" ] || exec sleep 600 ;;
+esac
 exec /usr/bin/git "$@"
 "#;
 
@@ -39,7 +50,11 @@ impl Area {
         let home = forge.0.join("core");
         fs::create_dir_all(&home).unwrap();
         let url = format!("file://{}/held/{{repo}}.git", forge.0.display());
-        let vars = [("LINA_HOME", home.to_str().unwrap())];
+        let bin = forge.0.join("bin");
+        fs::create_dir_all(&bin).unwrap();
+        lina_node::install(&bin, "git", WAITING);
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let vars = [("LINA_HOME", home.to_str().unwrap()), ("PATH", &path)];
         let args = ["--forge", url.as_str(), "--lease", "30"];
         let h = Harness::start(name, |db, magpie| Core::launch(db, magpie, &vars, &args)).await;
         let area = Self { h, forge };
@@ -56,6 +71,17 @@ impl Area {
 
     fn bare(&self) -> PathBuf {
         self.forge.0.join("held/album.git")
+    }
+
+    /// The pushes the core keeps on its disk while it reads them.
+    fn staged(&self) -> usize {
+        let Ok(entries) = fs::read_dir(self.forge.0.join("core/forge")) else {
+            return 0;
+        };
+        entries
+            .flatten()
+            .filter(|entry| entry.path().join("push").is_file())
+            .count()
     }
 
     async fn queue(&self, repo: &str, brief: &str) -> (TaskId, RunId) {
@@ -78,7 +104,7 @@ impl Area {
     }
 }
 
-/// Every file under `folder` that holds `needle`.
+/// Every file under `folder` that holds `needle`; each one does when it is empty.
 fn holding(folder: &Path, needle: &str) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in fs::read_dir(folder).unwrap() {
@@ -87,10 +113,11 @@ fn holding(folder: &Path, needle: &str) -> Vec<PathBuf> {
         if meta.is_dir() {
             found.extend(holding(&path, needle));
         } else if meta.is_file()
-            && fs::read(&path)
-                .unwrap()
-                .windows(needle.len())
-                .any(|at| at == needle.as_bytes())
+            && (needle.is_empty()
+                || fs::read(&path)
+                    .unwrap()
+                    .windows(needle.len())
+                    .any(|at| at == needle.as_bytes()))
         {
             found.push(path);
         }
@@ -294,6 +321,55 @@ fn refs(repo: &Path) -> String {
     git(repo, &["for-each-ref"])
 }
 
+/// The first bytes of a push that moves `branch` from `old` to `new`, before its pack.
+fn moving(old: &str, new: &str, branch: &str) -> Vec<u8> {
+    let line = format!("{old} {new} refs/heads/{branch}\0 report-status\n");
+    format!("{:04x}{line}0000", line.len() + 4).into_bytes()
+}
+
+/// The pack of all `commit` reaches in `clone`.
+fn pack(clone: &Path, commit: &str) -> Vec<u8> {
+    let made = Command::new("sh")
+        .args(["-c", "echo $0 | git pack-objects -q --stdout --revs"])
+        .arg(commit)
+        .current_dir(clone)
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+    made.stdout
+}
+
+const UNBORN: &str = "0000000000000000000000000000000000000000";
+
+/// A push whose bytes the test sends one part at a time.
+struct Slow {
+    send: tokio::sync::mpsc::Sender<Vec<u8>>,
+    answer: tokio::task::JoinHandle<reqwest::Result<reqwest::Response>>,
+}
+
+impl Slow {
+    async fn begin(hold: &Hold, first: Vec<u8>) -> Self {
+        let (send, receive) = tokio::sync::mpsc::channel(1);
+        let body = futures_util::stream::unfold(receive, |mut receive| async move {
+            let part: Vec<u8> = receive.recv().await?;
+            Some((Ok::<_, std::io::Error>(part), receive))
+        });
+        let push = hold
+            .ask(Method::POST, "/git-receive-pack")
+            .body(reqwest::Body::wrap_stream(body));
+        let answer = tokio::spawn(push.send());
+        send.send(first).await.unwrap();
+        Self { send, answer }
+    }
+
+    /// The answer the core gives while the push still stands open.
+    async fn answered(&mut self) -> StatusCode {
+        let answer = tokio::time::timeout(Duration::from_secs(30), &mut self.answer).await;
+        let answer = answer.expect("the core went on waiting for the push");
+        answer.unwrap().unwrap().status()
+    }
+}
+
 const STALE: [StatusCode; 4] = [StatusCode::CONFLICT; 4];
 
 #[tokio::test]
@@ -369,6 +445,13 @@ async fn a_node_reads_the_repository_of_the_run_it_holds_and_moves_only_the_run_
     let (forced, said) = hold.git(&clone, &["push", "origin", &format!("+{own}")]);
     assert!(!forced && said.contains("non-fast-forward"), "{said}");
     assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
+    let kept = holding(&area.bare(), "");
+    for n in 0..3_u8 {
+        commit("other.bin", &[&[n], &big[..]].concat());
+        let (forced, said) = hold.git(&clone, &["push", "origin", &format!("+{own}")]);
+        assert!(!forced && said.contains("non-fast-forward"), "{said}");
+        assert_eq!(holding(&area.bare(), ""), kept, "refused push {n}");
+    }
 
     // Git compresses a fetch request over a kibibyte, which one that asks for this many commits always is.
     git(&clone, &["reset", "-q", "--hard", &first]);
@@ -413,6 +496,9 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     let (_, _) = area.queue(AREA, SCRIPT).await;
     let other = Taken::of(&area, &other_token).await;
     other.start().await;
+    let (_, _) = area.queue(AREA, SCRIPT).await;
+    let second = Taken::of(&area, &token).await;
+    second.start().await;
 
     let with = |token: &str, claim: &str| Hold {
         token: token.to_owned(),
@@ -422,6 +508,10 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     for (who, hold) in [
         ("another node", with(&other_token, &hold.claim)),
         ("another run's claim", with(&other_token, &other.hold.claim)),
+        (
+            "the claim of the node's own other run",
+            with(&token, &second.hold.claim),
+        ),
         (
             "an unknown claim",
             with(&token, &Uuid::new_v4().to_string()),
@@ -452,44 +542,174 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     let clone = dir.join("clone");
     git(&clone, &["commit", "-q", "--allow-empty", "-m", "Late"]);
     let head = git(&clone, &["rev-parse", "HEAD"]);
-    let pack = Command::new("sh")
-        .args(["-c", "echo HEAD | git pack-objects -q --stdout --revs"])
-        .current_dir(&clone)
-        .output()
-        .unwrap()
-        .stdout;
     let branch = format!("lina/{}", task.0);
-    let line = format!(
-        "{} {head} refs/heads/{branch}\0 report-status\n",
-        "0".repeat(40)
-    );
-    let command = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
-    let (release, released) = tokio::sync::oneshot::channel::<()>();
-    let rest = futures_util::stream::once(async move {
-        released.await.unwrap();
-        Ok(pack)
-    });
-    let body = futures_util::stream::iter([Ok::<_, std::io::Error>(command)]).chain(rest);
-    let push = hold
-        .ask(Method::POST, "/git-receive-pack")
-        .body(reqwest::Body::wrap_stream(body))
-        .send();
-    let push = tokio::spawn(push);
-    let staging = area.forge.0.join("core/forge");
+    let push = Slow::begin(hold, moving(UNBORN, &head, &branch)).await;
     eventually("the push never began", async || {
-        fs::read_dir(&staging)
-            .ok()?
-            .filter_map(Result::ok)
-            .any(|entry| entry.path().join("push").is_file())
-            .then_some(())
+        (area.staged() == 1).then_some(())
     })
     .await;
     let before = refs(&area.bare());
     assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
-    release.send(()).unwrap();
-    assert_eq!(push.await.unwrap().unwrap().status(), StatusCode::CONFLICT);
+    push.send.send(pack(&clone, &head)).await.unwrap();
+    let Slow { send, answer } = push;
+    drop(send);
+    assert_eq!(
+        answer.await.unwrap().unwrap().status(),
+        StatusCode::CONFLICT
+    );
     assert_eq!(refs(&area.bare()), before);
     assert_eq!(hold.statuses().await, STALE, "an ended run");
+}
+
+/// A started run, a clone of its repository with two commits of its own, and the run's branch.
+struct Pushes {
+    area: Area,
+    run: RunId,
+    hold: Hold,
+    branch: String,
+    clone: PathBuf,
+    one: String,
+    two: String,
+}
+
+impl Pushes {
+    async fn new(name: &str) -> Self {
+        let area = Area::new(name).await;
+        let (_, token) = area.h.join("box").await;
+        let (task, run) = area.queue(AREA, SCRIPT).await;
+        let taken = Taken::of(&area, &token).await;
+        taken.start().await;
+        let hold = taken.hold;
+        let dir = area.h.dir("client");
+        fs::create_dir_all(&dir).unwrap();
+        let (cloned, said) = hold.git(&dir, &["clone", "-q", &hold.url, "clone"]);
+        assert!(cloned, "{said}");
+        let clone = dir.join("clone");
+        let [one, two] = ["One", "Two"].map(|name| {
+            git(&clone, &["commit", "-q", "--allow-empty", "-m", name]);
+            git(&clone, &["rev-parse", "HEAD"])
+        });
+        Self {
+            area,
+            run,
+            hold,
+            branch: format!("lina/{}", task.0),
+            clone,
+            one,
+            two,
+        }
+    }
+
+    /// The first commit's push, once the core keeps the part of it that came.
+    async fn begun(&self) -> Slow {
+        let push = Slow::begin(&self.hold, moving(UNBORN, &self.one, &self.branch)).await;
+        eventually("the push never began", async || {
+            (self.area.staged() == 1).then_some(())
+        })
+        .await;
+        push
+    }
+}
+
+#[tokio::test]
+async fn a_push_that_may_not_be_made_is_refused_before_its_pack_is_kept() {
+    let p = Pushes::new("area_judged").await;
+    let mut main = Slow::begin(&p.hold, moving(UNBORN, &p.one, "main")).await;
+    assert_eq!(main.answered().await, StatusCode::FORBIDDEN);
+    assert_eq!(p.area.staged(), 0);
+}
+
+#[tokio::test]
+async fn a_run_s_second_push_is_read_after_its_first() {
+    let p = Pushes::new("area_turn").await;
+    let first = p.begun().await;
+    // It stands on the first, so git takes it only after that one.
+    let whole = [moving(&p.one, &p.two, &p.branch), pack(&p.clone, &p.two)].concat();
+    let second = p.hold.ask(Method::POST, "/git-receive-pack").body(whole);
+    let mut second = tokio::spawn(second.send());
+    let early = tokio::time::timeout(Duration::from_secs(2), &mut second).await;
+    assert!(early.is_err(), "the second push was read beside the first");
+    assert_eq!(p.area.staged(), 1);
+
+    let Slow { send, answer } = first;
+    send.send(pack(&p.clone, &p.one)).await.unwrap();
+    drop(send);
+    for answer in [answer, second] {
+        let answer = answer.await.unwrap().unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        let said = answer.text().await.unwrap();
+        assert!(
+            said.contains(&format!("ok refs/heads/{}", p.branch)),
+            "{said}"
+        );
+    }
+    assert_eq!(tip(&p.area.bare(), &p.branch), Some(p.two));
+}
+
+#[tokio::test]
+async fn a_push_that_stands_open_ends_with_its_run() {
+    let p = Pushes::new("area_open").await;
+    let mut open = p.begun().await;
+    let cancelled = p
+        .area
+        .h
+        .shared(async |tx| goals::run_cancel(tx, p.run).await);
+    assert!(cancelled.await);
+    assert_eq!(open.answered().await, StatusCode::CONFLICT);
+    assert_eq!(p.area.staged(), 0);
+}
+
+#[tokio::test]
+async fn a_run_that_ends_while_git_takes_its_push_moves_nothing_and_leaves_nothing() {
+    let Pushes {
+        area,
+        run,
+        hold,
+        branch,
+        clone,
+        ..
+    } = Pushes::new("area_race").await;
+    let (before, kept) = (refs(&area.bare()), holding(&area.bare(), ""));
+
+    let bin = area.forge.0.join("bin");
+    fs::write(bin.join("hold"), "").unwrap();
+    let own = format!("HEAD:refs/heads/{branch}");
+    let push = tokio::task::spawn_blocking(move || hold.git(&clone, &["push", "origin", &own]));
+    eventually("git never took the push", async || {
+        bin.join("inside").exists().then_some(())
+    })
+    .await;
+    assert!(
+        area.h
+            .shared(async |tx| goals::run_cancel(tx, run).await)
+            .await
+    );
+    fs::remove_file(bin.join("hold")).unwrap();
+    let (pushed, said) = push.await.unwrap();
+    assert!(!pushed && said.contains("409"), "{said}");
+    assert_eq!(refs(&area.bare()), before);
+    assert_eq!(holding(&area.bare(), ""), kept);
+}
+
+#[tokio::test]
+async fn a_push_whose_branch_git_does_not_move_in_time_fails_and_goes_through_when_made_again() {
+    let p = Pushes::new("area_stuck").await;
+    let stuck = p.area.forge.0.join("bin/stuck");
+    fs::write(&stuck, "").unwrap();
+    let own = format!("HEAD:refs/heads/{}", p.branch);
+    let push = async || {
+        let (hold, clone, own) = (p.hold.clone(), p.clone.clone(), own.clone());
+        let push = tokio::task::spawn_blocking(move || hold.git(&clone, &["push", "origin", &own]));
+        push.await.unwrap()
+    };
+    let (pushed, said) = push().await;
+    assert!(!pushed && said.contains("502"), "{said}");
+    assert_eq!(tip(&p.area.bare(), &p.branch), None);
+
+    fs::remove_file(&stuck).unwrap();
+    let (pushed, said) = push().await;
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&p.area.bare(), &p.branch), Some(p.two.clone()));
 }
 
 /// A run that waits at a usage limit resumes on the build it started on, also after the core was upgraded.

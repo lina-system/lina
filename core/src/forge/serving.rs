@@ -3,20 +3,31 @@
 //! caller (`crate::serve`'s node routes); this module holds a push to the one branch it is given.
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
 use futures_util::{Stream, StreamExt as _, stream};
 use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
+use tokio::sync::{Mutex, OwnedMutexGuard};
 use tokio::time::timeout;
+use uuid::Uuid;
 
-use super::{ForgeError, GIT_LIMIT, Git, ScratchDir, Writes, command, git_in, trim_lossy};
+use super::{
+    ForgeError, GIT_LIMIT, Git, ScratchDir, Writes, command, git, git_in, line, trim_lossy,
+};
 use crate::goals::branch;
 use crate::large_files::LARGEST;
 
 const CHUNK: usize = 64 * 1024;
 /// The commands of a push come before its pack: one line for its one branch, and what the client can do.
-const COMMANDS: u64 = 16 * 1024;
+const COMMANDS: usize = 16 * 1024;
+/// A push of which nothing more comes for this long is given up. The node's git waits longer than this for an answer,
+/// so a push made again after a lost connection still gets its turn.
+const PUSH_STALL: Duration = Duration::from_secs(60);
+/// The branch moves inside a transaction that holds the goals lock, so git has much less time for it than elsewhere.
+const LAND_LIMIT: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Service {
@@ -112,17 +123,57 @@ impl From<io::Error> for PushError {
     }
 }
 
-/// A push read to its end, which moves one branch to `commit`.
+/// The one move of a push.
+#[derive(Debug, PartialEq, Eq)]
+struct Move {
+    from: String,
+    to: String,
+}
+
+/// A push read to its end.
 pub struct Push {
-    pub commit: String,
+    moves: Move,
     request: std::fs::File,
     _scratch: ScratchDir,
 }
 
-/// The commit the push `request` moves `branch` to. `None` for the empty push git sends to ask whether a large one
+impl Push {
+    /// The commit it moves its branch to.
+    pub fn commit(&self) -> &str {
+        &self.moves.to
+    }
+}
+
+/// A push git took into a repository of its own beside the Forge's, which still holds nothing of it.
+pub struct Checked {
+    /// What git says to the client.
+    pub answer: Vec<u8>,
+    /// Whether git moved the branch there.
+    accepted: bool,
+    moves: Move,
+    home: PathBuf,
+    quarantine: ScratchDir,
+}
+
+/// Whether the commands `request` begins with are all there, or can no longer be.
+fn judged(request: &[u8]) -> bool {
+    let mut at = 0;
+    while let Some(length) = request.get(at..at + 4) {
+        let length = str::from_utf8(length)
+            .ok()
+            .and_then(|length| usize::from_str_radix(length, 16).ok());
+        match length {
+            Some(length @ 4..) => at += length,
+            _ => return true,
+        }
+    }
+    request.len() >= COMMANDS
+}
+
+/// The move the push `request` makes of `branch`. `None` for the empty push git sends to ask whether a large one
 /// would be taken. Everything else a push can carry is refused: another ref, a second one, a deletion, a signed push
 /// and the marks of a shallow clone.
-fn moves(request: &[u8], branch: &str) -> Result<Option<String>, &'static str> {
+fn moves(request: &[u8], branch: &str) -> Result<Option<Move>, &'static str> {
     const CUT: &str = "the push does not parse";
     let mut lines = Vec::new();
     let mut rest = request;
@@ -160,20 +211,61 @@ fn moves(request: &[u8], branch: &str) -> Result<Option<String>, &'static str> {
     if name.strip_prefix("refs/heads/") != Some(branch) {
         return Err("a run pushes only its own branch");
     }
+    if old == new {
+        return Err("a push moves its branch");
+    }
     if new.bytes().all(|b| b == b'0') {
         return Err("a run does not delete its branch");
     }
-    Ok(Some(new.to_owned()))
+    Ok(Some(Move {
+        from: old.to_owned(),
+        to: new.to_owned(),
+    }))
 }
 
 impl Git {
-    /// Reads a push to its end before anything of it is run, so that a client that sends slowly holds neither the Forge
-    /// nor an answer given to it before the last byte. `None` for git's empty push ([`moves`]).
+    /// The turn of `run` to push. A run has one, so that what its pushes hold on the core's disk does not add up.
+    pub async fn turn(&self, run: Uuid) -> OwnedMutexGuard<()> {
+        let turn = {
+            let mut pushes = self.pushes.lock().unwrap();
+            pushes.retain(|_, turn| turn.strong_count() > 0);
+            pushes.get(&run).and_then(Weak::upgrade).unwrap_or_else(|| {
+                let turn = Arc::new(Mutex::new(()));
+                pushes.insert(run, Arc::downgrade(&turn));
+                turn
+            })
+        };
+        turn.lock_owned().await
+    }
+
+    /// Reads a push to its end before anything of it is run, so that a client that sends slowly does not hold the Forge.
+    /// One that may not be made is refused by its commands, before any of its pack is kept. `None` for git's empty push
+    /// ([`moves`]).
     pub async fn read_push<E>(
         &self,
         mut body: impl Stream<Item = Result<impl AsRef<[u8]>, E>> + Unpin,
         branch: &str,
     ) -> Result<Option<Push>, PushError> {
+        let mut next = async || match timeout(PUSH_STALL, body.next()).await {
+            Ok(chunk) => chunk.transpose().map_err(|_| PushError::Interrupted),
+            Err(_) => Err(PushError::Interrupted),
+        };
+        let judge = |begun: &[u8]| moves(begun, branch).map_err(PushError::Refused);
+        let mut begun = Vec::new();
+        let moves = loop {
+            let Some(chunk) = next().await? else {
+                break judge(&begun)?;
+            };
+            begun.extend_from_slice(chunk.as_ref());
+            if judged(&begun)
+                && let Some(moves) = judge(&begun)?
+            {
+                break Some(moves);
+            }
+        };
+        let Some(moves) = moves else {
+            return Ok(None);
+        };
         let scratch = ScratchDir::new(&self.scratch).await?;
         let mut file = tokio::fs::File::options()
             .read(true)
@@ -181,9 +273,9 @@ impl Git {
             .create_new(true)
             .open(scratch.0.join("push"))
             .await?;
-        let mut left = LARGEST;
-        while let Some(chunk) = body.next().await {
-            let chunk = chunk.map_err(|_| PushError::Interrupted)?;
+        let mut left = LARGEST.saturating_sub(begun.len() as u64);
+        file.write_all(&begun).await?;
+        while let Some(chunk) = next().await? {
             left = left
                 .checked_sub(chunk.as_ref().len() as u64)
                 .ok_or(PushError::TooLarge)?;
@@ -191,53 +283,116 @@ impl Git {
         }
         file.flush().await?;
         file.rewind().await?;
-        let mut commands = Vec::new();
-        (&mut file)
-            .take(COMMANDS)
-            .read_to_end(&mut commands)
-            .await?;
-        file.rewind().await?;
-        let commit = moves(&commands, branch).map_err(PushError::Refused)?;
-        let request = file.into_std().await;
-        Ok(commit.map(|commit| Push {
-            commit,
-            request,
+        Ok(Some(Push {
+            moves,
+            request: file.into_std().await,
             _scratch: scratch,
         }))
     }
 
-    /// Runs a push on the repository in `folder`: git checks the pack, moves the branch only forward and only from the
-    /// commit the client saw it at, and says in its answer whether it did.
-    pub async fn take_push(
+    /// Runs a push of `branch` on a stand-in for the repository in `folder`, which has its branches and borrows its
+    /// objects: git checks the pack, moves the branch only forward and only from the commit the client saw it at, and
+    /// says in its answer whether it did. git's own quarantine is not enough: it lets the pack in before it looks
+    /// whether the branch moves forward, and nothing in the Forge's repositories removes what a refused push left.
+    pub async fn check_push(
         &self,
         _writes: &Writes<'_>,
         folder: &Path,
+        branch: &str,
         push: Push,
-    ) -> Result<Vec<u8>, ForgeError> {
+    ) -> Result<Checked, ForgeError> {
         const NAME: &str = "receive-pack";
-        let args = [
-            "-c",
-            "receive.denyNonFastForwards=true",
-            "-c",
-            "receive.denyDeletes=true",
-            NAME,
-            "--stateless-rpc",
-            ".",
-        ];
-        let output = command(folder, &args).stdin(push.request).output();
-        let output = timeout(GIT_LIMIT, output)
+        let home = PathBuf::from(line(folder, &["rev-parse", "--absolute-git-dir"]).await?);
+        // Beside the objects, so that the pack is moved in and not copied. What a core that stopped here left goes
+        // first: pushes are taken one at a time.
+        let quarantine = ScratchDir(home.join("lina-push"));
+        match tokio::fs::remove_dir_all(&quarantine.0).await {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        let run = async {
+            let to = quarantine.0.to_string_lossy();
+            let clone = ["clone", "--quiet", "--bare", "--shared", "--template="];
+            git(folder, &[&clone[..], &["--", ".", &to]].concat()).await?;
+            let args = [
+                "-c",
+                "receive.denyNonFastForwards=true",
+                "-c",
+                "receive.denyDeletes=true",
+                // One pack, whatever it holds.
+                "-c",
+                "receive.unpackLimit=1",
+                "-c",
+                "receive.autogc=false",
+                NAME,
+                "--stateless-rpc",
+                ".",
+            ];
+            let output = command(&quarantine.0, &args).stdin(push.request).output();
+            let output = output.await?;
+            if !output.status.success() {
+                return Err(ForgeError::Git(NAME.to_owned(), trim_lossy(&output.stderr)));
+            }
+            Ok(output.stdout)
+        };
+        let answer = timeout(GIT_LIMIT, run)
             .await
             .map_err(|_| ForgeError::Timeout(NAME.to_owned()))??;
-        if !output.status.success() {
-            return Err(ForgeError::Git(NAME.to_owned(), trim_lossy(&output.stderr)));
+        let name = format!("refs/heads/{branch}");
+        let tip = ["for-each-ref", "--format=%(objectname)", &name];
+        Ok(Checked {
+            answer,
+            accepted: line(&quarantine.0, &tip).await? == push.moves.to,
+            moves: push.moves,
+            home,
+            quarantine,
+        })
+    }
+
+    /// Moves `branch` as git did in the stand-in, when it did: the pack goes in, then the branch moves.
+    pub async fn land(
+        &self,
+        _writes: &Writes<'_>,
+        branch: &str,
+        checked: &Checked,
+    ) -> Result<(), ForgeError> {
+        if !checked.accepted {
+            return Ok(());
         }
-        Ok(output.stdout)
+        let run = async {
+            let into = checked.home.join("objects/pack");
+            tokio::fs::create_dir_all(&into).await?;
+            let mut files = Vec::new();
+            let mut packs = tokio::fs::read_dir(checked.quarantine.0.join("objects/pack")).await?;
+            while let Some(file) = packs.next_entry().await? {
+                files.push(file);
+            }
+            // git reads a pack once its index is there, so the index goes last.
+            files.sort_by_key(|file| file.path().extension().is_some_and(|kind| kind == "idx"));
+            for file in files {
+                tokio::fs::rename(file.path(), into.join(file.file_name())).await?;
+            }
+            let Move { from, to } = &checked.moves;
+            let name = format!("refs/heads/{branch}");
+            git(&checked.home, &["update-ref", &name, to, from]).await?;
+            Ok(())
+        };
+        timeout(LAND_LIMIT, run).await.unwrap_or_else(|_| {
+            let late = format!("took longer than {LAND_LIMIT:?}");
+            Err(ForgeError::Git("update-ref".to_owned(), late))
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::moves;
+    use std::io;
+    use std::time::Duration;
+
+    use futures_util::{StreamExt as _, stream};
+    use tokio::time::timeout;
+
+    use super::{Git, Move, PushError, moves};
 
     const OLD: &str = "0000000000000000000000000000000000000000";
     const NEW: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -256,7 +411,11 @@ mod tests {
         let own = format!("refs/heads/{BRANCH}");
         let moved = command(OLD, NEW, &own);
         let taken = |request: &str| moves(request.as_bytes(), BRANCH);
-        assert_eq!(taken(&format!("{moved}0000PACK")), Ok(Some(NEW.into())));
+        let to_new = Move {
+            from: OLD.into(),
+            to: NEW.into(),
+        };
+        assert_eq!(taken(&format!("{moved}0000PACK")), Ok(Some(to_new)));
         assert_eq!(taken("0000"), Ok(None));
 
         let second = line(&format!("{OLD} {NEW} refs/heads/main"));
@@ -265,6 +424,7 @@ mod tests {
             format!("{moved}{second}0000PACK"),
             format!("{}{moved}0000PACK", line(&format!("shallow {NEW}"))),
             format!("{}0000PACK", command(NEW, OLD, &own)),
+            format!("{}0000PACK", command(NEW, NEW, &own)),
             format!("{}0000PACK", command(OLD, NEW, "refs/heads/main")),
             format!("{}0000PACK", command(OLD, NEW, &format!("{own}-2"))),
             format!("{}0000PACK", command(OLD, NEW, &format!("{own}\n"))),
@@ -281,5 +441,19 @@ mod tests {
         ] {
             assert!(taken(&refused).is_err(), "{refused:?}");
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_push_of_which_nothing_more_comes_is_given_up_and_leaves_nothing() {
+        let home = std::env::temp_dir().join(format!("lina-push-{}", uuid::Uuid::new_v4()));
+        let forge = Git::new("file:///nowhere/{repo}.git", &home);
+        let begun = command(OLD, NEW, &format!("refs/heads/{BRANCH}")) + "0000PACK";
+        let body = stream::iter([Ok::<_, io::Error>(begun)]).chain(stream::pending());
+        let read = forge.read_push(Box::pin(body), BRANCH);
+        let read = timeout(Duration::from_secs(3600), read).await;
+        let left = std::fs::read_dir(home.join("forge")).unwrap().count();
+        std::fs::remove_dir_all(&home).unwrap();
+        assert!(matches!(read, Ok(Err(PushError::Interrupted))));
+        assert_eq!(left, 0);
     }
 }
