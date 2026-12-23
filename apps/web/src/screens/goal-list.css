@@ -27,6 +27,8 @@
 .app-sidebar[data-mode=rail] .create { flex: none; margin-bottom: 18px; }
 .app-sidebar[data-mode=rail] .create > button { width: 36px; height: 36px; border-radius: var(--r-ctl); background: var(--accent-fill); color: var(--on-accent); box-shadow: var(--shadow-accent); }
 :is(.app-sidebar, .goal-list) .mark { box-shadow: var(--shadow-face); }
+/* A picture covers the edge its face draws, so the edge is drawn once more above it. */
+:is(.app-sidebar, .goal-list) .mark:has(> .mark-picture)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inherit; }
 .app-sidebar[data-mode=rail] .create > button:hover { filter: brightness(0.92); }
 .app-sidebar[data-mode=rail] .create > button > .icon { width: 18px; height: 18px; }
 /* A menu of actions. The entry in hand is the focused one. It is fixed, because the rail clips what leaves it. */
