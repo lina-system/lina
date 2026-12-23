@@ -87,6 +87,8 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
 
     to_disk(&partial)?;
     publish(&partial, &folder.join(today.to_string()))?;
+    // The new name first, then the removal of the earlier set.
+    File::open(folder)?.sync_all()?;
     prune(folder, today, keep)?;
     if keeps_withdrawals {
         // The set does not know what was withdrawn while it was taken.
@@ -118,10 +120,11 @@ fn to_disk(path: &Path) -> io::Result<()> {
         for entry in fs::read_dir(path)? {
             to_disk(&entry?.path())?;
         }
-    } else if found.is_file() {
-        File::open(path)?.sync_all()?;
+    } else if !found.is_file() {
+        return Ok(());
     }
-    Ok(())
+    // A folder too: it holds the names.
+    File::open(path)?.sync_all()
 }
 
 /// Gives the finished set its day's name. An earlier set of that day keeps a name [`days`] knows until then, so a stop
