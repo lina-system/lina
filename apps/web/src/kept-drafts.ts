@@ -17,7 +17,7 @@ export type ReloadHeld = "busy" | "unsaved" | "failed" | "stopped";
 const ACCOUNT_KEY = "lina-app:drafts-account";
 
 /** Whose drafts a page holds; `null` while nobody is signed in. The synthetic scene has one person and no sign-in. */
-export function accountOf(source: Source): string | null {
+function accountOf(source: Source): string | null {
   if (!(source instanceof HttpSource)) return "synthetic";
   if (readToken() === null) return null;
   if (readStorage(ACCOUNT_KEY) === null) writeStorage(ACCOUNT_KEY, newMessageId());
@@ -56,9 +56,11 @@ function heldBy(store: Store): ReloadHeld | null {
   return unsavedText() ? "unsaved" : null;
 }
 
-/** Reloads the page with every unsent draft kept for `account` at the next start. It returns only when the page stays, with the reason. */
-export async function reloadKeepingDrafts(store: Store, account: string | null): Promise<ReloadHeld> {
-  const key = `${Date.now()}:${newMessageId()}`;
+/** Reloads the page with every unsent draft kept for the next start of the sign-in this page has. It returns only when the page stays, with the reason. */
+export async function reloadKeepingDrafts(store: Store, token: string | null): Promise<ReloadHeld> {
+  // Named only now: windows that start together may each name the same sign-in, and the last name stays. The drafts here
+  // are not those of a sign-in another window stored since, so they go under a name that nobody has.
+  const key = `${Date.now()}:${newMessageId()}`, account = readToken() === token ? accountOf(store.source) : "";
   let kept: string | null = null, held = heldBy(store);
   try {
     if (account === null) throw new Error("local storage refused the account's name");

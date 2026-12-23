@@ -214,6 +214,8 @@ for (const [who, token, text] of [["the same account gets", null, CHAT], ["an ac
     await writeChat(page);
     await offerNewBuild(page, deploy);
     const letGo = await holdDrafts(page);
+    // Windows that start together may each name the same sign-in, and the last name stays.
+    if (!token) await page.evaluate(() => localStorage.setItem("lina-app:drafts-account", "named-by-another-window"));
     await press(page);
     if (token) {
       const other = await context.newPage(), entry = other.getByTestId("token-entry");
@@ -223,6 +225,8 @@ for (const [who, token, text] of [["the same account gets", null, CHAT], ["an ac
       await entry.locator("input").fill(token);
       await entry.locator("input").press("Enter");
       await expect(entry).toHaveCount(0);
+      // Its clearing of the drafts comes before this read, so the record saved next can only be refused by its account.
+      await keptKeys(other);
     }
     const loaded = page.waitForEvent("load");
     await letGo();
