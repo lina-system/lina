@@ -571,7 +571,16 @@ pub async fn talk_item(core: &Core, id: Uuid, msg: &str) -> Vec<(String, Value)>
     talk_to(url, json!([{"type": "text", "text": msg}])).await
 }
 pub async fn talk_to(url: String, parts: Value) -> Vec<(String, Value)> {
-    let r = send(req_api(reqwest::Method::POST, url).json(&json!({"parts": parts}))).await;
+    talk_with(req_api(reqwest::Method::POST, url), parts).await
+}
+/// Writes in `agent`'s chat from the owner's registered device.
+pub async fn owner_talk(core: &Core, agent: &str, msg: &str) -> Vec<(String, Value)> {
+    let url = format!("{}/{agent}/talk", core.agents);
+    let q = req_api(reqwest::Method::POST, url).header("x-forwarded-for", OWNER_ADDRESS);
+    talk_with(q, json!([{"type": "text", "text": msg}])).await
+}
+async fn talk_with(q: reqwest::RequestBuilder, parts: Value) -> Vec<(String, Value)> {
+    let r = send(q.json(&json!({"parts": parts}))).await;
     assert_eq!(r.status(), StatusCode::OK);
     let body = r.text().await.unwrap();
     assert!(body.contains("event: run.completed"), "{body}");
