@@ -26,7 +26,7 @@ mod preview;
 mod push;
 mod queued_edit;
 mod receipt;
-mod settings;
+pub(crate) mod settings;
 pub(crate) mod talk;
 mod views;
 mod work_search;

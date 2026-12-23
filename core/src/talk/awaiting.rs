@@ -63,7 +63,7 @@ pub(crate) async fn reset(
         return Ok(None);
     };
     let conversation: Uuid = c.get(0);
-    let due = "SELECT m.uid, t.model, t.reasoning_effort FROM talk.turns t JOIN talk.messages m USING (turn_id)
+    let due = "SELECT m.uid FROM talk.turns t JOIN talk.messages m USING (turn_id)
         WHERE t.conversation_id = $1 AND t.state = 'failed' AND t.resets_at <= $2
           AND m.native ? 'await_reset' AND NOT m.native ?| array['carried','reset_turn']
           AND NOT EXISTS (SELECT FROM talk.turns n WHERE n.conversation_id = $1 AND n.seq > t.seq
@@ -79,11 +79,6 @@ pub(crate) async fn reset(
     let Some(owner) = tx.query_opt(due, &[&conversation, &now]).await? else {
         return Ok(None);
     };
-    if owner.get::<_, &str>("model") != row.get::<_, &str>("model")
-        || owner.get::<_, &str>("reasoning_effort") != row.get::<_, &str>("reasoning_effort")
-    {
-        return Ok(None);
-    }
     let id = Uuid::new_v4();
     let uid: &str = owner.get(0);
     if tx

@@ -200,10 +200,16 @@ async fn engine_images_blobs_steers_refusals_and_lines() {
             json!({"error": {"message": "image input is not supported"}}).to_string(),
         );
         let r = rs! { no_img, says("I cannot see it."), says("Still not."), says("Now I see it.") };
-        let (db, m, core) = start_alpha("engine_images_refused", r);
+        let db = alpha_db("engine_images_refused");
+        let m = scripted_turns(r);
+        m.models(["test-model", "another-model"]);
+        let args = crate::server::owner_args(&scratch("engine_images_refused"));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let core = Core::start_with_args(&db, &m, &args);
         let turn = show(&core, "What is this?").await;
         say(&core, "And now?").await;
-        db.lina_core(&["agent", "set", "alpha", "--model", "another-model"]);
+        let switched = switch_model(&core, "another-model", "medium").await;
+        assert_eq!(switched.status(), 200);
         say(&core, "Try again.").await;
         assert!(events(&turn).contains(&"run.completed"));
         let sent = requests(&m);

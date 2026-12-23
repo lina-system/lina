@@ -46,6 +46,13 @@ async fn at_noon(db: &Database) -> String {
     .await
 }
 
+/// A core in `home` whose owner device may switch the model.
+fn owned_core_at(db: &Database, m: &Magpie, home: &Path) -> Core {
+    let args = crate::server::owner_args(home);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Core::launch(db, m, &[("LINA_HOME", home.to_str().unwrap())], &args)
+}
+
 /// The reply of a turn that rewrote the whole reusable prefix.
 fn rewritten(provider: &str, expires_at: &str) -> Reply {
     reply(0, 8192, Some(0), provider, expires_at)
@@ -77,7 +84,7 @@ async fn each_rewrite_of_a_conversations_cached_prefix_is_found_with_its_cause()
     let h = home("talk_cache_breaks");
     let path = format!("/usage/cache-breaks?date={day}");
 
-    let core = core_at(&db, &m, &h);
+    let core = owned_core_at(&db, &m, &h);
     say_ok(&core, "First note.").await;
     say_ok(&core, "A long new note.").await;
     let filled = get_json(&core, &path).await;
@@ -85,12 +92,13 @@ async fn each_rewrite_of_a_conversations_cached_prefix_is_found_with_its_cause()
     assert_eq!(filled["knownMicroUsd"], 0, "{filled}");
     assert_eq!(filled["insufficientCalls"], 0, "{filled}");
 
-    db.lina_core(&["agent", "set", "alpha", "--model", "model-b"]);
+    let switched = switch_model(&core, "model-b", "medium").await;
+    assert_eq!(switched.status(), 200);
     say_ok(&core, "After the model changed.").await;
     say_ok(&core, "After the provider changed.").await;
     say_ok(&core, "After the cache expired.").await;
     drop(core);
-    let core = core_at(&db, &m, &h);
+    let core = owned_core_at(&db, &m, &h);
     say_ok(&core, "After the restart.").await;
     db_batch(
         &db,
@@ -205,7 +213,7 @@ async fn a_compaction_of_a_failed_turn_still_explains_the_next_turns_rewrite() {
     let h = home("talk_cache_failed_compaction");
     let stale = "UPDATE talk.conversations SET stale = true WHERE kind = 'app'";
 
-    let core = core_at(&db, &m, &h);
+    let core = owned_core_at(&db, &m, &h);
     say_ok(&core, "First note.").await;
     db_batch(&db, stale).await;
     say(&core, "A note whose turn fails.").await;
@@ -213,7 +221,7 @@ async fn a_compaction_of_a_failed_turn_still_explains_the_next_turns_rewrite() {
     db_batch(&db, stale).await;
     say(&core, "Another note whose turn fails.").await;
     drop(core);
-    let core = core_at(&db, &m, &h);
+    let core = owned_core_at(&db, &m, &h);
     say_ok(&core, "After the failed turn and a restart.").await;
 
     let states: Vec<String> = db_rows(&db, "SELECT state FROM talk.turns ORDER BY seq")
@@ -304,9 +312,10 @@ async fn an_agent_reads_the_days_breaks_of_its_own_conversations_in_a_turn() {
     m.models(["test-model", "model-b"]);
     let h = home("talk_cache_breaks_tool");
 
-    let core = core_at(&db, &m, &h);
+    let core = owned_core_at(&db, &m, &h);
     say_ok(&core, "First note.").await;
-    db.lina_core(&["agent", "set", "alpha", "--model", "model-b"]);
+    let switched = switch_model(&core, "model-b", "medium").await;
+    assert_eq!(switched.status(), 200);
     say_ok(&core, "After the model changed.").await;
     say_ok(&core, "Without an attribution.").await;
     say_ok(&core, "Were there cache breaks today?").await;

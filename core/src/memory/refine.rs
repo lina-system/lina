@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use tokio::sync::Notify;
 use tokio_postgres::Row;
+use uuid::Uuid;
 
 use crate::memory::learn;
 use crate::model::{Magpie, ModelError, Purpose, Request};
@@ -80,6 +81,19 @@ impl ModelSpec {
             timezone: row.get("timezone"),
             context_window: row.get("context_window"),
         }
+    }
+
+    /// This model, or the one `conversation` keeps (lina#2291).
+    pub(super) async fn of_conversation(
+        mut self,
+        tx: &Transaction<'_>,
+        conversation: Uuid,
+    ) -> Result<Self, StoreError> {
+        if let Some(pin) = records::pinned(tx, conversation).await? {
+            self.name = pin.model;
+            self.effort = pin.effort;
+        }
+        Ok(self)
     }
 }
 

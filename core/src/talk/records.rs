@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
+pub(crate) use super::pin::pinned;
 pub(crate) use super::{Turn, agent, words};
 
 pub(crate) struct EndedHandoff {
@@ -681,12 +682,14 @@ pub(crate) const LIVE_TURNS: &str = "SELECT t.conversation_id, t.seq
     FROM talk.turns AS t
     WHERE EXISTS (SELECT FROM talk.messages AS m
                   WHERE m.turn_id = t.turn_id AND m.forgotten_at IS NULL)";
+/// Each app conversation's last known prompt size, and its own window while it keeps another model than the agent's `$1`.
 pub(crate) const LAST_PROMPT_TOKENS: &str = "SELECT c.conversation_id,
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint
          FROM talk.turns AS last
          WHERE last.conversation_id = c.conversation_id
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'
-         ORDER BY last.seq DESC LIMIT 1)
+         ORDER BY last.seq DESC LIMIT 1),
+        CASE WHEN c.model <> $1 THEN c.context_window END
     FROM talk.conversations AS c
     WHERE c.kind = 'app' AND c.holder = public.lina_current_person()";
 pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint

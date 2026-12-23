@@ -302,7 +302,7 @@ pub(super) async fn emit_report(
         false,
     )
     .await?;
-    talk::point::core_note(tx, keeper, conversation, &uid, line).await?;
+    talk::point::core_note(tx, keeper, conversation, &uid, line, serde_json::json!({})).await?;
     Ok(())
 }
 

@@ -29,6 +29,7 @@ pub(crate) mod notice;
 pub(crate) mod numbered;
 pub(crate) mod period;
 pub(crate) mod picture;
+pub(crate) mod pin;
 pub mod point;
 pub mod presend;
 pub mod queries;
@@ -120,8 +121,8 @@ const LOCK_CONVERSATION: &str =
 /// transaction before it waits on events::LOCK, and an answer committed in that wait is newer than `now()` though the
 /// turn already reacts to it (lina#1233).
 const QUEUE_TURN: &str =
-    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, created_at)
-     VALUES ($1, $2, $3, 'queued', $4, $5, clock_timestamp())";
+    "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort, context_window, created_at)
+     VALUES ($1, $2, $3, 'queued', $4, $5, $6, clock_timestamp())";
 pub(super) const FIRST_LINE: &str = "SELECT $1::text || ' ' || to_char(now() AT TIME ZONE $2::text, 'YYYY-MM-DD HH24:MI') || ' ' || $2";
 const USER_MESSAGE: &str = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id,
                                  role, speaker, scope, content, content_sha256, ts, native)
@@ -839,6 +840,8 @@ pub(crate) async fn queue_turn(
     queue_turn_with_model(tx, agent, row, conversation, id, None).await
 }
 
+/// An `app` conversation's turn runs on the pair the conversation keeps; `choice` and the agent's own settings are for
+/// the others.
 pub(crate) async fn queue_turn_with_model(
     tx: &Transaction<'_>,
     agent: &AgentId,
@@ -848,13 +851,23 @@ pub(crate) async fn queue_turn_with_model(
     choice: Option<crate::settings::ModelChoice>,
 ) -> Result<Turn, StoreError> {
     tx.execute(LOCK_CONVERSATION, &[&conversation]).await?;
-    let (model, effort): (&str, &str) = match &choice {
-        Some(choice) => (&choice.model, &choice.reasoning_effort),
-        None => (row.get("model"), row.get("reasoning_effort")),
+    let pin = pin::keep(tx, row, conversation).await?;
+    let (model, effort): (&str, &str) = match (&pin, &choice) {
+        (Some(pin), _) => (&pin.model, &pin.effort),
+        (None, Some(choice)) => (&choice.model, &choice.reasoning_effort),
+        (None, None) => (row.get("model"), row.get("reasoning_effort")),
     };
+    let window = pin.as_ref().map(|pin| pin.window);
     tx.execute(
         QUEUE_TURN,
-        &[&id, &agent.as_str(), &conversation, &model, &effort],
+        &[
+            &id,
+            &agent.as_str(),
+            &conversation,
+            &model,
+            &effort,
+            &window,
+        ],
     )
     .await?;
     Ok(Turn {
@@ -1578,18 +1591,30 @@ pub(crate) async fn conversation(
         .await
 }
 
+/// The agent's work folder, and the context window a message to its `kind` of conversation is measured by.
 pub(crate) async fn workspace(
     store: &Store,
     agent: &AgentId,
+    kind: Kind,
 ) -> Result<Option<(Option<PathBuf>, usize)>, StoreError> {
     store
         .scoped(agent, async |tx| {
-            Ok(self::agent(tx, agent).await?.map(|r| {
-                (
-                    r.get::<_, Option<String>>("workdir").map(PathBuf::from),
-                    usize::try_from(r.get::<_, i32>("context_window")).unwrap_or(0),
-                )
-            }))
+            let Some(row) = self::agent(tx, agent).await? else {
+                return Ok(None);
+            };
+            let app = match kind {
+                Kind::App => tx.query_opt(CONVERSATION, &[&agent.as_str()]).await?,
+                Kind::Goal => None,
+            };
+            let pin = match app {
+                Some(app) => pin::pinned(tx, app.get(0)).await?,
+                None => None,
+            };
+            let window = pin.map_or_else(|| row.get("context_window"), |p| p.under(&row).window);
+            Ok(Some((
+                row.get::<_, Option<String>>("workdir").map(PathBuf::from),
+                usize::try_from(window).unwrap_or(0),
+            )))
         })
         .await
 }

@@ -59,8 +59,8 @@ pub struct Engine {
     pub home: PathBuf,
 }
 
-const SETUP: &str =
-    "SELECT turns.model, turns.reasoning_effort, agents.workdir, agents.context_window, agents.role,
+const SETUP: &str = "SELECT turns.model, turns.reasoning_effort, agents.workdir,
+        coalesce(turns.context_window, agents.context_window), agents.role,
         conversations.system_prompt, agents.timezone,
         to_char(now() AT TIME ZONE agents.timezone, 'YYYY-MM-DD'), (SELECT name FROM world.person),
         EXISTS (SELECT FROM talk.messages WHERE uid = $2 AND speaker = 'owner'), agents.mcp_servers,

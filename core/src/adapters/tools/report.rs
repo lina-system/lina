@@ -42,7 +42,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             ensure!(!body.is_empty(), "a report needs a body (markdown)");
             ensure!(!line.is_empty(), "a report needs a line: what the person must do with it");
             let (body, images) = if body.contains("![") {
-                let folder = talk::workspace(&ctx.store, &ctx.agent).await.map_err(store_err)?
+                let folder = talk::workspace(&ctx.store, &ctx.agent, talk::Kind::App).await.map_err(store_err)?
                     .and_then(|(folder, _)| folder);
                 let body = body.to_owned();
                 tokio::task::spawn_blocking(move || images::collect(&body, folder.as_deref(), &home))

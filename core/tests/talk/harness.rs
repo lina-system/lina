@@ -204,6 +204,27 @@ pub async fn history(core: &Core, agent: &str) -> Value {
     r.json().await.unwrap()
 }
 
+pub async fn switch_model_from(
+    core: &Core,
+    address: &str,
+    model: &str,
+    effort: &str,
+) -> reqwest::Response {
+    client()
+        .put(format!("{}/alpha/talk/model", core.agents))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", address)
+        .json(&json!({"model": model, "reasoning_effort": effort}))
+        .send()
+        .await
+        .unwrap()
+}
+
+/// The owner moves alpha's chat to another model; the core runs with `owner_args`.
+pub async fn switch_model(core: &Core, model: &str, effort: &str) -> reqwest::Response {
+    switch_model_from(core, crate::server::OWNER_ADDRESS, model, effort).await
+}
+
 pub async fn hist(core: &Core) -> Value {
     history(core, "alpha").await
 }

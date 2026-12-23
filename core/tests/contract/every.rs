@@ -648,6 +648,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /goals/items/{item_id}/talk" => to(format!("/goals/items/{g}/talk")), to(format!("/goals/items/{z}/talk"));
         "talk" "POST /talk/search" => with("/talk/search", json!({"query": "train"})), with("/talk/search", json!({"query": " "}));
         "talk" "POST /agents/{agent}/talk/stop" => to("/agents/alpha/talk/stop");
+        "talk" "PUT /agents/{agent}/talk/model" => with("/agents/alpha/talk/model", json!({"model": "picky", "reasoning_effort": "medium"})), with("/agents/alpha/talk/model", json!({"model": "picky"}));
         "talk" "GET /agents/{agent}/talk/messages/{message}/images/{position}" => to(format!("/agents/alpha/talk/messages/{picture}/images/0")), to(format!("/agents/alpha/talk/messages/{picture}/images/1"));
         "talk" "POST /agents/{agent}/talk/messages/{message}/edit/hold" => with(format!("/agents/alpha/talk/messages/{queued_save}/edit/hold"), json!({"edit_id": "contract-save"})), with(format!("/agents/alpha/talk/messages/{queued_save}/edit/hold"), json!({"edit_id": "contract-conflict"}));
         "talk" "POST /agents/{agent}/talk/messages/{message}/edit/save" => with(format!("/agents/alpha/talk/messages/{queued_save}/edit/save"), json!({"edit_id": "contract-save", "parts": [{"type": "text", "text": "Saved"}]})), with(format!("/agents/alpha/talk/messages/{queued_save}/edit/save"), json!({"edit_id": "wrong", "parts": [{"type": "text", "text": "No"}]}));

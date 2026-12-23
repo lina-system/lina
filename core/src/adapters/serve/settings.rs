@@ -18,7 +18,7 @@ use crate::goals;
 use crate::model::Embed as _;
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
 use crate::store::AgentId;
-use crate::world::agent::{self, Apply, Fault, Levels, SetError, Settings};
+use crate::world::agent::{self, Apply, EFFORTS, Fault, Levels, SetError, Settings};
 use crate::world::responsibilities;
 
 const HISTORY: i64 = 20;
@@ -152,6 +152,20 @@ async fn model_levels(app: &App) -> Levels {
         .read("/models")
         .await
         .map_or_else(|_| Levels::default(), |listing| Levels::read(&listing))
+}
+
+/// Refuses a model or effort the gateway does not list. An unreachable gateway lists nothing and refuses nothing.
+pub(crate) async fn check_choice(app: &App, choice: &ModelChoice) -> Result<(), Refusal> {
+    let checked = if EFFORTS.contains(&choice.reasoning_effort.as_str()) {
+        model_levels(app)
+            .await
+            .check(&choice.model, &choice.reasoning_effort)
+    } else {
+        Err(Fault::EffortWord)
+    };
+    checked.map_err(|fault| {
+        Refusal::bad_request("invalid_model", format!("{}: {fault}", fault.field()))
+    })
 }
 
 async fn patch_model_uses(

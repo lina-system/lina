@@ -1958,7 +1958,8 @@ pub async fn end_check(
                 clean_alts.join("; ")
             );
             // Post the evidence and alternatives into the originating conversation before ending.
-            talk::point::core_note(tx, keeper, conversation, &uid, &line).await?;
+            talk::point::core_note(tx, keeper, conversation, &uid, &line, serde_json::json!({}))
+                .await?;
             (
                 EndReason::Unattainable,
                 Some(ev),

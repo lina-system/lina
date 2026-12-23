@@ -2,7 +2,7 @@
 //! A pointing message belongs to no turn, so no model request carries it.
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
@@ -134,6 +134,7 @@ pub async fn core_note(
     conversation: Uuid,
     uid: &str,
     content: &str,
+    native: Value,
 ) -> Result<bool, StoreError> {
     tx.execute(events::LOCK, &[]).await?;
     let inserted = tx
@@ -144,7 +145,7 @@ pub async fn core_note(
                 &agent.as_str(),
                 &conversation.to_string(),
                 &content,
-                &Json(json!({})),
+                &Json(native),
             ],
         )
         .await?;

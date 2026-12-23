@@ -150,6 +150,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/agents/{agent}/talk/model": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /** @description Owner devices only. Move this agent's chat to another model and effort. The chat otherwise keeps the pair of its first turn, whatever the agent's settings become. Turns queued from now on use the new pair. Turns already queued or running finish on theirs. The switch is recorded as a message in the chat history. Persona, memory, grants, unfinished work and the goal model choice stay as they are. */
+        put: operations["switchTalkModel"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/agents/{agent}/talk/references": {
         parameters: {
             query?: never;
@@ -750,6 +769,19 @@ export interface components {
             /** @description A data URL, data:image/<type>;base64,<data>. */
             url: string;
         };
+        TalkModel: {
+            model: string;
+            reasoning_effort: string;
+            /** @description The provider's prompt cache of this chat is likely still warm on another model, so the next request writes it again. */
+            rewrites_cache: boolean;
+            /** @description False when the chat already kept this pair. Nothing is recorded then. */
+            switched: boolean;
+        };
+        TalkModelSwitch: {
+            model: string;
+            /** @enum {string} */
+            reasoning_effort: "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
+        };
         TalkPart: components["schemas"]["TalkText"] | components["schemas"]["TalkImage"] | components["schemas"]["TalkScreenCapture"] | components["schemas"]["TalkFile"] | components["schemas"]["TalkReference"] | components["schemas"]["TalkForwarded"] | components["schemas"]["TalkPasted"];
         TalkPasted: {
             /** @description Optional origin label for the pasted text. */
@@ -1182,6 +1214,44 @@ export interface operations {
                     "application/json": components["schemas"]["Error"];
                 };
             };
+        };
+    };
+    switchTalkModel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TalkModelSwitch"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TalkModel"];
+                };
+            };
+            /** @description Code invalid_model: the body lacks a field, or the gateway does not list the model or the effort for it. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
         };
     };
     listTalkReferences: {

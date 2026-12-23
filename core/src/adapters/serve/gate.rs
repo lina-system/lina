@@ -71,7 +71,7 @@ pub(crate) struct Device {
 }
 
 impl Device {
-    pub(super) fn by(&self) -> Value {
+    pub(crate) fn by(&self) -> Value {
         json!({"kind": "app", "principal": self.login, "device": self.name})
     }
 

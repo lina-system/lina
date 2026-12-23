@@ -262,12 +262,11 @@ impl Refiner for Summary {
             return Ok(None);
         };
         let skip = HashSet::new();
-        let Some(candidate) =
-            next_candidate(self, tx, i64::from(model.context_window), None, &skip).await?
-        else {
+        let Some(candidate) = next_candidate(self, tx, &model, None, &skip).await? else {
             return Ok(None);
         };
         let due = materialize(tx, candidate).await?;
+        let model = model.of_conversation(tx, due.conversation).await?;
         let goal_turn = Purpose::summary_goal_turn(tx, due.conversation, due.to_turn).await?;
         Ok(Some(Batch {
             due,
@@ -378,14 +377,7 @@ pub async fn step(
                     return Ok(Selected::None);
                 };
                 let bg_claims = (!foreground).then_some(&services.summary_claims);
-                let Some(candidate) = next_candidate(
-                    refiner,
-                    tx,
-                    i64::from(model.context_window),
-                    bg_claims,
-                    &skip,
-                )
-                .await?
+                let Some(candidate) = next_candidate(refiner, tx, &model, bg_claims, &skip).await?
                 else {
                     return Ok(Selected::None);
                 };
@@ -410,6 +402,7 @@ pub async fn step(
                     return Ok(Selected::AlreadyStored);
                 }
                 let due = materialize(tx, candidate).await?;
+                let model = model.of_conversation(tx, due.conversation).await?;
                 let goal_turn =
                     Purpose::summary_goal_turn(tx, due.conversation, due.to_turn).await?;
                 Ok(Selected::Claimed(
@@ -460,11 +453,11 @@ pub async fn step(
 async fn next_candidate(
     refiner: &Summary,
     tx: &Transaction<'_>,
-    window: i64,
+    model: &ModelSpec,
     claims: Option<&Claims>,
     skip: &HashSet<ClaimKey>,
 ) -> Result<Option<Candidate>, StoreError> {
-    match leaf(refiner, tx, window, claims, skip).await? {
+    match leaf(refiner, tx, model, claims, skip).await? {
         Some(c) => Ok(Some(c)),
         None => node(refiner, tx, claims, skip).await,
     }
@@ -512,23 +505,24 @@ async fn materialize(tx: &Transaction<'_>, candidate: Candidate) -> Result<Due, 
 async fn leaf(
     refiner: &Summary,
     tx: &Transaction<'_>,
-    window: i64,
+    model: &ModelSpec,
     claims: Option<&Claims>,
     skip: &HashSet<ClaimKey>,
 ) -> Result<Option<Candidate>, StoreError> {
-    let precover = if refiner.precover && window > 0 {
-        tx.query(records::LAST_PROMPT_TOKENS, &[])
+    let precover = if refiner.precover {
+        tx.query(records::LAST_PROMPT_TOKENS, &[&model.name])
             .await?
             .into_iter()
             .filter_map(|r| {
                 let tokens: Option<i64> = r.get(1);
+                let window = i64::from(r.get::<_, Option<i32>>(2).unwrap_or(model.context_window));
                 tokens
                     .filter(|&t| past_precover(t, window))
-                    .map(|_| r.get::<_, Uuid>(0))
+                    .map(|_| (r.get::<_, Uuid>(0), window))
             })
-            .collect::<HashSet<Uuid>>()
+            .collect::<HashMap<Uuid, i64>>()
     } else {
-        HashSet::new()
+        HashMap::new()
     };
     for conv in tx
         .query(&summaries::uncovered_turns(), &[])
@@ -548,7 +542,7 @@ async fn leaf(
                 size: r.get(4),
             })
             .collect();
-        let (tail, backlog) = if precover.contains(&id) {
+        let (tail, backlog) = if let Some(window) = precover.get(&id) {
             ((window * 3 / 4).min(TAIL), 1)
         } else {
             (refiner.tail, refiner.backlog)

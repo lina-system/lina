@@ -84,11 +84,11 @@ For example, an agent using `model-a` at `medium` continues to chat with those s
 
 ## Conversation model lifetime
 
-An ordinary `app` conversation pins its `(model, reasoning_effort)` when its first turn is queued and keeps that pair across agent settings changes, compaction, restarts, and automatic turns inside that conversation ([research note](../research/2167-conversation-model-lifetime.md), [#2167](https://github.com/lina-system/lina/issues/2167)). Only an explicit owner switch between turns (recorded in the conversation) or a new conversation changes it. True unavailability fails explicitly without silent fallback. Changing the model leaves `persona`, memory, grants, and unfinished work untouched; changing `persona` leaves the pinned model untouched; cache lifetime ([#128](https://github.com/lina-system/lina/issues/128)) does not trigger a switch.
+An ordinary `app` conversation pins its `(model, reasoning_effort)` when its first turn is queued and keeps that pair across agent settings changes, compaction, restarts, and automatic turns inside that conversation ([research note](../research/2167-conversation-model-lifetime.md), [#2167](https://github.com/lina-system/lina/issues/2167)). Only an explicit owner switch between turns (recorded in the conversation) or a new conversation changes it. An unavailable model fails the turn without a silent fallback. Changing the model leaves `persona`, memory, grants, and unfinished work untouched; changing `persona` leaves the pinned model untouched; cache lifetime ([#128](https://github.com/lina-system/lina/issues/128)) does not trigger a switch.
 
 Per-goal model choice stays separate: `goals/session.rs` continues to read `model_uses.goal` (or the agent's default in `world.agents` when `null`) at each wake turn.
 
-*Status:* decided, not yet implemented in `core/src/talk.rs`, which currently snapshots `world.agents.(model, reasoning_effort)` per turn in `talk.turns`. Because `talk.conversations` allows one `app` conversation per agent today, the explicit between-turns switch action must ship with the conversation pin. See the [research note](../research/2167-conversation-model-lifetime.md) for the six-event comparison and proposed follow-up issues.
+`talk/pin.rs` holds the pin and the switch, which an owner device makes with `PUT /agents/{agent}/talk/model` ([talk.md](talk.md#turn-lifecycle-steering-compaction-and-crash-recovery), [#2291](https://github.com/lina-system/lina/issues/2291)). True unavailability still fails as any refused request does: naming the unavailable model is a follow-up in the [research note](../research/2167-conversation-model-lifetime.md).
 
 ## World steps
 

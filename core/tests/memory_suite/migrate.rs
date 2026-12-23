@@ -2267,3 +2267,30 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
 }
+
+#[tokio::test]
+async fn the_model_pin_migration_pins_each_chat_to_its_latest_turn_and_leaves_the_rest_unpinned() {
+    let (store, c) = store_below(&number_of("_conversation_model_pin.sql")).await;
+    batch! { c, "
+        INSERT INTO world.agents (agent_id, model, reasoning_effort, context_window)
+            VALUES ('alpha', 'model-new', 'high', 64000), ('beta', 'model-new', 'high', 64000);
+        INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES
+            ('00000000-0000-0000-0000-000000000001', 'alpha', 'app', 'You are alpha.'),
+            ('00000000-0000-0000-0000-000000000002', 'alpha', 'goal', 'You are alpha.'),
+            ('00000000-0000-0000-0000-000000000003', 'beta', 'app', 'You are beta.');
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES
+            (gen_random_uuid(), 'alpha', '00000000-0000-0000-0000-000000000001', 'complete', 'model-first', 'low');
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES
+            (gen_random_uuid(), 'alpha', '00000000-0000-0000-0000-000000000001', 'failed', 'model-last', 'medium');
+        INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES
+            (gen_random_uuid(), 'alpha', '00000000-0000-0000-0000-000000000002', 'complete', 'model-goal', 'low');
+    " };
+    let rows = "SELECT count(*) FROM talk.turns";
+    let before: i64 = q1! { c, rows };
+    store.migrate("lina");
+    let pins: Vec<Option<String>> = rows! { c, "SELECT model || ' ' || reasoning_effort || ' ' || context_window
+    FROM talk.conversations ORDER BY conversation_id" };
+    eq! { pins, [Some("model-last medium 64000".to_owned()), None, None] };
+    let after: i64 = q1! { c, rows };
+    eq! { after, before };
+}

@@ -15,7 +15,8 @@ use crate::talk::{self, Turn};
 
 const HEAD: usize = 2;
 
-const TRIGGER: &str = "SELECT agents.context_window, conversations.stale,
+const TRIGGER: &str =
+    "SELECT coalesce(turns.context_window, agents.context_window), conversations.stale,
         (SELECT (last.usage ->> 'prompt_tokens')::numeric::bigint FROM talk.turns AS last
          WHERE last.conversation_id = turns.conversation_id AND last.seq < turns.seq
              AND jsonb_typeof(last.usage -> 'prompt_tokens') = 'number'

@@ -185,7 +185,11 @@ async fn save(
             "a view is named in its agent's own conversation",
         ));
     }
-    let (workdir, window) = talk::workspace(&app.services.store, &agent)
+    let kind = match conversation_kind.as_str() {
+        "goal" => talk::Kind::Goal,
+        _ => talk::Kind::App,
+    };
+    let (workdir, window) = talk::workspace(&app.services.store, &agent, kind)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(|| Refusal::unknown_agent(&agent))?;

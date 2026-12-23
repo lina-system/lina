@@ -10,7 +10,7 @@ use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::response::sse::{KeepAlive, Sse};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Extension, Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
@@ -26,16 +26,19 @@ use crate::intake::{self, IntakeRequest, Route, Source};
 use crate::large_files::{Bucket, For, POINTER_LIMIT, UsingGuard};
 use crate::serve::gate::Device;
 use crate::serve::large_files::{self, Ask, check_or_upload, store_for};
+use crate::serve::settings::check_choice;
 use crate::serve::talk::{MAX_BODY_BYTES, push};
 use crate::serve::{
     App, AppState, Caller, JsonRes, Refusal, Res, etag_hash, goal_sources, intake as serve_intake,
     items, json_field, parse_uuid, query, tagged_bytes,
 };
+use crate::settings::ModelChoice;
 use crate::store::{AgentId, StoreError};
 use crate::talk::frames::{Delivery, Envelope, Frame};
 use crate::talk::history::{History, Window};
 use crate::talk::input::{self, Client, Input, Refused, Sent};
 use crate::talk::notice::{self, NoticeId, NoticeRead};
+use crate::talk::pin::{self, Switched};
 use crate::talk::references::{self, Scope};
 use crate::talk::steer::{Outcome, Pending, Steer, Stops};
 use crate::talk::{self, Admission, Target};
@@ -79,6 +82,7 @@ pub(crate) fn routes() -> Router<Arc<App>> {
         .route("/agents/{agent}/talk", post(talk).layer(limit).get(history))
         .route("/agents/{agent}/talk/sources", get(sources))
         .route("/agents/{agent}/talk/stop", post(stop))
+        .route("/agents/{agent}/talk/model", put(switch_model))
         .route("/agents/{agent}/talk/references", get(references))
         .route(
             "/agents/{agent}/talk/messages/{message}/images/{position}",
@@ -375,7 +379,11 @@ async fn said(
             if moved {
                 return Err(goal_unavailable());
             }
-            let (workdir, window) = talk::workspace(&app.services.store, &agent)
+            let kind = match target.conversation {
+                Some(_) => talk::Kind::Goal,
+                None => talk::Kind::App,
+            };
+            let (workdir, window) = talk::workspace(&app.services.store, &agent, kind)
                 .await
                 .map_err(Refusal::store)?
                 .ok_or_else(|| Refusal::unknown_agent(&agent))?;
@@ -502,6 +510,29 @@ async fn said(
         Sse::new(events).keep_alive(keepalive),
     )
         .into_response())
+}
+
+async fn switch_model(
+    State(app): AppState,
+    Path(agent): Path<String>,
+    device: Device,
+    body: Bytes,
+) -> JsonRes<Switched> {
+    let choice = Json::<ModelChoice>::from_bytes(&body)
+        .ok()
+        .map(|Json(choice)| choice)
+        .filter(|choice| !choice.model.trim().is_empty())
+        .ok_or_else(|| {
+            Refusal::bad_request("invalid_model", "send a model and a reasoning_effort")
+        })?;
+    check_choice(&app, &choice).await?;
+    let agent = AgentId::new(agent);
+    app.scoped(&agent, async |tx| {
+        pin::switch(tx, &agent, choice, &device.by()).await
+    })
+    .await?
+    .map(Json)
+    .ok_or_else(|| Refusal::unknown_agent(&agent))
 }
 
 async fn stop(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> StatusCode {
@@ -919,7 +950,7 @@ async fn picture(
 
 async fn references(State(app): AppState, Path(agent): Path<String>, uri: Uri) -> JsonRes {
     let agent = AgentId::new(agent);
-    let (workdir, _) = talk::workspace(&app.services.store, &agent)
+    let (workdir, _) = talk::workspace(&app.services.store, &agent, talk::Kind::App)
         .await
         .map_err(Refusal::store)?
         .ok_or_else(|| Refusal::unknown_agent(&agent))?;
