@@ -2274,7 +2274,7 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     ] };
 }
 
-/// The channel tables with the rows that point at them, by the name each table has before migration 0380.
+/// The channel tables with the rows that point at them, by the name each table has before the channel records migration.
 const CHANNEL_TABLES: [(&str, &str); 5] = [
     ("memory.channel_accounts", "channels.accounts"),
     ("memory.channel_rooms", "channels.rooms"),

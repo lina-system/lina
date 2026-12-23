@@ -18,6 +18,10 @@ pub enum IntakeError {
         account: String,
         room: String,
     },
+    #[error(
+        "channel {channel} has no connected account {account}, or the name is already another account's"
+    )]
+    Name { channel: String, account: String },
     #[error("{0}")]
     Pass(String),
     #[error(transparent)]

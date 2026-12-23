@@ -59,6 +59,7 @@ const USAGE: &str = "usage: lina-core --version
        lina-core keep <spool file>
        lina-core keep channels <export file>
        lina-core keep channels backfill
+       lina-core keep channels collector-name <channel> <account> <name>
        lina-core keep channels leave-out <channel> <account> <room>
        lina-core keep channels pass <channel> <machine> <at> <messages>
        lina-core keep channels failed <channel> <machine> <at> <code>
@@ -1895,12 +1896,15 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 async fn channels_backfill() -> Result<(), Error> {
     let owner = OwnerStore::connect(owner_config()?, 1).await?;
     println!("lina-core: {}", backfill::import(&owner).await?);
-    let (other, none) = backfill::unclaimed(&owner).await?;
-    if other + none > 0 {
-        println!(
-            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
-             they stay out"
-        );
+    for (source, account, count) in backfill::unclaimed(&owner).await? {
+        match account {
+            Some(name) => println!(
+                "lina-core: {count} stored {source} messages name the account {name}, which is not connected, and stay out"
+            ),
+            None => {
+                println!("lina-core: {count} stored {source} messages name no account and stay out")
+            }
+        }
     }
     Ok(())
 }
@@ -1962,6 +1966,9 @@ async fn run(args: &[&str]) -> Result<(), Error> {
         }
         ["keep", "channels", "leave-out", c, a, r] => {
             Ok(channels::intake::leave_out(&mut owner_client().await?, c, a, r).await?)
+        }
+        ["keep", "channels", "collector-name", c, a, name] => {
+            Ok(channels::backfill::name(&mut owner_client().await?, c, a, name).await?)
         }
         ["goals", "grade", set, runs, output] => Ok(grade::grade(grade::Grade {
             set: PathBuf::from(set),

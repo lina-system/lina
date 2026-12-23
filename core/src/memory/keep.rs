@@ -59,7 +59,7 @@ static EARLIER: LazyLock<String> = LazyLock::new(|| {
             c.native->>'room_id', c.native->>'room_name', c.native->>'native_id', c.native->>'author_id',
             c.native->>'author_name', coalesce(c.content, ''), c.native->'attachments'
         FROM ({}) AS c
-        WHERE c.source = $1 AND c.account = $2 AND c.ts <= $3 AND c.message_id > $4 AND c.message_id <= $5
+        WHERE c.source = $1 AND c.account = ANY ($2) AND c.ts <= $3 AND c.message_id > $4 AND c.message_id <= $5
             AND ($6::timestamptz IS NULL OR (c.ts, c.message_id) < ($6, $7::bigint))
         ORDER BY c.ts DESC, c.message_id DESC LIMIT $8",
         *CURRENT
@@ -67,10 +67,11 @@ static EARLIER: LazyLock<String> = LazyLock::new(|| {
 });
 static UNCLAIMED: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT count(c.account), count(*) - count(c.account) FROM ({}) AS c
+        "SELECT c.source, c.account, count(*) FROM ({}) AS c
         WHERE c.source = ANY ($1) AND NOT EXISTS (
             SELECT FROM unnest($1::text[], $2::text[]) AS own(source, account)
-            WHERE own.source = c.source AND own.account = c.account)",
+            WHERE own.source = c.source AND own.account = c.account)
+        GROUP BY c.source, c.account ORDER BY c.source, c.account",
         *CURRENT
     )
 });
@@ -184,7 +185,7 @@ pub(crate) async fn earlier(
             EARLIER.as_str(),
             &[
                 &source_of(&scan.channel),
-                &scan.account,
+                &scan.names,
                 &scan.read_since,
                 &scan.through,
                 &scan.upto,
@@ -211,19 +212,21 @@ pub(crate) async fn earlier(
         .collect())
 }
 
-/// Stored messages of the connected channels that name an account none of them has, and that name no account.
+/// How many stored messages of connected channels name no account the owner connected, by the collector's source and the
+/// account they name, if any.
 pub(crate) async fn unclaimed(
     tx: &store::Transaction<'_>,
-    (channels, accounts): (Vec<String>, Vec<String>),
-) -> Result<(i64, i64), StoreError> {
-    if channels.is_empty() {
-        return Ok((0, 0));
-    }
-    let sources: Vec<&str> = channels.iter().map(|c| source_of(c)).collect();
-    let row = tx
-        .query_one(UNCLAIMED.as_str(), &[&sources, &accounts])
-        .await?;
-    Ok((row.get(0), row.get(1)))
+    connected: Vec<(String, String)>,
+) -> Result<Vec<(String, Option<String>, i64)>, StoreError> {
+    let (sources, accounts): (Vec<_>, Vec<_>) = connected
+        .iter()
+        .map(|(channel, name)| (source_of(channel), name.as_str()))
+        .unzip();
+    let rows = tx.query(UNCLAIMED.as_str(), &[&sources, &accounts]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect())
 }
 
 /// Complete lines after the cursor; rewinds to 0 if the prefix no longer matches.

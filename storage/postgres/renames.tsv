@@ -100,6 +100,7 @@ index	memory.channel_accounts_channel_key_key	channels.accounts_channel_key_key
 index	memory.channel_accounts_pkey	channels.accounts_pkey
 index	memory.channel_messages_grams	channels.messages_grams
 index	memory.channel_messages_live	channels.messages_live
+index	memory.channel_messages_long	channels.messages_long
 index	memory.channel_messages_pkey	channels.messages_pkey
 index	memory.channel_messages_room_id_key_key	channels.messages_room_id_key_key
 index	memory.channel_messages_ts	channels.messages_ts
