@@ -3770,10 +3770,23 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
         "{msgs:?}"
     );
 
+    // Time alone never turns notifications back on.
+    let month_later = agreed + TimeDelta::days(30);
+    let batch = shared(&s, async |tx| {
+        outgoing::dispatch_due(tx, month_later, "UTC").await
+    })
+    .await;
+    assert!(batch.released.is_empty(), "{batch:?}");
+    assert!(
+        !shared(&s, async |tx| outgoing::read_notifications_enabled(tx)
+            .await)
+        .await
+    );
+
     // Restart again and re-enable notifications: zero missed alerts or catch-up notifications.
     drop(s);
     let s = Store::connect(&db.app_dsn(), 4).await.unwrap();
-    let later = agreed + TimeDelta::hours(1);
+    let later = month_later + TimeDelta::hours(1);
     let reenabled_batch = shared(&s, async |tx| {
         outgoing::write_notifications_enabled(
             tx,
