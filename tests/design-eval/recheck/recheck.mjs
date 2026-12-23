@@ -191,12 +191,13 @@ export function sinceEarlier(decisions, results, earlier) {
   });
 }
 
-/** The choices with the decisions applied, as a proposal. Earlier evidence stays, and a replaced choice stays a candidate. */
-export function propose(choices, decisions, batch) {
+/** The choices with the decisions applied, as a proposal. Earlier evidence stays, a batch joins it only with a run of the case, and a replaced choice stays a candidate. */
+export function propose(choices, decisions, results, batch) {
   return choices.map((choice) => {
     const decision = decisions.find((one) => one.case === choice.case);
     if (!decision) return choice;
-    const next = { ...choice, evidence: [...choice.evidence, batch] };
+    const ran = results.passes.flat().some((run) => run.graded_case === choice.case);
+    const next = ran ? { ...choice, evidence: [...choice.evidence, batch] } : choice;
     if (decision.outcome !== 'switch') return next;
     const others = (names) => names.filter((name) => name !== decision.choice);
     return { ...next, current: decision.choice, alternatives: [...others(choice.alternatives), choice.current], dismissed: others(choice.dismissed) };

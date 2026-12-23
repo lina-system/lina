@@ -23,7 +23,7 @@ if (command === 'plan') {
     label: results.label, change, decisions,
     resources: resources(decisions, results),
     since: sinceEarlier(decisions, results, earlier),
-    proposal: { inventory: inventoryAfter(data.inventory, change), choices: propose(data.choices, decisions, batch) },
+    proposal: { inventory: inventoryAfter(data.inventory, change), choices: propose(data.choices, decisions, results, batch) },
   };
 }
 console.log(JSON.stringify(out, null, 2));

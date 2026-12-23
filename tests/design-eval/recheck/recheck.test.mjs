@@ -298,9 +298,20 @@ test('the command prints the tokens and seconds of each counted run, outside the
 test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {
   const { data, change, results } = load('birch-2');
   const before = structuredClone(data.choices);
-  const next = propose(data.choices, decide(data, change, results), 'birch-2').find((one) => one.case === 'hours-final');
+  const next = propose(data.choices, decide(data, change, results), results, 'birch-2').find((one) => one.case === 'hours-final');
   assert.deepEqual(next, { case: 'hours-final', current: 'birch-script', alternatives: ['alder-script'], dismissed: [], evidence: ['base', 'birch-2'] });
   assert.deepEqual(data.choices, before);
+});
+
+test('a proposal lists a batch as evidence only for a case that ran in it', () => {
+  const { data, change, results } = load('birch-2');
+  const next = propose(data.choices, decide(data, change, results), results, 'birch-2');
+  assert.deepEqual(next.map((one) => [one.case, one.evidence]), [
+    ['sign-up-note', ['base', 'birch-2']],
+    ['hours-trial', ['base', 'birch-2']],
+    ['hours-final', ['base', 'birch-2']],
+    ['step-free-route', ['base']],
+  ]);
 });
 
 test('records that contradict themselves are refused', (t) => {
