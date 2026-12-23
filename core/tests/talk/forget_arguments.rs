@@ -755,6 +755,45 @@ async fn a_turn_that_cannot_check_for_forgets_fails_instead_of_waiting() {
     assert_eq!(m.requests().len(), 1);
 }
 
+const ZITHER: &str = "The person keeps zither strings in the attic.";
+
+/// The person says the same again. The second call keeps nothing and names the line of the first.
+#[tokio::test]
+async fn forgetting_the_message_of_a_duplicate_remember_empties_that_call_alone() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_duplicate",
+        rs! {
+            rcall!("call_first", remember {"text": ZITHER}), says("Kept."),
+            rcall!("call_again", remember {"text": ZITHER}), says("I know."),
+            says("Still here."),
+        },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    say_ok(&core, "Once more, I keep zither strings in the attic.").await;
+    has! { &pair(&m.requests()[3], "call_again").1; "\"duplicate\"", "\"kept\"" };
+    forget_as(&owner(&db).await, "alpha", MESSAGE, "Once more").await;
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    assert_eq!(pair(&next, "call_first").0, json!({"text": ZITHER}));
+    assert_eq!(pair(&next, "call_again").0, json!({}), "call_again");
+    let lines: Vec<String> = db_col(&db, "SELECT text FROM memory.lines").await;
+    assert_eq!(lines, [ZITHER]);
+}
+
+/// The line went before the store kept the ids of forgotten lines, so nothing but its absence says so.
+#[tokio::test]
+async fn forgetting_a_message_empties_a_call_whose_line_is_gone_already() {
+    let (db, m, core) = start_alpha(
+        "talk_forget_args_line_went",
+        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept."), says("Still here.") },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    db_batch(&db, "DELETE FROM memory.lines").await;
+    forget_as(&owner(&db).await, "alpha", MESSAGE, "I keep zither").await;
+    say_ok(&core, "Go on.").await;
+    emptied(&m.requests().pop().unwrap(), "call_keep");
+}
+
 /// The rule is forgotten from another conversation of the same agent while the batch that made it still runs.
 #[tokio::test]
 async fn a_rule_forgotten_beside_a_slower_call_of_its_batch_leaves_the_next_request() {

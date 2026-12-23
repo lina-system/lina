@@ -7,7 +7,7 @@
 --     talk.forget_due_calls(uuid), talk.calls_open(uuid), talk.forget_rule_calls(uuid), talk.empty_call_lines(uuid),
 --     talk.empty_call(bigint, text), talk.calls_of(text[]), talk.shortest_copy(), talk.keeping_calls(uuid[]),
 --     talk.emptied_result(text, text, text[]), talk.calling_message(bigint), talk.kept_refs(text),
---     talk.call_result(text), memory.messages_under_lines(bigint[]),
+--     talk.call_result(text), memory.messages_under_lines(bigint[]), memory.line_is_there(text),
 --     memory.messages_of_rule(uuid), memory.move_forget_mark(),
 --     talk.keep_gone_source(), talk.keeping_tools(); DROP TABLE talk.gone_rule_messages, talk.gone_line_sources, talk.gone_lines. Arguments already emptied stay empty.
 
@@ -87,6 +87,14 @@ CREATE FUNCTION memory.messages_under_lines(lines bigint[]) RETURNS SETOF bigint
 $$;
 REVOKE ALL ON FUNCTION memory.messages_under_lines(bigint[]) FROM PUBLIC;
 
+-- Whether the line a `line:` reference names still exists, in any state.
+CREATE FUNCTION memory.line_is_there(ref text) RETURNS boolean
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM memory.lines AS l
+        WHERE l.line_id = CASE WHEN ref ~ '^line:[0-9]{1,18}$' THEN substr(ref, 6)::bigint END);
+$$;
+REVOKE ALL ON FUNCTION memory.line_is_there(text) FROM PUBLIC;
+
 -- Makes every running turn check what its engine holds. memory.forget_mark() does not count the forget of a rule that
 -- one agent keeps.
 CREATE FUNCTION memory.move_forget_mark() RETURNS void
@@ -129,13 +137,15 @@ CREATE FUNCTION talk.shortest_copy() RETURNS integer
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$ SELECT 12 $$;
 REVOKE ALL ON FUNCTION talk.shortest_copy() FROM PUBLIC;
 
--- The calls that can hold the words of the forgotten refs and whose result names no kept line. No result says which
--- message such a call was made from, so a call about something else in that turn is found too:
+-- The calls that can hold the words of the forgotten refs and that kept nothing: the result names no kept line. No
+-- result says which message such a call was made from, so a call about something else in that turn is found too:
 -- calls of a turn with a forgotten message of the person's; remember calls of a turn with a message that a forgotten
 -- line rested on; rule calls of a turn a forgotten rule was said in, unless the result names something else; and calls
 -- of the same conversation with exactly the text of the call that kept a forgotten line. Another way to find a call
--- belongs here. A call without a result counts only once its turn has ended: until then it runs, and
--- talk.forget_due_calls empties it when it ends.
+-- belongs here. With a forgotten message also go the calls whose result names a line that no longer says so: a
+-- duplicate, which wrote nothing, so its line rests on another message, and a call whose line does not exist any more.
+-- A call without a result counts only once its turn has ended: until then it runs, and talk.forget_due_calls empties it
+-- when it ends.
 -- Every part starts from the refs and reads only the turns they lead to: a forget holds the lock all others wait for.
 -- On a big store the planner would compile this short query first, which costs more than running it.
 CREATE FUNCTION talk.calls_of(gone text[]) RETURNS TABLE (made bigint, call_id text, result bigint)
@@ -170,10 +180,12 @@ CREATE FUNCTION talk.calls_of(gone text[]) RETURNS TABLE (made bigint, call_id t
         FROM turns
         CROSS JOIN LATERAL talk.keeping_calls(ARRAY[turns.turn_id]) AS k
         CROSS JOIN LATERAL (SELECT talk.call_result(k.content) AS doc) AS r
-        WHERE r.doc ->> 'kept' IS NULL AND ('message' = ANY(turns.by)
-            OR ('line' = ANY(turns.by) AND k.tool = 'remember')
-            OR ('rule' = ANY(turns.by) AND k.tool = 'rule' AND coalesce('rule:' || (r.doc ->> 'id') = ANY(gone),
-                NOT r.doc ?| ARRAY['corrected', 'explained'], true)))
+        WHERE CASE WHEN r.doc ->> 'kept' IS NULL THEN 'message' = ANY(turns.by)
+                OR ('line' = ANY(turns.by) AND k.tool = 'remember')
+                OR ('rule' = ANY(turns.by) AND k.tool = 'rule' AND coalesce('rule:' || (r.doc ->> 'id') = ANY(gone),
+                    NOT r.doc ?| ARRAY['corrected', 'explained'], true))
+            ELSE 'message' = ANY(turns.by)
+                AND (r.doc ->> 'status' = 'held' OR NOT memory.line_is_there(r.doc ->> 'kept')) END
         UNION
         SELECT k.*
         FROM (
@@ -389,8 +401,8 @@ BEGIN
             call_results := array_append(call_results, found_call.result);
             CONTINUE;
         END IF;
-        -- Its turn ended before a result was stored.
         PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
+        -- Its turn ended before a result was stored.
         PERFORM talk.empty_call(found_call.made, found_call.call_id);
         SELECT t.turn_id, t.conversation_id::text AS conv, t.seq INTO found_turn
         FROM talk.messages AS m JOIN talk.turns AS t USING (turn_id) WHERE m.message_id = found_call.made;
