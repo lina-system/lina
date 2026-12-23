@@ -312,7 +312,7 @@ async fn all_accounts_import_their_newest_messages_first_within_the_days_calls()
     ok! { said.contains("brought in 3 earlier messages; the rest waits"), "{said}" };
     eq! { imported(&c).await, ["s-5", "k-4", "s-3"] };
     let started = "SELECT channel FROM channels.backfills JOIN channels.accounts USING (account_id) ORDER BY channel";
-    eq! { rows! { c, started }, ["kakao", "slack"] };
+    eq! { rows! { c, started => |r| r.get::<_, String>(0) }, ["kakao", "slack"] };
     // Accounts that have started and one that has not go on in the same order.
     batch!(
         c,
