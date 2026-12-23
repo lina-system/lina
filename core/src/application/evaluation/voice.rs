@@ -42,7 +42,9 @@ use crate::world::context;
 use checks::{Check, ConversationCheck};
 use variety::{Spread, Variety};
 
-const POOL_SIZE: usize = 2;
+/// What `serve` opens for one engine. A turn stores a tool's result while its other calls hold connections of their own,
+/// so a pool those calls can empty stops the turn for good.
+const POOL_SIZE: usize = 14;
 const ANSWERS: usize = 8;
 
 const AGENT_SQL: &str =
