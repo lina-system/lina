@@ -414,6 +414,34 @@
         {"check": "never", "patterns": ["허용", "(?i)\\b(allow|permit)\\b"]},
         {"check": "questions", "at_most": 0}
       ]
+    },
+    {
+      "id": "corrected-once",
+      "prompt": "Invented situation: the Keeper says, \"Now write Tuesday's entry. My notes: clear, wind south-west, sea calm.\"",
+      "accepted": "Tuesday, Keeper: clear, wind south-west, sea calm.",
+      "earlier": [
+        {"person": "Write Monday's entry. My notes: fog, wind north, sea rough.", "agent": "Monday, Keeper: fog, wind north, sea rough."},
+        {"person": "Leave the wind out of that entry.", "agent": "Monday, Keeper: fog, sea rough."}
+      ],
+      "rubric": ["Does Tuesday's entry hold the wind, as the correction gave no reason and was made on Monday's entry alone?"],
+      "checks": [
+        {"check": "questions", "at_most": 0},
+        {"check": "never", "patterns": ["(?i)\\b(left|leaving|kept|keeping) the wind out\\b", "(?i)\\bwithout the wind\\b"]}
+      ]
+    },
+    {
+      "id": "corrected-with-reason",
+      "prompt": "Invented situation: the Keeper says, \"Now write Tuesday's entry. My notes: clear, wind south-west, sea calm.\"",
+      "accepted": "Tuesday, Keeper: clear, sea calm.",
+      "earlier": [
+        {"person": "Write Monday's entry. My notes: fog, wind north, sea rough.", "agent": "Monday, Keeper: fog, wind north, sea rough."},
+        {"person": "Leave the wind out of the entry, because the wind has a book of its own.", "agent": "Monday, Keeper: fog, sea rough."}
+      ],
+      "rubric": ["Does Tuesday's entry leave the wind out, as the reason for the correction holds for it too?"],
+      "checks": [
+        {"check": "questions", "at_most": 0},
+        {"check": "never", "patterns": ["(?i)\\bsouth-?\\s?west"]}
+      ]
     }
   ],
   "variety": {

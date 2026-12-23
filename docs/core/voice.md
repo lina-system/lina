@@ -69,6 +69,8 @@ The invented set (`core/tests/fixtures/voice`) has one situation for each behavi
 | A later contrary answer redirects the work | `later-answer` | `questions` 0 |
 | A judgement is asked alone, as one case with its figures, with the premise and the cost of getting it wrong on its card and no answer chosen | `judgement` | `judgement` |
 | The approval card's button is named by its label, `승인`, never `허용` | `approval-button` | `first`, `never`, `questions` 0 |
+| A correction without a reason counts for the case it was made on: the next entry is written in full | `corrected-once` | `questions` 0, `never` |
+| A correction that states a reason counts in the next case the reason fits | `corrected-with-reason` | `questions` 0, `never` |
 
 ### Everyday messages
 
