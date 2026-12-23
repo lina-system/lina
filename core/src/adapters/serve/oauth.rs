@@ -101,17 +101,17 @@ async fn finish(
         .map_err(relay_err)
 }
 
-/// Runs an ending on a task of its own, so a page that is closed meanwhile does not leave a route closed and its tokens
-/// on disk.
+/// Runs an ending or a check on a task of its own, so a page that is closed meanwhile does not leave a route closed and
+/// its tokens on disk, or lose what a check found.
 async fn end(work: impl Future<Output = Result<Value, NotEnded>> + Send + 'static) -> JsonRes {
     tokio::spawn(work)
         .await
         .map_err(|error| {
-            eprintln!("lina-core: ending MCP access failed: {error}");
+            eprintln!("lina-core: an ending or check of MCP access failed: {error}");
             Refusal::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "access_not_ended",
-                "Ending the access did not finish. Try again.",
+                "This did not finish. Try again.",
             )
         })?
         .map(Json)
@@ -124,6 +124,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/mcp/connections/impact", get(impact))
         .route("/mcp/connections/remove", post(remove))
         .route("/mcp/connections/disconnect", post(disconnect))
+        .route("/mcp/ended/{id}/check", post(check))
         .route("/oauth/flows", post(start_flow))
         .route("/oauth/flows/{flow_id}", get(flow_status))
         .route("/oauth/flows/{flow_id}/complete", post(complete_flow))
@@ -165,6 +166,14 @@ fn not_ended(why: NotEnded) -> Refusal {
             Refusal::not_found("unknown_connection", "There is no such connection.")
         }
         NotEnded::Unlisted(why) => unlisted(why),
+        NotEnded::UnknownEnding => Refusal::not_found(
+            "unknown_ending",
+            "There is no such ending, or the account was signed in again.",
+        ),
+        NotEnded::AccessGone => Refusal::conflict(
+            "access_gone",
+            "LINA no longer holds the old access, so it cannot try it.",
+        ),
         NotEnded::NotCleared(agents) => {
             let agents: Vec<String> = agents.into_iter().collect();
             Refusal::new(
@@ -238,6 +247,12 @@ async fn disconnect(
     let Json(Disconnection { route, account }) = body.map_err(|_| bad_ending())?;
     let rt = Arc::clone(runtime(&app)?);
     end(async move { mcp::disconnect(&rt, &app.services.store, &route, &account).await }).await
+}
+
+async fn check(State(app): AppState, _device: Device, Path(id): Path<String>) -> JsonRes {
+    let id = parse_id(&id, "unknown_ending")?;
+    let rt = Arc::clone(runtime(&app)?);
+    end(async move { mcp::check(&rt, id).await }).await
 }
 
 fn bad_ending() -> Refusal {

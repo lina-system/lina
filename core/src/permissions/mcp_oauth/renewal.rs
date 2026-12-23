@@ -40,6 +40,10 @@ async fn list(
     headers: HeaderMap,
     Json(req): Json<Value>,
 ) -> axum::response::Response {
+    // The check of the old access after a sign-out.
+    if req["method"] == "server/discover" {
+        return StatusCode::UNAUTHORIZED.into_response();
+    }
     c.calls.fetch_add(1, SeqCst);
     if req["method"] != "resources/list" || req["params"]["cursor"] != "saved-position" {
         return StatusCode::BAD_REQUEST.into_response();

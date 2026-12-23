@@ -1,10 +1,12 @@
-//! What ending a sign-in leaves behind.
+//! What ending a sign-in leaves behind, and the check of its old access.
 
 use super::turns::{Account, soon};
 use super::*;
-use crate::services::mcp::{NotEnded, disconnect};
+use crate::services::mcp::{NotEnded, check, disconnect, ended};
 use crate::store::Store;
-use std::collections::BTreeSet;
+use axum::{extract::State, response::Response};
+use std::{collections::BTreeSet, path::PathBuf, sync::Mutex, time::Duration};
+use tokio::net::TcpListener;
 
 /// The status an engine request through `route` is answered with.
 async fn status(route: &ProxyRouteGrant) -> StatusCode {
@@ -81,6 +83,7 @@ async fn an_ending_leaves_the_list_after_a_new_sign_in_or_thirty_days() {
         id: uuid::Uuid::new_v4(),
         at: 1_000,
         access_expires_at: None,
+        check: None,
     });
     let listed = |signed_in: &[GrantKey], now| ending::listed([&grant], signed_in, now).len();
     assert_eq!(listed(&[], 1_000 + 30 * DAY - 1), 1);
@@ -100,4 +103,333 @@ async fn an_ending_leaves_the_list_after_a_new_sign_in_or_thirty_days() {
     });
     assert_eq!(listed(&others, 1_000), 1);
     a.end();
+}
+
+/// An MCP server, and what it was asked.
+struct Server {
+    url: String,
+    answer: Mutex<fn(&Value) -> Response>,
+    asked: Mutex<Vec<(HeaderMap, Value)>>,
+    /// Told of each request.
+    reached: Notify,
+    /// A test that locks this holds back the answers.
+    held: tokio::sync::Mutex<()>,
+}
+
+async fn answer(
+    State(server): State<Arc<Server>>,
+    headers: HeaderMap,
+    Json(message): Json<Value>,
+) -> Response {
+    server
+        .asked
+        .lock()
+        .unwrap()
+        .push((headers, message.clone()));
+    server.reached.notify_one();
+    let _answering = server.held.lock().await;
+    let answer = *server.answer.lock().unwrap();
+    answer(&message)
+}
+
+fn refuse(_: &Value) -> Response {
+    StatusCode::UNAUTHORIZED.into_response()
+}
+
+fn accept(message: &Value) -> Response {
+    Json(json!({"jsonrpc":"2.0", "id":message["id"], "result":{}})).into_response()
+}
+
+impl Server {
+    async fn start() -> Arc<Self> {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = Arc::new(Self {
+            url: format!("http://{}/mcp", listener.local_addr().unwrap()),
+            answer: Mutex::new(refuse),
+            asked: Mutex::default(),
+            reached: Notify::new(),
+            held: tokio::sync::Mutex::default(),
+        });
+        let mock = Router::new()
+            .route("/mcp", post(answer))
+            .with_state(Arc::clone(&server));
+        tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        server
+    }
+
+    fn answers(&self, answer: fn(&Value) -> Response) {
+        *self.answer.lock().unwrap() = answer;
+    }
+
+    fn methods(&self) -> Vec<Value> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .map(|(_, body)| body["method"].clone())
+            .collect()
+    }
+
+    /// The values of `name` in each request.
+    fn header(&self, name: &str) -> Vec<Option<String>> {
+        let asked = self.asked.lock().unwrap();
+        asked
+            .iter()
+            .map(|(headers, _)| Some(headers.get(name)?.to_str().unwrap().to_owned()))
+            .collect()
+    }
+}
+
+/// A core whose agent `alpha` signs in to the server `mail`.
+struct Client {
+    home: PathBuf,
+    rt: McpOAuthRuntime,
+}
+
+impl Client {
+    async fn start() -> Self {
+        let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        fs::create_dir_all(&home).unwrap();
+        let rt = McpOAuthRuntime::new(home.clone());
+        rt.proxy.start().await.unwrap();
+        Self { home, rt }
+    }
+
+    fn configure(&self, url: &str, headers: Value) {
+        let mail = json!({"url":url, "auth":"oauth", "headers":headers});
+        let file = json!({"mcpServers":{"mail":mail}}).to_string();
+        fs::write(self.home.join("mcp.json"), file).unwrap();
+    }
+
+    async fn sign_in(&self, url: &str, expires_at: Option<i64>) -> GrantRecord {
+        let key = GrantKey::new("alpha", "mail", "default");
+        let grant_id = self.rt.store.ensure_grant_id(&key).unwrap();
+        let stored = self.rt.store.get_by_id(grant_id).unwrap();
+        let previous = stored.map_or(0, |grant| grant.generation);
+        let record = GrantRecord {
+            grant_id,
+            key,
+            upstream_url: url.to_owned(),
+            token_endpoint: None,
+            client_id: None,
+            client_secret: None,
+            sign_in: None,
+            generation: previous + 1,
+            active: true,
+            ended: None,
+            tokens: TokenPair {
+                access_token: "old-access".into(),
+                refresh_token: None,
+                expires_at,
+            },
+        };
+        self.rt
+            .proxy
+            .publish(record.clone(), previous)
+            .await
+            .unwrap();
+        record
+    }
+
+    async fn disconnect(&self) {
+        let ended = disconnect(&self.rt, &Store::unconnected(), "mail", "default");
+        assert!(soon(ended).await.is_ok());
+    }
+
+    /// The ending the list shows.
+    fn ended(&self) -> Value {
+        let Ok(mut rows) = ended(&self.rt, &[]) else {
+            panic!("the list is readable");
+        };
+        assert_eq!(rows.len(), 1);
+        rows.pop().unwrap()
+    }
+
+    /// Disconnects the account and returns what the check that follows found: its outcome, why and expired.
+    async fn checked(&self) -> [Value; 3] {
+        self.disconnect().await;
+        soon(self.rt.proxy.checked.notified()).await;
+        let check = &self.ended()["check"];
+        ["outcome", "why", "expired"].map(|part| check[part].clone())
+    }
+
+    fn end(self) {
+        fs::remove_dir_all(self.home).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_check_tells_refused_accepted_and_unchecked_apart() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let nowhere = format!("http://{}/mcp", closed.local_addr().unwrap());
+    drop(closed);
+    let streamed: fn(&Value) -> Response = |message| {
+        // An empty event, a notification and a request of the server that has the same ID come before the answer.
+        let notification = json!({"jsonrpc":"2.0", "method":"notifications/message"});
+        let request = json!({"jsonrpc":"2.0", "id":message["id"], "method":"ping"});
+        let result = json!({"jsonrpc":"2.0", "id":message["id"], "result":{}});
+        let body =
+            format!("data:\n\ndata: {notification}\n\ndata: {request}\n\ndata: {result}\n\n");
+        ([("content-type", "text/event-stream")], body).into_response()
+    };
+    let error: fn(&Value) -> Response = |message| {
+        let error = json!({"code":-32603, "message":"failed"});
+        Json(json!({"jsonrpc":"2.0", "id":message["id"], "error":error})).into_response()
+    };
+    let unclear = json!(["unchecked", "unclear", null]);
+    let far = Some(i64::MAX);
+    type Case<'a> = (&'a String, Option<i64>, fn(&Value) -> Response, Value);
+    let cases: [Case<'_>; 9] = [
+        (&server.url, far, refuse, json!(["refused", null, false])),
+        (&server.url, Some(1), refuse, json!(["refused", null, true])),
+        (&server.url, None, refuse, json!(["refused", null, null])),
+        (&server.url, far, accept, json!(["accepted", null, null])),
+        (&server.url, far, streamed, json!(["accepted", null, null])),
+        (
+            &server.url,
+            far,
+            |_| StatusCode::FORBIDDEN.into_response(),
+            unclear.clone(),
+        ),
+        (
+            &server.url,
+            far,
+            |_| StatusCode::SERVICE_UNAVAILABLE.into_response(),
+            unclear.clone(),
+        ),
+        (&server.url, far, error, unclear),
+        (
+            &nowhere,
+            far,
+            refuse,
+            json!(["unchecked", "unreachable", null]),
+        ),
+    ];
+    for (n, (url, expires_at, answer, found)) in cases.into_iter().enumerate() {
+        c.configure(url, json!({}));
+        c.sign_in(url, expires_at).await;
+        server.answers(answer);
+        assert_eq!(json!(c.checked().await), found, "case {n}");
+        let remaining = if found[0] == "unchecked" {
+            json!(["check", "at_provider"])
+        } else {
+            json!(["at_provider"])
+        };
+        assert_eq!(c.ended()["remaining"], remaining, "case {n}");
+    }
+    let sent = server.header("authorization");
+    assert!(
+        sent.iter()
+            .all(|sent| sent.as_deref() == Some("Bearer old-access"))
+    );
+    c.end();
+}
+
+#[tokio::test]
+async fn a_server_of_the_older_revision_is_asked_with_initialize() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let older: [fn(&Value) -> Response; 2] = [
+        |message| match message["method"].as_str() {
+            Some("initialize") => accept(message),
+            _ => StatusCode::NOT_FOUND.into_response(),
+        },
+        |message| match message["method"].as_str() {
+            Some("initialize") => refuse(message),
+            _ => StatusCode::BAD_REQUEST.into_response(),
+        },
+    ];
+    for (answer, outcome) in older.into_iter().zip(["accepted", "refused"]) {
+        c.sign_in(&server.url, None).await;
+        server.answers(answer);
+        assert_eq!(c.checked().await[0], outcome);
+    }
+    assert_eq!(
+        server.methods(),
+        [
+            "server/discover",
+            "initialize",
+            "server/discover",
+            "initialize"
+        ]
+    );
+    c.end();
+}
+
+#[tokio::test]
+async fn the_check_sends_its_entrys_headers_to_the_address_of_the_sign_in() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(
+        &server.url,
+        json!({"X-Tenant":"mail", "Authorization":"ignored"}),
+    );
+    c.sign_in(&server.url, None).await;
+    assert_eq!(c.checked().await[0], "refused");
+    assert_eq!(server.header("x-tenant"), [Some("mail".to_owned())]);
+    assert_eq!(
+        server.header("authorization"),
+        [Some("Bearer old-access".to_owned())]
+    );
+    c.end();
+}
+
+#[tokio::test]
+async fn a_changed_entry_gives_the_check_neither_address_nor_headers() {
+    let c = Client::start().await;
+    let (server, other) = (Server::start().await, Server::start().await);
+    c.configure(&server.url, json!({"X-Tenant":"mail"}));
+    c.sign_in(&server.url, None).await;
+    c.configure(&other.url, json!({"X-Tenant":"other"}));
+    let [outcome, why, _] = c.checked().await;
+    assert_eq!((outcome, why), (json!("unchecked"), json!("entry_changed")));
+    assert_eq!(server.header("x-tenant"), [None]);
+    assert!(other.methods().is_empty());
+    c.end();
+}
+
+#[tokio::test]
+async fn a_check_that_hangs_leaves_the_route_closed() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let record = c.sign_in(&server.url, None).await;
+    let route = c.rt.proxy.issue_session_route_async(&record).await.unwrap();
+    let answering = server.held.lock().await;
+    c.disconnect().await;
+    assert_eq!(status(&route).await, StatusCode::FORBIDDEN);
+    soon(server.reached.notified()).await;
+    assert_eq!(status(&route).await, StatusCode::FORBIDDEN);
+    assert_eq!(c.ended()["check"], Value::Null);
+    drop(answering);
+    soon(c.rt.proxy.checked.notified()).await;
+    assert_eq!(c.ended()["check"]["outcome"], "refused");
+    assert_eq!(server.methods(), ["server/discover"]);
+    c.end();
+}
+
+#[tokio::test]
+async fn the_old_access_is_gone_after_ten_minutes() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    c.sign_in(&server.url, None).await;
+    server.answers(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    assert_eq!(c.checked().await[1], "unclear");
+    let id = serde_json::from_value(c.ended()["id"].clone()).unwrap();
+    assert!(soon(check(&c.rt, id)).await.is_ok());
+    assert_eq!(server.methods().len(), 2);
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(601)).await;
+    tokio::time::resume();
+    assert!(matches!(
+        soon(check(&c.rt, id)).await,
+        Err(NotEnded::AccessGone)
+    ));
+    assert_eq!(server.methods().len(), 2);
+    assert_eq!(c.ended()["remaining"], json!(["at_provider"]));
+    c.end();
 }

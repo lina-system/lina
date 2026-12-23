@@ -529,6 +529,29 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         assert_eq!(answer.status, 200, "{}", answer.body);
         answer.json()
     };
+    // An ending whose old access can be tried again: the provider answers the first try with 404.
+    let earlier = begin().await;
+    let query = format!(
+        "state={}&code=sample-code",
+        earlier["state"].as_str().unwrap()
+    );
+    let account = json!({"route": "mail", "account": "default"});
+    let mut ended = Value::Null;
+    for call in [
+        with(
+            format!(
+                "/oauth/flows/{}/complete",
+                earlier["flow_id"].as_str().unwrap()
+            ),
+            json!({"query": query}),
+        ),
+        with("/mcp/connections/disconnect", account.clone()),
+    ] {
+        let answer = send(call.req(&core, "POST").header("x-lina-token", TOKEN)).await;
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        ended = answer.json()["ended"][0]["id"].clone();
+    }
+    let check = format!("/mcp/ended/{}/check", ended.as_str().unwrap());
     let flow = begin().await;
     let second = begin().await;
     let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
@@ -620,9 +643,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
-    let account = json!({"route": "mail", "account": "default"});
     let listed = json!({"agent": "beta", "route": "mail"});
     let rows = ops! {
+        "permissions" "POST /mcp/ended/{id}/check" => to(&check), to(&check).other_device();
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
         "permissions" "POST /oauth/flows/{flow_id}/complete" => complete(), complete().other_device();

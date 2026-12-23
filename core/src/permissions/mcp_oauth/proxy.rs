@@ -25,10 +25,13 @@ use tokio::net::TcpListener;
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard};
 use uuid::Uuid;
 
+use super::ending::Outcome;
+use super::held::{Held, OldAccess};
 use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
+use super::trial;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_READY_BYTES: usize = 64 * 1024;
@@ -45,7 +48,8 @@ pub struct ProxyRouteGrant {
 /// the provider, so it never waits for one. A [`HeldSignIn`] keeps `pub_lock` only while a check is saved.
 struct GrantCoordinator {
     pub_lock: Arc<AsyncMutex<GrantLiveState>>,
-    /// Held by the one refresh or sign-in that may ask the provider for this account's tokens.
+    /// Held by the one refresh or sign-in that may ask the provider for this account's tokens, or by a check of the old
+    /// ones.
     turn: Arc<AsyncMutex<()>>,
 }
 
@@ -181,9 +185,13 @@ pub struct McpOAuthProxy {
     last_diagnostic: Mutex<Option<String>>,
     http: reqwest::Client,
     budget: Budget,
+    held: Arc<Held>,
     /// Tells a test that a refresh or sign-in found the turn taken.
     #[cfg(test)]
     pub(super) queued: tokio::sync::Notify,
+    /// Tells a test that a check has ended and what it found is stored.
+    #[cfg(test)]
+    pub(super) checked: tokio::sync::Notify,
 }
 
 impl McpOAuthProxy {
@@ -208,9 +216,12 @@ impl McpOAuthProxy {
             resolver,
             last_diagnostic: Mutex::new(None),
             budget: Budget::new(),
+            held: Arc::default(),
             http,
             #[cfg(test)]
             queued: tokio::sync::Notify::new(),
+            #[cfg(test)]
+            checked: tokio::sync::Notify::new(),
         }
     }
 
@@ -325,6 +336,7 @@ impl McpOAuthProxy {
         state.active = false;
         state.bearers.clear();
         self.store.commit(&record)?;
+        self.held.forget(record.grant_id);
 
         state.issued_at = Some(now_epoch_secs());
         state.signed_in = record.generation;
@@ -373,7 +385,7 @@ impl McpOAuthProxy {
 
     /// Immediately invalidates a grant in memory and revokes it on disk.
     /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
-    pub async fn revoke_grant(&self, grant_id: GrantId) -> io::Result<bool> {
+    pub async fn revoke_grant(self: &Arc<Self>, grant_id: GrantId) -> io::Result<bool> {
         let mut ended = self.end(BTreeSet::from([grant_id])).await;
         let (_, written) = ended.pop().expect("one member has one result");
         Ok(written?.is_some())
@@ -385,39 +397,126 @@ impl McpOAuthProxy {
     /// The locks of the members are taken in the order of their IDs, so two endings never wait for each other, and are
     /// all held until the last file is written, so no sign-in comes in between. Whoever holds the events lock must not
     /// call this: a read that is being saved takes that lock while it holds its grant's.
+    ///
+    /// The old access is held for a while and tried once, on a task of its own.
     pub(crate) async fn end(
-        &self,
+        self: &Arc<Self>,
         members: BTreeSet<GrantId>,
     ) -> Vec<(GrantId, io::Result<Option<GrantRecord>>)> {
         let mut closed = Vec::new();
-        let mut held = Vec::new();
-        let mut id = None;
+        let mut locks = Vec::new();
+        let mut joined = None;
         for grant_id in members {
             let coord = match self.live_or_known(grant_id) {
                 Ok(coord) => coord,
                 Err(error) => {
-                    closed.push((grant_id, Err(error)));
+                    closed.push((grant_id, None, Err(error)));
                     continue;
                 }
             };
+            let (mut own, mut old) = (None, None);
             if let Some(coord) = coord {
                 let mut state = Arc::clone(&coord.pub_lock).lock_owned().await;
                 // The file may be ahead of memory. If it cannot be read, memory alone counts.
                 let stored = self.store.get_by_id(grant_id).ok().flatten();
+                // A sign-in or refresh writes the file before memory, so an active file is the newest.
+                old = stored
+                    .clone()
+                    .filter(|r| r.active)
+                    .or_else(|| Some(state.record.clone()))
+                    .filter(|r| !r.tokens.access_token.is_empty());
                 state.close(stored.as_ref().map_or(0, |r| r.generation));
-                // A repeat after a crash joins the ending that was cut short.
-                id = id.or(stored.and_then(|r| r.ended).map(|ended| ended.id));
-                held.push(state);
+                // A repeat after a crash or a failed write joins the ending that was cut short.
+                own = stored
+                    .and_then(|r| r.ended)
+                    .map(|ended| ended.id)
+                    .or_else(|| self.held.ending_of(grant_id));
+                joined = joined.or(own);
+                locks.push(state);
             }
-            closed.push((grant_id, Ok(())));
+            closed.push((grant_id, own, Ok(old)));
         }
-        let id = id.unwrap_or_else(Uuid::new_v4);
+        let joined = joined.unwrap_or_else(Uuid::new_v4);
         let mut results = Vec::new();
-        for (grant_id, closed) in closed {
-            let written = closed.and_then(|()| self.store.end(grant_id, id));
+        for (grant_id, own, old) in closed {
+            let id = own.unwrap_or(joined);
+            let written = match old {
+                Ok(old) => {
+                    if let Some(record) = old {
+                        let headers = self.entry_headers(&record).await;
+                        self.held.keep(id, OldAccess { record, headers });
+                    }
+                    self.store.end(grant_id, id)
+                }
+                Err(error) => Err(error),
+            };
             results.push((grant_id, written));
         }
+        drop(locks);
+        for (grant_id, written) in &results {
+            if let Ok(Some(GrantRecord {
+                ended: Some(ended), ..
+            })) = written
+                && ended.check.is_none()
+                && self.holds(ended.id, *grant_id)
+            {
+                let proxy = Arc::clone(self);
+                let (id, grant_id) = (ended.id, *grant_id);
+                tokio::spawn(async move { proxy.check(id, grant_id, false).await });
+            }
+        }
         results
+    }
+
+    /// The headers of the entry `record` signed in to, None when that entry is gone or changed.
+    async fn entry_headers(&self, record: &GrantRecord) -> Option<Value> {
+        // A connection made in chat has none, and its registration can be gone by now.
+        if record.key.registration.is_some() {
+            return Some(Value::Null);
+        }
+        let config = self.store.active_config(record).await?;
+        Some(config["headers"].clone())
+    }
+
+    /// Whether the core still holds the old access of this grant.
+    pub(crate) fn holds(&self, id: Uuid, grant_id: GrantId) -> bool {
+        self.held.get(id, grant_id).is_some()
+    }
+
+    /// Tries the old access of a sign-in that the ending `id` ended, and stores what came of it. Does nothing when one
+    /// that ran before settled it; without `again`, any result does.
+    pub(crate) async fn check(&self, id: Uuid, grant_id: GrantId, again: bool) {
+        let coord = self
+            .grants
+            .lock()
+            .expect("grants lock")
+            .get(&grant_id)
+            .cloned();
+        let Some(coord) = coord else { return };
+        // A refresh that was running when the sign-in ended has handed over its tokens by then.
+        let _turn = self.take_turn(&coord).await;
+        let stored = self.store.get_by_id(grant_id).ok().flatten();
+        let due = stored
+            .and_then(|r| r.ended)
+            .is_some_and(|ended| ended.id == id && (again || ended.check.is_none()));
+        let Some(old) = self.held.get(id, grant_id).filter(|_| due) else {
+            return;
+        };
+        let check = trial::run(&old, self.resolver.as_ref()).await;
+        let settled = check.outcome != Outcome::Unchecked;
+        let state = coord.pub_lock.lock().await;
+        let expires_at = old.record.tokens.expires_at;
+        match self.store.checked(grant_id, id, check, expires_at) {
+            Ok(()) if settled => self.held.forget(grant_id),
+            Ok(()) => {}
+            Err(error) => eprintln!(
+                "lina-core: the check of the ended MCP sign-in {grant_id} was not stored: {}",
+                error.kind()
+            ),
+        }
+        drop(state);
+        #[cfg(test)]
+        self.checked.notify_one();
     }
 
     /// The live state of a grant, made from its file or its place in the index if it has none yet. A live grant is found
@@ -680,8 +779,15 @@ impl McpOAuthProxy {
         if expires_at.is_some_and(|expiry| expiry <= now_epoch_secs()) {
             return Err(self.ended("token refresh returned an expired token"));
         }
+        let tokens = TokenPair {
+            access_token: new_access,
+            refresh_token: new_refresh,
+            expires_at,
+        };
         let mut state = coord.pub_lock.lock().await;
         if !state.active || state.record.generation != snapshot.generation {
+            // They replaced the old ones at the provider, so they are what a check must try.
+            self.held.renew(&snapshot, tokens);
             return Err(self
                 .ended("grant was signed out or rotated during refresh; discarding stale tokens"));
         }
@@ -691,11 +797,7 @@ impl McpOAuthProxy {
 
         let mut updated = state.record.clone();
         updated.generation = snapshot.generation.saturating_add(1);
-        updated.tokens = TokenPair {
-            access_token: new_access,
-            refresh_token: new_refresh,
-            expires_at,
-        };
+        updated.tokens = tokens;
 
         if let Err(err) = self.store.commit(&updated) {
             state.active = false;
@@ -718,24 +820,13 @@ impl McpOAuthProxy {
         incoming_headers: &HeaderMap,
         body: &Replay,
     ) -> Result<reqwest::Response, String> {
-        let mut req = self.http.request(method.clone(), &record.upstream_url);
+        let req = self.http.request(method.clone(), &record.upstream_url);
         let config = self
             .store
             .active_config(record)
             .await
             .ok_or("grant is signed out or disabled")?;
-        if let Some(extra) = config["headers"].as_object() {
-            for (name, value) in extra {
-                if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
-                    && !is_proxy_managed_header(&header)
-                    && header != "mcp-protocol-version"
-                    && !incoming_headers.contains_key(&header)
-                    && let Some(value) = value.as_str()
-                {
-                    req = req.header(header, value);
-                }
-            }
-        }
+        let mut req = add_configured(req, &config["headers"], incoming_headers);
         for (name, value) in incoming_headers {
             if is_proxy_managed_header(name) {
                 continue;
@@ -995,6 +1086,25 @@ fn extract_bearer(headers: &HeaderMap) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Adds the `headers` of a server's entry, except those the core sets itself and those in `own`.
+pub(super) fn add_configured(
+    mut req: reqwest::RequestBuilder,
+    headers: &Value,
+    own: &HeaderMap,
+) -> reqwest::RequestBuilder {
+    for (name, value) in headers.as_object().into_iter().flatten() {
+        if let Ok(header) = HeaderName::from_bytes(name.as_bytes())
+            && !is_proxy_managed_header(&header)
+            && header != "mcp-protocol-version"
+            && !own.contains_key(&header)
+            && let Some(value) = value.as_str()
+        {
+            req = req.header(header, value);
+        }
+    }
+    req
 }
 
 fn is_proxy_managed_header(name: &HeaderName) -> bool {

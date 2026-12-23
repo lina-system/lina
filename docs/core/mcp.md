@@ -109,6 +109,14 @@ The first two acts take effect at once. The next request through the connection 
 - A server without an OAuth sign-in stays available to a turn that is open until that turn ends. The answer then says `until_turn_ends: true`.
 - Text the agent already received stays in the conversation, and nothing it saved is deleted.
 
+After either act, and after a sign-out, the core tries the old access token once at the server, at the address the account had signed in to. For this it holds the old access in memory, where no agent can use it, until a check settles it and for ten minutes at most. A restart loses it. The check asks the server what it is (`server/discover`, and once `initialize` for a server of an older revision). It calls no tool and reads no data of the account. `initialize` can open a session at the server, which the core neither uses nor closes. `check` in the answer says what came of it:
+
+- `refused`: the server no longer takes the token. `expired` says whether it had expired by then anyway, and is `null` when the provider gave no lifetime.
+- `accepted`: the server still takes the token, or answers without looking at it.
+- `unchecked`: nothing was found out, for the reason in `why`. `POST /mcp/ended/{id}/check` tries again while the core holds the old access.
+
+The check speaks for the access token only. Trying the refresh token would make new tokens. The consent at the provider can still stand after `refused`, so `remaining` goes on naming the provider's page. A new sign-in to the account waits for a check that is running, which can take up to a minute if the server does not answer.
+
 You can repeat both acts. A repeated disconnection also ends a sign-in that was begun since. If the core cannot clear the file of a sign-in, it answers `grant_not_cleared` and names the agents. Their access is closed, but the old tokens may still be on disk and could work after a restart, so try again. The files of the other agents are cleared all the same.
 
 `ended` in `GET /mcp/connections` names each ended sign-in, until that agent is signed in to that account again or 30 days have passed. `remaining` says what is left to do. `only_provider` lists what only the provider can show or end, because LINA did not look at it: the consent, access of other agents, cores and apps, sessions that were opened before, and data that was already copied or sent.

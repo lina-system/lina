@@ -18,6 +18,59 @@ pub struct Ended {
     /// When the access token expires at the provider; None when the provider gave no lifetime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access_expires_at: Option<i64>,
+    /// What came of trying the old access, None before the first try has ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Check>,
+}
+
+/// One try of the old access. It holds nothing the server said.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Check {
+    pub at: i64,
+    pub outcome: Outcome,
+    /// Why nothing was found out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<Why>,
+    /// Whether a refused token had expired by then anyway; None when the provider gave no lifetime.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expired: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Refused,
+    Accepted,
+    Unchecked,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Why {
+    /// Refused, but the server's entry had changed, so the request lacked its headers.
+    EntryChanged,
+    Unreachable,
+    /// The address may not be asked: it is not HTTPS, or a public name leads to a private address.
+    Blocked,
+    /// An answer that says nothing about the token.
+    Unclear,
+}
+
+impl Ended {
+    /// Whether the old access can be tried, while the core holds it.
+    pub(crate) fn can_check(&self, held: bool) -> bool {
+        held && self
+            .check
+            .as_ref()
+            .is_none_or(|check| check.outcome == Outcome::Unchecked)
+    }
+
+    /// What is left to do.
+    pub(crate) fn remaining(&self, held: bool) -> Vec<&'static str> {
+        let check = self.can_check(held).then_some("check");
+        // Only the owner can do this one: the core asked the provider for nothing.
+        check.into_iter().chain(["at_provider"]).collect()
+    }
 }
 
 /// The ended sign-ins the list still names: none whose agent is signed in to the account again, under whatever

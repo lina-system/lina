@@ -310,6 +310,14 @@ impl Provider {
                     let _answering = tokens.held.lock().await;
                     Json(json!({"access_token":"sample-access","refresh_token":"sample-refresh"}))
                 }),
+            )
+            // Refuses every token and repeats it.
+            .route(
+                "/mcp",
+                post(|headers: axum::http::HeaderMap| async move {
+                    let sent = headers["authorization"].to_str().unwrap().to_owned();
+                    (StatusCode::UNAUTHORIZED, sent)
+                }),
             );
         tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
         let url = format!("{base}/mcp");
@@ -887,6 +895,16 @@ fn agents_of(ended: &Value) -> Vec<&str> {
     agents
 }
 
+/// The answer without what the check of the old access changes, since that ends at a time of its own.
+fn unchecked(mut answer: Value) -> Value {
+    for one in answer["ended"].as_array_mut().unwrap() {
+        let one = one.as_object_mut().unwrap();
+        one.remove("check").unwrap();
+        one.remove("remaining").unwrap();
+    }
+    answer
+}
+
 const DISCONNECT: &str = "/mcp/connections/disconnect";
 const REMOVE: &str = "/mcp/connections/remove";
 
@@ -936,7 +954,9 @@ async fn a_repeated_disconnection_ends_a_sign_in_begun_since() {
     assert_eq!(agents_of(&first.1["ended"]), ["alpha"]);
 
     let begun = begin(&core, "alpha", "mail", "default").await;
-    assert_eq!(owner_post(&core, DISCONNECT, account).await, first);
+    let (status, again) = owner_post(&core, DISCONNECT, account).await;
+    assert_eq!(status, 200, "{again}");
+    assert_eq!(unchecked(again), unchecked(first.1));
     let (status, refused) = finish(&core, &begun).await;
     assert_eq!(
         (status, &refused["error"]["code"]),
@@ -990,8 +1010,8 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
     let (status, again) = remove("mail").await;
     assert_eq!(status, 200, "{again}");
     assert_eq!(again["removed"], false);
-    assert_eq!(again["ended"], done["ended"]);
-    assert_eq!(listing(&core).await, after);
+    assert_eq!(unchecked(again)["ended"], unchecked(done)["ended"]);
+    assert_eq!(unchecked(listing(&core).await), unchecked(after));
 
     // A turn that is open keeps a server that needs no sign-in, and the answer says so.
     let (status, done) = remove("notes").await;
@@ -1141,10 +1161,19 @@ async fn no_token_is_left_in_files_answers_or_logs_after_a_disconnection() {
     let mut core = public_core(&db, &magpie, &dir);
     sign_in(&core, "alpha", "mail", "default").await;
     let account = json!({"route":"mail", "account":"default"});
+    let impact = owner_get(&core, "/mcp/connections/impact?route=mail").await;
+    let disconnected = owner_post(&core, DISCONNECT, account).await;
+    // Answers once the check the core began by itself has ended: 409 if that was before.
+    let id = disconnected.1["ended"][0]["id"].as_str().unwrap();
+    let checked = owner_post(&core, &format!("/mcp/ended/{id}/check"), json!({})).await;
+    assert!([200, 409].contains(&checked.0), "{checked:?}");
+    let view = listing(&core).await;
+    assert_eq!(view["ended"][0]["check"]["outcome"], "refused", "{view}");
     let answers = [
-        owner_get(&core, "/mcp/connections/impact?route=mail").await,
-        owner_post(&core, DISCONNECT, account).await,
-        owner_get(&core, "/mcp/connections").await,
+        impact,
+        disconnected,
+        (200, checked.1),
+        (200, view),
         owner_post(&core, REMOVE, json!({"agent":"alpha", "route":"mail"})).await,
         owner_get(&core, "/agents/alpha/talk").await,
     ];

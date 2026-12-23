@@ -41,6 +41,10 @@ async fn engine_routes_and_refresh_lifetime() {
                     if !headers.get_all(ACCEPT_ENCODING).iter().eq(["identity"]) {
                         return StatusCode::NOT_ACCEPTABLE.into_response();
                     }
+                    // The check of the old access after a sign-out.
+                    if request["method"] == "server/discover" {
+                        return StatusCode::UNAUTHORIZED.into_response();
+                    }
                     if request["method"] == "initialize" {
                         let values = |name: &str| {
                             headers

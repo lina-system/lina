@@ -226,7 +226,10 @@ pub(crate) fn ended(runtime: &McpOAuthRuntime, listed: &[Listed]) -> Result<Vec<
         .collect();
     let grants = saved_grants(runtime)?;
     let ended = ending::listed(grants.values(), &signed_in, now_epoch_secs());
-    Ok(ended.into_iter().filter_map(ended_row).collect())
+    Ok(ended
+        .into_iter()
+        .filter_map(|grant| ended_row(runtime, grant))
+        .collect())
 }
 
 fn saved_grants(runtime: &McpOAuthRuntime) -> Result<BTreeMap<GrantKey, GrantRecord>, Unlisted> {
@@ -237,8 +240,9 @@ fn saved_grants(runtime: &McpOAuthRuntime) -> Result<BTreeMap<GrantKey, GrantRec
 }
 
 /// What the owner API shows of an ended sign-in.
-fn ended_row(grant: &GrantRecord) -> Option<Value> {
+fn ended_row(runtime: &McpOAuthRuntime, grant: &GrantRecord) -> Option<Value> {
     let ended = grant.ended.as_ref()?;
+    let held = runtime.proxy.holds(ended.id, grant.grant_id);
     Some(json!({
         "id": ended.id,
         "agent": grant.key.agent,
@@ -247,8 +251,10 @@ fn ended_row(grant: &GrantRecord) -> Option<Value> {
         "registration_id": grant.key.registration,
         "at": ended.at,
         "access_expires_at": ended.access_expires_at,
-        // Only the owner can do this one: the core asked the provider for nothing.
-        "remaining": ["at_provider"],
+        "check": ended.check.as_ref().map(|check| json!({
+            "at": check.at, "outcome": check.outcome, "why": check.why, "expired": check.expired
+        })),
+        "remaining": ended.remaining(held),
         // Not a state, since the core cannot see any of it.
         "only_provider": ["consent", "other_grants", "sessions", "exported"],
     }))
@@ -261,6 +267,10 @@ pub(crate) enum NotEnded {
     Unlisted(Unlisted),
     /// The sign-ins of these agents are closed, and the files with their old tokens could not be cleared.
     NotCleared(BTreeSet<String>),
+    /// No such ending.
+    UnknownEnding,
+    /// The core holds none of its old access any more.
+    AccessGone,
 }
 
 impl From<Unlisted> for NotEnded {
@@ -365,7 +375,7 @@ async fn end(
     let mut left = BTreeSet::new();
     for (id, written) in runtime.proxy.end(members.keys().copied().collect()).await {
         match written {
-            Ok(grant) => ended.extend(grant.as_ref().and_then(ended_row)),
+            Ok(grant) => ended.extend(grant.and_then(|grant| ended_row(runtime, &grant))),
             // Only the kind: a parse error may quote the file.
             Err(error) => {
                 eprintln!(
@@ -436,6 +446,41 @@ pub(crate) async fn disconnect(
         return Err(NotEnded::Unknown);
     }
     Ok(json!({"ended": end(runtime, &members).await?}))
+}
+
+/// Tries the old access again that the ending `id` left, where that is not settled, and shows the ending.
+pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, NotEnded> {
+    let grants = grants_of(runtime, id)?;
+    if grants.is_empty() {
+        return Err(NotEnded::UnknownEnding);
+    }
+    let checks: Vec<_> = grants
+        .iter()
+        .filter(|grant| {
+            let held = runtime.proxy.holds(id, grant.grant_id);
+            grant
+                .ended
+                .as_ref()
+                .is_some_and(|ended| ended.can_check(held))
+        })
+        .map(|grant| runtime.proxy.check(id, grant.grant_id, true))
+        .collect();
+    if checks.is_empty() {
+        return Err(NotEnded::AccessGone);
+    }
+    futures_util::future::join_all(checks).await;
+    let rows: Vec<Value> = grants_of(runtime, id)?
+        .iter()
+        .filter_map(|grant| ended_row(runtime, grant))
+        .collect();
+    Ok(json!({"ended": rows}))
+}
+
+/// The grants the ending `id` ended, without those that were signed in again since.
+fn grants_of(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Vec<GrantRecord>, Unlisted> {
+    let mut grants: Vec<_> = saved_grants(runtime)?.into_values().collect();
+    grants.retain(|grant| grant.ended.as_ref().is_some_and(|ended| ended.id == id));
+    Ok(grants)
 }
 
 pub(crate) enum Installation {

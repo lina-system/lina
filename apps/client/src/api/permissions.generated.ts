@@ -205,6 +205,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/mcp/ended/{id}/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because a check settled it, ten minutes passed or the core restarted. */
+        post: operations["checkMcpEnded"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/oauth/flows": {
         parameters: {
             query?: never;
@@ -491,7 +508,7 @@ export interface components {
             route: string;
         };
         McpDisconnected: {
-            /** @description One for each agent that was ever signed in to the account. */
+            /** @description One for each agent whose sign-in was ended. */
             ended: components["schemas"]["McpEnded"][];
         };
         McpEnded: {
@@ -500,6 +517,22 @@ export interface components {
             account: string;
             agent: string;
             at: number;
+            /** @description What came of trying the old access token at the server. Null until the first check has ended. */
+            check: {
+                at: number;
+                /** @description For refused: whether the token had expired by then anyway. Null when the provider gave no lifetime. */
+                expired: boolean | null;
+                /**
+                 * @description refused: the server no longer takes the token. accepted: it still does, or it answers without looking at the token. unchecked: nothing was found out.
+                 * @enum {string}
+                 */
+                outcome: "refused" | "accepted" | "unchecked";
+                /**
+                 * @description For unchecked. entry_changed: refused, but the server's entry had changed, so the request lacked its headers. blocked: the core may not ask this address. unclear: the answer says nothing about the token.
+                 * @enum {string|null}
+                 */
+                why: "entry_changed" | "unreachable" | "blocked" | "unclear" | null;
+            } | null;
             /**
              * Format: uuid
              * @description The same for all sign-ins that one act ended.
@@ -509,8 +542,8 @@ export interface components {
             only_provider: ("consent" | "other_grants" | "sessions" | "exported")[];
             /** Format: uuid */
             registration_id: string | null;
-            /** @description What is left to do. at_provider: end the consent on the provider's own page. */
-            remaining: "at_provider"[];
+            /** @description What is left to do. check: try the old access again. at_provider: end the consent on the provider's own page. */
+            remaining: ("check" | "at_provider")[];
             route: string;
         };
         McpImpact: {
@@ -1016,6 +1049,33 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["NotOwnerDevice"];
             404: components["responses"]["ErrorResponse"];
+            500: components["responses"]["StoreError"];
+            503: components["responses"]["ErrorResponse"];
+        };
+    };
+    checkMcpEnded: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["McpDisconnected"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            404: components["responses"]["ErrorResponse"];
+            409: components["responses"]["ErrorResponse"];
             500: components["responses"]["StoreError"];
             503: components["responses"]["ErrorResponse"];
         };

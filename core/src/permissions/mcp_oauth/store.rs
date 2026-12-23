@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use super::ending::Ended;
+use super::ending::{Check, Ended};
 use super::proxy::now_epoch_secs;
 
 /// Opaque, unique grant identifier assigned by core.
@@ -320,9 +320,7 @@ impl GrantStore {
             }
         }
 
-        let payload = serde_json::to_vec_pretty(record)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
+        self.write(record)
     }
 
     /// Proves that a grant as large as `record` can be stored now, and leaves the stored one alone. The trial file holds
@@ -376,6 +374,7 @@ impl GrantStore {
                 id,
                 at: now_epoch_secs(),
                 access_expires_at: record.tokens.expires_at,
+                check: None,
             });
         }
         record.active = false;
@@ -386,10 +385,34 @@ impl GrantStore {
             refresh_token: None,
             expires_at: None,
         };
-        let payload = serde_json::to_vec_pretty(&record)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        self.atomic_write_0600(&self.grant_path(grant_id), &payload)?;
+        self.write(&record)?;
         Ok(Some(record))
+    }
+
+    /// Keeps what a check of the ending `id` found, with the expiry of the token it tried. A grant that was signed in
+    /// again since then stays as it is.
+    pub(super) fn checked(
+        &self,
+        grant_id: GrantId,
+        id: Uuid,
+        check: Check,
+        expires_at: Option<i64>,
+    ) -> io::Result<()> {
+        let Some(mut record) = self.get_by_id(grant_id)?.filter(|record| !record.active) else {
+            return Ok(());
+        };
+        let Some(ended) = record.ended.as_mut().filter(|ended| ended.id == id) else {
+            return Ok(());
+        };
+        ended.check = Some(check);
+        ended.access_expires_at = expires_at;
+        self.write(&record)
+    }
+
+    fn write(&self, record: &GrantRecord) -> io::Result<()> {
+        let payload = serde_json::to_vec_pretty(record)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        self.atomic_write_0600(&self.grant_path(record.grant_id), &payload)
     }
 
     fn grant_path(&self, grant_id: GrantId) -> PathBuf {

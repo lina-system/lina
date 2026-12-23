@@ -247,10 +247,28 @@ async fn sign_out_waits_for_neither_and_the_late_answer_is_discarded() {
             assert_eq!(ended.status, FlowStatus::Failed);
         }
         assert_eq!(a.provider.asked(), [running]);
-        assert!(a.stored() == left, "{running}");
+        // Only what the check of the old access found may have come in since.
+        let mut stored = a.stored();
+        stored.ended.as_mut().unwrap().check = None;
+        assert!(stored == left, "{running}");
         assert!(a.route().await.is_err(), "{running}");
         a.end();
     }
+}
+
+#[tokio::test]
+async fn the_check_after_a_sign_out_tries_the_tokens_of_a_late_refresh() {
+    let a = Account::start().await;
+    let route = a.route().await.unwrap();
+    let answering = a.provider.held.lock().await;
+    let asking = ask(&route);
+    soon(a.provider.reached.notified()).await;
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    drop(answering);
+    soon(asking).await.unwrap();
+    soon(a.rt.proxy.checked.notified()).await;
+    assert_eq!(a.provider.last_used(), "Bearer refresh-access");
+    a.end();
 }
 
 #[tokio::test]
