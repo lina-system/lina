@@ -67,7 +67,7 @@ body:has(#goal-board) .workspace > header {
 .g-mini {
   width: var(--rail-width);
   margin-right: 8px;
-  padding-block: 6px 0;
+  padding-block: 10px 0;
   flex: none;
   overflow-y: auto;
   scrollbar-width: none;
@@ -84,44 +84,15 @@ body:has(#goal-board) .workspace > header {
   justify-content: center;
   position: relative;
 }
-.g-mini .g-new {
+.g-mini .g-brand {
   align-self: center;
-  width: 36px;
   height: 36px;
   min-height: 36px;
-  margin-bottom: 18px;
-  border-radius: var(--r-ctl);
-  background: var(--accent-fill);
-  color: var(--on-accent);
-  box-shadow: var(--shadow-accent);
+  margin-bottom: 20px;
 }
-#goal-board .g-mini .g-new:hover {
-  background: var(--accent-fill);
-  filter: brightness(0.92);
-}
-.g-make:popover-open {
-  position: fixed;
-  inset: calc(var(--frame-inset) + 6px) auto auto calc(var(--rail-width) - 6px);
-  display: flex;
-  flex-direction: column;
-  width: 200px;
-  margin: 0;
-  padding: 6px;
-  border: 1px solid var(--edge);
-  border-radius: var(--r-box);
-  background: var(--raised);
-  box-shadow: var(--shadow-float);
-}
-.g-mini .g-make button {
-  justify-content: flex-start;
-  gap: 10px;
-  width: 100%;
-  height: 36px;
-  min-height: 36px;
-  padding: 0 10px;
-  border-radius: var(--r-ctl);
-  color: var(--label);
-  font-size: 14px;
+.g-symbol {
+  width: 26px;
+  height: 26px;
 }
 .g-mini nav,
 .g-end {

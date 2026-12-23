@@ -49,7 +49,7 @@ for (const phone of [false, true]) {
   let maxActions = 0
   const approved = new Set(
     run(
-      `[...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
+      `[brandSymbol(),...Object.keys(paths).map(icon),...names.map((_,i)=>portrait(i)),...files[4].versions.flatMap(v=>preview(files[4],v).match(/<svg[\\s\\S]*?<\\/svg>/g)),menu().match(/<svg[\\s\\S]*?<\\/svg>/)[0],...recipes.map(r=>illustration(r.art))]`,
     ),
   )
   const paths = run(
@@ -119,7 +119,8 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        ['home', 'feed', 'desk', 'search', 'settings'],
+        // The brand symbol goes home too, above the five destinations.
+        ['home', 'home', 'feed', 'desk', 'search', 'settings'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)

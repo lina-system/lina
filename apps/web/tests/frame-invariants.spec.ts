@@ -301,82 +301,25 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-for (const width of [768, 1440]) {
-  test(`the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone at ${width}px`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, "#/feed");
-    await page.getByTestId("create").focus();
-    await page.keyboard.press("Enter");
-    const last = page.getByTestId("create-todo"), box = (await last.boundingBox())!;
-    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.dataset.testid, [box.x + box.width - 4, box.y + box.height / 2])).toBe("create-todo");
-    await page.keyboard.press("ArrowDown");
-    await expect(last).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.locator(".quick-add-form input").first()).toBeFocused();
-    await expect(page.getByTestId("create-menu")).toHaveCount(0);
-  });
-}
-
-for (const [width, from, entry] of [
-  [1440, "#/feed?page=search", "todo"], [768, "#/talk/ag-3/me", "todo"], [768, "#/talk/ag-1/me", "message"],
-  [1440, "#/goals/G1", "todo"], [1440, "#/talk", "message"],
-  [768, "#/todos?detail=T3", "todo"], [768, "#/todos?chat=ag-1", "todo"], [768, "#/talk/gone", "message"],
-] as const) {
-  test(`the + menu at ${width}px on ${from} starts a ${entry} with the cursor in its field`, async ({ page }) => {
-    await page.setViewportSize({ width, height: 900 });
-    await gotoSynthetic(page, from, "", null);
-    await page.getByTestId("create").click();
-    await page.getByTestId(`create-${entry}`).click();
-    await expect(entry === "todo" ? page.locator(".quick-add-form input").first() : page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
-  });
-}
-
-test("a new message from a chat that its panel covers opens the chat with the cursor in its field", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 900 });
-  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
-  await page.getByTestId("talk-panel").click();
-  await page.getByTestId("toggle-goals").click();
-  await expect(page.getByTestId("goal-list")).toBeVisible();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "page");
-  await page.getByTestId("create").click();
-  await page.getByTestId("create-message").click();
-  await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
-});
-
-test("a covered message field that redraws during the step back does not lose the cursor", async ({ page }) => {
-  await page.setViewportSize({ width: 900, height: 900 });
-  await gotoSynthetic(page, "#/talk", "&chats=demo");
-  await page.getByTestId("goal-talk-0").getByRole("link").click();
-  await page.getByTestId("talk-panel").click();
-  await page.getByTestId("toggle-goals").click();
-  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "page");
-  // The browser steps back later than the press. Hold that step, redraw the covered field, then let it go.
-  await page.evaluate(() => {
-    const held = window as Window & { stepBack?: () => void }, go = history.go.bind(history);
-    const nav = (window as unknown as { navigation?: { traverseTo(key: string): unknown } }).navigation, traverse = nav?.traverseTo.bind(nav);
-    history.go = (by) => { held.stepBack = () => go(by); };
-    if (nav) nav.traverseTo = (key) => { held.stepBack = () => traverse!(key); };
-  });
-  await page.getByTestId("create").click();
-  await page.getByTestId("create-message").click();
-  await page.waitForFunction(() => !!(window as Window & { stepBack?: () => void }).stepBack);
-  const field = page.locator(".agent-talk-form textarea");
-  await field.evaluate((el: HTMLTextAreaElement) => { el.value = "초안"; el.dispatchEvent(new InputEvent("input", { bubbles: true })); });
-  await expect(field).toHaveValue("초안");
-  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-  await page.evaluate(() => (window as Window & { stepBack?: () => void }).stepBack!());
-  await expect(page.getByTestId("side-panel")).toHaveCount(0);
-  await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
-});
-
-test("Search opened by its shortcut closes the + menu", async ({ page }) => {
+test("the LINA symbol tops the rail in the version its scheme asks for and goes home", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await gotoSynthetic(page, "#/feed");
-  await page.getByTestId("create").click();
-  await expect(page.getByTestId("create-menu")).toBeVisible();
-  await page.keyboard.press("Control+k");
-  await expect(page.getByTestId("search-palette")).toBeVisible();
-  await expect(page.getByTestId("create-menu")).toHaveCount(0);
+  await page.emulateMedia({ colorScheme: "light" });
+  await gotoSynthetic(page, "#/desk");
+  const symbol = page.getByTestId("sidebar").getByRole("button").first();
+  await expect(symbol).toHaveAccessibleName("LINA 홈");
+  const picture = () => symbol.locator(".brand-symbol").evaluate(el => getComputedStyle(el).backgroundImage), light = await picture();
+  expect(light).toContain("url(");
+  await page.emulateMedia({ colorScheme: "dark" });
+  const night = await picture();
+  expect(night).not.toBe(light);
+  await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  expect(await picture()).toBe(light);
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.evaluate(() => { document.documentElement.dataset.theme = "dark"; });
+  expect(await picture()).toBe(night);
+  await symbol.click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("nav-home")).toHaveAttribute("aria-current", "page");
 });
 
 test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
