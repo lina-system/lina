@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { main as check } from './check.mjs';
 import { main as lookup, reviewedSource } from './lookup.mjs';
-import { HEADER, HOST, SHEET, fraction, sourceOf, workbook } from './workbook.test-helper.mjs';
+import { FORMULA, HEADER, HOST, SHEET, fraction, sourceOf, workbook } from './workbook.test-helper.mjs';
 
 const scripts = dirname(fileURLToPath(import.meta.url));
 const PLAN = workbook({ 가상선: SHEET });
@@ -77,6 +77,10 @@ const numbers = ({ out }) => out.trains?.map((train) => train.train_no);
 /** The sheet with one cell of the 08:10 train changed. */
 const withCell = (column, value) =>
   workbook({ 가상선: SHEET.map((row, r) => (r === 2 ? row.map((cell, c) => (c === column ? value : cell)) : row)) });
+
+/** The sheet with one column of the first table emptied below its heading. */
+const withoutColumn = (column) =>
+  workbook({ 가상선: SHEET.map((row, r) => (r > 1 ? row.map((cell, c) => (c === column ? undefined : cell)) : row)) });
 
 test('08:00 to 09:00 returns only the 08:10 train, with its source and period', async () => {
   const { code, out } = await run();
@@ -154,6 +158,11 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ['train_unknown', withCell(0, 'KTX')],
     ['days_unknown', withCell(5, '임시')],
     ['days_unknown', withCell(5, undefined)],
+    ['columns_changed', withoutColumn(2)],
+    ['columns_changed', withoutColumn(4)],
+    ['columns_changed', workbook({ 가상선: [HEADER.with(4, ''), ...SHEET.slice(2)] })],
+    ['columns_changed', workbook({ 가상선: [HEADER, SHEET[2].slice(0, 6).toSpliced(2, 0, undefined), SHEET[3]] })],
+    ['not_a_workbook', withCell(2, FORMULA)],
   ];
   for (const [reason, bytes] of cases) {
     const { code, out } = await run({}, { bytes });
@@ -222,7 +231,7 @@ test('nothing is sent without a confirmed permission or after it is revoked', as
 
 test('nothing is sent to a host the source does not declare, nor to one a redirect names', async () => {
   const { workbook: file } = sourceOf(PLAN);
-  for (const url of ['https://elsewhere.example/plan.xlsx', `http://${HOST}/plan.xlsx`, `https://${HOST}/plan.xlsx?from=1`]) {
+  for (const url of ['https://elsewhere.example/plan.xlsx', `http://${HOST}/plan.xlsx`, `https://${HOST}/plan.xlsx?from=1`, `https://:x@${HOST}/plan.xlsx`]) {
     const { out } = await run({}, { source: sourceOf(PLAN, { workbook: { ...file, url } }) });
     assert.deepEqual([out.result, out.code], ['unavailable', 'undeclared_destination'], url);
   }

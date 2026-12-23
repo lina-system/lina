@@ -58,7 +58,7 @@ function unavailable({ host, permission, workbook }) {
     return { code: 'workbook_unreviewed', reason: 'The source record holds no workbook with a digest, a reference date and both ends of its effective period.' };
   }
   const url = URL.parse(workbook.url);
-  if (url?.protocol !== 'https:' || url.host !== host || url.search || url.username) {
+  if (url?.protocol !== 'https:' || url.host !== host || url.search || url.username || url.password) {
     return { code: 'undeclared_destination', reason: `The workbook is not a plain https address on ${host}.` };
   }
   return undefined;
@@ -114,17 +114,20 @@ function tables(header, sheet) {
   const names = Array.from(header, station);
   const starts = names.flatMap((name, i) => (name === TRAIN ? [i] : []));
   return starts.map((start, i) => {
-    const end = starts[i + 1] ?? names.length;
+    const end = starts[i + 1] ?? Infinity;
     const at = (name) => {
       const found = names.flatMap((n, c) => (c >= start && c < end && n === name ? [c] : []));
       if (found.length > 1) throw new Unreadable('columns_changed', `${sheet}: ${name} heads two columns of one table`);
       return found[0];
     };
     if (at(DAYS) === undefined) throw new Unreadable('columns_changed', `${sheet}: a table has no ${DAYS} column`);
-    const stations = names.slice(start, end).filter((name) => name && ![TRAIN, TYPE, DAYS].includes(name));
-    return { start, at, stations };
+    const headings = names.slice(start, end);
+    const stations = headings.filter((name) => name && ![TRAIN, TYPE, DAYS].includes(name));
+    return { start, end, at, headings, stations };
   });
 }
+
+const isTime = (cell) => (typeof cell === 'number' ? cell > 0 && cell < 1 : clock(plain(cell)) !== undefined);
 
 function time(cell, where) {
   if (['', '-'].includes(plain(cell))) return undefined;
@@ -160,23 +163,29 @@ function search(sheets, { from, to, date, after, before }) {
   const [departure, arrival] = [station(from), station(to)];
   const seen = new Set();
   const trains = new Map();
-  let routed = false;
+  const routes = [];
   for (const { name: sheet, rows } of sheets) {
     let current = [];
     let headed = false;
     for (const row of rows) {
       if (Array.from(row, plain).includes(TRAIN)) {
         headed = true;
-        current = tables(row, sheet)
-          .map((table) => {
-            for (const stop of table.stations) seen.add(stop);
-            return { ...table, dep: table.at(departure), arr: table.at(arrival) };
-          })
-          .filter(({ dep, arr }) => dep !== undefined && arr !== undefined && dep < arr);
-        routed ||= current.length > 0;
+        current = tables(row, sheet).map((table) => {
+          for (const stop of table.stations) seen.add(stop);
+          const [dep, arr] = [table.at(departure), table.at(arrival)];
+          return { ...table, sheet, dep, arr, direct: dep !== undefined && arr !== undefined && dep < arr, timed: new Set() };
+        });
+        routes.push(...current.filter(({ direct }) => direct));
         continue;
       }
-      for (const { start, at, dep, arr } of current) {
+      for (const { start, end, at, headings, stations, dep, arr, direct, timed } of current) {
+        row.slice(start, end).forEach((cell, i) => {
+          if (!isTime(cell)) return;
+          // A heading was lost or the row has moved, so the times no longer stand under their stations.
+          if (!stations.includes(headings[i])) throw new Unreadable('columns_changed', `${sheet}: a time stands under no station`);
+          timed.add(start + i);
+        });
+        if (!direct) continue;
         const number = plain(row[start]);
         const where = `${sheet}, train ${number || '(no number)'}`;
         const leaves = time(row[dep], where);
@@ -203,9 +212,13 @@ function search(sheets, { from, to, date, after, before }) {
     }
     if (!headed) throw new Unreadable('columns_changed', `${sheet}: no ${TRAIN} column`);
   }
+  // One blank time is a train that skips the station. A column without any has lost its times.
+  for (const { sheet, dep, arr, timed } of routes) {
+    if (!timed.has(dep) || !timed.has(arr)) throw new Unreadable('columns_changed', `${sheet}: a station's column holds no time`);
+  }
   if (!seen.size) throw new Unreadable('columns_changed', 'no sheet names a station');
   const missing = [departure, arrival].filter((name) => !seen.has(name));
   if (missing.length) return { result: 'station_not_found', stations: missing };
   const found = [...trains.values()].sort((a, b) => a.depart.localeCompare(b.depart) || a.train_no - b.train_no);
-  return { result: found.length ? 'matched' : 'no_match', direct_route: routed, trains: found };
+  return { result: found.length ? 'matched' : 'no_match', direct_route: routes.length > 0, trains: found };
 }

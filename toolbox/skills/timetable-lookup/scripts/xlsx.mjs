@@ -66,7 +66,11 @@ function column(ref) {
 function value({ attrs, inner }, shared) {
   if (attrs.t === 'inlineStr') return textOf(inner);
   const raw = elements(inner, 'v')[0]?.inner;
-  if (raw === undefined || raw === '') return undefined;
+  if (raw === undefined || raw === '') {
+    // A stored empty text is blank. Any other formula without a value was never calculated, so the file cannot say.
+    if (attrs.t !== 'str' && elements(inner, 'f').length) throw new Error(`the formula in ${attrs.r} has no stored value`);
+    return undefined;
+  }
   if (attrs.t === 's') {
     if (shared[raw] === undefined) throw new Error('a cell names a text the file does not hold');
     return shared[raw];

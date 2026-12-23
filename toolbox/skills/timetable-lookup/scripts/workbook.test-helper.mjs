@@ -37,11 +37,15 @@ function zip(files) {
   return Buffer.concat([...bodies, listing, end]);
 }
 
-/** `sheets` maps a sheet's name to rows of strings (shared texts), numbers and undefined (no cell). */
+/** A cell whose formula has no stored value. */
+export const FORMULA = Symbol('formula');
+
+/** `sheets` maps a sheet's name to rows of strings (shared texts), numbers, FORMULA and undefined (no cell). */
 export function workbook(sheets) {
   const texts = [];
   const cell = (value, ref) => {
     if (value === undefined) return '';
+    if (value === FORMULA) return `<c r="${ref}"><f>A1</f></c>`;
     if (typeof value === 'number') return `<c r="${ref}" s="1"><v>${value}</v></c>`;
     if (!texts.includes(value)) texts.push(value);
     return `<c r="${ref}" t="s"><v>${texts.indexOf(value)}</v></c>`;
