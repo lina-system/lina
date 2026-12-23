@@ -112,7 +112,10 @@ This split is required, not built ([#1971](https://github.com/lina-system/lina/i
 | Capture step | Runs | Default |
 | --- | --- | --- |
 | Transcription, speaker labels, screen text | Locally, on the core or the collecting device | Follows the source's own rules |
-| Summaries, record extraction, owner photos, embeddings | Through the model gateway | Off until the retention terms of that step's route are checked |
+| Summaries, record extraction, owner photos, embeddings | Through the model gateway | Off |
+| Transcription, only while the local speech server is slow or down | An outside service that keeps nothing, with each call logged with its cost (D6, [#1972](https://github.com/lina-system/lina/issues/1972)) | Off |
+
+An outside step stays off, even once its route's retention terms are known, until the owner turns it on. This default is provisional.
 
 The default applies to capture steps only. It does not change the model calls of conversations or of memory built from other originals.
 
@@ -198,4 +201,6 @@ No other domain call to or from `capture` is allowed.
 
 ## Undecided
 
-The owner has not decided when the glasses may listen ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the decision.
+- **When the glasses may listen** ([#1970](https://github.com/lina-system/lina/issues/1970)). Code that depends on it waits for the owner's decision.
+- **Which outside steps may be on by default**, and under which retention terms ([#1971](https://github.com/lina-system/lina/issues/1971)). They are off until then.
+- **Whether text and links the owner imports on purpose expire after 30 days.** The table above expires them. Retention is one value per source, so a different answer changes that value.
