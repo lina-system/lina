@@ -127,7 +127,7 @@ needs no app and no account:
    head inbox 328f20173aab88f5869d3820b04a40a079868402
    head brain 4649008536ea8c40cc078b76f77f185fa5de99b2
    references: every other one has its commit or file
-   restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /home/you/lina-server
+   restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /srv/lina-server
    ```
 
    A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
