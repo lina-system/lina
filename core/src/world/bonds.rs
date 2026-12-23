@@ -20,6 +20,9 @@ pub const OWNER_PERSON_ID: &str = "owner";
 /// Maximum Unicode character length of each short plain phrase stored on `world.bonds`.
 pub const MAX_PHRASE_CHARS: usize = 160;
 
+/// Maximum Unicode character length of a slip sentence, as its column takes it.
+const MAX_SLIP_CHARS: usize = 400;
+
 /// Five qualitative affection steps. Never stored or exposed as a number or gauge.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -839,7 +842,9 @@ pub enum BondError {
     MissingSourceRevision,
     #[error("bond phrase must be a single plain line of at most {MAX_PHRASE_CHARS} characters")]
     InvalidPhrase,
-    #[error("slip sentence must appear verbatim in the agent persona")]
+    #[error(
+        "slip sentence must appear verbatim in the agent persona and fit within {MAX_SLIP_CHARS} characters"
+    )]
     InvalidSlipSentence,
     #[error(transparent)]
     Store(#[from] StoreError),
@@ -878,6 +883,11 @@ pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
             || (needle.ends_with(ENDS) && after.is_some_and(char::is_whitespace));
         starts && ends
     })
+}
+
+/// Whether `slip` can be kept as the persona's slip sentence: its own words, and no longer than its column takes (`0358`).
+pub(crate) fn takes_slip_sentence(persona: &str, slip: &str) -> bool {
+    slip.trim().chars().count() <= MAX_SLIP_CHARS && validate_slip_sentence(persona, slip)
 }
 
 /// The calling agent's persona while no display rule stands: neither its first reading nor a fixed rule (#89).
@@ -1198,7 +1208,7 @@ pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Resul
             .await
             .map_err(StoreError::from)?
             .map(|r| r.get(0));
-        if !validate_slip_sentence(persona.as_deref().unwrap_or(""), slip) {
+        if !takes_slip_sentence(persona.as_deref().unwrap_or(""), slip) {
             return Err(BondError::InvalidSlipSentence);
         }
     }

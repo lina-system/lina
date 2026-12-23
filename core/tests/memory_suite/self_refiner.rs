@@ -1540,3 +1540,29 @@ async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win()
         (first, asked)
     );
 }
+
+#[tokio::test]
+async fn a_slip_sentence_too_long_to_keep_costs_only_itself() {
+    let slowly = "slowly and quietly, ".repeat(22);
+    let long = format!("When hurt, {slowly}its replies lose their greetings.");
+    ok!(long.chars().count() > 400);
+    let personas = vec![Persona {
+        says: "When hurt",
+        reading: json!({"reveal": "low", "covers": [], "slip_sentence": long}),
+        stated: json!({}),
+    }];
+    let magpie = model(Vec::new(), personas);
+    let life = Life::on("self_refiner_long_slip", &["alpha"], magpie).await;
+    life.db
+        .lina_core(&["agent", "set", "alpha", "--persona", &long]);
+    life.switch("alpha", "on");
+    life.night().await;
+    life.night().await;
+    eq!(life.asked(PERSONA).len(), 1);
+    let kept: (Option<String>, Option<String>) = rows!(
+        life.owner,
+        "SELECT display_reveal, display_slip_sentence FROM world.agents WHERE agent_id = 'alpha'" => |r| (r.get(0), r.get(1))
+    )
+    .remove(0);
+    eq!(kept, (Some("low".to_owned()), None));
+}

@@ -93,7 +93,7 @@ fn rule(persona: &str, reading: Reading, stated: Stated) -> DisplayRule {
         covers,
         slip_sentence: reading
             .slip_sentence
-            .filter(|slip| bonds::validate_slip_sentence(persona, slip)),
+            .filter(|slip| bonds::takes_slip_sentence(persona, slip)),
         source: DisplayRuleSource::Persona,
     }
 }
@@ -180,22 +180,18 @@ impl Refiner for Persona<'_> {
         {
             return Ok(());
         }
-        match outcome {
+        let reason = match outcome {
             Outcome::Read(rule) => match bonds::set_display_rule(tx, &rule).await {
-                Ok(_) => Ok(()),
-                Err(BondError::Store(error)) => Err(error),
-                Err(error) => {
-                    eprintln!("lina-core: the self refiner kept no display rule: {error}");
-                    Ok(())
-                }
+                Ok(_) => return Ok(()),
+                Err(BondError::Store(error)) => return Err(error),
+                Err(error) => error.to_string(),
             },
-            Outcome::Passed(reason) => {
-                // The same persona is not asked about again; a changed one is.
-                let digest = refine::digest(READ, &input(&batch.persona));
-                refine::note(tx, Self::NAME, &digest, reason).await?;
-                refine::set_mark(tx, Self::NAME, SUBJECT, &digest).await
-            }
-        }
+            Outcome::Passed(reason) => reason.to_owned(),
+        };
+        // The same persona is not asked about again; a changed one is.
+        let digest = refine::digest(READ, &input(&batch.persona));
+        refine::note(tx, Self::NAME, &digest, &reason).await?;
+        refine::set_mark(tx, Self::NAME, SUBJECT, &digest).await
     }
 }
 
