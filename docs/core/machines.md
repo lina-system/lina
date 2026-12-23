@@ -77,7 +77,8 @@ The boundary is who starts the work and who owns its stop, retry and cleanup, no
 | 3 | Is short work the owner is doing now | The owner's computer |
 | 4 | Reads large inputs | A node, when the inputs are in the canonical store. When they exist only on the owner's computer, the [interim rule](storage.md#until-originals-move) applies. |
 | 5 | Is independent work that LINA owns end to end | A node of the matching kind, in a container or in the Mac isolation described [below](#fixed-host-disposable-work) |
-| 6 | Fits no owned card, or would miss its deadline | A rented GPU, only with the export, the spending and the teardown approved |
+
+When a step that goes to a node needs a GPU, and no owned card fits it or can finish it by its deadline, it may run on a rented GPU instead, only with the export, the spending and the teardown approved.
 
 A shortage of nodes never changes the role of an owner's computer.
 
