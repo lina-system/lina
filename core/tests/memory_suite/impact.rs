@@ -367,6 +367,9 @@ async fn forgetting_a_claim_captures_the_consumers_bound_by_its_description() {
             deliverable: "Remix".into(),
             kind: "demo".into(),
         };
+        let past = task(Uuid::new_v4());
+        depend(&s, past, described.clone()).await;
+        sc!(&s, "a", |tx| impact::undepend(tx, past, &described).await);
         let selector = depend(&s, task(work), described).await;
         let on_task = depend(&s, reminder(alert), Input::Task(work)).await;
         let id: Uuid = q1!(c, MAKE, page, "Remix", "demo");
@@ -389,6 +392,12 @@ async fn forgetting_a_claim_captures_the_consumers_bound_by_its_description() {
         }
         assert_eq!(cnt!(c, "memory.claims"), 0);
         assert_eq!(fenced(&s, "a", &both).await, both.into());
+        // The name goes with its page, also from the link that ended before.
+        let named: i64 = q1!(
+            c,
+            "SELECT count(*) FROM memory.dependencies WHERE selector->>'deliverable' = 'Remix'"
+        );
+        assert_eq!(named, if whole_page { 0 } else { 2 });
         assert_numbered(&c).await;
     }
 }

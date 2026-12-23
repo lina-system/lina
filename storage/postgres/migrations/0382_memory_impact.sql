@@ -38,6 +38,7 @@ CREATE UNIQUE INDEX dependencies_current ON memory.dependencies
     (agent_id, holder, consumer_kind, consumer_id, field, input_kind, input_id) WHERE ended_seq IS NULL AND input_id IS NOT NULL;
 CREATE UNIQUE INDEX dependencies_selector ON memory.dependencies
     (agent_id, holder, selector, consumer_kind, consumer_id, field) WHERE ended_seq IS NULL AND selector IS NOT NULL;
+CREATE INDEX dependencies_described ON memory.dependencies ((selector->'page_id')) WHERE selector IS NOT NULL;
 CREATE INDEX dependencies_input ON memory.dependencies (agent_id, holder, input_kind, input_id) WHERE ended_seq IS NULL;
 CREATE INDEX dependencies_consumer ON memory.dependencies (consumer_kind, consumer_id) WHERE ended_seq IS NULL;
 CREATE INDEX dependencies_claim ON memory.dependencies (input_id) WHERE input_kind = 'claim';
@@ -530,8 +531,35 @@ END $$;
 CREATE TRIGGER lock_milestone_scope BEFORE DELETE ON memory.milestones
     FOR EACH ROW EXECUTE FUNCTION memory.lock_milestone_scope();
 
+-- A description of a deleted page can never match again, and its words may be what a forget erases. End the links and
+-- keep no word of any description, also of links that ended before. Runs after the cascade above took its captures.
+CREATE FUNCTION memory.erase_descriptions() RETURNS trigger
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    s record;
+    at_seq bigint;
+BEGIN
+    FOR s IN
+        SELECT d.agent_id, d.holder, array_agg(d.dep_id) AS deps, bool_or(d.ended_seq IS NULL) AS live
+        FROM gone JOIN memory.dependencies d ON d.selector->'page_id' = to_jsonb(gone.page_id)
+        GROUP BY d.agent_id, d.holder ORDER BY d.agent_id COLLATE "C", d.holder COLLATE "C"
+    LOOP
+        PERFORM memory.lock_scope(s.agent_id, s.holder);
+        IF s.live THEN
+            at_seq := memory.next_seq(s.agent_id, s.holder);
+            INSERT INTO memory.graph_events (agent_id, holder, seq, changes) VALUES (s.agent_id, s.holder, at_seq, '[]');
+        END IF;
+        UPDATE memory.dependencies d SET selector = '{}', ended_seq = coalesce(d.ended_seq, at_seq)
+            WHERE d.dep_id = ANY (s.deps);
+    END LOOP;
+    RETURN NULL;
+END $$;
+CREATE TRIGGER erase_descriptions AFTER DELETE ON memory.pages
+    REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION memory.erase_descriptions();
+
 REVOKE ALL ON FUNCTION memory.may_use_scope(text, text), memory.lock_scope(text, text), memory.next_seq(text, text),
-    memory.capture(text, text, bigint, text, uuid), memory.end_claim_links(uuid, bigint), memory.lock_milestone_scope()
+    memory.capture(text, text, bigint, text, uuid), memory.end_claim_links(uuid, bigint), memory.lock_milestone_scope(),
+    memory.erase_descriptions()
     FROM PUBLIC, lina_app;
 REVOKE ALL ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
