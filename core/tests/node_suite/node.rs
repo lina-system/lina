@@ -2950,6 +2950,23 @@ async fn a_waiting_run_resumes_at_its_own_version_after_the_pin_moved() {
     };
     let first = start_at("pinned-stand-in 1.0.0").await;
     assert_eq!(ends_at_a_limit(&node, &first).await, StatusCode::NO_CONTENT);
+    // As if the first start had recorded no version: the run resumes at the pin and is not queued again without end.
+    h.shared(async |tx| {
+        let sql = "UPDATE goals.runs SET started_runtime=started_runtime - 'tool_version' WHERE run_id=$1";
+        assert_eq!(tx.execute(sql, &[&id.0]).await?, 1);
+        Ok(())
+    })
+    .await;
+    let unrecorded = start_at("pinned-stand-in 1.0.0").await;
+    assert_eq!(
+        unrecorded["run"],
+        json!(id.0),
+        "the run without a record resumes"
+    );
+    assert_eq!(
+        ends_at_a_limit(&node, &unrecorded).await,
+        StatusCode::NO_CONTENT
+    );
     // As if the run had started before the pin moved to the version of this build.
     h.shared(async |tx| {
         let sql = "UPDATE goals.runs SET started_runtime=started_runtime || jsonb_build_object('tool_version','pinned-stand-in 0.9.0') WHERE run_id=$1";

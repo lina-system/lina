@@ -304,7 +304,16 @@ pub(crate) async fn accept(
         super::run_unstarted(tx, RunId(start.run), super::Claim(start.claim), &why).await?;
         return Ok(None);
     }
-    if expected.is_some_and(|v| v != observation) {
+    // A first start whose version was not recorded cannot differ in it: releasing the run would only offer it again.
+    let differs = expected.is_some_and(|mut first| {
+        if first.get("tool_version").is_none()
+            && let Some(version) = observation.get("tool_version")
+        {
+            first["tool_version"] = version.clone();
+        }
+        first != observation
+    });
+    if differs {
         release(tx, start.run, start.claim, machine).await?;
         return Ok(None);
     }
