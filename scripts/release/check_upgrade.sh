@@ -9,7 +9,7 @@
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
 #     the running server are the previous release's, untouched, also when a run killed before it had stopped the server;
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
-#     second run of the command during the backup is refused;
+#     second run of the command during the backup is refused, and that the new release answers a message;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
 #     with what was said before the upgrade and without the later write;
 #   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
@@ -67,6 +67,13 @@ setting() {
 
 talk() {
     curl -sS --fail --retry 60 --retry-delay 1 --retry-connrefused --max-time 300 -H "X-Lina-Token: $(setting LINA_APP_TOKEN)" "$@" "$core/api/lina/agents/lina/talk"
+}
+
+# say <text> <which release>: LINA must answer it, which takes the engine too and not the core alone
+say() {
+    talk -N -H 'content-type: application/json' -H 'X-Lina-Client: terminal' \
+        -d "{\"parts\":[{\"type\":\"text\",\"text\":\"$1\"}]}" >"$tmp/said.out"
+    grep -q '^event: assistant.completed' "$tmp/said.out" || fail "$2 does not answer a message"
 }
 
 db() {
@@ -134,8 +141,7 @@ expect "a first install that was cut short is finished, upgraded and brought bac
 # --- the previous release, with data ---------------------------------------------------------------------------
 
 install_from "$previous" >"$tmp/previous.out" 2>&1 || fail "the previous release does not install"
-talk -N -H 'content-type: application/json' -H 'X-Lina-Client: terminal' \
-    -d "{\"parts\":[{\"type\":\"text\",\"text\":\"$said\"}]}" >"$tmp/said.out"
+say "$said" "the previous release"
 old_version=$("$root/lina-core" --version)
 old_migrations=$(migrations)
 old "the previous release"
@@ -203,13 +209,15 @@ backup=$(printed Backup "$tmp/upgrade.out")
 restore=$(printed "Restore it" "$tmp/upgrade.out")
 [[ ${backup##*/} =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && -s $backup/db.dump && $restore == "bash "* ]] || fail "the output names no dated backup or no restore command: '$backup', '$restore'"
 heard || fail "the upgraded server lost what was said"
-expect "$new_version runs, and the output names the backup $backup"
+say "Where is the spare key?" "the upgraded server"
+expect "$new_version answers, and the output names the backup $backup"
 
 # --- the way back ----------------------------------------------------------------------------------------------
 
 person set --name After
 [[ $(person show) == *After* ]] || fail "the write to the upgraded store is not there"
 go_back "$restore" "after the restore"
+say "Where is the spare key?" "the server after the restore"
 expect "the printed command brings $old_version back with its data"
 
 # --- an upgrade killed while it replaces the programs ----------------------------------------------------------
