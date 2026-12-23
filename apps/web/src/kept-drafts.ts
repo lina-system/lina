@@ -1,0 +1,104 @@
+import { newMessageId } from "../../client/src/api/client";
+import type { Store } from "../../client/src/data/store";
+import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
+import { goalDraftsBusy, keptGoalDrafts, restoreGoalDrafts, type KeptGoalDraft } from "./screens/goal-thread";
+import { chatsBusy, keptChats, restoreChats, type KeptChat } from "./screens/talk";
+import { viewTextUnsaved } from "./views/view";
+
+// One build writes what the next one reads: a change to what a kept draft holds takes a new format.
+const FORMAT = 1;
+export interface KeptDrafts { readonly format: number; readonly chats: readonly KeptChat[]; readonly goals: readonly KeptGoalDraft[]; }
+export type ReloadHeld = "busy" | "unsaved" | "failed";
+
+// IndexedDB, since attached pictures outgrow session storage. The key in session storage keeps each tab's drafts its own.
+// A key starts with the time it was made, so what a closed tab left behind can be told by its age.
+const DATABASE = "lina-app", DRAFTS = "drafts", TAB_KEY = "lina-app:kept-drafts", LEFT_BEHIND_MS = 7 * 24 * 60 * 60 * 1000;
+
+async function inDrafts<T>(run: (drafts: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  const opening = indexedDB.open(DATABASE, 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore(DRAFTS);
+  const database = await new Promise<IDBDatabase>((resolve, reject) => {
+    opening.onsuccess = () => resolve(opening.result);
+    opening.onerror = () => reject(opening.error);
+  });
+  try {
+    const change = database.transaction(DRAFTS, "readwrite"), request = run(change.objectStore(DRAFTS));
+    await new Promise<void>((resolve, reject) => {
+      change.oncomplete = () => resolve();
+      change.onabort = () => reject(change.error);
+    });
+    return request.result;
+  } finally { database.close(); }
+}
+
+// Text outside the conversations is kept nowhere. A field that opens with a saved value names that value in `data-saved`.
+const TEXT_FIELDS = "textarea, input:not([type=search], [type=checkbox], [type=radio], [type=color])";
+const unsavedText = () => viewTextUnsaved() || [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(TEXT_FIELDS)]
+  .some((field) => field.value !== (field.dataset.saved ?? "") && !field.closest(".talk-form, [data-search]"));
+
+function heldBy(store: Store): ReloadHeld | null {
+  if (chatsBusy(store) || goalDraftsBusy(store)) return "busy";
+  return unsavedText() ? "unsaved" : null;
+}
+
+/** Reloads the page with every unsent draft kept for the next start, or says why the page stayed as it is. */
+export async function reloadKeepingDrafts(store: Store): Promise<ReloadHeld | null> {
+  const key = `${Date.now()}:${newMessageId()}`;
+  let kept: string | null = null, held = heldBy(store);
+  try {
+    // The page stays in use while a save runs, so the drafts are saved again until a save holds them as they are.
+    while (held === null) {
+      const drafts = JSON.stringify({ format: FORMAT, chats: keptChats(store), goals: keptGoalDrafts(store) } satisfies KeptDrafts);
+      if (drafts !== kept) {
+        await inDrafts((all) => all.put(drafts, key));
+        kept = drafts;
+      } else if (!document.body.inert) {
+        // The next page may take seconds to come, and no save follows this one. Leaving the field ends an open Hangul
+        // composition, whose syllable reaches the draft only then.
+        document.body.inert = true;
+        if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        await new Promise((resolve) => setTimeout(resolve));
+      } else {
+        if (!writeStorage(TAB_KEY, key, storageOf("session"))) throw new Error("session storage refused the drafts' key");
+        window.location.reload();
+        return null;
+      }
+      held = heldBy(store);
+    }
+  } catch (error) {
+    console.error("the drafts were not kept, so the page was not reloaded", error);
+    held = "failed";
+  }
+  document.body.inert = false;
+  if (kept !== null) await inDrafts((all) => all.delete(key)).catch((error) => console.error("the unused drafts were not removed", error));
+  return held;
+}
+
+export async function readKeptDrafts(): Promise<KeptDrafts | null> {
+  const key = readStorage(TAB_KEY, storageOf("session"));
+  if (key === null) return null;
+  const found = await inDrafts<string | undefined>((all) => all.get(key));
+  const drafts: KeptDrafts | null = found === undefined ? null : JSON.parse(found);
+  return drafts?.format === FORMAT ? drafts : null;
+}
+
+export function restoreDrafts(store: Store, drafts: KeptDrafts): void {
+  restoreChats(store, drafts.chats);
+  restoreGoalDrafts(store, drafts.goals);
+}
+
+/** Once the first draw stands: removes the drafts it restored, and any that a closed tab or a failed start left behind. */
+export async function dropRestoredDrafts(restored: boolean): Promise<void> {
+  const key = restored ? readStorage(TAB_KEY, storageOf("session")) : null;
+  if (restored) writeStorage(TAB_KEY, null, storageOf("session"));
+  await inDrafts((all) => {
+    if (key !== null) all.delete(key);
+    return all.delete(IDBKeyRange.upperBound(String(Date.now() - LEFT_BEHIND_MS)));
+  });
+}
+
+/** For a device that is forgotten: no tab's kept drafts stay on it. */
+export async function clearKeptDrafts(): Promise<void> {
+  writeStorage(TAB_KEY, null, storageOf("session"));
+  await inDrafts((all) => all.clear());
+}

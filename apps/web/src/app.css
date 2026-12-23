@@ -209,6 +209,8 @@ button:disabled { cursor: default; }
 .text-button.is-plain:not(:disabled) { color: var(--accent); font-weight: var(--w-regular); }
 .toast-slot { position: fixed; left: 0; right: 0; bottom: calc(24px + var(--safe-bottom)); z-index: 20; display: flex; justify-content: center; pointer-events: none; }
 .stack ~ .toast-slot { bottom: calc(var(--phone-end) + 12px); }
+:has(.talk-controls) > .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
+.stack:has(.talk-controls) ~ .toast-slot:has(.update-offer) { bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }
 .toast { display: flex; align-items: center; gap: 14px; padding: 10px 16px; border-radius: var(--r-box); background: var(--toast-bg); color: var(--on-toast); box-shadow: var(--shadow-float); pointer-events: auto; animation: pop var(--motion-enter); }
 .toast-undo { color: var(--toast-action); font-weight: var(--w-strong); }
 .note, .bell { position: relative; }

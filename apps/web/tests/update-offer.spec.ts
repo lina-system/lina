@@ -1,0 +1,206 @@
+import { expect, test, type Page } from "@playwright/test";
+import { APP, serveCore } from "./helpers";
+
+test.use({ serviceWorkers: "block" });
+
+const PICTURE = "web/public/icons/icon-512.png";
+const GOALS = [["#/threads/ag-1/G1", "첫째 목표에 쓰던 글"], ["#/threads/ag-2/G2", "둘째 목표에 쓰던 글"]] as const;
+const CHAT = "대화에 쓰던 글";
+const field = (page: Page) => page.getByRole("textbox", { name: "메시지" });
+const pictures = (page: Page) => page.locator(".agent-talk-form img");
+const running = (page: Page) => page.locator('script[type="module"][src]').getAttribute("src");
+const go = (page: Page, hash: string) => page.evaluate((next) => { location.hash = next; }, hash);
+
+async function serveBuilds(page: Page) {
+  let deployed = false, held: Promise<void> | null = null;
+  const html = await (await page.request.get("/app/")).text();
+  await page.route((url) => url.pathname === "/app/", async (route) => {
+    if (route.request().isNavigationRequest()) await held;
+    await route.fulfill({ contentType: "text/html; charset=utf-8", body: deployed ? html.replace(/(assets\/index-[^"]+\.js)"/, '$1?build=next"') : html });
+  });
+  return {
+    deploy: () => { deployed = true; },
+    holdPage: () => { let open = () => {}; held = new Promise((resolve) => { open = resolve; }); return open; },
+  };
+}
+
+/** Holds every opening of the drafts' database until `letGo`, as a slow disk would. */
+async function holdDrafts(page: Page) {
+  await page.evaluate(() => {
+    const open = IDBFactory.prototype.open;
+    const gate = new Promise<void>((resolve) => { Object.assign(window, { letGo: resolve }); });
+    IDBFactory.prototype.open = function (...args) {
+      const real = open.apply(this, args), slow = { result: null as unknown, onsuccess: () => {}, onupgradeneeded: () => {} };
+      real.onupgradeneeded = () => { slow.result = real.result; slow.onupgradeneeded(); };
+      real.onsuccess = () => void gate.then(() => { slow.result = real.result; slow.onsuccess(); });
+      return slow as unknown as IDBOpenDBRequest;
+    };
+  });
+  return () => page.evaluate(() => (window as unknown as { letGo(): void }).letGo());
+}
+
+/** The keys of the kept drafts, after writing `add`. */
+const keptKeys = (page: Page, add: Readonly<Record<string, string>> = {}) => page.evaluate((records) => new Promise<string[]>((resolve, reject) => {
+  const opening = indexedDB.open("lina-app", 1);
+  opening.onupgradeneeded = () => opening.result.createObjectStore("drafts");
+  opening.onerror = () => reject(opening.error);
+  opening.onsuccess = () => {
+    const drafts = opening.result.transaction("drafts", "readwrite").objectStore("drafts");
+    for (const [key, record] of Object.entries(records)) drafts.put(record, key);
+    const keys = drafts.getAllKeys();
+    keys.onsuccess = () => { opening.result.close(); resolve(keys.result.map(String)); };
+  };
+}), add);
+
+async function writeChat(page: Page) {
+  await expect(page.getByTestId("agent-talk")).toBeVisible();
+  await field(page).fill(CHAT);
+  await page.locator('input[type="file"]').first().setInputFiles(PICTURE);
+  await expect(pictures(page)).toHaveCount(1);
+}
+
+async function offerNewBuild(page: Page, deploy: () => void) {
+  deploy();
+  await page.evaluate(() => { document.dispatchEvent(new Event("visibilitychange")); });
+  await expect(page.getByTestId("update-offer")).toBeVisible();
+}
+const press = (page: Page) => page.getByTestId("update-offer").getByRole("button", { name: "새로고침" }).click();
+
+test("an open tab offers a new build and keeps every unsent draft through the reload", async ({ page }) => {
+  // Plain http on a private network has no randomUUID.
+  await page.addInitScript(() => { Object.defineProperty(crypto, "randomUUID", { value: undefined }); });
+  const { deploy } = await serveBuilds(page);
+  await page.goto(`${APP}${GOALS[0][0]}`);
+  for (const [hash, text] of GOALS) {
+    await go(page, hash);
+    await expect(field(page)).toHaveValue("");
+    await field(page).fill(text);
+  }
+  await page.locator('input[type="file"]').first().setInputFiles(PICTURE);
+  await expect(pictures(page)).toHaveCount(1);
+  await go(page, "#/talk/ag-1");
+  await writeChat(page);
+  const before = await running(page);
+  await offerNewBuild(page, deploy);
+  const offer = page.getByTestId("update-offer");
+  await expect.poll(async () => { const [box, form] = [await offer.boundingBox(), await page.locator(".agent-talk-form").boundingBox()]; return box!.y + box!.height <= form!.y; }).toBe(true);
+  expect(await running(page)).toBe(before);
+  await expect(field(page)).toHaveValue(CHAT);
+
+  await Promise.all([page.waitForEvent("load"), press(page)]);
+  await expect(field(page)).toHaveValue(CHAT);
+  expect(await running(page)).toBe(`${before}?build=next`);
+  await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+  await expect(pictures(page)).toHaveCount(1);
+  await expect(offer).toHaveCount(0);
+  await expect.poll(() => keptKeys(page)).toEqual([]);
+  const sent = page.getByTestId("talk-mine").filter({ hasText: /쓰던 글/ });
+  await expect(sent).toHaveCount(0);
+  for (const [index, [hash, text]] of GOALS.entries()) {
+    await go(page, hash);
+    await expect(field(page)).toHaveValue(text);
+    await expect(pictures(page)).toHaveCount(index);
+    await expect(sent).toHaveCount(0);
+  }
+});
+
+test("text typed after the press is kept, an open Hangul syllable too, and the page takes none once it is leaving", async ({ page }) => {
+  const { deploy, holdPage } = await serveBuilds(page);
+  await page.goto(`${APP}#/talk/ag-1`);
+  await writeChat(page);
+  await offerNewBuild(page, deploy);
+  const letGo = await holdDrafts(page), openPage = holdPage();
+  await press(page);
+  await field(page).press("End");
+  await page.keyboard.type(" 더");
+  await (await page.context().newCDPSession(page)).send("Input.imeSetComposition", { text: "요", selectionStart: 1, selectionEnd: 1 });
+  await expect(field(page)).toHaveValue(`${CHAT} 더요`);
+  // Nothing can be read from a page that is being left, so it writes down its own last words.
+  await field(page).evaluate((area: HTMLTextAreaElement) => { window.addEventListener("pagehide", () => sessionStorage.setItem("last-words", area.value)); });
+  const leaving = page.waitForRequest((request) => request.isNavigationRequest()), loaded = page.waitForEvent("load");
+  await letGo();
+  await leaving;
+  await page.keyboard.type(" 끝");
+  openPage();
+  await loaded;
+  expect(await page.evaluate(() => sessionStorage.getItem("last-words"))).toBe(`${CHAT} 더요`);
+  await expect(field(page)).toHaveValue(`${CHAT} 더요`);
+  await expect(pictures(page)).toHaveCount(1);
+});
+
+test("a message sent after the press does not come back as a draft", async ({ page }) => {
+  const { deploy } = await serveBuilds(page);
+  await page.goto(`${APP}#/talk/ag-1`);
+  await writeChat(page);
+  await offerNewBuild(page, deploy);
+  const letGo = await holdDrafts(page);
+  await press(page);
+  await field(page).press("Enter");
+  const sent = page.getByTestId("talk-mine").filter({ hasText: CHAT });
+  await expect(sent).toHaveCount(1);
+  await expect(sent).not.toHaveAttribute("data-state", "sending");
+  const loaded = page.waitForEvent("load");
+  await letGo();
+  await loaded;
+  await expect(field(page)).toHaveValue("");
+  await expect(pictures(page)).toHaveCount(0);
+});
+
+test("unsaved text outside a conversation holds the reload", async ({ page }) => {
+  const { deploy } = await serveBuilds(page);
+  await page.goto(`${APP}#/todos`);
+  const task = page.getByTestId("todo-quick-add").getByRole("textbox", { name: "할 일", exact: true });
+  await task.fill("적던 할 일");
+  const before = await running(page);
+  await offerNewBuild(page, deploy);
+  await press(page);
+  await expect(page.getByTestId("toast")).toHaveText("저장하지 않은 글 있음");
+  await expect(task).toHaveValue("적던 할 일");
+  expect(await running(page)).toBe(before);
+  await task.fill("");
+  // The offer is still there once the notice has gone.
+  await Promise.all([page.waitForEvent("load"), press(page)]);
+  expect(await running(page)).toBe(`${before}?build=next`);
+});
+
+for (const [what, refuse] of [
+  ["database", () => { IDBFactory.prototype.open = () => { throw new DOMException("refused", "SecurityError"); }; }],
+  ["session storage", () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); }; }],
+] as const) {
+  test(`drafts the ${what} refuses stop the reload`, async ({ page }) => {
+    const { deploy } = await serveBuilds(page);
+    await page.goto(`${APP}#/talk/ag-1`);
+    await writeChat(page);
+    const before = await running(page);
+    await page.evaluate(refuse);
+    await offerNewBuild(page, deploy);
+    await press(page);
+    await expect(page.getByTestId("toast")).toHaveText("쓰던 글을 보관하지 못함");
+    await expect(field(page)).toHaveValue(CHAT);
+    await field(page).fill("이어 쓴 글");
+    expect(await running(page)).toBe(before);
+    if (what === "session storage") expect(await keptKeys(page)).toEqual([]);
+  });
+}
+
+test("drafts the first draw cannot show stay kept, and only old ones left behind are removed", async ({ page }) => {
+  await page.goto(`${APP}#/talk/ag-1`);
+  await expect(field(page)).toBeVisible();
+  const recent = `${Date.now()}:recent`;
+  await keptKeys(page, { "1000000000000:left-behind": "{}", [recent]: JSON.stringify({ format: 1, chats: [{ agent: "ag-1", unsent: [], goalSends: [] }], goals: [] }) });
+  await page.evaluate((key) => sessionStorage.setItem("lina-app:kept-drafts", key), recent);
+  await page.reload();
+  await expect(field(page)).toHaveValue("");
+  await expect.poll(() => keptKeys(page)).toEqual([recent]);
+});
+
+test("forgetting the device removes every tab's kept drafts", async ({ page }) => {
+  await serveCore(page);
+  await page.goto("/app/#/settings/devices");
+  const forget = page.getByTestId("forget-device");
+  await expect(forget).toBeVisible();
+  expect(await keptKeys(page, { [`${Date.now()}:other-tab`]: "{}" })).toHaveLength(1);
+  await forget.click();
+  await expect(page.getByTestId("token-entry")).toBeVisible();
+  await expect.poll(() => keptKeys(page)).toEqual([]);
+});

@@ -221,16 +221,13 @@ export function TalkControls({ jumpSlot, children }: { jumpSlot: RefObject<HTMLD
     const el = controls.current, chat = el?.closest<HTMLElement>(".agent-talk"), turns = turnsOf();
     if (!el || !chat || !turns) return;
     // The scrollport must clear the whole stack, including the jump while reading up.
-    chat.closest<HTMLElement>(".stack")?.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
+    document.documentElement.style.setProperty("--chat-controls-height", `${el.offsetHeight}px`);
     chat.style.setProperty("--chat-sb", `${(turns.offsetWidth - turns.clientWidth) / 2}px`);
     const pad = getComputedStyle(turns), thread = turns.clientWidth - parseFloat(pad.paddingLeft) - parseFloat(pad.paddingRight);
     const room = [el.clientWidth <= ROOM.narrow ? "narrow" : "", el.clientWidth >= ROOM.beside ? "beside" : "", thread >= ROOM.gutter ? "gutter" : ""].filter(Boolean).join(" ");
     if (chat.dataset.room !== room) chat.dataset.room = room;
   }, []);
-  useLayoutEffect(() => {
-    const stack = controls.current?.closest<HTMLElement>(".stack");
-    return () => { stack?.style.removeProperty("--chat-controls-height"); };
-  }, []);
+  useLayoutEffect(() => () => { document.documentElement.style.removeProperty("--chat-controls-height"); }, []);
   return <div class="talk-controls" ref={controls}><div class="talk-jump-bar" ref={jumpSlot} />{children}</div>;
 }
 
@@ -874,6 +871,38 @@ export function prepareTalkDraft(store: Store, agent: string, text: string) {
   box.draft = box.draft === EMPTY_DRAFT && !priorTarget ? { ...EMPTY_DRAFT, text } : { ...EMPTY_DRAFT, text, prior: box.draft, priorTarget };
   if (priorTarget) setTalkTarget(store, agent, null);
   box.window?.redraw();
+}
+
+export interface KeptChat { readonly agent: string; readonly draft: Draft; readonly target: TalkTarget | null; readonly refusal: Refusal | null; readonly unsent: readonly Sent[]; readonly goalSends: readonly GoalSend[]; }
+const openChats = (store: Store) => [...(outboxes.get(store.source) ?? [])];
+const readingSource = (target: TalkTarget | null | undefined) => target?.source?.kind === "reading" && !target.source.read;
+const draftReads = (draft: Draft): boolean => draft.prior !== null && (readingSource(draft.priorTarget) || draftReads(draft.prior));
+export const chatsBusy = (store: Store) => openChats(store).some(([agent, box]) => box.readingPictures > 0 || readingSource(talkTarget(store, agent)) || draftReads(box.draft) ||
+  box.turns.some((t) => t.state === "sending") || box.goalSends.some((s) => s.state === "sending"));
+// A target set aside with its draft still holds the reading it began with, a promise no storage takes, beside its result.
+const settledTarget = (target: TalkTarget): TalkTarget => target.source?.kind === "reading" ? { ...target, source: target.source.read } : target;
+const settledDraft = (draft: Draft): Draft => draft.prior ? { ...draft, prior: settledDraft(draft.prior), priorTarget: draft.priorTarget && settledTarget(draft.priorTarget) } : draft;
+
+/** Every chat's unsent draft and messages; whole only while `chatsBusy` is false. */
+export function keptChats(store: Store): KeptChat[] {
+  const kept = openChats(store).map(([agent, box]): KeptChat => {
+    const target = talkTarget(store, agent);
+    return {
+      agent, draft: settledDraft(box.draft), target: target && settledTarget(target), refusal: box.refusal,
+      unsent: box.turns.filter((t) => t.state === "unsent"), goalSends: box.goalSends.filter((s) => s.state === "unsent"),
+    };
+  });
+  return kept.filter((chat) => chat.draft !== EMPTY_DRAFT || chat.target || chat.refusal || chat.unsent.length > 0 || chat.goalSends.length > 0);
+}
+
+export function restoreChats(store: Store, kept: readonly KeptChat[]): void {
+  for (const { agent, draft, target, refusal, unsent, goalSends } of kept) {
+    const box = outbox(store.source, agent);
+    box.draft = draft; box.refusal = refusal;
+    box.turns.push(...unsent.map((turn) => ({ ...turn, key: `t${++sentKeys}` })));
+    box.goalSends.push(...goalSends);
+    if (target) setTalkTarget(store, agent, target);
+  }
 }
 
 export function TalkHead({ agent }: { agent: string }) {
