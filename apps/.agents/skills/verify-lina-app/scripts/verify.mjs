@@ -1133,7 +1133,7 @@ const drivers = {
       await pause.waitFor();
       await side().getByTestId("side-back").click();
       await side().getByRole("button", { name: /아침 요약.*사용 중/ }).waitFor();
-      await side().getByRole("button", { name: /Stock below 10/ }).click();
+      await side().getByRole("button", { name: /^Inventory/ }).click();
       await fires.nth(1).getByText(/사전 확인으로 건너뜀/).waitFor();
       const history = await fires.allTextContents();
       check(history[0].includes("Inventory unavailable") && history[2].includes("변경 없음"), "monitor history out of order");
