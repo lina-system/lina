@@ -3,8 +3,6 @@ const goalSidebar = (() => {
   paths.home = 'M3 10.5 12 3l9 7.5V20q0 1-1 1h-5v-7H9v7H4q-1 0-1-1z'
   paths.dock = 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2ZM9 3v18'
   paths.funnel = 'M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z'
-  paths.people =
-    'M2 20v-2a6 6 0 0 1 12 0v2M11.5 7a3.5 3.5 0 1 1-7 0 3.5 3.5 0 0 1 7 0M15 4a3 3 0 0 1 0 6M16 13a6 6 0 0 1 6 6v1'
   let prefs = {}
   try {
     prefs = JSON.parse(localStorage.getItem(storeKey)) || {}
@@ -37,7 +35,7 @@ const goalSidebar = (() => {
     control(cmd, icon(i), label, 'g-icon', pressed === undefined ? '' : `aria-pressed="${pressed}"`)
   // The face row above the list narrows it to one agent, the same on desktop and phone. The rail holds destinations only.
   const people = () =>
-    `<div class="goal-people">${control('reset', icon('people'), '전체 에이전트', 'g-all', `aria-pressed="${owner === null}"`)}${names
+    `<div class="goal-people">${control('reset', icon('more'), '전체 에이전트', 'g-all', `aria-pressed="${owner === null}"`)}${names
       .map((n, a) =>
         control('owner:' + a, portrait(a), owner === a ? n + ' 필터 해제' : n + ' 목표만 보기', 'g-profile', `aria-pressed="${owner === a}"`),
       )
@@ -49,7 +47,10 @@ const goalSidebar = (() => {
   const mini = () => {
     const navButton = (k) =>
       btn('go:' + k, icon(k), page === k || (k === 'home' && atHome()) ? 'active' : '', labels[k])
-    return `<div class="g-mini"><nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
+    const entry = (what, i, text) =>
+      control('make:' + what, `${icon(i)}<span>${text}</span>`, '', '', 'role="menuitem" popovertarget="g-make" popovertargetaction="hide"')
+    const make = `<button type="button" class="g-new" popovertarget="g-make" aria-haspopup="menu" aria-label="새로 만들기" title="새로 만들기">${icon('plus')}</button><div id="g-make" class="g-make" role="menu" aria-label="새로 만들기" popover>${entry('message', 'chat', '새 메시지')}${entry('todo', 'todo', '새 할 일')}</div>`
+    return `<div class="g-mini">${make}<nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)
   const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }
@@ -192,6 +193,7 @@ const goalSidebar = (() => {
       layer.querySelector('[data-g="width"]').focus({ preventScroll: true })
       return
     }
+    if (k === 'make') return go(v === 'todo' ? 'todo' : 'talk/' + agent)
     if (k === 'dismiss') return dismiss()
     if (k === 'fold') {
       if (owner === i) soloFold = !soloFold
@@ -262,7 +264,7 @@ const goalSidebar = (() => {
     if (e.target.closest('.g-item button')) e.preventDefault()
   })
   document.addEventListener('keydown', (e) => {
-    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || e.isComposing) return
+    if (m4 || (!mobile.matches && !open) || $('#share').open || $('#profile-menu').open || $('#g-make:popover-open') || e.isComposing) return
     if (e.key === 'Enter') suppress = null
     if (e.key === 'Escape') {
       e.preventDefault()

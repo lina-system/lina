@@ -34,7 +34,7 @@ test.describe("the chat list", () => {
     await page.goto(`${LIST}#/talk`);
     await expect(page.locator(".goal-agent-name")).toHaveText(["Pesk", "Quenna", "Mirel"]);
     expect(await page.locator(".destinations button").evaluateAll(buttons => buttons.map(b => b.getAttribute("data-testid")))).toEqual(["nav-home", "nav-feed", "nav-desk", ...(phoneViewport(page) ? [] : ["chat-search", "nav-preferences"]), "nav-settings"]);
-    await expect(byId(page, "home-count")).toHaveText(/^\d+$/);
+    await expect(page.getByTestId("home-todos").locator("small")).toHaveText(/^\d+$/);
     await expect(byId(page, "nav-feed").locator("small")).toHaveCount(0);
     for (const [i, name] of [[0, "Pesk"], [2, "Quenna"], [1, "Mirel"]] as const) expect(await navLink(page, i).getAttribute("aria-label")).toBe(`${name} 대화`);
   });
@@ -502,12 +502,12 @@ test.describe("talk tab and sidebar rows", () => {
     if (phoneViewport(page)) await expect(chat(page)).toBeHidden(); else await expectVisible(chat(page));
   });
 
-  test("on a wide window the agent's waiting dot stays inside the goal list", async ({ page }) => {
+  test("on a wide window the agent's one state dot stays inside the goal list", async ({ page }) => {
     test.skip(phoneViewport(page), "wide sidebar only");
     await page.goto(`${APP}#/talk`);
     const row = page.getByTestId("goal-talk-1");
     await expectCounts([[row.getByTestId("talk-preview"), 0], [row.getByTestId("talk-running"), 1], [row.getByTestId("talk-stopped"), 0]]);
-    const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-wait").boundingBox()]);
+    const [sidebar, dot] = await Promise.all([page.getByTestId("goal-list").boundingBox(), row.getByTestId("talk-running").boundingBox()]);
     expect(dot!.x >= sidebar!.x && dot!.x + dot!.width <= sidebar!.x + sidebar!.width).toBe(true);
     expect(await navLink(page, 1).getAttribute("aria-label")).not.toMatch(/진행 중|중단됨/);
   });
@@ -515,7 +515,7 @@ test.describe("talk tab and sidebar rows", () => {
   test("an agent row with no last line draws no preview (lina-app#219)", async ({ page }) => {
     await page.goto(`${APP}#/talk`);
     await expect(agentRow(page, 0).getByTestId("talk-preview")).toHaveText("변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.");
-    await expectCounts([[agentRow(page, 1).getByTestId("talk-preview"), 0], [agentRow(page, 1).getByTestId("talk-stopped"), 0], [agentRow(page, 1).getByTestId("talk-wait"), 1], [page.getByTestId("agent-card"), 0]]);
+    await expectCounts([[agentRow(page, 1).getByTestId("talk-preview"), 0], [agentRow(page, 1).getByTestId("talk-stopped"), 0], [agentRow(page, 1).getByTestId("talk-running"), 1], [agentRow(page, 1).getByTestId("talk-wait"), 0], [page.getByTestId("agent-card"), 0]]);
   });
 
   test("the current sidebar row's words reach 4.5:1 as drawn in dark at 1280 (lina-app#232)", async ({ page }, info) => {
