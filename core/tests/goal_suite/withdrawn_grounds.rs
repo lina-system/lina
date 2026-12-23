@@ -482,12 +482,28 @@ async fn a_compiled_text_leaves_receipts_of_the_lines_it_is_written_from() {
         Ok(())
     })
     .await;
-    let opened = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    let opened = session_calls((&db, &s), (goal, conversation), "open", args.clone()).await;
     assert!(!opened["text"].as_str().unwrap().contains("[line:"));
     assert_eq!(
         received(&o, conversation).await,
         lines,
         "a compiled text left no receipt of the lines it is written from"
+    );
+
+    // The text of a page with a file is the file's own, so it says nothing of the lines that are not shown.
+    let file = "UPDATE memory.pages SET path = 'people/vendor.md' WHERE slug = substr($1, 6)";
+    assert_eq!(o.execute(file, &[&page]).await.unwrap(), 1);
+    let opened = session_calls((&db, &s), (goal, conversation), "open", args).await;
+    assert!(
+        opened["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("The vendor sells")
+    );
+    assert_eq!(
+        received(&o, conversation).await,
+        Vec::<i64>::new(),
+        "the text of a file left a receipt of a line that was not shown"
     );
 }
 

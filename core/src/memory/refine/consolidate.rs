@@ -137,13 +137,17 @@ impl Refiner for Consolidate {
     }
 }
 
-/// The lines a page's compiled truth is written from, as they are now. The store keeps no list of the lines one text was
-/// written from; it clears the text when one of them is replaced, ends or goes.
+/// The lines a page's compiled truth is written from, as they are now: none for a page with a file, whose text is the
+/// file's own. The store keeps no list of the lines one text was written from; it clears the text when one of them is
+/// replaced, ends or goes.
 pub(crate) async fn compiled_from(
     tx: &Transaction<'_>,
     slug: &str,
 ) -> Result<Vec<i64>, StoreError> {
-    let sql = format!("SELECT l.line_id FROM memory.lines AS l WHERE l.page_slug = $1 AND {SHOWN}");
+    let sql = format!(
+        "SELECT l.line_id FROM memory.pages AS p JOIN memory.lines AS l ON l.page_slug = p.slug
+         WHERE p.slug = $1 AND p.path IS NULL AND {SHOWN}"
+    );
     let rows = tx.query(&sql, &[&slug]).await?;
     Ok(rows.iter().map(|row| row.get(0)).collect())
 }

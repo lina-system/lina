@@ -1,4 +1,4 @@
-//! Forgetting what an open goal had read is noted on the goal (lina#2560): for each reader, in the transaction of the
+//! Forgetting what a goal had read is noted on the goal unless it is done (lina#2560): for each reader, in the transaction of the
 //! request, whichever kind of item it names, and when a channel room is left out. A line that goes or changes in any
 //! other way leaves no note, and neither does one that another source keeps.
 
