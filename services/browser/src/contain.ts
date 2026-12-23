@@ -1,7 +1,9 @@
 // Whether a page still shows a vault value it was given, and where a page shows something a screenshot must not. A
-// page is read the way the browser holds it, not the way page script sees it: through the DevTools protocol, which
-// pierces every shadow root (closed ones included) and every frame, so no part of the page is left out of the scan.
-// Anything that cannot be read counts as showing.
+// page is read the way the browser holds it: through the DevTools protocol, which pierces every shadow root (closed
+// ones included) and every frame, so no part of the page is left out of the scan. Computed styles are read in a world
+// of the host's own, where page script has replaced nothing. What a field holds and is called is read in the page's
+// world, so a script that replaces what a field answers there is believed. Anything that cannot be read counts as
+// showing.
 import type { BrowserContext, CDPSession, Frame, Page } from "playwright-core";
 import { Deadline } from "./deadline.ts";
 import { type Field, isSensitive, readField } from "./fields.ts";
@@ -46,15 +48,18 @@ const READING_MS = 10_000;
 const FRAMES_MS = 5_000;
 const AREAS_MS = 2_000;
 
-/** Every node of a document tree, without the documents of its frames when `frames` is false. A field's own
- * user-agent shadow root only renders its value, which is read from the field itself; that of an SVG `use` holds the
- * copy it draws. */
+/** The nodes right inside a node, without the document of a frame when `frames` is false. A field's own user-agent
+ * shadow root only renders its value, which is read from the field itself; that of an SVG `use` holds the copy it
+ * draws. */
+function inside(node: DomNode, frames: boolean): DomNode[] {
+  const shadowRoots = (node.shadowRoots ?? []).filter((root) => root.shadowRootType !== "user-agent" || node.nodeName === "use");
+  return [...(node.children ?? []), ...shadowRoots, ...(frames && node.contentDocument ? [node.contentDocument] : []), ...(node.templateContent ? [node.templateContent] : [])];
+}
+
+/** Every node of a document tree, each before those inside it. */
 function* walk(node: DomNode, frames = true): Generator<DomNode> {
   yield node;
-  const shadowRoots = (node.shadowRoots ?? []).filter((root) => root.shadowRootType !== "user-agent" || node.nodeName === "use");
-  for (const child of [...(node.children ?? []), ...shadowRoots, ...(frames && node.contentDocument ? [node.contentDocument] : []), ...(node.templateContent ? [node.templateContent] : [])]) {
-    yield* walk(child, frames);
-  }
+  for (const child of inside(node, frames)) yield* walk(child, frames);
 }
 
 /** Sends calls to a session until a deadline. */
@@ -99,9 +104,15 @@ async function sessionsOf(page: Page, deadline: Deadline): Promise<{ sessions: C
   return { sessions, unread };
 }
 
-async function callOn(session: Ask, backendNodeId: number, functionDeclaration: string): Promise<unknown> {
-  const { object } = await session.send("DOM.resolveNode", { backendNodeId });
-  const { result, exceptionDetails } = await session.send("Runtime.callFunctionOn", { objectId: object.objectId!, functionDeclaration, returnByValue: true });
+/** Calls the function on a node, in the page's world unless another is given. */
+async function callOn(session: Ask, backendNodeId: number, functionDeclaration: string, executionContextId?: number, args: unknown[] = []): Promise<unknown> {
+  const { object } = await session.send("DOM.resolveNode", { backendNodeId, executionContextId });
+  const { result, exceptionDetails } = await session.send("Runtime.callFunctionOn", {
+    objectId: object.objectId!,
+    functionDeclaration,
+    arguments: args.map((value) => ({ value })),
+    returnByValue: true,
+  });
   if (exceptionDetails) throw new Error("the page failed while it was read");
   return result.value;
 }
@@ -205,6 +216,19 @@ interface Doc {
   frame: { id: string; owner: Doc; node: DomNode; areas: Box[] } | null;
   /** The frames in it that are painted whole. */
   whole: [DomNode, Box[]][];
+  /** The ids of the frames in it whose documents this reading has not. */
+  missed: string[];
+  /** The host's own world in it, once something is read there. */
+  world?: Promise<number>;
+}
+
+/** Calls the function on a node of the document where page script has replaced nothing. */
+async function callApart(ask: Ask, doc: Doc, node: DomNode, functionDeclaration: string, ...args: unknown[]): Promise<unknown> {
+  doc.world ??= (async () => {
+    const frameId = doc.frame?.id ?? (await ask.send("Page.getFrameTree")).frameTree.frame.id;
+    return (await ask.send("Page.createIsolatedWorld", { frameId, worldName: "lina-screenshot" })).executionContextId;
+  })();
+  return callOn(ask, node.backendNodeId, functionDeclaration, await doc.world, args);
 }
 
 /** The document and those that show it, from the inside out. */
@@ -220,7 +244,7 @@ function ownsFrame(node: DomNode): boolean {
   return node.frameId !== undefined && ["OBJECT", "EMBED"].includes(node.nodeName);
 }
 
-/** Whether what the frame shows is moved, scaled or turned on its way to the page. Runs in the page. */
+/** Whether what the frame shows is moved, scaled or turned on its way to the page. Runs in the host's world. */
 function isTransformed(this: Element): boolean {
   if (this.currentCSSZoom !== 1) return true;
   for (let el: Element | null = this; el; el = el.assignedSlot ?? el.parentElement ?? (el.getRootNode() as ShadowRoot).host ?? null) {
@@ -259,14 +283,35 @@ async function areasOf(session: Ask, node: DomNode, place: Place): Promise<Box[]
     .filter((b) => b.width > 0 && b.height > 0);
 }
 
-/** What the styles draw for the element in each box they generate: its text and its background, with attributes and
- * variables filled in. Runs in the page. */
-function generated(this: Element): Record<string, string> {
-  const drawn = (box: string) => {
-    const style = getComputedStyle(this, box);
-    return `${style.content}\0${style.backgroundImage}`;
-  };
-  return { before: drawn("::before"), after: drawn("::after"), marker: `${drawn("::marker")}\0${getComputedStyle(this).listStyleType}` };
+/** The boxes that styles generate for a node, each with its selector. A box can have boxes of its own. */
+function* generatedBy(node: DomNode, selector = ""): Generator<[DomNode, string]> {
+  for (const box of node.pseudoElements ?? []) {
+    const own = `${selector}::${box.pseudoType}`;
+    yield [box, own];
+    yield* generatedBy(box, own);
+  }
+}
+
+/** What the styles draw in each of these boxes of the element: its text, images and counters, with attributes and
+ * variables filled in. Nothing for a box that draws none, and null for one whose styles the browser does not tell. Runs
+ * in the host's world. */
+function drawnIn(this: Element, selectors: string[]): (string[] | null)[] {
+  const { listStyleType, listStyleImage } = getComputedStyle(this);
+  return selectors.map((selector) => {
+    const style = getComputedStyle(this, selector);
+    if (style.content === "") return null;
+    const drawn = [style.content, style.backgroundImage, style.borderImageSource, style.maskImage, ...(selector === "::marker" ? [listStyleType, listStyleImage] : [])];
+    if (drawn.every((value) => /^(none|normal|"")$/.test(value))) return [];
+    return [...drawn, style.counterReset, style.counterSet, style.counterIncrement];
+  });
+}
+
+/** A computed value with the characters its strings and addresses stand for. */
+const unescaped = (value: string) => value.replace(/\\(?:([0-9a-f]{1,6})\s?|(.))/gis, (_, code: string | undefined, char: string) => (code ? String.fromCodePoint(parseInt(code, 16)) : char));
+
+/** The variables and counters a `style` sets. A box of any element inside can draw them. */
+function handedDown(node: DomNode): string[] {
+  return (node.attributes ?? []).flatMap((text, i, all) => (i % 2 === 1 && all[i - 1] === "style" ? text.split(";").filter((part) => /^\s*(--|counter-)/.test(part)) : []));
 }
 
 /** What a `style` can draw: its quoted strings and its addresses, which can hold an image. An open end is allowed, as in
@@ -294,7 +339,8 @@ function repeating(texts: [DomNode, string][], secrets: Secrets, longOnly = fals
 }
 
 /** The areas of a document that show a sensitive field or repeat a secret. */
-async function shownIn({ nodes, fields }: Doc, ask: Ask, place: Place, secrets: Secrets): Promise<[DomNode, Box[]][]> {
+async function shownIn(doc: Doc, ask: Ask, place: Place, secrets: Secrets): Promise<[DomNode, Box[]][]> {
+  const { nodes, fields } = doc;
   const texts = nodes.filter((node) => node.nodeType === TEXT_NODE);
   // Joined in document order, so a value a page split over adjacent text nodes is found too.
   const split = secrets.within(texts.map((node) => node.nodeValue), "");
@@ -306,15 +352,21 @@ async function shownIn({ nodes, fields }: Doc, ask: Ask, place: Place, secrets: 
     ...repeating(pick(false), secrets),
     ...repeating(pick(true), secrets, true),
   ]);
+  // Computed styles do not tell everything a box draws, such as the number of a counter. So one that draws something is
+  // painted when its element, or one around it, repeats a secret that styles can hand to it.
+  const giving = new Set([...shows, ...repeating(nodes.flatMap((node) => handedDown(node).map((text): [DomNode, string] => [node, text])), secrets)]);
+  for (const node of nodes) if (giving.has(node)) for (const child of inside(node, false)) giving.add(child);
   // A page asks one call for each element with a generated box, so none when there is nothing to find.
   const styled = secrets.size > 0 ? nodes.filter((node) => node.pseudoElements) : [];
   const drawn = await Promise.all(
     styled.map(async (node) => {
-      const by = (await callOn(ask, node.backendNodeId, generated.toString())) as Record<string, string>;
-      return node.pseudoElements!.map((box): [DomNode, string] => [box, by[box.pseudoType ?? ""] ?? ""]);
+      const boxes = [...generatedBy(node)];
+      const texts = (await callApart(ask, doc, node, drawnIn.toString(), boxes.map(([, selector]) => selector))) as (string[] | null)[];
+      return boxes.map(([box], i) => ({ box, texts: texts[i]!, given: giving.has(node) }));
     }),
   );
-  for (const box of repeating(drawn.flat(), secrets)) shows.add(box);
+  for (const { box, texts, given } of drawn.flat()) if (!texts || (given && texts.length > 0)) shows.add(box);
+  for (const box of repeating(drawn.flat().flatMap(({ box, texts }) => (texts ?? []).map((text): [DomNode, string] => [box, unescaped(text)])), secrets)) shows.add(box);
   return Promise.all([...shows].map(async (node): Promise<[DomNode, Box[]]> => [node, await areasOf(ask, node, place)]));
 }
 
@@ -334,10 +386,14 @@ export async function collect(page: Page, secrets: Secrets, outer: Deadline, ear
     const scroll = { x: cssLayoutViewport.pageX, y: cssLayoutViewport.pageY };
     // The target of a frame has the frame's id. The browser answers this too.
     const byFrame = new Map<string, CDPSession>();
-    for (const session of sessions.slice(1)) byFrame.set((await ask(session, deadline).send("Target.getTargetInfo")).targetInfo.targetId, session);
+    for (const session of sessions.slice(1)) {
+      try {
+        byFrame.set((await ask(session, deadline).send("Target.getTargetInfo")).targetInfo.targetId, session);
+      } catch {
+        // The frame closed after its session opened. If the page still has it, the walk meets it without a session.
+      }
+    }
     const unread = new Set(earlier?.unread);
-    /** The frames whose documents this reading has not. */
-    const missed: string[] = [];
 
     const read = async (session: CDPSession, ask: Ask, root: DomNode, place: Place | null, frame: Doc["frame"]): Promise<Doc[]> => {
       const nodes = [...walk(root, false)];
@@ -346,7 +402,7 @@ export async function collect(page: Page, secrets: Secrets, outer: Deadline, ear
       );
       const sensitive = [...fields.values()].filter(isSensitive);
       const typed = [...sensitive.flatMap((field) => [field.value, field.shown]), ...joinedParts(sensitive.map((field) => field.value))];
-      const doc: Doc = { session, ask, nodes, fields, typed, place, frame, whole: [] };
+      const doc: Doc = { session, ask, nodes, fields, typed, place, frame, whole: [], missed: [] };
       // Side by side: one after another, a slow frame would use up the time of those after it.
       return [doc, ...(await Promise.all(nodes.filter(ownsFrame).map((node) => readFrame(doc, node)))).flat()];
     };
@@ -354,34 +410,36 @@ export async function collect(page: Page, secrets: Secrets, outer: Deadline, ear
       const { place } = owner;
       const id = node.frameId ?? `node ${node.backendNodeId}`;
       const areas = place ? await areasOf(owner.ask, node, place) : [];
-      const whole = areas.length === 0 || unread.has(id) || ((await callOn(owner.ask, node.backendNodeId, isTransformed.toString())) as boolean);
+      const whole = areas.length === 0 || unread.has(id) || ((await callApart(owner.ask, owner, node, isTransformed.toString())) as boolean);
       if (whole) owner.whole.push([node, areas]);
       if (unread.has(id)) {
-        missed.push(id);
+        owner.missed.push(id);
         return [];
       }
       try {
-        const inside = place && !whole ? { ...place, clip: areas[0]! } : null;
+        const within = place && !whole ? { ...place, clip: areas[0]! } : null;
         const session = node.contentDocument ? owner.session : byFrame.get(id);
         if (!session) throw new Error("the frame gave no session");
-        if (inside && !node.contentDocument) {
+        if (within && !node.contentDocument) {
           // A frame in another process counts its coordinates from its own top left.
           const { model } = await owner.ask.send("DOM.getBoxModel", { backendNodeId: node.backendNodeId });
-          inside.x += model.content[0]!;
-          inside.y += model.content[1]!;
+          within.x += model.content[0]!;
+          within.y += model.content[1]!;
         }
         const own = ask(session, forFrames);
-        return await read(session, own, node.contentDocument ?? (await documentOf(own)), inside, { id, owner, node, areas });
+        return await read(session, own, node.contentDocument ?? (await documentOf(own)), within, { id, owner, node, areas });
       } catch {
         unread.add(id);
-        missed.push(id);
+        owner.missed.push(id);
         if (!whole) owner.whole.push([node, areas]);
         return [];
       }
     };
     const docs = await read(sessions[0]!, main, await documentOf(main), scroll, null);
 
-    const typedIn = new Map(missed.map((id) => [id, earlier?.typed.get(id) ?? []]));
+    // A frame that failed took the documents inside it along, and with them the frames missed there: what it held in the
+    // earlier reading has theirs.
+    const typedIn = new Map(docs.flatMap((doc) => doc.missed).map((id) => [id, earlier?.typed.get(id) ?? []]));
     const typed = [...docs.flatMap((doc) => doc.typed), ...[...typedIn.values()].flat()].sort();
     for (const doc of docs) if (doc.frame) typedIn.set(doc.frame.id, docs.filter((d) => [...around(d)].includes(doc)).flatMap((d) => d.typed));
     const all = secrets.withTyped(typed);

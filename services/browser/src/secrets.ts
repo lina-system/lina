@@ -165,8 +165,12 @@ export class Secrets {
       const compact = value.replace(SEPARATOR, "");
       if (compact.length < MIN_TYPED) continue;
       if (value.length < 8) all.#typed.push(typedOf(value, false, /^\d+$/.test(compact) ? /\d/ : /[\p{L}\p{N}]/u));
-      else if (compact.length >= 8 && GROUPED.test(compact)) all.#typed.push(typedOf(value, true, null));
-      else all.#typed.push(...forms(value).map((form) => typedOf(form, false, null)));
+      else {
+        const grouped = compact.length >= 8 && GROUPED.test(compact);
+        if (grouped) all.#typed.push(typedOf(value, true, null));
+        // A URL writes a separator as `+` or `%20` and JSON a tab as `\t`, which are no separators themselves.
+        all.#typed.push(...forms(value).filter((form) => !grouped || form !== value).map((form) => typedOf(form, false, null)));
+      }
     }
     return all;
   }

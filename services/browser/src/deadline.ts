@@ -12,7 +12,7 @@ export class Deadline {
     this.#at = Math.min(performance.now() + ms, outer ? outer.#at : Infinity);
     this.#late = new Promise((_, reject) => (this.#reject = reject));
     this.#late.catch(() => {});
-    this.#timer = setTimeout(() => this.stop(), this.#at - performance.now());
+    this.#timer = setTimeout(() => this.stop(), Math.max(0, this.#at - performance.now()));
     if (outer) outer.#late.catch(() => this.stop());
   }
 

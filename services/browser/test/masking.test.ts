@@ -14,7 +14,7 @@ import { Deadline } from "../src/deadline.ts";
 import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
-import { Secrets } from "../src/secrets.ts";
+import { Secrets, joinedParts } from "../src/secrets.ts";
 
 const CARD = "4242424242424242";
 const PASSWORD = "correct-horse-battery";
@@ -43,6 +43,9 @@ const STYLE = `<style>body{margin:0;background:#fff}</style>`;
 /** An address of a red image that holds the text. */
 const image = (text: string) => `data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Crect width='100%' height='30' fill='rgb(${RED})'/%3E%3Ctext%3E${text}%3C/text%3E%3C/svg%3E`;
 
+/** The same with a size of its own, for a marker, a border or a mask. */
+const sized = (text: string) => image(text).replace("svg xmlns", "svg width='100' height='30' xmlns");
+
 const PAGES: Record<string, string> = {
   "/fields": `${STYLE}${Array.from({ length: 10 }, () => '<input type="password"><iframe src="/in"></iframe>').join("")}`,
   "/in-field": `${STYLE}<input type="password" ${field([20, 20, 100, 30])}>`,
@@ -54,6 +57,24 @@ const PAGES: Record<string, string> = {
     <div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("4242%204242%204242%204242")}&quot;)`)}></div>
     <p class="s" ${at([40, 240, 10, 10])}></p><div data-n="${CARD}"><p class="v" ${at([40, 280, 10, 10])}></p></div><p class="b" ${at([40, 320, 10, 10])}></p>
     <ul ${at([400, 360, 200, 30], `font:20px monospace;list-style-type:'${CARD}'`)}><li>item</li></ul>${plain(ORDINARY)}`,
+  // Each value stands only where the styles of one kind of box draw it, so each kind is needed.
+  "/generated": `${STYLE}<style>p::after,b::after,li::marker,div::scroll-marker,div::scroll-button(right){font:20px monospace;color:rgb(${RED})}p::after,b::after{position:absolute;left:0;top:0}
+    .q::after{content:"pa\\\\ss\\"12"}.i{list-style-image:url("${sized(CARD)}")}.n::after{counter-reset:n 739164;content:counter(n)}.w{counter-reset:n var(--c)}.w b::after,.e::after{content:counter(n)}
+    .o::after{content:"";width:200px;height:30px;border:15px solid transparent;border-image:url("${sized(CARD)}") 0 fill / 0 stretch}.k::after{content:"";width:200px;height:30px;background:rgb(${RED});mask-image:url("${sized(CARD)}")}
+    .s{overflow:auto;scroll-marker-group:after}.s::scroll-marker-group{position:absolute;left:40px;top:480px;width:300px;height:40px}.s>div{height:100px}.s>div::scroll-marker{content:"${CARD}"}
+    .r{overflow:auto}.r>div{width:900px;height:10px}.r::scroll-button(right){content:"${CARD}";position:absolute;left:700px;top:480px}</style>
+    <input type="password" value="pa\\ss&quot;12" ${field([40, 40, 200, 30])}><input autocomplete="cc-number" value="${CARD}" ${field([40, 80, 200, 30])}>
+    <input autocomplete="cc-csc" value="739" ${field([40, 120, 200, 30])}><input autocomplete="one-time-code" value="739164" ${field([40, 160, 200, 30])}>
+    <p class="q" ${at([40, 220, 10, 10])}></p><ul ${at([400, 220, 200, 30])}><li class="i">item</li></ul><ol ${at([700, 220, 200, 30])}><li value="739">item</li></ol>
+    <p class="n" ${at([40, 280, 10, 10])}></p><div style="--c:739164"><div class="w"><b ${at([400, 280, 10, 10])}></b></div></div><p class="e" ${at([700, 280, 10, 10], "counter-reset:n 739164")}></p>
+    <p class="o" ${at([40, 340, 10, 10])}></p><p class="k" ${at([400, 340, 10, 10])}></p>
+    <div class="s" ${at([40, 400, 300, 60])}><div>a</div></div><div class="r" ${at([700, 400, 300, 60])}><div>a</div></div>${plain(ORDINARY)}`,
+  "/replaced": `${STYLE}<style>.v::after{content:attr(data-c);position:absolute;left:0;top:0;font:20px monospace;color:rgb(${RED})}</style><input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}>
+    <p class="v" data-c="${CARD}" ${at([40, 200, 10, 10])}></p><div style="transform:scale(1.2);transform-origin:0 0"><iframe src="/in" ${at([50, 250, 300, 100])}></iframe></div>${plain(ORDINARY)}
+    <script>window.getComputedStyle = () => new Proxy({}, { get: () => "none" });</script>`,
+  "/encoded": `${STYLE}<input autocomplete="cc-number" value="4242 4242 4242 4242" ${field([40, 40, 200, 30])}>
+    <a href="#" ${red([40, 200, 600, 30])}>shop.test/pay?card=4242+4242+4242+4242</a><a href="#" ${red([40, 240, 600, 30])}>shop.test/pay?card=4242%204242%204242%204242</a>
+    <p ${red([40, 280, 600, 30])}>4242+4242<b>+4242+4242</b></p><p ${red([40, 320, 600, 30])}>4242%204242%2<b>04242%204242</b></p>${plain(ORDINARY)}`,
   "/form": `${STYLE}<input type="password" value="hunter22" aria-label="Password" ${field(PW)}>
     <input id="cc" autocomplete="billing cc-number" ${field(CC)}>
     <label for="acc" style="position:absolute;top:160px;left:300px">Account number</label><input id="acc" value="001234567890" ${field(ACCOUNT)}>
@@ -83,6 +104,8 @@ const PAGES: Record<string, string> = {
   "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
   "/short-drawn": `${STYLE}<input autocomplete="cc-csc" value="739" ${field(PW)}><div ${at([40, 200, 200, 30], `background-image:url(&quot;${image("739")}&quot;)`)}></div>${plain(ORDINARY)}`,
   "/short-overlay": `${STYLE}<style>.h::after{content:"";position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div style="width:100%"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
+  "/short-variable": `${STYLE}<style>.h::after{content:"";position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div style="--w:100"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
+  "/short-around": `${STYLE}<style>.h::after{content:"x";color:#fff;position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" style="width:100%"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
   "/short-table": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><table width="100%" style="margin-top:100px"><tr><td>cell</table>`,
   "/short-drawing": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><svg viewBox="0 0 100 100" ${at([0, 100, 600, 300])}></svg>`,
   "/long-size": `${STYLE}<input autocomplete="cc-number" value="${CARD}" ${field(PW)}><div width="${CARD}" ${at([40, 100, 200, 30])}></div><div class="n${CARD}" ${at([40, 140, 200, 30])}></div>${plain(ORDINARY)}`,
@@ -96,6 +119,9 @@ const PAGES: Record<string, string> = {
     host.attachShadow({ mode: "closed" }).innerHTML = '<input ${field([40, 40, 200, 30])}>';</script>`,
   "/in": `${STYLE}<button ${at([10, 5, 60, 10])}>Inner ${CARD}</button><input type="password" ${field([20, 20, 100, 30])}>${plain([150, 20, 50, 30])}<input type="password" ${field([20, 150, 100, 30])}>`,
   "/frame": `${STYLE}<iframe src="CROSS/in" ${at(FRAME, "border:4px solid rgb(200,0,0)")}></iframe>${plain([40, 440, 300, 60])}`,
+  "/frame-nest": `${STYLE}<input type="password" value="hunter22" ${field(PW)}><iframe src="http://a.localhost:PORT/in-nest" ${at(FRAME)}></iframe>${plain(ORDINARY)}`,
+  "/in-nest": `${STYLE}<input type="password" value="outer-secret" ${field([20, 10, 100, 20])}>${["b", "c"].map((host, i) => `<iframe src="http://${host}.localhost:PORT/in-filled" ${at([10 + 140 * i, 40, 120, 60])}></iframe>`).join("")}`,
+  "/in-filled": `${STYLE}<input type="password" value="inner-secret" ${field([10, 10, 80, 20])}>`,
   "/frame-turned": `${STYLE}<div style="transform:scale(1.2);transform-origin:0 0"><iframe src="/in" ${at([50, 100, 300, 100])}></iframe></div>${plain(ORDINARY)}`,
   "/sign-in": `<form id="f"><label>Username <input name="u"></label><label>Password <input name="p" type="password"></label></form>
     <script>f.onsubmit = (e) => { e.preventDefault(); document.body.innerHTML = "<p>" + f.p.value + "</p>"; }; f.p.onkeydown = (e) => { if (e.key === "Enter") f.requestSubmit(); };</script>`,
@@ -291,7 +317,36 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
-  for (const [what, url] of [["a class, id or style", "/short"], ["an empty generated box", "/short-overlay"], ["a table width", "/short-table"], ["a viewBox", "/short-drawing"]] as const) {
+  it("finds a value in every box that styles generate, however they get it", async () => {
+    await withRun("/generated", async (run) => {
+      const shot = await shoot(run);
+      assert.equal(shot.count(RED), 0, "a drawn copy of a value shows");
+      assert.equal(shot.count(FIELD), 0);
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("reads the styles as they are when page script has replaced getComputedStyle", async () => {
+    await withRun("/replaced", async (run) => {
+      const shot = await shoot(run);
+      assert.equal(shot.count(RED), 0, "the drawn copy shows");
+      shot.filled([60, 300, 360, 120], BLACK, "the scaled frame");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("finds a value typed with spaces where the page repeats it encoded for a URL", async () => {
+    await withRun("/encoded", async (run) => {
+      const shot = await shoot(run, { annotate: true });
+      assert.equal(shot.count(RED), 0, "an encoded copy shows");
+      const { legend } = shot.result.value as { legend: { role: string; name: string }[] };
+      assert.deepEqual(legend.filter((l) => l.role === "link").map((l) => l.name), ["shop.test/pay?card=[secret]", "shop.test/pay?card=[secret]"]);
+      assert.doesNotMatch(shot.result.text, /4242/);
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  for (const [what, url] of [["a class, id or style", "/short"], ["an empty generated box", "/short-overlay"], ["a variable around an empty generated box", "/short-variable"], ["a class and a width around a generated box", "/short-around"], ["a table width", "/short-table"], ["a viewBox", "/short-drawing"]] as const) {
     it(`paints nothing for a short value that ${what} happens to hold`, async () => {
       await withRun(url, async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
     });
@@ -328,6 +383,32 @@ describe("a screenshot of a page with sensitive fields", () => {
     assert.equal(mask(CARD, "Pay 4242 4242 4242 424212/30"), "Pay [secret]12/30");
     assert.equal(mask("100", "1100 100 1000"), "1100 [secret] 1000");
     assert.equal(mask("1234567", "91234567"), "91234567");
+  });
+
+  it("finds a value typed in groups in the forms a URL or JSON gives it, also split over nodes", () => {
+    const parts = ["12 34", "56 78", "90 12"];
+    const values = ["4242 4242 4242 4242", "DE89 3704 0044 0532 0130 00", "correct horse battery", "4242\u20134242\u20134242\u20134242", "4242\u00a04242\u00a04242\u00a04242", "correct\thorse\tbattery"];
+    for (const [value, typed] of [...values.map((v) => [v, [v]] as const), [parts.join(""), joinedParts(parts)] as const]) {
+      for (const form of [new URLSearchParams({ value }).toString().slice(6), encodeURIComponent(value), JSON.stringify(value).slice(1, -1)]) {
+        const secrets = new Secrets().withTyped(typed);
+        assert.equal(secrets.mask(`/pay?q=${form}&n=42`), "/pay?q=[secret]&n=42");
+        const half = form.length / 2;
+        assert.deepEqual([...secrets.within([form.slice(0, half), form.slice(half), "&n=42"], "")], [0, 1], form);
+      }
+    }
+  });
+
+  it("starts no timer for a negative time when the outer deadline is over", async () => {
+    const warnings: string[] = [];
+    const warned = (warning: Error) => warnings.push(warning.name);
+    process.on("warning", warned);
+    try {
+      new Deadline(1_000, new Deadline(-1_000));
+      await new Promise((resolve) => setImmediate(resolve));
+      assert.deepEqual(warnings, []);
+    } finally {
+      process.off("warning", warned);
+    }
   });
 
   it("withholds the image of a page with more values or text than it can search, and drops such a text whole", async () => {
@@ -610,6 +691,87 @@ describe("a screenshot of a page with sensitive fields", () => {
           late.filled([FRAME[0] + 80, FRAME[1] + 60, 200, 50], BLACK, `the frame that failed in reading ${failing}`);
           assert.deepEqual((late.result.value as { legend: { role: string; name: string }[] }).legend.filter((l) => l.role === "button").map((l) => l.name), [""]);
         }
+      }, own);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("goes on without a frame that closes after its session opened, and paints one whole whose target is gone", { timeout: 60_000 }, async () => {
+    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    try {
+      await withRun("/frame-beside", async (run, page) => {
+        const context = page.context();
+        const newSession = context.newCDPSession.bind(context);
+        context.newCDPSession = async (target) => {
+          const session = await newSession(target);
+          if (target !== page) {
+            const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>;
+            session.send = ((method: string, params?: object) => (method === "Target.getTargetInfo" ? Promise.reject(new Error("the target is gone")) : send(method, params))) as CDPSession["send"];
+          }
+          return session;
+        };
+        const kept = await shoot(run);
+        kept.filled(FRAME, BLACK, "the frame without a target");
+        kept.filled(PW, BLACK, "the field of the page");
+
+        let closed = 0;
+        context.newCDPSession = async (target) => {
+          const session = await newSession(target);
+          if (target === page) return session;
+          const gone = new Promise<void>((resolve) => session.once("close", () => resolve()));
+          await page.evaluate(() => document.querySelector("iframe")!.remove());
+          await gone;
+          closed++;
+          return session;
+        };
+        const shot = await shoot(run);
+        assert.equal(closed, 1);
+        assert.equal(shot.count(BLACK), PW[2] * PW[3], "more or less than the field of the page is painted");
+      }, own);
+    } finally {
+      await own.close();
+    }
+  });
+
+  it("paints a frame whole that fails in the second reading after one inside it did", { timeout: 60_000 }, async () => {
+    const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+    try {
+      await withRun("/frame-nest", async (run, page) => {
+        const context = page.context();
+        const newSession = context.newCDPSession.bind(context);
+        let readings = 0;
+        let failed = 0;
+        let innerFailed!: () => void;
+        const inner = new Promise<void>((resolve) => (innerFailed = resolve));
+        context.newCDPSession = async (target) => {
+          if (target === page) readings++;
+          const session = await newSession(target);
+          if (target === page || readings < 2) return session;
+          const send = session.send.bind(session) as (method: string, params?: object) => Promise<unknown>;
+          let areas = 0;
+          session.send = (async (method: string, params?: object) => {
+            if (target.url().startsWith("http://b.") && method === "DOM.getDocument") {
+              failed++;
+              innerFailed();
+              throw new Error("the inner frame does not answer");
+            }
+            // The second frame inside is looked for while the first is read.
+            if (target.url().endsWith("/in-nest") && method === "DOM.getContentQuads" && ++areas === 2) {
+              await inner;
+              await new Promise((resolve) => setImmediate(resolve));
+              failed++;
+              throw new Error("the outer frame does not answer");
+            }
+            return send(method, params);
+          }) as CDPSession["send"];
+          return session;
+        };
+        const shot = await shoot(run);
+        assert.equal(failed, 2);
+        shot.filled(FRAME, BLACK, "the outer frame");
+        shot.filled(PW, BLACK, "the field of the page");
+        shot.filled(ORDINARY, PLAIN, "the ordinary region");
       }, own);
     } finally {
       await own.close();
