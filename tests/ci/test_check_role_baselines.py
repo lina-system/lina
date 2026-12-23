@@ -56,6 +56,11 @@ RULES: dict[str, tuple[str, list[dict], list[dict]]] = {
         [_role(_item(holds_data=False))],
         [_role(_item(**FORBIDDEN, holds_data=False))],
     ),
+    "os": (
+        "clock has the os",
+        [_role(_item(os=[])), _role(_item(os=["windows"])), _role(_item(os="linux"))],
+        [_role(_item(os=["linux"])), _role(_item(os=["linux", "macos"]))],
+    ),
     "unknown-after": (
         "clock starts after disk, which this list does not have",
         [
@@ -92,6 +97,36 @@ RULES: dict[str, tuple[str, list[dict], list[dict]]] = {
         "includes the unknown role other",
         [_role(_item(), includes=["other"])],
         [{**_role(_item(), includes=["other"]), "roles/other.json": {"items": []}}],
+    ),
+    "includes-outside-roles": (
+        "has includes, which only a role does",
+        [
+            {**_role(_item()), "add_ons/window.json": {"items": [_item("session")], "includes": ["box"]}},
+            {**_role(_item()), "common.json": {"items": [_item("base")], "includes": ["box"]}},
+        ],
+        [{**_role(_item(), includes=["other"]), "roles/other.json": {"items": [_item("disk")]}}],
+    ),
+    "nested-includes": (
+        "includes the role other, which has includes of its own",
+        [
+            {
+                **_role(_item(), includes=["other"]),
+                "roles/other.json": {"items": [_item("disk")], "includes": ["third"]},
+                "roles/third.json": {"items": [_item("net")]},
+            },
+        ],
+        [
+            {
+                **_role(_item(), includes=["other", "third"]),
+                "roles/other.json": {"items": [_item("disk")]},
+                "roles/third.json": {"items": [_item("net")]},
+            },
+        ],
+    ),
+    "add-on-twice": (
+        "session is also an item of add_ons/link.json",
+        [{"add_ons/link.json": {"items": [_item("session")]}, "add_ons/window.json": {"items": [_item("session")]}}],
+        [{"add_ons/link.json": {"items": [_item("marks")]}, "add_ons/window.json": {"items": [_item("session")]}}],
     ),
     "add-on": (
         "clock is also an item of a role or of common.json",

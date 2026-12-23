@@ -16,6 +16,7 @@ from pathlib import Path
 
 BASELINES = Path(__file__).resolve().parents[2] / "core/src/platform/nodes/baseline"
 STATES = ("required", "optional", "forbidden")
+SYSTEMS = ("linux", "macos")
 
 
 def filled(value: object) -> bool:
@@ -39,6 +40,9 @@ def item_faults(item: dict) -> list[str]:
         faults.append("is forbidden and does not say whether it can hold data (holds_data)")
     elif state != "forbidden" and "holds_data" in item:
         faults.append("says holds_data, which only a forbidden item does")
+    systems = item.get("os", list(SYSTEMS))
+    if not isinstance(systems, list) or not systems or any(system not in SYSTEMS for system in systems):
+        faults.append(f"has the os {systems!r}, not a list of {', '.join(SYSTEMS)}")
     return faults
 
 
@@ -80,14 +84,24 @@ def check(folder: Path) -> list[str]:
     # Every merged list takes its edges from this union, so a union without a cycle leaves none to any machine.
     edges: dict[str, set[str]] = {}
     outside_add_ons = set().union(*(found for name, found in ids.items() if not name.startswith("add_ons/")))
+    in_add_ons: dict[str, str] = {}
     for name, listed in lists.items():
         known = ids[name] | ids.get("common.json", set())
+        # `merged` follows the includes of a machine's roles, one level deep.
+        if listed.get("includes") and not name.startswith("roles/"):
+            errors.append(f"{name}: has includes, which only a role does")
         for role in listed.get("includes", []):
-            if f"roles/{role}.json" in ids:
-                known |= ids[f"roles/{role}.json"]
-            else:
+            included = f"roles/{role}.json"
+            if included not in ids:
                 errors.append(f"{name}: includes the unknown role {role}")
+                continue
+            known |= ids[included]
+            if lists[included].get("includes"):
+                errors.append(f"{name}: includes the role {role}, which has includes of its own")
         if name.startswith("add_ons/"):
+            for found in sorted(ids[name]):
+                if (first := in_add_ons.setdefault(found, name)) != name:
+                    errors.append(f"{name}: {found} is also an item of {first}, and add-ons have no precedence")
             errors += [
                 f"{name}: {found} is also an item of a role or of common.json, and add-ons have no precedence"
                 for found in sorted(ids[name] & outside_add_ons)
