@@ -381,6 +381,7 @@ jobs:
 
   install:
     # The archives of this run, installed on a clean machine, answer a first message, and a second run changes nothing.
+    # The previous release upgrades to them with a backup first, and the restore command it prints goes back.
     name: Install (${{ matrix.target }})
     needs: [version, package, core]
     # A skipped engine-macos (a pull request) would otherwise skip this job through package.
@@ -405,11 +406,22 @@ jobs:
         with:
           name: mock-magpie-${{ matrix.target }}
           path: mock
+      # The newest published release, which the candidate must upgrade from and go back to (docs/development/versioning.md).
+      - name: Download the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          tag="$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --json tagName \
+            --jq "map(.tagName | select(. != \"v$VERSION\")) | first")"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir previous \
+            --pattern "lina-server-*-$TARGET.tar.gz" --pattern SHA256SUMS
       # An artifact does not keep the executable bit.
-      - name: Install the archive on a clean machine
+      - name: Install the archive on a clean machine, then upgrade the previous release to it
         run: |
           chmod 755 mock/lina-mock-magpie
-          bash scripts/release/check_install.sh archives mock/lina-mock-magpie
+          bash scripts/release/check_install.sh archives mock/lina-mock-magpie previous
 
   release:
     name: Release page
