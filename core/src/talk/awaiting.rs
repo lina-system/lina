@@ -3,7 +3,7 @@
 //! awaits, and a turn that ends with something awaiting runs once more, so the person's words are not left unheard.
 
 use serde_json::json;
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 use uuid::Uuid;
 
 use super::{Opener, Said, Turn, queue, words};
@@ -28,6 +28,41 @@ pub(super) async fn defer(tx: &Transaction<'_>, turn: &Turn) -> Result<(), Store
         &[&turn.message, &turn.conversation, &turn.id],
     )
     .await?;
+    Ok(())
+}
+
+/// Marks, with the `carried` that `STOPPED` writes too, the core's messages in the turns a stop at `$3` seconds ago
+/// reached before they began. A stop that names a message reaches the turns queued with the reply it opened, and none
+/// once that reply has ended. The person's own words are marked when their turn settles.
+const STOP_QUEUED: &str =
+    "UPDATE talk.messages AS m
+     SET native = coalesce(m.native, '{}'::jsonb) || jsonb_build_object('carried', m.turn_id)
+     FROM talk.turns AS t
+     WHERE t.turn_id = m.turn_id AND t.agent_id = $1 AND t.state = 'queued'
+       AND m.role = 'user' AND m.speaker IS DISTINCT FROM 'owner'
+       AND t.created_at <= statement_timestamp() - make_interval(secs => $3)
+       AND ($2::text IS NULL OR EXISTS (
+           SELECT FROM talk.messages AS o
+           JOIN talk.turns AS r ON r.turn_id = coalesce((o.native ->> 'reset_turn')::uuid, o.turn_id)
+           WHERE o.uid = $2 AND r.agent_id = $1 AND r.conversation_id = t.conversation_id
+             AND (r.state = 'running'
+                  OR (r.state = 'interrupted' AND t.created_at <= r.ended_at)
+                  OR (r.state = 'queued' AND NOT EXISTS (
+                      SELECT FROM talk.turns AS e
+                      WHERE e.conversation_id = r.conversation_id AND e.seq < r.seq
+                        AND e.state IN ('queued', 'running'))))))";
+
+/// Records a stop for the turns still queued behind the reply it ends, so `talk.recover_turns()` does not bring them
+/// back when the core dies before they settle. They stay queued: the core that runs settles them as it does any stop.
+pub(crate) async fn stop_queued(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    message: Option<&str>,
+    stopped: Instant,
+) -> Result<(), StoreError> {
+    let ago = stopped.elapsed().as_secs_f64();
+    tx.execute(STOP_QUEUED, &[&agent.as_str(), &message, &ago])
+        .await?;
     Ok(())
 }
 

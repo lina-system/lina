@@ -453,55 +453,151 @@ async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and
     assert!(req1.contains("> Status update for next turn"));
 }
 
-#[tokio::test]
-async fn an_agent_message_queued_behind_a_turn_is_read_once_after_a_restart() {
-    let r = rs! {
-        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
-        says("Handled agent message."),
-    };
-    let (db, m, core) = start_alpha("talk_intake_queued_restart", r);
-    let mut open_stream = send(&core, "alpha", "First owner question.").await;
-    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+/// Sends alpha a message from beta, which waits behind the turn that runs.
+async fn queue_note(db: &Database, core: &Core, key: &str, text: &str) {
     let resp = client()
-        .post(format!("{}/intake", api(&core)))
+        .post(format!("{}/intake", api(core)))
         .header("x-lina-token", TOKEN)
         .json(&json!({
-            "request_key": "restart-a2a-1",
+            "request_key": key,
             "agent": "alpha",
             "source": "agent",
             "sender": "beta",
-            "text": "Status update across a restart"
+            "text": text
         }))
         .send()
         .await
         .unwrap();
     assert_eq!(resp.status(), 200);
-    let delivery = "SELECT state, read_at IS NOT NULL FROM public.agent_deliveries
-         WHERE target_agent = 'alpha' AND message_id = 'restart-a2a-1'";
-    let row = db_row(&db, delivery).await;
-    assert_eq!(row.get::<_, String>(0), "queued_next_turn");
-    assert!(!row.get::<_, bool>(1));
+    assert_eq!(receipt(db, key).await, ("queued_next_turn".to_owned(), false));
+}
+
+/// The state of a delivery to alpha, and whether it was read.
+async fn receipt(db: &Database, key: &str) -> (String, bool) {
+    let sql = "SELECT state, read_at IS NOT NULL FROM public.agent_deliveries
+         WHERE target_agent = 'alpha' AND message_id = $1";
+    let row = qrow(db, sql, &[&key]).await;
+    (row.get(0), row.get(1))
+}
+
+async fn stop_reply(core: &Core, message: &str) {
+    let resp = client()
+        .post(format!("{}/alpha/talk/stop", core.agents))
+        .query(&[("message_id", message)])
+        .header("x-lina-token", TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 204);
+}
+
+#[tokio::test]
+async fn an_agent_message_queued_behind_a_turn_is_read_once_after_a_restart() {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled agent message."),
+        says("Later answer."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_queued_restart", r);
+    let mut open_stream = send(&core, "alpha", "First owner question.").await;
+    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    queue_note(&db, &core, "restart-a2a-1", "Status update across a restart").await;
 
     drop(core);
     let core = Core::start(&db, &m);
     ended_turns(&db, 2).await;
     assert!(
-        db_row(&db, delivery).await.get::<_, bool>(1),
+        receipt(&db, "restart-a2a-1").await.1,
         "the message another agent sent was never read after the restart"
     );
     // The turn that was cut off stays cut off; the queued one ran.
     assert_eq!(stored(&db).await.0, ["interrupted", "complete"]);
 
-    // A second restart does not deliver it again.
+    // A second restart does not deliver it again: the next turn is the person's.
     drop(core);
+    let core = Core::start(&db, &m);
+    say_ok(&core, "Later.").await;
+    assert_eq!(stored(&db).await.0, ["interrupted", "complete", "complete"]);
+    assert_eq!(m.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn an_agent_message_the_person_stopped_stays_stopped_when_the_core_dies() {
+    // While `held`, the running turn cannot settle, so the core dies with the stopped message still queued.
+    for (name, targeted, held) in [
+        ("talk_intake_stop_all", false, true),
+        ("talk_intake_stop_reply", true, true),
+        ("talk_intake_stop_free", false, false),
+    ] {
+        let r = rs! {
+            Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+            says("Handled."),
+            says("Handled."),
+        };
+        let (db, m, core) = start_alpha(name, r);
+        let (mut open_stream, mut body) =
+            (send(&core, "alpha", "First owner question.").await, String::new());
+        read(&mut open_stream, &mut body, Some("event: assistant.delta")).await;
+        queue_note(&db, &core, "stopped", "Stopped by the person").await;
+        let own = owner(&db).await;
+        if held {
+            let lock = "BEGIN; SELECT 1 FROM talk.turns WHERE state = 'running' FOR UPDATE";
+            own.batch_execute(lock).await.unwrap();
+        }
+        if targeted {
+            stop_reply(&core, vs(&frames(&body)[0].data, "message_id")).await;
+        } else {
+            assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        }
+        if held {
+            queue_note(&db, &core, "later", "Sent after the stop").await;
+        }
+        drop(core);
+        if held {
+            assert_eq!(stored(&db).await.0, ["running", "queued", "queued"], "{name}");
+            own.batch_execute("ROLLBACK").await.unwrap();
+        }
+
+        let _core = Core::start(&db, &m);
+        // Only the message that came after the stop is delivered.
+        let expected: &[&str] = if held {
+            &["interrupted", "interrupted", "complete"]
+        } else {
+            &["interrupted", "interrupted"]
+        };
+        assert_eq!(ended_turns(&db, expected.len()).await, expected, "{name}");
+        assert!(!receipt(&db, "stopped").await.1, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn a_stop_that_names_no_running_reply_leaves_a_queued_agent_message_to_the_restart() {
+    let r = rs! {
+        says("First answer."),
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled agent message."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_stop_stale", r);
+    let first = say_ok(&core, "First.").await;
+    let mut open_stream = send(&core, "alpha", "Second.").await;
+    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    queue_note(&db, &core, "kept", "Nobody stopped this").await;
+    let queued: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages JOIN talk.turns USING (turn_id) WHERE state = 'queued'",
+    )
+    .await;
+    for target in [vs(&first[0].data, "message_id"), "unknown", &queued] {
+        stop_reply(&core, target).await;
+    }
+    drop(core);
+
     let _core = Core::start(&db, &m);
-    let carrying = m
-        .requests()
-        .iter()
-        .filter(|r| r.body.to_string().contains("> Status update across a restart"))
-        .count();
-    assert_eq!(carrying, 1);
-    assert_eq!(stored(&db).await.0, ["interrupted", "complete"]);
+    assert_eq!(
+        ended_turns(&db, 3).await,
+        ["complete", "interrupted", "complete"]
+    );
+    assert!(receipt(&db, "kept").await.1);
 }
 
 #[tokio::test]

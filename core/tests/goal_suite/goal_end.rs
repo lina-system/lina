@@ -121,6 +121,31 @@ async fn an_end_whose_turn_had_not_begun_is_told_once_after_a_restart() {
     assert_eq!(asked(&m, "app").len(), 2);
 }
 
+#[tokio::test]
+async fn an_end_the_person_stopped_is_not_told_after_a_restart() {
+    let (db, s) = store("goal_end_stopped").await;
+    let m = keyed(vec![("app", text("You are welcome."))]);
+    let core = Core::start(&db, &m);
+    let (goal, _, _) = open_goal(&s, "alpha", "Paint the shed", "do it well", &[]).await;
+    assert!(
+        shared(&s, async |tx| goals::goal_done(tx, goal, None, &[], &[])
+            .await)
+        .await
+    );
+    // Stored here, so the running core does not hold the turn and it is still queued when the core dies.
+    assert_eq!(goals::ends(&s, false).await.len(), 1);
+    let stop = http().post(format!("{}/alpha/talk/stop", core.agents));
+    let response = stop.header("x-lina-token", TOKEN).send().await.unwrap();
+    assert_eq!(response.status(), reqwest::StatusCode::NO_CONTENT);
+    assert_eq!(app_turns(&s).await, ["queued"]);
+    drop(core);
+
+    let core = driver(&db, &m);
+    talk(&core, "Thanks.").await;
+    assert_eq!(app_turns(&s).await, ["interrupted", "complete"]);
+    assert_eq!(asked(&m, "app").len(), 1);
+}
+
 /// The agent has no app conversation yet, so telling the end and taking the message both make it (lina#1726).
 #[tokio::test]
 async fn a_message_sent_while_a_goals_end_is_being_told_is_answered() {
