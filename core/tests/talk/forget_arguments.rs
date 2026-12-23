@@ -883,3 +883,82 @@ async fn forget_a_line_beside_its_text(name: &str, restart: bool) {
     emptied(&next, "call_keep");
     gone_from_calls(&db, &next, ZITHER).await;
 }
+
+#[tokio::test]
+async fn a_summary_and_an_open_of_it_lose_the_arguments_with_the_line() {
+    forget_under_a_summary("line", LINE, ZITHER).await;
+}
+
+#[tokio::test]
+async fn a_summary_and_an_open_of_it_lose_the_arguments_with_the_message() {
+    forget_under_a_summary("msg", MESSAGE, "I keep zither").await;
+}
+
+/// A summary covers only the turn that made the call, and open showed it before the forget.
+async fn forget_under_a_summary(name: &str, forget: &str, words: &str) {
+    let (db, _, core) = start_alpha(
+        &format!("talk_forget_args_sum_{name}"),
+        rs! { says("Hello."), rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
+    );
+    say_ok(&core, "Good morning.").await;
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    drop(core);
+    let sum: String = db_one(&db, "INSERT INTO memory.summaries (agent_id, conversation_id, depth, from_turn, to_turn, turn_ids, text)
+        SELECT 'alpha', conversation_id, 0, seq, seq, ARRAY[turn_id], 'call remember {\"text\":\"The person keeps zither strings in the attic.\"}'
+        FROM talk.turns ORDER BY seq DESC LIMIT 1 RETURNING 'sum:' || summary_id").await;
+    let (m, core) = run(
+        &db,
+        rs! { rcall!("call_open", open {"ref": &sum}), says("Read."), says("Still here.") },
+    );
+    say_ok(&core, "Open the old part.").await;
+    has! { &pair(&m.requests()[1], "call_open").1; "call remember", "zither strings" };
+    forget_as(&owner(&db).await, "alpha", forget, words).await;
+    assert_eq!(db_cnt(&db, "memory.summaries").await, 0);
+    say_ok(&core, "Go on.").await;
+    let next = m.requests().pop().unwrap();
+    emptied(&next, "call_keep");
+    lacks! { &pair(&next, "call_open").1; "The person keeps zither" };
+}
+
+/// A summary made from the arguments is stored after the forget looked for summaries and before it reaches the
+/// conversation's row.
+#[tokio::test]
+async fn a_summary_stored_while_a_line_is_forgotten_does_not_stay() {
+    let (db, _, core) = start_alpha(
+        "talk_forget_args_sum_race",
+        rs! { rcall!("call_keep", remember {"text": ZITHER}), says("Kept.") },
+    );
+    say_ok(&core, "I keep zither strings in the attic.").await;
+    drop(core);
+    let writer = owner(&db).await;
+    let turn = writer.query_one("SELECT conversation_id, seq FROM talk.turns ORDER BY seq LIMIT 1", &[]).await.unwrap();
+    let (conv, seq): (uuid::Uuid, i64) = (turn.get(0), turn.get(1));
+    writer
+        .batch_execute("BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);")
+        .await
+        .unwrap();
+    let inputs: Vec<String> = writer.query_one("SELECT array_agg(revision ORDER BY seq, message_id) FROM talk.summary_inputs($1, $2, $2)", &[&conv, &seq]).await.unwrap().get(0);
+    // What memory.store_summary does first.
+    let locked: bool = writer
+        .query_one("SELECT talk.lock_conversation($1)", &[&conv])
+        .await
+        .unwrap()
+        .get(0);
+    assert!(locked);
+    let own = owner(&db).await;
+    let store = async {
+        until("the forget to wait for the conversation", || async {
+            let waits = "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%forget_line%'";
+            (db_cnt(&db, waits).await > 0).then_some(())
+        })
+        .await;
+        let text = "call remember: the person keeps zither strings in the attic";
+        writer.execute("SELECT memory.store_summary($1, 0, $2, $2, $3, $4)", &[&conv, &seq, &inputs, &text]).await.unwrap();
+        let kept: i64 = writer.query_one("SELECT count(*) FROM memory.summaries", &[]).await.unwrap().get(0);
+        assert_eq!(kept, 1);
+        writer.batch_execute("COMMIT").await.unwrap();
+    };
+    tokio::join!(forget_as(&own, "alpha", LINE, ZITHER), store);
+    let left: Vec<String> = db_col(&db, "SELECT text FROM memory.summaries").await;
+    assert_eq!(left, Vec::<String>::new());
+}
