@@ -174,7 +174,7 @@ export function nextPath(path: readonly string[], hash: string, pick = false): r
   if (pick) return [path[0], hash];
   return path.length >= 6 ? [path[0], ...path.slice(2), hash] : [...path, hash];
 }
-const recent: Partial<Record<Destination, string[]>> = {};
+let recent: Partial<Record<Destination, string[]>> = {};
 export const recentFor = (tab: Destination) => recent[tab] ?? [];
 function remember(tab: Destination, stack: readonly string[]) {
   const route = parse(stack[stack.length - 1]);
@@ -186,6 +186,11 @@ function remember(tab: Destination, stack: readonly string[]) {
   active = tab;
   paths = { ...paths, [tab]: stack };
   writeJson("session", sessionKey, { active, paths });
+}
+/** Drops where this tab has been; the screen it stands on stays. */
+export function forgetPaths() {
+  paths = {}; recent = {}; positions.clear();
+  writeJson("session", sessionKey, null);
 }
 function externalAddress(hash: string) {
   if (WORK_ONLY && isHiddenInWork(parse(hash, false).name)) return "#/";
