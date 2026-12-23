@@ -395,7 +395,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Drop unsent pending or held outgoing rows for an item the person opened. */
+        /** @description Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered. */
         post: operations["markOutgoingSeen"];
         delete?: never;
         options?: never;

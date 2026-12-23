@@ -295,7 +295,7 @@ paths:
   /outgoing/seen:
     post:
       operationId: markOutgoingSeen
-      description: Drop unsent pending or held outgoing rows for an item the person opened.
+      description: Drop the unsent outgoing notifications of an item the person opened and withdraw its sent ones. An open now item still counts in /outgoing/badge until it is answered.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SeenRequest'}}}}
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
