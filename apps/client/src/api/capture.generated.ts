@@ -140,7 +140,7 @@ export interface components {
                 reference: components["schemas"]["Reference"];
             } | null;
             /**
-             * @description `repeated`: this revision is already kept. `conflict`: it is kept with other content, which stays. `cut`: LINA's own screen reading covers it. `off`: the source is switched off.
+             * @description `repeated`: this revision is already kept. `conflict`: it is kept with other content, which stays. `cut`: LINA's own screen reading covers it. `off`: the source is switched off, or was off during any of the time observed, also when the item is sent after it was switched on again. Only the switch at arrival counts for a submission.
              * @enum {string}
              */
             outcome: "kept" | "repeated" | "conflict" | "cut" | "off";

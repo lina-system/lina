@@ -181,9 +181,9 @@ LANGUAGE sql SET search_path = pg_catalog, pg_temp AS $$
 $$;
 REVOKE ALL ON FUNCTION capture.note_first_read(uuid, timestamptz, timestamptz) FROM PUBLIC;
 
--- Keeps one masked observation and returns the original's reference. Outcomes: kept, repeated (this revision is already
--- kept), conflict (this revision is kept with other content), cut (LINA's own screen reading covers it), off, missing
--- and wrong_kind.
+-- Keeps one masked observation and returns the original's reference. Outcomes: kept, repeated (this revision is
+-- already kept), conflict (this revision is kept with other content), cut (LINA's own screen reading covers it), off
+-- (the source is off, or was during any of the time observed), missing and wrong_kind.
 CREATE FUNCTION capture.keep_original(
     p_source_id uuid,
     p_kind text,
@@ -222,7 +222,13 @@ BEGIN
         outcome := CASE WHEN original.digest = v_digest THEN 'repeated' ELSE 'conflict' END;
         RETURN;
     END IF;
-    IF NOT v_source.enabled THEN
+    -- Sending it after the switch-on does not open the time before. A submission is not judged by its observed time:
+    -- the owner hands it over on purpose, and that time says when it came about, such as when a photo was taken.
+    IF NOT v_source.enabled OR (v_source.kind <> 'submission' AND EXISTS (
+        SELECT 1 FROM capture.off_times AS w
+        WHERE w.source_id = p_source_id AND w.until_at > p_observed_at
+          AND (w.from_at <= p_observed_at OR w.from_at < p_observed_until)
+    )) THEN
         outcome := 'off';
         RETURN;
     END IF;
@@ -246,9 +252,10 @@ END $$;
 REVOKE ALL ON FUNCTION capture.keep_original(uuid, text, text, text, text, jsonb, timestamptz, timestamptz, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION capture.keep_original(uuid, text, text, text, text, jsonb, timestamptz, timestamptz, timestamptz) TO lina_app;
 
--- Appends one interval as a source reports it. The last read carries over from earlier intervals and the last keep comes
--- from the originals. A retry is compared with what the source said the first time, so a switch in between changes
--- nothing. p_refused is how many items of the same pass were refused as off. Outcomes: recorded, repeated, conflict (the interval is recorded with other facts) and missing.
+-- Appends one interval as a source reports it. The last read carries over from earlier intervals and the last keep
+-- comes from the originals. A retry is compared with what the source said the first time, so a switch in between
+-- changes nothing. p_refused is how many items of the same pass were refused as off. Outcomes: recorded, repeated,
+-- conflict (the interval is recorded with other facts) and missing.
 CREATE FUNCTION capture.record_coverage(
     p_source_id uuid,
     p_from_at timestamptz,
@@ -306,8 +313,9 @@ END $$;
 REVOKE ALL ON FUNCTION capture.record_coverage(uuid, timestamptz, timestamptz, text, text, timestamptz, timestamptz, bigint, bigint, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION capture.record_coverage(uuid, timestamptz, timestamptz, text, text, timestamptz, timestamptz, bigint, bigint, timestamptz) TO lina_app;
 
--- The originals to count: the newest revision of each event, so an edit never counts twice. An outside summary kept before LINA's own read of the same screen arrived drops out here, so
--- the order of arrival never counts one screen twice.
+-- The originals to count: the newest revision of each event, so an edit never counts twice. An outside summary kept
+-- before LINA's own read of the same screen arrived drops out here, so the order of arrival never counts one screen
+-- twice.
 CREATE VIEW capture.counted_originals WITH (security_invoker = true) AS
 SELECT o.original_id, o.source_id, o.holder, o.native_event_id, o.revision, o.observed_at, o.observed_until,
     o.received_at, o.grade, o.payload_sha256, o.fields

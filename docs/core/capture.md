@@ -74,7 +74,9 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 | `repeated` | This revision of the event is already kept. The answer has the first id and reference. |
 | `conflict` | This revision is kept with other content, which stays |
 | `cut` | LINA's own screen reading covers what an outside summary describes |
-| `off` | The source is switched off |
+| `off` | The source is switched off, or it was off during any of the time the item was observed. Sending the item again later does not change the second case. |
+
+The switch history decides what was observed while a source was off, for `periodic` and `stream` sources. An observation that covers a span is refused when any part of it was off. One that is already kept stays `repeated`. **A `submission` is the exception:** only the switch at arrival counts. The owner hands the item over on purpose, and its observed time says when it came about, such as when a photo was taken, not when LINA collected it.
 
 A source that names no revision gets one from the content, so an edit is a new original. `capture.counted_originals`, which readers of originals must use, has only the newest revision of each event. An edit that is taken back is `repeated`, so the changed text stays the counted one. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
 
@@ -85,7 +87,7 @@ A periodic pass and a stream each report the interval since their last report: t
 - **A source leaves out time it did not run**, as when the machine slept. One read at the end says nothing about the hours before it, so a stream that was on and not blocked may report at most `stall_after_seconds` at once, and a longer interval is refused. A periodic pass covers its whole interval, because it reads back over it.
 - **The switch history decides when a source was off, not the report.** A device can go on reporting `on` after the owner switched its source off. Its report is kept as it was sent, and every read puts the times from `capture.switches` over it. A read it claims for such a time does not count. So one interval can span several switches, and a retry after a switch is still `repeated`.
 - **Each answer to a report or a batch has `enabled`**, the switch as it is now. A device that reads `false` stops collecting.
-- Items of a periodic pass that are refused as `off` are added to its dropped count, because the part of the pass before the switch still reads `covered`. A later retry can keep them, and the count stays.
+- Items of a periodic pass that are refused as `off` are added to its dropped count, because the parts of the pass for which the source was on still read `covered`. A later retry can keep an item that was observed while the source was on, and the count stays.
 
 The state of a time is computed from the interval that covers it and is never stored. Where two intervals overlap, the later record counts.
 

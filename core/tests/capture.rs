@@ -493,6 +493,74 @@ async fn time_a_source_was_off_never_reads_as_covered_whatever_it_reports() {
 }
 
 #[tokio::test]
+async fn what_was_observed_while_a_source_was_off_is_not_kept_after_it_is_on_again() {
+    let (_db, store, _owner) = open("capture_seen_off").await;
+    let live = register(&store, &new("desk-text", Kind::Stream, "typed_text")).await;
+    let reader = register(&store, &new("notes-reader", Kind::Periodic, "notes")).await;
+    let import = register(&store, &new("phone-import", Kind::Submission, "import")).await;
+    let sources = [&live, &reader, &import];
+    // The device's clock is a minute ahead, so this one is kept before the switch it seems to follow.
+    let early = [seen("early", "Words.", 5)];
+    let kept = stream(&store, &live, &early, 4).await;
+    assert_eq!(outcomes(&kept), [Outcome::Kept]);
+    for source in sources {
+        switch(&store, source, false, 5).await;
+    }
+    for source in sources {
+        switch(&store, source, true, 25).await;
+    }
+
+    let span = |event: &str, from: i64, until: i64| Observation {
+        observed_until: Some(rfc3339(at(until))),
+        ..seen(event, "Words.", from)
+    };
+    for (item, outcome) in [
+        (seen("while off", "Words.", 10), Outcome::Off),
+        (span("into off", 2, 6), Outcome::Off),
+        (span("out of off", 20, 27), Outcome::Off),
+        (span("across off", 2, 28), Outcome::Off),
+        (span("up to off", 2, 5), Outcome::Kept),
+        (seen("at the switch", "Words.", 25), Outcome::Kept),
+        (span("after on", 26, 28), Outcome::Kept),
+    ] {
+        let name = item.native_event_id.clone();
+        let kept = stream(&store, &live, &[item], 30).await;
+        assert_eq!(outcomes(&kept), [outcome], "{name}");
+    }
+    let retry = stream(&store, &live, &early, 30).await;
+    assert_eq!(outcomes(&retry), [Outcome::Repeated]);
+    assert_eq!(retry[0].original, kept[0].original);
+
+    // A periodic pass counts what was refused, and a retry of the pass does not count it again.
+    let items = [seen("n1", "A note.", 10), seen("n2", "A note.", 26)];
+    for (now, second, recorded) in [
+        (30, Outcome::Kept, Recorded::Recorded),
+        (31, Outcome::Repeated, Recorded::Repeated),
+    ] {
+        let (kept, told) = within(&store, async |tx| {
+            writer::periodic(tx, &reader, &items, &report(25, 30, Some(30)), at(now)).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            (outcomes(&kept), told),
+            (vec![Outcome::Off, second], recorded)
+        );
+    }
+    let covered = (vec![(25, State::Covered)], 1);
+    assert_eq!(told(&store, &reader, 25, 30).await, covered);
+
+    // The owner hands this over now. Its time only says when it came about.
+    let photo = seen("p1", "A photo.", 10);
+    let kept = within(&store, async |tx| {
+        writer::submission(tx, &import, &photo, at(30)).await
+    })
+    .await
+    .unwrap();
+    assert_eq!(kept.outcome, Outcome::Kept);
+}
+
+#[tokio::test]
 async fn a_quiet_stream_that_was_switched_off_reads_as_off() {
     let (_db, store, _owner) = open("capture_quiet").await;
     let source = register(&store, &new("desk-sound", Kind::Stream, "sound")).await;
