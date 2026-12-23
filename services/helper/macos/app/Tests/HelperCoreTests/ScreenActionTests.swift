@@ -291,6 +291,24 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(try f.text()["pages"], named)
     }
 
+    func testAPageWithAnEmptyFrameDoesNotNameTheWindow() throws {
+        let hidden = FakeElement("AXWebArea", frame: CGRect(x: 10, y: 10, width: 10, height: 0)), shown = FakeElement("AXWebArea", frame: box)
+        hidden.address = "https://hidden.example.com"; shown.address = "https://example.com/a"
+        let window = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let root = FakeElement("AXWindow", frame: window, [hidden, shown])
+        XCTAssertEqual(try ScreenDependencies.pageAddress(below: root, in: window, context: testContext()), "https://example.com/a")
+    }
+
+    func testOutlineRefusesASecondPageThatChangedDuringTheWalk() throws {
+        let f = ScreenFixture()
+        let text = FakeElement("AXStaticText", frame: box)
+        let first = FakeElement("AXWebArea", frame: box), second = FakeElement("AXWebArea", frame: box, [text])
+        first.address = f.address; second.address = "https://docs.example.com"
+        f.root.children = [first, second]
+        text.onSnapshot = { second.address = "https://bank.example.com" }
+        assertHelperError(.windowChanged) { _ = try f.outline() }
+    }
+
     func testValuesRefuseAnyPageThatChangedAfterTheOutline() throws {
         for embedded in [false, true] {
             let f = ScreenFixture()

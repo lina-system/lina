@@ -173,7 +173,7 @@ final class ScreenActions: Sendable {
                 return true
             }
             // The page could have changed during the walk.
-            _ = try frontWindow(context, id: window.id, address: window.address)
+            try checkPages(addresses.map { (visited[$0.key].element, $0.value) }, window: window.id, address: window.address, context)
             latest.withLock { $0 = Outline(window: window.id, address: window.address, visited: visited, ids: ids, pages: addresses) }
             return ["window": .number(Double(window.id)), "address": Self.text(window.address), "pages": .array(pages.list),
                     "nodes": .array(nodes), "truncated": .bool(!complete)]
@@ -192,17 +192,9 @@ final class ScreenActions: Sendable {
                 throw HelperError(.targetNotFound, "node id is not from the latest outline")
             }
             // The window has one address, but the nodes can be in a page beside the first one or inside it.
-            let pages = Set(names.flatMap { sequence(first: asked.ids[$0]!) { asked.visited[$0].parent } }).filter { asked.pages[$0] != nil }
-            func checkPages() throws {
-                _ = try frontWindow(context, id: asked.window, address: asked.address)
-                for page in pages {
-                    try context.checkDeadline()
-                    guard Self.text(try asked.visited[page].element.pageAddress()) == asked.pages[page] else {
-                        throw HelperError(.windowChanged, "a page in the window changed after the outline")
-                    }
-                }
-            }
-            try checkPages()
+            let around = Set(names.flatMap { sequence(first: asked.ids[$0]!) { asked.visited[$0].parent } })
+            let pages = around.compactMap { index in asked.pages[index].map { (asked.visited[index].element, $0) } }
+            try checkPages(pages, window: asked.window, address: asked.address, context)
             // A field can become secure after the outline, and the text below it then repeats the password.
             var checked: [Int: Bool] = [:]
             func isSecure(_ index: Int) throws -> Bool {
@@ -223,7 +215,7 @@ final class ScreenActions: Sendable {
                                 "protected": .bool(below || AccessibilityTree.isSecure(snapshot)),
                                 "truncated": .bool((value?.count ?? 0) > Self.valueLimit)])
             }
-            try checkPages()
+            try checkPages(pages, window: asked.window, address: asked.address, context)
             return ["values": .array(values)]
         }
     }
@@ -263,6 +255,18 @@ final class ScreenActions: Sendable {
             throw HelperError(.protectedContent, "the address of the page cannot be read")
         }
         return window
+    }
+
+    /// Refuses when the window, its page or one of `pages` is no longer the one whose address was named.
+    private func checkPages(_ pages: [(element: any AccessibilityElement, address: JSONValue)], window: UInt32, address: String?,
+                            _ context: ActionContext) throws {
+        _ = try frontWindow(context, id: window, address: address)
+        for page in pages {
+            try context.checkDeadline()
+            guard Self.text(try page.element.pageAddress()) == page.address else {
+                throw HelperError(.windowChanged, "a page in the window changed")
+            }
+        }
     }
 
     /// The caller decided on one address. A window can show a second page beside it, which the caller must see.

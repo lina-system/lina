@@ -82,18 +82,23 @@ extension ScreenDependencies {
         let opensWebLinks = app.bundleID.map(Browser.opensWebLinks) ?? false
         let isBrowser = app.bundleID.map { Browser.isBrowser($0, opensWebLinks: opensWebLinks) } ?? true
         var address = Browser.address(try root.attribute(kAXDocumentAttribute) as? String)
-        if address == nil, isBrowser {
-            _ = try AccessibilityTree.walk(root, depth: 16, maxNodes: 400, context: context) { element, snapshot, _, _ in
-                guard address == nil else { return false }
-                guard ScreenActions.isPage(snapshot, in: frame) else { return true }
-                address = try element.pageAddress()
-                return false
-            }
-        }
+        if address == nil, isBrowser { address = try pageAddress(below: root, in: frame, context: context) }
         let title = snapshot["title"]?.string
         return ScreenWindow(id: id, title: title, address: address,
                             isPrivate: Browser.isPrivate(bundleID: app.bundleID, title: title, address: address, opensWebLinks: opensWebLinks),
                             isBrowser: isBrowser, frame: frame, root: root)
+    }
+
+    /// The first page that gives an address. One with an empty frame is not what the person sees, so it does not name the window.
+    static func pageAddress(below root: any AccessibilityElement, in window: CGRect, context: ActionContext) throws -> String? {
+        var address: String?
+        _ = try AccessibilityTree.walk(root, depth: 16, maxNodes: 400, context: context) { element, snapshot, _, _ in
+            guard address == nil else { return false }
+            guard ScreenActions.isPage(snapshot, in: window), ScreenActions.rect(snapshot["frame"])?.isEmpty != true else { return true }
+            address = try element.pageAddress()
+            return false
+        }
+        return address
     }
 
     /// nil when two windows share the frame: the picture could then be of the one that was not checked.
