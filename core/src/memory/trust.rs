@@ -12,18 +12,28 @@ const EVIDENCE: &str =
     FROM memory.line_trust_evidence($1)
     WHERE memory.line_readable(line_id)";
 
-/// Joins to a contested line `l` the `rival` it is shown against: the line it points to, or else another line of the
-/// same disagreement. Only a line the reading agent may read is a rival, as in `ask`. The row's own `contested_with`
-/// can name another agent's private line, so no reader may show it.
+/// Whether the reading agent may read `line`, and so be told its number.
+pub(crate) async fn readable(tx: &Transaction<'_>, line: i64) -> Result<bool, StoreError> {
+    let row = tx
+        .query_one("SELECT memory.line_readable($1)", &[&line])
+        .await?;
+    Ok(row.get(0))
+}
+
+/// Joins to a contested line `l` the `rival` it is shown against: the line it points to, or else another line of its
+/// page with the same subject and date. Only a line the reading agent may read is a rival, as in `ask`. The row's own
+/// `contested_with` can name another agent's private line, so no reader may show it. Both lookups use an index: this
+/// runs for every line of a page.
 pub(crate) const RIVAL: &str = "LEFT JOIN LATERAL (
-        SELECT o.line_id FROM memory.lines AS o
-        WHERE l.state = 'contested' AND o.line_id <> l.line_id AND memory.line_readable(o.line_id)
-            AND (o.line_id = l.contested_with
-                OR (o.state = 'contested'
-                    AND (o.contested_with = l.line_id
-                        OR (o.page_slug = l.page_slug AND o.at = l.at
-                            AND memory.fold(o.subject_key) = memory.fold(l.subject_key)))))
-        ORDER BY o.line_id = l.contested_with DESC, o.line_id LIMIT 1
+        SELECT coalesce(
+            (SELECT o.line_id FROM memory.lines AS o
+             WHERE o.line_id = l.contested_with AND memory.line_readable(o.line_id)),
+            (SELECT o.line_id FROM memory.lines AS o
+             WHERE o.page_slug = l.page_slug AND o.subject_key IS NOT NULL
+                 AND memory.fold(o.subject_key) = memory.fold(l.subject_key) AND o.at = l.at
+                 AND o.state = 'contested' AND o.line_id <> l.line_id AND memory.line_readable(o.line_id)
+             ORDER BY o.line_id LIMIT 1)) AS line_id
+        WHERE l.state = 'contested'
     ) AS rival ON true";
 
 /// The state of `l` beside its [`RIVAL`]: with none to show, the line reads as `current`.

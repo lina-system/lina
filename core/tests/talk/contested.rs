@@ -782,10 +782,18 @@ async fn search_names_a_private_contested_partner_only_to_its_own_agent() {
 async fn search_shows_the_readable_side_beside_a_private_contested_partner() {
     let db = alpha_db("talk_contested_private_three");
     let (shared, private) = contested_with_alphas_own(&db).await;
+    // A disagreement of more than two shares a subject.
+    db_exec(
+        &db,
+        "UPDATE memory.lines SET subject_key = 'retainer cap' WHERE line_id IN ($1, $2)",
+        &[&shared, &private],
+    )
+    .await;
     let third: i64 = q1(
         &db,
-        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, state, contested_with)
-         VALUES ('*', 'retainer', '2026-04-15', 'agent', 'The retainer cap is 18,000 USD.', 'contested', $1)
+        "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text, state, contested_with, subject_key)
+         VALUES ('*', 'retainer', '2026-04-15', 'agent', 'The retainer cap is 18,000 USD.', 'contested', $1,
+                 'Retainer Cap')
          RETURNING line_id",
         &[&shared],
     )
