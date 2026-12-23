@@ -39,11 +39,12 @@ test("a monitor's card shows its name and value and opens the monitor above the 
     const panel = within(await view.findByTestId("side-panel"));
     const detail = within(await panel.findByTestId("automation-detail"));
     expect(detail.getByText("Paper stock")).toBeTruthy();
-    expect(detail.getByText("모니터 · 조건 도달")).toBeTruthy();
+    expect(detail.getByText("모니터")).toBeTruthy();
+    expect(detail.getByText("조건 도달")).toBeTruthy();
     expect(detail.queryAllByRole("button")).toEqual([]);
     expect(location.hash).toMatch(/^#\/talk\/ag-1\/automations\/.+/);
     fireEvent.click(panel.getByTestId("side-back"));
-    await panel.findByRole("list", { name: "반복 작업" });
+    await panel.findByRole("list", { name: "모니터" });
     fireEvent.click(panel.getByTestId("side-back"));
     await panel.findByTestId("side-agent");
   } finally {

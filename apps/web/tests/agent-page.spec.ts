@@ -43,7 +43,8 @@ test("the agent page keeps running goals ahead of recent completions and opens t
     const boxes = (selector: string) => [...el.querySelectorAll(selector)].map((node) => node.getBoundingClientRect());
     return { labels: boxes("h3").map((box) => box.left), rows: boxes(".routine").map((box) => box.left), names: boxes(".routine .title").map((box) => box.height) };
   });
-  expect(list.rows).toEqual(list.labels);
+  expect(list.rows).toHaveLength(3);
+  expect(new Set([...list.rows, ...list.labels]).size).toBe(1);
   // The mark of a failed last run stays on the name's line.
   expect(list.names[1]).toBeLessThan(list.names[0] * 1.5);
   await side.getByTestId("side-back").click();
@@ -91,7 +92,7 @@ test("pause, run once while paused and resume in the same agent's history", asyn
 test("a monitor shows its condition and keeps earlier outcomes across manual checks", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1/automations");
   const side = page.getByTestId("side-panel");
-  const row = side.getByRole("list", { name: "모니터" }).getByRole("listitem");
+  const row = side.getByRole("list", { name: "모니터" }).getByRole("listitem").filter({ hasText: "Inventory" });
   const monitor = row.getByRole("button", { name: /Inventory/ });
   await expect(row).toContainText("Stock below 10");
   await monitor.click();
