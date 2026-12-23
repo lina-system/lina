@@ -745,6 +745,7 @@ async fn the_calls_of_an_original_are_read_with_its_text_and_cut_like_it() {
         json!({"ref": format!("sum:{sum}"), "budget_tokens": 5}),
     )
     .await;
+    eq!(pages[0]["blocks"][0]["text"], json!("\ncall find {\"da"));
     eq!(pages.last().unwrap()["status"], json!(expand::COMPLETE));
     for (i, (_, _, whole)) in said.iter().enumerate() {
         let read: String = pages
