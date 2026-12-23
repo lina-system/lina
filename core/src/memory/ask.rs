@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Grounded question answering over readable memory (`ask` tool, lina#1944).
 //!
 //! Synthesizes one answer strictly from rows retrieved through the same `memory.search` term and

@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! Database adapters for trust ranking of contested memory lines (lina#152).
 //! The deterministic ranking rules live in `lina_cognition::trust`.
 

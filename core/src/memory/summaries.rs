@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-LINA-Module-1.0
 //! The conversation summary tree. Compose with talk's records in the same snapshot.
 
 use crate::talk::records;

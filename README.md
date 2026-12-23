@@ -77,6 +77,6 @@ repository: the Rust core (`core/`), storage crate and PostgreSQL migrations (`s
 
 ## License and contributions
 
-LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. Inherited sources (`Hermes Agent`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [toolbox/NOTICES.md](toolbox/NOTICES.md).
+LINA is licensed under the Sustainable Use License 1.0 ([LICENSE](LICENSE)). You may use and modify it for your own internal business, non-commercial or personal use; you may not sell it or offer it as a service to others. The cognition engine (Moirai) and the world engine (Cradle) have their own terms ([LINA Module License 1.0](LICENSES/LINA-Module-1.0.txt)): use them as part of LINA for the same purposes; taking them out of LINA or using them apart from LINA needs a separate written grant. [LICENSES/module-files.txt](LICENSES/module-files.txt) lists what they cover. Inherited sources (`Hermes Agent`, `LCM-X`, `paperthin`, `pstack`, `oh-my-pi`), their pinned commits, licences, notice files, and the release archives that carry them are listed in [docs/licenses.md](docs/licenses.md) and [toolbox/NOTICES.md](toolbox/NOTICES.md).
 
 See [CONTRIBUTING.md](CONTRIBUTING.md). Report a problem or an idea in this repository's Issues.
