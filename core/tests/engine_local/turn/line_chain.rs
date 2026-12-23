@@ -17,7 +17,7 @@ fn parsed(stand_in: &StandIn, id: &str) -> Value {
 
 /// One turn of `agent` that makes `calls`, and their results. The core runs the calls of a turn at the same time, so a
 /// change and a read that depends on it belong in separate turns.
-async fn turn(
+pub(super) async fn turn(
     core: &Core,
     stand_in: &StandIn,
     agent: &str,
