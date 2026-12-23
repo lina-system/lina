@@ -1,7 +1,7 @@
 import type { ComponentChildren, VNode } from "preact";
 import { cellNumber, tableOf, type DocRules } from "../markdown";
 import { Chart, MAX_SERIES, type ChartData, type ChartKind } from "../ui/chart";
-import { REPORT_WORD } from "../../../client/src/words";
+import { REPORT_WORD, SEP } from "../../../client/src/words";
 import { BrokenBlock } from "./broken";
 import { MermaidBlock } from "./mermaid";
 
@@ -84,7 +84,7 @@ export function BlockView({ block, children }: { block: Exclude<Block, { kind: "
   if (block.kind === "chart") return <Chart data={block.data} />;
   if (block.kind === "mermaid") return <MermaidBlock source={block.source} />;
   if (block.kind === "callout") {
-    return <aside class="report-callout" data-tone={block.tone} aria-label={block.title ?? REPORT_WORD.calloutWord[block.tone]}><p class="report-callout-head"><span class="report-callout-word">{REPORT_WORD.calloutWord[block.tone]}</span>{block.title ? <span class="report-callout-title">{block.title}</span> : null}</p>{block.body.join("").trim() ? <div class="report-callout-body">{children}</div> : null}</aside>;
+    return <aside class="report-callout" data-tone={block.tone} aria-label={block.title ?? REPORT_WORD.calloutWord[block.tone]}><p class="report-callout-head"><span class="report-callout-word">{REPORT_WORD.calloutWord[block.tone]}</span>{block.title ? <>{SEP}<span class="report-callout-title">{block.title}</span></> : null}</p>{block.body.join("").trim() ? <div class="report-callout-body">{children}</div> : null}</aside>;
   }
   return <details class="report-fold" data-holds={block.holds ?? undefined}><summary><span class="report-fold-title">{block.title}</span>{block.holds ? <span class="report-fold-mark" data-tone={block.holds}>{REPORT_WORD.foldHolds(REPORT_WORD.calloutWord[block.holds])}</span> : null}</summary><div class="report-fold-body">{children}</div></details>;
 }
