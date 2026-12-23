@@ -1,7 +1,11 @@
+mod answers;
+
 use std::sync::LazyLock;
 
 use regex::Regex;
 use serde_json::{Value, json};
+
+pub(crate) use answers::stated_words;
 
 use crate::store::{StoreError, Transaction};
 
@@ -100,14 +104,14 @@ const ACK_PHRASES: &[&str] = &[
 const STOPWORDS: &[&str] = &[
     "about", "accepted", "after", "agent", "agreed", "all", "also", "an", "and", "answered", "any",
     "are", "as", "at", "be", "been", "before", "being", "both", "but", "by", "can", "chose",
-    "chosen", "could", "did", "do", "does", "each", "every", "for", "from", "had", "has", "have",
-    "he", "her", "here", "him", "his", "if", "in", "instead", "into", "is", "it", "its", "just",
-    "may", "me", "might", "mine", "more", "most", "must", "my", "no", "not", "of", "ok", "okay",
-    "on", "only", "or", "other", "our", "over", "owner", "person", "replied", "said", "same",
-    "shall", "she", "should", "so", "some", "stated", "still", "such", "than", "that", "the",
-    "their", "them", "then", "there", "they", "this", "to", "too", "under", "us", "user", "very",
-    "want", "wanted", "wants", "was", "we", "were", "what", "when", "where", "which", "while",
-    "who", "will", "with", "would", "yes", "you", "your",
+    "chosen", "could", "did", "do", "does", "each", "ever", "every", "for", "from", "had", "has",
+    "have", "he", "her", "here", "him", "his", "if", "in", "instead", "into", "is", "it", "its",
+    "just", "may", "me", "might", "mine", "more", "most", "must", "my", "no", "not", "of", "ok",
+    "okay", "on", "only", "or", "other", "our", "over", "owner", "person", "replied", "said",
+    "same", "shall", "she", "should", "so", "some", "stated", "still", "such", "than", "that",
+    "the", "their", "them", "then", "there", "they", "this", "to", "too", "under", "us", "user",
+    "very", "want", "wanted", "wants", "was", "we", "were", "what", "when", "where", "which",
+    "while", "who", "will", "with", "would", "yes", "you", "your",
 ];
 
 const KOREAN_ENDINGS: &[&str] = &[
@@ -135,7 +139,7 @@ const KOREAN_PARTICLES: &[&str] = &[
     "은", "는", "이", "가", "을", "를", "에", "의", "도", "만", "와", "과", "로",
 ];
 
-pub(crate) fn is_bare_acknowledgement(words: &str) -> bool {
+fn is_bare_acknowledgement(words: &str) -> bool {
     let parts: Vec<String> = words
         .split(|c: char| !c.is_alphanumeric())
         .filter(|s| !s.is_empty())
@@ -305,14 +309,14 @@ pub(crate) fn ground(
     outside: &[&str],
     prev_reply: Option<&str>,
 ) -> Option<Value> {
-    if is_bare_acknowledgement(own_words) {
+    let Some(own_words) = stated_words(text, own_words, prev_reply.unwrap_or_default()) else {
         return Some(json!({
             "status": "refused",
             "reason": "acknowledgement",
-            "error": "A bare acknowledgement states no fact of the person's to keep."
+            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about the person keeps that whole question as a statement, in its own words, and nothing more."
         }));
-    }
-    if !outside.is_empty() && borrowed_from_context(text, own_words, outside) {
+    };
+    if !outside.is_empty() && borrowed_from_context(text, &own_words, outside) {
         return Some(json!({
             "status": "refused",
             "reason": "forwarded",
@@ -321,7 +325,7 @@ pub(crate) fn ground(
     }
     if let Some(reply) = prev_reply
         && !reply.is_empty()
-        && borrowed_from_replies(text, &[(own_words, reply)])
+        && borrowed_from_replies(text, &[(&*own_words, reply)])
     {
         return Some(json!({
             "status": "refused",

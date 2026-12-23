@@ -41,13 +41,20 @@ The tool checks the size, secret mask, arguments and source message first. It re
 
 1. Refuse a command to a future agent (`instruction`).
 2. Hold an unresolved date (`relative_time`). Give the event an absolute date and try again.
-3. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
-4. Hold a calculated result (`derived`).
-5. Apply the store's existing checks for similar lines, replacements and protected lines.
+3. Refuse a line the person's own words do not state (`acknowledgement`, `forwarded`, `suggestion`; see [Whose words a line rests on](#whose-words-a-line-rests-on)).
+4. Hold an existing current or contested line on the same page (`duplicate`). The `kept` reference names the original. The attempt adds no source or event.
+5. Hold a calculated result (`derived`).
+6. Apply the store's existing checks for similar lines, replacements and protected lines.
 
 Setting `about` to another served agent's exact ID writes the line to `agent:<id>` in the same turn, using the same source, duplicate, `similar`, `replaces`, and `keeps` rules; naming the calling agent or an unserved ID is refused with the served agent IDs.
 
 The local checks recognize common English and Korean command and date forms. They catch arithmetic equations and a new total that sums the whole numbers in the source message. They cannot establish the meaning of every paraphrase or trace calculations across earlier messages.
+
+### Whose words a line rests on
+
+`core/src/memory/admission.rs` applies the same check to `remember` and to the person refiner. A word that appears only in forwarded text or in the agent's preceding reply is refused, and a bare acknowledgement states nothing.
+
+A bare yes or no is an answer, not an acknowledgement, when the preceding reply closes on its only question and that question asks directly for a fact about the person ("Do you have a dog?", "강아지 키우세요?"). The line must then restate the whole question, affirmed after a yes and denied after a no. A yes to an offer, a proposal, a request for consent or the agent's own reading ("So you love pottery?") stays an acknowledgement. The question forms are a fixed English and Korean list; a form outside it is treated as an acknowledgement.
 
 ## Reading reactions (proposal)
 

@@ -160,3 +160,52 @@ async fn suggestion_reply_keeps_only_chosen_part_and_new_constraint() {
         ]
     );
 }
+
+#[tokio::test]
+async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggestion() {
+    let db = db_init("person_bare_answer", &["a"]);
+    let o = owner(&db).await;
+    let s = crate::store(&db, 1).await;
+    let conv = open_conv(&o, "a", "app").await;
+    for (n, (asked, said)) in [
+        ("Do you have a dog?", "Yes."),
+        ("서울에 사세요?", "네."),
+        ("Shall I book the Saturday class?", "Yes."),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        insert_turn(
+            &o,
+            conv,
+            "assistant",
+            "agent",
+            &format!("q{n}"),
+            asked,
+            None,
+        )
+        .await;
+        let content = format!("[LINA app] 2026-12-20 12:0{n} UTC\n\n{said}");
+        insert_turn(&o, conv, "user", "owner", &format!("a{n}"), &content, None).await;
+    }
+
+    let batch = sc!(&s, "a", |tx| Person::NIGHT.next(tx).await).expect("batch");
+    let extract = json!({"conclusions": [
+        {"text": "The person has a dog.", "messages": [1], "about": "person"},
+        {"text": "이 사람은 서울에 산다.", "messages": [2], "about": "person"},
+        {"text": "The person wants the Saturday class.", "messages": [3], "about": "person"}
+    ]});
+    let mock = Magpie::start(vec![
+        Reply::Stream(vec![extract.to_string()], None),
+        Reply::Stream(vec![json!({"supported": [1, 2, 3]}).to_string()], None),
+    ]);
+    let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
+    let outcome = Person::NIGHT
+        .refine(&gateway, &AgentId::new("a"), &batch)
+        .await
+        .expect("outcome");
+    sc!(&s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
+
+    let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
+    assert_eq!(stored, ["The person has a dog.", "이 사람은 서울에 산다."]);
+}
