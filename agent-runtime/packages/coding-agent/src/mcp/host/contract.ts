@@ -261,6 +261,8 @@ export const MCP_LIVE_METHOD = "omp/live";
 /**
  * Session → host notification: stop the upstream now and forget its crash
  * history; the next request starts a fresh one. Sent by a manual reconnect.
+ * With `drain: true`, sent when the server's session may be lost, the old
+ * upstream first finishes the requests it is running.
  */
 export const MCP_RESTART_METHOD = "omp/restart";
 

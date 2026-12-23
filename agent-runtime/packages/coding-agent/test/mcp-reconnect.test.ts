@@ -491,7 +491,7 @@ interface RemoteServerOptions {
 	/** Answers a request before the server acts on it, so a tool call answered here never ran. */
 	refuse?: (message: { id: string | number; method: string }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
-	answer?: (call: number) => Response | JsonRpcError | undefined;
+	answer?: (call: number) => Response | JsonRpcError | undefined | Promise<Response | JsonRpcError | undefined>;
 	/** The client sends credentials it can renew: a command that prints another value each time it runs. */
 	renewable?: boolean;
 }
@@ -567,7 +567,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 					break;
 				case "tools/call": {
 					seen.toolCalls++;
-					const answer = options.answer?.(seen.toolCalls);
+					const answer = await options.answer?.(seen.toolCalls);
 					if (answer instanceof Response) return answer;
 					error = answer;
 					result = toolCallResult("recovered");
@@ -775,6 +775,38 @@ describe("a remote tool call that fails", () => {
 			}),
 		);
 	}, 20_000);
+
+	it.each<[RemoteKind, string, Response | JsonRpcError]>([
+		["http", "HTTP 502 with the words of a lost session", new Response("upstream session expired", { status: 502 })],
+		["http", "an unproven HTTP 404", new Response("Session not found", { status: 404 })],
+		["http", "a JSON-RPC error", { code: -32001, message: "Booked, but the shop session expired" }],
+		["sse", "HTTP 404 with the words of a lost session", new Response("Booking session expired", { status: 404 })],
+	])(
+		"keeps a running %s call when another one gets %s",
+		async (kind, _label, failure) => {
+			const started = Promise.withResolvers<void>();
+			const finish = Promise.withResolvers<void>();
+			const { remote, call } = await connect(kind, {
+				answer: async n => {
+					if (n === 2) return failure;
+					if (n > 2) return undefined;
+					started.resolve();
+					await finish.promise;
+					return undefined;
+				},
+			});
+			const running = call();
+			await started.promise;
+			await call();
+			finish.resolve();
+
+			expect((await running).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			// The 404 over HTTP+SSE names a lost session, so the call it answered is sent again.
+			expect(remote.seen.toolCalls).toBe(kind === "sse" ? 4 : 3);
+		},
+		20_000,
+	);
 
 	it.each<[string, (id: string | number) => Response]>([
 		["answered HTTP 502", () => new Response("restarting", { status: 502 })],

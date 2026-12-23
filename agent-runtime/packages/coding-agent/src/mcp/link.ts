@@ -256,12 +256,13 @@ export class HostLink implements MCPTransport {
 	}
 
 	/**
-	 * Stop the upstream now and clear its crash history; the next request starts a fresh one.
+	 * Stop the upstream and clear its crash history; the next request starts a
+	 * fresh one. With `drain` the old one first finishes the requests it is running.
 	 *
 	 * @throws MCPTransportError when the link is not attached.
 	 */
-	async restart(): Promise<void> {
-		await this.notify(MCP_RESTART_METHOD);
+	async restart(drain = false): Promise<void> {
+		await this.notify(MCP_RESTART_METHOD, { drain });
 	}
 
 	/** Send the current roots to the host; a detached link sends them when it attaches. */

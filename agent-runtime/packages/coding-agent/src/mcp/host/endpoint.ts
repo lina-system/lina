@@ -161,6 +161,8 @@ interface PeerRecord {
 	 * handshake-era process may hold state its session relies on.
 	 */
 	sessionBearing: boolean;
+	/** Requests it has yet to answer. */
+	running: Set<Promise<unknown>>;
 	exit?: McpUpstreamExit;
 }
 
@@ -678,7 +680,7 @@ export class McpEndpoint implements ModuleUnit {
 				this.#cancel(link, params?.requestId);
 				break;
 			case MCP_RESTART_METHOD:
-				void this.#restart();
+				void this.#restart(params?.drain === true);
 				break;
 			case MCP_ROOTS_METHOD:
 				link.roots = parseRoots(params?.roots);
@@ -840,9 +842,20 @@ export class McpEndpoint implements ModuleUnit {
 			record = await this.#awaitPeer(options.signal);
 			options.signal.throwIfAborted();
 			if (!isCacheableMethod(method)) record.sessionBearing = true;
-			return await record.peer.request(method, params, options);
+			const request = record.peer.request(method, params, options);
+			record.running.add(request);
+			try {
+				return await request;
+			} finally {
+				record.running.delete(request);
+			}
 		} catch (error) {
-			throw await this.#failure(error, record, "receive");
+			const failure = await this.#failure(error, record, "receive");
+			// The session is gone: later requests get a new one.
+			if (failure.code === 404 && failure.retryable && this.era === "legacy" && record && record === this.#current) {
+				void this.#stopPeer("session lost", true);
+			}
+			throw failure;
 		} finally {
 			this.#inflight--;
 			this.#armIdle();
@@ -1204,7 +1217,7 @@ export class McpEndpoint implements ModuleUnit {
 	}
 
 	#adopt(peer: McpPeer): PeerRecord {
-		const record: PeerRecord = { peer, expected: false, sessionBearing: false };
+		const record: PeerRecord = { peer, expected: false, sessionBearing: false, running: new Set() };
 		this.#current = record;
 		this.#lastExit = undefined;
 		void peer.closed.then(exit => this.#closed(record, exit));
@@ -1308,8 +1321,14 @@ export class McpEndpoint implements ModuleUnit {
 		this.#idleTimer.unref();
 	}
 
-	/** Stop the upstream, or the start in progress, on purpose; the status becomes `idle`. */
-	async #stopPeer(reason: string): Promise<void> {
+	/**
+	 * Stop the upstream, or the start in progress, on purpose; the status
+	 * becomes `idle`. With `drain` a running upstream only takes no more
+	 * requests: it closes once it answered those it has.
+	 */
+	async #stopPeer(reason: string, drain = false): Promise<void> {
+		// The next request gets a new upstream anyway.
+		if (drain && !this.#current) return;
 		this.#interruptStart(reason);
 		this.#abortHostWork(reason);
 		const record = this.#current;
@@ -1321,17 +1340,19 @@ export class McpEndpoint implements ModuleUnit {
 		if (this.#state === "running" || this.#state === "failed") this.#setState("idle");
 		if (!record) return;
 		record.expected = true;
-		const closing = record.peer.close(reason);
+		const closing = drain
+			? Promise.allSettled(record.running).then(() => record.peer.close(reason))
+			: record.peer.close(reason);
 		this.#retire(closing);
 		await closing.catch(() => {});
 	}
 
-	async #restart(): Promise<void> {
+	async #restart(drain: boolean): Promise<void> {
 		this.#crashes = [];
 		this.#refuseUntil = 0;
 		this.#invalidate([DISCOVER_METHOD, ...LIST_METHODS]);
 		for (const change of LIST_CHANGES) this.#fanOut(change, "host");
-		await this.#stopPeer("restart requested");
+		await this.#stopPeer("restart requested", drain);
 	}
 
 	// ── subscriptions ────────────────────────────────────────────────────────
