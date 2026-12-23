@@ -23,6 +23,18 @@ test("a press on a row further down keeps the list where it was scrolled", async
   expect(pane.scrollTop).toBe(200);
 });
 
+test("a press keeps the list still after closing a file whose row a folded folder hides", async () => {
+  const app = await openApp("#/desk/studio/notes/mix/take-1.txt");
+  fireEvent.click(await app.findByRole("button", { name: "studio" }));
+  fireEvent.click(await app.findByTestId("frame-close"));
+  await app.findByRole("region", { name: "최근 파일" });
+  const row = app.getByRole("link", { name: "quote.pdf" }), pane = row.closest<HTMLElement>(".list-pane")!;
+  pane.scrollTop = 200;
+  fireEvent.pointerDown(row);
+  fireEvent.focusIn(row);
+  expect(pane.scrollTop).toBe(200);
+});
+
 test("recent files open the same tree entry without preloading other files", async () => {
   const source = new SyntheticSource();
   const read = vi.spyOn(source, "deskFile");
@@ -120,7 +132,7 @@ test("an open folder shows the way to it, and a step of that way leads back", as
   expect(desk.getByRole("region", { name: "최근 파일" })).toBeTruthy();
 });
 
-test.each([[412, "같은 이름의 파일 있음"], [403, null], [200, null]])("an upload only ever makes a new inbox file (%i)", async (status, message) => {
+test.each([[412, "같은 이름의 파일 있음"], [403, "이 기기에 변경 권한 없음"], [500, "저장하지 못함 · 다시 시도"], [200, null]])("an upload only ever makes a new inbox file (%i)", async (status, message) => {
   const source = new SyntheticSource({ deskVersions: true });
   const save = vi.spyOn(source.deskVersions!, "save").mockResolvedValue(status === 200 ? { ok: true, data: { commit: "new" } } : { ok: false, status } as never);
   const app = await openApp("#/desk", { source });
@@ -133,7 +145,7 @@ test.each([[412, "같은 이름의 파일 있음"], [403, null], [200, null]])("
     expect(app.queryByRole("alert")).toBeNull();
   } else {
     const alert = await app.findByRole("alert");
-    if (message) expect(alert.textContent).toBe(message);
+    expect(alert.textContent).toBe(message);
     expect(refresh).not.toHaveBeenCalled();
   }
 });
