@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { isDeepStrictEqual } from 'node:util';
 
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const digest = (value) => sha256(JSON.stringify(value)).slice(0, 16);
@@ -58,15 +59,20 @@ export function readChange(root, batch, { inventory }) {
       need(Object.hasOwn(FIELDS, field), `the change sets ${field} on ${name}, and only ${Object.keys(FIELDS).join(', ')} can change`);
       need(FIELDS[field](value), `the change sets ${field} on ${name} to a value of the wrong type`);
     }
+    need(Object.entries(fields).some(([field, value]) => !isDeepStrictEqual(value, inventory[name][field])),
+      `the change sets ${name} to what it already is`);
   }
   return change;
 }
 
 /** Every `<n>.grades.json` of a batch is one blind pass, as `lina-core goals grade` writes it. runs.json says how each run was made. */
-export function readResults(root, batch, { cases, inventory, setups }) {
+export function readResults(root, batch, { cases, inventory, setups, choices }) {
   const folder = join(root, 'results', batch);
   const { label, runs } = json(folder, 'runs.json');
   const names = [...Object.keys(inventory), ...Object.keys(setups)];
+  // A small trial is run by the setups of the case it stands before.
+  const offered = (id) => choices.filter((choice) => choice.case === id || cases[choice.case].trial === id)
+    .flatMap(({ current, alternatives, dismissed }) => [current, ...alternatives, ...dismissed]);
   const seen = new Set();
   const passes = readdirSync(folder).filter((name) => name.endsWith('.grades.json')).sort().map((name) =>
     json(folder, name).goals.flatMap((goal) => goal.runs.map((graded) => {
@@ -78,12 +84,14 @@ export function readResults(root, batch, { cases, inventory, setups }) {
       seen.add(run);
       const kase = cases[goal.goal];
       need(kase, `run ${run} is of ${goal.goal}, which is not a case`);
+      need(offered(goal.goal).includes(side.setup), `run ${run} names the setup ${side.setup}, which is not a choice for ${goal.goal}`);
       const { version, input, test } = side.case;
       need(version <= kase.version, `run ${run} is of version ${version} of ${goal.goal}, which is at version ${kase.version}`);
       need(version < kase.version || (input === kase.input && test === kase.test),
         `${goal.goal} changed since run ${run} of the same version: raise its version`);
       need(['pass', 'product_failure', 'scenario_fault'].includes(verdict), `run ${run} has the unknown verdict ${verdict}`);
       need(!review || [1, 2, 3, 4].includes(review.grade), `run ${run} has a grade outside 1 to 4`);
+      need(verdict === 'scenario_fault' || checks.every((c) => c.outcome !== 'fault'), `run ${run} says ${verdict} with a check that could not run`);
       const met = review && checks.every((c) => c.outcome === 'pass') && review.items.every((i) => i.met);
       need(verdict !== 'pass' || met, `run ${run} says pass with a failed check or an unmet item`);
       need(verdict !== 'product_failure' || !met, `run ${run} says product_failure with every check passed and every item met`);

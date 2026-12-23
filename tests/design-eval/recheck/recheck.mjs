@@ -96,15 +96,15 @@ function refusal(run, setup, kase, inventory) {
 const worth = ({ graded }) => (graded.verdict === 'pass' ? graded.review.grade : 0);
 
 /**
- * The runs of `names` on a case, side by side in one blind pass, for each pass where all of them count. The first name is
- * the candidate. Where its run does not count, every run of the pass is listed with its verdict, so a failure stays visible.
+ * The runs of `names` on a case, side by side in one blind pass, for each pass where all of them count. Every run of
+ * another pass is listed with its verdict, so a failure stays visible.
  */
 function evidence(caseId, names, { setups, cases }, inventory, results) {
   const counted = [];
   const ignored = [];
   for (const pass of results.passes) {
     const runs = names.map((name) => pass.filter((run) => run.graded_case === caseId && run.side.setup === name));
-    if (runs[0].length === 0) continue;
+    if (runs.flat().length === 0) continue;
     const absent = names.find((_, i) => runs[i].length === 0);
     const judged = runs.flatMap((same, i) => same.map((run) => [run, same.length > 1
       ? `${names[i]} ran more than once in this pass`
@@ -192,12 +192,12 @@ function countedRuns(decisions, results) {
 export const resources = (decisions, results) => countedRuns(decisions, results)
   .map(({ graded: { run, tokens, seconds }, side: { setup } }) => ({ run, setup, tokens, seconds }));
 
-/** For each counted run that has an earlier run of the same setup and case, what is different this time. */
+/** For each counted run that has an earlier run of the same setup and case, how that one ended and what is different now. */
 export function sinceEarlier(decisions, results, earlier) {
   const before = earlier.flatMap((batch) => batch.passes.flat());
   return countedRuns(decisions, results).flatMap((run) => {
     const old = before.findLast((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup);
-    return old ? [{ run: run.graded.run, earlier: old.graded.run, changed: differences(old, run) }] : [];
+    return old ? [{ run: run.graded.run, earlier: old.graded.run, verdict: old.graded.verdict, changed: differences(old, run) }] : [];
   });
 }
 

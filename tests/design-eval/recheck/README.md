@@ -23,7 +23,7 @@ lina#166.
 | `set/set.json` | The tasks in the [grader's set format](../../../docs/core/grade.md#the-set). Its checks expect `set/` at `/set`. |
 | `set/cases.json` | For each task: version, allowed kits, needed capabilities, passes, the small trial to run first, and digests of its input and its test. An edit that leaves the digests is refused. So is one that leaves the version, once a recorded run of that version is read. |
 | `choices.json` | What is available now, the setups (model, kit, representation), and the current, alternative and dismissed setup of each case |
-| `results/<batch>/change.json` | The change that started the recheck. It may set `version`, `available` and `capabilities` of items in the inventory. Any other name or field is refused. |
+| `results/<batch>/change.json` | The change that started the recheck. It may set `version`, `available` and `capabilities` of items in the inventory. Any other name or field is refused, and so is a change that leaves an item as it is. |
 | `results/<batch>/<n>.grades.json` | One blind pass, in the format `lina-core goals grade` writes: checks, review, routing, tokens and seconds, each in its own field |
 | `results/<batch>/runs.json` | What the grades lack: the setup, `started_runtime` as lina#652 names it, the case version, and the hash of each delivered file |
 
@@ -39,7 +39,7 @@ alternatives of its cases. The change then sets `"available": true`.
    case needs. If the current choice is affected, every candidate of that case is compared again.
 2. **What counts.** A run counts only with the present versions, input and test. A run counts for the model that was asked only
    if that model made the last attempt of every part. A run without recorded routing counts for no model.
-   A pass with two runs of one setup on a case does not count, and neither does one without a run of the current choice.
+   A pass with two runs of one setup on a case does not count, and neither does one where the candidate or the current choice has no run.
    Every run of such a pass is listed under `ignored` with its verdict. Read that list before you apply a `switch`: a failure
    of the candidate can be in it, and it does not change the outcome.
 3. **Same tools.** Every field of `started_runtime` is compared, and `changed` lists those that differ. If anything but `kit`
@@ -99,5 +99,7 @@ These follow from the synthetic cases above. Check them against real runs before
 - The tools are compared between the two sides of a pass, not between a small trial and its full comparison.
 - A new version of the tool that runs the work (`engine`, `node` and so on) is no change you can plan for. It shows only in the
   runs. `plan` does not say when no setup uses the item that changed.
+- Only the runs of the named batch are weighed. A failure of the candidate in an earlier batch does not change the outcome,
+  even on the same versions. `since` shows how the earlier run ended (`verdict`) and what differs now (`changed`).
 - `since` compares with the last earlier run in the order in which `choices.json` names the batches, not by date.
 - The blindness check finds only the names of setups, models and kits in a review.

@@ -90,6 +90,7 @@ test('a change that names something unknown is refused, not read as nothing to r
   refused({ items: { 'synthetic/birch': { capabilities: 'text' } } }, /capabilities on synthetic\/birch to a value of the wrong type/);
   refused({ items: { 'synthetic/birch': { capabilities: [1] } } }, /capabilities on synthetic\/birch to a value of the wrong type/);
   refused({ items: { 'synthetic/birch': {} } }, /sets nothing on synthetic\/birch/);
+  refused({ items: { 'synthetic/birch': { version: '1', capabilities: ['text'] } } }, /sets synthetic\/birch to what it already is/);
   refused({ itmes: { 'synthetic/birch': { version: '2' } } }, /unknown fields: itmes/);
   refused({ says: 'something changed' }, /names no item/);
 });
@@ -204,6 +205,12 @@ test('a failed run of the candidate that does not count is shown with its verdic
     ['third', 'product_failure', BESIDE],
     ['fallback', 'pass', 'synthetic/cedar@1 answered, not synthetic/alder@1'],
   ]);
+
+  // A run filed under the current choice by mistake shows which model answered.
+  const current = load('birch-2');
+  extra(current, 3, 'hours-final', 'misfiled');
+  current.results.passes[2][0].side.setup = 'alder-script';
+  assert.deepEqual(shown(current), [['misfiled', 'product_failure', 'synthetic/birch@2 answered, not synthetic/alder@1']]);
 
   const trial = load('birch-2');
   for (const name of ['trial-a', 'trial-b']) extra(trial, 2, 'hours-trial', name);
@@ -407,7 +414,20 @@ test('the command prints the tokens and seconds of each counted run, outside the
 test('the command says what differs from the earlier run of each counted run', () => {
   const { since } = printed('birch-2');
   assert.deepEqual(since.find((one) => one.run === 'birch-2-1-sign-up-note-birch-note'),
-    { run: 'birch-2-1-sign-up-note-birch-note', earlier: 'base-1-sign-up-note-birch-note', changed: ['model'] });
+    { run: 'birch-2-1-sign-up-note-birch-note', earlier: 'base-1-sign-up-note-birch-note', verdict: 'pass', changed: ['model'] });
+});
+
+test('an earlier failure on the same versions is shown as a failure', () => {
+  const recheck = load('birch-2');
+  recheck.change.items = { 'synthetic/alder': { version: '2' } };
+  for (const { graded, side } of recheck.results.passes.flat()) {
+    graded.routing.at(-1).usage_model = side.setup.startsWith('alder') ? 'synthetic/alder@2' : 'synthetic/birch@1';
+  }
+  const decisions = decide(recheck.data, recheck.change, recheck.results);
+  assert.equal(decisions.find((one) => one.case === 'hours-final').outcome, 'switch');
+  const candidate = run(recheck, 1, 'hours-final', 'birch-script').graded.run;
+  assert.deepEqual(sinceEarlier(decisions, recheck.results, [readResults(root, 'base', recheck.data)]).find((one) => one.run === candidate),
+    { run: candidate, earlier: 'base-1-hours-final-birch-script', verdict: 'product_failure', changed: [] });
 });
 
 test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {
@@ -438,10 +458,12 @@ test('records that contradict themselves are refused', (t) => {
   const first = (change) => edited(({ goals }) => change(goals[0].runs[0], goals[0]));
   refused('results/birch-fast/1.grades.json', first((one) => { one.verdict = 'passed'; }), /unknown verdict passed/);
   refused('results/birch-fast/1.grades.json', first((one) => { one.verdict = 'product_failure'; }), /says product_failure with every check passed/);
+  refused('results/birch-fast/1.grades.json', first((one) => { one.verdict = 'product_failure'; one.checks[0].outcome = 'fault'; }), /says product_failure with a check that could not run/);
   refused('results/birch-fast/1.grades.json', first((one) => { one.review.grade = 99; }), /grade outside 1 to 4/);
   refused('results/birch-fast/1.grades.json', first((_, goal) => { goal.goal = 'other'; }), /is of other, which is not a case/);
   refused('results/birch-fast/runs.json', edited(({ runs }) => { delete runs[Object.keys(runs)[0]]; }), /is graded and not in runs.json/);
   refused('results/birch-fast/runs.json', edited(({ runs }) => { Object.values(runs)[0].setup = 'brich-script'; }), /names the setup brich-script, which is not in choices.json/);
+  refused('results/birch-fast/runs.json', edited(({ runs }) => { runs['birch-fast-1-hours-final-birch-script'].setup = 'birch-note'; }), /names the setup birch-note, which is not a choice for hours-final/);
   refused('results/birch-fast/runs.json', edited(({ runs }) => { Object.values(runs)[0].artifacts = []; }), /says pass and delivered no file/);
   refused('results/birch-fast/1.grades.json', (text) => text.replace('The midday break', 'synthetic/birch: the midday break'), /not blind/);
   refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
