@@ -454,6 +454,57 @@ async fn agent_message_while_target_busy_and_open_on_client_acks_immediately_and
 }
 
 #[tokio::test]
+async fn an_agent_message_queued_behind_a_turn_is_read_once_after_a_restart() {
+    let r = rs! {
+        Reply::Hold(vec!["Busy ".into(), "turn...".into()]),
+        says("Handled agent message."),
+    };
+    let (db, m, core) = start_alpha("talk_intake_queued_restart", r);
+    let mut open_stream = send(&core, "alpha", "First owner question.").await;
+    read(&mut open_stream, &mut String::new(), Some("event: assistant.delta")).await;
+    let resp = client()
+        .post(format!("{}/intake", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .json(&json!({
+            "request_key": "restart-a2a-1",
+            "agent": "alpha",
+            "source": "agent",
+            "sender": "beta",
+            "text": "Status update across a restart"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let delivery = "SELECT state, read_at IS NOT NULL FROM public.agent_deliveries
+         WHERE target_agent = 'alpha' AND message_id = 'restart-a2a-1'";
+    let row = db_row(&db, delivery).await;
+    assert_eq!(row.get::<_, String>(0), "queued_next_turn");
+    assert!(!row.get::<_, bool>(1));
+
+    drop(core);
+    let core = Core::start(&db, &m);
+    ended_turns(&db, 2).await;
+    assert!(
+        db_row(&db, delivery).await.get::<_, bool>(1),
+        "the message another agent sent was never read after the restart"
+    );
+    // The turn that was cut off stays cut off; the queued one ran.
+    assert_eq!(stored(&db).await.0, ["interrupted", "complete"]);
+
+    // A second restart does not deliver it again.
+    drop(core);
+    let _core = Core::start(&db, &m);
+    let carrying = m
+        .requests()
+        .iter()
+        .filter(|r| r.body.to_string().contains("> Status update across a restart"))
+        .count();
+    assert_eq!(carrying, 1);
+    assert_eq!(stored(&db).await.0, ["interrupted", "complete"]);
+}
+
+#[tokio::test]
 async fn agent_reply_to_target_question_steers_running_turn_and_marks_read() {
     let (release, gate) = std::sync::mpsc::channel();
     let r = rs! {
