@@ -337,6 +337,21 @@ test("a change cannot be undone while another is being saved", async () => {
   await waitFor(async () => expect((await button()).disabled).toBe(false));
 });
 
+test("an undo pressed twice is sent once, and is told as soon as it starts", async () => {
+  const gate = openGate(), write = vi.fn(async () => { await gate.promise; view = { ...view, revision: { ...view.revision, id: "r2" } }; return { ok: true, status: 200, data: { revision: view.revision } }; });
+  let view = { writable: true, revision: { id: "r1" }, settings: {} } as unknown as SettingsView;
+  const told: boolean[] = [];
+  const store = { get: () => view, status: () => "ok", write, invalidate: async () => {} } as unknown as Store;
+  const edits: SettingsEdits = new SettingsEdits(store, { note: () => {} }, () => { told.push(edits.busy); });
+  const first = edits.rollback();
+  expect(told).toEqual([true]);
+  const second = edits.rollback();
+  gate.open();
+  await Promise.all([first, second]);
+  expect(write).toHaveBeenCalledTimes(1);
+  expect(edits.busy).toBe(false);
+});
+
 test("a conflict another window settled while it was shown does not come back", async () => {
   const at = (id: string, node: object) => ({ writable: true, revision: { id }, settings: { devices: { nodes: { a: node } } } }) as unknown as SettingsView;
   let view = at("r1", {});

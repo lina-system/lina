@@ -39,11 +39,15 @@ const LATIN_RULES = [
   /[\w.-]@\w|\b[A-Za-z][\w.-]*:\d{2,5}\b|\blocalhost\b|\b\d{1,3}(?:\.\d{1,3}){3}\b|::|\b(?:[0-9a-f]{1,4}:){7}/i,
   // A name in code: max_retries, foldReason, KEY=value.
   /\w_\w|\w=\S|\b(?!(?:mac|tv|watch|vision)OS\b)[a-z]{2,}[A-Z]/,
+  // A secret under its name: "Password: …", "token = …".
+  /\b(?:token|password|passcode|secret|api[ -]?key)\s*[:=]\s*\S/i,
   // A token: a known start, or a long run of mixed letters and digits, or of mixed case.
   /\b(?:sk|pk|rk|glpat|xox[a-z])-\w|\b(?=[A-Za-z]*\d)(?=\d*[A-Za-z])[A-Za-z\d]{16,}\b|(?<![\w-])(?=[\w-]{16})[\w-]*[a-z][A-Z]+[a-z]+[A-Z]/,
   // A command. Those that are also English words need what usually follows them.
-  /\b(?:sudo|npm|npx|pnpm|git|docker|kubectl|ssh|scp|rsync|wget|chmod|chown|mkdir|rmdir|rm|grep|systemctl|journalctl|launchctl|psql|apt-get|pytest|vitest)\b/,
-  /\b(?:cargo (?:build|test|run|check|clippy|fmt)|(?:yarn|bun|brew|pip3?|apt) (?:add|install|uninstall|remove|update|upgrade|run|test|build))\b/,
+  // A title starts with a capital, and Git and Docker with one are names too.
+  /\b(?:git|docker|rm|[Ss]udo|[Nn]p[mx]|[Pp]npm|[Kk]ubectl|[Ss]sh|[Ss]cp|[Rr]sync|[Ww]get|[Cc]hmod|[Cc]hown|[Mm]kdir|[Rr]mdir|[Gg]rep|[Ss]ystemctl|[Jj]ournalctl|[Ll]aunchctl|[Pp]sql|[Aa]pt-get|[Pp]ytest|[Vv]itest)\b/,
+  /\b(?:Git (?:add|checkout|clone|commit|fetch|merge|pull|push|rebase|reset|revert|stash)|Docker (?:build|compose|exec|pull|push|run))\b/,
+  /\b(?:[Cc]argo (?:build|test|run|check|clippy|fmt)|(?:[Yy]arn|[Bb]un|[Bb]rew|[Pp]ip3?|[Aa]pt) (?:add|install|uninstall|remove|update|upgrade|run|test|build))\b/,
 ];
 
 function readable(text, language) {
