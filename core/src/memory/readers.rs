@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
 use crate::memory::keep::{channels, passes};
+use crate::permissions::redact;
 use crate::permissions::secrets::{Secret, Secrets as _, SecretsError, Vault};
 use crate::settings::{self, ChannelReaderConfig};
 use crate::store::{self, OwnerStore, Store};
@@ -211,8 +212,10 @@ async fn left_out(
     mail_account: Option<&str>,
     room: &str,
 ) -> Result<bool, ReadError> {
+    // The writer masks both before it stores them.
+    let (account, room) = (mail_account.map(redact::stored), redact::stored(room));
     let row = client
-        .query_one(LEFT_OUT, &[&channel, &mail_account, &room])
+        .query_one(LEFT_OUT, &[&channel, &account, &room])
         .await
         .map_err(store_error)?;
     Ok(row.get(0))

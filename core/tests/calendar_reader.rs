@@ -207,11 +207,22 @@ async fn collect(
     budget: usize,
     minute: i64,
 ) -> Result<u64, &'static str> {
+    collect_from(CAL, provider, owner, state, budget, minute).await
+}
+
+async fn collect_from(
+    calendar: &str,
+    provider: &Provider,
+    owner: &mut Client,
+    state: &mut ReaderState,
+    budget: usize,
+    minute: i64,
+) -> Result<u64, &'static str> {
     let mut next = state.clone();
     let items = calendar::read_pass(
         &provider.base,
         &Secret::from(TOKEN.to_owned()),
-        CAL,
+        calendar,
         owner,
         &mut next.calendar,
         budget,
@@ -394,28 +405,65 @@ async fn a_different_calendar_never_inherits_a_cursor_or_overwrites_a_matching_i
 
 #[tokio::test]
 async fn a_calendar_left_out_during_a_pass_is_not_read_again() {
-    let db = support::database("calendar_left_out_during");
-    let (mut c, mut other) = (owner(&db).await, owner(&db).await);
+    // The answer that is on its way says to go on: with page 2, or with a fresh start.
+    for answer in ["page", "gone"] {
+        let db = support::database(&format!("calendar_left_out_during_{answer}"));
+        let (mut c, mut other) = (owner(&db).await, owner(&db).await);
+        let held = match answer {
+            "page" => list(json!([event("event2", "Page 1")]), "nextPageToken", "two"),
+            _ => StatusCode::GONE.into_response(),
+        };
+        let provider = Provider::start(vec![
+            complete(json!([event("event1", "Known")]), "first"),
+            held,
+            complete(json!([event("event3", "Next")]), "second"),
+        ])
+        .await;
+        let mut state = ReaderState::default();
+        let read = collect(&provider, &mut c, &mut state, 50, 0).await;
+        assert_eq!(read, Ok(1), "{answer}");
+
+        let leave = async { leave_out(&mut other, "calendar", CAL, CAL).await.unwrap() };
+        let pass = collect(&provider, &mut c, &mut state, 50, 1);
+        let pass = provider.during(pass, leave).await;
+
+        // Nothing is asked for after that answer.
+        provider.check(&[
+            "maxResults=100&showDeleted=true",
+            "maxResults=100&showDeleted=true&syncToken=first",
+        ]);
+        assert_eq!(pass, Err("left_out"), "{answer}");
+        assert_eq!(stored(&c).await, 0, "{answer}");
+    }
+}
+
+/// An address that starts like a key is stored masked, and the provider knows it only as it is.
+#[tokio::test]
+async fn a_calendar_whose_id_the_mask_changes_is_not_read_once_it_is_left_out() {
+    let calendar = "sk-planning-team@example.test";
+    let db = support::database("calendar_left_out_masked");
+    let mut c = owner(&db).await;
     let provider = Provider::start(vec![
         complete(json!([event("event1", "Known")]), "first"),
-        list(json!([event("event2", "Page 1")]), "nextPageToken", "two"),
-        complete(json!([event("event3", "Page 2")]), "second"),
+        complete(json!([event("event2", "Next")]), "second"),
     ])
     .await;
     let mut state = ReaderState::default();
-    assert_eq!(collect(&provider, &mut c, &mut state, 50, 0).await, Ok(1));
+    let read = collect_from(calendar, &provider, &mut c, &mut state, 50, 0).await;
+    assert_eq!(read, Ok(1));
+    let key = c
+        .query_one("SELECT key FROM memory.channel_rooms", &[])
+        .await
+        .unwrap();
+    assert_ne!(key.get::<_, String>(0), calendar);
 
-    let leave = async { leave_out(&mut other, "calendar", CAL, CAL).await.unwrap() };
-    let pass = collect(&provider, &mut c, &mut state, 50, 1);
-    let pass = provider.during(pass, leave).await;
-
-    // Page 2 is not asked for.
-    provider.check(&[
-        "maxResults=100&showDeleted=true",
-        "maxResults=100&showDeleted=true&syncToken=first",
-    ]);
-    assert_eq!(pass, Err("left_out"));
-    assert_eq!(stored(&c).await, 0);
+    leave_out(&mut c, "calendar", calendar, calendar)
+        .await
+        .unwrap();
+    let read = collect_from(calendar, &provider, &mut c, &mut state, 50, 1).await;
+    // The one call is from before it was left out.
+    assert_eq!(provider.calls.lock().unwrap().len(), 1);
+    assert_eq!(read, Err("left_out"));
 }
 
 async fn stored(c: &Client) -> i64 {

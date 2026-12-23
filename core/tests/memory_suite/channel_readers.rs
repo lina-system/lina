@@ -2136,6 +2136,8 @@ struct RoomsMock {
     names_threads: Arc<Mutex<bool>>,
     /// What a metadata call says: a thread, no thread, or an error.
     metadata: Arc<Mutex<&'static str>>,
+    /// The address of the mail account.
+    address: Arc<Mutex<&'static str>>,
 }
 
 impl RoomsMock {
@@ -2147,6 +2149,7 @@ impl RoomsMock {
             trap: Arc::default(),
             names_threads: Arc::new(Mutex::new(true)),
             metadata: Arc::new(Mutex::new("thread")),
+            address: Arc::new(Mutex::new("rin@example.test")),
         }
     }
 
@@ -2244,7 +2247,7 @@ fn handle_rooms(
             json!([{"id": format!("5-{room}"), "author": {"id": "u-1", "username": "mira"}, "content": "Words.",
                 "timestamp": "2026-12-01T08:00:00+00:00"}])
         }
-        "/gmail/v1/users/me/profile" => json!({"emailAddress": "rin@example.test"}),
+        "/gmail/v1/users/me/profile" => json!({"emailAddress": *state.address.lock().unwrap()}),
         "/gmail/v1/users/me/messages" if ask("labelIds") == "INBOX" => {
             state.list("mail INBOX".to_owned());
             let threads = *state.names_threads.lock().unwrap();
@@ -2459,6 +2462,29 @@ async fn a_room_left_out_during_a_pass_is_not_read_again() {
                 .is_none()
         );
     }
+}
+
+/// An address that starts like a key is stored masked, and the provider knows it only as it is.
+#[tokio::test]
+async fn a_mail_account_whose_address_the_mask_changes_keeps_its_rooms_left_out() {
+    let address = "sk-planning-team@example.test";
+    let mut rooms = Rooms::open("left_out_masked_mail", "mail").await;
+    *rooms.mock.address.lock().unwrap() = address;
+    assert_eq!(rooms.pass(&mut ReaderState::default(), 20).await, None);
+    assert_eq!(rooms.mock.take(), ["out full", "in full"]);
+    let own = "SELECT key FROM memory.channel_accounts WHERE read_since IS NOT NULL";
+    let own = rooms.c.query_one(own, &[]).await.unwrap();
+    assert_ne!(own.get::<_, String>(0), address);
+
+    lina_core::memory::keep::channels::leave_out(&mut rooms.c, "mail", address, "out")
+        .await
+        .unwrap();
+    rooms.mock.take_lists();
+    assert_eq!(rooms.pass(&mut ReaderState::default(), 20).await, None);
+    assert_eq!(rooms.mock.take_lists(), list_calls("mail"));
+    let calls = rooms.mock.take();
+    assert!(!calls.iter().any(|c| c.starts_with("out")), "{calls:?}");
+    assert_eq!(rooms.stored().await, ["in"]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
