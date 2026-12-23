@@ -575,6 +575,16 @@ pub(crate) async fn todos_hidden(
     Ok(hidden.into_iter().collect())
 }
 
+/// Which of `todos` are over: answered, withdrawn or closed, by any path.
+pub(crate) async fn todos_closed(
+    tx: &Transaction<'_>,
+    todos: &[String],
+) -> Result<Vec<String>, StoreError> {
+    let sql = "SELECT todo_id::text FROM goals.todos
+        WHERE state <> 'open' AND todo_id::text = ANY($1)";
+    query_map(tx, sql, &[&todos], |row| row.get(0)).await
+}
+
 pub async fn todos_idle(tx: &Transaction<'_>) -> Result<Vec<(TodoId, AgentId)>, StoreError> {
     query_map(tx, IDLE, &[], kept_row).await
 }
@@ -752,6 +762,7 @@ pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened,
         })
         .await?;
     }
+    outgoing::reopen_for_item(tx, "todo", &todo.0.to_string()).await?;
     emit(tx, Kind::Todo, todo.0, row.get(0)).await?;
     Ok(Reopened::Open)
 }

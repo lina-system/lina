@@ -415,12 +415,21 @@ const SELECT_CLASS: &str = "SELECT class FROM public.outgoing WHERE id = $1";
 const UPDATE_CLASS: &str =
     "UPDATE public.outgoing SET class = $2, updated_at = now() WHERE id = $1";
 
-const DROP_FOR_ITEM: &str = "UPDATE public.outgoing
+const DROP_FOR_ITEMS: &str = "UPDATE public.outgoing
     SET state = CASE WHEN state IN ('pending', 'held') THEN 'dropped' ELSE state END,
         resolved_at = now(),
         updated_at = now()
-    WHERE item_kind = $1 AND item_id = $2 AND resolved_at IS NULL
+    WHERE item_kind = $1 AND item_id = ANY($2) AND resolved_at IS NULL
     RETURNING class, kind";
+
+const REOPEN_FOR_ITEM: &str = "UPDATE public.outgoing
+    SET resolved_at = NULL, seen_at = coalesce(seen_at, now()), updated_at = now()
+    WHERE item_kind = $1 AND item_id = $2 AND resolved_at IS NOT NULL
+      AND kind IN ('question', 'approval', 'hand_over')
+    RETURNING class, kind";
+
+const UNRESOLVED_TODOS: &str = "SELECT DISTINCT item_id FROM public.outgoing
+    WHERE item_kind = 'todo' AND item_id IS NOT NULL AND resolved_at IS NULL";
 
 /// What the person can answer stays open once seen, so the icon counts it until its item is over. Nothing ends any other
 /// row, so seeing it does.
@@ -796,8 +805,39 @@ pub async fn drop_for_item(
     item_kind: &str,
     item_id: &str,
 ) -> Result<u64, StoreError> {
-    let ended = tx.query(DROP_FOR_ITEM, &[&item_kind, &item_id]).await?;
-    ended_rows(tx, &ended).await
+    let ended = tx
+        .query(DROP_FOR_ITEMS, &[&item_kind, &[item_id].as_slice()])
+        .await?;
+    recounted(tx, &ended).await
+}
+
+/// The person's answer to `(item_kind, item_id)` was taken back, so it waits again and the icon counts it. They have
+/// seen it, so nothing is sent until it is asked again. The caller holds the event lock.
+pub(crate) async fn reopen_for_item(
+    tx: &Transaction<'_>,
+    item_kind: &str,
+    item_id: &str,
+) -> Result<u64, StoreError> {
+    let open = tx.query(REOPEN_FOR_ITEM, &[&item_kind, &item_id]).await?;
+    recounted(tx, &open).await
+}
+
+/// The to-dos that rows are still open for.
+pub(crate) async fn unresolved_todos(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    let rows = tx.query(UNRESOLVED_TODOS, &[]).await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
+/// Ends the rows of to-dos that are over. A store function can close one without [`drop_for_item`], as when a proposal
+/// is withdrawn. The caller holds the event lock.
+pub(crate) async fn end_closed_todos(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    let closed = crate::goals::todos_closed(tx, &unresolved_todos(tx).await?).await?;
+    if !closed.is_empty() {
+        tx.execute(DROP_FOR_ITEMS, &[&"todo", &closed]).await?;
+        // Told even when the count stays: the notice of a sent row is still to be withdrawn.
+        event_counted(tx).await?;
+    }
+    Ok(())
 }
 
 /// The person saw items of one kind: nothing about them is sent any more, and what was sent is withdrawn. A question, an
@@ -818,7 +858,7 @@ pub async fn seen_for_items(
     }
     tx.execute(crate::events::LOCK, &[]).await?;
     let seen = tx.query(SEEN_FOR_ITEMS, &[&item_kind, &item_ids]).await?;
-    ended_rows(tx, &seen).await
+    recounted(tx, &seen).await
 }
 
 /// Ends the open rows of `item_kind` about any item but `current`, for an alert that no screen opens and that is true
@@ -837,11 +877,11 @@ pub async fn end_others(
     }
     tx.execute(crate::events::LOCK, &[]).await?;
     let ended = tx.query(END_OTHERS, &[&item_kind, &current]).await?;
-    ended_rows(tx, &ended).await
+    recounted(tx, &ended).await
 }
 
-/// The number of `rows` (class, kind) an update changed, after telling the clients when that lowered the icon's count.
-async fn ended_rows(tx: &Transaction<'_>, rows: &[Row]) -> Result<u64, StoreError> {
+/// The number of `rows` (class, kind) an update changed, after telling the clients when that changed the icon's count.
+async fn recounted(tx: &Transaction<'_>, rows: &[Row]) -> Result<u64, StoreError> {
     if rows.iter().any(counted) {
         event_counted(tx).await?;
     }

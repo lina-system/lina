@@ -51,10 +51,12 @@ const MARK_DROPPED: &str = "UPDATE public.outgoing
     WHERE id = $1 AND state IN ('pending', 'held')";
 
 /// Takes back every row that could still alert. `resolved_at` stays empty: the item is still open, so the icon still
-/// counts it and a later due day can still raise it. A follow-up set for later has not come up yet and stays.
+/// counts it and a later due day can still raise it. A follow-up set for later has not come up yet and stays, and so
+/// does a to-do its agent still holds back (`$2`): it is new to the person once it is shown.
 const SUPPRESS: &str = "UPDATE public.outgoing
     SET state = 'dropped', updated_at = $1
     WHERE resolved_at IS NULL
+      AND (item_kind IS DISTINCT FROM 'todo' OR item_id <> ALL($2))
       AND (state = 'sent'
            OR (state IN ('pending', 'held') AND (deliver_after IS NULL OR deliver_after <= $1)))
     RETURNING class, kind";
@@ -134,7 +136,13 @@ pub(crate) async fn suppress(
     zone: &str,
 ) -> Result<Vec<OutgoingId>, StoreError> {
     let promoted = super::promote_due_today(tx, now, zone, false).await?;
-    let taken = tx.query(SUPPRESS, &[&SystemTime::from(now)]).await?;
+    let todos = super::unresolved_todos(tx).await?;
+    let todos: Vec<&str> = todos.iter().map(String::as_str).collect();
+    let hidden = crate::goals::todos_hidden(tx, &todos).await?;
+    let hidden: Vec<String> = hidden.into_iter().collect();
+    let taken = tx
+        .query(SUPPRESS, &[&SystemTime::from(now), &hidden])
+        .await?;
     // Nothing is sent, so nothing else tells the clients that a new urgent item raised the icon's number.
     if !promoted.is_empty() || taken.iter().any(super::counted) {
         super::event_counted(tx).await?;
@@ -144,9 +152,10 @@ pub(crate) async fn suppress(
 
 /// Runs one deterministic dispatcher pass inside `tx` at `now` in `zone`.
 ///
-/// 1. With notifications off, takes back every row of every class, `risk` included, and sends nothing.
-/// 2. Raises `later` questions that are due today to `now`.
-/// 3. Sends each `now` row at once, and all `later` rows in one silent digest at each `todos.times` slot, together with
+/// 1. Ends the rows of to-dos that are over, whichever path closed them.
+/// 2. With notifications off, takes back every row of every class, `risk` included, and sends nothing.
+/// 3. Raises `later` questions that are due today to `now`.
+/// 4. Sends each `now` row at once, and all `later` rows in one silent digest at each `todos.times` slot, together with
 ///    the questions an earlier digest named that still wait. `listed` rows are never sent.
 ///
 /// A to-do its agent holds back is not sent before the person can see it.
@@ -157,6 +166,7 @@ pub async fn dispatch_due(
 ) -> Result<DispatchBatch, StoreError> {
     // A settings write holds the same lock, so a pass never sends on a switch that is being turned off.
     tx.execute(events::LOCK, &[]).await?;
+    super::end_closed_todos(tx).await?;
     let settings = settings::settings_revision(tx, None)
         .await?
         .map_or_else(|| json!({}), |r| r.settings);

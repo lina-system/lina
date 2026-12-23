@@ -1836,3 +1836,105 @@ async fn digest_push_resolves_display_name_and_marks_worded() {
         "expected fallback agent item in digest body, got: {body}"
     );
 }
+
+async fn switch(s: &Store, on: bool) {
+    revise_settings(s, &json!({"notifications": {"enabled": on}})).await;
+}
+
+fn asked(goal: lina_core::goals::GoalId, what: &str) -> NewTodo<'_> {
+    NewTodo {
+        opened_by: OpenedBy::Agent,
+        ..crate::new_todo(Some(goal), None, what)
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_card_the_store_withdraws_leaves_the_digest_the_icon_and_the_device() {
+    let db = db_init("outgoing_store_withdraws", &["alpha"]);
+    let s = store(&db, 2).await;
+    subscribe(&s).await;
+    let card = |once_key, new| NewTodo {
+        judgement: true,
+        once_key: Some(once_key),
+        opened_by: OpenedBy::Agent,
+        ..new
+    };
+    let later = card("learn_proposal:1", crate::new_todo(None, None, "Propose A"));
+    let urgent = card("learn_proposal:2", crate::urgent("Propose B"));
+    let later = open_todo(&s, "alpha", later).await.unwrap();
+    let urgent = open_todo(&s, "alpha", urgent).await.unwrap();
+    let first = utc("2099-01-01T09:00:00Z");
+    eq!(sent_titles(&dispatch(&s, first).await).len(), 2);
+    eq!(pushed(&s).await.len(), 2);
+    eq!(icon(&s).await, 1);
+
+    // The store closes a withdrawn proposal's card itself and does not tell the outgoing record.
+    let sql = "SELECT learning.retract_proposal_cards($1)";
+    let cards = vec![later.0, urgent.0];
+    crate::owner(&db)
+        .await
+        .execute(sql, &[&cards])
+        .await
+        .unwrap();
+    let seq = last_seq(&s).await;
+    for n in 1..=2 {
+        let next = dispatch(&s, first + TimeDelta::days(n)).await;
+        eq!(sent_titles(&next), Vec::<String>::new());
+    }
+    eq!(icon(&s).await, 0);
+    eq!(outgoing_events(&s, seq).await, counted(&[0]));
+    let closed = pushed(&s).await;
+    eq!(closed.len(), 2, "{closed:?}");
+    ok!(closed.iter().all(|m| m["type"] == "close"), "{closed:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_question_is_announced_when_it_is_first_shown_with_notifications_on() {
+    let db = db_init("outgoing_held_silence", &["alpha"]);
+    let s = store(&db, 2).await;
+    let goal = open_goal(&s, "alpha", "Print the book", None).await;
+    let held = async |what| {
+        let new = NewTodo {
+            held: true,
+            judgement: true,
+            ..asked(goal, what)
+        };
+        open_todo(&s, "alpha", new).await.unwrap()
+    };
+    let show = async |todo| ok!(sh!(&s, |tx| lina_core::goals::todo_release(tx, todo).await));
+    let shown_off = held("Shown while off").await;
+    let shown_on = held("Shown once on").await;
+    let slot = utc("2099-01-01T09:00:00Z");
+
+    switch(&s, false).await;
+    show(shown_off).await;
+    ok!(dispatch(&s, slot).await.released.is_empty());
+    switch(&s, true).await;
+    show(shown_on).await;
+    eq!(titles(&dispatch(&s, slot).await), ["Shown once on"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reopened_question_counts_on_the_icon_again_and_is_not_sent() {
+    let db = db_init("outgoing_reopened", &["alpha"]);
+    let s = store(&db, 2).await;
+    subscribe(&s).await;
+    let now = outgoing::now_utc();
+    let todo = open_todo(&s, "alpha", crate::urgent("Pick the venue"))
+        .await
+        .unwrap();
+    eq!(dispatch(&s, now).await.released.len(), 1);
+    eq!(pushed(&s).await.len(), 1);
+    ok!(close_todo(&s, todo, Some("yes"), EndedBy::Person).await);
+    eq!(icon(&s).await, 0);
+    let seq = last_seq(&s).await;
+    let reopened = sh!(&s, |tx| lina_core::goals::todo_reopen(tx, todo).await);
+    eq!(reopened, lina_core::goals::Reopened::Open);
+    eq!(icon(&s).await, 1);
+    eq!(outgoing_events(&s, seq).await, counted(&[1]));
+    ok!(dispatch(&s, now).await.released.is_empty());
+    let sent = pushed(&s).await;
+    ok!(sent.iter().all(|m| m["type"] == "close"), "{sent:?}");
+    ok!(close_todo(&s, todo, Some("no"), EndedBy::Person).await);
+    eq!(icon(&s).await, 0);
+}
