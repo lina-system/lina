@@ -685,12 +685,7 @@ async fn went_on(
         return Ok(Some(turn.await?));
     }
     if let Some(goal) = goal {
-        return match session::of_goal(tx, goal).await? {
-            Some(g) if g.state == "open" => {
-                Ok(Some(session::admit_wake(tx, &g, &row, &words).await?))
-            }
-            _ => Ok(None),
-        };
+        return tell_open(tx, goal, &row, &words).await;
     }
     let chat = talk::app_conversation(tx, &told.keeper, &row).await?;
     Ok(Some(
@@ -705,6 +700,49 @@ async fn went_on(
         )
         .await?,
     ))
+}
+
+/// A turn of the goal's session that says `words`, while the goal is open.
+async fn tell_open(
+    tx: &Transaction<'_>,
+    goal: GoalId,
+    row: &Row,
+    words: &str,
+) -> Result<Option<Turn>, StoreError> {
+    match session::of_goal(tx, goal).await? {
+        Some(g) if g.state == "open" => Ok(Some(session::admit_wake(tx, &g, row, words).await?)),
+        _ => Ok(None),
+    }
+}
+
+/// The turn that tells the session of `goal`, which works on the recommendation of `todo`, that the person put the
+/// question on hold or lifted the hold (lina#607).
+pub(crate) async fn hold_told(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    goal: GoalId,
+    hold: bool,
+) -> Result<Option<Turn>, StoreError> {
+    let Some(told) = goals::todo_went(tx, todo).await? else {
+        return Ok(None);
+    };
+    let Some(row) = talk::agent(tx, &told.keeper).await? else {
+        return Ok(None);
+    };
+    let words = if hold {
+        format!(
+            "The person put \"{}\" on hold. Stop going on with your recommendation: start nothing that depends on it \
+             until they answer or lift the hold. Go on with the rest.",
+            told.what
+        )
+    } else {
+        format!(
+            "The person lifted the hold on \"{}\" without an answer, so it goes ahead with your recommendation again. \
+             An answer they give later corrects it.",
+            told.what
+        )
+    };
+    tell_open(tx, goal, &row, &words).await
 }
 
 async fn enter_due_checks(store: &Store, now: DateTime<Utc>) -> Vec<Turn> {

@@ -3,6 +3,8 @@
 //! shows one question card at a time.
 
 use super::*;
+use crate::server::{OWNER_ADDRESS, owner_args};
+use lina_core::goals;
 
 const DAY: &str = "Which day?";
 
@@ -333,4 +335,126 @@ async fn two_questions_asked_in_one_reply_show_one_card() {
     )
     .await;
     assert_eq!(shown, 1, "two question cards are shown at once");
+}
+
+/// A core that knows the owner's device, on the store of an earlier one when there was one.
+fn gated(name: &str, db: &Database, replies: Vec<Reply>) -> (Magpie, Core) {
+    let owned = owner_args(&scratch(&format!("{name}-owner")));
+    let args: Vec<&str> = owned.iter().map(String::as_str).collect();
+    let m = scripted_turns(replies);
+    let core = Core::start_with_args(db, &m, &args);
+    (m, core)
+}
+
+async fn hold(core: &Core, item: &str, hold: bool) -> Value {
+    let url = core.agents.strip_suffix("/agents").unwrap();
+    let r = client()
+        .post(format!("{url}/goals/items/{item}/hold"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"hold": hold}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    r.json().await.unwrap()
+}
+
+/// One pass of the core's clock a day from now, long after every wait.
+async fn a_day_later(db: &Database) -> usize {
+    let at = std::time::SystemTime::now() + Duration::from_secs(86_400);
+    goals::go_ahead(&store(db).await, chrono::DateTime::from(at))
+        .await
+        .len()
+}
+
+#[tokio::test]
+async fn a_question_on_hold_outlasts_the_next_message_the_wait_and_a_restart_until_its_answer() {
+    let name = "question_hold";
+    let db = alpha_db(name);
+    let (m, core) = gated(
+        name,
+        &db,
+        rs! { asks_day("call_ask"), says("I asked."), says("Lunch is ordered.") },
+    );
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    assert!(card["todo"].get("on_hold").is_none(), "{card}");
+    let held = hold(&core, id, true).await;
+    assert_eq!(
+        (&held["todo"]["on_hold"], &held["on_person"]),
+        (&json!(true), &json!(true)),
+        "{held}"
+    );
+    let open = ("open".to_owned(), None, None, None);
+
+    ev_end(&say(&core, "Also order lunch.").await, "run.completed done");
+    assert_eq!(todo_row(&db, DAY).await, open, "the next message ended it");
+    let told = until_requests(&m, 3).await[2].body.to_string();
+    assert!(
+        !told.contains("went ahead on your recommendation") && told.contains("On hold by the person"),
+        "{told}"
+    );
+    assert_eq!(a_day_later(&db).await, 0);
+    assert_eq!(todo_row(&db, DAY).await, open, "the wait ended it");
+
+    drop(core);
+    let (m, core) = gated(name, &db, rs! { says("Two chairs."), says("Monday then.") });
+    // "2" answers the agent's last words here, not a card set aside before the restart.
+    ev_end(&say(&core, "2").await, "run.completed done");
+    assert_eq!(a_day_later(&db).await, 0);
+    assert_eq!(todo_row(&db, DAY).await, open, "the restart ended it");
+
+    ans_ok(&core, id, json!({"option": "Monday"})).await;
+    let sent = until_requests(&m, 2).await;
+    assert!(last_said(&sent[1]).contains("My answer to \"Which day?\": Monday"));
+    let answered = (
+        "done".to_owned(),
+        Some("Monday".to_owned()),
+        Some("person".to_owned()),
+        None,
+    );
+    assert_eq!(todo_row(&db, DAY).await, answered);
+    let read = item_json(&core, id).await;
+    assert!(read["todo"].get("on_hold").is_none(), "{read}");
+}
+
+#[tokio::test]
+async fn a_question_on_hold_lets_the_next_one_be_asked_and_waits_again_once_lifted() {
+    let name = "question_hold_lifted";
+    let db = alpha_db(name);
+    let room = call1(
+        "call_room",
+        "clarify",
+        json!({"question": "Which room?", "choices": ["A", "B"], "recommend": "A", "reason": "A seats everyone."}),
+    );
+    let (_m, core) = gated(
+        name,
+        &db,
+        rs! { asks_day("call_ask"), room, says("I asked."), says("Room A."), says("Friday then.") },
+    );
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    let day = cards(&hist(&core).await).remove(0);
+    hold(&core, &day, true).await;
+    let shown = cards(&hist(&core).await).len();
+    assert_eq!(shown, 2, "the hold kept the next question back");
+    ev_end(&say(&core, "Also order lunch.").await, "run.completed done");
+    assert_eq!(
+        todo_row(&db, "Which room?").await.1.as_deref(),
+        Some("A"),
+        "a question without a hold goes ahead as before"
+    );
+    assert_eq!(todo_row(&db, DAY).await.0, "open");
+
+    let lifted = hold(&core, &day, false).await;
+    assert!(lifted["todo"].get("on_hold").is_none(), "{lifted}");
+    let waits = "SELECT auto_at > now() FROM goals.todos WHERE what = $1";
+    assert!(q1::<bool>(&db, waits, &[&DAY]).await);
+    ev_end(&say(&core, "And coffee.").await, "run.completed done");
+    let row = todo_row(&db, DAY).await;
+    assert_eq!(
+        (row.1.as_deref(), row.2.as_deref()),
+        (Some("Friday"), Some("core"))
+    );
 }

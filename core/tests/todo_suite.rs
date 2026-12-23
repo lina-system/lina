@@ -36,7 +36,7 @@ mod server;
 #[allow(dead_code)]
 mod support;
 
-use server::{Core, GOAL_DRIVER_ON, TOKEN};
+use server::{Core, GOAL_DRIVER_ON, OWNER_ADDRESS, TOKEN, owner_args};
 use support::Database;
 
 const AGENT: &str = "alpha";
@@ -2442,6 +2442,101 @@ async fn a_goal_goes_on_with_its_recommendation_at_once_and_a_later_different_an
             .contains("Pine")
     );
     let rows = decided(&s, todo).await;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(
+        (rows[1].0.as_str(), rows[1].2.as_deref()),
+        ("person", Some("corrects the default: Oak"))
+    );
+}
+
+/// A core with the goal driver that knows the owner's device.
+fn owned_core(db: &Database, m: &Magpie, name: &str) -> Core {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}-owner"));
+    fs::create_dir_all(&dir).unwrap();
+    let owned = owner_args(&dir);
+    let mut args = GOAL_DRIVER_ON.to_vec();
+    args.extend(owned.iter().map(String::as_str));
+    Core::start_with_args(db, m, &args)
+}
+
+#[tokio::test]
+async fn a_hold_stops_a_goal_that_went_ahead_through_a_restart_until_the_persons_answer() {
+    let name = "todo_hold_goal";
+    let (db, s) = store(name).await;
+    let (goal, _, _) = desk(&s, &[]).await;
+    let ask = json!({"what": "Which wood?", "why": "The order waits on it.", "options": ["Oak", "Pine"], "recommend": "Oak"});
+    let replies = vec![
+        plans(),
+        ("goal", call("call-ask", "todo_open", ask.clone())),
+        says("Going on with oak."),
+        says("I will wait for the wood."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = owned_core(&db, &m, name);
+    asked_count(&s, 1).await;
+    let todo = todo_by_what(&s, "Which wood?").await;
+    assert_eq!(read_item(&c, todo).await["todo"]["went_ahead"], true);
+
+    let turns = asked(&m, "goal").len();
+    let r = client()
+        .post(format!("{}/goals/items/{todo}/hold", api(&c)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"hold": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    until("the hold did not reach the goal", async || {
+        asked(&m, "goal").len() > turns
+    })
+    .await;
+    let told = asked(&m, "goal").last().unwrap().body.to_string();
+    assert!(
+        told.contains("The person put") && told.contains("on hold"),
+        "{told}"
+    );
+    asked_count(&s, 1).await;
+    drop(c);
+
+    // After the restart the agent asks again and tries to settle it itself: neither ends the hold.
+    let mut again = ask;
+    again["same_as"] = json!(todo);
+    let settle = json!({"todo": todo, "answer": "Oak is in stock.", "source": "evidence"});
+    let replies = vec![
+        ("goal", call("call-again", "todo_open", again)),
+        ("goal", call("call-close", "todo_close", settle)),
+        says("Still waiting for the wood."),
+        says("Switching to pine."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = owned_core(&db, &m, name);
+    post_goal(&c, goal, "How is the desk going?").await;
+    let last = asked(&m, "goal").pop().unwrap();
+    let asked_again = tool_result(&last, "call-again");
+    assert!(
+        asked_again.get("go_on_with").is_none() && asked_again["on_hold"].is_string(),
+        "{asked_again}"
+    );
+    let refused = result_text(&last, "call-close");
+    assert!(refused.contains("on hold"), "{refused}");
+    let item = read_item(&c, todo).await;
+    assert_eq!(
+        (
+            &item["state"],
+            &item["on_person"],
+            &item["todo"]["on_hold"],
+            &item["todo"]["went_ahead"]
+        ),
+        (&json!("waiting"), &json!(true), &json!(true), &json!(false)),
+        "{item}"
+    );
+
+    answer(&c, todo, json!({"option": "Pine"})).await;
+    let item = read_item(&c, todo).await;
+    assert_eq!(item["todo"]["answer"], "Pine", "{item}");
+    assert!(item["todo"].get("on_hold").is_none(), "{item}");
+    let rows = decided(&s, TodoId(todo)).await;
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(
         (rows[1].0.as_str(), rows[1].2.as_deref()),

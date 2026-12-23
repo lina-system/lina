@@ -452,3 +452,147 @@ async fn expired_approval_from_an_open_view_cannot_authorize_work() {
     assert_eq!(status, 409);
     assert_eq!(todo_row(&s, todo).await.1, None);
 }
+
+const OAK_OR_PINE: [&str; 2] = ["Oak", "Pine"];
+
+async fn wood(s: &Store, goal: Option<cg::GoalId>, what: &str, key: Option<&str>) -> TodoId {
+    let options = OAK_OR_PINE.map(str::to_owned);
+    let asked = NewTodo {
+        why: "The cut waits on it.",
+        recommend: "Oak",
+        options: &options,
+        once_key: key,
+        opened_by: OpenedBy::Agent,
+        ..new_todo(goal, None, what)
+    };
+    open_todo(s, "alpha", asked).await.unwrap()
+}
+async fn set_hold(s: &Store, todo: TodoId, hold: bool) -> cg::HoldSet {
+    s.scoped(&AgentId::new("alpha"), async |tx| {
+        cg::todo_hold(tx, todo, hold).await
+    })
+    .await
+    .unwrap()
+}
+async fn post_hold(core: &Core, id: Uuid, from: Option<&str>, body: Value) -> (u16, Value) {
+    let path = format!("/goals/items/{id}/hold");
+    api_json(core, Method::POST, &path, from, Some(&body)).await
+}
+
+#[tokio::test]
+async fn no_clock_message_or_restart_ends_a_hold_and_lifting_it_starts_the_wait_again() {
+    let db = db_init("hold_clock", &["alpha"]);
+    let s = store(&db, 1).await;
+    let todo = wood(&s, None, "Which wood?", None).await;
+    let other = wood(&s, None, "Which finish?", None).await;
+    let due = std::time::SystemTime::now() + std::time::Duration::from_secs(300);
+    let later = |hours: u64| {
+        chrono::DateTime::<chrono::Utc>::from(due + std::time::Duration::from_secs(hours * 3600))
+    };
+    for t in [todo, other] {
+        sh! { &s, |tx| cg::todo_wait(tx, t, due).await };
+    }
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Changed(None) };
+    eq! { set_hold(&s, todo, true).await, cg::HoldSet::Unchanged };
+    let open = ("open".to_owned(), None, None);
+
+    cg::go_ahead(&s, later(0)).await;
+    eq! { todo_row(&s, other).await, ("done".into(), Some("Oak".into()), Some("core".into())), "the one without a hold" };
+    eq! { todo_row(&s, todo).await, open, "five minutes ended the hold" };
+    // The next message, had it read the card before the hold was there.
+    eq! { sh! { &s, |tx| cg::todo_default(tx, todo, cg::Ending::Heard).await }, None };
+    let again = store(&db, 1).await;
+    cg::go_ahead(&again, later(24)).await;
+    eq! { todo_row(&again, todo).await, open, "a restart and a day ended the hold" };
+    // No writer gives a question on hold a time.
+    sh! { &s, |tx| cg::todo_wait(tx, todo, due).await };
+    let refused = s
+        .shared(async |tx| {
+            let sql = "UPDATE goals.todos SET auto_at = now() WHERE todo_id = $1";
+            Ok(tx.execute(sql, &[&todo.0]).await?)
+        })
+        .await;
+    ok! { refused.is_err(), "the store took a time on a question on hold" };
+
+    eq! { set_hold(&s, todo, false).await, cg::HoldSet::Changed(None) };
+    cg::go_ahead(&s, later(24)).await;
+    eq! { todo_row(&s, todo).await, ("done".into(), Some("Oak".into()), Some("core".into())) };
+}
+
+#[tokio::test]
+async fn a_hold_makes_a_goal_wait_again_and_the_rest_as_recommended_leaves_it() {
+    let db = db_init("hold_goal", &["alpha"]);
+    let s = store(&db, 1).await;
+    let goal = open_goal(&s, "alpha", "Build the table", None).await;
+    let held = wood(&s, Some(goal), "Which wood?", None).await;
+    let other = wood(&s, Some(goal), "Which legs?", None).await;
+    for (todo, what) in [(held, "Which wood?"), (other, "Which legs?")] {
+        sh! { &s, |tx| cg::went_ahead(tx, goal, todo, what, "Oak").await };
+    }
+    let reading = async || sh! { &s, |tx| cg::stand(tx, goal).await }.unwrap().reading;
+    ok! { reading().await == cg::Reading::Running };
+    eq! { set_hold(&s, held, true).await, cg::HoldSet::Changed(Some(goal)) };
+    ok! { reading().await == cg::Reading::Waiting, "the goal goes on with a question on hold" };
+    eq! { set_hold(&s, held, false).await, cg::HoldSet::Changed(Some(goal)) };
+    ok! { reading().await == cg::Reading::Running, "the goal still waits once the hold is lifted" };
+
+    set_hold(&s, held, true).await;
+    let ended = sh! { &s, |tx| cg::todo_answer(tx, other, cg::Answer::Rest).await };
+    eq! { ended, cg::Answered::Ended(vec![other]) };
+    eq! { todo_row(&s, held).await.0, "open" };
+    let own = sh! { &s, |tx| cg::todo_answer(tx, held, cg::Answer::Option("Pine")).await };
+    eq! { own, cg::Answered::Ended(vec![held]) };
+    // Opened again after its answer, it is no longer on hold.
+    sh! { &s, |tx| cg::todo_reopen(tx, held).await };
+    let on_hold: bool =
+        q1! { &s, "SELECT on_hold_since IS NOT NULL FROM goals.todos WHERE todo_id = $1", held.0 };
+    ok! { !on_hold };
+}
+
+#[tokio::test]
+async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itself() {
+    let db = db_init("hold_refused", &["alpha"]);
+    let (s, magpie) = (store(&db, 1).await, Magpie::start(Vec::new()));
+    let conversation = Uuid::new_v4();
+    let ask = wood(
+        &s,
+        None,
+        "Which wood?",
+        Some(&format!("question:{conversation}:clarify:0a")),
+    )
+    .await;
+    let card = wood(
+        &s,
+        None,
+        "Push by force?",
+        Some(&format!("question:{conversation}:approval:0b")),
+    )
+    .await;
+    let plain = open_key(&s, "Buy stamps", None, None).await;
+    let judged = wood(&s, None, "Pay the deposit?", None).await;
+    let judge = "UPDATE goals.todos SET judgement = true, recommend = '' WHERE todo_id = $1";
+    ex! { &s, judge, judged.0 };
+    let ended = wood(&s, None, "Which legs?", None).await;
+    ok! { close_todo(&s, ended, Some("Pine"), EndedBy::Person).await };
+
+    let (core, _) = start_gated(&db, &magpie, "hold-refused");
+    let before = cursor(&s).await;
+    for from in [Some(OTHER_ADDRESS), None] {
+        let (st, body) = post_hold(&core, ask.0, from, json!({"hold": true})).await;
+        eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
+    }
+    for todo in [card, plain, judged, ended] {
+        let (st, body) = post_hold(&core, todo.0, Some(OWNER_ADDRESS), json!({"hold": true})).await;
+        eq! { (st, &body["error"]["code"]), (409, &json!("not_holdable")), "{body}" };
+    }
+    let (st, body) = post_hold(&core, ask.0, Some(OWNER_ADDRESS), json!({"hold": "yes"})).await;
+    eq! { (st, &body["error"]["code"]), (400, &json!("invalid_hold")), "{body}" };
+    let owner = Some(OWNER_ADDRESS);
+    let (st, _) = post_hold(&core, Uuid::nil(), owner, json!({"hold": true})).await;
+    eq! { st, 404 };
+    ok! { events_after(&s, before).await.is_empty(), "a refused hold changed something" };
+
+    let (st, item) = post_hold(&core, ask.0, owner, json!({"hold": true})).await;
+    eq! { (st, &item["todo"]["on_hold"]), (200, &json!(true)), "{item}" };
+    eq! { events_after(&s, before).await, vec![("goals".to_owned(), "todo".to_owned(), ask.0.to_string())] };
+}
