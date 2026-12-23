@@ -95,8 +95,8 @@ you upgrade, as shown above. Earlier releases took answers to approval requests 
 refused with `403`, so nothing can be approved until both are set.
 
 A goal's write outside its task folder that was approved before the upgrade, and that no run has used yet, stays approved
-for one run. To withdraw it, reopen its card. An approved command or tool call of an agent also stays valid for that one
-call, until 24 hours after the approval.
+for one run. To withdraw it, reopen its card. A command or tool call of an agent that was approved on its card also
+stays approved for that one call, until 24 hours after the answer.
 
 1. Confirm no worker run or conversation turn is in flight: check registered nodes with
    `GET /api/lina/nodes` (read-only; it lists nodes and active runs, not chat turns), check open goals with

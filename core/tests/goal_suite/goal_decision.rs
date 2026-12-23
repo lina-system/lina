@@ -254,6 +254,8 @@ async fn the_write_card_and_the_owners_decision_name_the_same_node_and_page() {
         ),
         (403, &json!("not_owner_device"), false)
     );
+    // The owner's approve names the target as the card shows it.
+    let approve = json!({"option": "approve", "target": card["target"]});
     let (status, body) = post_json(&core, &path, Some(&approve), true).await;
     assert_eq!(status, 200, "{body}");
     assert!(q1::<bool>(&s, granted, &[&todo, &node.0, &target]).await);
