@@ -71,11 +71,14 @@ async fn only_complete_mail_ranges_count() {
 #[tokio::test]
 async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
     let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = calls.clone();
+    let lists = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (seen, listed) = (calls.clone(), lists.clone());
     let routes = Router::new().fallback(get(move |uri: Uri| {
         let query = uri.query().unwrap_or("").to_owned();
         let name = uri.path().rsplit('/').next().unwrap().to_owned();
-        if !matches!(name.as_str(), "profile" | "messages") {
+        if name == "messages" {
+            listed.lock().unwrap().push(query.clone());
+        } else if name != "profile" {
             seen.lock().unwrap().push((name.clone(), query.contains("format=metadata")));
         }
         async move {
@@ -106,22 +109,42 @@ async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
     assert_eq!(counted.unwrap().unwrap(), Count::Complete(1));
     let asked = |id: &str| (id.to_owned(), true);
     assert_eq!(*calls.lock().unwrap(), [asked("kept"), asked("late")]);
+    // One list call for each label, and neither names the thread.
+    let list = |label: &str| format!("labelIds={label}&maxResults=50&q=after%3A0+before%3A4");
+    assert_eq!(*lists.lock().unwrap(), [list("INBOX"), list("SENT")]);
 }
 
-#[tokio::test]
-async fn a_scheduled_count_without_a_thread_is_incomplete() {
-    let routes = Router::new().fallback(get(|uri: Uri| async move {
-        let sent = uri.query().unwrap_or("").contains("labelIds=SENT");
-        Json(match uri.path().rsplit('/').next().unwrap() {
-            "profile" => json!({"emailAddress": "alpha@example.test"}),
-            "messages" if sent => json!({"resultSizeEstimate": 0}),
-            "messages" => json!({"messages": [{"id": "threadless"}]}),
-            id => json!({"id": id, "labelIds": ["INBOX"], "internalDate": "2000", "payload": {"headers": []}}),
-        })
+/// A mailbox whose inbox lists `messages`, and its calls but the profile's. A mail is its own thread, except `threadless`.
+async fn listing(messages: serde_json::Value) -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let routes = Router::new().fallback(get(move |uri: Uri| {
+        let query = uri.query().unwrap_or("").to_owned();
+        let name = uri.path().rsplit('/').next().unwrap().to_owned();
+        if name != "profile" {
+            let kind = query.split('&').next().unwrap();
+            seen.lock().unwrap().push(format!("{name} {kind}"));
+        }
+        let messages = messages.clone();
+        async move {
+            Json(match name.as_str() {
+                "profile" => json!({"emailAddress": "alpha@example.test"}),
+                "messages" if query.contains("labelIds=SENT") => json!({"resultSizeEstimate": 0}),
+                "messages" => json!({"messages": messages}),
+                id => json!({"id": id, "threadId": (id != "threadless").then_some(id), "labelIds": ["INBOX"],
+                    "internalDate": "2000", "payload": {"headers": []}}),
+            })
+        }
     }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let root = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    (root, calls)
+}
+
+#[tokio::test]
+async fn a_scheduled_count_without_a_thread_is_incomplete() {
+    let (root, calls) = listing(json!([{"id": "threadless"}])).await;
     let token = Secret::from("fixture".to_owned());
     let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
     let counted = mailbox
@@ -133,4 +156,42 @@ async fn a_scheduled_count_without_a_thread_is_incomplete() {
         )
         .await;
     assert!(matches!(counted, Some(Err(_))));
+    let expected = ["messages labelIds=INBOX", "threadless format=metadata"];
+    assert_eq!(*calls.lock().unwrap(), expected);
+}
+
+#[tokio::test]
+async fn a_resumed_count_asks_nothing_about_a_thread_left_out_since() {
+    // More than one pass may ask about.
+    let mails = (0..60).map(|n| json!({"id": n.to_string(), "threadId": n.to_string()}));
+    let (root, calls) = listing(mails.collect()).await;
+    let token = Secret::from("fixture".to_owned());
+    let progress = Progress::default();
+    let count = async |excluded: &HashSet<String>| {
+        let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
+        let (start, end) = (
+            DateTime::from_timestamp(1, 0),
+            DateTime::from_timestamp(3, 0),
+        );
+        let counted = mailbox.count(start.unwrap(), end.unwrap(), excluded, &progress);
+        counted.await.unwrap().unwrap()
+    };
+    assert_eq!(count(&HashSet::new()).await, Count::Pending);
+    calls.lock().unwrap().clear();
+    // The thread of the last message, which still waits, is left out.
+    let excluded = HashSet::from(["59".to_owned()]);
+    let total = loop {
+        if let Count::Complete(total) = count(&excluded).await {
+            break total;
+        }
+    };
+    assert_eq!(total, 59);
+    let calls = calls.lock().unwrap();
+    let (lists, mails): (Vec<_>, Vec<_>) = calls
+        .iter()
+        .cloned()
+        .partition(|call| call.starts_with("messages "));
+    assert_eq!(lists, ["messages labelIds=INBOX", "messages labelIds=SENT"]);
+    let expected: Vec<_> = (0..59).map(|id| format!("{id} format=metadata")).collect();
+    assert_eq!(mails, expected);
 }

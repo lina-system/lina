@@ -2127,6 +2127,10 @@ async fn leave_out(c: &mut Client, channel: &str, account: &str, room: &str) {
 #[derive(Clone)]
 struct RoomsMock {
     calls: Arc<Mutex<Vec<String>>>,
+    /// The calls that list rooms or message ids, apart from the calls for messages.
+    lists: Arc<Mutex<Vec<String>>>,
+    /// The path and the query of every call.
+    asked: Arc<Mutex<Vec<String>>>,
     trap: Arc<Mutex<Option<std::sync::mpsc::Sender<std::sync::mpsc::Sender<()>>>>>,
     /// The thread ids a list names. An older account or a broken answer may leave them out.
     names_threads: Arc<Mutex<bool>>,
@@ -2138,6 +2142,8 @@ impl RoomsMock {
     fn new() -> Self {
         Self {
             calls: Arc::default(),
+            lists: Arc::default(),
+            asked: Arc::default(),
             trap: Arc::default(),
             names_threads: Arc::new(Mutex::new(true)),
             metadata: Arc::new(Mutex::new("thread")),
@@ -2147,6 +2153,24 @@ impl RoomsMock {
     /// The calls for messages since the last time this was asked.
     fn take(&self) -> Vec<String> {
         std::mem::take(&mut *self.calls.lock().unwrap())
+    }
+
+    /// The calls for lists since the last time this was asked.
+    fn take_lists(&self) -> Vec<String> {
+        std::mem::take(&mut *self.lists.lock().unwrap())
+    }
+
+    /// How many calls since the last time this was asked had `room` in their path or query. A message id is no room.
+    fn take_naming(&self, room: &str) -> usize {
+        let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+        std::mem::take(&mut *self.asked.lock().unwrap())
+            .iter()
+            .filter(|call| call.split(|c: char| !part(c)).any(|word| word == room))
+            .count()
+    }
+
+    fn list(&self, call: String) {
+        self.lists.lock().unwrap().push(call);
     }
 
     /// Runs `work` while the first call for messages waits for its answer.
@@ -2184,9 +2208,15 @@ fn handle_rooms(
 ) -> Response {
     let ask = |key: &str| query.get(key).map_or("", String::as_str);
     let path = uri.path();
+    state
+        .asked
+        .lock()
+        .unwrap()
+        .push(format!("{path} {query:?}"));
     let data = match path {
         "/auth.test" => json!({"ok": true, "user_id": "U-RIN"}),
         "/users.conversations" => {
+            state.list(path.to_owned());
             json!({"ok": true, "channels": [{"id": "out", "name": "out"}, {"id": "in", "name": "in"}]})
         }
         "/conversations.history" => {
@@ -2200,8 +2230,12 @@ fn handle_rooms(
                 "messages": [{"ts": if first { "1764586800.000200" } else { "1764586700.000100" }, "user": "U-KES",
                     "text": "Words."}]})
         }
-        "/users/@me/guilds" => json!([{"id": "g", "name": "Guild"}]),
+        "/users/@me/guilds" => {
+            state.list(path.to_owned());
+            json!([{"id": "g", "name": "Guild"}])
+        }
         "/guilds/g/channels" => {
+            state.list(path.to_owned());
             json!([{"id": "out", "type": 0, "name": "out"}, {"id": "in", "type": 0, "name": "in"}])
         }
         "/channels/out/messages" | "/channels/in/messages" => {
@@ -2212,6 +2246,7 @@ fn handle_rooms(
         }
         "/gmail/v1/users/me/profile" => json!({"emailAddress": "rin@example.test"}),
         "/gmail/v1/users/me/messages" if ask("labelIds") == "INBOX" => {
+            state.list("mail INBOX".to_owned());
             let threads = *state.names_threads.lock().unwrap();
             let list = ["out", "in"].map(|room| {
                 if threads {
@@ -2222,7 +2257,10 @@ fn handle_rooms(
             });
             json!({"messages": list})
         }
-        "/gmail/v1/users/me/messages" => json!({"resultSizeEstimate": 0}),
+        "/gmail/v1/users/me/messages" => {
+            state.list(format!("mail {}", ask("labelIds")));
+            json!({"resultSizeEstimate": 0})
+        }
         _ => {
             let room = path.rsplit("m-").next().unwrap();
             state.content(format!("{room} {}", ask("format")));
@@ -2252,6 +2290,15 @@ const ROOMS: [(&str, &str); 3] = [
     ("discord", "u-rin"),
     ("mail", "rin@example.test"),
 ];
+
+/// The list calls of a pass that starts from the beginning.
+fn list_calls(channel: &str) -> &'static [&'static str] {
+    match channel {
+        "slack" => &["/users.conversations"],
+        "discord" => &["/users/@me/guilds", "/guilds/g/channels"],
+        _ => &["mail INBOX", "mail SENT"],
+    }
+}
 
 struct Rooms {
     db: support::Database,
@@ -2340,8 +2387,24 @@ async fn a_left_out_room_costs_no_call_in_a_fresh_a_resumed_or_an_older_queue() 
             }
             leave_out(&mut rooms.c, channel, account, "out").await;
             rooms.mock.take();
+            rooms.mock.take_lists();
+            rooms.mock.take_naming("out");
             assert_eq!(rooms.pass(&mut state, 20).await, None);
+            // A mail queue that is resumed has its lists behind it.
+            let lists: &[&str] = match (channel, queue) {
+                ("mail", "resumed" | "older") => &[],
+                _ => list_calls(channel),
+            };
+            assert_eq!(rooms.mock.take_lists(), lists, "{channel} {queue}");
+            assert_eq!(rooms.mock.take_naming("out"), 0, "{channel} {queue}");
             let calls = rooms.mock.take();
+            let expected: &[&str] = match (channel, queue) {
+                ("slack", _) => &["in page 1", "in page 2"],
+                ("discord", _) => &["in page 1"],
+                (_, "older") => &["out metadata", "in metadata", "in full"],
+                _ => &["in full"],
+            };
+            assert_eq!(calls, expected, "{channel} {queue}");
             let bodies = calls
                 .iter()
                 .filter(|c| c.starts_with("out") && !c.ends_with("metadata"));
@@ -2384,6 +2447,10 @@ async fn a_room_left_out_during_a_pass_is_not_read_again() {
         assert_eq!(rooms.pass(&mut state, 20).await, None);
         during.await.unwrap();
         assert_eq!(rooms.mock.take(), expected, "{channel}");
+        assert_eq!(rooms.mock.take_lists(), list_calls(channel), "{channel}");
+        // Only the calls from before it was left out name the room.
+        let before = expected.iter().filter(|call| call.starts_with(room));
+        assert_eq!(rooms.mock.take_naming(room), before.count(), "{channel}");
         let left = if room == "out" { "in" } else { "out" };
         assert_eq!(rooms.stored().await, [left], "{channel}");
         assert!(
@@ -2407,17 +2474,26 @@ async fn unknown_eligibility_fetches_no_body() {
             calls.iter().all(|call| call.ends_with("metadata")),
             "{says}: {calls:?}"
         );
+        assert_eq!(rooms.mock.take_lists(), list_calls("mail"), "{says}");
         assert!(!calls.is_empty() && rooms.stored().await.is_empty());
     }
     // The store stops answering while the first body arrives, so nobody can say anything about the second room.
-    *rooms.mock.names_threads.lock().unwrap() = true;
-    let c = owner(&rooms.db).await;
-    let during = rooms.mock.during_the_first(async move {
-        let gone = "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved";
-        c.batch_execute(gone).await.unwrap();
-    });
-    let error = rooms.pass(&mut ReaderState::default(), 20).await;
-    during.await.unwrap();
-    assert_eq!(error, Some("store_error"));
-    assert_eq!(rooms.mock.take(), ["out full"]);
+    for (channel, _) in ROOMS {
+        let rooms = Rooms::open(&format!("left_out_unknown_store_{channel}"), channel).await;
+        let c = owner(&rooms.db).await;
+        let during = rooms.mock.during_the_first(async move {
+            let gone = "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved";
+            c.batch_execute(gone).await.unwrap();
+        });
+        let error = rooms.pass(&mut ReaderState::default(), 20).await;
+        during.await.unwrap();
+        assert_eq!(error, Some("store_error"), "{channel}");
+        let first = if channel == "mail" {
+            "out full"
+        } else {
+            "out page 1"
+        };
+        assert_eq!(rooms.mock.take(), [first], "{channel}");
+        assert_eq!(rooms.mock.take_lists(), list_calls(channel), "{channel}");
+    }
 }

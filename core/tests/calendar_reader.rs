@@ -135,6 +135,24 @@ impl Provider {
         Self { base, calls, hold }
     }
 
+    /// Runs `work` while the first call of `pass` waits for its answer.
+    async fn during<T>(&self, pass: impl Future<Output = T>, work: impl Future<Output = ()>) -> T {
+        let (came, asked) = oneshot::channel();
+        let (answer, answered) = oneshot::channel();
+        *self.hold.lock().unwrap() = Some((came, answered));
+        let work = async {
+            asked.await.unwrap();
+            work.await;
+            answer.send(()).unwrap();
+        };
+        let limit = std::time::Duration::from_secs(30);
+        let both = async { tokio::join!(pass, work) };
+        let (pass, ()) = tokio::time::timeout(limit, both)
+            .await
+            .expect("the pass made no call");
+        pass
+    }
+
     fn check(&self, expected: &[&str]) {
         let calls = self.calls.lock().unwrap();
         assert_eq!(calls.len(), expected.len());
@@ -387,20 +405,9 @@ async fn a_calendar_left_out_during_a_pass_is_not_read_again() {
     let mut state = ReaderState::default();
     assert_eq!(collect(&provider, &mut c, &mut state, 50, 0).await, Ok(1));
 
-    let (came, asked) = oneshot::channel();
-    let (answer, answered) = oneshot::channel();
-    *provider.hold.lock().unwrap() = Some((came, answered));
-    let leave = async {
-        asked.await.unwrap();
-        leave_out(&mut other, "calendar", CAL, CAL).await.unwrap();
-        answer.send(()).unwrap();
-    };
+    let leave = async { leave_out(&mut other, "calendar", CAL, CAL).await.unwrap() };
     let pass = collect(&provider, &mut c, &mut state, 50, 1);
-    let (pass, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        tokio::join!(pass, leave)
-    })
-    .await
-    .expect("the pass never asked for its first page");
+    let pass = provider.during(pass, leave).await;
 
     // Page 2 is not asked for.
     provider.check(&[
@@ -408,8 +415,65 @@ async fn a_calendar_left_out_during_a_pass_is_not_read_again() {
         "maxResults=100&showDeleted=true&syncToken=first",
     ]);
     assert_eq!(pass, Err("left_out"));
-    let kept = "SELECT count(*) FROM memory.channel_messages";
-    assert_eq!(c.query_one(kept, &[]).await.unwrap().get::<_, i64>(0), 0);
+    assert_eq!(stored(&c).await, 0);
+}
+
+async fn stored(c: &Client) -> i64 {
+    let count = "SELECT count(*) FROM memory.channel_messages";
+    c.query_one(count, &[]).await.unwrap().get(0)
+}
+
+/// The list call of a calendar returns its events, so a left-out one gets no call at all.
+#[tokio::test]
+async fn a_left_out_calendar_costs_no_call_in_a_fresh_a_resumed_or_an_older_queue() {
+    for queue in ["fresh", "resumed", "older"] {
+        let db = support::database(&format!("calendar_left_out_{queue}"));
+        let mut c = owner(&db).await;
+        let known = json!([event("event1", "Known")]);
+        let first = match queue {
+            "resumed" => list(known, "nextPageToken", "two"),
+            _ => complete(known, "first"),
+        };
+        let next = complete(json!([event("event2", "Next")]), "second");
+        let provider = Provider::start(vec![first, next]).await;
+        let mut state = ReaderState::default();
+        let read = collect(&provider, &mut c, &mut state, 1, 0).await;
+        assert_eq!(read, Ok(1), "{queue}");
+        // An unread page, or the sync token of a finished pass, comes back from the state file.
+        state = match queue {
+            "fresh" => ReaderState::default(),
+            _ => restart(&state),
+        };
+        leave_out(&mut c, "calendar", CAL, CAL).await.unwrap();
+        let read = collect(&provider, &mut c, &mut state, 50, 1).await;
+        // The one call is from before it was left out.
+        provider.check(&["maxResults=100&showDeleted=true"]);
+        assert_eq!(read, Err("left_out"), "{queue}");
+        assert_eq!(stored(&c).await, 0, "{queue}");
+    }
+}
+
+#[tokio::test]
+async fn a_calendar_is_not_read_while_nobody_can_say_whether_it_is_left_out() {
+    let db = support::database("calendar_left_out_unknown");
+    let (mut c, other) = (owner(&db).await, owner(&db).await);
+    let provider = Provider::start(vec![
+        list(json!([event("event1", "Page 1")]), "nextPageToken", "two"),
+        complete(json!([event("event2", "Page 2")]), "first"),
+    ])
+    .await;
+    let mut state = ReaderState::default();
+    let gone = async {
+        let gone = "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved";
+        other.batch_execute(gone).await.unwrap();
+    };
+    let pass = collect(&provider, &mut c, &mut state, 50, 0);
+    let during = provider.during(pass, gone).await;
+    let after = collect(&provider, &mut c, &mut state, 50, 1).await;
+    // Neither page 2 of the first pass nor any page of the second is asked for.
+    provider.check(&["maxResults=100&showDeleted=true"]);
+    assert_eq!([during, after], [Err("store_error"); 2]);
+    assert_eq!(stored(&c).await, 0);
 }
 
 #[cfg(feature = "engine")]
