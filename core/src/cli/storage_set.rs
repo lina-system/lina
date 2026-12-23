@@ -49,8 +49,10 @@ const KEPT: [&str; 23] = [
     "channel-readers-state.json",
     "artifacts",
 ];
-/// What a core makes again or keeps for a while only (docs/core/README.md, Storage). `repos` is the Forge's.
-const LEFT: [&str; 12] = [
+/// What a core makes again or keeps for a while only (docs/core/README.md, Storage). `repos` is the Forge's, and
+/// `backups` holds the sets of the install command's upgrades.
+const LEFT: [&str; 13] = [
+    "backups",
     "desk",
     "engine",
     "forge",
@@ -206,6 +208,17 @@ pub fn earlier(folder: &Path) -> Result<Option<Earlier>, Error> {
         }
     }
     Ok(None)
+}
+
+/// Whether `folder` is in a part of `home` that a set copies: a set there would copy itself without end.
+pub fn copies(home: &Path, folder: &Path) -> io::Result<bool> {
+    let (home, folder) = (fs::canonicalize(home)?, fs::canonicalize(folder)?);
+    let objects = OBJECTS.map(|bucket| Path::new(large_files::FOLDER).join(bucket));
+    Ok(KEPT
+        .iter()
+        .map(Path::new)
+        .chain(objects.iter().map(PathBuf::as_path))
+        .any(|kept| folder.starts_with(home.join(kept))))
 }
 
 /// Mirrors what of `home` a set holds into `into`. A file that goes away meanwhile is left out: whether the database

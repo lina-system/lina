@@ -95,6 +95,12 @@ impl Source<'_> {
     /// snapshot, and what they name is copied after it. A running core can still move a file in between, so a set that
     /// lacks one is taken again.
     async fn set(&self, home: &Path, folder: &Path, partial: &Path) -> Result<(), Error> {
+        if storage_set::copies(home, folder)? {
+            return Err(Error::Storage(format!(
+                "{} is in a part of LINA_HOME that the backup copies: choose another folder",
+                folder.display()
+            )));
+        }
         let mut client = owner_client().await?;
         let schema: Option<String> = client
             .query_one("SELECT max(version) FROM public.schema_migrations", &[])
