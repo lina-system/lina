@@ -8,7 +8,7 @@ import { dateClock } from "../../../client/src/time";
 import { CardMark, useCards } from "../ui/card";
 import { ActivityIcon, NoteIcon, SlidersIcon } from "../ui/icons";
 import { Disclosure, useApp } from "../ui/parts";
-import { useOpen } from "../ui/side-nav";
+import { useOpen, useSideNav } from "../ui/side-nav";
 import { AUTOMATION, SEP, W } from "../../../client/src/words";
 import "./agent-work.css";
 
@@ -96,6 +96,21 @@ export function Automations({ agent }: { agent: string }) {
       </ul>
       {(!automations.length || status !== "ok") && <ReadState status={status} empty={W.empty} />}
     </div>
+  );
+}
+
+/** A monitor's crossing card in a chat (MessageRef kind `monitor`): its name and the core's line, which holds the observed
+ *  value inside free text and so is shown whole. A goal's thread has no sidebar: there it opens beside the agent's chat. */
+export function MonitorCard({ agent, id, title, line }: { agent: string; id: string; title?: string; line: string }) {
+  const side = useSideNav();
+  return (
+    <button type="button" class="item-card is-row monitor-card" data-testid="monitor-card" onClick={() => side.open(agent, { kind: "automation", id }, "chat")}>
+      <span class="item-card-row">
+        <span class="monitor-card-mark"><ActivityIcon /></span>
+        <span class="item-card-text"><span class="item-card-title">{title || AUTOMATION.monitor}</span> <span class="item-card-status"><span class="one-line">{line}</span></span></span>
+        <Disclosure />
+      </span>
+    </button>
   );
 }
 
