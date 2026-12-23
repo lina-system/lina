@@ -563,15 +563,22 @@ fn profile(
 }
 
 #[cfg(target_os = "macos")]
-fn sealed_command(binary: &Path, profile: String, loopback: &loopback::Loopback) -> Command {
+fn sealed_command(
+    work: &Path,
+    binary: &Path,
+    profile: String,
+    loopback: &loopback::Loopback,
+) -> Command {
     use std::os::unix::ffi::OsStrExt as _;
 
     let mut cmd = Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-p").arg(profile);
     // macOS drops DYLD_ variables when it starts a system program such as sandbox-exec, so `env` sets them after it.
-    // `env` would read a program path that holds `=` as one more variable: that program starts without the ports.
-    if !binary.as_os_str().as_bytes().contains(&b'=') && !loopback::starts_system_program(binary) {
-        cmd.arg("/usr/bin/env").args(loopback.variables());
+    // `env` would read a program path that holds `=` as one more variable: that program starts without the library.
+    if !binary.as_os_str().as_bytes().contains(&b'=')
+        && !loopback::starts_system_program(work, binary)
+    {
+        cmd.arg("/usr/bin/env").arg(loopback.library());
     }
     cmd.arg(binary);
     cmd
@@ -840,9 +847,10 @@ async fn host_command(
         let dir = dir.try_clone()?;
         // SAFETY: fchdir is async-signal-safe. Pin the same directory across both attempts.
         unsafe { cmd.pre_exec(move || rustix::process::fchdir(&dir).map_err(Into::into)) };
-        cmd.args(args)
-            .env_clear()
-            .env("PATH", &search)
+        cmd.args(args).env_clear();
+        #[cfg(target_os = "macos")]
+        cmd.env("LINA_LOOPBACK_PORTS", loopback.list());
+        cmd.env("PATH", &search)
             .env("TMPDIR", &temp.0)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -876,7 +884,7 @@ async fn host_command(
         let _ = failure;
         readable.push(loopback.folder().to_owned());
         let profile = profile(&writable, &temp.0, kept, &readable, &loopback.ports())?;
-        spawn(sealed_command(&binary, profile, &loopback))
+        spawn(sealed_command(&writable, &binary, profile, &loopback))
     };
     let mut child = child.map_err(|_| "the command could not start")?;
     let group = Group::of(&child);

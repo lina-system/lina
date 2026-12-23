@@ -58,7 +58,7 @@ async fn command_runs_in_work_with_literal_arguments_and_a_clean_environment() {
     };
     let env = json!({"command": {
         "argv": ["printenv"], "timeout_secs": 5,
-        "stdout": format!("^PATH=/usr/bin:/bin\nTMPDIR=/[^\n]+\n{loopback}$")
+        "stdout": format!("^{loopback}PATH=/usr/bin:/bin\nTMPDIR=/[^\n]+\n$")
     }});
     assert_eq!(
         check(work.path(), env).await,
@@ -787,17 +787,27 @@ async fn a_leased_port_is_free_when_taken_and_refused_to_a_later_host_listener()
 #[test]
 fn the_loopback_library_goes_to_no_system_program() {
     let dir = TempDir::new("check-system-program");
+    let starts = |name: &str| loopback::starts_system_program(dir.path(), Path::new(name));
     let named = |name: &str, body: &str| {
         script(dir.path(), name, body);
-        loopback::starts_system_program(&dir.path().join(name))
+        // The command names it from its own folder, not from the node's.
+        starts(&format!("./{name}"))
     };
-    assert!(loopback::starts_system_program(Path::new("/bin/sh")));
+    assert!(starts("/bin/sh"));
     assert!(named("shell", "#!/bin/sh\nexit\n"));
     assert!(named("spaced", "#! /usr/bin/env node\n"));
     assert!(!named("own", "#!/usr/local/bin/node\n"));
     assert!(!named("binary", "\u{7f}ELF"));
-    std::os::unix::fs::symlink("/bin/sh", dir.path().join("linked")).unwrap();
-    assert!(loopback::starts_system_program(&dir.path().join("linked")));
+    symlink("/bin/sh", dir.path().join("linked")).unwrap();
+    assert!(starts("linked"));
+
+    let pipe = dir.path().join("pipe");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(loopback::starts_system_program(Path::new("/"), &pipe)));
+    let answer = told.recv_timeout(Duration::from_secs(10));
+    assert_eq!(answer, Ok(false), "a named pipe must not block the node");
 }
 
 /// Runs `script` in a check with the machine's Node. `own` proves that the check reaches a listener it started, so a
@@ -868,7 +878,8 @@ const ports = servers.map((server) => server.address().port);
 assert.equal(new Set(ports).size, 3);
 servers[0].close();
 await once(servers[0], 'close');
-assert.equal(await reach({ host: '127.0.0.1', port: ports[0] }), 'no answer');
+// macOS drops the connection: its own timeout can come before the one in reach().
+assert.match(await reach({ host: '127.0.0.1', port: ports[0] }), /^(no answer|ETIMEDOUT)$/);
 (await own('127.0.0.1')).close();
 servers[1].close();
 servers[2].close();

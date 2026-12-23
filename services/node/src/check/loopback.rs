@@ -9,6 +9,7 @@ use std::net::{Ipv6Addr, SocketAddr};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::Path;
 
+use rustix::fs::{Mode, OFlags};
 use tokio::net::TcpSocket;
 
 /// The listeners a check can have open at once. Each one costs the node a descriptor.
@@ -49,12 +50,16 @@ impl Lease {
     }
 }
 
-/// Whether `program`, or the interpreter its first line names, comes with macOS. Such a program never gets the library:
-/// macOS drops DYLD_ variables for it, and with System Integrity Protection off its loader aborts on any library that is
-/// not Apple's.
-pub(super) fn starts_system_program(program: &Path) -> bool {
+/// Whether `program`, or the interpreter its first line names, comes with macOS. A relative path starts at `work`, where
+/// the command runs. Such a program never gets the library: macOS drops DYLD_ variables for it, and where it did not,
+/// system programs aborted.
+pub(super) fn starts_system_program(work: &Path, program: &Path) -> bool {
     let mut start = Vec::new();
-    if let Ok(file) = File::open(program) {
+    // The command's folder can hold a named pipe, which must not block the node.
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    if let Ok(file) = rustix::fs::open(work.join(program), flags, Mode::empty()).map(File::from)
+        && file.metadata().is_ok_and(|found| found.is_file())
+    {
         // XNU reads no more of an interpreter line.
         let _ = file.take(512).read_to_end(&mut start);
     }
@@ -64,8 +69,8 @@ pub(super) fn starts_system_program(program: &Path) -> bool {
             .split(|b| b.is_ascii_whitespace())
             .find(|word| !word.is_empty())
     });
-    let starts = interpreter.map_or(program, |name| Path::new(OsStr::from_bytes(name)));
-    let starts = fs::canonicalize(starts).unwrap_or_else(|_| starts.to_owned());
+    let starts = work.join(interpreter.map_or(program, |name| Path::new(OsStr::from_bytes(name))));
+    let starts = fs::canonicalize(&starts).unwrap_or(starts);
     !starts.starts_with("/usr/local")
         && ["/bin", "/sbin", "/usr", "/System"]
             .iter()
@@ -112,14 +117,15 @@ mod shim {
             &self.folder.0
         }
 
-        pub(in crate::check) fn variables(&self) -> [OsString; 2] {
+        pub(in crate::check) fn list(&self) -> String {
             let ports: Vec<_> = self.ports().iter().map(u16::to_string).collect();
+            ports.join(",")
+        }
+
+        pub(in crate::check) fn library(&self) -> OsString {
             let mut library = OsString::from("DYLD_INSERT_LIBRARIES=");
             library.push(self.folder.0.join("loopback.dylib"));
-            [
-                format!("LINA_LOOPBACK_PORTS={}", ports.join(",")).into(),
-                library,
-            ]
+            library
         }
     }
 }
