@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -369,6 +369,18 @@ test('a refused restriction or removal deletes no case of any moment and leaves 
       assert.deepEqual([readFileSync(file, 'utf8'), readFileSync(first, 'utf8')], [project, saved], name);
     }
   }
+});
+
+test('no case is deleted, not even for a moment, while another case of the recording is being written', () => {
+  const file = decided();
+  note(file, nell, { ...jumped, id: 'again' });
+  decide(file, nell, 'again', DECISION);
+  const [first, last] = ['reed-jumped', 'again'].map((id) => handOver(file, nell, id, shelf, request).correction);
+  // A file that was deleted and put back no longer shares its second name.
+  linkSync(first, join(mkdtempSync(join(temp, 'link-')), 'same.json'));
+  writeFileSync(`${last}.next`, '');
+  assert.throws(() => remove(file, nell, 'shelf-session'), /another command is writing/);
+  assert.equal(statSync(first).nlink, 2);
 });
 
 test('a project opened through a link shares its lock and its cases with the real file', () => {
