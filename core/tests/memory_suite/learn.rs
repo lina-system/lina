@@ -863,8 +863,8 @@ fn report_message() -> lina_core::channels::intake::ChannelMessage {
 async fn channel_report(o: &mut tokio_postgres::Client) -> i64 {
     batch!(o, "INSERT INTO channels.accounts(channel,key,read_since) VALUES ('talk','local','2025-01-01');
         INSERT INTO channels.rooms(account_id,key) SELECT account_id,'port' FROM channels.accounts;
-        INSERT INTO channels.messages(room_id,key,sender,ts,text,live)
-        SELECT room_id,'first',account_id,now(),'What shipped?',false FROM channels.rooms;");
+        INSERT INTO channels.messages(room_id,key,sender,ts,text,live,history_read)
+        SELECT room_id,'first',account_id,now(),'What shipped?',false,true FROM channels.rooms;");
     assert_eq!(
         lina_core::channels::intake::ingest(o, &[report_message()])
             .await

@@ -2267,3 +2267,72 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
 }
+
+/// The channel tables with the rows that point at them, by the name each table has before migration 0380.
+const CHANNEL_TABLES: [(&str, &str); 5] = [
+    ("memory.channel_accounts", "channels.accounts"),
+    ("memory.channel_rooms", "channels.rooms"),
+    ("memory.channel_messages", "channels.messages"),
+    ("memory.channel_passes", "channels.passes"),
+    ("memory.channel_silences", "channels.silences"),
+];
+
+#[tokio::test]
+async fn the_channel_records_migration_moves_every_row_id_reference_and_rule() {
+    let (store, c) = store_below(&number_of("_channel_records.sql")).await;
+    batch! { c, "
+        INSERT INTO memory.channel_accounts (channel, key, name, read_since) VALUES
+            ('talk', 'rin', 'Rin', '2026-11-01Z'), ('talk', 'mira', 'Mira', NULL), ('talk', 'gone', NULL, NULL);
+        DELETE FROM memory.channel_accounts WHERE key = 'gone';
+        INSERT INTO memory.channel_rooms (account_id, key, name, left_out)
+            SELECT account_id, r.key, 'Room', r.out FROM memory.channel_accounts,
+                (VALUES ('a', false), ('b', true)) AS r(key, out) WHERE channel_accounts.key = 'rin';
+        INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+            SELECT r.room_id, m.key, a.account_id, m.ts::timestamptz, 'The ferry leaves at nine.', m.live
+            FROM memory.channel_rooms r, memory.channel_accounts a,
+                (VALUES ('old', 'mira', '2026-10-01Z', false), ('new', 'rin', '2026-11-02Z', true)) AS m(key, who, ts, live)
+            WHERE r.key = 'a' AND a.key = m.who;
+        INSERT INTO memory.channel_passes (channel, node, good_at, good_messages) VALUES ('talk', 'mac', now(), 2);
+        INSERT INTO memory.channel_silences (channel, since) VALUES ('talk', now());
+        INSERT INTO memory.people (name) VALUES ('Mira');
+        INSERT INTO memory.person_links (account_id, person_id)
+            SELECT account_id, person_id FROM memory.channel_accounts, memory.people
+            WHERE key = 'mira' AND people.name = 'Mira';
+        SELECT memory.add_channel_line(NULL, 'Mira', '2026-11-02', 'The ferry leaves at nine.', message_id)
+            FROM memory.channel_messages WHERE key = 'new'" };
+    let mut before = Vec::new();
+    for (old, _) in CHANNEL_TABLES {
+        let held: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {old} AS t ORDER BY t::text") };
+        ok! { !held.is_empty(), "{old}" };
+        before.push(held);
+    }
+    let points = "SELECT (SELECT account_id FROM memory.person_links), (SELECT message_id FROM memory.line_channel_sources)";
+    let refs = c.query_one(points, &[]).await.unwrap();
+    let refs: (i64, i64) = (refs.get(0), refs.get(1));
+    let rules = "SELECT count(*) FROM pg_constraint WHERE conrelid = ANY (ARRAY[$1, $2, $3, $4, $5]::text[]::regclass[])";
+    let rule_count = async |names: [&str; 5]| -> i64 {
+        q1! { c, rules, names[0], names[1], names[2], names[3], names[4] }
+    };
+    let ruled = rule_count(CHANNEL_TABLES.map(|(old, _)| old)).await;
+
+    store.migrate("lina");
+
+    for ((_, new), held) in CHANNEL_TABLES.iter().zip(before) {
+        let rows: Vec<Value> =
+            rows! { c, &format!("SELECT to_jsonb(t) FROM {new} AS t ORDER BY t::text") };
+        eq! { kept_columns(&held, rows), held, "{new}" };
+    }
+    let now = c.query_one(points, &[]).await.unwrap();
+    eq! { (now.get::<_, i64>(0), now.get::<_, i64>(1)), refs };
+    eq! { rule_count(CHANNEL_TABLES.map(|(_, new)| new)).await, ruled };
+    let left: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'memory'::regnamespace AND relname LIKE 'channel\\_%'
+    UNION ALL SELECT proname::text FROM pg_proc WHERE pronamespace = 'memory'::regnamespace AND proname LIKE 'channel\\_%'" };
+    eq! { left, Vec::<String>::new() };
+    let open: Vec<String> = rows! { c, "SELECT relname::text FROM pg_class WHERE relnamespace = 'channels'::regnamespace
+    AND relkind = 'r' AND has_table_privilege('lina_app', oid, 'SELECT, INSERT, UPDATE, DELETE')" };
+    eq! { open, Vec::<String>::new() };
+    // Ids go on after the ones used, a deleted one too.
+    let next: i64 = q1! { c, "INSERT INTO channels.accounts (channel, key) VALUES ('talk', 'next') RETURNING account_id" };
+    eq! { next, 4 };
+}
