@@ -912,6 +912,22 @@ test("on a wide window a long mouse press stays a click, and a held finger opens
   await expect(page).toHaveURL(before);
 });
 
+test("the click that follows a control+click leaves the goal's menu open and opens nothing", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await chatReady(page);
+  const row = goal(page, "G1"), menu = page.getByTestId("goal-menu"), before = page.url();
+  await row.click({ button: "right" });
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  // Only macOS turns a control+click into a right-click, so the click WebKit sends after it is made here.
+  expect(await row.evaluate(el => el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true, detail: 1 })))).toBe(false);
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await expect(page).toHaveURL(before);
+  await page.keyboard.press("Escape");
+  await row.click();
+  await expect(page).toHaveURL(/#\/threads\/ag-1\/G1$/);
+});
+
 test("holding a goal on a phone or Space previews links until release and restores a previous solo", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);

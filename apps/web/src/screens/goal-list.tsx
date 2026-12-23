@@ -80,7 +80,9 @@ function Row({ goal, decision, active, related, menu, preview, openMenu }: { goa
     return () => { cancel(); window.removeEventListener("blur", cancel); };
   }, []);
   return <div class="goal-row" data-goal={id} data-related={related || undefined} data-menu={menu || undefined}
-    onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }}>
+    onContextMenu={e => { if (wide || held.current) e.preventDefault(); if (wide) openMenu(id); }}
+    // WebKit still sends a click after a control+click has opened the menu. Any other press closes the menu first, so a click under it belongs to the press that opened it.
+    onClickCapture={e => { if (menu && e.detail) { e.preventDefault(); e.stopPropagation(); } }}>
     <a href={href({ name: "thread", id, agent })} aria-current={active ? "page" : undefined} title={title}
       aria-haspopup={wide ? "menu" : undefined} aria-keyshortcuts={wide ? "Shift+F10" : undefined}
       onPointerDown={e => {
