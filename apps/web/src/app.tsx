@@ -37,7 +37,7 @@ import { slideMotion } from "./stack-motion";
 import { TokenEntry } from "./token-entry";
 import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
-import { BackIcon } from "./ui/icons";
+import { BackIcon, WarningIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
 import { InstallLabel } from "./ui/install-label";
 import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
@@ -163,15 +163,18 @@ export function Freshness() {
     else if (!current) line = { text: store.live === "down" || now - since > STALE_AFTER_S ? W.stale : W.fresh(Math.max(0, Math.floor(now - since))), tone: "" };
   }
   const failed = !store.offline && model.errors.length > 0, again = failed && (unread || store.ensuredFailed() || store.status("notices") === "failed");
-  const update = sideToUpdate(APP_VERSION, store.get("status")?.core_version);
   return (
-    <span class="freshness" data-testid="freshness" data-quiet={line.text || failed || update ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
+    <span class="freshness" data-testid="freshness" data-quiet={line.text || failed ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
       <span class={line.tone} data-testid="freshness-line">{line.text}</span>
       {failed ? <span class="is-orange" data-testid="read-failed" style={again ? { overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } : undefined}>{`${line.text ? SEP : ""}${W.readFailed()}`}</span> : null}
-      {update ? <span class="is-orange" data-testid="version-notice" style={{ flex: "none" }}>{line.text || failed ? SEP : ""}{W.updateNeeded[update]}</span> : null}
       {again ? <button type="button" class="text-button" style={{ flex: "none" }} onClick={() => void store.readFailed()} data-testid="read-again">{W.retry}</button> : null}
     </span>
   );
+}
+
+function VersionNotice() {
+  const { store } = useApp(), update = sideToUpdate(APP_VERSION, store.get("status")?.core_version);
+  return update ? <div class="version-notice" role="status" data-testid="version-notice"><p class="notice-banner"><WarningIcon /><span>{W.updateNeeded[update]}</span></p></div> : null;
 }
 
 export function pushHref(model: Model, request: OpenRequest): string {
@@ -275,6 +278,7 @@ function WideFrame({ route, tab, title, titleNode, tools, stack, panesRef, panes
           {stack && <PageBack stack={stack} />}
           <div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div>
         </PageHeader>
+        <VersionNotice />
         <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
       </div>
       {after}
@@ -353,6 +357,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
           : talkAgent ? <TalkHead agent={talkAgent} />
           : <h1 class="toolbar-name one-line" data-testid="screen-title">{goalList ? W.home : titleOf(route, model, store)}</h1>}
       </PageHeader>
+      <VersionNotice />
       <main class="phone-main" ref={mainRef} inert={sideOpen || !!page} data-testid={frame ? "detail-frame" : undefined} data-frame={frame ? "page" : undefined}>
         {frame ? <FrameBody key={href(route)} route={route} /> : panel ? <TodoPanelBody panel={panel} /> : <Screen route={route} />}
       </main>
