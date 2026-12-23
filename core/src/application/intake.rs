@@ -154,7 +154,8 @@ pub async fn load_config(tx: &Transaction<'_>) -> Result<IntakeConfig, StoreErro
 
 /// The configured model, if live intake may send items from `source` to it.
 ///
-/// Its recorded evaluation must beat the rules on that source with the configured reasoning effort. A result
+/// Its recorded evaluation must beat the rules on that source with the configured reasoning effort, on at least
+/// [`eval::MIN_LABELLED_ITEMS`] items. A result
 /// for another source, model or effort does not count (lina#1247).
 pub(crate) async fn eligible_model(
     tx: &Transaction<'_>,

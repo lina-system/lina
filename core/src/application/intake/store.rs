@@ -7,7 +7,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::eval::CountScore;
+use super::eval::{CountScore, MIN_LABELLED_ITEMS};
 use super::exchange::Exchange;
 use super::model::OpenGoalCandidate;
 use super::rules::{
@@ -844,8 +844,13 @@ pub(super) async fn model_beat_rules(
         .query_one(
             "SELECT EXISTS (SELECT FROM public.intake_model_results
              WHERE source = $1 AND model = $2 AND reasoning_effort = $3
-               AND model_correct > rules_correct)",
-            &[&source.as_str(), &model, &effort],
+               AND model_correct > rules_correct AND total >= $4)",
+            &[
+                &source.as_str(),
+                &model,
+                &effort,
+                &i64::from(MIN_LABELLED_ITEMS),
+            ],
         )
         .await?
         .get(0))

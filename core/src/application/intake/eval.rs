@@ -1235,6 +1235,10 @@ pub fn write_outputs(output_dir: &Path, output: &EvalOutput) -> Result<(), EvalE
     Ok(())
 }
 
+/// The fewest labelled items of a source a win must rest on before live intake may use the model there, so that
+/// one lucky item opens nothing.
+pub const MIN_LABELLED_ITEMS: u32 = 30;
+
 /// Read a `report.json` that [`write_outputs`] wrote.
 pub fn load_report(path: &Path) -> Result<EvalReport, EvalError> {
     let raw = fs::read_to_string(path).map_err(|source| EvalError::Read {

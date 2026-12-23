@@ -71,8 +71,8 @@ fn sample_fixture_meets_issue_57_shape_and_rules_score_offline() {
     for source in [Source::Owner, Source::Agent, Source::Outside] {
         let count = per_source.get(&source).copied().unwrap_or(0);
         assert!(
-            count >= 30,
-            "source {} needs at least 30 items, found {count}",
+            count >= lina_core::intake::eval::MIN_LABELLED_ITEMS,
+            "source {} needs more items, found {count}",
             source.as_str()
         );
     }

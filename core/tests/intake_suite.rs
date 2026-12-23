@@ -25,7 +25,7 @@ use lina_core::nodes::{MachineId, Os};
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::{self, Notice};
 
-use intake_measure::{Against, measure};
+use intake_measure::{Against, measure, measure_items};
 
 async fn setup_agents(db: &support::Database, agents: &[&str]) -> Store {
     for agent in agents {
@@ -4022,6 +4022,10 @@ async fn a_passing_result_opens_the_classifier_to_its_own_source_candidate_and_e
         .await
         .unwrap();
     assert_eq!(ruled.decided_by, "rule:owner_todo");
+
+    let few = intake::eval::MIN_LABELLED_ITEMS - 1;
+    measure_items(&db, Source::Owner, "candidate-a", Against::Win, few).await;
+    assert_eq!(send(Source::Owner, &low).await, unplaced, "one item short");
 
     measure(&db, Source::Owner, "candidate-a", Against::Win).await;
     let classified = (1, "model:candidate-a".to_owned());
