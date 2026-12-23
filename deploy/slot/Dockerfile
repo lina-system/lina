@@ -5,6 +5,8 @@
 #   docker build -f deploy/slot/Dockerfile --build-arg LINA_SOURCE="deploy/slot/Dockerfile@$(git rev-parse HEAD)" \
 #       -t lina-slot-build .
 #
+# It builds on linux/amd64 and linux/arm64, each on a machine of its own architecture (.github/workflows/containers.yml).
+#
 # It is the base layer of the image contract (docs/core/nodes.md#container-images-for-runs): every node runs it by
 # digest, and a task that needs more packages builds a thin layer FROM it.
 #
@@ -46,7 +48,12 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile min
     && cd /opt/toolchains/root && rustup toolchain install \
     && cd /opt/toolchains/engine && rustup toolchain install \
     && rustup default "$(sed -n 's/^channel = "\(.*\)"$/\1/p' /opt/toolchains/root/rust-toolchain.toml)" \
-    && curl -fsSL "https://get.nexte.st/${NEXTEST_VERSION}/linux" | tar -xz -C /usr/local/cargo/bin \
+    && case "$(dpkg --print-architecture)" in \
+        amd64) nextest=linux ;; \
+        arm64) nextest=linux-arm ;; \
+        *) echo "no pinned tools for this architecture" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL "https://get.nexte.st/${NEXTEST_VERSION}/${nextest}" | tar -xz -C /usr/local/cargo/bin \
     && rm -rf /usr/local/rustup/downloads /usr/local/rustup/tmp \
     && chmod -R a+w /usr/local/rustup
 
@@ -54,18 +61,23 @@ RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --no-modify-path --profile min
 # core's search tests run (.github/actions/pinned-ripgrep), checked against its SHA-256.
 COPY .github/workflows/ci.yml .github/actions/pinned-ripgrep/action.yml /opt/pins/
 RUN set -eu; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) bun_arch=x64; node_arch=x64; rg_case=Linux-X64 ;; \
+        arm64) bun_arch=aarch64; node_arch=arm64; rg_case=Linux-ARM64 ;; \
+    esac; \
     bun="$(sed -n 's/^ *BUN_VERSION: *//p' /opt/pins/ci.yml | head -n 1)"; \
-    curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${bun}/bun-linux-x64.zip"; \
+    curl -fsSL -o /tmp/bun.zip "https://github.com/oven-sh/bun/releases/download/bun-v${bun}/bun-linux-${bun_arch}.zip"; \
     unzip -q -j /tmp/bun.zip -d /usr/local/bin; rm /tmp/bun.zip; ln -s bun /usr/local/bin/bunx; \
     node_major="$(sed -n 's/^ *node-version: *"\([0-9]*\)"/\1/p' /opt/pins/ci.yml | head -n 1)"; \
     node="$(curl -fsSL "https://nodejs.org/dist/latest-v${node_major}.x/SHASUMS256.txt" \
-        | sed -n 's/.*  \(node-v[0-9.]*-linux-x64\)\.tar\.xz$/\1/p')"; \
+        | sed -n "s/.*  \(node-v[0-9.]*-linux-${node_arch}\)\.tar\.xz\$/\1/p")"; \
     mkdir -p /opt/node; curl -fsSL "https://nodejs.org/dist/latest-v${node_major}.x/${node}.tar.xz" \
         | tar -xJ -C /opt/node --strip-components=1; \
     rg="$(sed -n 's/^ *RG_VERSION: *//p' /opt/pins/action.yml)"; \
-    rg_sha="$(sed -n '/Linux-X64)/,/;;/s/.*sha=\([0-9a-f]*\).*/\1/p' /opt/pins/action.yml)"; \
+    rg_name="$(sed -n "/${rg_case})/,/;;/s/.*name=\"\(.*\)\"\$/\1/p" /opt/pins/action.yml | sed "s/\${RG_VERSION}/${rg}/")"; \
+    rg_sha="$(sed -n "/${rg_case})/,/;;/s/.*sha=\([0-9a-f]*\).*/\1/p" /opt/pins/action.yml)"; \
     curl -fsSL -o /tmp/rg.tar.gz \
-        "https://github.com/BurntSushi/ripgrep/releases/download/${rg}/ripgrep-${rg}-x86_64-unknown-linux-musl.tar.gz"; \
+        "https://github.com/BurntSushi/ripgrep/releases/download/${rg}/${rg_name}.tar.gz"; \
     echo "${rg_sha}  /tmp/rg.tar.gz" | sha256sum -c -; \
     tar -xzf /tmp/rg.tar.gz -C /usr/local/bin --strip-components=1 --wildcards '*/rg'; rm /tmp/rg.tar.gz; \
     bun --version; node --version; rg --version | head -n 1; cargo nextest --version | head -n 1; \
