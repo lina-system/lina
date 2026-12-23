@@ -2878,6 +2878,9 @@ aside h4 {
   .pictureHead > small {
     display: none;
   }
+  .workspace header.pictureHead h1 {
+    margin-left: 0;
+  }
   .pictureMain {
     padding: 12px;
   }
