@@ -482,7 +482,7 @@ components:
         checkout: {type: string, nullable: true}
         setup: {type: string}
         image: {type: string, nullable: true}
-        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it. A start on a pinned tool whose line is absent or not the pin, or a resume whose line is not that of the first start, ends the run as unverified, with the reason as its cause.'}
+        tool_version: {type: string, description: 'The `--version` line of the tool the run started on, when it is not the engine. Absent when the node did not read it. A start on a pinned tool whose line is absent or not the pin, or a resume whose line is not that of the first start (or not the pin, if the first start recorded none), ends the run as unverified, with the reason as its cause.'}
     PollRequest:
       oneOf:
         - {$ref: '#/components/schemas/RegularPoll'}
