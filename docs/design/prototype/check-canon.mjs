@@ -53,7 +53,7 @@ for (const phone of [false, true]) {
     ),
   )
   const paths = run(
-    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'account','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
+    `['menu','todo','search','settings',...Object.keys(settingPages).map(k=>'settings/'+k),'nodes',...machines.map((_,i)=>'nodes/'+i),'me','profile','notices','scenario/studio',...names.flatMap((_,i)=>['talk/'+i,'talk/'+i+'/attach','talk/'+i+'/assign']),...runs.map(r=>'talk/'+r.a+'/'+r.id),...articles.map(a=>'original/'+a.id),...Object.entries(collections).flatMap(([kind,items])=>[kind,...items.flatMap(x=>[kind+'/'+x.id,kind+'/'+x.id+'/comments'])])]`,
   )
   function check(path, html) {
     checked++
@@ -85,15 +85,15 @@ for (const phone of [false, true]) {
     for (const [, action] of html.matchAll(/data-do="([^":]+)/g))
       assert(
         run(`Object.hasOwn(actions,'${action}')`) ||
-          ['share', 'dismiss', 'mention', 'note', 'profile', 'replyTo'].includes(action),
+          ['share', 'dismiss', 'mention', 'note', 'notices', 'profile', 'replyTo'].includes(action),
         action,
       )
     return s
   }
-  // Do-not-disturb and the scheme are set in the profile menu and nowhere else.
+  // The scheme is set on Me and in its profile menu, never in the menu itself.
   const onlyInProfile = (html, where) => {
-    assert.equal((html.match(/data-do="profile"/g) || []).length, 1, where + ' profile button')
-    assert(!/data-do="(?:quiet|theme)/.test(html), where + ' sets do-not-disturb or the scheme outside the menu')
+    assert.equal((html.match(/data-do="go:me"/g) || []).length, 1, where + ' profile button')
+    assert(!/data-do="theme/.test(html), where + ' sets the scheme outside Me')
   }
   for (const m4 of [false, true]) {
     const path = phone ? 'menu' : 'desk'
@@ -108,7 +108,7 @@ for (const phone of [false, true]) {
     if (phone || m4) {
       // The phone menu is a page of destinations under home; agents live in the home list. M4 keeps its old menu.
       const listsAgents = m4
-      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes'])
+      assert.deepEqual(links, [...top, ...(listsAgents ? Array(6).fill('talk') : []), 'settings', 'nodes', 'me'])
       onlyInProfile(html, path)
       if (listsAgents) assert.match(html, /<nav>[^]*?data-do="go:desk"[^]*?<\/nav><h4>대화<\/h4>/)
       else assert.doesNotMatch(html, /<h4>대화|data-do="go:goals"/)
@@ -119,7 +119,7 @@ for (const phone of [false, true]) {
       check('goals', tree)
       assert.deepEqual(
         [...rail.matchAll(/data-do="go:([^"]+)"/g)].map((m) => m[1]),
-        ['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'],
+        ['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes', 'me'],
       )
       onlyInProfile(rail, 'rail')
       assert.equal((tree.match(/data-g="link:\d+"[^>]+aria-label="[^"]+ · 관련 작업 보기"/g) || []).length, 8)
@@ -161,9 +161,7 @@ for (const phone of [false, true]) {
   run('m4=false')
   const profile = run('profileRows()')
   check('profile', profile)
-  assert.match(profile, /data-do="go:account"[^]*role="switch" aria-checked="false" data-do="quiet"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`quiet=true;profileButton('')`), /방해 금지 켜짐[^]*class="quiet-mark"/)
-  assert.doesNotMatch(run(`quiet=false;profileButton('')`), /quiet-mark|방해 금지/)
+  assert.match(profile, /data-do="notices"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))
     // Share and the profile menu are pages on a phone. Nothing is drawn from the bottom.

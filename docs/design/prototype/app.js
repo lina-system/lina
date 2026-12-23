@@ -2,7 +2,6 @@ const $ = (s) => document.querySelector(s),
   mobile = matchMedia('(max-width:900px)')
 let page = 'desk',
   m4 = options.get('scope') === 'm4',
-  quiet = false,
   quietHours = ['22:15', '07:10'],
   noticeTimer,
   search = ''
@@ -28,27 +27,6 @@ function menu() {
     <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
-// Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
-const profileName = '김서연'
-function profileButton(label, cls = '') {
-  return btn(
-    'profile',
-    portrait(5) + label + (quiet ? `<i class="quiet-mark" aria-hidden="true">${icon('quiet')}</i>` : ''),
-    cls,
-    profileName + ' 프로필' + (quiet ? ' · 방해 금지 켜짐' : ''),
-  )
-}
-function profileRows(page = false) {
-  const dark = document.documentElement.classList.contains('dark')
-  const scheme = [
-    ['light', '라이트'],
-    ['dark', '다크'],
-  ]
-  return `<div class="pm-top">${btn('go:account', portrait(5) + `<strong>${profileName}</strong>` + icon('next'))}${page ? '' : btn('dismiss', icon('close'), 'square', '프로필 닫기')}</div>
-    <button type="button" role="switch" aria-checked="${quiet}" data-do="quiet">${icon('quiet')}방해 금지<i class="switch ${quiet ? 'on' : ''}"></i></button>
-    <div class="pm-mode">${icon('nodes')}화면 모드<div role="group" aria-label="화면 모드">${scheme.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${(k === 'dark') === dark}">${name}</button>`).join('')}</div></div>
-    ${btn('go:settings', icon('settings') + '설정' + icon('next'))}`
-}
 function find() {
   return (
     [
@@ -67,9 +45,10 @@ const views = {
     `<div class="page"><input id="search" placeholder="파일, 할 일, 기사, 대화" value="${esc(search)}"><div id="found">${find()}</div></div>`,
   settings: settingsView,
   nodes: nodesView,
-  account: () => `<div class="page">${portrait(5)}<h2>김서연</h2><p>소유자</p></div>`,
-  // A phone opens the profile menu as a page, like every other menu.
+  me: meView,
+  // A phone opens the profile menu and its notices as pages, like every other menu.
   profile: () => `<div class="page menuPage">${profileRows(true)}</div>`,
+  notices: () => `<div class="page menuPage">${noticesView()}</div>`,
 }
 const common = {
   attach: (i) => chooseNote(files[i].name),
@@ -205,6 +184,7 @@ function setTheme(dark) {
 }
 const actions = {
   ...common,
+  ...meActions,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
   back: () => back(),
@@ -213,7 +193,6 @@ const actions = {
     m4 = !m4
     if (m4 && ['scenario', 'world'].includes(page)) go('todo')
   },
-  quiet: () => (quiet = !quiet),
   undo: (step) => (undoing = step === 'ask'),
   rule: () => {},
   flag: () => {},
@@ -222,7 +201,6 @@ const actions = {
     const times = [...document.querySelectorAll('.hours input')].map((input) => input.value)
     if (times.every(Boolean) && times[0] !== times[1]) quietHours = times
   },
-  theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),
@@ -301,11 +279,9 @@ const profileMenu = $('#profile-menu')
 function positionProfile() {
   const opener = document.querySelector('[data-do="profile"]')
   if (!profileMenu.open || !opener) return
-  const at = opener.getBoundingClientRect(),
-    above = at.top - profileMenu.offsetHeight - 8
+  const at = opener.getBoundingClientRect()
   profileMenu.style.left = Math.max(10, Math.min(at.left, innerWidth - profileMenu.offsetWidth - 10)) + 'px'
-  profileMenu.style.top =
-    Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, above > 8 ? above : at.bottom + 8)) + 'px'
+  profileMenu.style.top = Math.max(10, Math.min(innerHeight - profileMenu.offsetHeight - 10, at.bottom - 6)) + 'px'
 }
 window.addEventListener('resize', positionProfile)
 document.addEventListener('click', (e) => {
@@ -328,15 +304,16 @@ document.addEventListener('click', (e) => {
     positionShare()
     return
   }
-  if (k === 'profile') {
-    if (mobile.matches) return go('profile')
-    profileMenu.innerHTML = profileRows()
-    profileMenu.showModal()
+  if (k === 'profile' || k === 'notices') {
+    if (mobile.matches) return go(k)
+    noticesOpen = k === 'notices'
+    profileMenu.innerHTML = profileBox()
+    if (!profileMenu.open) profileMenu.showModal()
     positionProfile()
     return
   }
   if (dialog.open) dialog.close()
-  if (profileMenu.open && !['quiet', 'theme'].includes(k)) profileMenu.close()
+  if (profileMenu.open && !staysInProfile.includes(k)) profileMenu.close()
   if (k === 'dismiss') return
   if (k === 'note') return $('#note' + i).focus()
   if (k === 'replyTo') {
@@ -361,7 +338,7 @@ document.addEventListener('click', (e) => {
   if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()
   if (before === current && !['back', 'attach', 'assign'].includes(k)) refresh()
   if (profileMenu.open) {
-    profileMenu.innerHTML = profileRows()
+    profileMenu.innerHTML = profileBox()
     positionProfile()
   }
   if (['choose', 'repeat'].includes(k)) $('.recipe .faces')?.scrollIntoView({ block: 'nearest' })

@@ -604,8 +604,8 @@ body:has(#goal-board) .workspace > header {
   background: var(--accent-fill);
   color: var(--on-accent);
 }
-/* The person's own state: a dot on their face, or the quiet mark in its place. */
-#goal-board .g-end button:not(:has(.quiet-mark))::after {
+/* The person's own state: a dot on their face. */
+#goal-board .g-end button::after {
   content: '';
   position: absolute;
   right: 5px;
@@ -614,12 +614,6 @@ body:has(#goal-board) .workspace > header {
   height: 8px;
   border-radius: 50%;
   background: var(--online);
-  box-shadow: 0 0 0 2px var(--sidebar);
-}
-#goal-board .g-mini .quiet-mark {
-  position: absolute;
-  right: 4px;
-  bottom: 4px;
   box-shadow: 0 0 0 2px var(--sidebar);
 }
 .g-detail.g-peek {

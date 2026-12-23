@@ -1,0 +1,366 @@
+/* Me: the owner's card and quick settings beside the scheme and the way to Settings, Nodes and Scenarios. */
+.page.me {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  align-items: start;
+  gap: 20px;
+  width: min(100%, 1092px);
+  margin: 0 auto;
+  padding: 20px 16px 48px;
+}
+main:has(> .me) {
+  background: var(--talk-ground);
+}
+@media (min-width: 901px) {
+  main:has(> .me) {
+    background: var(--bg-2);
+  }
+  .workspace:has(> main > .me) > header {
+    padding-inline: 20px;
+  }
+}
+.me-column {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.me-card {
+  padding: 2px 20px;
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: inset 0 0 0 1px var(--edge), var(--card-shadow);
+}
+.me h3 {
+  margin: 0 0 8px;
+  padding-inline: 20px;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  font-weight: var(--w-strong);
+}
+.me-lines {
+  display: grid;
+  flex: 1;
+  gap: 3px;
+  min-width: 0;
+  color: var(--label);
+  font-size: var(--t-label);
+  font-weight: var(--w-regular);
+  line-height: var(--lh-label);
+  text-align: left;
+}
+.me-lines small {
+  color: var(--label-2);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+.me-head {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  min-height: 134px;
+  padding: 22px 24px;
+}
+.me-head strong {
+  font-weight: var(--w-title);
+  font-size: var(--t-large-title);
+  line-height: 30px;
+}
+.me-face {
+  position: relative;
+  flex: none;
+}
+.me-face .face {
+  display: block;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+}
+.me-open {
+  display: grid;
+  place-items: center;
+  align-self: flex-start;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--separator);
+  border-radius: 50%;
+}
+.me-open .icon {
+  width: 18px;
+  height: 18px;
+}
+.me-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 14px;
+  width: 100%;
+  min-height: 65px;
+  padding: 12px 0;
+  border-radius: 0;
+  background: none;
+}
+.me-row + .me-row {
+  border-top: 1px solid var(--separator);
+}
+.me-row > .me-lines {
+  font-weight: var(--w-row);
+}
+.me-row > .me-lines small {
+  font-weight: var(--w-regular);
+}
+.me-row > .icon {
+  width: 16px;
+  height: 16px;
+  color: var(--label-2);
+}
+.me-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-ctl);
+  background: var(--soft);
+  color: var(--flat-ink);
+}
+.me-icon .icon {
+  width: 17px;
+  height: 17px;
+}
+.appearance {
+  padding: 17px 20px 19px;
+}
+.appearance h3 {
+  margin-bottom: 13px;
+  padding: 0;
+  color: var(--label);
+  font-size: var(--t-label);
+}
+.appearance [role='group'] {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.appearance button {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  justify-content: stretch;
+  gap: 8px;
+  padding: 0;
+  background: none;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+}
+.appearance button[aria-pressed='true'] {
+  color: var(--label);
+  font-weight: var(--w-strong);
+}
+.scheme-view {
+  display: flex;
+  height: 92px;
+  overflow: hidden;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-box);
+}
+[aria-pressed='true'] > .scheme-view {
+  border: 2px solid var(--accent);
+  box-shadow: 0 0 0 3px var(--soft);
+}
+.scheme-name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+.scheme-name .icon {
+  width: 14px;
+  height: 14px;
+}
+/* A picture of each scheme, so its colours stay the same in both. */
+.scheme-mini {
+  --mini-ground: #f1f5f2;
+  --mini-panel: #ffffff;
+  --mini-line: #d6e0da;
+  --mini-ink: #1b3a35;
+  --mini-rail: #e4ece7;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  background: var(--mini-ground);
+}
+.scheme-mini[data-kind='dark'] {
+  --mini-ground: #14201d;
+  --mini-panel: #1f2d29;
+  --mini-line: #33443f;
+  --mini-ink: #cfe2d9;
+  --mini-rail: #0f1916;
+}
+.scheme-mini i {
+  display: block;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--mini-line);
+}
+.mini-rail {
+  display: grid;
+  flex: none;
+  align-content: start;
+  gap: 4px;
+  width: 22px;
+  padding: 8px 5px;
+  background: var(--mini-rail);
+}
+.mini-page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  padding: 8px;
+}
+.mini-page > i {
+  width: 60%;
+  background: var(--mini-ink);
+  opacity: 0.8;
+}
+.mini-page > span {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px;
+  border: 1px solid var(--mini-line);
+  border-radius: 5px;
+  background: var(--mini-panel);
+}
+.mini-page > span > i {
+  width: 80%;
+  height: 3px;
+}
+.mini-page > span > i + i {
+  width: 55%;
+}
+.mini-page b {
+  width: min(26px, 100%);
+  height: 8px;
+  margin-top: auto;
+  border-radius: 3px;
+  background: #2e7a6a;
+}
+
+/* The profile menu drops over the lower edge of the owner's card. A phone opens the same rows as a pushed page. */
+#profile-menu {
+  position: fixed;
+  inset: auto;
+  margin: 0;
+  padding: 6px;
+  width: min(480px, calc(100vw - 20px));
+  max-height: calc(100dvh - 20px);
+  overflow: auto;
+  border: 1px solid var(--separator);
+  border-radius: var(--r-box);
+  background: var(--raised);
+  color: var(--label);
+  box-shadow: var(--shadow-float);
+}
+#profile-menu:has(> .me-notices) {
+  padding: 0;
+  border-radius: var(--r-menu);
+}
+#profile-menu::backdrop {
+  background: transparent;
+}
+:is(#profile-menu, .menuPage) > :is(button, .pm-mode) {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  width: 100%;
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: var(--r-block);
+  box-shadow: none;
+  background: none;
+  color: var(--label);
+  font-size: var(--t-label);
+  font-weight: var(--w-regular);
+  text-align: left;
+}
+:is(#profile-menu, .menuPage) > button:hover,
+#profile-menu > button:focus {
+  background: var(--hover);
+}
+:is(#profile-menu, .menuPage) > :is(button, .pm-mode) > .icon {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  color: var(--label-2);
+}
+:is(#profile-menu, .menuPage) > :is(button, .pm-mode) > span {
+  flex: 1;
+}
+:is(#profile-menu, .menuPage) > hr {
+  margin: 4px 0;
+  border: 0;
+  border-top: 1px solid var(--separator);
+}
+.pm-mode > div {
+  display: flex;
+  padding: 3px;
+  border-radius: var(--r-ctl);
+  background: var(--bg-2);
+}
+.pm-mode button {
+  min-height: 26px;
+  padding: 0 12px;
+  border-radius: var(--r-row);
+  background: none;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  font-weight: var(--w-regular);
+}
+.pm-mode button[aria-pressed='true'] {
+  background: var(--tab-current);
+  color: var(--label);
+  font-weight: var(--w-strong);
+  box-shadow: var(--shadow-raise);
+}
+
+/* Under a pointer the menu is as tight as any other; a finger keeps the touch height. */
+@media (pointer: fine) {
+  #profile-menu > :is(button, .pm-mode) {
+    min-height: 36px;
+  }
+}
+
+/* The dialog or the phone's page frames the notice list, which brings its own box elsewhere. */
+:is(.me-notices, .menuPage) > .notices {
+  width: auto;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  box-shadow: none;
+}
+.me-notices {
+  position: relative;
+}
+.me-notices > button {
+  position: absolute;
+  top: 10px;
+  left: 8px;
+}
+.me-notices > .notices > h2 {
+  padding: 21px 20px 15px 56px;
+}
+.menuPage > .notices > h2 {
+  display: none;
+}
+@media (max-width: 900px) {
+  .page.me {
+    padding: 12px 16px 32px;
+  }
+  .pm-mode button {
+    min-height: 40px;
+  }
+}

@@ -156,6 +156,7 @@ function ancestors(route) {
   const root = mobile.matches ? (m4 ? 'menu' : 'home') : null
   if (root && route.page !== root) up.push(root)
   if (root === 'home' && !listed.includes(route.page)) up.push('menu')
+  if (['profile', 'notices'].includes(route.page)) up.push('me')
   if (route.page === 'original') up.push('feed/' + route.id)
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)

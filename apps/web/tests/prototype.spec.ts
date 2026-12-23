@@ -206,9 +206,13 @@ test("phone Back climbs one level after sibling visits and nothing rises from th
   await expect(page).toHaveURL(origin + "#feed");
   await button(page, "뒤로").tap();
   await expect(page).toHaveURL(origin + "#menu");
+  await page.locator('#app [data-do="go:me"]').tap();
+  await expect(page).toHaveURL(origin + "#me");
   await page.locator('#app [data-do="profile"]').tap();
   await expect(page).toHaveURL(origin + "#profile");
   await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await button(page, "뒤로").tap();
+  await expect(page).toHaveURL(origin + "#me");
   await button(page, "뒤로").tap();
   await expect(page).toHaveURL(origin + "#menu");
   await button(page, "뒤로").tap();

@@ -12,6 +12,9 @@ const views = {
     'goal-solo': 'talk/0',
     feed: 'feed/0',
     'feed-share': 'feed/0',
+    me: 'me',
+    'profile-menu': 'me',
+    notices: 'me',
     settings: 'settings',
     'settings-models': 'settings/models',
     nodes: 'nodes',
@@ -30,6 +33,7 @@ const views = {
     'feed-article': 'feed/0',
     'feed-list': 'feed',
     'share-page': 'feed/0/share',
+    me: 'me',
     settings: 'settings',
     nodes: 'nodes',
     timeline: 'world/0',
@@ -49,6 +53,8 @@ try {
       await page.goto(demo.href + '#' + route)
       await page.locator('#app main').waitFor()
       if (name === 'goal-menu') await page.locator('[data-g=width]').click()
+      if (name === 'profile-menu') await page.locator('#app [data-do=profile]').click()
+      if (name === 'notices') await page.locator('#app [data-do=notices]').click()
       if (name === 'goal-solo') {
         await page.locator('[data-goal="0"]').hover()
         await page.locator('[data-g="link:0"]').click()
