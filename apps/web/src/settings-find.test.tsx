@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
 import type { SettingsView } from "../../client/src/api/client";
 import type { Store } from "../../client/src/data/store";
-import { appliedModels, changedValues } from "../../client/src/model/settings";
+import { appliedModels, changedValues, ruleLabel } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
@@ -234,6 +234,26 @@ test("undoing an added rule is asked about as removing it", async () => {
   const question = await view.findByTestId("rollback-question");
   expect(question.textContent).toContain(W.remove(W.rule("급함 · S")));
   expect(question.textContent).not.toContain(W.added(W.rule("급함 · S")));
+});
+
+test.each(["added device", "removed device", "removed rule"])("undoing: %s is asked about as what the undo does", async (kind) => {
+  const source = makeSrc(), name = "새노드";
+  const rules = currentSettings(source.scene.settings).worker!.routing!, rule = W.rule(ruleLabel(rules[0]));
+  const save = (patch: Parameters<typeof source.settingsPatchedElsewhere>[0]) => expect(source.settingsPatchedElsewhere(patch)).toMatchObject({ ok: true });
+  if (kind === "removed rule") save({ worker: { routing: rules.slice(1) } });
+  else save({ devices: { nodes: { [name]: { host: "node-a" } } } });
+  if (kind === "removed device") save({ devices: { nodes: { [name]: null } } });
+  const view = await open("#/settings/history", source);
+  await waitFor(() => expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(view.getByTestId("rollback"));
+  const asked = (await view.findByTestId("rollback-question")).textContent;
+  expect(asked).toContain(kind === "added device" ? W.remove(name) : W.added(kind === "removed device" ? name : rule));
+});
+
+test("on a phone an offline device says so before its settings", async () => {
+  const view = await openApp("#/settings/device/" + encodeURIComponent("물레방아"), { source: makeSrc(), wide: false });
+  const notice = await view.findByTestId("device-offline"), settings = view.getByRole("list", { name: W.assignment });
+  expect(notice.compareDocumentPosition(settings) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {

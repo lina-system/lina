@@ -32,7 +32,6 @@ export const SETTINGS_WORD = {
   services: "연결된 서비스",
   lastSeen: (time: string) => `마지막 확인 ${time}`,
   noNewWork: "새 작업을 받지 못함",
-  quiet: { title: "방해 금지", start: "시작", end: "종료" },
   latest: "가장 최근 변경",
   changedAt: (time: string) => `${time}에 바뀐 값`,
   before: "이전 값",

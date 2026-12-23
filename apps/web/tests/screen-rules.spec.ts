@@ -50,6 +50,20 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
   });
 }
 
+test("the device names in the summary and the page path are at least 24 px targets, and the summary rows keep their height", async ({ page }) => {
+  const small = (selector: string) => page.locator(selector).evaluateAll((links) => links.map((link) => link.getBoundingClientRect()).filter(({ width, height }) => width < 24 || height < 24).length);
+  await gotoSynthetic(page, "#/settings/devices");
+  const summary = page.getByTestId("devices-summary");
+  await expect(summary.locator("dd a").first()).toBeVisible();
+  expect(await small("[data-testid=devices-summary] dd a")).toBe(0);
+  const heights = await summary.locator("dl > div").evaluateAll((rows) => rows.filter((row) => !row.matches(".is-strong")).map((row) => row.getBoundingClientRect().height));
+  expect(Math.max(...heights) - Math.min(...heights)).toBeLessThanOrEqual(1);
+  if (phoneViewport(page)) return;
+  await gotoSynthetic(page, "#/settings/default-runner");
+  await expect(page.locator(".settings-crumbs a").first()).toBeVisible();
+  expect(await small(".settings-crumbs a")).toBe(0);
+});
+
 const minutes = (row: string) => {
   const [, day, hour, minute] = row.match(/^(어제 |\d+월 \d+일 )?(\d\d):(\d\d)/)!;
   return (day ? -1440 : 0) + Number(hour) * 60 + Number(minute);

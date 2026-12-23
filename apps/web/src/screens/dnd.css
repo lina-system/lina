@@ -1,0 +1,4 @@
+.settings .dnd-hours { display: flex; align-items: end; flex-wrap: wrap; gap: 10px; border-block: var(--line) solid var(--separator); }
+.dnd-hours label { flex: 1 1 9.5em; }
+.dnd-hours > .settings-controls { gap: 10px; }
+.settings .dnd-hours .text-button { min-height: var(--touch-min); }

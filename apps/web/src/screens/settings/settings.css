@@ -117,7 +117,7 @@
 .settings-facts > dl > div + div, .settings-changes > li + li { border-top: var(--line) solid var(--separator); }
 .settings-facts dt { flex: none; color: var(--label-2); }
 .settings-facts dd { min-width: 0; margin: 0; text-align: right; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.settings-facts dd a { display: inline-block; min-width: 24px; min-height: 24px; text-align: center; text-decoration: underline; text-decoration-color: var(--separator); text-underline-offset: 3px; }
+.settings-facts dd a { padding-block: 3px; text-decoration: underline; text-decoration-color: var(--separator); text-underline-offset: 3px; }
 .settings-facts .is-strong > :is(dt, dd) { color: var(--label); }
 .settings-facts .is-strong > dd { font-size: var(--t-body); line-height: var(--lh-label); font-weight: var(--w-strong); }
 .settings-version { display: inline-flex; align-items: center; justify-content: flex-end; gap: 8px; }

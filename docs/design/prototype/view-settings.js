@@ -361,5 +361,5 @@ function nodePage(m) {
     setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
     setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
   ])
-  return setPage(m.name, setColumns(own + tools, setOffline(m) + node), { device: machines.indexOf(m) })
+  return setPage(m.name, mobile.matches ? setOffline(m) + setColumns(own + tools, node) : setColumns(own + tools, setOffline(m) + node), { device: machines.indexOf(m) })
 }

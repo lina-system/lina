@@ -65,6 +65,12 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
   const disabled = save.kind === "saving" || !Object.keys(patch).length;
   async function submit() {
     if (disabled) return;
+    // The write carries no revision, so an edited field that changed elsewhere is named once before mine replaces it.
+    const now = values(card, saved), moved = FIELD_KEYS.filter((key) => patch[key] !== undefined && now[key] !== saved[key]);
+    if (moved.length) {
+      setSaved(now); setDraft({ ...now, ...patch });
+      return setSave({ kind: "refused", detail: [S.conflict, ...moved.map((key) => `${FIELDS[key]} ${now[key]}`)].join(SEP) });
+    }
     setSave({ kind: "saving" });
     const result = await store.write((source) => source.patchAgent(card.id, patch));
     if (!result.ok) return setSave({ kind: "refused", detail: result.detail ?? W.saveFailed });

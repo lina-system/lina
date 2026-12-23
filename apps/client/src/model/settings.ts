@@ -223,6 +223,9 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
 
 export interface ChangedValue { readonly label: string; readonly from: string; readonly to: string; }
 
+// Only old history lines still name these, so their words stay here.
+const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
+
 function changeValue(change: SettingsChange, settings: Settings, models: readonly SettingsModel[]): ChangedValue {
   const parts = change.path.split("."), field = parts.at(-1) ?? change.path;
   const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
@@ -259,7 +262,7 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
   }
   if (change.path === "notifications.enabled") return both(W.bell, flag(true));
   if (parts[0] === "dnd") {
-    const { title, start, end } = SETTINGS_WORD.quiet;
+    const { title, start, end } = QUIET;
     if (field === "daily_start" || field === "daily_end") return both(`${title} ${field === "daily_start" ? start : end}`, plainWord(W.empty));
     if (field === "zone") return both(`${title} ${W.timezone}`, plainWord(W.empty));
     return field === "enabled" ? both(title, flag(false)) : both(`${title} ${end}`, moment);

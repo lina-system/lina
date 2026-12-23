@@ -68,7 +68,7 @@ function Room({ name, live }: { name: string; live: NonNullable<RecordNode["live
 }
 
 export function DevicePage({ name }: { name: string }) {
-  const { settings, store, locked, now } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
+  const { settings, store, locked, now, wide } = useSettings(), devices = store.get("devices"), row = devicesOf(settings, devices).find((e) => e.name === name), node = devices?.nodes.find((e) => e.name === name);
   if (row?.role === "person") return <Group label={name}><SettingRow title={name} sub={W.statusOnly} /></Group>;
   if (!row && !node) {
     if (store.status("devices") !== "ok") return <p class="empty">{store.status("devices") === "pending" ? W.loading : W.readFailed()}</p>;
@@ -83,15 +83,16 @@ export function DevicePage({ name }: { name: string }) {
       </section>
     );
   }
+  const offline = row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node?.seenAt && S.lastSeen(ago(Math.max(0, now - node.seenAt))), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />;
   // A renewed node turns pending: the actions keep their place so the new code's sheet stays open.
-  return <Columns
+  return <>{wide ? null : offline}<Columns
     main={row ? <MachineSettings row={row} /> : <Group label={name}><SettingRow title={name} sub={W.nodeWaiting} /></Group>}
     aside={<>
-      {row?.connected === false && <Notice tone="error" title={`${name} ${W.offline}`} detail={[node?.seenAt && S.lastSeen(ago(Math.max(0, now - node.seenAt))), S.noNewWork].filter(Boolean).join(SEP)} testid="device-offline" />}
+      {wide ? offline : null}
       {node ? <NodeActions node={node} locked={locked} /> : null}
       {row?.connected && node?.live ? <Room name={name} live={node.live} /> : null}
     </>}
-  />;
+  /></>;
 }
 
 function MachineSettings({ row }: { row: DeviceRow }) {

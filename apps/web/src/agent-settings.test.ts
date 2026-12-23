@@ -34,6 +34,22 @@ test("an owner sends only changed fields, retains a refused edit, and sees the r
   expect(panel.getByText("L").style.getPropertyValue("--dot")).toBe("#235680");
 });
 
+test("a role changed elsewhere is named before mine replaces it", async () => {
+  const source = new SyntheticSource();
+  const app = await openApp("#/talk/ag-2/settings", { source });
+  const panel = within(await app.findByTestId("side-panel"));
+  const role = await panel.findByLabelText<HTMLInputElement>("역할"), save = () => fireEvent.click(panel.getByRole("button", { name: "저장" }));
+  fireEvent.input(role, { target: { value: "Mine" } });
+  await act(async () => { await source.patchAgent("ag-2", { specialty: "Theirs" }); });
+  await waitFor(() => expect(app.store.get("agents")?.agents.find(({ id }) => id === "ag-2")?.specialty).toBe("Theirs"));
+  const write = vi.spyOn(source, "patchAgent");
+  save();
+  expect((await panel.findByRole("alert")).textContent).toContain("Theirs");
+  expect([role.value, write.mock.calls.length]).toEqual(["Mine", 0]);
+  save();
+  await waitFor(() => expect(write).toHaveBeenCalledExactlyOnceWith("ag-2", { specialty: "Mine" }));
+});
+
 test("an agent without an explicit model keeps its saved depth even when the agent card omits it", async () => {
   const source = new SyntheticSource();
   const card = source.scene.agents.agents[2];
