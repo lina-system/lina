@@ -7,6 +7,8 @@ struct ScreenWindow {
     let address: String?
     /// nil when the browser gives no mark to tell by.
     let isPrivate: Bool?
+    /// A browser without an address shows a page that cannot be told from another one.
+    let isBrowser: Bool
     let frame: CGRect
     let root: any AccessibilityElement
 }
@@ -71,14 +73,23 @@ final class ScreenActions: Sendable {
     private struct Outline {
         let window: UInt32
         let address: String?
-        let elements: [String: any AccessibilityElement]
+        /// Every element of the walk with the index of its parent, the ones without a node too.
+        let visited: [(element: any AccessibilityElement, parent: Int?)]
+        let ids: [String: Int]
+    }
+    /// A settle stays unreported until a request has answered with it.
+    private struct Settles {
+        var watch = ScreenWatch()
+        var last: String?
+        var count = 0
+        var reported = 0
     }
     private static let wait: TimeInterval = 25
     private static let poll: TimeInterval = 0.25
     private static let valueLimit = 20_000
     private let probe: @Sendable () -> [String: JSONValue]
     private let deps: ScreenDependencies
-    private let watch = Locked(ScreenWatch())
+    private let settles = Locked(Settles())
     private let latest = Locked<Outline?>(nil)
 
     init(probe: @escaping @Sendable () -> [String: JSONValue], dependencies: ScreenDependencies) {
@@ -86,25 +97,34 @@ final class ScreenActions: Sendable {
     }
 
     var next: Action {
-        Action(timeout: Self.wait + 2) { [self] context in
+        Action(timeout: Self.wait + 2, waits: true) { [self] context in
             try ActionArguments.grant("accessibility", probe: probe)
             try ActionArguments.keys(context, [])
             // A tighter policy timeout shortens the wait, so the facts still arrive in time.
             let limit = min(Self.wait, context.deadline - ProcessInfo.processInfo.systemUptime - 1)
             let start = deps.now()
+            // Requests that wait at the same time each answer with the same settle.
+            let seen = settles.withLock { $0.reported }
             while true {
                 try context.checkDeadline()
+                guard !context.abandoned() else { throw HelperError(.timeout, "the client is gone") }
                 let locked = deps.locked()
-                let sample = ScreenWatch.Sample(now: deps.now(), idle: deps.idle(), keyIdle: deps.keyIdle(),
-                                                keyPresses: deps.keyPresses(), front: locked ? nil : try deps.frontKey(context))
-                let (settle, typesHard) = watch.withLock { ($0.observe(sample), $0.typesHard(at: sample.now)) }
+                // Sampled under the lock, so that two requests cannot record the front window out of order.
+                let (sample, typesHard, count, settle) = try settles.withLock { settles in
+                    let sample = ScreenWatch.Sample(now: deps.now(), idle: deps.idle(), keyIdle: deps.keyIdle(),
+                                                    keyPresses: deps.keyPresses(), front: locked ? nil : try deps.frontKey(context))
+                    if let settle = settles.watch.observe(sample) { settles.last = settle; settles.count += 1 }
+                    return (sample, settles.watch.typesHard(at: sample.now), settles.count, settles.count > seen ? settles.last : nil)
+                }
                 let remaining = limit - (sample.now - start)
                 guard settle != nil || remaining <= 0 else { deps.sleep(min(Self.poll, remaining)); continue }
                 let front = locked ? nil : try deps.front(context)
+                try context.checkDeadline()
+                if !context.abandoned() { settles.withLock { $0.reported = max($0.reported, count) } }
                 return ["settle": settle.map(JSONValue.string) ?? .null,
                         "app": front.map { .object(["bundle_id": Self.text($0.app.bundleID), "name": Self.text($0.app.name)]) } ?? .null,
                         "window": front?.window.map {
-                            .object(["id": .number(Double($0.id)), "title": Self.text($0.title), "address": Self.text($0.address),
+                            .object(["id": .number(Double($0.id)), "title": Self.text($0.title.map { String($0.prefix(512)) }), "address": Self.text($0.address),
                                      "private": $0.isPrivate.map(JSONValue.bool) ?? .null])
                         } ?? .null,
                         "locked": .bool(locked), "secure_input": .bool(deps.secureInput()),
@@ -116,16 +136,21 @@ final class ScreenActions: Sendable {
     var outline: Action {
         Action { [self] context in
             try ActionArguments.grant("accessibility", probe: probe)
-            try ActionArguments.keys(context, ["window"])
+            try ActionArguments.keys(context, ["window", "address"])
             // Web pages nest far deeper than ax.tree's default of 8.
             let depth = try ActionArguments.integer(context.limits["max_depth"] ?? .number(64), name: "max_depth", range: 0...64)
             let maxNodes = try ActionArguments.integer(context.limits["max_nodes"] ?? .number(2000), name: "max_nodes", range: 1...10000)
-            let window = try frontWindow(context, expected: try Self.window(context))
+            let window = try approvedWindow(context)
             let prefix = String(UInt32.random(in: .min ... .max), radix: 16) + "-"
-            var elements: [String: any AccessibilityElement] = [:]
+            var visited: [(element: any AccessibilityElement, parent: Int?)] = []
+            var ids: [String: Int] = [:]
             var nodes: [JSONValue] = []
+            var branch: [Int] = []
             var clips: [CGRect] = []
             let complete = try AccessibilityTree.walk(window.root, depth: depth, maxNodes: maxNodes, context: context) { element, snapshot, _, level in
+                branch.removeSubrange(level...)
+                visited.append((element, branch.last))
+                branch.append(visited.count - 1)
                 clips.removeSubrange(level...)
                 let clip = clips.last ?? window.frame
                 let frame = Self.rect(snapshot["frame"])
@@ -134,13 +159,17 @@ final class ScreenActions: Sendable {
                 guard let frame, !frame.isEmpty else { return true }
                 guard frame.intersects(clip) else { return false }
                 let id = prefix + String(nodes.count)
-                elements[id] = element
+                ids[id] = visited.count - 1
+                // An app can repeat the typed text in the label. The subrole already names the field.
+                let label = AccessibilityTree.isSecure(snapshot) ? nil : try element.label(snapshot)
                 nodes.append(.object(["id": .string(id), "role": snapshot["role"] ?? .null, "subrole": snapshot["subrole"] ?? .null,
-                                      "label": Self.text(try element.label(snapshot).map { String($0.prefix(512)) }),
+                                      "label": Self.text(label.map { String($0.prefix(512)) }),
                                       "frame": snapshot["frame"] ?? .null]))
                 return true
             }
-            latest.withLock { $0 = Outline(window: window.id, address: window.address, elements: elements) }
+            // The page could have changed during the walk.
+            _ = try frontWindow(context, id: window.id, address: window.address)
+            latest.withLock { $0 = Outline(window: window.id, address: window.address, visited: visited, ids: ids) }
             return ["window": .number(Double(window.id)), "address": Self.text(window.address),
                     "nodes": .array(nodes), "truncated": .bool(!complete)]
         }
@@ -153,21 +182,33 @@ final class ScreenActions: Sendable {
             guard case .array(let ids) = context.args["ids"], !ids.isEmpty, ids.allSatisfy({ $0.string != nil }) else {
                 throw HelperError(.badRequest, "ids must be a nonempty array of node ids")
             }
-            let asked = latest.withLock { $0 }
-            let elements = try ids.compactMap(\.string).map { id in
-                guard let element = asked?.elements[id] else { throw HelperError(.targetNotFound, "node id is not from the latest outline") }
-                return (id, element)
+            let names = ids.compactMap(\.string)
+            guard let asked = latest.withLock({ $0 }), names.allSatisfy({ asked.ids[$0] != nil }) else {
+                throw HelperError(.targetNotFound, "node id is not from the latest outline")
             }
-            let window = try frontWindow(context, expected: asked?.window)
-            guard window.address == asked?.address else { throw HelperError(.windowChanged, "page changed since the outline") }
-            return ["values": .array(try elements.map { id, element in
+            _ = try frontWindow(context, id: asked.window, address: asked.address)
+            // A field can become secure after the outline, and the text below it then repeats the password.
+            var checked: [Int: Bool] = [:]
+            func isSecure(_ index: Int) throws -> Bool {
+                if let known = checked[index] { return known }
                 try context.checkDeadline()
+                let (element, parent) = asked.visited[index]
+                let secure = try parent.map(isSecure) == true || AccessibilityTree.isSecure(try element.snapshot())
+                checked[index] = secure
+                return secure
+            }
+            let values: [JSONValue] = try names.map { id in
+                try context.checkDeadline()
+                let (element, parent) = asked.visited[asked.ids[id]!]
+                let below = try parent.map(isSecure) == true
                 let snapshot = try element.snapshot()
-                let value = try AccessibilityTree.value(of: element, snapshot: snapshot)
+                let value = below ? nil : try AccessibilityTree.value(of: element, snapshot: snapshot)
                 return .object(["id": .string(id), "value": Self.text(value.map { String($0.prefix(Self.valueLimit)) }),
-                                "protected": .bool(AccessibilityTree.isSecure(snapshot)),
+                                "protected": .bool(below || AccessibilityTree.isSecure(snapshot)),
                                 "truncated": .bool((value?.count ?? 0) > Self.valueLimit)])
-            })]
+            }
+            _ = try frontWindow(context, id: asked.window, address: asked.address)
+            return ["values": .array(values)]
         }
     }
 
@@ -175,37 +216,47 @@ final class ScreenActions: Sendable {
         Action(timeout: 15) { [self] context in
             try ActionArguments.grant("screen_recording", probe: probe)
             try ActionArguments.grant("accessibility", probe: probe)
-            try ActionArguments.keys(context, ["window"])
-            let window = try frontWindow(context, expected: try Self.window(context))
+            try ActionArguments.keys(context, ["window", "address"])
+            let window = try approvedWindow(context)
+            guard window.address != nil || !window.isBrowser else {
+                throw HelperError(.protectedContent, "the address of the page cannot be read")
+            }
             try refuseSecureField(window, context)
             let lines = try deps.recognize(window.id, context)
             // The window could have changed between the check and the picture.
-            let after = try frontWindow(context, expected: window.id)
-            guard after.address == window.address else { throw HelperError(.windowChanged, "page changed during the read") }
+            let after = try frontWindow(context, id: window.id, address: window.address)
             try refuseSecureField(after, context)
             return ["window": .number(Double(window.id)), "text": .string(lines.joined(separator: "\n"))]
         }
     }
 
-    private func frontWindow(_ context: ActionContext, expected: UInt32?) throws -> ScreenWindow {
+    /// The window and page the caller decided on, from the facts of `screen.next`.
+    private func approvedWindow(_ context: ActionContext) throws -> ScreenWindow {
+        let id = try context.args["window"].map { UInt32(try ActionArguments.integer($0, name: "window", range: 1...Int(UInt32.max))) }
+        let address = context.args["address"] ?? .null
+        guard address == .null || address.string != nil else { throw HelperError(.badRequest, "address must be a string or null") }
+        return try frontWindow(context, id: id, address: address.string)
+    }
+
+    private func frontWindow(_ context: ActionContext, id: UInt32?, address: String?) throws -> ScreenWindow {
         guard !deps.locked(), let window = try deps.front(context).window else {
             throw HelperError(.targetNotFound, "no window in front")
         }
-        guard expected == nil || expected == window.id else { throw HelperError(.windowChanged, "another window is in front") }
+        guard id == nil || id == window.id else { throw HelperError(.windowChanged, "another window is in front") }
+        guard address == window.address else {
+            throw HelperError(.windowChanged, "another page is in front, or its address was not given")
+        }
         return window
     }
 
     private func refuseSecureField(_ window: ScreenWindow, _ context: ActionContext) throws {
         let complete = try AccessibilityTree.walk(window.root, depth: 64, maxNodes: 10000, context: context) { _, snapshot, _, _ in
-            guard !AccessibilityTree.isSecure(snapshot) else { throw HelperError(.protectedContent, "window has a secure field") }
+            guard !AccessibilityTree.isSecure(snapshot) else { throw HelperError(.protectedContent, "window has a secure field, or a field that cannot be checked") }
             return true
         }
-        guard complete else { throw HelperError(.protectedContent, "window is too large to check for secure fields") }
+        guard complete else { throw HelperError(.protectedContent, "window could not be fully checked for secure fields") }
     }
 
-    private static func window(_ context: ActionContext) throws -> UInt32? {
-        try context.args["window"].map { UInt32(try ActionArguments.integer($0, name: "window", range: 1...Int(UInt32.max))) }
-    }
     private static func text(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
     static func rect(_ value: JSONValue?) -> CGRect? {
         guard let frame = value?.object, case .number(let x) = frame["x"], case .number(let y) = frame["y"],

@@ -8,6 +8,11 @@ private final class ScreenFixture: @unchecked Sendable {
     var locked = false
     var windowID: UInt32 = 7
     var address: String? = "https://example.com/a"
+    var isBrowser = true
+    var hasWindow = true
+    var frontError: HelperError?
+    /// Replaces the clock when requests run on several threads.
+    var hold: (() -> Void)?
     var root = FakeElement("AXWindow", frame: CGRect(x: 0, y: 0, width: 100, height: 100))
     var frontReads = 0
     var pictures: [UInt32] = []
@@ -17,27 +22,37 @@ private final class ScreenFixture: @unchecked Sendable {
 
     init() {
         actions = ScreenActions(probe: { ["accessibility": .bool(true), "screen_recording": .bool(true)] }, dependencies: ScreenDependencies(
-            now: { [self] in now }, sleep: { [self] in now += $0; onSleep(now) },
+            now: { [self] in now }, sleep: { [self] in
+                if let hold { return hold() }
+                now += $0; onSleep(now)
+            },
             idle: { [self] in now - lastInput }, keyIdle: { [self] in now - lastInput }, keyPresses: { 0 },
             locked: { [self] in locked }, secureInput: { true },
             frontKey: { [self] _ in .init(pid: 1, window: windowID) },
             front: { [self] _ in
                 frontReads += 1
-                return (RunningApp(pid: 1, bundleID: "com.example.Test", name: "Test"),
-                        ScreenWindow(id: windowID, title: "Title", address: address, isPrivate: nil,
-                                     frame: CGRect(x: 0, y: 0, width: 100, height: 100), root: root))
+                if let frontError { throw frontError }
+                let window = ScreenWindow(id: windowID, title: "Title", address: address, isPrivate: nil, isBrowser: isBrowser,
+                                          frame: CGRect(x: 0, y: 0, width: 100, height: 100), root: root)
+                return (RunningApp(pid: 1, bundleID: "com.example.Test", name: "Test"), hasWindow ? window : nil)
             },
             recognize: { [self] id, _ in pictures.append(id); try onPicture(); return ["한글", "text"] }))
     }
-    func next() throws -> [String: JSONValue] { try actions.next.run(testContext(timeout: 60)) }
+    func next(abandoned: @escaping @Sendable () -> Bool = { false }) throws -> [String: JSONValue] {
+        var context = testContext(timeout: 60)
+        context.abandoned = abandoned
+        return try actions.next.run(context)
+    }
+    /// The arguments of a caller that decided on the page now in front.
+    var approved: [String: JSONValue] { ["window": .number(Double(windowID)), "address": address.map(JSONValue.string) ?? .null] }
     func outline(_ limits: [String: JSONValue] = [:]) throws -> [String: JSONValue] {
-        try actions.outline.run(testContext(["window": .number(Double(windowID))], limits: limits))
+        try actions.outline.run(testContext(approved, limits: limits))
     }
     func values(_ ids: [String]) throws -> [[String: JSONValue]] {
         guard case .array(let values) = try actions.values.run(testContext(["ids": .array(ids.map(JSONValue.string))]))["values"] else { return [] }
         return values.compactMap(\.object)
     }
-    func text() throws -> [String: JSONValue] { try actions.text.run(testContext(["window": .number(Double(windowID))])) }
+    func text(_ args: [String: JSONValue]? = nil) throws -> [String: JSONValue] { try actions.text.run(testContext(args ?? approved)) }
 }
 
 private func nodes(_ outline: [String: JSONValue]) -> [[String: JSONValue]] {
@@ -84,6 +99,71 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(f.frontReads, 0)
     }
 
+    func testNextReportsAnAppWithoutAUsableWindow() throws {
+        let f = ScreenFixture()
+        f.hasWindow = false
+        let facts = try f.next()
+        XCTAssertEqual(facts["window"], .null)
+        XCTAssertEqual(facts["app"]?.object?["bundle_id"], .string("com.example.Test"))
+        XCTAssertEqual(facts["locked"], .bool(false))
+        assertHelperError(.targetNotFound) { _ = try f.outline() }
+    }
+
+    func testSettleSurvivesAFailedFactRead() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        f.windowID = 8; f.frontError = HelperError(.targetNotFound, "gone")
+        assertHelperError(.targetNotFound) { _ = try f.next() }
+        f.frontError = nil
+        XCTAssertEqual(try f.next()["settle"], .string("window"))
+        XCTAssertEqual(try f.next()["settle"], .null, "a reported settle is not repeated")
+    }
+
+    func testAbandonedNextLeavesTheSettleToTheNextRequest() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        let gone = Locked(false)
+        f.onSleep = { _ in f.windowID = 8; gone.withLock { $0 = true } }
+        XCTAssertThrowsError(try f.next(abandoned: { gone.withLock { $0 } }))
+        XCTAssertEqual(f.now, 1025.25, "it stops at the next look, not after the whole wait")
+        f.onSleep = { _ in }
+        XCTAssertEqual(try f.next()["settle"], .string("window"))
+    }
+
+    func testRequestsThatWaitTogetherGetTheSameSettle() throws {
+        let f = ScreenFixture()
+        _ = try f.next()
+        var inner: [String: JSONValue] = [:]
+        f.onSleep = { _ in
+            f.onSleep = { _ in }
+            f.windowID = 8
+            inner = (try? f.next()) ?? [:]
+        }
+        XCTAssertEqual(try f.next()["settle"], .string("window"))
+        XCTAssertEqual(inner["settle"], .string("window"))
+    }
+
+    func testWaitingNextCallsLeaveTheOtherActionsAvailable() {
+        let f = ScreenFixture()
+        let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
+        let gone = Locked(false)
+        f.hold = { started.signal(); release.wait() }
+        let dispatcher = ActionDispatcher(actions: ["screen.next": f.actions.next, "status": Action { _ in [:] }])
+        let policy = parsePolicy(#"{"actions":{"screen.next":{}}}"#)
+        let waiting = DispatchGroup()
+        for _ in 0..<4 {
+            DispatchQueue.global().async(group: waiting) {
+                _ = dispatcher.dispatch(Request(action: "screen.next"), policy: policy) { gone.withLock { $0 } }
+            }
+        }
+        for _ in 0..<4 { XCTAssertEqual(started.wait(timeout: .now() + 5), .success) }
+        XCTAssertNil(dispatcher.dispatch(Request(action: "status"), policy: policy).error)
+        XCTAssertEqual(dispatcher.dispatch(Request(action: "screen.next"), policy: policy).error?.code, .busy)
+        gone.withLock { $0 = true }
+        for _ in 0..<4 { release.signal() }
+        XCTAssertEqual(waiting.wait(timeout: .now() + 5), .success)
+    }
+
     func testHardTypingNeedsEightOfTenSeconds() {
         func watch(seconds: Range<Int>) -> ScreenWatch {
             var watch = ScreenWatch()
@@ -116,6 +196,41 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(try f.outline(["max_nodes": .number(2)])["truncated"], .bool(true))
         XCTAssertEqual(try f.outline(["max_depth": .number(1)])["truncated"], .bool(true))
         assertHelperError(.windowChanged) { _ = try f.actions.outline.run(testContext(["window": .number(99)])) }
+    }
+
+    func testOutlineNeverPairsAPageWithTheAddressOfAnother() throws {
+        let f = ScreenFixture()
+        let text = FakeElement("AXStaticText", frame: box)
+        f.root.children = [text]
+        text.onSnapshot = { f.address = "https://bank.example.com/account" }
+        assertHelperError(.windowChanged) { _ = try f.outline() }
+        // The page changed after the caller decided on the first one.
+        assertHelperError(.windowChanged) { _ = try f.actions.outline.run(testContext(["window": .number(7), "address": .string("https://example.com/a")])) }
+        assertHelperError(.windowChanged) { _ = try f.actions.outline.run(testContext(["window": .number(7)])) }
+        assertHelperError(.badRequest) { _ = try f.actions.outline.run(testContext(["address": .number(1)])) }
+    }
+
+    func testLabelOfASecureFieldIsNotReturned() throws {
+        let f = ScreenFixture()
+        f.root.children = [FakeElement("AXTextField", subrole: "AXSecureTextField", frame: box), FakeElement("AXTextField", frame: box)]
+        XCTAssertEqual(nodes(try f.outline()).dropFirst().map { $0["label"] }, [.null, .string("label of AXTextField")])
+    }
+
+    func testChildOfAFieldThatBecameSecureIsProtected() throws {
+        for change in [{ (field: FakeElement) in field.subrole = "AXSecureTextField" }, { $0.unreadable = ["subrole"] }] {
+            let f = ScreenFixture()
+            let copy = FakeElement("AXStaticText", frame: box, text: "fixture-secret")
+            // The group has no frame, so the outline holds no node for it.
+            let field = FakeElement("AXTextField", frame: box, text: "fixture-secret", [FakeElement("AXGroup", [copy])])
+            f.root.children = [field]
+            let ids = nodes(try f.outline()).dropFirst().compactMap { $0["id"]?.string }
+            XCTAssertEqual(ids.count, 2)
+            change(field)
+            let values = try f.values(ids)
+            XCTAssertEqual(values.map { $0["value"] }, [.null, .null])
+            XCTAssertEqual(values.map { $0["protected"] }, [.bool(true), .bool(true)])
+            XCTAssertEqual(field.valueReads + copy.valueReads, 0)
+        }
     }
 
     func testValuesNeverReturnASecureField() throws {
@@ -170,6 +285,37 @@ final class ScreenActionTests: XCTestCase {
         XCTAssertEqual(f.pictures.count, 3)
     }
 
+    func testTextRefusesAPageTheCallerDidNotDecideOn() throws {
+        let f = ScreenFixture()
+        let decided = f.approved
+        f.address = "https://bank.example.com/account"
+        assertHelperError(.windowChanged) { _ = try f.text(decided) }
+        assertHelperError(.windowChanged) { _ = try f.text(["window": .number(7)]) }
+        f.address = nil // A browser whose page cannot be told from another one.
+        assertHelperError(.protectedContent) { _ = try f.text() }
+        XCTAssertEqual(f.pictures, [])
+        f.isBrowser = false
+        XCTAssertNoThrow(try f.text())
+    }
+
+    func testTextIsRefusedWhenPartOfTheWindowCannotBeChecked() throws {
+        for fail in [{ (group: FakeElement) in group.failsToFetch = true }, { $0.failsToCount = true }, { $0.unreadable = ["role"] }] {
+            let f = ScreenFixture()
+            let group = FakeElement("AXGroup", [FakeElement("AXTextField", subrole: "AXSecureTextField")])
+            f.root.children = [group]
+            fail(group)
+            assertHelperError(.protectedContent) { _ = try f.text() }
+            XCTAssertEqual(f.pictures, [])
+        }
+    }
+
+    func testWindowsWithOneFrameCannotBeToldApart() {
+        let near = box.offsetBy(dx: 0.5, dy: 0)
+        XCTAssertEqual(ScreenDependencies.onlyWindow(at: box, in: [(1, 0, box.offsetBy(dx: 5, dy: 0)), (2, 0, near)]), 2)
+        XCTAssertNil(ScreenDependencies.onlyWindow(at: box, in: [(1, 3, box), (2, 0, near)]))
+        XCTAssertNil(ScreenDependencies.onlyWindow(at: box, in: []))
+    }
+
     func testDeclinedCaptureNamesTheMissingGrantOrTheReapproval() {
         let declined = SCStreamError(.userDeclined)
         let missing = ScreenshotAction.captureError(declined) { ["screen_recording": .bool(false)] }
@@ -181,18 +327,37 @@ final class ScreenActionTests: XCTestCase {
     }
 
     func testPrivateWindowIsUnknownUnlessTheBrowserMarksIt() {
-        func isPrivate(_ app: String, _ title: String?, _ address: String? = nil) -> Bool? {
-            Browser.isPrivate(bundleID: app, title: title, address: address)
+        func isPrivate(_ app: String?, _ title: String?, _ address: String? = nil, opensWebLinks: Bool = false) -> Bool? {
+            Browser.isPrivate(bundleID: app, title: title, address: address, opensWebLinks: opensWebLinks)
         }
         XCTAssertEqual(isPrivate("com.google.Chrome", "Page - Google Chrome (Incognito)"), true)
         XCTAssertEqual(isPrivate("com.google.Chrome", "Page - Google Chrome(시크릿 모드)"), true)
         XCTAssertEqual(isPrivate("com.google.Chrome", "Page - Google Chrome"), false)
         XCTAssertNil(isPrivate("com.google.Chrome", nil))
+        // A mark in a language we do not know.
+        XCTAssertNil(isPrivate("com.google.Chrome", "Seite - Google Chrome (Inkognito)"))
+        XCTAssertNil(isPrivate("com.google.Chrome", "ページ - Google Chrome(シークレット)"))
+        XCTAssertNil(isPrivate("org.mozilla.firefox", "Page"))
+        // Browsers that no list, or only ours, names; and an app that does not say what it is.
+        XCTAssertNil(isPrivate("org.torproject.torbrowser", "Page"))
+        XCTAssertNil(isPrivate("com.example.Browser", "Page", opensWebLinks: true))
+        XCTAssertNil(isPrivate(nil, "Page"))
         XCTAssertNil(isPrivate("com.apple.Safari", "Page"))
         XCTAssertNil(isPrivate("com.example.Browser", "Page", "https://example.com"))
         XCTAssertEqual(isPrivate("com.apple.TextEdit", "Notes"), false)
         XCTAssertNil(Browser.address("file:///tmp/a.txt"))
         XCTAssertEqual(Browser.address("https://example.com/a"), "https://example.com/a")
+    }
+
+    func testMarkAtTheEndOfALongTitleIsSeen() throws {
+        let title = String(repeating: "a", count: 600) + " - Google Chrome (Incognito)"
+        let window = SystemAccessibilityElement(element: AXUIElementCreateApplication(getpid()), calls: AXCalls(value: { _, name, value in
+            guard name == kAXTitleAttribute else { return .noValue }
+            value = title as CFString
+            return .success
+        }))
+        let read = try window.snapshot()["title"]?.string
+        XCTAssertEqual(Browser.isPrivate(bundleID: "com.google.Chrome", title: read, address: nil, opensWebLinks: true), true)
     }
 
     func testScreenActionsNeedAnExplicitGrant() {

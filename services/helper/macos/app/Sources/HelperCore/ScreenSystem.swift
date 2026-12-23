@@ -1,29 +1,39 @@
 import Foundation
+import AppKit
 import ApplicationServices
 import Carbon
 import Vision
 
 enum Browser {
-    /// These put a mark in the title of every private window, so a title without one is a normal window.
-    private static let marking: Set<String> = [
-        "com.google.Chrome", "com.google.Chrome.beta", "com.google.Chrome.dev", "com.google.Chrome.canary",
-        "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox",
+    /// How the title of a normal window ends. A private window adds a mark after this in the browser's
+    /// language, so only this ending shows a normal window. Not finding a mark we know shows nothing.
+    private static let normalEnding = [
+        "com.google.Chrome": " - Google Chrome", "com.google.Chrome.beta": " - Google Chrome Beta",
+        "com.google.Chrome.dev": " - Google Chrome Dev", "com.google.Chrome.canary": " - Google Chrome Canary",
     ]
     private static let others: Set<String> = [
         "com.apple.Safari", "com.apple.SafariTechnologyPreview", "company.thebrowser.Browser", "company.thebrowser.dia",
         "com.naver.Whale", "com.operasoftware.Opera", "com.vivaldi.Vivaldi", "com.kagi.kagimacOS", "org.chromium.Chromium",
+        "com.microsoft.edgemac", "com.brave.Browser", "org.mozilla.firefox", "org.mozilla.firefoxdeveloperedition",
+        "org.torproject.torbrowser", "com.duckduckgo.macos.browser",
     ]
     private static let marks = ["incognito", "inprivate", "private browsing", "(private)", "시크릿", "사생활 보호", "개인정보 보호"]
 
-    static func isKnown(_ bundleID: String?) -> Bool {
-        bundleID.map { marking.contains($0) || others.contains($0) } ?? false
+    static func isBrowser(_ bundleID: String, opensWebLinks: Bool) -> Bool {
+        opensWebLinks || normalEnding[bundleID] != nil || others.contains(bundleID)
+    }
+    /// No list names every browser, but each one registers for web links.
+    static func opensWebLinks(_ bundleID: String) -> Bool {
+        let openers = Set(NSWorkspace.shared.urlsForApplications(toOpen: URL(string: "https://example.com")!))
+        return !openers.isDisjoint(with: NSWorkspace.shared.urlsForApplications(withBundleIdentifier: bundleID))
     }
     /// nil means it cannot be told; the caller must not take that for a normal window.
-    static func isPrivate(bundleID: String?, title: String?, address: String?) -> Bool? {
-        guard isKnown(bundleID) || address != nil else { return false }
+    static func isPrivate(bundleID: String?, title: String?, address: String?, opensWebLinks: Bool) -> Bool? {
+        guard let bundleID else { return nil }
+        guard isBrowser(bundleID, opensWebLinks: opensWebLinks) || address != nil else { return false }
         guard let title else { return nil }
         if marks.contains(where: { title.localizedCaseInsensitiveContains($0) }) { return true }
-        return bundleID.map(marking.contains) == true ? false : nil
+        return normalEnding[bundleID].map(title.hasSuffix) == true ? false : nil
     }
     static func address(_ text: String?) -> String? {
         guard let text, let scheme = URL(string: text)?.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
@@ -66,9 +76,11 @@ extension ScreenDependencies {
         let snapshot = try root.snapshot()
         // Accessibility has no public window id, so the window list is matched by owner and frame.
         guard let frame = ScreenActions.rect(snapshot["frame"]),
-              let id = windows(of: app.pid).first(where: { matches($0.frame, frame) })?.id else { return nil }
+              let id = onlyWindow(at: frame, in: windows(of: app.pid)) else { return nil }
+        let opensWebLinks = app.bundleID.map(Browser.opensWebLinks) ?? false
+        let isBrowser = app.bundleID.map { Browser.isBrowser($0, opensWebLinks: opensWebLinks) } ?? true
         var address = Browser.address(try root.attribute(kAXDocumentAttribute) as? String)
-        if address == nil, Browser.isKnown(app.bundleID) {
+        if address == nil, isBrowser {
             _ = try AccessibilityTree.walk(root, depth: 16, maxNodes: 400, context: context) { element, snapshot, _, _ in
                 guard address == nil else { return false }
                 guard snapshot["role"] == .string("AXWebArea"), let page = element as? SystemAccessibilityElement else { return true }
@@ -78,8 +90,14 @@ extension ScreenDependencies {
         }
         let title = snapshot["title"]?.string
         return ScreenWindow(id: id, title: title, address: address,
-                            isPrivate: Browser.isPrivate(bundleID: app.bundleID, title: title, address: address),
-                            frame: frame, root: root)
+                            isPrivate: Browser.isPrivate(bundleID: app.bundleID, title: title, address: address, opensWebLinks: opensWebLinks),
+                            isBrowser: isBrowser, frame: frame, root: root)
+    }
+
+    /// nil when two windows share the frame: the picture could then be of the one that was not checked.
+    static func onlyWindow(at frame: CGRect, in windows: [(id: UInt32, layer: Int, frame: CGRect)]) -> UInt32? {
+        let found = windows.filter { matches($0.frame, frame) }
+        return found.count == 1 ? found[0].id : nil
     }
 
     private static func matches(_ a: CGRect, _ b: CGRect) -> Bool {
