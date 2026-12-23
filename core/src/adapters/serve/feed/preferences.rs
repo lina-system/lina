@@ -101,13 +101,6 @@ async fn names(app: &App) -> Result<Names, Refusal> {
     Ok(agents.into_iter().map(|a| (a.id, a.name)).collect())
 }
 
-fn known(names: &Names, agents: &[String]) -> Result<(), Refusal> {
-    match agents.iter().find(|id| !names.contains_key(*id)) {
-        Some(id) => Err(Refusal::unknown_agent(&AgentId::new(id))),
-        None => Ok(()),
-    }
-}
-
 fn shown(follow: &Follow, names: &Names) -> Value {
     let mut view = json!(follow);
     view["explanation"] = json!(follow.explanation(names));
@@ -129,6 +122,7 @@ fn refuse(refused: &Refused, names: &Names) -> Response {
         Refused::RequestReused => Refusal::conflict("request_reused", message).into_response(),
         Refused::UnknownFollow => unknown_follow().into_response(),
         Refused::UnknownFeedback => unknown_feedback().into_response(),
+        Refused::UnknownAgent(id) => Refusal::unknown_agent(&AgentId::new(id)).into_response(),
         Refused::Name
         | Refused::Secret
         | Refused::Agents
@@ -190,7 +184,6 @@ async fn settings(State(app): AppState, _device: Device) -> JsonRes {
 async fn follow(State(app): AppState, _device: Device, body: Bytes) -> Res {
     let new: NewFollow = read(&body)?;
     let names = names(&app).await?;
-    known(&names, &new.agents)?;
     let interval = interval(new.check_minutes);
     let done = app
         .shared(async |tx| {
@@ -201,6 +194,7 @@ async fn follow(State(app): AppState, _device: Device, body: Bytes) -> Res {
                 &new.subject,
                 &new.agents,
                 interval,
+                &names,
             )
             .await
         })
@@ -218,7 +212,7 @@ async fn change(
 ) -> Res {
     let id = parse_uuid(id, unknown_follow)?;
     let done = app
-        .shared(async |tx| feed::change(tx, request, id, revision, action).await)
+        .shared(async |tx| feed::change(tx, request, id, revision, action, names).await)
         .await?;
     Ok(follow_answer(done, names))
 }
@@ -226,7 +220,6 @@ async fn change(
 async fn edit(State(app): AppState, _device: Device, Path(id): Path<String>, body: Bytes) -> Res {
     let edit: FollowEdit = read(&body)?;
     let names = names(&app).await?;
-    known(&names, edit.agents.as_deref().unwrap_or_default())?;
     let action = Action::Edit {
         agents: edit.agents.as_deref(),
         interval: edit.check_minutes.map(interval),

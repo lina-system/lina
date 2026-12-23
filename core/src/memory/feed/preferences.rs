@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::{place, place_contributions, web};
 use crate::permissions::redact;
 use crate::scheduler::cron::MINUTES;
 use crate::store::{StoreError, Transaction};
@@ -18,9 +19,9 @@ const MOST_AGENTS: usize = 50;
 const MOST_CHARS: usize = 500;
 
 const SETTINGS: &str = "SELECT memory.feed_settings_read()";
-const ADD: &str = "SELECT memory.feed_follow_add($1, $2, $3, $4, $5)";
-const CHANGE: &str = "SELECT memory.feed_follow_change($1, $2, $3, $4, $5, $6, $7)";
-const SIGNAL: &str = "SELECT memory.feed_feedback_add($1, $2, $3, $4)";
+const ADD: &str = "SELECT memory.feed_follow_add($1, $2, $3, $4, $5, $6, $7)";
+const CHANGE: &str = "SELECT memory.feed_follow_change($1, $2, $3, $4, $5, $6, $7, $8)";
+const SIGNAL: &str = "SELECT memory.feed_feedback_add($1, $2, $3, $4, $5)";
 const UNDO: &str = "SELECT memory.feed_feedback_undo($1, $2)";
 const ITEMS: &str = "SELECT item, state FROM memory.feed_item_states($1)";
 const CHECKS: &str =
@@ -170,6 +171,8 @@ pub struct FeedbackChange {
     /// The signal stood already, or was undone already. Nothing was recorded.
     pub repeated: bool,
     pub state: TargetState,
+    /// The follows below an excluded source that it stops. After an undo, those that apply again.
+    pub stops: Vec<String>,
     pub settings_revision: i64,
 }
 
@@ -181,6 +184,8 @@ pub enum Refused {
     Secret,
     #[error("name 1 to {MOST_AGENTS} agents that check it")]
     Agents,
+    #[error("no agent has the id {0}")]
+    UnknownAgent(String),
     #[error("a check runs at least {LEAST_CHECK_MINUTES} minutes after the one before it")]
     TooOften,
     #[error("a check runs at least once every {MOST_CHECK_MINUTES} minutes")]
@@ -265,6 +270,7 @@ enum Answer<T> {
     AlreadyFollowed { follow: Box<Follow> },
     UnknownFollow,
     UnknownFeedback,
+    UnknownAgent { agent: String },
     RequestReused,
 }
 
@@ -276,38 +282,69 @@ impl<T> Answer<T> {
             Self::AlreadyFollowed { follow } => Err(Refused::AlreadyFollowed(follow)),
             Self::UnknownFollow => Err(Refused::UnknownFollow),
             Self::UnknownFeedback => Err(Refused::UnknownFeedback),
+            Self::UnknownAgent { agent } => Err(Refused::UnknownAgent(agent)),
             Self::RequestReused => Err(Refused::RequestReused),
         }
     }
 }
 
-fn check_name(kind: Target, name: &str) -> Result<(), Refused> {
+/// *name* as the store compares it, apart from case. None when it names nothing. An address, with or without its scheme,
+/// is where it leads. A name in words keeps its words and never starts with a slash, as an address does here.
+fn compared(kind: Target, name: &str) -> Option<String> {
+    if kind == Target::Item {
+        return Some(name.to_owned());
+    }
+    let name = name.trim();
+    if kind == Target::Source {
+        let schemed = ["http://", "https://"].iter().any(|scheme| {
+            name.get(..scheme.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+        });
+        if schemed {
+            return place(&web(name)?);
+        }
+        // Without a scheme only a full host name is an address: "example.com/club", not "C#" or "AC/DC".
+        let bare = web(&format!("https://{name}")).filter(|url| {
+            url.username().is_empty()
+                && url
+                    .domain()
+                    .is_some_and(|host| host.trim_end_matches('.').contains('.'))
+        });
+        if let Some(url) = bare {
+            return place(&url);
+        }
+    }
+    let mut words = name.split_whitespace().collect::<Vec<_>>().join(" ");
+    if kind == Target::Source && words.starts_with('/') {
+        // A path that is nothing but a fragment, such as "/#top".
+        if !words.split('#').next()?.contains(char::is_alphanumeric) {
+            return None;
+        }
+        words = words.trim_start_matches('/').to_owned();
+    }
+    words.contains(char::is_alphanumeric).then_some(words)
+}
+
+fn all_compared(kind: Target, names: &[String]) -> Vec<String> {
+    names
+        .iter()
+        .filter_map(|name| compared(kind, name))
+        .collect()
+}
+
+/// The name as the store compares it, when the person may use it.
+fn check_name(kind: Target, name: &str) -> Result<String, Refused> {
     if name.trim().is_empty()
         || name.chars().count() > MOST_CHARS
         || name.chars().any(char::is_control)
     {
         return Err(Refused::Name);
     }
-    if kind == Target::Item {
-        return Ok(());
-    }
-    // An address without a host would compare equal to every other one.
-    let folded = name.trim().to_lowercase();
-    let rest = folded
-        .strip_prefix("https://")
-        .or_else(|| folded.strip_prefix("http://"))
-        .unwrap_or(&folded);
-    if !rest
-        .strip_prefix("www.")
-        .unwrap_or(rest)
-        .contains(char::is_alphanumeric)
-    {
-        return Err(Refused::Name);
-    }
-    if redact::stored(name) != name {
+    let compared = compared(kind, name).ok_or(Refused::Name)?;
+    if kind != Target::Item && redact::stored(name) != name {
         return Err(Refused::Secret);
     }
-    Ok(())
+    Ok(compared)
 }
 
 fn check_agents(agents: &[String]) -> Result<(), Refused> {
@@ -320,7 +357,8 @@ pub async fn settings(tx: &Transaction<'_>) -> Result<Settings, StoreError> {
     Ok(found)
 }
 
-/// Follows a topic or source. A retry with the same `request` gets the first answer and adds nothing.
+/// Follows a topic or source. A retry with the same `request` gets the first answer and adds nothing, also when an agent
+/// it names is no longer among `names`, the agents there are.
 pub async fn follow(
     tx: &Transaction<'_>,
     request: Uuid,
@@ -328,35 +366,47 @@ pub async fn follow(
     subject: &str,
     agents: &[String],
     interval: Interval,
+    names: &Names,
 ) -> Result<Result<FollowChange, Refused>, StoreError> {
     let named = match kind {
         Subject::Topic => Target::Topic,
         Subject::Source => Target::Source,
     };
-    let checked = check_name(named, subject)
-        .and_then(|()| check_agents(agents))
-        .and_then(|()| interval.minutes());
-    let minutes = match checked {
-        Ok(minutes) => minutes,
+    let checked = check_name(named, subject).and_then(|compared| {
+        check_agents(agents)?;
+        Ok((compared, interval.minutes()?))
+    });
+    let (compared, minutes) = match checked {
+        Ok(checked) => checked,
         Err(refused) => return Ok(Err(refused)),
     };
+    let known: Vec<&str> = names.keys().map(String::as_str).collect();
     let Json(answer): Json<Answer<FollowChange>> = tx
         .query_one(
             ADD,
-            &[&request, &kind.as_str(), &subject, &agents, &minutes],
+            &[
+                &request,
+                &kind.as_str(),
+                &subject,
+                &compared,
+                &agents,
+                &minutes,
+                &known,
+            ],
         )
         .await?
         .get(0);
     Ok(answer.done())
 }
 
-/// Changes a follow still at `revision`.
+/// Changes a follow still at `revision`. `names` and a retry are as in [`follow`].
 pub async fn change(
     tx: &Transaction<'_>,
     request: Uuid,
     follow: Uuid,
     revision: i64,
     action: Action<'_>,
+    names: &Names,
 ) -> Result<Result<FollowChange, Refused>, StoreError> {
     let (name, agents, interval) = match action {
         Action::Edit { agents, interval } => ("edit", agents, interval),
@@ -371,6 +421,7 @@ pub async fn change(
         Ok(minutes) => minutes,
         Err(refused) => return Ok(Err(refused)),
     };
+    let known: Vec<&str> = names.keys().map(String::as_str).collect();
     let Json(answer): Json<Answer<FollowChange>> = tx
         .query_one(
             CHANGE,
@@ -382,6 +433,7 @@ pub async fn change(
                 &agents,
                 &interval.is_some(),
                 &minutes,
+                &known,
             ],
         )
         .await?
@@ -399,16 +451,26 @@ pub async fn signal(
     if !signal.fits(kind) {
         return Ok(Err(Refused::WrongTarget));
     }
-    if let Err(refused) = check_name(kind, target) {
-        return Ok(Err(refused));
-    }
+    let compared = match check_name(kind, target) {
+        Ok(compared) => compared,
+        Err(refused) => return Ok(Err(refused)),
+    };
     let Json(answer): Json<Answer<FeedbackChange>> = tx
         .query_one(
             SIGNAL,
-            &[&request, &signal.as_str(), &kind.as_str(), &target],
+            &[
+                &request,
+                &signal.as_str(),
+                &kind.as_str(),
+                &target,
+                &compared,
+            ],
         )
         .await?
         .get(0);
+    if signal == Signal::Exclude && kind == Target::Source {
+        place_contributions(tx).await?;
+    }
     Ok(answer.done())
 }
 
@@ -460,6 +522,8 @@ pub async fn excluded(
     topics: &[String],
     sources: &[String],
 ) -> Result<bool, StoreError> {
+    let topics = all_compared(Target::Topic, topics);
+    let sources = all_compared(Target::Source, sources);
     Ok(tx.query_one(EXCLUDED, &[&topics, &sources]).await?.get(0))
 }
 
@@ -472,6 +536,8 @@ pub async fn publish_check(
     topics: &[String],
     sources: &[String],
 ) -> Result<Publish, StoreError> {
+    let topics = all_compared(Target::Topic, topics);
+    let sources = all_compared(Target::Source, sources);
     let row = tx.query_one(PUBLISH, &[&follow, &topics, &sources]).await?;
     let verdict = match row.get(0) {
         "allowed" => Verdict::Allowed,
@@ -498,14 +564,14 @@ fn every(minutes: i32) -> String {
     }
 }
 
-fn listed(agents: &[String], names: &Names) -> String {
-    let named: Vec<&str> = agents
-        .iter()
-        .map(|id| names.get(id).unwrap_or(id).as_str())
-        .collect();
-    match named.as_slice() {
-        [rest @ .., last] if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => named.concat(),
+fn joined<S: AsRef<str>>(names: &[S]) -> String {
+    match names {
+        [] => String::new(),
+        [only] => only.as_ref().to_owned(),
+        [rest @ .., last] => {
+            let rest: Vec<&str> = rest.iter().map(AsRef::as_ref).collect();
+            format!("{} and {}", rest.join(", "), last.as_ref())
+        }
     }
 }
 
@@ -519,33 +585,45 @@ pub fn guide(default_minutes: i32) -> String {
 }
 
 impl Follow {
-    /// Who checks it and when, or why nobody does.
+    /// Who checks it and when, or why nobody does. An agent that is not among `names` checks nothing.
     pub fn explanation(&self, names: &Names) -> String {
         let what = format!("the {} \"{}\"", self.kind.as_str(), self.subject);
-        let who = listed(&self.agents, names);
-        let checks = if self.agents.len() == 1 {
-            "checks"
-        } else {
-            "check"
+        let who: Vec<&String> = self.agents.iter().filter_map(|id| names.get(id)).collect();
+        let gone: Vec<&String> = self
+            .agents
+            .iter()
+            .filter(|id| !names.contains_key(*id))
+            .collect();
+        let are = if gone.len() == 1 { "is" } else { "are" };
+        let gone = match gone.as_slice() {
+            [] => String::new(),
+            gone => format!(" {} {are} no longer among your agents.", joined(gone)),
         };
+        let checks = if who.len() == 1 { "checks" } else { "check" };
         let when = every(self.check_minutes);
         match self.state {
             State::Removed => format!("You no longer follow {what}. No agent checks it for you."),
-            _ if self.excluded => format!(
-                "You excluded {what}, so no agent checks it. Undo the exclusion to let {who} check it again."
-            ),
-            State::Paused => {
-                format!(
-                    "Paused. No agent checks {what} until you resume it. Then {who} {checks} it {when}."
-                )
+            _ if who.is_empty() => {
+                format!("No agent checks {what}.{gone} Choose another agent to check it.")
             }
+            _ if self.excluded => format!(
+                "You excluded {what}, so no agent checks it. Undo the exclusion to let {} check it again.{gone}",
+                joined(&who)
+            ),
+            State::Paused => format!(
+                "Paused. No agent checks {what} until you resume it. Then {} {checks} it {when}.{gone}",
+                joined(&who)
+            ),
             State::Active => {
                 let default = if self.interval_chosen {
                     ""
                 } else {
                     " This is the default interval."
                 };
-                format!("{who} {checks} {what} {when}, at any hour.{default}")
+                format!(
+                    "{} {checks} {what} {when}, at any hour.{default}{gone}",
+                    joined(&who)
+                )
             }
         }
     }
@@ -564,6 +642,9 @@ impl FeedbackChange {
             Target::Item => "this item".to_owned(),
             Target::Topic | Target::Source => format!("the {} \"{target}\"", target_kind.as_str()),
         };
+        // The feed's list names addresses. A topic or a source named in words is only kept from being checked.
+        let address = *target_kind == Target::Source
+            && compared(*target_kind, target).is_some_and(|name| name.starts_with('/'));
         let mut said = match (signal, self.undone) {
             (Signal::Read, false) => {
                 "Marked as read. It changes nothing you follow and gives no permission.".to_owned()
@@ -572,23 +653,31 @@ impl FeedbackChange {
             (Signal::Save, false) => "Saved. Nothing else in your feed changes.".to_owned(),
             (Signal::Save, true) => "No longer saved.".to_owned(),
             (Signal::Hide, false) => {
-                "Hidden. This item stays out of your feed after a refresh too. Other items are not affected."
+                "Marked as hidden, also after a refresh. The list of what agents proposed can still show it. Other items \
+                 are not affected."
                     .to_owned()
             }
-            (Signal::Hide, true) => "This item can appear in your feed again.".to_owned(),
+            (Signal::Hide, true) => "No longer marked as hidden.".to_owned(),
             (Signal::Fewer, false) => {
                 format!("You asked for fewer items like {what}. None are blocked.")
             }
             (Signal::Fewer, true) => format!("You no longer ask for fewer items like {what}."),
-            (Signal::Exclude, false) => {
+            (Signal::Exclude, false) if address => {
                 format!("Nothing from {what} enters your feed, whichever agent finds it.")
             }
+            (Signal::Exclude, false) if *target_kind == Target::Source => format!(
+                "No agent checks {what}. Items from its pages can still appear until you exclude its address too."
+            ),
+            (Signal::Exclude, false) => format!(
+                "No agent checks {what}. Items already proposed or found another way can still appear."
+            ),
             (Signal::Exclude, true) if self.state.excluded => {
                 format!("Undone, but another exclusion still covers {what}.")
             }
-            (Signal::Exclude, true) => {
+            (Signal::Exclude, true) if address => {
                 format!("Items from {what} can enter your feed again.")
             }
+            (Signal::Exclude, true) => format!("Agents can check {what} again."),
         };
         if self.state.hidden && *signal != Signal::Hide {
             said.push_str(" The item stays hidden until you undo hiding it.");
@@ -597,10 +686,28 @@ impl FeedbackChange {
             said.push_str(" It stays excluded until you undo the exclusion.");
         }
         if *signal == Signal::Exclude && self.state.followed {
-            said.push_str(if self.state.excluded {
-                " You still follow it, but no agent checks it until you undo this."
+            said.push_str(match (self.state.excluded, self.undone) {
+                (true, false) => {
+                    " You still follow it, but no agent checks it until you undo this."
+                }
+                (true, true) => {
+                    " You still follow it, but no agent checks it until you undo that one too."
+                }
+                (false, _) => " Your follow applies again as you left it.",
+            });
+        }
+        if !self.stops.is_empty() {
+            let names: Vec<String> = self.stops.iter().map(|s| format!("\"{s}\"")).collect();
+            let follows = if names.len() == 1 {
+                "follow"
             } else {
-                " Your follow applies again as you left it."
+                "follows"
+            };
+            let names = joined(&names);
+            said.push_str(&if self.undone {
+                format!(" No exclusion stops your {follows} of {names} any more.")
+            } else {
+                format!(" This also stops your {follows} of {names} until you undo it.")
             });
         }
         said

@@ -89,7 +89,7 @@ The person chooses the topics and sources their agents follow, and says what the
 | `memory.feed_settings` | One row for each person: the settings revision, and the lock that every change and publication takes |
 | `memory.feed_follows` | A topic or source, the agents that check it, the interval, `active` or `paused`, and a revision. A removed follow keeps its row with `removed_at` |
 | `memory.feed_feedback` | Append-only signals on an item, topic or source. An undo is a later row whose `undoes` names the row it takes back |
-| `memory.feed_requests` | The answer each client request got, so a retry gets the same answer and changes nothing |
+| `memory.feed_requests` | The change each client request made, so a retry gets it again and changes nothing |
 
 These choices affect the feed alone. They never create a [standing rule](pages.md), a permission, a goal, a to-do, a notice or a message.
 
@@ -105,15 +105,22 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 | --- | --- | --- |
 | `read` | item | Marks it as read. No preference, no permission |
 | `save` | item | Keeps it as saved |
-| `hide` | item | Keeps this one item out of the feed, after a refresh too |
+| `hide` | item | Marks this one item as hidden, after a refresh too |
 | `fewer` | item, topic, source | Asks for fewer like it. Blocks nothing |
-| `exclude` | topic, source | Keeps everything from it out, whichever agent finds it |
+| `exclude` | topic | No agent checks it. Items already proposed or found another way can still appear |
+| `exclude` | source | Keeps everything from its address out, whichever agent finds it |
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
 
-Topics compare without regard to case or repeated spaces. Sources compare without the scheme, a leading `www.`, the fragment and trailing slashes. An excluded source covers every address below it at any port, but not its subdomains. A source named in words, such as a newspaper's title, covers only what an agent reports under that name, not the addresses of its site.
+Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`.
 
-`memory.feed_owner_contributions` leaves out a contribution whose page or link an excluded source covers, whichever agent proposed it. The row stays, so an undo shows it again. A contribution names no topic and no item id yet, so an excluded topic acts on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts on what `feed_item_states` answers, until [#818](https://github.com/lina-system/lina/issues/818) defines cards.
+An address is parsed as a reader parses it, so another spelling of the same place is the same source. The scheme, a leading `www.`, a dot after the host, the ports 80 and 443, the fragment and slashes at the end are left out, and percent escapes are decoded. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names a port covers that port only.
+
+A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
+
+`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. A row from before migration `0381` gets them when the person next excludes a source. The row stays, so an undo shows it again.
+
+A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 
 ## What an agent can learn
 
@@ -139,6 +146,6 @@ The settings revision rises with every change to a follow and with each new or u
 The routes under `/api/lina/feed` ([memory.yaml](../../contracts/openapi/memory.yaml)) answer an [owner device](README.md#owner-client-gate) only.
 
 - `GET /feed/settings` returns the follows, the feedback in effect, the agents that can check something and `guide`, the words for a person who follows nothing yet.
-- Each change returns an `explanation` to show: its effect, which agents check the subject and when.
-- Each change carries a `request_id` the client makes once. A retry sends the same one. Another change with that id gets `409 request_reused`.
+- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. It names an agent that is no longer there as one that checks nothing.
+- Each change carries a `request_id` the client makes once. A retry sends the same one and gets the change it made, also when an agent it names is gone since. Only the explanation follows the agents there are now. Another change with that id gets `409 request_reused`.
 - A change to a follow carries the `revision` read last. `409 stale` returns the follow as it is now in `current`.

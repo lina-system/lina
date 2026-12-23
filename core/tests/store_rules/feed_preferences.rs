@@ -5,7 +5,7 @@
 use std::time::Duration;
 
 use lina_core::memory::feed::preferences::{
-    self as feed, Action, Effect, FeedbackChange, Follow, Interval, Refused, Signal, State,
+    self as feed, Action, Effect, FeedbackChange, Follow, Interval, Names, Refused, Signal, State,
     Subject, Target, TargetState, Verdict,
 };
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
@@ -17,6 +17,12 @@ use uuid::Uuid;
 use crate::*;
 
 const AGENTS: &str = "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model'), ('beta', 'test-model')";
+
+fn names() -> Names {
+    ["alpha", "beta"]
+        .map(|id| (id.to_owned(), id.to_owned()))
+        .into()
+}
 
 async fn as_person<R>(
     s: &Store,
@@ -42,6 +48,7 @@ async fn follow(s: &Store, kind: Subject, subject: &str, agents: &[&str]) -> Fol
             subject,
             &agents,
             Interval::Default,
+            &names(),
         )
         .await
     })
@@ -106,7 +113,16 @@ async fn a_follow_starts_from_nothing_and_is_edited_paused_resumed_and_removed_o
     let alpha = ["alpha".to_owned()];
     let add = async |request: Uuid, subject: &str, interval: Interval| {
         as_person(&s, "owner", async |tx| {
-            feed::follow(tx, request, Subject::Topic, subject, &alpha, interval).await
+            feed::follow(
+                tx,
+                request,
+                Subject::Topic,
+                subject,
+                &alpha,
+                interval,
+                &names(),
+            )
+            .await
         })
         .await
     };
@@ -139,7 +155,7 @@ async fn a_follow_starts_from_nothing_and_is_edited_paused_resumed_and_removed_o
     let id = added.follow.id;
     let change = async |request: Uuid, revision: i64, action: Action<'_>| {
         as_person(&s, "owner", async |tx| {
-            feed::change(tx, request, id, revision, action).await
+            feed::change(tx, request, id, revision, action, &names()).await
         })
         .await
     };
@@ -362,13 +378,116 @@ async fn an_exclusion_holds_for_every_agent_and_names_no_source_to_one_that_does
         "SELECT memory.feed_standing('owner')";
         "SELECT * FROM memory.feed_requests";
         "SELECT * FROM memory.feed_settings";
-        "SELECT memory.feed_follow_add(gen_random_uuid(), 'topic', 'Go', ARRAY['alpha'], NULL)";
-        "SELECT memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'topic', 'Go')";
+        "SELECT memory.feed_follow_add(gen_random_uuid(), 'topic', 'Go', 'Go', ARRAY['alpha'], NULL, ARRAY['alpha'])";
+        "SELECT memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'topic', 'Go', 'Go')";
         "UPDATE memory.feed_follows SET agents = ARRAY['alpha']";
         "DELETE FROM memory.feed_feedback";
     }
     take_back(&s, out.feedback.id).await;
     assert!(!excluded(&s, "alpha", &[], &["https://members.example/club/42"]).await);
+}
+
+#[tokio::test]
+async fn an_excluded_address_covers_every_spelling_of_the_addresses_below_it_and_no_other() {
+    let (db, o) = open_owner("feed_spellings").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    for (given, asked, covered) in [
+        ("example.com", "https://EXAMPLE.com:8443/news", true),
+        ("example.com", "https://example.com./news", true),
+        ("example.com", "https://ex%61mple.com/news", true),
+        ("example.com", "https://\u{ff45}xample.com/news", true),
+        ("example.com", "https://example.com\\@example.org/", true),
+        ("https://example.com.", "https://example.com/news", true),
+        ("https://example.com:443/", "https://example.com/news", true),
+        (
+            "\u{a0}https://example.com",
+            "https://example.com/news",
+            true,
+        ),
+        (
+            "https://example.com\u{a0}",
+            "https://example.com/news",
+            true,
+        ),
+        ("example.com/club", "https://example.com:443/club/42", true),
+        ("example.com/club", "https://example.com:8443/club/42", true),
+        (
+            "example.com/club",
+            "https://example.com/cl%75b?page=2",
+            true,
+        ),
+        (
+            "example.com/club/",
+            "https://example.com/news/../club#top",
+            true,
+        ),
+        ("example.com/club", "https://example.com/clubs", false),
+        ("example.com/club", "https://example.com/", false),
+        ("example.com", "https://news.example.com/", false),
+        ("example.com", "https://example.com.example.org/", false),
+        ("example.com", "https://example.com@example.org/", false),
+        ("example.com:8443", "https://example.com:8443/news", true),
+        ("example.com:8443", "https://example.com/news", false),
+    ] {
+        let out = say(&s, Signal::Exclude, Target::Source, given).await;
+        assert_eq!(
+            excluded(&s, "alpha", &[], &[asked]).await,
+            covered,
+            "{given:?} covers {asked:?}"
+        );
+        take_back(&s, out.feedback.id).await;
+    }
+    // A page may write any escape in its address, also one the store cannot hold.
+    let out = say(&s, Signal::Exclude, Target::Source, "example.com/%00").await;
+    assert!(excluded(&s, "alpha", &[], &["https://example.com/%00/a"]).await);
+    take_back(&s, out.feedback.id).await;
+}
+
+#[tokio::test]
+async fn a_source_named_in_words_keeps_what_follows_a_number_sign() {
+    let (db, o) = open_owner("feed_number_sign").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    follow(&s, Subject::Source, "C# Digest", &["alpha"]).await;
+    follow(&s, Subject::Source, "C# Weekly", &["alpha"]).await;
+    say(&s, Signal::Exclude, Target::Source, "c#  weekly").await;
+    assert_eq!(due(&s, "alpha").await, ["C# Digest"]);
+    for (kind, name) in [
+        (Target::Source, "/#top"),
+        (Target::Source, "https:///#section"),
+        (Target::Source, "https://"),
+        (Target::Topic, "#"),
+    ] {
+        let refused = as_person(&s, "owner", async |tx| {
+            feed::signal(tx, Uuid::new_v4(), Signal::Exclude, kind, name).await
+        })
+        .await;
+        assert_eq!(refused, Err(Refused::Name), "{name}");
+    }
+}
+
+#[tokio::test]
+async fn an_exclusion_and_its_undo_name_the_follows_they_stop_and_start() {
+    let (db, o) = open_owner("feed_stopped").await;
+    exec(&o, AGENTS).await;
+    let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
+    let (club, news) = ("https://example.com/club", "https://example.com/news");
+    follow(&s, Subject::Source, club, &["alpha"]).await;
+    follow(&s, Subject::Source, news, &["beta"]).await;
+    follow(&s, Subject::Source, "https://example.org", &["beta"]).await;
+    let site = say(&s, Signal::Exclude, Target::Source, "example.com").await;
+    let said = site.explanation();
+    assert!(said.contains(club) && said.contains(news), "{said}");
+    assert!(!said.contains("example.org"), "{said}");
+    let part = say(&s, Signal::Exclude, Target::Source, "example.com/club").await;
+    assert!(part.state.followed && part.stops.is_empty());
+
+    // The club stays excluded on its own, so only the news starts again.
+    let said = take_back(&s, site.feedback.id).await.explanation();
+    assert!(said.contains(news) && !said.contains(club), "{said}");
+    assert_eq!(due(&s, "alpha").await, [""; 0]);
+    assert_eq!(due(&s, "beta").await, [news, "https://example.org"]);
 }
 
 #[tokio::test]
@@ -393,7 +512,7 @@ async fn a_second_persons_settings_and_feedback_never_mix_with_the_owners() {
             feed::item_states(tx, &["sample-1".to_owned()]).await?,
             feed::excluded(tx, &[], &["news.example".to_owned()]).await?,
             feed::undo(tx, Uuid::new_v4(), hidden.feedback.id).await?,
-            feed::change(tx, Uuid::new_v4(), mine.id, 1, Action::Pause).await?,
+            feed::change(tx, Uuid::new_v4(), mine.id, 1, Action::Pause, &names()).await?,
         ))
     })
     .await;
@@ -455,19 +574,19 @@ async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
     for (n, (verdict, change)) in [
         (
             "paused",
-            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'pause', NULL, false, NULL)",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'pause', NULL, false, NULL, NULL)",
         ),
         (
             "removed",
-            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'remove', NULL, false, NULL)",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'remove', NULL, false, NULL, NULL)",
         ),
         (
             "unassigned",
-            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'edit', ARRAY['beta'], false, NULL)",
+            "memory.feed_follow_change(gen_random_uuid(), $1, 1, 'edit', ARRAY['beta'], false, NULL, ARRAY['beta'])",
         ),
         (
             "excluded",
-            "memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'source', $2)",
+            "memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'source', $2, $2)",
         ),
     ]
     .into_iter()
@@ -479,8 +598,9 @@ async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
             let id = follow(&s, Subject::Topic, &format!("race {n} {person_first}"), &["alpha"])
                 .await
                 .id;
-            let site = format!("{person_first}-{n}.example");
-            let page = format!("https://{site}/story");
+            // As the core hands addresses to the store.
+            let site = format!("//{person_first}-{n}.example");
+            let page = format!("{site}/story");
             let started: i64 = one(
                 &checker,
                 "SELECT settings_revision FROM memory.feed_checks() WHERE follow_id = $1",

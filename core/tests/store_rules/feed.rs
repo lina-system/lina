@@ -771,6 +771,72 @@ async fn an_excluded_source_leaves_every_agents_contributions_out_until_it_is_un
 }
 
 #[tokio::test]
+async fn an_excluded_source_is_left_out_under_any_spelling_and_behind_a_redirect() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    let w = World::new("feed_excluded_spelling").await;
+    let turn = w.turn("alpha", "owner").await;
+    let unlinked = Proposal {
+        link: None,
+        ..festival()
+    };
+    for origin in [
+        "https://example.com./news",
+        "https://ex%61mple.com/news",
+        "https://example.com:8443/news",
+    ] {
+        let source = w.page(turn, origin, PAGE).await;
+        w.added("alpha", turn, source, &unlinked).await;
+    }
+    let source = w.page(turn, "https://example.org/moved", PAGE).await;
+    run(&w.o, "UPDATE talk.messages SET native = '{\"found\": {\"pages\": [{\"url\": \"https://example.com/news\"}]}}'
+        WHERE message_id = (SELECT message_id FROM memory.sources WHERE source_id = $1)", &[&source]).await;
+    w.added("alpha", turn, source, &unlinked).await;
+    let source = w.page(turn, "https://example.org/news", PAGE).await;
+    let other = w.added("alpha", turn, source, &unlinked).await;
+    // A row from before migration 0381 says nothing of where it comes from.
+    let old = "UPDATE memory.feed_contributions SET places = NULL WHERE contribution_id = $1";
+    run(&w.o, old, &[&(other - 1)]).await;
+    w.store
+        .shared(async |tx| {
+            signal(
+                tx,
+                Uuid::new_v4(),
+                Signal::Exclude,
+                Target::Source,
+                "example.com",
+            )
+            .await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(w.ids("owner").await, [other]);
+}
+
+#[tokio::test]
+async fn an_exclusion_the_list_cannot_apply_says_that_items_can_still_appear() {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    let w = World::new("feed_excluded_topic").await;
+    let (turn, page) = w.news("alpha").await;
+    let id = w.added("alpha", turn, page, &festival()).await;
+    for (kind, name, applied) in [
+        (Target::Topic, "Harbor Festival", false),
+        (Target::Source, "Example News", false),
+        (Target::Source, "example.com", true),
+    ] {
+        let said = w
+            .store
+            .shared(async |tx| signal(tx, Uuid::new_v4(), Signal::Exclude, kind, name).await)
+            .await
+            .unwrap()
+            .unwrap()
+            .explanation();
+        assert_eq!(!w.ids("owner").await.contains(&id), applied, "{name}");
+        assert_eq!(!said.contains("can still appear"), applied, "{said}");
+    }
+}
+
+#[tokio::test]
 async fn an_address_of_this_machine_is_not_outside_however_it_is_spelled() {
     let w = World::new("feed_spelling").await;
     let turn = w.turn("alpha", "owner").await;

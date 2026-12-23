@@ -2,31 +2,33 @@
 -- The person (holder) owns every row, never an agent, so the choices stay when the person changes agents.
 -- lina_app writes only through the functions below. No existing row is changed.
 --
+-- The core parses every address and hands over each name as it is compared: p_compared, or a member of p_topics and
+-- p_sources. preferences::compared writes an address as //host, //host/path or //host:port/path, so the host ends at
+-- the first slash after it. A name in words never starts with a slash.
+--
 -- One rule resolves contradictory signals: a signal stands until it is undone, and among standing signals the most
 -- restrictive wins, whatever their order. Excluding wins over following and over fewer. Hiding wins over saving.
 -- A signal that already stands is not recorded twice, so one undo restores exactly the prior effect.
 -- Rollback, after memory.feed_owner_contributions got its body of 0380 back:
+--   DROP FUNCTION memory.feed_place(bigint, text[]), memory.feed_unplaced();
+--   ALTER TABLE memory.feed_contributions DROP COLUMN places;
 --   DROP FUNCTION memory.feed_publish_check(uuid, text[], text[]), memory.feed_checks(),
 --       memory.feed_item_states(text[]), memory.feed_settings_read(), memory.feed_feedback_undo(uuid, bigint),
---       memory.feed_feedback_add(uuid, text, text, text),
---       memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer),
---       memory.feed_follow_add(uuid, text, text, text[], integer), memory.feed_finish(text, uuid, jsonb, jsonb, boolean),
+--       memory.feed_feedback_add(uuid, text, text, text, text),
+--       memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer, text[]),
+--       memory.feed_follow_add(uuid, text, text, text, text[], integer, text[]),
+--       memory.feed_finish(text, uuid, jsonb, jsonb, boolean),
 --       memory.feed_replay(text, uuid, jsonb), memory.feed_lock(), memory.feed_target_state(text, text),
 --       memory.feed_signal_json(memory.feed_feedback), memory.feed_follow_json(memory.feed_follows),
---       memory.feed_excluded(text[], text[]), memory.feed_standing(text);
+--       memory.feed_stopped(text, text, boolean), memory.feed_excluded(text[], text[]),
+--       memory.feed_covers(text, text, text), memory.feed_standing(text);
 --   DROP TABLE memory.feed_requests, memory.feed_feedback, memory.feed_follows, memory.feed_settings;
 --   DROP FUNCTION memory.feed_default_check_minutes(), memory.feed_key(text, text);
 
--- How two names are compared. Item ids are opaque. A source loses its scheme, a leading www., its fragment and
--- trailing slashes.
-CREATE FUNCTION memory.feed_key(p_kind text, p_name text) RETURNS text
+-- The key of a name the core prepared for comparison. Item ids are opaque.
+CREATE FUNCTION memory.feed_key(p_kind text, p_compared text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog, pg_temp
-    RETURN CASE p_kind
-        WHEN 'item' THEN p_name
-        WHEN 'source' THEN rtrim(regexp_replace(
-            regexp_replace(memory.fold(btrim(p_name)), '^(https?://)?(www\.)?', ''), '(.)#.*$', '\1'), '/')
-        ELSE regexp_replace(memory.fold(btrim(p_name)), '\s+', ' ', 'g')
-    END;
+    RETURN CASE p_kind WHEN 'item' THEN p_compared ELSE memory.fold(p_compared) END;
 
 -- Provisional, and the only place it is set: six hours, at any hour, for a follow with no chosen interval.
 CREATE FUNCTION memory.feed_default_check_minutes() RETURNS integer
@@ -45,7 +47,7 @@ CREATE TABLE memory.feed_follows (
     holder text NOT NULL REFERENCES memory.feed_settings (holder),
     kind text NOT NULL CHECK (kind IN ('topic', 'source')),
     subject text NOT NULL CHECK (btrim(subject) <> '' AND char_length(subject) <= 500),
-    subject_key text NOT NULL GENERATED ALWAYS AS (memory.feed_key(kind, subject)) STORED CHECK (subject_key <> ''),
+    subject_key text NOT NULL CHECK (subject_key <> ''),
     -- The agents that check it. An agent reads only the follows that name it.
     agents text[] NOT NULL CHECK (cardinality(agents) BETWEEN 1 AND 50 AND array_position(agents, NULL) IS NULL),
     -- NULL: the person chose no interval, so feed_default_check_minutes() applies. 15 minutes is the scheduler's spacing.
@@ -66,7 +68,7 @@ CREATE TABLE memory.feed_feedback (
     signal text NOT NULL CHECK (signal IN ('read', 'save', 'hide', 'fewer', 'exclude', 'undo')),
     target_kind text NOT NULL CHECK (target_kind IN ('item', 'topic', 'source')),
     target text NOT NULL CHECK (btrim(target) <> '' AND char_length(target) <= 500),
-    target_key text NOT NULL GENERATED ALWAYS AS (memory.feed_key(target_kind, target)) STORED CHECK (target_key <> ''),
+    target_key text NOT NULL CHECK (target_key <> ''),
     undoes bigint UNIQUE REFERENCES memory.feed_feedback (feedback_id),
     created_at timestamptz NOT NULL DEFAULT now(),
     CHECK ((signal = 'undo') = (undoes IS NOT NULL)),
@@ -109,9 +111,18 @@ CREATE FUNCTION memory.feed_standing(p_holder text) RETURNS SETOF memory.feed_fe
         AND NOT EXISTS (SELECT 1 FROM memory.feed_feedback AS u WHERE u.undoes = f.feedback_id);
 $$;
 
+-- Whether an exclusion of p_excluded reaches p_key. A topic and a source named in words reach only themselves. An
+-- address reaches every address below it, at any port unless it names one.
+CREATE FUNCTION memory.feed_covers(p_kind text, p_excluded text, p_key text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
+    SELECT p_key = p_excluded
+        OR (p_kind = 'source' AND p_excluded LIKE '//%' AND EXISTS (
+            SELECT FROM unnest(ARRAY[p_key, regexp_replace(p_key, '^(//(?:\[[^]]*\]|[^/:?]*)):\d+', '\1')]) AS asked (key)
+            WHERE left(asked.key || '/', char_length(p_excluded) + 1) IN (p_excluded || '/', p_excluded || '?')));
+$$;
+
 -- Whether the current person excluded any of these topics or sources, for whichever agent asks. It answers yes or no
--- and never says which name matched. An excluded source covers every address below it, at any
--- port.
+-- and never says which name matched.
 CREATE FUNCTION memory.feed_excluded(p_topics text[], p_sources text[]) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
@@ -121,12 +132,20 @@ CREATE FUNCTION memory.feed_excluded(p_topics text[], p_sources text[]) RETURNS 
               UNION ALL
               SELECT 'source', memory.feed_key('source', s) FROM unnest(p_sources) AS s) AS asked
             ON asked.kind = f.target_kind
-        WHERE f.signal = 'exclude'
-            AND (asked.key = f.target_key
-                OR (f.target_kind = 'source'
-                    AND left(asked.key, char_length(f.target_key) + 1)
-                        IN (f.target_key || '/', f.target_key || '?', f.target_key || ':')))
+        WHERE f.signal = 'exclude' AND memory.feed_covers(f.target_kind, f.target_key, asked.key)
     );
+$$;
+
+-- What the current person follows below p_key, by name: what an exclusion of it stops besides a follow of the same name.
+-- With p_free, only what no exclusion reaches any more.
+CREATE FUNCTION memory.feed_stopped(p_kind text, p_key text, p_free boolean) RETURNS jsonb
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT coalesce(jsonb_agg(f.subject ORDER BY f.created_at, f.follow_id), '[]')
+    FROM memory.feed_follows AS f
+    WHERE f.holder = public.lina_current_person() AND f.removed_at IS NULL AND f.kind = p_kind
+        AND f.subject_key <> p_key AND memory.feed_covers(p_kind, p_key, f.subject_key)
+        AND NOT (p_free AND memory.feed_excluded(CASE WHEN f.kind = 'topic' THEN ARRAY[f.subject_key] END,
+                                                 CASE WHEN f.kind = 'source' THEN ARRAY[f.subject_key] END));
 $$;
 
 CREATE FUNCTION memory.feed_follow_json(f memory.feed_follows) RETURNS jsonb
@@ -136,8 +155,8 @@ CREATE FUNCTION memory.feed_follow_json(f memory.feed_follows) RETURNS jsonb
         'check_minutes', coalesce(f.check_minutes, memory.feed_default_check_minutes()),
         'interval_chosen', f.check_minutes IS NOT NULL,
         'state', CASE WHEN f.removed_at IS NOT NULL THEN 'removed' ELSE f.state END,
-        'excluded', memory.feed_excluded(CASE WHEN f.kind = 'topic' THEN ARRAY[f.subject] END,
-                                         CASE WHEN f.kind = 'source' THEN ARRAY[f.subject] END),
+        'excluded', memory.feed_excluded(CASE WHEN f.kind = 'topic' THEN ARRAY[f.subject_key] END,
+                                         CASE WHEN f.kind = 'source' THEN ARRAY[f.subject_key] END),
         'revision', f.revision,
         'changed_at', to_char(f.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
 $$;
@@ -149,21 +168,21 @@ CREATE FUNCTION memory.feed_signal_json(f memory.feed_feedback) RETURNS jsonb
         'at', to_char(f.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
 $$;
 
--- What holds for one item, topic or source of the current person now.
-CREATE FUNCTION memory.feed_target_state(p_kind text, p_target text) RETURNS jsonb
+-- What holds for one item, topic or source of the current person now, by its key.
+CREATE FUNCTION memory.feed_target_state(p_kind text, p_key text) RETURNS jsonb
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT jsonb_build_object(
         'read', coalesce(bool_or(f.signal = 'read'), false),
         'saved', coalesce(bool_or(f.signal = 'save'), false),
         'hidden', coalesce(bool_or(f.signal = 'hide'), false),
         'fewer', coalesce(bool_or(f.signal = 'fewer'), false),
-        'excluded', memory.feed_excluded(CASE WHEN p_kind = 'topic' THEN ARRAY[p_target] END,
-                                         CASE WHEN p_kind = 'source' THEN ARRAY[p_target] END),
+        'excluded', memory.feed_excluded(CASE WHEN p_kind = 'topic' THEN ARRAY[p_key] END,
+                                         CASE WHEN p_kind = 'source' THEN ARRAY[p_key] END),
         'followed', EXISTS (SELECT 1 FROM memory.feed_follows AS w
                             WHERE w.holder = public.lina_current_person() AND w.removed_at IS NULL
-                                AND w.kind = p_kind AND w.subject_key = memory.feed_key(p_kind, p_target)))
+                                AND w.kind = p_kind AND w.subject_key = p_key))
     FROM memory.feed_standing(public.lina_current_person()) AS f
-    WHERE f.target_kind = p_kind AND f.target_key = memory.feed_key(p_kind, p_target);
+    WHERE f.target_kind = p_kind AND f.target_key = p_key;
 $$;
 
 -- Starts a change by the person: refuses an agent, then holds the person's settings row until the transaction ends.
@@ -203,48 +222,61 @@ BEGIN
     RETURN v_result;
 END $$;
 
-CREATE FUNCTION memory.feed_follow_add(p_request uuid, p_kind text, p_subject text, p_agents text[],
-                                       p_check_minutes integer) RETURNS jsonb
+-- p_known names the agents there are. It is checked after the stored answer, so a retry finds its change also when an
+-- agent it names has been retired since.
+CREATE FUNCTION memory.feed_follow_add(p_request uuid, p_kind text, p_subject text, p_compared text, p_agents text[],
+                                       p_check_minutes integer, p_known text[]) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_person text := memory.feed_lock();
     v_agents text[] := (SELECT array_agg(DISTINCT a ORDER BY a) FROM unnest(p_agents) AS a);
     v_input jsonb := jsonb_build_object('do', 'follow', 'kind', p_kind, 'subject', p_subject, 'agents', v_agents,
                                         'check_minutes', p_check_minutes);
+    v_key text := memory.feed_key(p_kind, p_compared);
+    v_unknown text := (SELECT min(a) FROM unnest(p_agents) AS a WHERE a <> ALL (p_known));
     v_row memory.feed_follows%ROWTYPE;
     v_answer jsonb := memory.feed_replay(v_person, p_request, v_input);
 BEGIN
     IF v_answer IS NOT NULL THEN
         RETURN v_answer;
     END IF;
+    IF v_unknown IS NOT NULL THEN
+        RETURN jsonb_build_object('outcome', 'unknown_agent', 'agent', v_unknown);
+    END IF;
     SELECT * INTO v_row FROM memory.feed_follows AS f
-    WHERE f.holder = v_person AND f.kind = p_kind AND f.subject_key = memory.feed_key(p_kind, p_subject)
+    WHERE f.holder = v_person AND f.kind = p_kind AND f.subject_key = v_key
         AND f.removed_at IS NULL;
     IF FOUND THEN
         RETURN jsonb_build_object('outcome', 'already_followed', 'follow', memory.feed_follow_json(v_row));
     END IF;
-    INSERT INTO memory.feed_follows (holder, kind, subject, agents, check_minutes)
-    VALUES (v_person, p_kind, btrim(p_subject), v_agents, p_check_minutes)
+    INSERT INTO memory.feed_follows (holder, kind, subject, subject_key, agents, check_minutes)
+    VALUES (v_person, p_kind, btrim(p_subject), v_key, v_agents, p_check_minutes)
     RETURNING * INTO v_row;
     RETURN memory.feed_finish(v_person, p_request, v_input,
         jsonb_build_object('effect', 'added', 'follow', memory.feed_follow_json(v_row)), true);
 END $$;
 
 -- p_action is edit, pause, resume or remove. An edit keeps the agents when p_agents is NULL, and the interval unless
--- p_set_interval; a set interval of NULL goes back to the default. What is followed never changes under one id.
+-- p_set_interval; a set interval of NULL goes back to the default. What is followed never changes under one id. p_known
+-- is as in memory.feed_follow_add.
 CREATE FUNCTION memory.feed_follow_change(p_request uuid, p_follow uuid, p_revision bigint, p_action text,
-                                          p_agents text[], p_set_interval boolean, p_check_minutes integer) RETURNS jsonb
+                                          p_agents text[], p_set_interval boolean, p_check_minutes integer,
+                                          p_known text[]) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_person text := memory.feed_lock();
     v_agents text[] := (SELECT array_agg(DISTINCT a ORDER BY a) FROM unnest(p_agents) AS a);
     v_input jsonb := jsonb_build_object('do', p_action, 'follow', p_follow, 'revision', p_revision, 'agents', v_agents,
                                         'set_interval', p_set_interval, 'check_minutes', p_check_minutes);
+    v_unknown text := (SELECT min(a) FROM unnest(p_agents) AS a WHERE a <> ALL (p_known));
     v_row memory.feed_follows%ROWTYPE;
     v_answer jsonb := memory.feed_replay(v_person, p_request, v_input);
 BEGIN
     IF v_answer IS NOT NULL THEN
         RETURN v_answer;
+    END IF;
+    IF v_unknown IS NOT NULL THEN
+        RETURN jsonb_build_object('outcome', 'unknown_agent', 'agent', v_unknown);
     END IF;
     SELECT * INTO v_row FROM memory.feed_follows AS f
     WHERE f.follow_id = p_follow AND f.holder = v_person AND f.removed_at IS NULL;
@@ -269,11 +301,14 @@ BEGIN
                            'follow', memory.feed_follow_json(v_row)), true);
 END $$;
 
-CREATE FUNCTION memory.feed_feedback_add(p_request uuid, p_signal text, p_target_kind text, p_target text) RETURNS jsonb
+-- The answer's stops names the follows below what is excluded, and after an undo those that apply again.
+CREATE FUNCTION memory.feed_feedback_add(p_request uuid, p_signal text, p_target_kind text, p_target text,
+                                         p_compared text) RETURNS jsonb
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     v_person text := memory.feed_lock();
     v_input jsonb := jsonb_build_object('do', p_signal, 'kind', p_target_kind, 'target', p_target);
+    v_key text := memory.feed_key(p_target_kind, p_compared);
     v_row memory.feed_feedback%ROWTYPE;
     v_repeated boolean;
     v_answer jsonb := memory.feed_replay(v_person, p_request, v_input);
@@ -283,16 +318,18 @@ BEGIN
     END IF;
     SELECT * INTO v_row FROM memory.feed_standing(v_person) AS f
     WHERE f.signal = p_signal AND f.target_kind = p_target_kind
-        AND f.target_key = memory.feed_key(p_target_kind, p_target);
+        AND f.target_key = v_key;
     v_repeated := FOUND;
     IF NOT v_repeated THEN
-        INSERT INTO memory.feed_feedback (holder, signal, target_kind, target)
-        VALUES (v_person, p_signal, p_target_kind, p_target)
+        INSERT INTO memory.feed_feedback (holder, signal, target_kind, target, target_key)
+        VALUES (v_person, p_signal, p_target_kind, p_target, v_key)
         RETURNING * INTO v_row;
     END IF;
     RETURN memory.feed_finish(v_person, p_request, v_input,
         jsonb_build_object('feedback', memory.feed_signal_json(v_row), 'undone', false, 'repeated', v_repeated,
-                           'state', memory.feed_target_state(p_target_kind, p_target)),
+                           'state', memory.feed_target_state(p_target_kind, v_key),
+                           'stops', CASE WHEN p_signal = 'exclude' THEN memory.feed_stopped(p_target_kind, v_key, false)
+                                         ELSE '[]' END),
         p_signal = 'exclude' AND NOT v_repeated);
 END $$;
 
@@ -314,13 +351,16 @@ BEGIN
     IF NOT FOUND THEN
         RETURN jsonb_build_object('outcome', 'unknown_feedback');
     END IF;
-    INSERT INTO memory.feed_feedback (holder, signal, target_kind, target, undoes)
-    VALUES (v_person, 'undo', v_row.target_kind, v_row.target, p_feedback)
+    INSERT INTO memory.feed_feedback (holder, signal, target_kind, target, target_key, undoes)
+    VALUES (v_person, 'undo', v_row.target_kind, v_row.target, v_row.target_key, p_feedback)
     ON CONFLICT (undoes) DO NOTHING;
     v_repeated := NOT FOUND;
     RETURN memory.feed_finish(v_person, p_request, v_input,
         jsonb_build_object('feedback', memory.feed_signal_json(v_row), 'undone', true, 'repeated', v_repeated,
-                           'state', memory.feed_target_state(v_row.target_kind, v_row.target)),
+                           'state', memory.feed_target_state(v_row.target_kind, v_row.target_key),
+                           'stops', CASE WHEN v_row.signal = 'exclude'
+                                         THEN memory.feed_stopped(v_row.target_kind, v_row.target_key, true)
+                                         ELSE '[]' END),
         v_row.signal = 'exclude' AND NOT v_repeated);
 END $$;
 
@@ -372,8 +412,8 @@ CREATE FUNCTION memory.feed_checks()
     WHERE f.holder = public.lina_current_person()
         AND public.lina_current_agent() = ANY (f.agents)
         AND f.removed_at IS NULL AND f.state = 'active'
-        AND NOT memory.feed_excluded(CASE WHEN f.kind = 'topic' THEN ARRAY[f.subject] END,
-                                     CASE WHEN f.kind = 'source' THEN ARRAY[f.subject] END)
+        AND NOT memory.feed_excluded(CASE WHEN f.kind = 'topic' THEN ARRAY[f.subject_key] END,
+                                     CASE WHEN f.kind = 'source' THEN ARRAY[f.subject_key] END)
     ORDER BY f.created_at, f.follow_id;
 $$;
 
@@ -402,11 +442,36 @@ BEGIN
              WHEN v_row.removed_at IS NOT NULL THEN 'removed'
              WHEN v_row.state = 'paused' THEN 'paused'
              WHEN memory.feed_excluded(
-                     p_topics || CASE WHEN v_row.kind = 'topic' THEN ARRAY[v_row.subject] END,
-                     p_sources || CASE WHEN v_row.kind = 'source' THEN ARRAY[v_row.subject] END) THEN 'excluded'
+                     p_topics || CASE WHEN v_row.kind = 'topic' THEN ARRAY[v_row.subject_key] END,
+                     p_sources || CASE WHEN v_row.kind = 'source' THEN ARRAY[v_row.subject_key] END) THEN 'excluded'
              ELSE 'allowed' END,
         v_row.revision, coalesce(v_revision, 0);
 END $$;
+
+-- Where a contribution comes from, as an exclusion compares it: the address read, the one a redirect led to and the
+-- link. NULL until the core has parsed them.
+ALTER TABLE memory.feed_contributions ADD COLUMN places text[];
+CREATE INDEX feed_contributions_unplaced ON memory.feed_contributions (holder) WHERE places IS NULL;
+
+-- The contributions of the caller whose addresses the core has yet to parse: an agent's own, or outside an agent scope
+-- all the person may read. Rows from before this migration are among them.
+CREATE FUNCTION memory.feed_unplaced() RETURNS TABLE (contribution_id bigint, addresses text[])
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT f.contribution_id, array_remove(ARRAY[s.origin, r.landed, f.link], NULL)
+    FROM memory.feed_contributions AS f
+    JOIN memory.sources AS s USING (source_id)
+    CROSS JOIN LATERAL talk.web_page_read(s.turn_id, s.message_id, s.source_id) AS r
+    WHERE f.places IS NULL AND f.holder = ANY (public.lina_current_holders())
+        AND (public.lina_current_agent() IS NULL OR f.agent_id = public.lina_current_agent());
+$$;
+
+CREATE FUNCTION memory.feed_place(p_contribution bigint, p_places text[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE memory.feed_contributions AS f
+    SET places = p_places
+    WHERE f.contribution_id = p_contribution AND f.places IS NULL AND f.holder = ANY (public.lina_current_holders())
+        AND (public.lina_current_agent() IS NULL OR f.agent_id = public.lina_current_agent());
+$$;
 
 -- As in 0380, and it leaves out what a source the person excluded brought, whichever agent proposed it. The rows stay, so
 -- undoing the exclusion shows them again. A contribution names no topic, so an excluded topic does not act here.
@@ -423,29 +488,31 @@ BEGIN
     SELECT f.contribution_id, f.agent_id, f.holder, f.turn_id, f.source_id, f.span_id, checked.text, f.link, f.title,
         f.event, f.change, f.summary, f.reason, f.event_on, f.published_on, f.read_at, f.created_at
     FROM memory.feed_contributions AS f
-    JOIN memory.sources AS s USING (source_id)
     CROSS JOIN LATERAL memory.read_span(f.span_id) AS checked
     WHERE f.holder = ANY (public.lina_current_holders())
         AND f.withdrawn_at IS NULL
         AND (p_before IS NULL OR f.contribution_id < p_before)
         AND checked.state = 'ok'
-        AND NOT memory.feed_excluded(NULL, ARRAY[s.origin, f.link])
+        AND NOT memory.feed_excluded(NULL, f.places)
     ORDER BY f.contribution_id DESC
     LIMIT p_limit;
 END $$;
 
 REVOKE ALL ON FUNCTION memory.feed_key(text, text), memory.feed_default_check_minutes(), memory.feed_standing(text),
-    memory.feed_excluded(text[], text[]), memory.feed_follow_json(memory.feed_follows),
+    memory.feed_covers(text, text, text), memory.feed_excluded(text[], text[]),
+    memory.feed_stopped(text, text, boolean), memory.feed_follow_json(memory.feed_follows),
     memory.feed_signal_json(memory.feed_feedback), memory.feed_target_state(text, text), memory.feed_lock(),
     memory.feed_replay(text, uuid, jsonb), memory.feed_finish(text, uuid, jsonb, jsonb, boolean),
-    memory.feed_follow_add(uuid, text, text, text[], integer),
-    memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer),
-    memory.feed_feedback_add(uuid, text, text, text), memory.feed_feedback_undo(uuid, bigint),
+    memory.feed_follow_add(uuid, text, text, text, text[], integer, text[]),
+    memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer, text[]),
+    memory.feed_feedback_add(uuid, text, text, text, text), memory.feed_feedback_undo(uuid, bigint),
     memory.feed_settings_read(), memory.feed_item_states(text[]), memory.feed_checks(),
-    memory.feed_publish_check(uuid, text[], text[]) FROM PUBLIC, lina_app;
+    memory.feed_publish_check(uuid, text[], text[]), memory.feed_unplaced(),
+    memory.feed_place(bigint, text[]) FROM PUBLIC, lina_app;
 GRANT EXECUTE ON FUNCTION memory.feed_excluded(text[], text[]),
-    memory.feed_follow_add(uuid, text, text, text[], integer),
-    memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer),
-    memory.feed_feedback_add(uuid, text, text, text), memory.feed_feedback_undo(uuid, bigint),
+    memory.feed_follow_add(uuid, text, text, text, text[], integer, text[]),
+    memory.feed_follow_change(uuid, uuid, bigint, text, text[], boolean, integer, text[]),
+    memory.feed_feedback_add(uuid, text, text, text, text), memory.feed_feedback_undo(uuid, bigint),
     memory.feed_settings_read(), memory.feed_item_states(text[]), memory.feed_checks(),
-    memory.feed_publish_check(uuid, text[], text[]) TO lina_app;
+    memory.feed_publish_check(uuid, text[], text[]), memory.feed_unplaced(),
+    memory.feed_place(bigint, text[]) TO lina_app;

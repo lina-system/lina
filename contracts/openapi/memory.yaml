@@ -5,7 +5,7 @@ paths:
   /feed/contributions:
     get:
       operationId: listFeedContributions
-      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or is excluded, is left out.
+      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or its address excluded, is left out.
       parameters:
         - {name: before, in: query, required: false, description: 'The next of the page before this one.', schema: {type: integer, format: int64}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}
@@ -27,7 +27,7 @@ paths:
   /feed/follows:
     post:
       operationId: addFeedFollow
-      description: Follows a topic or a source. 409 already_followed carries the standing follow as current.
+      description: Follows a topic or a source. 409 already_followed carries the standing follow as current. A retry gets the follow it added, also when an agent it names is gone since.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewFeedFollow'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFollowChange'}}}}
@@ -94,7 +94,7 @@ paths:
   /feed/feedback:
     post:
       operationId: addFeedFeedback
-      description: Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again.
+      description: Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words only keeps agents from checking it, and the explanation says so. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again.
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewFeedFeedback'}}}}
       responses:
         '200': {description: OK, content: {application/json: {schema: {$ref: '#/components/schemas/FeedFeedbackChange'}}}}
@@ -151,7 +151,7 @@ components:
       additionalProperties: false
       required: [explanation, feedback, undone, repeated, state, settings_revision]
       properties:
-        explanation: {type: string, description: 'What the signal or its undo does now, in words to show.'}
+        explanation: {type: string, description: 'What the signal or its undo does now and which follows it stops, in words to show.'}
         feedback: {$ref: '#/components/schemas/FeedFeedback'}
         undone: {type: boolean}
         repeated: {type: boolean, description: The signal stood already or was undone already. Nothing was recorded.}
@@ -172,7 +172,7 @@ components:
         excluded: {type: boolean, description: 'An exclusion covers it, so no agent checks it whatever its state.'}
         revision: {type: integer, format: int64}
         changed_at: {type: string, format: date-time}
-        explanation: {type: string, description: 'Who checks it and when, or why nobody does, in words to show.'}
+        explanation: {type: string, description: 'Who checks it and when, which of its agents are gone, or why nobody checks it, in words to show.'}
     FeedFollowAt:
       type: object
       additionalProperties: false

@@ -9,6 +9,7 @@ use uuid::Uuid;
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::settings::{conforms_to, contract};
+use crate::support::Database;
 use crate::{api_json, db_init, start_gated};
 
 async fn send(core: &Core, op: &str, path: &str, from: &str, body: Option<&Value>) -> (u16, Value) {
@@ -144,4 +145,83 @@ async fn follows_and_feedback_are_explained_retried_undone_and_kept_over_a_resta
     eq! { (status, &removed["effect"]), (200, &json!("removed")) };
     eq! { send(&core, op, &remove, OWNER_ADDRESS, None).await, (200, removed) };
     eq! { settings(&core).await["follows"], json!([]) };
+}
+
+fn new_follow(subject: &str, agents: &[&str]) -> Value {
+    json!({"request_id": Uuid::new_v4(), "kind": "source", "subject": subject, "agents": agents})
+}
+
+async fn retire_alpha(db: &Database) {
+    let (owner, link) = tokio_postgres::connect(&db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(link);
+    owner
+        .batch_execute("UPDATE world.agents SET deleted_at = now() WHERE agent_id = 'alpha'")
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_source_name_that_says_nothing_is_refused() {
+    let db = db_init("feed_no_name", &["alpha"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "feed-no-name");
+    for name in ["/#top", "https:///#section"] {
+        let new = new_follow(name, &["alpha"]);
+        let (status, answer) = call(&core, "POST /feed/follows", "/feed/follows", new).await;
+        eq! { (status, &answer["error"]["code"]), (400, &json!("invalid_feed_change")), "{name}" };
+        let body = json!({"request_id": Uuid::new_v4(), "signal": "exclude", "target_kind": "source", "target": name});
+        eq! { call(&core, "POST /feed/feedback", "/feed/feedback", body).await.0, 400, "{name}" };
+    }
+}
+
+#[tokio::test]
+async fn a_retry_finds_its_change_after_an_agent_it_names_is_retired() {
+    let db = db_init("feed_retired_retry", &["alpha", "beta"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "feed-retired-retry");
+    let (post, patch) = ("POST /feed/follows", "PATCH /feed/follows/{id}");
+    let new = new_follow("example.org", &["alpha"]);
+    let (_, added) = call(&core, post, "/feed/follows", new.clone()).await;
+    let path = format!("/feed/follows/{}", added["follow"]["id"].as_str().unwrap());
+    let edit = json!({"request_id": Uuid::new_v4(), "revision": 1, "agents": ["alpha"], "check_minutes": 90});
+    let (_, edited) = call(&core, patch, &path, edit.clone()).await;
+    retire_alpha(&db).await;
+
+    for (op, path, body, first) in [
+        (post, "/feed/follows", new, &added),
+        (patch, path.as_str(), edit, &edited),
+    ] {
+        let (status, again) = call(&core, op, path, body).await;
+        eq! { status, 200, "{again}" };
+        for part in ["id", "revision", "agents", "check_minutes"] {
+            eq! { again["follow"][part], first["follow"][part] };
+        }
+        eq! { again["settings_revision"], first["settings_revision"] };
+    }
+    // Only a retry may name it.
+    let new = new_follow("example.net", &["alpha"]);
+    eq! { call(&core, post, "/feed/follows", new).await.0, 404 };
+    let edit = json!({"request_id": Uuid::new_v4(), "revision": 2, "agents": ["alpha"]});
+    eq! { call(&core, patch, &path, edit).await.0, 404 };
+}
+
+#[tokio::test]
+async fn a_follow_names_its_retired_agents_as_checking_nothing() {
+    let db = db_init("feed_retired", &["alpha", "beta"]);
+    let magpie = Magpie::start(Vec::new());
+    let (core, _) = start_gated(&db, &magpie, "feed-retired");
+    for new in [
+        new_follow("example.org", &["alpha"]),
+        new_follow("example.com", &["alpha", "beta"]),
+    ] {
+        eq! { call(&core, "POST /feed/follows", "/feed/follows", new).await.0, 200 };
+    }
+    retire_alpha(&db).await;
+    let held = settings(&core).await;
+    let beta = held["agents"][0]["name"].as_str().unwrap();
+    let (gone, shared) = (said(&held["follows"][0]), said(&held["follows"][1]));
+    ok! { gone.starts_with("No agent checks") && gone.contains("alpha"), "{gone}" };
+    ok! { shared.starts_with(&format!("{beta} checks")) && shared.contains("alpha is no longer"), "{shared}" };
 }

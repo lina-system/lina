@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or is excluded, is left out. */
+        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or its address excluded, is left out. */
         get: operations["listFeedContributions"];
         put?: never;
         post?: never;
@@ -30,7 +30,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again. */
+        /** @description Records one signal. Read, save and hide name an item, exclude names a topic or a source, and fewer names any of them. Excluding an address keeps its items out of the list. Excluding a topic or a source named in words only keeps agents from checking it, and the explanation says so. Opening a card sends at most read, which is no preference and grants nothing. A signal that already stands is answered with repeated and not recorded again. */
         post: operations["addFeedFeedback"];
         delete?: never;
         options?: never;
@@ -64,7 +64,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Follows a topic or a source. 409 already_followed carries the standing follow as current. */
+        /** @description Follows a topic or a source. 409 already_followed carries the standing follow as current. A retry gets the follow it added, also when an agent it names is gone since. */
         post: operations["addFeedFollow"];
         delete?: never;
         options?: never;
@@ -221,7 +221,7 @@ export interface components {
             target_kind: components["schemas"]["FeedTargetKind"];
         };
         FeedFeedbackChange: {
-            /** @description What the signal or its undo does now, in words to show. */
+            /** @description What the signal or its undo does now and which follows it stops, in words to show. */
             explanation: string;
             feedback: components["schemas"]["FeedFeedback"];
             /** @description The signal stood already or was undone already. Nothing was recorded. */
@@ -240,7 +240,7 @@ export interface components {
             check_minutes: number;
             /** @description An exclusion covers it, so no agent checks it whatever its state. */
             excluded: boolean;
-            /** @description Who checks it and when, or why nobody does, in words to show. */
+            /** @description Who checks it and when, which of its agents are gone, or why nobody checks it, in words to show. */
             explanation: string;
             /** Format: uuid */
             id: string;

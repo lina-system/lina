@@ -621,9 +621,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "consume": false
     });
     let followed = async |subject: &str| {
-        use lina_core::memory::feed::preferences::{Interval, Subject, follow};
+        use lina_core::memory::feed::preferences::{Interval, Names, Subject, follow};
         let (agents, request) = (["alpha".to_owned()], Uuid::new_v4());
-        sh! { store, |tx| follow(tx, request, Subject::Topic, subject, &agents, Interval::Default).await }
+        let names = Names::from([("alpha".to_owned(), "alpha".to_owned())]);
+        sh! { store, |tx| follow(tx, request, Subject::Topic, subject, &agents, Interval::Default, &names).await }
             .unwrap()
             .follow
             .id
