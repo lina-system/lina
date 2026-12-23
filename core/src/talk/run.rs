@@ -139,8 +139,11 @@ type PendingAnswer = (
 );
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
-/// The tools whose stored results a forget rewrites. A running turn that holds one starts again from the stored copy.
-const FORGETTABLE: [&str; 4] = ["search", "open", "expand", "remember"];
+
+/// Whether a forget rewrites stored results of this tool. A running turn that holds one starts again from the stored copy.
+fn forgettable(tool: &str) -> bool {
+    matches!(tool, "search" | "open" | "expand" | "ask") || KEEPING_TOOLS.contains(&tool)
+}
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -2035,9 +2038,9 @@ async fn load_tool_digests_and_mark(
                  FROM talk.messages
                  WHERE conversation_id = $1
                    AND role = 'tool'
-                   AND tool_name = ANY($2)
+                   AND (tool_name IN ('search', 'open', 'expand', 'ask') OR tool_name = ANY($2))
                    AND forgotten_at IS NULL",
-                &[&turn.conversation.to_string(), &&FORGETTABLE[..]],
+                &[&turn.conversation.to_string(), &&KEEPING_TOOLS[..]],
             )
             .await?;
         let mark = crate::memory::forget::mark(tx).await?;
@@ -2067,11 +2070,7 @@ fn tool_result_info(
     scope: Option<Uuid>,
     line: &str,
 ) -> Option<(String, String, String, String)> {
-    if !line.contains("\"toolResult\"")
-        || !FORGETTABLE
-            .iter()
-            .any(|tool| line.contains(&format!("\"{tool}\"")))
-    {
+    if !line.contains("\"toolResult\"") {
         return None;
     }
     for row in lines::derive(line, None) {
@@ -2082,7 +2081,7 @@ fn tool_result_info(
             content,
             ..
         } = row
-            && FORGETTABLE.contains(&name.as_str())
+            && forgettable(&name)
         {
             let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
             let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
@@ -2130,7 +2129,7 @@ async fn scrub_racy_tool_result_in_tx(
          WHERE agent_id = $3
            AND uid = $1
            AND role = 'tool'
-           AND tool_name IN ('search', 'open', 'expand')
+           AND tool_name IN ('search', 'open', 'expand', 'ask')
            AND forgotten_at IS NULL",
         &[&uid, &RACY_TOOL_NOTE, &agent],
     )
@@ -2258,7 +2257,7 @@ fn rewrite_goal_tool_lines(
         else {
             continue;
         };
-        if !FORGETTABLE.contains(&name.as_str()) {
+        if !forgettable(&name) {
             continue;
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
@@ -2331,8 +2330,8 @@ async fn refresh_goal_tool_lines(
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
-                       AND tool_name = ANY($2)",
-                    &[&turn.conversation.to_string(), &&FORGETTABLE[..]],
+                       AND (tool_name IN ('search', 'open', 'expand', 'ask') OR tool_name = ANY($2))",
+                    &[&turn.conversation.to_string(), &&KEEPING_TOOLS[..]],
                 )
                 .await?)
         })
@@ -2567,7 +2566,7 @@ impl<'a> Conversing<'a, '_> {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
-                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open" | "expand") => {
+                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open" | "expand" | "ask") => {
                                 let pending = PendingSearch(
                                     (call.tool == "search")
                                         .then(|| (host.tools.recall(), call.call.clone())),
@@ -4487,9 +4486,8 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        FORGETTABLE, KEEPING_TOOLS, Label, Stream, changed_scoped_term, clear_held_state,
-        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
-        tool_result_digest,
+        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
+        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4595,20 +4593,25 @@ mod tests {
             format!("agent:beta:{}:{}:tr1:0", conv.simple(), turn_id.simple())
         );
 
-        let expand_line = serde_json::json!({
-            "type": "message",
-            "id": "tr_exp",
-            "message": {
-                "role": "toolResult",
-                "toolCallId": "call_exp",
-                "toolName": "expand",
-                "content": [{"type": "text", "text": "expanded body"}],
-                "isError": false
-            }
-        })
-        .to_string();
-        let (exp_uid, _) = tool_result_digest(&agent, conv, None, &expand_line).unwrap();
-        assert_eq!(exp_uid, format!("agent:beta:{}:tr_exp:0", conv.simple()));
+        for name in ["expand", "ask"] {
+            let named_line = serde_json::json!({
+                "type": "message",
+                "id": format!("tr_{name}"),
+                "message": {
+                    "role": "toolResult",
+                    "toolCallId": format!("call_{name}"),
+                    "toolName": name,
+                    "content": [{"type": "text", "text": "a body"}],
+                    "isError": false
+                }
+            })
+            .to_string();
+            let (named_uid, _) = tool_result_digest(&agent, conv, None, &named_line).unwrap();
+            assert_eq!(
+                named_uid,
+                format!("agent:beta:{}:tr_{name}:0", conv.simple())
+            );
+        }
 
         let other = serde_json::json!({
             "type": "message",
@@ -4645,7 +4648,6 @@ mod tests {
         current.insert(uid.clone(), delivered_sha);
         current.insert("unseen".to_owned(), redacted_sha.clone());
         assert!(!tool_digests_stale(&seen, &current));
-        assert!(KEEPING_TOOLS.iter().all(|tool| FORGETTABLE.contains(tool)));
 
         current.insert(uid.clone(), redacted_sha);
         assert!(tool_digests_stale(&seen, &current));
@@ -4715,6 +4717,12 @@ mod tests {
                 "g7",
                 "expand",
                 "expanded secret",
+                serde_json::json!({"raw": "secret"}),
+            ),
+            tool_line(
+                "g8",
+                "ask",
+                "answered secret",
                 serde_json::json!({"raw": "secret"}),
             ),
         ];
@@ -4816,12 +4824,14 @@ mod tests {
             "This item was forgotten."
         );
         assert!(g6_after["message"].get("details").is_none());
-        let g7: serde_json::Value = serde_json::from_str(&lines[6]).unwrap();
-        assert_eq!(
-            g7["message"]["content"][0]["text"],
-            "This item was forgotten."
-        );
-        assert!(g7["message"].get("details").is_none());
+        for line in &lines[6..] {
+            let entry: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(
+                entry["message"]["content"][0]["text"],
+                "This item was forgotten."
+            );
+            assert!(entry["message"].get("details").is_none());
+        }
     }
 
     #[test]

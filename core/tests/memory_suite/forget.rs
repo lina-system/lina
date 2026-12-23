@@ -2619,8 +2619,8 @@ async fn pending_summary(name: &str, depth: i32) {
     );
 }
 
-/// A result stored after its line went: only a forget empties the call, also one whose transaction is older than the
-/// turn. The store and the core list the same tools.
+/// A result stored after its line went: only a forget of the line or of the message under it empties the call, also one
+/// whose transaction is older than the turn. The store and the core list the same tools.
 #[tokio::test]
 async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
     let db = db_init("forget_late_call", &["a"]);
@@ -2628,10 +2628,23 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
     let conv = open_conv(&c, "a", "app").await;
     let tools: Vec<String> = q1!(c, "SELECT talk.keeping_tools()");
     assert_eq!(tools, lina_core::talk::tool_calls::KEEPING_TOOLS);
-    let line = "INSERT INTO memory.lines (agent_id, at, grade, text) VALUES ('a', current_date, 'agent', $1) RETURNING line_id";
-    let (deleted, forgotten): (i64, i64) =
-        (q1!(c, line, "Keeps bees."), q1!(c, line, "Keeps hens."));
+    batch!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('yard', 'a', 'concept', 'Yard', '')"
+    );
+    let line = "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('a', 'yard', current_date, 'agent', $1) RETURNING line_id";
+    let deleted: i64 = q1!(c, line, "Keeps bees.");
+    let forgotten: i64 = q1!(c, line, "Keeps hens.");
+    let withdrawn: i64 = q1!(c, line, "Keeps geese.");
     ex!(c, "DELETE FROM memory.lines WHERE line_id = $1", deleted);
+    let (_, source, _) =
+        insert_turn_msg(&c, conv, "a", "complete", "a:geese", None, "I keep geese.").await;
+    ex!(
+        c,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) VALUES ($1, $2, 'a')",
+        withdrawn,
+        source
+    );
 
     let older = owner(&db).await;
     let (_, order, _) =
@@ -2656,12 +2669,19 @@ async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
         forgotten,
         order
     );
+    assert_eq!(outcome, "forgotten");
+    let outcome: String = q1!(
+        older,
+        "SELECT outcome FROM talk.forget_message('a:geese', $1, 'owner')",
+        order
+    );
     older.batch_execute("COMMIT").await.unwrap();
     assert_eq!(outcome, "forgotten");
 
     for (id, line, arguments) in [
         ("deleted", deleted, r#"{"text":"x"}"#),
         ("forgotten", forgotten, "{}"),
+        ("gone with its message", withdrawn, "{}"),
     ] {
         let calls = serde_json::json!([{"id": id, "type": "function", "function": {"name": "remember", "arguments": r#"{"text":"x"}"#}}]);
         ex!(
