@@ -92,3 +92,5 @@ mod tick;
 mod verify;
 #[path = "goal_suite/view_tool.rs"]
 mod view_tool;
+#[path = "goal_suite/withdrawn_grounds.rs"]
+mod withdrawn_grounds;
