@@ -93,8 +93,7 @@ pub fn interruption_level(kind: Kind, class: Class) -> InterruptionLevel {
 }
 
 /// Whether an open outgoing row contributes to the iPhone web app badge count.
-/// Only open `now` items count. A `reach_out` and a crossed `monitor` tell the person something and wait for nothing:
-/// no answer ends them, so counting one would leave a number nobody can clear.
+/// Only open `now` items count; `reach_out` is explicitly excluded.
 pub fn counts_for_badge(kind: Kind, class: Class) -> bool {
-    class == Class::Now && !matches!(kind, Kind::ReachOut | Kind::Monitor)
+    class == Class::Now && kind != Kind::ReachOut
 }

@@ -13,7 +13,7 @@ use crate::permissions::{PairingId, words};
 use crate::store::{StoreError, Transaction};
 
 /// The open rows the dispatcher has released, and those a silence took back after they were sent: a notice of these may
-/// still be on a device, so it stays wanted until its item is over, but it is never shown anew.
+/// still be on a device, so it stays wanted until its item is seen or over, but it is never shown anew.
 const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item_kind, o.item_id,
         o.class, o.state, o.title, o.body, o.attention, o.due_at, o.deliver_after, o.sent_at,
         o.once_key, o.created_at, o.updated_at, o.delivery_kind, o.delivery_tag, w.approval,
@@ -21,9 +21,9 @@ const OUTGOING_RELEASED: &str = "SELECT o.id, o.agent, o.kind, o.purpose, o.item
     FROM public.outgoing o
     LEFT JOIN goals.todos w ON o.item_kind = 'todo' AND o.item_id = w.todo_id::text
     LEFT JOIN world.agent_list a ON a.id = o.agent
-    WHERE o.resolved_at IS NULL AND o.class <> 'listed'
+    WHERE o.resolved_at IS NULL AND o.seen_at IS NULL AND o.class <> 'listed'
       AND (o.state = 'sent' OR (o.state = 'dropped' AND o.sent_at IS NOT NULL))
-    ORDER BY o.sent_at, o.id";
+    ORDER BY o.sent_at, o.created_at, o.id";
 const MOST: usize = 300;
 /// The list of what waits on the person, at its first row: where a push with no item of its own opens.
 const WAITING: &str = "#/todos?at=first";
@@ -113,14 +113,19 @@ struct Wanted {
 
 impl Wanted {
     fn add(&mut self, message: &Value, released: bool) {
-        self.tags
-            .push(message["tag"].as_str().expect("a push has a tag").to_owned());
+        self.tags.push(
+            message["tag"]
+                .as_str()
+                .expect("a push has a tag")
+                .to_owned(),
+        );
         self.messages.push(message.to_string());
         self.released.push(released);
     }
 }
 
-/// An approval's title is its words (lina#323), which the device shows as written (`worded`).
+/// An approval's title is its words (lina#323), which the device shows as written (`worded`). An item with no text of its
+/// own names its agent.
 async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
     let mut wanted = Wanted {
         badge: outgoing::open_now_badge_count(tx).await?,
@@ -145,6 +150,9 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
             },
             wanted.badge,
         );
+        if message["body"] == "" {
+            message["body"] = json!(cut(pg_row.get(20)));
+        }
         let approval: Option<Json<Value>> = pg_row.get(19);
         if let Some(words) = approval.and_then(|Json(a)| words::of_approval(&a)) {
             message["title"] = json!(cut(&words.text));
@@ -173,7 +181,10 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
             },
             wanted.badge,
         );
-        wanted.add(&message, rows.iter().any(|(row, _)| row.state == State::Sent));
+        wanted.add(
+            &message,
+            rows.iter().any(|(row, _)| row.state == State::Sent),
+        );
     }
     Ok(wanted)
 }

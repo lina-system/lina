@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 use crate::magpie::Magpie;
 use crate::server::{Core, OWNER_ADDRESS, TOKEN, owner_args};
-use crate::{api_json, api_req, new_todo, open_todo, start_gated, store, support, tmp_dir};
+use crate::{api_json, api_req, open_todo, start_gated, store, support, tmp_dir, urgent};
 
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -711,13 +711,9 @@ async fn removing_a_pairing_deletes_its_push_subscriptions_and_stops_future_push
     eq! { remaining, vec![Some(laptop_uuid)] };
 
     // Open a todo so the push sender runs a round: laptop receives it, phone does not.
-    open_todo(
-        &s,
-        "alpha",
-        new_todo(None, None, "Confirm shipping address"),
-    )
-    .await
-    .unwrap();
+    open_todo(&s, "alpha", urgent("Confirm shipping address"))
+        .await
+        .unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !taken.lock().unwrap().iter().any(|d| d == "laptop") {
         assert!(
@@ -849,7 +845,7 @@ async fn removing_a_pairing_mid_push_sweep_discards_its_already_queued_delivery(
 
     // Trigger a single sweep containing both devices, pause while sending to `first`, remove `second`,
     // then let the sweep continue: `second` must not receive its already-queued delivery.
-    open_todo(&s, "alpha", new_todo(None, None, "Approve mid-sweep check"))
+    open_todo(&s, "alpha", urgent("Approve mid-sweep check"))
         .await
         .unwrap();
     tokio::time::timeout(Duration::from_secs(20), first_arrived.notified())

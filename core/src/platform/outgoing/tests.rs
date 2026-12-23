@@ -87,7 +87,7 @@ fn class_ordering_is_upgrade_only() {
 }
 
 #[test]
-fn interruption_levels_and_badge_count_leave_out_what_waits_for_nothing() {
+fn interruption_levels_and_badge_count_exclude_reach_out() {
     assert_eq!(
         interruption_level(Kind::Risk, Class::Now),
         InterruptionLevel::TimeSensitive
@@ -112,7 +112,7 @@ fn interruption_levels_and_badge_count_leave_out_what_waits_for_nothing() {
     assert!(counts_for_badge(Kind::Risk, Class::Now));
     assert!(counts_for_badge(Kind::Question, Class::Now));
     assert!(!counts_for_badge(Kind::ReachOut, Class::Now));
-    assert!(!counts_for_badge(Kind::Monitor, Class::Now));
+    assert!(counts_for_badge(Kind::Monitor, Class::Now));
     assert!(!counts_for_badge(Kind::GoalEnd, Class::Later));
     assert!(!counts_for_badge(Kind::Notice, Class::Listed));
 }
@@ -387,7 +387,6 @@ fn push_payload_sets_interruption_level_and_always_carries_the_badge() {
     assert_eq!(digest["worded"], true);
     assert_eq!(digest["body"], "alpha - Review draft");
     assert_eq!(digest["badge"], 0);
-
 }
 
 /// Each push names where the app opens it (lina#33): an item's card in its agent's chat, a report beside it, and the

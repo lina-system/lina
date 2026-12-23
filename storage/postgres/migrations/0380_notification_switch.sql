@@ -5,6 +5,7 @@
 -- revision that still has the key: one it rolls back to, or one an older core wrote. Older revisions stay as written.
 -- `held` and `dnd_summary` stay allowed in public.outgoing for an older core. No code writes them any more.
 -- Rollback: DROP FUNCTION public.settings_without_dnd(jsonb, timestamptz); DROP FUNCTION world.agent_timezone(text);
+-- ALTER TABLE public.outgoing DROP COLUMN seen_at;
 -- An older core reads the new revision as do-not-disturb off, with the same notification switch.
 
 SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0));
@@ -45,6 +46,15 @@ INSERT INTO public.events (source, kind, id) SELECT 'settings', 'revised', 'r' |
 UPDATE public.outgoing
 SET state = 'dropped', delivery_kind = 'single', delivery_tag = NULL, updated_at = now()
 WHERE resolved_at IS NULL AND (state = 'held' OR (state = 'sent' AND delivery_kind = 'dnd_summary'));
+
+-- Opening an item no longer ends its row: `resolved_at` now means answered, withdrawn or closed, and the icon counts an
+-- urgent item until then. A to-do that was opened and still waits is open again, and stays seen, so it is not sent.
+ALTER TABLE public.outgoing ADD COLUMN seen_at timestamptz;
+UPDATE public.outgoing AS o
+SET seen_at = o.resolved_at, resolved_at = NULL, updated_at = now()
+FROM goals.todos AS w
+WHERE o.item_kind = 'todo' AND o.item_id = w.todo_id::text AND w.state = 'open'
+  AND o.kind IN ('question', 'approval', 'hand_over') AND o.resolved_at IS NOT NULL;
 
 -- The due day of a to-do is a day where the person is, and a shared transaction cannot read an agent's row. It read the
 -- zone kept with do-not-disturb instead.

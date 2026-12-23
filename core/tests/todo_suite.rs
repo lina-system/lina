@@ -14,6 +14,7 @@ use lina_core::goals::{
     StartedBy, TaskId, TaskKind, TaskNeeds, TodoId, show_held,
 };
 use lina_core::nodes::{self, MachineId};
+use lina_core::outgoing;
 use lina_core::permissions;
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::push;
@@ -1604,12 +1605,23 @@ async fn carded(s: &Store) -> Vec<String> {
     })
     .await
 }
+/// The questions the device is owed once a set time has come: each alone, or as a line of the digest.
 async fn pushed(s: &Store) -> Vec<String> {
-    let owed = shared(s, async |tx| push::push_owed(tx).await).await;
+    let set_time = "2099-01-01T09:00:00Z".parse().unwrap();
+    let owed = shared(s, async |tx| {
+        outgoing::dispatch_due(tx, set_time, "UTC").await?;
+        push::push_owed(tx).await
+    })
+    .await;
     let mut out = Vec::new();
-    for o in owed {
+    for o in owed.iter().filter(|o| !o.close) {
         let v: Value = serde_json::from_str(&o.message).unwrap();
-        out.push(v["title"].as_str().unwrap().to_owned());
+        if o.tag.starts_with("later-digest:") {
+            let lines = v["body"].as_str().unwrap().lines();
+            out.extend(lines.map(|line| line.split_once(" - ").unwrap().1.to_owned()));
+        } else {
+            out.push(v["title"].as_str().unwrap().to_owned());
+        }
     }
     out.sort();
     out
@@ -3079,9 +3091,10 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
         .await
     });
     sub.await;
-    // What the sender does with each owed message: the device has it, or has closed it.
+    // One pass of the dispatcher, then what the sender does with each owed message: the device has it, or has closed it.
     let delivered = async || {
         shared(&s, async |tx| {
+            outgoing::dispatch_due(tx, outgoing::now_utc(), "UTC").await?;
             let owed = push::push_owed(tx).await?;
             let mut out = Vec::new();
             for o in &owed {
@@ -3123,14 +3136,19 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
         ["Same".to_owned(), "Other".to_owned()],
         [],
     );
-    let mut wood = new_todo(Some(goal), None, all[0], &woods);
+    // All are due today, so each is sent alone.
+    let due = |new| NewTodo {
+        due: Some(today(chrono_tz::UTC)),
+        ..new
+    };
+    let mut wood = due(new_todo(Some(goal), None, all[0], &woods));
     (wood.why, wood.recommend) = ("The cut waits on it.", "Oak");
     let wood = insert_todo(&s, wood).await;
-    let mut leg = new_todo(Some(goal), None, all[1], &legs);
+    let mut leg = due(new_todo(Some(goal), None, all[1], &legs));
     (leg.why, leg.recommend) = ("They cost the most.", "Steel");
     let leg = insert_todo(&s, leg).await;
-    insert_todo(&s, new_todo(Some(goal), None, all[2], &woods)).await;
-    let approval = insert_todo(&s, new_todo(None, None, all[3], &none)).await;
+    insert_todo(&s, due(new_todo(Some(goal), None, all[2], &woods))).await;
+    let approval = insert_todo(&s, due(new_todo(None, None, all[3], &none))).await;
     shared(&s, async |tx| {
         goals::todo_approval(tx, approval, &json!({"target": "git push --force"})).await
     })
@@ -3138,7 +3156,7 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     let linking = NewTodo {
         recommend: "Same",
         once_key: Some("linking"),
-        ..new_todo(None, None, all[4], &same)
+        ..due(new_todo(None, None, all[4], &same))
     };
     let linking = insert_todo(&s, linking).await;
     assert_eq!(waiting().await, all);

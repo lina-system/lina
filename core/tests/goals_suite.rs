@@ -216,6 +216,14 @@ mod helpers {
             opened_by: OpenedBy::Person,
         }
     }
+    /// A question of an agent that is due today, so the dispatcher sends it at once.
+    pub fn urgent(what: &str) -> NewTodo<'_> {
+        NewTodo {
+            due: Some(lina_core::outgoing::now_utc().date_naive()),
+            opened_by: OpenedBy::Agent,
+            ..new_todo(None, None, what)
+        }
+    }
     pub fn facts(os: Os, gpus: Vec<Gpu>, gpu_slots: u32, cpus: u32, memory: u64) -> Facts {
         Facts {
             os,

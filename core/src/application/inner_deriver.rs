@@ -1241,24 +1241,14 @@ mod tests {
     fn no_answer_due_at_waits_past_night_into_usual_read_hours() {
         let asked_evening = Utc.with_ymd_and_hms(2026, 12, 22, 23, 30, 0).unwrap();
         let read_hours = [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21];
-        let due = no_answer_due_at(
-            asked_evening,
-            TimeDelta::minutes(90),
-            Tz::UTC,
-            &read_hours,
-        );
+        let due = no_answer_due_at(asked_evening, TimeDelta::minutes(90), Tz::UTC, &read_hours);
         assert_eq!(
             due,
             Some(Utc.with_ymd_and_hms(2026, 12, 23, 9, 0, 0).unwrap())
         );
 
         let asked_morning = Utc.with_ymd_and_hms(2026, 12, 23, 10, 0, 0).unwrap();
-        let due_day = no_answer_due_at(
-            asked_morning,
-            TimeDelta::minutes(90),
-            Tz::UTC,
-            &read_hours,
-        );
+        let due_day = no_answer_due_at(asked_morning, TimeDelta::minutes(90), Tz::UTC, &read_hours);
         assert_eq!(
             due_day,
             Some(Utc.with_ymd_and_hms(2026, 12, 23, 11, 30, 0).unwrap())

@@ -32,13 +32,13 @@ const SELECT_PENDING_DUE: &str =
     WHERE state = 'pending' AND (deliver_after IS NULL OR deliver_after <= $1)
     ORDER BY created_at, id";
 
-/// Questions an earlier digest named that still wait at the set time `$1`.
+/// Questions an earlier digest named that still wait, unseen, at the set time `$1`.
 const SELECT_STILL_WAITING: &str =
     "SELECT id, agent, kind, purpose, item_kind, item_id, class, state,
         title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
         delivery_kind, delivery_tag
     FROM public.outgoing
-    WHERE state = 'sent' AND class = 'later' AND resolved_at IS NULL AND sent_at < $1
+    WHERE state = 'sent' AND class = 'later' AND resolved_at IS NULL AND seen_at IS NULL AND sent_at < $1
       AND kind IN ('question', 'approval', 'hand_over')
     ORDER BY created_at, id";
 
@@ -56,13 +56,15 @@ const SUPPRESS: &str = "UPDATE public.outgoing
     SET state = 'dropped', updated_at = $1
     WHERE resolved_at IS NULL
       AND (state = 'sent'
-           OR (state IN ('pending', 'held') AND (deliver_after IS NULL OR deliver_after <= $1)))";
+           OR (state IN ('pending', 'held') AND (deliver_after IS NULL OR deliver_after <= $1)))
+    RETURNING class, kind";
 
 /// Ends the digests from before the set time `$1` once its own is out, so a device holds one. The questions that still
-/// wait have moved to the new one.
+/// wait have moved to the new one, and one the person has seen left its digest then and stays open.
 const RETIRE_DIGESTS: &str = "UPDATE public.outgoing
     SET resolved_at = $2, updated_at = $2
-    WHERE state = 'sent' AND delivery_kind = 'later_digest' AND resolved_at IS NULL AND sent_at < $1";
+    WHERE state = 'sent' AND delivery_kind = 'later_digest' AND resolved_at IS NULL AND seen_at IS NULL
+      AND sent_at < $1";
 
 const EVENT_DISPATCHED: &str =
     "INSERT INTO public.events (source, kind, id) VALUES ('outgoing', 'dispatched', $1)";
@@ -71,7 +73,7 @@ const RELEASED_SINCE: &str = "SELECT id, agent, kind, purpose, item_kind, item_i
         title, body, attention, due_at, deliver_after, sent_at, once_key, created_at, updated_at,
         delivery_kind, delivery_tag
     FROM public.outgoing
-    WHERE state = 'sent' AND resolved_at IS NULL
+    WHERE state = 'sent' AND resolved_at IS NULL AND seen_at IS NULL
       AND (
           $1::timestamptz IS NULL
           OR sent_at > $1
@@ -132,7 +134,11 @@ pub(crate) async fn suppress(
     zone: &str,
 ) -> Result<Vec<OutgoingId>, StoreError> {
     let promoted = super::promote_due_today(tx, now, zone, false).await?;
-    tx.execute(SUPPRESS, &[&SystemTime::from(now)]).await?;
+    let taken = tx.query(SUPPRESS, &[&SystemTime::from(now)]).await?;
+    // Nothing is sent, so nothing else tells the clients that a new urgent item raised the icon's number.
+    if !promoted.is_empty() || taken.iter().any(super::counted) {
+        super::event_counted(tx).await?;
+    }
     Ok(promoted)
 }
 
@@ -213,12 +219,16 @@ pub async fn dispatch_due(
                 .map(row_from_pg),
         );
         digest.sort_by_key(|row| (row.created_at, row.id.0));
-        batch.released.extend(release_digest(tx, digest, slot, now).await?);
+        batch
+            .released
+            .extend(release_digest(tx, digest, slot, now).await?);
     }
 
     if !batch.released.is_empty() {
         let batch_id = Uuid::new_v4().to_string();
         tx.execute(EVENT_DISPATCHED, &[&batch_id]).await?;
+    } else if !batch.promoted.is_empty() {
+        super::event_counted(tx).await?;
     }
     Ok(batch)
 }

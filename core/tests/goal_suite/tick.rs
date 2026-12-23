@@ -2631,13 +2631,9 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
     )
     .await;
 
-    // Enable DND to confirm reports go through the same outgoing record and respect DND.
+    // Turn notifications off to confirm reports go through the same outgoing record and respect the switch.
     shared(&s, async |tx| {
-        let dnd = lina_core::outgoing::DndState {
-            enabled: true,
-            ..Default::default()
-        };
-        lina_core::outgoing::write_dnd(tx, &dnd, &json!({"by": "test"}), now, "UTC")
+        lina_core::outgoing::write_notifications_enabled(tx, false, &json!({"by": "test"}), now)
             .await
             .unwrap();
         Ok(())
@@ -2705,27 +2701,15 @@ async fn a_builtin_check_reports_count_state_and_deadline_once_without_a_model_t
         lina_core::outgoing::dispatch_due(tx, due, "UTC").await
     })
     .await;
-    assert!(dispatch.dnd_active);
-    let released_reports = dispatch
-        .released
-        .iter()
-        .filter(|r| match r {
-            lina_core::outgoing::Released::Single { row, .. } => row
-                .once_key
-                .as_deref()
-                .is_some_and(|k| k.starts_with("routine-report:")),
-            _ => false,
-        })
-        .count();
-    assert_eq!(released_reports, 0);
-    let report_held = query(
+    assert!(dispatch.released.is_empty(), "{dispatch:?}");
+    let silenced = query(
         &restarted,
-        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'held'",
+        "SELECT count(*) FROM public.outgoing WHERE once_key LIKE 'routine-report:%' AND state = 'dropped'",
         &[],
     )
     .await[0]
         .get::<_, i64>(0);
-    assert_eq!(report_held, 4);
+    assert_eq!(silenced, 4);
 
     let core_msgs: i64 = sq1(
         &restarted,
@@ -3772,7 +3756,6 @@ async fn disabled_notifications_and_two_unanswered_contacts_still_record_one_rep
     })
     .await;
     assert!(batch.released.is_empty(), "{batch:?}");
-    assert!(batch.held.is_empty(), "{batch:?}");
 
     let msgs: Vec<String> = scol1(
         &s,

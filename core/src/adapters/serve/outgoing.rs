@@ -83,7 +83,7 @@ async fn seen(State(app): AppState, body: Bytes) -> JsonRes {
         ));
     }
     let dropped = app
-        .shared(async |tx| outgoing::drop_for_item(tx, &req.item_kind, &req.item_id).await)
+        .shared(async |tx| outgoing::seen_for_items(tx, &req.item_kind, &[&req.item_id]).await)
         .await?;
     if dropped > 0 {
         app.services.store.notify();

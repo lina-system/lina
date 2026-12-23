@@ -321,7 +321,7 @@ pub async fn notice_read(tx: &Transaction<'_>, notice: NoticeId) -> Result<Notic
     if !lock_exec_event(tx, READ, &[&notice.0], notice.0).await? {
         return known(tx, notice).await;
     }
-    outgoing::drop_for_item(tx, "notice", &notice.0.to_string()).await?;
+    outgoing::seen_for_items(tx, "notice", &[&notice.0.to_string()]).await?;
     Ok(NoticeRead::Marked)
 }
 
@@ -347,7 +347,7 @@ pub async fn notices_read_through(
     }
     event(tx, notice.0).await?;
     let ids: Vec<&str> = read.iter().map(|row| row.get(0)).collect();
-    outgoing::drop_for_items(tx, "notice", &ids).await?;
+    outgoing::seen_for_items(tx, "notice", &ids).await?;
     Ok(NoticeRead::Marked)
 }
 

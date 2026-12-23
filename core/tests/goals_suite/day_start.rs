@@ -335,13 +335,13 @@ async fn outgoing_promotion_and_midday_change_respect_day_start_hour() {
     assert_eq!(prev_class, "now");
 
     let before_06 = shared(&s, async |tx| {
-        outgoing::promote_due_today(tx, at_0559, "UTC").await
+        outgoing::promote_due_today(tx, at_0559, "UTC", true).await
     })
     .await;
     assert!(before_06.is_empty());
 
     let at_06 = shared(&s, async |tx| {
-        outgoing::promote_due_today(tx, at_0600, "UTC").await
+        outgoing::promote_due_today(tx, at_0600, "UTC", true).await
     })
     .await;
     assert_eq!(at_06, vec![id]);

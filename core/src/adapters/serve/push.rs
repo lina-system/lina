@@ -232,9 +232,7 @@ pub(super) async fn dispatcher(app: Arc<App>) {
             if let Some(batch) = read(
                 app.services
                     .store
-                    .shared(async |tx| {
-                        outgoing::dispatch_due(tx, outgoing::now_utc(), &zone).await
-                    })
+                    .shared(async |tx| outgoing::dispatch_due(tx, outgoing::now_utc(), &zone).await)
                     .await,
             ) && (!batch.released.is_empty() || !batch.promoted.is_empty())
             {
