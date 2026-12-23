@@ -742,7 +742,12 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
         );
         approved = vs(&cards[0], "id").to_owned();
         let path = format!("/goals/items/{approved}/answer");
-        assert_eq!(answer_one(&core, json!({"option":"approve"})).await.0, 403);
+        assert_eq!(
+            post_json(&core, &path, &json!({"option":"approve"}))
+                .await
+                .0,
+            403
+        );
         let answer = || owner(&path).json(&json!({"option":choice})).send();
         if collision {
             let mut edited = existing.clone();
