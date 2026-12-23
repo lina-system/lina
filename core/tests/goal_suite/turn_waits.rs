@@ -194,6 +194,12 @@ impl Scene {
         scol1(&self.s, "alpha", sql, &[]).await
     }
 
+    /// What the record of the plan says of its end and of whether it acted.
+    async fn plan_record(&self) -> Vec<String> {
+        let sql = "SELECT state || ', ' || dispatch FROM talk.tool_calls WHERE call_id = 'plan'";
+        scol1(&self.s, "alpha", sql, &[]).await
+    }
+
     async fn steps(&self) -> i64 {
         let sql = "SELECT count(*) FROM goals.tasks WHERE goal_id = $1";
         q1(&self.s, sql, &[&self.goal.0]).await
@@ -272,6 +278,8 @@ async fn a_stop_ends_a_turn_whose_message_waits_for_the_turns_own_plan() {
     assert_steered(&message);
     assert_eq!((t.kept().await, t.steps().await), (1, 0));
     assert_eq!(asked(&t.m, "goal").len(), 1);
+    // A call that began its work may have acted, so its record says neither that it ran nor that it did not.
+    assert_eq!(t.plan_record().await, ["unknown, unknown"]);
 
     // No later turn takes it again.
     talk_item(&t.core, t.goal.0, "What now?").await;
