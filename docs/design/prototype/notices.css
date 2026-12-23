@@ -106,6 +106,9 @@
   word-break: keep-all;
   overflow-wrap: anywhere;
 }
+.notices .notice-lines strong {
+  font-weight: var(--w-strong);
+}
 .notices .notice-lines small {
   overflow: hidden;
   font-size: var(--t-sub);
