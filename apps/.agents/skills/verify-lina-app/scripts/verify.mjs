@@ -1839,7 +1839,7 @@ const drivers = {
       const lines = box().getByTestId("source-line"), panel = page.getByTestId("side-panel");
       await lines.first().waitFor();
       check((await lines.count()) === 2, "source lines: " + (await lines.count()));
-      const line = await text(lines.first());
+      const line = await lines.first().textContent();
       check(line === "Release checklist for small teams · 2026.12.12", "the line reads " + line);
       await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `source-line-${page.viewportSize().width}.png`) });
       await lines.first().click();
