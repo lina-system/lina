@@ -8,8 +8,7 @@ use crate::application::relationship_line;
 use crate::model::Magpie;
 use crate::services::Services;
 use crate::store::{self, AgentId, Store, StoreError};
-use crate::world::context::system_clock;
-use crate::world::{agent, bonds};
+use crate::world::agent;
 
 /// How often one input is asked in one process when each answer is refused.
 const ASKS: u32 = 3;
@@ -57,14 +56,6 @@ pub async fn pass(
 ) -> Result<(), StoreError> {
     let agents = store.shared(async |tx| agent::with_model(tx).await).await?;
     for agent in &agents {
-        let dropped = store
-            .scoped(agent, async |tx| {
-                bonds::drop_ended_phrases(tx, system_clock()()).await
-            })
-            .await;
-        if let Err(error) = dropped {
-            store::report(&error);
-        }
         let made = [
             (
                 "display rule",

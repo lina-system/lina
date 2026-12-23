@@ -1,35 +1,6 @@
--- Two rules for a held mood (lina#179). A weaker cross mood no longer replaces a stronger one that is still held. And a
--- mood that another one replaced, or that easing ended, keeps its two phrases until it would have ended by itself, so
--- that a correction which brings it back also brings back what it was about. In world.bond_recompute, the ELSIF on
--- v_start_rank < v_strength, v_prev_ends_at and the statements on world.bond_displaced_phrases are new; the rest is the
--- function of 0358.
--- Rollback: run the CREATE FUNCTION world.bond_recompute statement of 0358 as CREATE OR REPLACE, then
---     DROP FUNCTION world.bond_drop_ended_phrases(timestamptz); DROP TABLE world.bond_displaced_phrases;
-
-CREATE TABLE world.bond_displaced_phrases (
-    entry_id uuid PRIMARY KEY REFERENCES world.bond_events (entry_id) ON DELETE CASCADE,
-    agent_id text NOT NULL CHECK (btrim(agent_id) <> ''),
-    person_id text NOT NULL CHECK (btrim(person_id) <> ''),
-    about text CHECK (world.bond_valid_phrase(about)),
-    expected text CHECK (world.bond_valid_phrase(expected)),
-    ends_at timestamptz NOT NULL,
-    CHECK (about IS NOT NULL OR expected IS NOT NULL)
-);
-CREATE INDEX bond_displaced_phrases_pair ON world.bond_displaced_phrases (agent_id, person_id);
--- Only the functions below read or write it: no request may carry the phrases of a mood that is not held.
-REVOKE ALL ON world.bond_displaced_phrases FROM PUBLIC, lina_app;
-ALTER POLICY lina_agent_rows ON world.bond_displaced_phrases TO lina_app
-    USING (agent_id = public.lina_current_agent())
-    WITH CHECK (agent_id = public.lina_current_agent());
-
--- Deletes the calling agent's phrases set aside for moods that would have ended by p_now.
-CREATE FUNCTION world.bond_drop_ended_phrases(p_now timestamptz) RETURNS void
-    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    DELETE FROM world.bond_displaced_phrases
-    WHERE agent_id = public.lina_current_agent() AND ends_at <= p_now
-$$;
-REVOKE ALL ON FUNCTION world.bond_drop_ended_phrases(timestamptz) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION world.bond_drop_ended_phrases(timestamptz) TO lina_app;
+-- A weaker cross mood no longer replaces a stronger one that is still held (lina#179). In world.bond_recompute, only the
+-- ELSIF on v_start_rank < v_strength is new; the rest is the function of 0358.
+-- Rollback: run the CREATE FUNCTION world.bond_recompute statement of 0358 as CREATE OR REPLACE.
 
 CREATE OR REPLACE FUNCTION world.bond_recompute(
     p_agent_id text,
@@ -77,7 +48,6 @@ DECLARE
     v_up_distinct_days integer;
     v_down_distinct_days integer;
     v_now timestamptz := coalesce(p_now, now());
-    v_prev_ends_at timestamptz;
 BEGIN
     SELECT mood_pace INTO v_pace
     FROM world.agents
@@ -204,11 +174,6 @@ BEGIN
             END IF;
         END IF;
 
-        -- When the mood held until now would end with no easing.
-        IF v_mood_entry = v_ev.entry_id AND v_mood_entry = v_prev.mood_entry_id THEN
-            v_prev_ends_at := v_ev.occurred_at + v_step_interval * v_strength;
-        END IF;
-
         -- Record last occurrence of every kind for habituation tracking (including non-mood kinds).
         v_last_kind_at := jsonb_set(v_last_kind_at, ARRAY[v_ev.kind], to_jsonb(v_ev.occurred_at));
 
@@ -272,8 +237,8 @@ BEGIN
         END IF;
     END IF;
 
-    -- The held mood has at most two short phrases. A mood that another one replaced or that easing ended keeps its own
-    -- aside until it would have ended by itself; a withdrawn mood, or one past that time, keeps none.
+    -- Keep at most two short phrases only for the winning active mood entry; withdrawn/ended moods
+    -- leave zero phrases behind.
     IF v_mood IS NOT NULL AND v_mood_entry IS NOT NULL THEN
         IF p_preserve_entry_id IS NOT NULL AND v_mood_entry = p_preserve_entry_id THEN
             v_about := NULLIF(btrim(p_preserve_about), '');
@@ -281,31 +246,8 @@ BEGIN
         ELSIF v_has_prev AND v_prev.mood_entry_id = v_mood_entry THEN
             v_about := v_prev.mood_about;
             v_expected := v_prev.mood_expected;
-        ELSE
-            DELETE FROM world.bond_displaced_phrases AS d
-            WHERE d.entry_id = v_mood_entry
-            RETURNING d.about, d.expected INTO v_about, v_expected;
         END IF;
     END IF;
-
-    IF v_has_prev AND v_prev.mood_entry_id IS DISTINCT FROM v_mood_entry
-       AND (v_prev.mood_about IS NOT NULL OR v_prev.mood_expected IS NOT NULL)
-    THEN
-        -- The replay never sets the time when an event before it now keeps this mood from starting.
-        v_prev_ends_at := coalesce(v_prev_ends_at, v_prev.mood_decayed_at
-            + v_step_interval * world.bond_strength_rank(v_prev.mood_strength));
-        INSERT INTO world.bond_displaced_phrases (entry_id, agent_id, person_id, about, expected, ends_at)
-        SELECT e.entry_id, p_agent_id, p_person_id, v_prev.mood_about, v_prev.mood_expected, v_prev_ends_at
-        FROM world.bond_events AS e
-        WHERE e.entry_id = v_prev.mood_entry_id AND e.state = 'active';
-    END IF;
-
-    DELETE FROM world.bond_displaced_phrases AS d
-    USING world.bond_events AS e
-    WHERE e.entry_id = d.entry_id
-      AND d.agent_id = p_agent_id
-      AND d.person_id = p_person_id
-      AND (e.state = 'withdrawn' OR d.ends_at <= v_now);
 
     IF v_has_prev THEN
         UPDATE world.bonds

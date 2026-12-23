@@ -1673,11 +1673,10 @@ async fn the_world_bonds_migration_keeps_existing_world_rows_and_protects_new_ta
         FROM pg_class AS c
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE n.nspname || '.' || c.relname IN (
-            'world.bond_displaced_phrases', 'world.bond_events', 'world.bond_kinds', 'world.bonds'
+            'world.bond_events', 'world.bond_kinds', 'world.bonds'
         )
         ORDER BY 1" => |r| (r.get(0), r.get(1)) };
     eq! { rls_tables, [
-        ("world.bond_displaced_phrases".to_owned(), true),
         ("world.bond_events".to_owned(), true),
         ("world.bond_kinds".to_owned(), true),
         ("world.bonds".to_owned(), true),
