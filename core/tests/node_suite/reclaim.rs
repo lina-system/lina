@@ -1801,7 +1801,7 @@ fn a_restarted_node_ends_a_leftover_process_it_may_not_inspect_and_no_other_inst
             ..identity.clone()
         };
         let now = unix_now();
-        let owner = Owner::new(Uuid::new_v4(), None, now + 3600)
+        let owner = Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), now + 3600)
             .unwrap()
             .with_node(node_id_for_folder(&node_dir))
             .with_claim_generation(1);
