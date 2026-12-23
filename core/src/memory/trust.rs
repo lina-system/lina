@@ -22,18 +22,18 @@ pub(crate) async fn readable(tx: &Transaction<'_>, line: i64) -> Result<bool, St
 
 /// Joins to a contested line `l` the `rival` it is shown against: the line it points to, or else another line of its
 /// page with the same subject and date. Only a line the reading agent may read is a rival, as in `ask`. The row's own
-/// `contested_with` can name another agent's private line, so no reader may show it. Both lookups use an index: this
-/// runs for every line of a page.
+/// `contested_with` can name another agent's private line, so no reader may show it. The `CASE` keeps both lookups from
+/// running for a line that is not contested: the second reads every line of the page with the same date. A `WHERE`
+/// would only drop their result.
 pub(crate) const RIVAL: &str = "LEFT JOIN LATERAL (
-        SELECT coalesce(
+        SELECT CASE WHEN l.state = 'contested' THEN coalesce(
             (SELECT o.line_id FROM memory.lines AS o
              WHERE o.line_id = l.contested_with AND memory.line_readable(o.line_id)),
             (SELECT o.line_id FROM memory.lines AS o
              WHERE o.page_slug = l.page_slug AND o.subject_key IS NOT NULL
                  AND memory.fold(o.subject_key) = memory.fold(l.subject_key) AND o.at = l.at
                  AND o.state = 'contested' AND o.line_id <> l.line_id AND memory.line_readable(o.line_id)
-             ORDER BY o.line_id LIMIT 1)) AS line_id
-        WHERE l.state = 'contested'
+             ORDER BY o.line_id LIMIT 1)) END AS line_id
     ) AS rival ON true";
 
 /// The state of `l` beside its [`RIVAL`]: with none to show, the line reads as `current`.
