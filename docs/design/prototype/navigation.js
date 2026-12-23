@@ -94,7 +94,8 @@ function draw(route, state = {}) {
     main.onscroll = shrink
     shrink()
   }
-  if (target != null) {
+  // Going up to a chat already in history redraws the page being left first; the target waits for the chat.
+  if (target != null && page === 'talk') {
     const el = $('#task' + target)
     el?.scrollIntoView({ block: 'center' })
     el?.classList.add('highlight')

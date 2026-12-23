@@ -166,6 +166,16 @@ test("each ordinary chat and goal reopens at its own reading place with its own 
   await expect(task).toHaveClass(/highlight/);
   await expect(task).toBeInViewport({ ratio: 1 });
   await expect(chat.field).toHaveValue(chat.draft);
+  // It also wins from a page above the chat, where the link goes back in history instead of opening a new visit.
+  await main.evaluate((el) => (el.scrollTop = el.scrollHeight));
+  await expect(task).not.toBeInViewport();
+  await page.locator("#app .fileCard").first().dispatchEvent("click");
+  await settled("#desk/0");
+  await page.locator('#app [data-do="jump:0"]').click();
+  await settled(chat.hash);
+  await expect(task).toHaveClass(/highlight/);
+  await expect(task).toBeInViewport({ ratio: 1 });
+  await expect(chat.field).toHaveValue(chat.draft);
   // Sending goes to the newest message.
   await button(page, chat.send).click();
   await expect(main.locator(".mine").last()).toHaveText(chat.draft);
