@@ -546,6 +546,7 @@ components:
         accepts_wait: {type: boolean, default: false, description: Request a queue epoch when offering capacity.}
         accepts_device_sign_in: {type: boolean, default: false}
         accepts_sign_in: {type: boolean, default: false}
+        accepts_core_repository: {type: boolean, default: false, description: 'The node can use a repository the core serves. Without it a Preparation never has repo_from_core.'}
         facts: {$ref: '#/components/schemas/Facts'}
         room: {type: integer, minimum: 0, description: Legacy offer for new work. Ignored when live is present.}
         live: {$ref: '#/components/schemas/Live'}

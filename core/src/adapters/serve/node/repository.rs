@@ -70,8 +70,7 @@ impl Holder {
                 if !may {
                     return Ok(None);
                 }
-                let served =
-                    goals::runtime::served(tx, forge, Some(&code.repo), crate::VERSION).await?;
+                let served = goals::runtime::served(tx, forge, Some(&code.repo)).await?;
                 Ok(Some((served, code.branch)))
             })
             .await?;

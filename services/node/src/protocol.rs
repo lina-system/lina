@@ -493,6 +493,7 @@ impl Core {
             "accepts_wait": room > 0,
             "tools": tools, "failing": failing, "claims": claims, "exited": exited,
             "accepts_sign_in": true, "accepts_device_sign_in":true,
+            "accepts_core_repository": true,
         });
         if !reclaims.is_empty() {
             body["reclaims"] = json!(reclaims);

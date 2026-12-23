@@ -242,8 +242,17 @@ struct Taken {
 
 impl Taken {
     async fn of(area: &Area, token: &str) -> Self {
+        Self::by(area, token, lina_core::VERSION, true).await
+    }
+
+    /// By a node of the build `build`, which knows the repositories the core serves or was made before them.
+    async fn by(area: &Area, token: &str, build: &str, knows: bool) -> Self {
         let node = area.h.scripted(token);
-        let poll = json!({"build": lina_core::VERSION, "room": 1, "tools": ["claude"], "claims": [], "facts": facts()});
+        let mut poll =
+            json!({"build": build, "room": 1, "tools": ["claude"], "claims": [], "facts": facts()});
+        if knows {
+            poll["accepts_core_repository"] = json!(true);
+        }
         let prepare = Self::post(&node, &poll).await["prepare"].take();
         let field = |name: &str| prepare[name].as_str().unwrap().to_owned();
         let hold = Hold {
@@ -267,8 +276,12 @@ impl Taken {
     }
 
     async fn start(&self) -> Value {
+        self.start_on(lina_core::VERSION).await
+    }
+
+    async fn start_on(&self, build: &str) -> Value {
         let p = &self.prepare;
-        let observed = json!({"engine": null, "protocol": null, "node": lina_core::VERSION,
+        let observed = json!({"engine": null, "protocol": null, "node": build,
             "setup": p["setup"], "kit": p["kit"], "checkout": "a".repeat(40)});
         let start = json!({"start": {"run": p["run"], "claim": p["claim"], "observed": observed}});
         let run = Self::post(&self.node, &start).await["run"].take();
@@ -479,6 +492,65 @@ async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_
     assert_eq!(hold.statuses().await, STALE, "an ended run");
 }
 
+/// A run that waits at a usage limit resumes on the build it started on, also after the core was upgraded.
+#[tokio::test]
+async fn a_waiting_run_keeps_the_way_to_its_repository_when_the_core_is_upgraded() {
+    const BEFORE: &str = "the-build-before";
+    let area = Area::new("area_upgrade").await;
+    let h = &area.h;
+    let (_, token) = h.join("box").await;
+    let address = format!("file://{}", area.bare().display());
+    for (n, (repo, knows)) in [
+        (AREA, true),
+        (address.as_str(), true),
+        (AREA, false),
+        (address.as_str(), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (task, run) = area.queue(repo, SCRIPT).await;
+        let first = Taken::by(&area, &token, lina_core::VERSION, knows).await;
+        first.start().await;
+        let claim = goals::Claim(first.hold.claim.parse().unwrap());
+        let waits = h
+            .shared(async |tx| {
+                let until = std::time::SystemTime::now();
+                goals::run_waits(tx, run, claim, until, goals::Wait::Limit).await
+            })
+            .await;
+        assert!(waits);
+        // As if the release before the core's had started it.
+        let sql = "UPDATE goals.runs SET not_before = now(), limit_until = NULL,
+            started_runtime = started_runtime || jsonb_build_object('node', $2::text) WHERE run_id = $1";
+        h.shared(async |tx| Ok(tx.execute(sql, &[&run.0, &BEFORE]).await?))
+            .await;
+
+        let resumed = Taken::by(&area, &token, BEFORE, knows).await;
+        let p = &resumed.prepare;
+        assert_eq!(p["run"], json!(run.0));
+        assert_eq!(p["repo_from_core"], knows, "{repo}");
+        assert_eq!(p["repo"], if knows { AREA } else { repo });
+        resumed.start_on(BEFORE).await;
+        if knows {
+            let hold = &resumed.hold;
+            let dir = h.dir(&format!("client-{n}"));
+            fs::create_dir_all(&dir).unwrap();
+            let (cloned, said) = hold.git(&dir, &["clone", "-q", &hold.url, "clone"]);
+            assert!(cloned, "{said}");
+            let clone = dir.join("clone");
+            git(&clone, &["commit", "-q", "--allow-empty", "-m", "Resumed"]);
+            let branch = format!("lina/{}", task.0);
+            let own = format!("HEAD:refs/heads/{branch}");
+            let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+            assert!(pushed, "{said}");
+            let head = git(&clone, &["rev-parse", "HEAD"]);
+            assert_eq!(tip(&area.bare(), &branch), Some(head));
+        }
+        h.shared(async |tx| goals::run_cancel(tx, run).await).await;
+    }
+}
+
 /// A node reports the builds it keeps warm under the area's name, the only one it knows the repository by.
 #[tokio::test]
 async fn a_build_kept_warm_for_an_area_draws_the_task_that_names_the_area_s_address() {
@@ -487,6 +559,9 @@ async fn a_build_kept_warm_for_an_area_draws_the_task_that_names_the_area_s_addr
     let cold = area.h.scripted(&area.h.join("cold").await.1);
     let mut small = live::capacity(8192);
     let mut large = live::capacity(32000);
+    for poll in [&mut small, &mut large] {
+        poll["accepts_core_repository"] = json!(true);
+    }
     small["live"]["warm"] = json!([{"repo": AREA, "base": "main", "commit": "a".repeat(40)}]);
     large["live"]["warm"] = json!([{"repo": AREA, "base": "other", "commit": "b".repeat(40)}]);
     assert!(Taken::post(&warm, &small).await["prepare"].is_null());

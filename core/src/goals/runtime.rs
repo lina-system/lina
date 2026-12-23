@@ -63,20 +63,16 @@ pub fn setup(
     )
 }
 
-/// The task's repository when the core serves it to the claiming node (lina#2084). A run started on another build
-/// resumes only on a node of that build, which may not know such a repository, and keeps the address it started with.
+/// The task's repository when the core serves it to nodes (lina#2084). Only a node that says it knows such a repository
+/// is offered it. A run resumes on the build it started on, so it is offered the same after an upgrade of the core.
 pub(crate) async fn served(
     tx: &Transaction<'_>,
     forge: Option<&Git>,
     repo: Option<&str>,
-    build: &str,
 ) -> Result<Option<Served>, StoreError> {
     let (Some(forge), Some(repo)) = (forge, repo) else {
         return Ok(None);
     };
-    if build != crate::VERSION {
-        return Ok(None);
-    }
     Ok(forge.served(repo, &super::area_repos(tx).await?))
 }
 
@@ -150,8 +146,7 @@ pub(crate) async fn reserve(
         kit,
     );
     let write = write_grant::granted_target(tx, claim.task.0, claim.run.0, machine, None).await?;
-    let offer =
-        json!({"node":node,"setup":setup,"kit":kit,"write":write,"tracks_exit":tracks_exit});
+    let offer = json!({"node":node,"setup":setup,"kit":kit,"write":write,"tracks_exit":tracks_exit,"repo_from_core":claim.repo_from_core});
     let row = tx
         .query_one(
             "UPDATE goals.runs SET runtime_offer=$3
@@ -323,7 +318,10 @@ pub(crate) async fn accept(
     let branch = row
         .get::<_, Option<&str>>(6)
         .map(|_| super::branch::name(row.get(2), row.get(11)));
-    let served = served(tx, forge, row.get(6), &start.observed.node).await?;
+    let served = match offer["repo_from_core"] == true {
+        true => served(tx, forge, row.get(6)).await?,
+        false => None,
+    };
     let current = setup(
         row.get(4),
         served.as_ref().map(|s| s.area.as_str()).or(row.get(6)),

@@ -118,6 +118,9 @@ struct Poll {
     accepts_sign_in: bool,
     #[serde(default)]
     accepts_device_sign_in: bool,
+    /// The node can clone from and push to a repository the core serves (lina#2084).
+    #[serde(default)]
+    accepts_core_repository: bool,
     room: Option<u32>,
     #[serde(default, deserialize_with = "present_live")]
     live: Option<live::Live>,
@@ -1742,8 +1745,9 @@ async fn poll(
                 None
             } else if let Some(mut c) = claimed {
                 let forge = app.services.forge.as_deref();
-                if let Some(served) =
-                    goals::runtime::served(tx, forge, c.repo.as_deref(), build).await?
+                if poll.accepts_core_repository
+                    && let Some(served) =
+                        goals::runtime::served(tx, forge, c.repo.as_deref()).await?
                 {
                     c.serve(served);
                 }
