@@ -57,6 +57,7 @@ const ALLOWED_APP_TOOLS: &[&str] = &[
     "mcp_connection",
     "notebook",
     "open",
+    "record",
     "remember",
     "report",
     "request_parts",

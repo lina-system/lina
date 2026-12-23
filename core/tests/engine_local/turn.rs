@@ -28,6 +28,8 @@ mod learned_findings;
 mod node_undo;
 #[path = "notebook.rs"]
 mod notebook;
+#[path = "records.rs"]
+mod records;
 #[path = "turn/source_dates.rs"]
 mod source_dates;
 #[path = "turn/unkept.rs"]
@@ -421,6 +423,7 @@ fn arguments(tool: &str) -> Value {
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
         "open" => json!({"ref": "no-such-ref"}),
+        "record" => json!({"action": "types"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "request_parts" => json!({"action": "list"}),
         "rule" => json!({"action": "list"}),

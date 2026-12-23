@@ -226,6 +226,78 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/memory/record-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The version in force of every declared record type, by name. Served to the owner only, like every record read. */
+        get: operations["listRecordTypes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/records": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description The current entries of a type over an inclusive range of days, oldest first, with the totals of each day computed from them. */
+        get: operations["listRecords"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/records/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description One entry with every revision, newest first. */
+        get: operations["getRecord"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/memory/records/{id}/photo": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /** @description The photo of the entry, read from the message it was sent in. A photo over 8 MiB is answered with the address of its object in the large-file store. A type that is not a common picture type is served as application/octet-stream. */
+        get: operations["getRecordPhoto"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/notices": {
         parameters: {
             query?: never;
@@ -611,6 +683,91 @@ export interface components {
             /** @enum {string} */
             state: "held" | "saved" | "cancelled";
             text?: string;
+        };
+        RecordDetail: {
+            entry: components["schemas"]["RecordEntry"];
+            revisions: components["schemas"]["RecordEntry"][];
+        };
+        RecordEntry: {
+            /** Format: date */
+            day: string;
+            fields: components["schemas"]["RecordValue"][];
+            /** @enum {string} */
+            grade: "owner" | "agent" | "external";
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            observed_at: string;
+            record_type: string;
+            /** Format: date-time */
+            recorded_at: string;
+            /** Format: date-time */
+            replaced_at: string | null;
+            revision: number;
+            sources: components["schemas"]["RecordSource"][];
+            /** @description The fields whose value is unknown. */
+            unknown: string[];
+            /** @description The version of the type its values follow. */
+            version: number;
+        };
+        RecordField: {
+            name: string;
+            required: boolean;
+            /** @description Whether the entries of a day add up to a day total. */
+            total: boolean;
+            /** @enum {string} */
+            type: "text" | "number" | "boolean" | "date";
+            unit: string | null;
+        };
+        RecordList: {
+            entries: components["schemas"]["RecordEntry"][];
+            totals: components["schemas"]["RecordTotal"][];
+        };
+        RecordPhotoAddress: {
+            expires_at: number;
+            sha256: string;
+            size: number;
+            /** @description GET the bytes here: an address of the external store, or a path on this core. */
+            url: string;
+        };
+        RecordSource: {
+            /** @description The agent it was sent to. */
+            agent: string;
+            /** @description The message the entry comes from, as msg:<id>. */
+            message: string;
+            photo: boolean;
+            /** @description The content hash of a photo kept in the large-file store. */
+            sha256: string | null;
+        };
+        RecordTotal: {
+            /** Format: date */
+            day: string;
+            /** @description How many entries the value adds up. */
+            entries: number;
+            field: string;
+            /** @description A total covers one unit; another unit has a total of its own. */
+            unit: string | null;
+            /** @description The entries whose value is unknown, which the value leaves out. */
+            unknown: string[];
+            /** @description Null when no entry of the day has a known value. */
+            value: number | null;
+        };
+        RecordTypes: {
+            types: components["schemas"]["RecordTypeVersion"][];
+        };
+        RecordTypeVersion: {
+            /** Format: date-time */
+            declared_at: string;
+            fields: components["schemas"]["RecordField"][];
+            record_type: string;
+            title: string;
+            version: number;
+        };
+        RecordValue: {
+            name: string;
+            unit: string | null;
+            /** @description As the field declares it. Null is an unknown value, never zero. */
+            value: (string | number | boolean) | null;
         };
         ReportCardEvent: {
             data: components["schemas"]["GatewayFrame"] & {
@@ -1316,6 +1473,151 @@ export interface operations {
             422: components["responses"]["ErrorResponse"];
             502: components["responses"]["ErrorResponse"];
             503: components["responses"]["ErrorResponse"];
+        };
+    };
+    listRecordTypes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordTypes"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    listRecords: {
+        parameters: {
+            query: {
+                from: string;
+                record_type: string;
+                /** @description The last day, at most a year after from. */
+                to: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordList"];
+                };
+            };
+            /** @description Code invalid_days. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_record_type. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRecord: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordDetail"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_record. An entry whose message was forgotten is gone. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    getRecordPhoto: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "private, no-cache";
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/vnd.lina.large-file+json": components["schemas"]["RecordPhotoAddress"];
+                    "image/avif": string;
+                    "image/gif": string;
+                    "image/jpeg": string;
+                    "image/png": string;
+                    "image/webp": string;
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            /** @description Code unknown_record_photo. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                };
+            };
+            500: components["responses"]["ErrorResponse"];
         };
     };
     listNotices: {

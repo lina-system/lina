@@ -48,6 +48,8 @@ mod private_kits;
 mod queued_edit;
 #[path = "store_rules/reads.rs"]
 mod reads;
+#[path = "store_rules/records.rs"]
+mod records;
 #[path = "store_rules/repeated.rs"]
 mod repeated;
 #[path = "store_rules/reports.rs"]

@@ -11,6 +11,7 @@ use std::{
 
 use lina_core::{
     goals::{self, EndedBy, NewRun, NewTask, StartedBy, TaskKind},
+    memory::records::{self, Contract, Observation, RecordType},
     nodes, permissions,
     scheduler::{RoutineChange, cron},
     store::{AgentId, Store},
@@ -196,6 +197,42 @@ async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
         .unwrap();
 }
 
+/// A record with a photo, written from an owner message that holds one.
+async fn walk_record(store: &Store, conversation: Uuid) -> Uuid {
+    let contract = Contract::parse(json!({"title": "Walk", "fields": [
+        {"name": "distance", "type": "number", "required": true, "unit": "km", "total": true},
+        {"name": "route", "type": "text", "required": true},
+    ]}))
+    .unwrap();
+    let url = "data:image/png;base64,aGVsbG8=";
+    let native = json!({
+        "input": {"client": "web", "parts": [{"type": "image"}]},
+        "parts": [{"type": "image_url", "image_url": {"url": url}}],
+    });
+    let q = "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
+        VALUES ('msg_walk_000001', 'agent', 'alpha', $1, $1, 'user', 'owner', 'agent', '[image]', 'x', now(), $2) RETURNING message_id";
+    store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let row = tx
+                .query_one(q, &[&conversation.to_string(), &native])
+                .await?;
+            records::declare(tx, &RecordType::parse("walk").unwrap(), &contract).await?;
+            let of = records::type_named(tx, "walk").await?.unwrap();
+            let given = json!({"distance": 3});
+            let observation = Observation {
+                of: &of,
+                fields: of.contract.accept(given.as_object().unwrap()).unwrap(),
+                day: "2026-12-05".parse().unwrap(),
+                message_id: row.get(0),
+                message_uid: "msg_walk_000001",
+                photo: Some(0),
+            };
+            Ok(records::add(tx, &observation).await?.id)
+        })
+        .await
+        .unwrap()
+}
+
 async fn notebook_entries(store: &Store) -> (Uuid, Uuid) {
     let q = "INSERT INTO memory.notebook (agent_id, idea, expected) VALUES ($1, 'Warm the pan first', 'sear: even') RETURNING id";
     let mut ids = Vec::new();
@@ -235,6 +272,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
     let (note, foreign_note) = notebook_entries(&store).await;
+    let walk = walk_record(&store, conv).await;
     let alpha_skill = store
         .scoped(&AgentId::new("alpha"), async |tx| {
             let files = [goals::run_skills::SkillFile {
@@ -656,6 +694,10 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "talk" "GET /agents/{agent}/talk/references" => to("/agents/alpha/talk/references?q=notes"), to("/agents/nobody/talk/references");
         "talk" "GET /agents/{agent}/notebook" => to("/agents/alpha/notebook"), to("/agents/nobody/notebook");
         "talk" "GET /agents/{agent}/notebook/{id}" => to(format!("/agents/alpha/notebook/{note}")), to(format!("/agents/alpha/notebook/{foreign_note}"));
+        "talk" "GET /memory/record-types" => to("/memory/record-types");
+        "talk" "GET /memory/records" => to("/memory/records?record_type=walk&from=2026-12-01&to=2026-12-31"), to("/memory/records?record_type=walk&from=2026-12-31&to=2026-12-01");
+        "talk" "GET /memory/records/{id}" => to(format!("/memory/records/{walk}")), to(format!("/memory/records/{z}"));
+        "talk" "GET /memory/records/{id}/photo" => to(format!("/memory/records/{walk}/photo")), to(format!("/memory/records/{z}/photo"));
         "talk" "POST /talk/files" => with("/talk/files", json!({"sha256": sha, "size": 9_000_000})), with("/talk/files", json!({"sha256": sha, "size": 9}));
         "goals" "POST /goals/search" => with("/goals/search", json!({"query": "milk"})), with("/goals/search", json!({"query": " "}));
         "goals" "POST /goals/skills/transfer" => with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})), with("/goals/skills/transfer", json!({"from_agent": "alpha", "to_agent": "beta", "area": "skill-transfer", "skill_ids": [alpha_skill]})).other_device();

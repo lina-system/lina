@@ -26,6 +26,7 @@ mod preview;
 mod push;
 mod queued_edit;
 mod receipt;
+mod records;
 mod settings;
 pub(crate) mod talk;
 mod views;
@@ -385,6 +386,7 @@ pub async fn serve_with_routine_clock(
         .merge(preview::routes())
         .merge(push::routes())
         .merge(queued_edit::routes())
+        .merge(records::routes())
         .merge(settings::routes())
         .merge(talk::routes())
         .merge(crate::talk::routes::routes())
