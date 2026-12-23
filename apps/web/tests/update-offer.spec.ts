@@ -168,6 +168,34 @@ test("unsaved text outside a conversation holds the reload", async ({ page }) =>
   expect(await running(page)).toBe(`${before}?build=next`);
 });
 
+/** Scrolls the list to its end and tells whether the middle of its last row is the row's own. */
+const lastRowIsFree = (page: Page, rows: string) => page.evaluate((selector) => {
+  const main = document.querySelector(".phone-main"), row = [...document.querySelectorAll(selector)].at(-1);
+  if (!main || !row) return false;
+  main.scrollTop = main.scrollHeight;
+  const box = row.getBoundingClientRect();
+  return row.contains(document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2));
+}, rows);
+
+for (const [list, hash, screen, rows] of [["home", "#/talk", "goal-list", ".goal-agent, .goal-row"], ["the to-dos", "#/todos", "screen-todos", "[data-testid=todo-row], [data-testid=goal-row]"]] as const) {
+  for (const [beside, core] of [["", ""], [" with the version notice shown", "&core=0.0.1-alpha.1.1"]] as const) {
+    test(`on a phone the last row of ${list} scrolls clear of the offer${beside}`, async ({ page }) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const { deploy } = await serveBuilds(page);
+      await page.goto(`${APP}&chats=demo&todos=many${core}${hash}`);
+      await expect(page.getByTestId(screen)).toBeVisible();
+      await expect(page.getByTestId("version-notice")).toHaveCount(core ? 1 : 0);
+      await offerNewBuild(page, deploy);
+      await expect.poll(() => lastRowIsFree(page, rows)).toBe(true);
+      // Large text wraps the offer, and the list ends above the taller one too.
+      const offer = page.getByTestId("update-offer"), height = (await offer.boundingBox())!.height;
+      await page.addStyleTag({ content: ".update-offer { width: min-content; }" });
+      await expect.poll(async () => (await offer.boundingBox())!.height).toBeGreaterThan(height);
+      await expect.poll(() => lastRowIsFree(page, rows)).toBe(true);
+    });
+  }
+}
+
 for (const [what, refuse] of [
   ["database", () => { IDBFactory.prototype.open = () => { throw new DOMException("refused", "SecurityError"); }; }],
   ["session storage", () => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (key, value) { if (this === sessionStorage) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); }; }],
