@@ -1349,6 +1349,54 @@ async fn a_task_keeps_one_issue_number_through_a_race_a_second_branch_a_restart_
 }
 
 #[tokio::test]
+async fn an_issue_names_the_numbered_tasks_it_waits_on_and_the_one_it_replaces() {
+    let c = Ctx::setup("issue_related").await;
+    let first = c.code_task(&c.repo_url("album"), None).await;
+    let related = |after: Vec<i32>, replaces: Option<i32>| NewTask {
+        title: "Change it again".into(),
+        purpose: "Change it again".into(),
+        done_when: ACCEPTED.into(),
+        proof: Vec::new(),
+        outward: Vec::new(),
+        kind: TaskKind::Code {
+            repo: c.repo_url("album"),
+            base: None,
+        },
+        brief: "change".into(),
+        skills: vec![],
+        tool: None,
+        after,
+        needs: TaskNeeds {
+            replaces,
+            ..Default::default()
+        },
+        secrets: vec![],
+    };
+    let added = c
+        .shared(async |tx| {
+            goals::plan_change(
+                tx,
+                c.goal,
+                &[related(vec![1], None), related(vec![2], Some(1))],
+                &[],
+            )
+            .await
+        })
+        .await;
+    let one = c.numbered(first, "album", IssueEdit::default()).await;
+    assert_eq!(one["relationships"], serde_json::json!([]));
+    c.numbered(added[0], "album", IssueEdit::default()).await;
+    let last = c.numbered(added[1], "album", IssueEdit::default()).await;
+    assert_eq!(
+        last["relationships"],
+        serde_json::json!([
+            {"kind": "replaces", "task": first.0, "repo": "album", "number": 1},
+            {"kind": "after", "task": added[0].0, "repo": "album", "number": 2},
+        ])
+    );
+}
+
+#[tokio::test]
 async fn issue_numbers_belong_to_the_repository_and_an_outside_issue_only_links() {
     let mut c = Ctx::setup("issue_numbers").await;
     let (album, site) = (c.goal, c.goal_in("site").await);
@@ -1402,8 +1450,8 @@ async fn issue_numbers_belong_to_the_repository_and_an_outside_issue_only_links(
     assert_eq!(entry["state"], "done");
     assert_eq!(c.numbered(first, "album", IssueEdit::default()).await, one);
     assert_eq!(
-        (&one["state"], &one["milestone"]),
-        (&"open".into(), &"Gate".into())
+        (&one["state"], &one["milestone"], &one["external_ref"]),
+        (&"open".into(), &"Gate".into(), &linked.external_ref.into())
     );
     let finished = c
         .shared(async |tx| goals::goal_done(tx, album, Some("It is written."), &[], &[]).await)
