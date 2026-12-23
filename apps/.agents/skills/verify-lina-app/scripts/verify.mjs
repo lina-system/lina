@@ -1039,8 +1039,8 @@ const drivers = {
       const settings = async () => {
         await panel().click();
         await side().getByRole("button", { name: "에이전트 설정" }).click();
-        await side().getByText("짧은 목록을 좋아해요.").waitFor();
         await side().getByText("요즘 함께 계획을 짜고 있어요.").waitFor();
+        check(await side().getByText("취향").count() === 0, "the settings show the tastes");
       };
       await settings();
       const edits = { 이름: "Elm", "다른 색": "#325680", 역할: "Notes", "기본 모델": "example", "생각 깊이": "low", 시간대: "Asia/Seoul" };
@@ -1081,7 +1081,6 @@ const drivers = {
       await field.fill("");
       await openApp(page, "#/talk/ag-2/settings", QUERY);
       await side().getByText("아직 관계 기록이 없어요.").waitFor();
-      check(await side().getByText("취향").count() === 0, "empty tastes section");
     });
     await step("the agent's page has one way back to chat; a card's item has back and close; back returns; closing clears the stack", async () => {
       await openChat();
