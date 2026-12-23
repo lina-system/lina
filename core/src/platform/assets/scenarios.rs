@@ -623,9 +623,13 @@ mod tests {
 
     /// Why the shipped comparison is refused once `from` reads `to`.
     fn refused(from: &str, to: &str) -> String {
-        let text = shipped(ID).replacen(from, to, 1);
-        assert_ne!(text, shipped(ID), "{from:?} is in the definition");
-        match Catalog::parse(&[(ID, &text)], "") {
+        refused_in(ID, from, to)
+    }
+
+    fn refused_in(id: &str, from: &str, to: &str) -> String {
+        let text = shipped(id).replacen(from, to, 1);
+        assert_ne!(text, shipped(id), "{from:?} is in the definition");
+        match Catalog::parse(&[(id, &text)], "") {
             Ok(_) => panic!("{to:?} was accepted"),
             Err(error) => error.to_string(),
         }
@@ -787,6 +791,19 @@ mod tests {
     }
 
     #[test]
+    fn a_number_without_a_unit_and_a_range_is_refused() {
+        for (from, to) in [
+            ("    unit: pieces\n", ""),
+            ("    min: 1\n", ""),
+            ("    max: 1000\n", ""),
+            ("    max: 1000\n", "    max: 0\n"),
+        ] {
+            let error = refused_in("compare-household-goods", from, to);
+            assert!(error.contains("wrong constraints"), "{from:?}: {error}");
+        }
+    }
+
+    #[test]
     fn secrets_and_real_looking_account_data_are_refused_and_invented_data_is_not() {
         let example = "지어낸 계약서로 만든 예시:";
         for secret in [
@@ -857,9 +874,8 @@ mod tests {
     fn each_release_offers_its_own_definitions_and_a_rollback_restores_them() {
         let goods = "compare-household-goods";
         let korail = "book-korail-train";
-        let changed = shipped(ID)
-            .replace("version: 1", "version: 2")
-            .replace("max_length: 200", "max_length: 100");
+        let shorter = shipped(ID).replace("max_length: 200", "max_length: 100");
+        let changed = shorter.replace("version: 1", "version: 2");
         let first = || Catalog::parse(&[(ID, shipped(ID)), (goods, shipped(goods))], "").unwrap();
         let next = Catalog::parse(&[(korail, shipped(korail)), (ID, &changed)], goods).unwrap();
         let limit = |catalog: &Catalog| {
@@ -872,6 +888,8 @@ mod tests {
         assert_eq!(limit(&before), (1, Some(200)));
         assert_eq!(before.find(korail), Err(Missing::Unknown));
 
+        let limited = Catalog::parse(&[(ID, &shorter), (goods, shipped(goods))], "").unwrap();
+        assert_ne!(limited.digest(), before.digest());
         assert_ne!(next.digest(), before.digest());
         assert_eq!(limit(&next), (2, Some(100)));
         assert!(next.find(korail).is_ok());
