@@ -47,7 +47,7 @@ pub enum Outcome {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
-    /// Refused, but the server's entry had changed, so the request lacked its headers.
+    /// Refused, but the core could not use the entry's headers, so the request lacked them.
     EntryChanged,
     Unreachable,
     /// The address may not be asked: it is not HTTPS, or a public name leads to a private address.

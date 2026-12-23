@@ -261,6 +261,8 @@ struct Provider {
     held: Arc<tokio::sync::Mutex<()>>,
     /// The status a registration of an address other than a loopback one gets, 0 to accept it.
     refuses: Arc<AtomicU16>,
+    /// Told of each MCP request.
+    used: Arc<Notify>,
 }
 
 impl Provider {
@@ -278,7 +280,7 @@ impl Provider {
         let mut own = endpoints.clone();
         own["client_id"] = "own".into();
         let (registered, tokens) = (asked.registered.clone(), asked.clone());
-        let refuses = asked.refuses.clone();
+        let (refuses, used) = (asked.refuses.clone(), asked.used.clone());
         let mock = Router::new()
             .route(
                 "/metadata",
@@ -314,7 +316,8 @@ impl Provider {
             // Refuses every token and repeats it.
             .route(
                 "/mcp",
-                post(|headers: axum::http::HeaderMap| async move {
+                post(move |headers: axum::http::HeaderMap| async move {
+                    used.notify_one();
                     let sent = headers["authorization"].to_str().unwrap().to_owned();
                     (StatusCode::UNAUTHORIZED, sent)
                 }),
@@ -523,14 +526,19 @@ async fn the_owner_browser_callback_finishes_sign_in_without_a_paste() {
     }
 }
 
-/// Sends `request` and closes the page once the provider has been asked for the tokens. Returns when the core has
-/// ended that connection, and the request with it.
-async fn close_during_exchange(host: &str, provider: &Provider, request: &str) {
+/// Sends a request of the owner's page, such as `GET /path`, and closes the page once `reached` is told. Returns when
+/// the core has ended that connection, and the request with it.
+async fn close_once(reached: &Notify, host: &str, line: &str, body: &str) {
+    let request = format!(
+        "{line} HTTP/1.1\r\nhost: {host}\r\nx-forwarded-for: {OWNER_ADDRESS}\r\nx-lina-client: web\r\n\
+         x-lina-token: {TOKEN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+        body.len()
+    );
     let mut page = TcpStream::connect(host).await.unwrap();
     page.write_all(request.as_bytes()).await.unwrap();
-    timeout(WAIT, provider.asked.notified())
+    timeout(WAIT, reached.notified())
         .await
-        .expect("the core asks for the tokens");
+        .expect("the request gets that far");
     page.shutdown().await.unwrap();
     let mut answer = Vec::new();
     timeout(WAIT, page.read_to_end(&mut answer))
@@ -569,13 +577,8 @@ async fn a_page_closed_during_the_exchange_still_finishes_the_sign_in() {
         } else {
             (format!("GET {callback}"), String::new())
         };
-        let request = format!(
-            "{line} HTTP/1.1\r\nhost: {host}\r\nx-forwarded-for: {OWNER_ADDRESS}\r\nx-lina-client: web\r\n\
-             x-lina-token: {TOKEN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
-            body.len()
-        );
         let answering = provider.held.lock().await;
-        close_during_exchange(host, &provider, &request).await;
+        close_once(&provider.asked, host, &line, &body).await;
         let reloaded = browser(origin, &callback, OWNER_ADDRESS).await;
         assert_eq!(
             refusal(reloaded).await,
@@ -1048,16 +1051,26 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
     assert!(revoked);
 }
 
-/// Stands between the core and its owner connections to the database. Once `armed`, it holds back the next settings
-/// lock the core asks for, tells `reached` and waits for `release`.
-#[derive(Clone, Default)]
+/// Stands between the core and its connections to the database. Once `armed`, it holds back the next statement with
+/// `text` in it, tells `reached` and waits for `release`.
+#[derive(Clone)]
 struct Gate {
+    text: &'static str,
     armed: Arc<AtomicBool>,
     reached: Arc<Notify>,
     release: Arc<Notify>,
 }
 
 impl Gate {
+    fn before(text: &'static str) -> Self {
+        Self {
+            text,
+            armed: Arc::default(),
+            reached: Arc::default(),
+            release: Arc::default(),
+        }
+    }
+
     /// Returns the connection string that goes through the gate.
     async fn start(&self, dsn: &str) -> String {
         let port = dsn.parse::<tokio_postgres::Config>().unwrap().get_ports()[0];
@@ -1078,14 +1091,14 @@ impl Gate {
         let (mut from_core, mut to_core) = core.into_split();
         let (mut from_database, mut to_database) = database.into_split();
         tokio::spawn(async move { tokio::io::copy(&mut from_database, &mut to_core).await });
-        let lock = b"'public.events'";
+        let text = self.text.as_bytes();
         let mut bytes = vec![0; 64 * 1024];
         loop {
             let read = from_core.read(&mut bytes).await?;
             if read == 0 {
                 return Ok(());
             }
-            let asks = bytes[..read].windows(lock.len()).any(|part| part == lock);
+            let asks = bytes[..read].windows(text.len()).any(|part| part == text);
             if asks && self.armed.swap(false, Ordering::SeqCst) {
                 self.reached.notify_one();
                 self.release.notified().await;
@@ -1100,7 +1113,8 @@ async fn a_sign_in_that_finishes_during_a_removal_is_ended_too() {
     let (db, dir) = signing_in("mcp_remove_during");
     let _provider = Provider::start(&dir).await;
     let magpie = Magpie::start(vec![]);
-    let gate = Gate::default();
+    // The settings lock.
+    let gate = Gate::before("'public.events'");
     let dsn = gate.start(&db.owner_dsn()).await;
     let args = owner_args(&dir);
     let core = Core::launch(
@@ -1129,13 +1143,55 @@ async fn a_sign_in_that_finishes_during_a_removal_is_ended_too() {
     let ((status, done), flow) = tokio::join!(removal, meanwhile);
     assert_eq!(status, 200, "{done}");
     assert_eq!(done["removed"], true);
+    assert_cleared(&dir, &flow);
+}
+
+/// The file of the grant that `flow` signed in to is ended and has no token.
+fn assert_cleared(home: &Path, flow: &Value) {
     let file = format!(
         "mcp-tokens/grants/{}.json",
         flow["grant_id"].as_str().unwrap()
     );
-    let grant: Value = serde_json::from_slice(&fs::read(dir.join(file)).unwrap()).unwrap();
+    let grant: Value = serde_json::from_slice(&fs::read(home.join(file)).unwrap()).unwrap();
     assert_eq!(grant["active"], false);
     assert_eq!(grant["tokens"], json!({"access_token":""}));
+}
+
+#[tokio::test]
+async fn a_sign_out_clears_the_tokens_before_it_waits_for_the_database_and_outlives_its_page() {
+    let (db, dir) = signing_in("mcp_sign_out_waits");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    // The query that finds where a server is defined.
+    let gate = Gate::before("FROM allowed a");
+    let dsn = gate.start(&db.app_dsn()).await;
+    let args = owner_args(&dir);
+    let core = Core::launch(
+        &db,
+        &magpie,
+        &[
+            ("LINA_HOME", dir.to_str().unwrap()),
+            ("LINA_STORE_DSN", &dsn),
+        ],
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let flow = begin(&core, "alpha", "mail", "default").await;
+    assert_eq!(finish(&core, &flow).await.0, 200);
+    let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
+    let host = origin.strip_prefix("http://").unwrap();
+    let line = format!(
+        "POST /api/lina/oauth/grants/{}/revoke",
+        flow["grant_id"].as_str().unwrap()
+    );
+    gate.armed.store(true, Ordering::SeqCst);
+    close_once(&gate.reached, host, &line, "").await;
+    assert_cleared(&dir, &flow);
+
+    // The check of the old access comes last, so the sign-out went on to its end without the page.
+    gate.release.notify_one();
+    timeout(WAIT, provider.used.notified())
+        .await
+        .expect("the core tries the old access");
 }
 
 /// The bytes of every file below `folder`.

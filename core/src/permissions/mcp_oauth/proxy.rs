@@ -385,8 +385,11 @@ impl McpOAuthProxy {
 
     /// Immediately invalidates a grant in memory and revokes it on disk.
     /// Any in-flight token refresh that completes later will see `active == false` and discard its result.
+    /// It runs on a task of its own, so a caller that is gone meanwhile does not leave the tokens on disk.
     pub async fn revoke_grant(self: &Arc<Self>, grant_id: GrantId) -> io::Result<bool> {
-        let mut ended = self.end(BTreeSet::from([grant_id])).await;
+        let (proxy, members) = (Arc::clone(self), BTreeSet::from([grant_id]));
+        let ended = tokio::spawn(async move { proxy.end(members).await }).await;
+        let mut ended = ended.map_err(|_| io::Error::other("the sign-out stopped"))?;
         let (_, written) = ended.pop().expect("one member has one result");
         Ok(written?.is_some())
     }
@@ -395,10 +398,11 @@ impl McpOAuthProxy {
     /// closes before the first file is written, and a file that cannot be written keeps none of the others from it.
     ///
     /// The locks of the members are taken in the order of their IDs, so two endings never wait for each other, and are
-    /// all held until the last file is written, so no sign-in comes in between. Whoever holds the events lock must not
-    /// call this: a read that is being saved takes that lock while it holds its grant's.
+    /// all held until the last file is written and the old access is held, so no sign-in comes in between. Whoever holds
+    /// the events lock must not call this: a read that is being saved takes that lock while it holds its grant's.
     ///
-    /// The old access is held for a while and tried once, on a task of its own.
+    /// The old access is held for a while and tried once, on a task of its own. An ending joins an earlier one while the
+    /// core still holds old access of that one.
     pub(crate) async fn end(
         self: &Arc<Self>,
         members: BTreeSet<GrantId>,
@@ -426,31 +430,29 @@ impl McpOAuthProxy {
                     .or_else(|| Some(state.record.clone()))
                     .filter(|r| !r.tokens.access_token.is_empty());
                 state.close(stored.as_ref().map_or(0, |r| r.generation));
-                // A repeat after a crash or a failed write joins the ending that was cut short.
-                own = stored
-                    .and_then(|r| r.ended)
-                    .map(|ended| ended.id)
-                    .or_else(|| self.held.ending_of(grant_id));
-                joined = joined.or(own);
+                // A repeat after a failed write joins the ending that was cut short, but none that is long over.
+                let held = self.held.ending_of(grant_id);
+                joined = joined.or(held);
+                own = stored.and_then(|r| r.ended).map(|ended| ended.id).or(held);
                 locks.push(state);
             }
             closed.push((grant_id, own, Ok(old)));
         }
         let joined = joined.unwrap_or_else(Uuid::new_v4);
         let mut results = Vec::new();
+        let mut left = Vec::new();
         for (grant_id, own, old) in closed {
             let id = own.unwrap_or(joined);
-            let written = match old {
-                Ok(old) => {
-                    if let Some(record) = old {
-                        let headers = self.entry_headers(&record).await;
-                        self.held.keep(id, OldAccess { record, headers });
-                    }
-                    self.store.end(grant_id, id)
-                }
-                Err(error) => Err(error),
-            };
+            let written = old.and_then(|old| {
+                left.extend(old.map(|record| (id, record)));
+                self.store.end(grant_id, id)
+            });
             results.push((grant_id, written));
+        }
+        // Only now, because this can wait for the database: no token stays on disk for it.
+        for (id, record) in left {
+            let headers = self.entry_headers(&record).await;
+            self.held.keep(id, OldAccess { record, headers });
         }
         drop(locks);
         for (grant_id, written) in &results {
@@ -468,7 +470,8 @@ impl McpOAuthProxy {
         results
     }
 
-    /// The headers of the entry `record` signed in to, None when that entry is gone or changed.
+    /// The headers of the entry `record` signed in to. None when the core cannot use that entry: it is gone, changed or
+    /// switched off, or it cannot be read.
     async fn entry_headers(&self, record: &GrantRecord) -> Option<Value> {
         // A connection made in chat has none, and its registration can be gone by now.
         if record.key.registration.is_some() {

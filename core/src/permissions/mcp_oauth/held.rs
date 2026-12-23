@@ -18,85 +18,84 @@ const HELD_FOR: Duration = Duration::from_secs(10 * 60);
 #[derive(Clone)]
 pub(super) struct OldAccess {
     pub(super) record: GrantRecord,
-    /// The headers of the server's entry when the sign-in ended. None when the entry no longer was the one the account
-    /// had signed in to.
+    /// The headers of the server's entry when the sign-in ended. None when the core could not use that entry.
     pub(super) headers: Option<Value>,
 }
 
-/// What one act ended.
-struct Ending {
+/// The old access of one grant.
+struct Kept {
+    /// The ending it is part of.
+    ending: Uuid,
+    access: OldAccess,
     until: Instant,
     /// The same moment on the wall clock, because the other clock can stand still while the machine sleeps.
     until_at: i64,
-    copies: HashMap<GrantId, OldAccess>,
 }
 
-/// By the ID of the ending. The lock is taken last and never held across an await.
+/// At most one copy for each grant, each with its own end. The lock is taken last and never held across an await.
 #[derive(Default)]
-pub(super) struct Held(Mutex<HashMap<Uuid, Ending>>);
+pub(super) struct Held(Mutex<HashMap<GrantId, Kept>>);
 
 impl Held {
     /// What is still held now.
-    fn current(&self) -> MutexGuard<'_, HashMap<Uuid, Ending>> {
+    fn current(&self) -> MutexGuard<'_, HashMap<GrantId, Kept>> {
         let mut held = self.0.lock().expect("held lock");
         let (now, at) = (Instant::now(), now_epoch_secs());
-        held.retain(|_, ending| now < ending.until && at < ending.until_at);
+        held.retain(|_, kept| now < kept.until && at < kept.until_at);
         held
     }
 
-    /// Holds `access` as part of the ending `id`. A copy that is already held stays: the file a repeat finds can be
-    /// older than it.
-    pub(super) fn keep(self: &Arc<Self>, id: Uuid, access: OldAccess) {
+    /// Holds `access` as part of `ending`. A copy of the same sign-in stays, with its end: the file a repeat finds can
+    /// be older than it. A copy of another sign-in is replaced.
+    pub(super) fn keep(self: &Arc<Self>, ending: Uuid, access: OldAccess) {
         let mut held = self.current();
-        let ending = held.entry(id).or_insert_with(|| {
-            let until = Instant::now() + HELD_FOR;
-            let held = Arc::downgrade(self);
-            tokio::spawn(async move {
-                sleep_until(until).await;
-                if let Some(held) = held.upgrade() {
-                    drop(held.current());
-                }
-            });
-            Ending {
-                until,
-                until_at: now_epoch_secs().saturating_add(HELD_FOR.as_secs() as i64),
-                copies: HashMap::new(),
+        if held
+            .get(&access.record.grant_id)
+            .is_some_and(|kept| kept.access.record.sign_in == access.record.sign_in)
+        {
+            return;
+        }
+        let until = Instant::now() + HELD_FOR;
+        let kept = Kept {
+            ending,
+            access,
+            until,
+            until_at: now_epoch_secs().saturating_add(HELD_FOR.as_secs() as i64),
+        };
+        held.insert(kept.access.record.grant_id, kept);
+        let held = Arc::downgrade(self);
+        tokio::spawn(async move {
+            sleep_until(until).await;
+            if let Some(held) = held.upgrade() {
+                drop(held.current());
             }
         });
-        ending
-            .copies
-            .entry(access.record.grant_id)
-            .or_insert(access);
     }
 
-    pub(super) fn get(&self, id: Uuid, grant_id: GrantId) -> Option<OldAccess> {
-        self.current().get(&id)?.copies.get(&grant_id).cloned()
+    pub(super) fn get(&self, ending: Uuid, grant_id: GrantId) -> Option<OldAccess> {
+        self.current()
+            .get(&grant_id)
+            .filter(|kept| kept.ending == ending)
+            .map(|kept| kept.access.clone())
     }
 
     /// The ending that holds a copy of this grant.
     pub(super) fn ending_of(&self, grant_id: GrantId) -> Option<Uuid> {
-        self.current()
-            .iter()
-            .find(|(_, ending)| ending.copies.contains_key(&grant_id))
-            .map(|(id, _)| *id)
+        self.current().get(&grant_id).map(|kept| kept.ending)
     }
 
     /// Takes the tokens of a refresh that was still running when the sign-in of `refreshed` ended.
     pub(super) fn renew(&self, refreshed: &GrantRecord, tokens: TokenPair) {
         let mut held = self.current();
-        let copy = held
-            .values_mut()
-            .find_map(|ending| ending.copies.get_mut(&refreshed.grant_id))
-            .filter(|copy| copy.record.sign_in == refreshed.sign_in);
-        if let Some(copy) = copy {
-            copy.record.tokens = tokens;
+        let kept = held
+            .get_mut(&refreshed.grant_id)
+            .filter(|kept| kept.access.record.sign_in == refreshed.sign_in);
+        if let Some(kept) = kept {
+            kept.access.record.tokens = tokens;
         }
     }
 
     pub(super) fn forget(&self, grant_id: GrantId) {
-        self.current().retain(|_, ending| {
-            ending.copies.remove(&grant_id);
-            !ending.copies.is_empty()
-        });
+        self.current().remove(&grant_id);
     }
 }

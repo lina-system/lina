@@ -272,6 +272,27 @@ async fn the_check_after_a_sign_out_tries_the_tokens_of_a_late_refresh() {
 }
 
 #[tokio::test]
+async fn a_repeated_sign_out_keeps_the_held_tokens_of_a_late_refresh() {
+    let a = Account::start().await;
+    let route = a.route().await.unwrap();
+    let answering = a.provider.held.lock().await;
+    let asking = ask(&route);
+    soon(a.provider.reached.notified()).await;
+    a.rt.store
+        .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.is_err());
+    a.rt.store.set_write_hook(None);
+    drop(answering);
+    soon(asking).await.unwrap();
+    // The file still has the tokens from before the refresh.
+    assert_eq!(a.stored().tokens.access_token, "first-access");
+    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+    soon(a.rt.proxy.checked.notified()).await;
+    assert_eq!(a.provider.last_used(), "Bearer refresh-access");
+    a.end();
+}
+
+#[tokio::test]
 async fn a_sign_out_ends_a_first_sign_in_that_has_not_ended() {
     for running in [false, true] {
         let a = Account::start().await;

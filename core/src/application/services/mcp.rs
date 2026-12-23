@@ -412,6 +412,8 @@ pub(crate) async fn remove(
     let in_chat = registration::end(&tx, agent, route, None).await?.is_some();
     let listed = agent::remove_mcp_server(&tx, agent, route, false).await?;
     tx.commit().await.map_err(StoreError::from)?;
+    // The ending below can wait, and the core has few owner connections.
+    drop(db);
     store.notify();
     let removed = listed || in_chat;
     let members = members(runtime, own)?;

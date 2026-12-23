@@ -5,7 +5,14 @@ use super::*;
 use crate::services::mcp::{NotEnded, check, disconnect, ended};
 use crate::store::Store;
 use axum::{extract::State, response::Response};
-use std::{collections::BTreeSet, path::PathBuf, sync::Mutex, time::Duration};
+use futures_util::{FutureExt as _, future::join};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    pin::pin,
+    sync::Mutex,
+    time::Duration,
+};
 use tokio::net::TcpListener;
 
 /// The status an engine request through `route` is answered with.
@@ -179,7 +186,18 @@ impl Server {
     }
 }
 
-/// A core whose agent `alpha` signs in to the server `mail`.
+/// The ID of each agent's ending in an answer.
+fn endings(answer: &Value) -> BTreeMap<String, uuid::Uuid> {
+    let rows = answer["ended"].as_array().unwrap();
+    rows.iter()
+        .map(|row| {
+            let id = serde_json::from_value(row["id"].clone()).unwrap();
+            (row["agent"].as_str().unwrap().to_owned(), id)
+        })
+        .collect()
+}
+
+/// A core whose agents sign in to the server `mail`, `alpha` unless a test names another.
 struct Client {
     home: PathBuf,
     rt: McpOAuthRuntime,
@@ -201,7 +219,11 @@ impl Client {
     }
 
     async fn sign_in(&self, url: &str, expires_at: Option<i64>) -> GrantRecord {
-        let key = GrantKey::new("alpha", "mail", "default");
+        self.sign_in_as("alpha", url, expires_at).await
+    }
+
+    async fn sign_in_as(&self, agent: &str, url: &str, expires_at: Option<i64>) -> GrantRecord {
+        let key = GrantKey::new(agent, "mail", "default");
         let grant_id = self.rt.store.ensure_grant_id(&key).unwrap();
         let stored = self.rt.store.get_by_id(grant_id).unwrap();
         let previous = stored.map_or(0, |grant| grant.generation);
@@ -230,9 +252,17 @@ impl Client {
         record
     }
 
-    async fn disconnect(&self) {
-        let ended = disconnect(&self.rt, &Store::unconnected(), "mail", "default");
-        assert!(soon(ended).await.is_ok());
+    /// Disconnects the account and returns the ID of each agent's ending.
+    async fn disconnect(&self) -> BTreeMap<String, uuid::Uuid> {
+        let store = Store::unconnected();
+        let Ok(answer) = soon(disconnect(&self.rt, &store, "mail", "default")).await else {
+            panic!("the account is disconnected");
+        };
+        endings(&answer)
+    }
+
+    fn stored(&self, record: &GrantRecord) -> GrantRecord {
+        self.rt.store.get_by_id(record.grant_id).unwrap().unwrap()
     }
 
     /// The ending the list shows.
@@ -431,5 +461,206 @@ async fn the_old_access_is_gone_after_ten_minutes() {
     ));
     assert_eq!(server.methods().len(), 2);
     assert_eq!(c.ended()["remaining"], json!(["at_provider"]));
+    c.end();
+}
+
+/// Moves the clock on while nothing is under way.
+async fn later(seconds: u64) {
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(seconds)).await;
+    tokio::time::resume();
+}
+
+#[tokio::test]
+async fn a_later_ending_has_its_own_ten_minutes_and_joins_only_one_that_is_held() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    server.answers(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    c.sign_in_as("alpha", &server.url, None).await;
+    c.sign_in_as("beta", &server.url, None).await;
+    let first = c.disconnect().await;
+    let id = first["alpha"];
+    assert_eq!(first["beta"], id);
+    assert!(soon(check(&c.rt, id)).await.is_ok());
+
+    // The copy of alpha is still held, so the ending of beta's new sign-in joins it.
+    later(300).await;
+    c.sign_in_as("beta", &server.url, None).await;
+    assert_eq!(c.disconnect().await["beta"], id);
+    assert!(soon(check(&c.rt, id)).await.is_ok());
+
+    // Now the copy of alpha is gone, and that of beta is not.
+    later(301).await;
+    server.answers(refuse);
+    let before = server.methods().len();
+    let Ok(tried) = soon(check(&c.rt, id)).await else {
+        panic!("the old access of beta is still held");
+    };
+    assert_eq!(server.methods().len(), before + 1);
+    for row in tried["ended"].as_array().unwrap() {
+        let outcome = if row["agent"] == "beta" {
+            "refused"
+        } else {
+            "unchecked"
+        };
+        assert_eq!(row["check"]["outcome"], outcome, "{row}");
+        assert_eq!(row["remaining"], json!(["at_provider"]), "{row}");
+    }
+
+    // Nothing of that ending is held any more, so the next one is an ending of its own.
+    c.sign_in_as("beta", &server.url, None).await;
+    let last = c.disconnect().await;
+    assert_eq!(last["alpha"], id);
+    assert_ne!(last["beta"], id);
+    c.end();
+}
+
+#[tokio::test]
+async fn the_copy_of_a_newer_sign_in_replaces_a_held_one() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    server.answers(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
+    let old = c.sign_in(&server.url, None).await;
+    assert_eq!(c.checked().await[0], "unchecked");
+
+    // What a sign-in leaves whose file is in place while the folder could not be synced.
+    let mut new = old;
+    new.sign_in = Some(uuid::Uuid::new_v4());
+    new.generation = 5;
+    new.tokens.access_token = "new-access".into();
+    c.rt.store.commit(&new).unwrap();
+    server.answers(refuse);
+    assert_eq!(c.checked().await[0], "refused");
+    assert_eq!(
+        server.header("authorization"),
+        ["old-access", "new-access"].map(|token| Some(format!("Bearer {token}")))
+    );
+    c.end();
+}
+
+/// Holds the account of `record` as it is, so an ending waits.
+async fn hold(c: &Client, record: &GrantRecord) -> proxy::HeldSignIn {
+    let account = proxy::SignIn {
+        proxy: Arc::clone(&c.rt.proxy),
+        grant_id: record.grant_id,
+        id: record.sign_in,
+    };
+    account.hold().await.expect("the sign-in is still the same")
+}
+
+#[tokio::test]
+async fn a_sign_out_whose_caller_is_gone_still_clears_the_tokens() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let record = c.sign_in(&server.url, None).await;
+    let held = hold(&c, &record).await;
+    // Asks for the sign-out and drops the request at once.
+    let gone = c.rt.proxy.revoke_grant(record.grant_id).now_or_never();
+    assert!(gone.is_none());
+    drop(held);
+    soon(c.rt.proxy.checked.notified()).await;
+    let left = c.stored(&record);
+    assert!(!left.active && left.tokens.access_token.is_empty());
+    c.end();
+}
+
+#[tokio::test]
+async fn two_endings_at_once_end_each_sign_in_once() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let alpha = c.sign_in_as("alpha", &server.url, None).await;
+    let beta = c.sign_in_as("beta", &server.url, None).await;
+    let first = if alpha.grant_id < beta.grant_id {
+        &alpha
+    } else {
+        &beta
+    };
+    let store = Store::unconnected();
+    let mut one = pin!(disconnect(&c.rt, &store, "mail", "default"));
+    let mut other = pin!(disconnect(&c.rt, &store, "mail", "default"));
+    // Both have begun and wait, in this order, before either has closed anything.
+    let held = hold(&c, first).await;
+    assert!(one.as_mut().now_or_never().is_none());
+    assert!(other.as_mut().now_or_never().is_none());
+    drop(held);
+    let (Ok(one), Ok(other)) = soon(join(one, other)).await else {
+        panic!("both endings succeed");
+    };
+    let ids = endings(&one);
+    assert_eq!(ids.len(), 2);
+    assert_eq!(ids["alpha"], ids["beta"]);
+    assert_eq!(endings(&other), ids);
+    // Answers after a check that is running; there is none left if both have ended.
+    assert!(matches!(
+        soon(check(&c.rt, ids["alpha"])).await,
+        Ok(_) | Err(NotEnded::AccessGone)
+    ));
+    assert_eq!(server.methods().len(), 2, "one check for each sign-in");
+    for record in [&alpha, &beta] {
+        let left = c.stored(record);
+        assert!(!left.active && left.tokens.access_token.is_empty());
+        assert!(left.ended.unwrap().check.is_some());
+    }
+    c.end();
+}
+
+#[tokio::test]
+async fn a_new_sign_in_waits_for_a_running_check_whose_late_result_leaves_it_alone() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    let old = c.sign_in(&server.url, None).await;
+    let answering = server.held.lock().await;
+    c.disconnect().await;
+    soon(server.reached.notified()).await;
+    let proxy = &c.rt.proxy;
+    let previous = proxy.generation(old.grant_id, &old.key).await.unwrap();
+    let mut signing_in = pin!(proxy.begin_sign_in(old.grant_id, &old.key, previous));
+    assert!(signing_in.as_mut().now_or_never().is_none());
+    drop(answering);
+    let (turn, before, _) = soon(signing_in).await.unwrap();
+    soon(proxy.checked.notified()).await;
+    assert!(before.unwrap().ended.unwrap().check.is_some());
+    c.sign_in(&server.url, None).await;
+    drop(turn);
+
+    // A result that comes even later, after the new grant is stored, changes nothing in it.
+    let answering = server.held.lock().await;
+    c.disconnect().await;
+    soon(server.reached.notified()).await;
+    let new = c.sign_in(&server.url, None).await;
+    drop(answering);
+    soon(proxy.checked.notified()).await;
+    assert!(c.stored(&new) == new);
+    assert!(proxy.issue_session_route_async(&new).await.is_ok());
+    c.end();
+}
+
+#[tokio::test]
+async fn a_check_that_cannot_be_stored_keeps_the_old_access_for_a_repeat() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    c.sign_in(&server.url, None).await;
+    let answering = server.held.lock().await;
+    let id = c.disconnect().await["alpha"];
+    soon(server.reached.notified()).await;
+    c.rt.store
+        .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+    drop(answering);
+    soon(c.rt.proxy.checked.notified()).await;
+    let left = c.ended();
+    assert_eq!(left["check"], Value::Null);
+    assert_eq!(left["remaining"], json!(["check", "at_provider"]));
+
+    c.rt.store.set_write_hook(None);
+    assert!(soon(check(&c.rt, id)).await.is_ok());
+    let left = c.ended();
+    assert_eq!(left["check"]["outcome"], "refused");
+    assert_eq!(left["remaining"], json!(["at_provider"]));
     c.end();
 }
