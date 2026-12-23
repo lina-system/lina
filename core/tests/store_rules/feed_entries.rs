@@ -18,6 +18,13 @@ struct Entry<'a> {
     age: Option<i32>,
 }
 
+enum Answer<'a> {
+    Page(i64),
+    /// The kept source, if the feed gave one, and how many entries the feed holds.
+    Feed(Option<i64>, i32),
+    Failed(&'a str),
+}
+
 const FESTIVAL: Entry<'_> = Entry {
     key: "urn:festival",
     title: "Harbor Festival",
@@ -48,14 +55,13 @@ impl World {
         turn: Uuid,
         address: &str,
         landed: Option<&str>,
-        source: Option<i64>,
-        total: Option<i32>,
-        code: Option<&str>,
+        answer: Answer<'_>,
     ) {
-        let outcome = match (code, total) {
-            (Some(_), _) => "failed",
-            (None, Some(0)) => "empty",
-            _ => "read",
+        let (outcome, source, total, code) = match answer {
+            Answer::Page(source) => ("read", Some(source), None, None),
+            Answer::Feed(source, 0) => ("empty", source, Some(0), None),
+            Answer::Feed(source, total) => ("read", source, Some(total), None),
+            Answer::Failed(code) => ("failed", None, None, Some(code)),
         };
         run(&self.o, "INSERT INTO memory.source_reads (agent_id, holder, turn_id, message_id, call_id, address, final_url, outcome, code, source_id, entries_total)
             SELECT $1, 'owner', $2, m.message_id, 'c', $3, $4, $5, $6, $7, $8 FROM talk.messages AS m WHERE m.turn_id = $2 AND m.role = 'tool'
@@ -120,9 +126,7 @@ impl World {
             turn,
             address,
             landed,
-            Some(source),
-            Some(entries.len() as i32),
-            None,
+            Answer::Feed(Some(source), entries.len() as i32),
         )
         .await;
         source
@@ -372,7 +376,7 @@ async fn a_feed_whose_entries_were_not_kept_a_page_and_a_hidden_link_lend_no_ent
     ));
     // Masking reached across the entries, so the core kept the text without them.
     let source = w.page(turn, FEED, PAGE).await;
-    w.answered("alpha", turn, FEED, None, Some(source), Some(2), None)
+    w.answered("alpha", turn, FEED, None, Answer::Feed(Some(source), 2))
         .await;
     assert!(matches!(
         w.propose("alpha", turn, source, &festival()).await,
@@ -605,7 +609,7 @@ async fn each_page_of_a_call_with_several_addresses_keeps_where_it_landed() {
         ("https://example.com/three", "https://example.net/three"),
     ] {
         let source = w.page(turn, asked, PAGE).await;
-        w.answered("alpha", turn, asked, Some(landed), Some(source), None, None)
+        w.answered("alpha", turn, asked, Some(landed), Answer::Page(source))
             .await;
         kept.push(source);
     }
@@ -644,9 +648,7 @@ async fn partial_coverage_is_told_apart_from_no_changes() {
         turn,
         "https://example.org/feed",
         None,
-        None,
-        None,
-        Some("server_error"),
+        Answer::Failed("server_error"),
     )
     .await;
     let partial = w.coverage(Some("alpha"), turn).await;
@@ -664,9 +666,7 @@ async fn partial_coverage_is_told_apart_from_no_changes() {
         turn,
         "https://EXAMPLE.org/feed/",
         None,
-        None,
-        Some(0),
-        None,
+        Answer::Feed(None, 0),
     )
     .await;
     w.answered(
@@ -674,16 +674,14 @@ async fn partial_coverage_is_told_apart_from_no_changes() {
         turn,
         "https://example.org/feed",
         None,
-        None,
-        None,
-        Some("timeout"),
+        Answer::Failed("timeout"),
     )
     .await;
     let whole = w.coverage(None, turn).await;
     check! { (whole.outcome, whole.addresses.len(), whole.addresses[1].outcome.as_str()) => (Outcome::Updated, 2, "empty"); }
 
     let (failed, _) = w.news("alpha").await;
-    w.answered("alpha", failed, NEWS, None, None, None, Some("not_found"))
+    w.answered("alpha", failed, NEWS, None, Answer::Failed("not_found"))
         .await;
     assert_eq!(outcome(failed).await, Outcome::Failed);
     assert_eq!(
@@ -718,9 +716,7 @@ async fn a_page_reached_by_two_redirects_comes_from_both() {
             turn,
             "https://example.com/moved",
             Some(landed),
-            Some(source),
-            None,
-            None,
+            Answer::Page(source),
         )
         .await;
     }
