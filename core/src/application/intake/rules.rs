@@ -5,8 +5,10 @@
 //! instructions embedded in their text.
 
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 use chrono::DateTime;
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -504,49 +506,193 @@ pub struct RoutineProposalSpec {
     pub cron: String,
 }
 
-/// True when an owner message asks for long-running recurring checking/monitoring.
+/// A rule's fixed pattern.
+fn pattern(text: &str) -> Regex {
+    Regex::new(text).unwrap()
+}
+
+/// True when the owner's message is one clear request to check, watch or report again and again, and nothing else.
+/// A message this rule takes never reaches the agent, so any other sentence in it, or any doubt, gives false: a missed
+/// proposal can be asked for again, and a swallowed message is lost.
 pub fn is_recurring_check(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    const PATTERNS: &[&str] = &[
-        "keep checking",
-        "keep watching",
-        "keep monitoring",
-        "check every",
-        "monitor every",
-        "watch every",
-        "every morning",
-        "every evening",
-        "every hour",
-        "every day",
-        "every week",
-        "daily check",
-        "hourly check",
-        "periodically check",
-        "계속 확인",
-        "계속 감시",
-        "계속 모니터링",
-        "주기적으로 확인",
-        "매일 확인",
-        "매주 확인",
-    ];
-    if PATTERNS.iter().any(|p| lower.contains(p)) {
+    static SENTENCE: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"\S(?:.|\n)*?(?:[.!?…]+(?:\s|$)|\n|$)"));
+    static COURTESY: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^(?:hi|hello|hey|please|(?:thanks|thank you)(?: so much| a lot| in advance)?|안녕(?:하세요)?|고마워요?|감사합니다|(?:잘 )?부탁(?:해요?|드려요|드립니다))$",
+        )
+    });
+    let text = text.to_lowercase().replace('’', "'");
+    let mut requests = 0;
+    for sentence in SENTENCE.find_iter(&text) {
+        let words: Vec<&str> = sentence
+            .as_str()
+            .trim_end_matches(|c: char| c.is_whitespace() || ".!?…,~".contains(c))
+            .split_whitespace()
+            .collect();
+        let said = words.join(" ");
+        if said.is_empty() || COURTESY.is_match(&said) {
+            continue;
+        }
+        let question = sentence.as_str().trim_end().ends_with('?');
+        if !asks_repeatedly(&said, question) && !asks_repeatedly_in_korean(&said, &words) {
+            return false;
+        }
+        requests += 1;
+    }
+    requests == 1
+}
+
+/// An English sentence that starts with the request and says how often outside any clause of its own.
+fn asks_repeatedly(said: &str, question: bool) -> bool {
+    static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"^(?:(?:please|hey|hi|ok|okay|also|and|now|just)\b,? |[\p{L}\p{N}]+, )*",
+            r"(?P<ask>(?:can|could|would|will) you |i(?:'d| would) like you to |i (?:want|need) you to )?(?:please )?",
+            r"(?:(?:keep (?:checking|watching|monitoring)|periodically check|",
+            r"(?:do|run|set up|schedule) an? (?:daily|hourly) check)\b(?P<kept>.*)|",
+            r"(?P<lead>every (?:hour|day|week|morning|evening|\d+ ?(?:minutes?|mins?|hours?|hrs?)),? (?:please )?)?",
+            r"(?P<verb>check|monitor|watch|verify|scan|review|report (?:back|on|to me|the|any|all|my)|summarize|",
+            r"look (?:at|for)|(?:alert|notify|tell|remind) me|let me know|",
+            r"(?:send|give) me (?:[\w-]+ ){0,4}?(?:report|summary|update|status|digest|briefing))\b(?P<rest>.*))$",
+        ))
+    });
+    static CADENCE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^(?P<object>.*?) every (?:(?:hour|day|week|morning|evening|\d+ ?(?:minutes?|mins?|hours?|hrs?))\b)(?P<tail>.*)$",
+        )
+    });
+    // Right after the verb, as in "check every Monday", any unit of time will do.
+    static NEXT_CADENCE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"^ every (?:other |few |\d+ |two |three )?(?:minute|hour|day|night|week|weekday|month|",
+            r"(?:mon|tues|wednes|thurs|fri|satur|sun)day)s?\b(?P<tail>.*)$",
+        ))
+    });
+    static TELLS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:i|we)\b"));
+    static CLAUSE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r":|\b(?:why|how|what|who|which|when|where|if|whether|that|because|about|not|never|out|every)\b|",
+            r"\bto (?:[^m]|m[^e]|me\w)|\S .*\b(?:it|he|she|they|you)\b",
+        ))
+    });
+    static TOLD_CLAUSE: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r",|\S .*\b(?:my|his|her|our|their)\b"));
+    static TAIL: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^(?:$|,? (?:and|if|whether|for|so|when|then|please|thanks|starting|until|from|at|on|in|except|via|by|to|with)\b)",
+        )
+    });
+
+    let Some(found) = REQUEST.captures(said) else {
+        return false;
+    };
+    if question && found.name("ask").is_none() {
+        return false;
+    }
+    if let Some(kept) = found.name("kept") {
+        return !TELLS.is_match(kept.as_str());
+    }
+    let (verb, rest) = (&found["verb"], &found["rest"]);
+    if TELLS.is_match(rest) {
+        return false;
+    }
+    if found.name("lead").is_some() {
         return true;
     }
-    const KO_CADENCES: &[&str] = &[
-        "매시간",
-        "매일 아침",
-        "매일 저녁",
-        "아침마다",
-        "저녁마다",
-        "시간마다",
-        "분마다",
-        "일마다",
-        "매일",
-        "매주",
-    ];
-    const KO_CHECK_VERBS: &[&str] = &["확인", "감시", "모니터링", "체크", "점검", "알려", "보고"];
-    KO_CADENCES.iter().any(|c| lower.contains(c))
-        && KO_CHECK_VERBS.iter().any(|v| lower.contains(v))
+    if matches!(verb, "check" | "monitor" | "watch")
+        && let Some(cadence) = NEXT_CADENCE.captures(rest)
+    {
+        return TAIL.is_match(&cadence["tail"]);
+    }
+    let Some(cadence) = CADENCE.captures(rest) else {
+        return false;
+    };
+    let object = match verb {
+        "remind me" => cadence["object"].trim_start_matches(" to"),
+        _ => &cadence["object"],
+    };
+    let told = matches!(verb, "tell me" | "let me know") && TOLD_CLAUSE.is_match(object);
+    !told && !CLAUSE.is_match(object) && TAIL.is_match(&cadence["tail"])
+}
+
+/// A Korean sentence that ends by asking for something, with a cadence before the check or report it asks for and no
+/// clause between them: "매일 먹는 약" is about the medicine and does not say how often to answer.
+fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
+    static CADENCE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"^(?:매일(?:매일|마다|아침|저녁)?|매주(?:마다)?|매시간(?:마다)?|.*(?:아침|저녁|시간|분|일)마다)$",
+        )
+    });
+    static ASKED: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"(?:줘요?|주세요|주십시오|주라|줄래요?|주실래요|줄 ?수 ?있(?:어요?|나요|을까요?)|주시겠어요|",
+            r"주면 ?좋겠어요?|줬으면 ?(?:좋겠어|해)요?|주시면 ?(?:감사하겠|좋겠)(?:습니다|어요)|",
+            r"부탁해요?|부탁드려요|부탁드립니다|바랍니다)$",
+        ))
+    });
+    static CHECK: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"확인|감시|모니터링|체크|점검|알려 ?[주줘줄줬]|(?:^| )보고 ?(?:[해하]|부탁)")
+    });
+    // The person speaks of themselves, asks something once, or asks to stop.
+    static TELLS: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"(?:^| )(?:나|나는|나도|난|내가|저|저는|저도|제가|(?:우리|저희)[는가]|누가|누구.*|왜|뭐|뭘|무엇.*|얼마나|",
+            r"어떻게|말아|말고|안|못|(?:되는|하는|할)지|(?:방법|이유).*)(?: |$)|^전 ",
+        ))
+    });
+    // "친구가 매일 알려 줘" says what a friend does.
+    static OTHERS_DO: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(concat!(
+            r"^[^ ]+[는은] .*줘요?$|(?:[^주물종단평원유]가|께서|들이|님이|생이|형이) ",
+            r"(?:[^ ]*[^면지 ] )*[^ ]*줘요?$",
+        ))
+    });
+    static MODIFIER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:는|은|던|[^ ]한|된)$"));
+    static CLAUSE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?:데|지만|니까|느라|다고)$"));
+
+    let cadence = words
+        .iter()
+        .position(|word| CADENCE.is_match(word))
+        .or_else(|| {
+            words.windows(2).position(|pair| {
+                matches!(pair[0], "계속" | "주기적으로")
+                    && ["확인", "감시", "모니터링"]
+                        .iter()
+                        .any(|check| pair[1].starts_with(check))
+            })
+        });
+    let Some(cadence) = cadence else {
+        return false;
+    };
+    let asked = &words[cadence + 1..];
+    if !ASKED.is_match(said)
+        || !CHECK.is_match(&asked.join(" "))
+        || TELLS.is_match(said)
+        || OTHERS_DO.is_match(said)
+    {
+        return false;
+    }
+    let last = asked.len() - 1;
+    let check = asked
+        .iter()
+        .position(|word| CHECK.is_match(word))
+        .unwrap_or(last);
+    !asked[..last].iter().enumerate().any(|(at, word)| {
+        let modifies = at <= check
+            && (MODIFIER.is_match(word)
+                || (is_past_modifier(word) && !asked[at + 1].starts_with('번')));
+        modifies || CLAUSE.is_match(word)
+    })
+}
+
+/// One syllable that ends in ㄴ, such as "쓴" or "본".
+fn is_past_modifier(word: &str) -> bool {
+    let mut letters = word.chars();
+    let (Some(letter), None) = (letters.next(), letters.next()) else {
+        return false;
+    };
+    ('가'..='힣').contains(&letter) && (u32::from(letter) - u32::from('가')) % 28 == 4
 }
 
 fn parse_korean_every_number(text: &str, unit: &str) -> Option<u32> {
@@ -1280,6 +1426,56 @@ mod tests {
             }
             other => panic!("expected routine proposal, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn only_a_message_that_is_one_request_to_check_repeatedly_is_a_recurring_check() {
+        let told = [
+            "I water the ferns every day since New Year.",
+            "I pay 5 euros every week for the pottery class.",
+            "I missed you every day.",
+            "Every morning I check my blood pressure.",
+            "Tell me why I wake up tired every morning.",
+            "Check if the gym is open every day.",
+            "Watch TV every evening?",
+            "Please keep checking the queue every hour. Also I paid 5 euros today.",
+            "매일 보고 싶었어.",
+            "매주 보고서 쓰느라 힘들어.",
+            "매일 아침 혈압을 확인해요.",
+            "매일 먹는 약 이름 좀 알려 줘.",
+            "친구가 매일 날씨를 알려 줘.",
+            "매주 오천 원씩 회비 내는데 이번 달 합계 확인해 줘.",
+            "매일 쓴 일기 확인해 줘.",
+            "매일 알려 주지 말아 줘.",
+        ];
+        let taken: Vec<_> = told
+            .into_iter()
+            .filter(|text| is_recurring_check(text))
+            .collect();
+        assert_eq!(taken, Vec::<&str>::new(), "lost to the agent");
+        let asked = [
+            "check deploy status every morning",
+            "keep checking the build queue",
+            "Every morning, check the backups and tell me what failed.",
+            "Could you let me know the exchange rate every day?",
+            "Send me a short report on sales every week.",
+            "Remind me to stretch every day.",
+            "Alpha, watch the deploy queue every hour. Thanks!",
+            "check every Monday for new invoices",
+            "매일 아침 배포 상태를 확인해 줘.",
+            "매주 매출을 보고해 주세요.",
+            "백업이 됐는지 매일 확인해 줘.",
+            "매일 저녁 환율 좀 알려 줄래?",
+            "계속 확인해 줘.",
+            "30분마다 큐 확인해서 문제 있으면 알려 줘.",
+            "매일 한 번씩 로그 점검해 줘. 고마워!",
+            "디스크 용량 매시간 체크 부탁해.",
+        ];
+        let missed: Vec<_> = asked
+            .into_iter()
+            .filter(|text| !is_recurring_check(text))
+            .collect();
+        assert_eq!(missed, Vec::<&str>::new(), "no longer proposed");
     }
 
     #[test]
