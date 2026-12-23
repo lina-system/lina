@@ -179,6 +179,7 @@
 .goal-related { display: grid; gap: 6px; padding-inline: var(--inset); overflow-wrap: anywhere; }
 .goal-related > b { font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .goal-related a { display: flex; align-items: center; min-height: var(--touch-min); color: var(--accent); }
+.goal-related summary { line-height: var(--touch-min); }
 
 /* A goal thread's header: the title, which a press renames, with the goal's state beside it; then the way to its progress
    and results and the way to its agent's ordinary chat, the agent's face and name. */

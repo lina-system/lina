@@ -665,7 +665,7 @@ test("holding a goal or Space previews links until release and restores a previo
 test("a phone's connection view has its own address and keeps the list, the goal and the draft", async ({ page }) => {
   test.skip(!phoneViewport(page), "The wide window keeps the card beside the list");
   const { width } = page.viewportSize()!, address = /#\/talk\?goal=G1&page=related$/;
-  await page.setViewportSize({ width, height: 420 });
+  await page.setViewportSize({ width, height: 320 });
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);
   await list(page).getByLabel("Pesk 목표만 보기").click();
@@ -676,6 +676,8 @@ test("a phone's connection view has its own address and keeps the list, the goal
   await open.click();
   await expect(page).toHaveURL(address);
   await expect(view).toContainText("릴리스 노트 정리");
+  await expect(view.locator("summary")).toHaveText("계획");
+  for (const target of await view.locator(".goal-related :is(a, summary)").filter({ visible: true }).all()) expect((await target.boundingBox())!.height, (await target.textContent())!).toBeGreaterThanOrEqual(44);
   await back.click();
   await expect(view).toHaveCount(0);
   await expect(list(page).getByLabel("Pesk 필터 해제")).toHaveAttribute("aria-pressed", "true");
