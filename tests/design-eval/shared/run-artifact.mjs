@@ -1,4 +1,4 @@
-// Child of runner.mjs: <artifact folder> as the argument, the action on stdin, the steps on stdout.
+// Child of runner.mjs: <artifact folder> as the argument, the action on stdin, the steps on file descriptor 3.
 import { readFileSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,4 +20,4 @@ try {
   error = String(thrown);
 }
 const out = Buffer.from(JSON.stringify({ steps, error }));
-for (let sent = 0; sent < out.length;) sent += writeSync(1, out, sent);
+for (let sent = 0; sent < out.length;) sent += writeSync(3, out, sent);

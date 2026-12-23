@@ -33,7 +33,8 @@ To try the glider by hand, serve its folder with `python3 -m http.server --direc
 
 A folder with an `artifact.mjs` that exports `create(start)`. It returns `send(event)` and `observe()`, which returns the
 state as plain JSON values. Time comes only from `event.t`, in milliseconds. A page can import the same module, as the
-glider's does. The artifact's revision is a hash of every file in the folder, so keep records outside it.
+glider's does. The artifact's revision is a hash of every file in the folder, so keep records outside it and
+everything the module imports inside it.
 
 ## Request and record
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
@@ -163,6 +163,21 @@ test('a change is judged between numbers only', () => {
   const text = copy('packing-list', ['observe: () => state,', "observe: () => ({ ...state, bag: 'none' }),"]);
   assert.deepEqual(problems(evaluate(record, text)), { 'more-bags': 'missing-observation' });
   assert.throws(() => createRecord(more('trace'), original('packing-list')), /compares a trace/);
+});
+
+test('a revision covers hidden and linked files, and an artifact may print', () => {
+  const dir = copy('glider', ['const FADE_MS = 120;', "const FADE_MS = 120; console.log('debug');"]);
+  assert.deepEqual(capture(dir, glider.action).steps, glider.source.evidence.steps);
+
+  const linked = join(dir, '..', 'linked.mjs');
+  writeFileSync(linked, 'one');
+  symlinkSync(linked, join(dir, 'linked.mjs'));
+  const seen = [revisionOf(dir)];
+  writeFileSync(linked, 'two');
+  seen.push(revisionOf(dir));
+  writeFileSync(join(dir, '.hidden.mjs'), '');
+  seen.push(revisionOf(dir));
+  assert.equal(new Set(seen).size, 3);
 });
 
 const cli = (...args) => spawnSync(process.execPath, [join(here, 'cli.mjs'), ...args], { cwd: temp, encoding: 'utf8' });
