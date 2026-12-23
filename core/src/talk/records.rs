@@ -608,6 +608,17 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Locks the messages one order forgets, in the order of [`lock_context_messages`].
+pub(crate) async fn lock_for_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT FROM talk.messages WHERE uid = ANY($1) AND agent_id = public.lina_current_agent()
+         ORDER BY message_id FOR UPDATE",
+        &[&uids],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,

@@ -207,19 +207,44 @@ pub(crate) fn judged(request: &Request) -> Option<(String, Value)> {
     Some((asked["point"].as_str()?.to_owned(), asked["facts"].clone()))
 }
 
+fn ruling(answer: &str) -> Reply {
+    says(&json!({"answer": answer, "reason": "scripted"}).to_string())
+}
+
+/// Whether a turn of the agent sent `request`, not a judge or a refiner.
+fn of_a_turn(request: &Request) -> bool {
+    judged(request).is_none()
+        && request.body["model"] == "test-model"
+        && sys(request).contains("How LINA works")
+}
+
+/// The agent's answers in order, and what the judge answers at each point it is asked about.
+fn judged_by(
+    replies: Vec<Reply>,
+    mut judge: impl FnMut(&str) -> Reply + Send + 'static,
+) -> Magpie {
+    let mut replies = replies.into_iter();
+    Magpie::answering(move |request| match judged(request) {
+        Some((point, _)) => judge(&point),
+        None if of_a_turn(request) => replies.next().expect("no turn beyond the scripted ones"),
+        None => says("{}"),
+    })
+}
+
 /// The agent's answers in order, and a judge that says a reply owes more each time it is asked.
 fn promising(replies: Vec<Reply>) -> Magpie {
-    let mut replies = replies.into_iter();
-    Magpie::answering(move |request| {
-        if let Some((point, _)) = judged(request) {
-            let answer = if point == "more_owed" { "owes" } else { "ok" };
-            return says(&json!({"answer": answer, "reason": "scripted"}).to_string());
-        }
-        if request.body["model"] != "test-model" || !sys(request).contains("How LINA works") {
-            return says("{}");
-        }
-        replies.next().expect("no turn beyond the scripted ones")
+    judged_by(replies, |point| {
+        ruling(if point == "more_owed" { "owes" } else { "ok" })
     })
+}
+
+/// What the model was last told in each request of the agent's turns.
+fn told_in_turns(m: &Magpie) -> Vec<String> {
+    m.requests()
+        .iter()
+        .filter(|r| of_a_turn(r))
+        .map(|r| text_of(arr(&r.body["messages"]).last().unwrap()))
+        .collect()
 }
 
 /// What the agent said to the person, in order.
@@ -308,4 +333,153 @@ async fn no_reply_is_asked_for_more_while_world_is_off() {
     done(&say(&core, "Thank you.").await);
     assert_eq!(turns(&db).await, ["complete", "complete"]);
     assert!(asked_for_more(&m).is_empty());
+}
+
+/// The turn for an unanswered message may promise more, as an ordinary one may. The turn for that rest may not.
+#[tokio::test]
+async fn a_promise_in_the_turn_for_an_unanswered_message_is_followed_once() {
+    let db = alpha_db("talk_awaiting_rest_of_extra");
+    db_batch(&db, NO_TEXT).await;
+    db_batch(&db, FEELING_LIVE).await;
+    let m = promising(rs! {
+        look(),
+        says("Nothing to add."),
+        says("Give me a moment."),
+        says("It was in the drawer. One more thing, in a moment."),
+        says("In a moment."),
+        says("It is yours."),
+    });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Where is the key?").await);
+    until("the rest of the reply", || async {
+        (turns(&db).await == ["complete"; 3]).then_some(())
+    })
+    .await;
+    done(&say(&core, "Whose is it?").await);
+    until("the second pair of turns", || async {
+        (turns(&db).await == ["complete"; 5]).then_some(())
+    })
+    .await;
+    assert_eq!(
+        asked_for_more(&m),
+        [
+            json!({"message": "Where is the key?", "reply": "Give me a moment."}),
+            json!({"message": "Whose is it?", "reply": "In a moment."}),
+        ]
+    );
+}
+
+fn part(id: &str, args: Value) -> Reply {
+    Reply::Asked(vec![call(id, "request_parts", args)], usage(500, 3))
+}
+
+/// What the first turn answers so that the extra turn carries an open part, or the message itself.
+fn leaves_a_part() -> Vec<Reply> {
+    rs! {
+        part("c_add", json!({"action": "add", "key": "b", "label": "Check B", "scope": "beta part"})),
+        says("Here is A."),
+    }
+}
+fn leaves_the_message() -> Vec<Reply> {
+    rs! { look(), says("Nothing to add.") }
+}
+const PART: &str = "req:b@r1";
+const MESSAGE: &str = "> Do A and B.";
+
+/// A check that gives no valid answer in time withholds the reply. The person heard nothing, so what the turn carried
+/// comes again with the next message, and only then.
+#[tokio::test]
+async fn what_a_withheld_turn_carried_comes_with_the_next_message() {
+    let late: fn() -> Reply = || Reply::Hold(vec![]);
+    let invalid: fn() -> Reply = || says("Hard to say.");
+    let completes = part(
+        "c_done",
+        json!({"action": "complete", "key": "b", "expected_revision": 1}),
+    );
+    for (name, first, completed, unchecked, owed) in [
+        ("part", leaves_a_part(), None, late, PART),
+        ("message", leaves_the_message(), None, late, MESSAGE),
+        ("answered", leaves_a_part(), Some(completes), invalid, PART),
+    ] {
+        let db = alpha_db(&format!("talk_awaiting_withheld_{name}"));
+        db_batch(&db, NO_TEXT).await;
+        db_batch(&db, FEELING_LIVE).await;
+        let mut replies = rs! { Reply::Hold(vec!["Half of it".into()]) };
+        replies.extend(first);
+        replies.extend(completed);
+        replies.extend(rs! { says("Here is B."), says("Still here."), says("All of it.") });
+        let mut checks = rs! { ruling("ok"), unchecked(), unchecked(), ruling("ok") }.into_iter();
+        let m = judged_by(replies, move |point| match point {
+            "bond_reply" => checks.next().expect("no check beyond the scripted ones"),
+            _ => ruling("settled"),
+        });
+        let core = Core::start(&db, &m);
+
+        // The person's own stop still counts as heard, whatever is withheld later.
+        let stopped = send(&core, "alpha", "Leave this one.").await;
+        until("the turn to ask the model", || async {
+            (told_in_turns(&m).len() == 1).then_some(())
+        })
+        .await;
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        whole(stopped).await;
+
+        done(&say(&core, "Do A and B.").await);
+        let mut states = vec!["interrupted", "complete", "interrupted"];
+        until("the extra turn to be withheld", || async {
+            (stored(&db).await.0 == states).then_some(())
+        })
+        .await;
+        // This stream ends only when no turn follows or the next one is queued, so a loop would show here.
+        say(&core, "And now?").await;
+        states.push("interrupted");
+        assert_eq!(stored(&db).await.0, states, "{name}");
+        done(&say(&core, "Well?").await);
+        states.push("complete");
+        assert_eq!(stored(&db).await.0, states, "{name}");
+
+        let told = told_in_turns(&m);
+        let [.., withheld, answered] = told.as_slice() else {
+            panic!("{name}: {told:?}");
+        };
+        for again in [withheld, answered] {
+            assert!(again.contains(owed), "{name}: {owed} is not owed in {again}");
+            lacks! { again; "Leave this one." };
+        }
+        has! { answered; "> And now?" };
+        assert_eq!(spoken(&db).await.last().unwrap(), "All of it.");
+    }
+}
+
+#[tokio::test]
+async fn what_a_turn_the_person_stopped_carried_does_not_come_again() {
+    for (name, first, carried) in [
+        ("part", leaves_a_part(), PART),
+        ("message", leaves_the_message(), MESSAGE),
+    ] {
+        let db = alpha_db(&format!("talk_awaiting_stopped_{name}"));
+        db_batch(&db, NO_TEXT).await;
+        db_batch(&db, FEELING_LIVE).await;
+        let asked = first.len() + 1;
+        let mut replies = first;
+        replies.extend(rs! { Reply::Hold(vec!["Half of B".into()]), says("Fine.") });
+        let m = judged_by(replies, |point| {
+            ruling(if point == "more_owed" { "settled" } else { "ok" })
+        });
+        let core = Core::start(&db, &m);
+        done(&say(&core, "Do A and B.").await);
+        until("the extra turn to ask the model", || async {
+            (told_in_turns(&m).len() == asked).then_some(())
+        })
+        .await;
+        has! { &told_in_turns(&m)[asked - 1]; carried };
+        assert_eq!(stop(&core, "alpha", Some(TOKEN)).await.status(), 204);
+        until("the extra turn to stop", || async {
+            (stored(&db).await.0 == ["complete", "interrupted"]).then_some(())
+        })
+        .await;
+        done(&say(&core, "Something else.").await);
+        lacks! { told_in_turns(&m).last().unwrap(); carried };
+        assert_eq!(stored(&db).await.0, ["complete", "interrupted", "complete"], "{name}");
+    }
 }
