@@ -1,5 +1,6 @@
 //! The person refiner: explicit atomic facts stated by the person become lines on the page of whom they are about.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::{Duration, SystemTime};
@@ -18,8 +19,10 @@ const DUE: usize = 1_500;
 const LEAST: usize = 4;
 const QUIET: i64 = 60 * 60;
 const BATCH: usize = 12_000;
-// Of the agent's reply the model reads the end, where the question that a short answer belongs to is.
+// The most the model reads of the agent's reply. A longer one keeps its start, which says what it is about, and its
+// end, where the question that a short answer belongs to is.
 const CONTEXT: usize = 2_000;
+const CUT: &str = " [middle of the reply left out] ";
 const TOO_LONG: &str = "too long for the model";
 
 const PAST: &str = "t.seq > coalesce((SELECT mark.mark::bigint FROM memory.refine_marks AS mark
@@ -69,11 +72,11 @@ const EXTRACT: &str = "You read the messages a person sent to their agent and wr
 the person states, so the agent can recall them later.
 
 Rules:
-- Draw facts only from what the person said. Each message comes with the end of the agent's last reply before it, \
-as context only: never draw a fact from what the agent said, did or reported. When the person answers a question or a \
-suggestion, use the suggestion only to identify what the answer refers to. Keep the part the person accepted and \
-any constraint they newly stated apart as separate facts. Never store a bare acknowledgement, unagreed details of \
-a suggestion, an inferred lasting taste or preference, or approval to act as the person's statement.
+- Draw facts only from what the person said. Each message comes with the agent's last reply before it, as context \
+only, a long one without its middle: never draw a fact from what the agent said, did or reported. When the person \
+answers a question or a suggestion, use the suggestion only to identify what the answer refers to. Keep the part the \
+person accepted and any constraint they newly stated apart as separate facts. Never store a bare acknowledgement, \
+unagreed details of a suggestion, an inferred lasting taste or preference, or approval to act as the person's statement.
 - A bare yes or no to the agent's direct question about a plain fact of the person's life is an answer: write the \
 whole question as a statement in its own words and tense, affirmed or denied, and add nothing. A yes to an offer, a \
 proposal, a request for consent or the agent's own reading of the person is an acknowledgement.
@@ -455,18 +458,32 @@ async fn ask(model: &Magpie, agent: &AgentId, batch: &Batch, system: &str, input
     }
 }
 
+fn both_ends(reply: &str) -> Cow<'_, str> {
+    if reply.chars().nth(CONTEXT).is_none() {
+        return reply.into();
+    }
+    let half = (CONTEXT - CUT.len()) / 2;
+    let start: String = reply.chars().take(half).collect();
+    let end = reply
+        .char_indices()
+        .rev()
+        .nth(half - 1)
+        .map_or(0, |(at, _)| at);
+    format!("{start}{CUT}{}", &reply[end..]).into()
+}
+
 async fn drawn(model: &Magpie, agent: &AgentId, batch: &Batch) -> Draw {
     let mut said = String::new();
     for (s, n) in batch.said.iter().zip(1..) {
-        let end = s.context.char_indices().rev().nth(CONTEXT - 1);
-        let context = &s.context[end.map_or(0, |(at, _)| at)..];
         if n > 1 {
             said.push_str("\n\n");
         }
         let _ = write!(
             said,
             "<message n=\"{n}\" date=\"{}\">\n<person>{}</person>\n<agent>{}</agent>\n</message>",
-            s.date, s.text, context
+            s.date,
+            s.text,
+            both_ends(&s.context)
         );
     }
     let messages = format!("{said}\n\n{LANGUAGE}");

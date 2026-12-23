@@ -228,6 +228,11 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
             "The person works at a bakery.",
         ]
     );
-    let read = mock.requests()[0].body.to_string();
-    assert!(read.contains("Do you work at a bakery?") && !read.contains("First remark."));
+    for request in mock.requests() {
+        let sent = request.body.to_string();
+        let (_, reply) = sent.split_once("<agent>First remark.").expect("the start");
+        let (reply, _) = reply.split_once("</agent>").unwrap();
+        assert!(reply.ends_with("Do you work at a bakery?"), "{reply}");
+        assert!("First remark.".len() + reply.chars().count() <= 2_000);
+    }
 }
