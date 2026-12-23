@@ -1,5 +1,6 @@
 //! Habits from repeated work corrections (lina#2573): what makes one, how far it reaches, what ends it, and who sees it.
 
+use std::fmt::Debug;
 use std::time::Duration;
 
 use lina_core::memory::briefing::{self, Briefing};
@@ -78,6 +79,17 @@ impl World {
         id
     }
 
+    /// Links message `n` to message `of` as a client's retry of it.
+    async fn sent_again(&self, n: i32, of: i32) {
+        run(
+            &self.owner,
+            "UPDATE talk.messages SET native = native || jsonb_build_object('retry_of',
+                (SELECT message_id FROM talk.messages WHERE uid = $2)) WHERE uid = $1",
+            &[&format!("a:{n}"), &format!("a:{of}")],
+        )
+        .await;
+    }
+
     async fn keep(&self, correction: Uuid, earlier: Uuid) -> (String, Option<Uuid>) {
         r2(&self.a, KEEP, &[&correction, &earlier]).await
     }
@@ -101,10 +113,39 @@ impl World {
         self.refused(other, one, "other_reach").await;
     }
 
+    /// Refused as one message on both sides, whichever is the newer.
+    async fn resent(&self, one: Uuid, other: Uuid) {
+        self.refused(one, other, "same_message").await;
+        self.refused(other, one, "same_message").await;
+    }
+
+    async fn earlier(&self, correction: Uuid) -> Vec<serde_json::Value> {
+        let (store, a) = self.store().await;
+        store
+            .scoped(&a, async |tx| habits::earlier(tx, correction).await)
+            .await
+            .unwrap()
+    }
+
     /// Ends when the connection with this pid waits for a lock.
     async fn waiting(&self, pid: i32) {
         let waits = "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)";
         while !one::<bool>(&self.owner, waits, &[&pid]).await {}
+    }
+
+    /// Runs `late` in the connection with this pid. It must wait for the transaction open on `first`, which then commits.
+    async fn after<T: Debug>(&self, first: &Client, pid: i32, late: impl Future<Output = T>) -> T {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::pin!(late);
+            tokio::select! {
+                early = &mut late => panic!("did not wait: {early:?}"),
+                () = self.waiting(pid) => {}
+            }
+            exec(first, "COMMIT").await;
+            late.await
+        })
+        .await
+        .expect("the later one waits for the open transaction and then returns")
     }
 
     async fn store(&self) -> (Store, AgentId) {
@@ -169,6 +210,15 @@ fn made(kind: &str, recipient: &str, goal: Uuid) -> serde_json::Value {
 fn ids(habit: &Habit) -> Vec<Uuid> {
     habit.sources.iter().map(|s| s.id).collect()
 }
+fn offered(earlier: &[serde_json::Value]) -> Vec<Uuid> {
+    earlier
+        .iter()
+        .map(|e| e["id"].as_str().unwrap().parse().unwrap())
+        .collect()
+}
+async fn pid(c: &Client) -> i32 {
+    one(c, "SELECT pg_backend_pid()", &[]).await
+}
 
 #[tokio::test]
 async fn a_second_correction_keeps_one_habit_that_names_both_and_leaves_the_fixed_rules_alone() {
@@ -198,7 +248,7 @@ async fn two_corrections_stored_at_the_same_time_keep_one_habit() {
     let second = w.correction(2, "The total goes first.", any()).await;
     let third = w.correction(3, "Total first, please.", any()).await;
     let other = agent(&w.db, "a").await;
-    let pid: i32 = one(&other, "SELECT pg_backend_pid()", &[]).await;
+    let pid = pid(&other).await;
 
     exec(&w.a, "BEGIN").await;
     let habit = w.kept(second, first).await;
@@ -221,6 +271,109 @@ async fn two_corrections_stored_at_the_same_time_keep_one_habit() {
         1
     );
     assert_eq!(ids(&w.active().await[0]), [third, second, first]);
+}
+
+#[tokio::test]
+async fn a_message_sent_again_is_no_second_correction() {
+    let w = World::new("habit_retry").await;
+    let mut chain = Vec::new();
+    for n in 1..=4 {
+        chain.push(w.correction(n, "Put the total first.", any()).await);
+    }
+    // The second is a retry of the first, the third a retry of that retry, and the fourth another retry of the first.
+    for (n, of) in [(2, 1), (3, 2), (4, 1)] {
+        w.sent_again(n, of).await;
+    }
+    for (at, one) in chain.iter().enumerate() {
+        for other in &chain[at + 1..] {
+            w.resent(*one, *other).await;
+        }
+    }
+    assert!(w.active().await.is_empty());
+    // Its retries stay one message when the first is gone.
+    run(&w.owner, WITHDRAWALS[1], &[&"a:1"]).await;
+    w.resent(chain[2], chain[3]).await;
+    let unlinked = w.correction(5, "The total goes first.", any()).await;
+    w.kept(unlinked, chain[2]).await;
+}
+
+#[tokio::test]
+async fn a_message_sent_again_joins_no_habit_that_has_it_and_merges_none() {
+    let w = World::new("habit_retry_joins").await;
+    let said = "Put the total first.";
+    let first = w.correction(1, said, any()).await;
+    let again = w.correction(2, said, any()).await;
+    let later = w.correction(3, said, any()).await;
+    w.sent_again(2, 1).await;
+    w.sent_again(3, 2).await;
+    let other = w.correction(4, "The total goes first.", any()).await;
+    let another = w.correction(5, "Total first, please.", any()).await;
+    w.kept(other, first).await;
+    w.resent(later, other).await;
+    // A second habit rests on the retry, so the two never merge.
+    let second = w.kept(another, again).await;
+    w.resent(another, other).await;
+    w.resent(again, first).await;
+    assert_eq!(w.active().await.len(), 2);
+    // One message is left of the first habit, however often it was sent.
+    run(&w.owner, WITHDRAWALS[0], &[&"a:4"]).await;
+    let live: Vec<Uuid> = w.active().await.iter().map(|h| h.id).collect();
+    assert_eq!(live, [second]);
+}
+
+#[tokio::test]
+async fn the_earlier_list_reaches_past_ten_others_and_shows_a_habit_once() {
+    let w = World::new("habit_earlier").await;
+    let mut made = vec![w.correction(1, "Date first in the file name.", any()).await];
+    for n in 2..=11 {
+        made.push(
+            w.correction(n, &format!("Change {n}, please."), any())
+                .await,
+        );
+    }
+    let again = w.correction(12, "The date goes first.", any()).await;
+    let shown = offered(&w.earlier(again).await);
+    assert!(shown.contains(&made[0]), "not offered: {shown:?}");
+
+    let habit = w.kept(again, made[0]).await;
+    let mut newest = again;
+    for n in 13..=16 {
+        newest = w.correction(n, "Date first.", any()).await;
+        w.kept(newest, again).await;
+    }
+    let next = w.correction(17, "Shorter titles.", any()).await;
+    let earlier = w.earlier(next).await;
+    assert_eq!(earlier[0]["habit"], habit.to_string());
+    // The newest source stands for the habit, and those without one follow, the newest first.
+    let mut want = vec![newest];
+    want.extend(made[1..].iter().rev());
+    assert_eq!(offered(&earlier), want, "one row for a habit");
+}
+
+#[tokio::test]
+async fn many_habits_leave_places_for_the_newest_corrections_without_one() {
+    let w = World::new("habit_earlier_full").await;
+    let mut single = Vec::new();
+    for n in 1..=4 {
+        single.push(w.correction(n, "Shorter titles.", any()).await);
+    }
+    let mut newest = Vec::new();
+    for n in 0..14 {
+        let said = format!("Part {n} goes first{}", " and stays there".repeat(12));
+        let first = w.correction(2 * n + 5, &said, any()).await;
+        let second = w.correction(2 * n + 6, &said, any()).await;
+        w.kept(second, first).await;
+        newest.insert(0, second);
+    }
+    let next = w.correction(40, "Titles shorter, please.", any()).await;
+    let shown = offered(&w.earlier(next).await);
+    let habits = shown.len() - 3;
+    assert!(
+        shown[habits..] == [single[3], single[2], single[1]],
+        "no place without a habit: {shown:?}"
+    );
+    assert!(habits > 0);
+    assert_eq!(shown[..habits], newest[..habits]);
 }
 
 #[tokio::test]
@@ -610,24 +763,58 @@ async fn a_correction_that_meets_an_ending_habit_waits_and_does_not_join_it() {
     let third = w.correction(3, "Total first, please.", any()).await;
     let habit = w.kept(second, first).await;
     let other = agent(&w.db, "a").await;
-    let pid: i32 = one(&other, "SELECT pg_backend_pid()", &[]).await;
+    let pid = pid(&other).await;
 
     exec(&w.a, "BEGIN").await;
     assert!(one::<bool>(&w.a, "SELECT memory.end_habit($1, 'a:end')", &[&habit]).await);
-    let joined = tokio::time::timeout(Duration::from_secs(30), async {
-        let joining = async { r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]).await };
-        tokio::pin!(joining);
-        tokio::select! {
-            joined = &mut joining => panic!("did not wait: {joined:?}"),
-            () = w.waiting(pid) => {}
-        }
-        exec(&w.a, "COMMIT").await;
-        joining.await
-    })
-    .await
-    .expect("the correction waits for the ending and then returns");
+    let joining = async { r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]).await };
+    let joined = w.after(&w.a, pid, joining).await;
     assert_eq!(joined, ("objected".to_owned(), None));
     assert!(w.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_forgotten_while_it_joins_a_habit_is_no_source_of_it() {
+    let w = World::new("habit_forget_joining").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let third = w.correction(3, "Total first, please.", any()).await;
+    let forgetting = connect(&w.db.owner_dsn()).await;
+    let (forgets, joins) = (pid(&forgetting).await, pid(&w.a).await);
+
+    // The habit is kept first. The forgetting waits and then finds it.
+    exec(&w.a, "BEGIN").await;
+    w.kept(second, first).await;
+    let forget = async { run(&forgetting, WITHDRAWALS[0], &[&"a:1"]).await };
+    assert_eq!(w.after(&w.a, forgets, forget).await, 1);
+    assert!(w.active().await.is_empty());
+
+    // The message is forgotten first. The correction that names it waits and then finds it gone.
+    exec(&forgetting, "BEGIN").await;
+    run(&forgetting, WITHDRAWALS[0], &[&"a:2"]).await;
+    let joined = w.after(&forgetting, joins, w.keep(third, second)).await;
+    assert_eq!(joined, ("missing".to_owned(), None));
+    assert!(w.active().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_source_forgotten_while_its_habit_merges_still_ends_what_it_alone_bounded() {
+    let w = World::new("habit_forget_merging").await;
+    let mut made = Vec::new();
+    for (n, reach) in [(1, any()), (2, any()), (3, to("Mina")), (4, any())] {
+        made.push(w.correction(n, "Shorter, please.", reach).await);
+    }
+    let older = w.kept(made[1], made[0]).await;
+    w.kept(made[3], made[2]).await;
+    let forgetting = connect(&w.db.owner_dsn()).await;
+    let forgets = pid(&forgetting).await;
+
+    // The forgotten source names the only recipient, and its habit is gone once the merge commits.
+    exec(&w.a, "BEGIN").await;
+    assert_eq!(w.kept(made[3], made[1]).await, older);
+    let forget = async { run(&forgetting, WITHDRAWALS[0], &[&"a:3"]).await };
+    assert_eq!(w.after(&w.a, forgets, forget).await, 1);
+    assert!(w.active().await.is_empty(), "widened by the merge");
 }
 
 #[tokio::test]

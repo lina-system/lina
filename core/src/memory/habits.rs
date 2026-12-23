@@ -22,18 +22,26 @@ const INTRO: &str = "The person asked for each change below at least twice, in t
 const QUOTE_CAP: usize = 160;
 /// Provisional: how many characters the section takes in a prompt.
 const SECTION_CAP: usize = 1_200;
-/// Provisional: how many earlier corrections the agent is shown to compare a new one with.
-const EARLIER_SHOWN: i64 = 10;
+/// Provisional: how many earlier corrections the agent is shown at most to compare a new one with, a habit counted as one.
+const EARLIER_SHOWN: i64 = 20;
+/// Provisional: how many characters they take in the result of `rule`, which is replaced by a preview above 4,000.
+const EARLIER_CAP: usize = 3_500;
+/// Provisional: how many corrections without a habit keep a place when the habits alone would fill the list.
+const EARLIER_SINGLE: i64 = 3;
 /// Provisional: how long the name of a recipient may be.
 const RECIPIENT_CAP: usize = 80;
 
+/// The newest correction of each live habit and those without one, in the order in which they get a place.
 const EARLIER: &str =
-    "SELECT jsonb_build_object('id', c.correction_id, 'said', c.said, 'on', c.at::date,
-        'recipient', c.detail #> '{reach,recipient}', 'reach', c.detail #> '{reach,kind}', 'habit', h.habit_id)
-    FROM memory.corrections AS c
-        LEFT JOIN memory.habit_sources AS s USING (correction_id) LEFT JOIN memory.habits AS h USING (habit_id)
-    WHERE c.about = 'work' AND c.detail ? 'reach' AND c.correction_id <> $1 AND h.ended_at IS NULL
-    ORDER BY c.at DESC, c.correction_id DESC LIMIT $2";
+    "SELECT jsonb_strip_nulls(jsonb_build_object('id', e.correction_id, 'said', e.said, 'on', e.at::date,
+        'recipient', e.reach -> 'recipient', 'reach', e.reach -> 'kind', 'habit', e.habit_id))
+    FROM (SELECT c.correction_id, c.said, c.at, c.detail -> 'reach' AS reach, h.habit_id,
+            row_number() OVER (PARTITION BY h.habit_id ORDER BY c.at DESC, c.correction_id DESC) AS place
+        FROM memory.corrections AS c
+            LEFT JOIN memory.habit_sources AS s USING (correction_id) LEFT JOIN memory.habits AS h USING (habit_id)
+        WHERE c.about = 'work' AND c.detail ? 'reach' AND c.correction_id <> $1 AND h.ended_at IS NULL) AS e
+    WHERE e.habit_id IS NULL OR e.place = 1
+    ORDER BY e.habit_id IS NULL AND e.place <= $2 DESC, e.habit_id IS NULL, e.at DESC, e.correction_id DESC LIMIT $3";
 
 const ACTIVE: &str = "SELECT habit.habit_id, r.general, r.recipient, r.goal, r.recipient_missing, habit.sources
     FROM (SELECT h.habit_id, array_agg(c.correction_id) AS corrections,
@@ -84,20 +92,29 @@ pub(crate) async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {
     Ok(())
 }
 
-/// The newest work corrections that `correction` may repeat.
-pub(crate) async fn earlier(
-    tx: &Transaction<'_>,
-    correction: Uuid,
-) -> Result<Vec<Value>, StoreError> {
-    let rows = tx.query(EARLIER, &[&correction, &EARLIER_SHOWN]).await?;
-    Ok(rows
-        .iter()
-        .map(|row| {
-            let Json(mut shown): Json<Value> = row.get(0);
-            shown["said"] = json!(quote(shown["said"].as_str().unwrap_or_default()));
-            shown
-        })
-        .collect())
+/// The work corrections that `correction` may repeat, as many as fit: one for each live habit, then the newest without one.
+pub async fn earlier(tx: &Transaction<'_>, correction: Uuid) -> Result<Vec<Value>, StoreError> {
+    let rows = tx
+        .query(EARLIER, &[&correction, &EARLIER_SINGLE, &EARLIER_SHOWN])
+        .await?;
+    let (mut habits, mut single) = (Vec::new(), Vec::new());
+    let mut room = EARLIER_CAP;
+    for row in &rows {
+        let Json(mut shown): Json<Value> = row.get(0);
+        shown["said"] = json!(quote(shown["said"].as_str().unwrap_or_default()));
+        // The row and the comma after it.
+        let Some(left) = room.checked_sub(shown.to_string().chars().count() + 1) else {
+            break;
+        };
+        room = left;
+        if shown["habit"].is_null() {
+            single.push(shown);
+        } else {
+            habits.push(shown);
+        }
+    }
+    habits.append(&mut single);
+    Ok(habits)
 }
 
 pub(crate) struct Kept {
@@ -122,12 +139,14 @@ pub(crate) async fn keep(
             habit: row.get(1),
             recipient_missing: outcome == "recipient_missing",
         }),
-        "same_message" => Err("That is this same message, which counts once."),
+        "same_message" => Err(
+            "One message is on both sides, the same one or sent again as a retry, and it counts once.",
+        ),
         "other_recipient" => Err(
             "They were for different recipients and not all are general, so each stays with its own.",
         ),
         "other_reach" => Err(
-            "One is general and the other depends on the recipient, so they make no habit together. This one is recorded, and an earlier habit stays as it was.",
+            "One is general and the other depends on the recipient, so they make no habit together. This one is recorded, and an earlier habit stays as it was. If you named the wrong reach for this one, call correct again with the right reach and same_as.",
         ),
         "objected" => Err(
             "The person ended the habit from that correction. This one counts as a first correction.",

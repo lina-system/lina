@@ -11,10 +11,13 @@ const WARMER: &str = "Warmer to this one, please.";
 const WARMER_AGAIN: &str = "Warmer again.";
 const FOR_SENA: &str = "The date first for Sena as well.";
 const FOR_NOBODY: &str = "Shorter titles, please.";
+const ALWAYS: &str = "Always under a page for Mina.";
+const ALWAYS_AGAIN: &str = "Under a page for Mina, always.";
 /// The calls that join two corrections. Which result comes last is not fixed.
 const JOINED: &[&str] = &["call_same", "call_again"];
 const RECIPIENTS: &str =
     "SELECT detail #>> '{reach,recipient}' FROM memory.corrections ORDER BY at";
+const KINDS: &str = "SELECT detail #>> '{reach,kind}' FROM memory.corrections ORDER BY at";
 
 /// Calls that need an id of an earlier result, which no fixed script can hold.
 fn agent_model(req: &Request) -> Reply {
@@ -46,6 +49,12 @@ fn agent_model(req: &Request) -> Reply {
         "" if last.to_string().contains(FOR_NOBODY) => {
             rcall!("call_blank", rule {"action":"correct","recipient":"  "})
         }
+        "" if last.to_string().contains(ALWAYS) => {
+            rcall!("call_always", rule {"action":"correct","recipient":"Mina","reach":"general"})
+        }
+        "" if last.to_string().contains(ALWAYS_AGAIN) => {
+            rcall!("call_always_again", rule {"action":"correct","recipient":"Mina","reach":"general"})
+        }
         "" if last.to_string().contains("Stop doing that.") => {
             rcall!("call_list", rule {"action":"list"})
         }
@@ -55,6 +64,10 @@ fn agent_model(req: &Request) -> Reply {
                 "call_same" => rule {"action":"correct","same_as":earlier};
                 "call_again" => rule {"action":"correct","same_as":earlier}
             }
+        }
+        "call_always" | "call_always_again" => {
+            let earlier = result()["earlier"][0]["id"].clone();
+            rcall!(&format!("{id}_same"), rule {"action":"correct","same_as":earlier})
         }
         "call_list" => {
             let habit = result()["habits"][0]["id"].clone();
@@ -174,14 +187,112 @@ async fn a_source_of_a_habit_keeps_its_reach_and_the_earlier_list_names_the_habi
     let body = m.requests().last().unwrap().body.clone();
     let more = result_of(&body, "call_more");
     assert!(more["reach_kept"].is_string(), "changed: {more}");
-    let kinds = "SELECT detail #>> '{reach,kind}' FROM memory.corrections";
-    assert_eq!(db_col::<String>(&db, kinds).await, ["general", "general"]);
+    assert_eq!(db_col::<String>(&db, KINDS).await, ["general", "general"]);
 
     say_ok(&core, FOR_SENA).await;
     let habit = result_of(&body, "call_same")["habit"].clone();
     let third = result_of(&m.requests().last().unwrap().body, "call_third");
     let named: Vec<&Value> = arr(&third["earlier"]).iter().map(|e| &e["habit"]).collect();
-    assert_eq!(named, [&habit, &habit]);
+    assert_eq!(named, [&habit]);
+}
+
+#[tokio::test]
+async fn a_source_of_unknown_reach_can_become_dependent_and_is_then_not_widened() {
+    let db = alpha_db("habit_narrowed_talk");
+    let narrow = then(
+        JOINED,
+        || rcall!("call_more", rule {"action":"correct","reach":"recipient","recipient":"Mina"}),
+    );
+    let m = Magpie::answering_with_background(learning, narrow);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FIRST).await;
+    say_ok(&core, SECOND).await;
+    let more = result_of(&m.requests().last().unwrap().body, "call_more");
+    assert!(more["reach_kept"].is_null(), "not narrowed: {more}");
+    assert_eq!(
+        db_col::<Option<String>>(&db, KINDS).await,
+        [None, Some("recipient".to_owned())]
+    );
+
+    // General corrections for the same recipient do not join it, one or two.
+    for (said, call) in [
+        (ALWAYS, "call_always_same"),
+        (ALWAYS_AGAIN, "call_always_again_same"),
+    ] {
+        say_ok(&core, said).await;
+        let joined = result_of(&m.requests().last().unwrap().body, call);
+        assert!(joined["no_habit"].is_string(), "{joined}");
+    }
+    age(&db).await;
+    say_ok(&core, "Hello again.").await;
+    let shown = m.requests().last().map(|r| sys(r).to_owned()).unwrap();
+    let line = format!("- For Mina: \"{SECOND}\"; \"{FIRST}\"");
+    assert!(shown.contains(&line), "{shown}");
+    assert!(!shown.contains("- For every recipient: "), "{shown}");
+}
+
+#[tokio::test]
+async fn a_source_beside_a_general_one_does_not_become_dependent() {
+    let db = alpha_db("habit_beside_talk");
+    let narrow = then(
+        JOINED,
+        || rcall!("call_more", rule {"action":"correct","reach":"recipient"}),
+    );
+    let m = Magpie::answering_with_background(learning, narrow);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_MINA).await;
+    say_ok(&core, SECOND).await;
+    let body = m.requests().last().unwrap().body.clone();
+    assert!(result_of(&body, "call_same")["habit"].is_string());
+    let more = result_of(&body, "call_more");
+    assert!(more["reach_kept"].is_string(), "beside a general: {more}");
+    assert_eq!(
+        db_col::<Option<String>>(&db, KINDS).await,
+        [Some("general".to_owned()), None]
+    );
+}
+
+#[tokio::test]
+async fn a_nameless_source_takes_no_name_that_another_source_contradicts() {
+    let db = alpha_db("habit_second_name_talk");
+    let name = then(JOINED, || {
+        rcalls! {
+            "call_more" => rule {"action":"correct","recipient":"Juno"};
+            "call_wider" => rule {"action":"correct","reach":"general"}
+        }
+    });
+    let m = Magpie::answering_with_background(learning, name);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FIRST).await;
+    say_ok(&core, SECOND).await;
+    let body = m.requests().last().unwrap().body.clone();
+    assert!(result_of(&body, "call_same")["habit"].is_string());
+    let more = result_of(&body, "call_more");
+    assert!(more["reach_kept"].is_string(), "a second name: {more}");
+    let wider = result_of(&body, "call_wider");
+    assert!(wider["reach_kept"].is_string(), "{wider}");
+    let stored = "SELECT detail -> 'reach' FROM memory.corrections ORDER BY at";
+    assert_eq!(
+        db_col::<Value>(&db, stored).await,
+        [json!({"recipient":"Mina"}), json!({})]
+    );
+}
+
+#[tokio::test]
+async fn the_earlier_list_reaches_the_agent_whole_at_its_largest() {
+    let db = alpha_db("habit_earlier_talk");
+    // Long names and words full of quotation marks take the most characters.
+    let old = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, holder)
+        SELECT gen_random_uuid(), 'alpha', gen_random_uuid(), 'old:' || n, repeat('a \"b\" ', 40), 'work',
+            jsonb_build_object('reach', jsonb_build_object('kind', 'recipient', 'recipient', repeat('N', 80))), 'owner'
+        FROM generate_series(1, 30) AS n";
+    db_exec(&db, old, &[]).await;
+    let m = Magpie::answering_with_background(learning, agent_model);
+    let core = Core::start(&db, &m);
+    say_ok(&core, FOR_SENA).await;
+    // A result above the tool's limit would be a preview, which is no JSON.
+    let third = result_of(&m.requests().last().unwrap().body, "call_third");
+    assert!(arr(&third["earlier"]).len() > 1, "{third}");
 }
 
 #[tokio::test]

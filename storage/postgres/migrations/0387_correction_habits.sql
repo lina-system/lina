@@ -6,8 +6,8 @@
 -- goal it was made for, and as `kind` whether it is about how the person works (`general`), depends on the recipient
 -- (`recipient`) or is `unknown`, each as far as it was told. One recorded before has none and never counts toward a habit.
 -- Rollback: drop the two triggers on talk.messages, talk.withdraw_message_correction, memory.withdraw_correction,
--- memory.end_habit, memory.keep_habit, memory.lock_habits and memory.correction_reach, then memory.habit_sources and
--- memory.habits.
+-- memory.end_habit, memory.keep_habit, memory.lock_habits, memory.correction_reach and talk.same_instruction, then
+-- memory.habit_sources and memory.habits.
 
 CREATE TABLE memory.habits (
     habit_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -61,6 +61,26 @@ LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
           FROM memory.corrections AS c WHERE c.correction_id = ANY(p_corrections)) AS r
 $$;
 
+-- The uids of the messages that are one instruction with any of these, themselves among them: from each back through
+-- what it retries (`native.retry_of`) to the first, then every message that retries one of those. It is the chain that
+-- core/src/talk/attempts.rs reads for turns. The walk goes by the stored row number, so a deleted message still links its
+-- retries. A forgotten one keeps no link of its own: forgetting one in the middle parts what came before it from what
+-- retried it.
+CREATE FUNCTION talk.same_instruction(p_agent text, p_uids text[]) RETURNS SETOF text
+LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp AS $$
+    WITH RECURSIVE up(id) AS (
+        SELECT m.message_id FROM talk.messages AS m WHERE m.agent_id = p_agent AND m.uid = ANY(p_uids)
+        UNION
+        SELECT (m.native ->> 'retry_of')::bigint FROM up JOIN talk.messages AS m ON m.message_id = up.id
+        WHERE m.agent_id = p_agent AND m.native ? 'retry_of'),
+    chain(id) AS (
+        SELECT up.id FROM up
+        UNION
+        SELECT m.message_id FROM chain JOIN talk.messages AS m ON (m.native ->> 'retry_of')::bigint = chain.id
+        WHERE m.agent_id = p_agent AND m.role = 'user' AND m.speaker = 'owner')
+    SELECT m.uid FROM talk.messages AS m WHERE m.agent_id = p_agent AND m.message_id IN (SELECT chain.id FROM chain)
+$$;
+
 -- The agent says that two of its work corrections ask for the same change; this checks everything that can be checked
 -- and joins them, with the habits they already belong to. Calls of one agent run one after another, so corrections
 -- stored at the same time meet in one habit.
@@ -110,15 +130,23 @@ BEGIN
         ORDER BY h.habit_id FOR UPDATE;
     SELECT s.habit_id INTO own FROM memory.habit_sources AS s WHERE s.correction_id = p_correction;
     SELECT s.habit_id INTO prior FROM memory.habit_sources AS s WHERE s.correction_id = p_earlier;
-    IF EXISTS (SELECT FROM memory.habits AS h WHERE h.habit_id IN (own, prior) AND h.ended_at IS NOT NULL) THEN
-        RETURN QUERY SELECT 'objected', NULL::uuid;
-        RETURN;
-    END IF;
-
     SELECT coalesce(array_agg(s.correction_id), ARRAY[p_correction]) INTO mine
         FROM memory.habit_sources AS s WHERE s.habit_id = own;
     SELECT coalesce(array_agg(s.correction_id), ARRAY[p_earlier]) INTO theirs
         FROM memory.habit_sources AS s WHERE s.habit_id = prior;
+    -- A message sent again counts once, so no source of one side may be of one chain with a source of the other. The two
+    -- sides overlap only when both corrections are in one habit already.
+    IF NOT mine && theirs AND EXISTS (
+        SELECT FROM memory.corrections AS c WHERE c.correction_id = ANY(theirs)
+            AND c.message_uid IN (SELECT talk.same_instruction(caller, ARRAY(
+                SELECT o.message_uid FROM memory.corrections AS o WHERE o.correction_id = ANY(mine))))) THEN
+        RETURN QUERY SELECT 'same_message', NULL::uuid;
+        RETURN;
+    END IF;
+    IF EXISTS (SELECT FROM memory.habits AS h WHERE h.habit_id IN (own, prior) AND h.ended_at IS NOT NULL) THEN
+        RETURN QUERY SELECT 'objected', NULL::uuid;
+        RETURN;
+    END IF;
     SELECT * INTO joint FROM memory.correction_reach(mine || theirs);
     -- Only what is general on both sides joins across recipients.
     IF joint.recipients > 1 AND NOT ((SELECT r.general FROM memory.correction_reach(mine) AS r)
@@ -165,10 +193,10 @@ BEGIN
     RETURN FOUND;
 END $$;
 
-REVOKE ALL ON FUNCTION memory.correction_reach(uuid[]), memory.keep_habit(uuid, uuid), memory.lock_habits(),
-    memory.end_habit(uuid, text) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION memory.correction_reach(uuid[]), memory.keep_habit(uuid, uuid), memory.lock_habits(),
-    memory.end_habit(uuid, text) TO lina_app;
+REVOKE ALL ON FUNCTION talk.same_instruction(text, text[]), memory.correction_reach(uuid[]), memory.keep_habit(uuid, uuid),
+    memory.lock_habits(), memory.end_habit(uuid, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION talk.same_instruction(text, text[]), memory.correction_reach(uuid[]), memory.keep_habit(uuid, uuid),
+    memory.lock_habits(), memory.end_habit(uuid, text) TO lina_app;
 
 -- A message that was forgotten, deleted or rewritten is no source any more, and its correction keeps no reach. The habit
 -- goes with it when fewer than two sources are left, when it alone named the recipient or said that the habit depends on
