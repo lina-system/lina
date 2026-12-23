@@ -216,7 +216,7 @@
 .settings-change-name { display: inline-flex; align-items: center; gap: var(--gap); min-width: 0; }
 .settings-body .settings-changes > li, .settings-ask .settings-changes > li { align-items: center; padding-block: 14px; }
 .settings-choice > .lines { flex: 1; }
-.settings-choice .settings-value { max-width: 100%; }
+:is(.settings-choice, .settings-quota) .settings-value { max-width: 100%; }
 .settings-radio { flex: none; width: 18px; height: 18px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-round); background: var(--bg); }
 [aria-checked="true"] > .settings-radio { border: 5px solid var(--accent-fill); }
 .settings .group-card.is-cards { display: grid; gap: 8px; padding: 0; border-radius: 0; background: none; box-shadow: none; }
