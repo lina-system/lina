@@ -16,8 +16,17 @@
 .side-body .agent-work .disclosure { color: var(--label-2); }
 .agent-work .disclosure > .icon { width: 15px; height: 15px; }
 .agent-work > p, .agent-work > section > p { margin: 0; padding: 12px 10px; }
+.agent-talk-turns .item-card.is-row.monitor-card { border: 1px solid var(--edge); text-align: left; }
+.talk-card > .item-card.is-row.monitor-card > .item-card-row { min-height: 66px; gap: 12px; }
+.monitor-card-mark { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--r-block); background: var(--soft); color: var(--flat-ink); }
+.monitor-card-mark > .icon { width: 17px; height: 17px; }
+.monitor-card .item-card-title { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }
+.monitor-card .item-card-status { font-size: var(--t-sub); line-height: var(--lh-sub); }
+.monitor-card .disclosure { color: var(--label-2); }
+.monitor-card .disclosure > .icon { width: 18px; height: 18px; }
 .automation-summary { padding: 18px 0 0; }
 .automation-summary > .sub { display: block; }
+.agent-work ol.rows { list-style: none; }
 .automation-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .automation-actions button { min-height: var(--hit, 42px); padding: 0 14px; border-radius: var(--r-box); color: var(--accent); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); font-weight: var(--w-strong); }
 .automation-actions button:hover:not(:disabled) { background: var(--hover); }
