@@ -1,7 +1,8 @@
 import { href } from "../router";
-import { FeedIcon, FolderIcon, HomeIcon, QuietIcon } from "../ui/icons";
+import { FeedIcon, FolderIcon, GearIcon, HomeIcon, QuietIcon, ScenarioIcon, ServerIcon } from "../ui/icons";
 import { PersonMark, useApp } from "../ui/parts";
 import { W } from "../../../client/src/words";
+import { Appearance } from "./appearance";
 import { useDndStatus } from "./dnd";
 import { ProfileMenu } from "./profile-menu";
 import { ScenarioRow } from "./scenarios";
@@ -23,13 +24,20 @@ export const destinations = [
   { id: "settings", label: W.me, icon: MeIcon },
 ] as const;
 
+const NAMES_SHOWN = 3;
+
 export function MeScreen() {
+  const nodes = useApp().store.get("devices")?.nodes.map((node) => node.name);
+  const named = nodes && ([nodes.slice(0, NAMES_SHOWN).join(", "), nodes.length > NAMES_SHOWN && W.more(nodes.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty);
   return <div class="list settings me-screen" data-testid="screen-me">
-    <ProfileMenu />
-    <Group label={W.me}>
-      <SettingRow to={href({ name: "settings" })} title={W.settings} testid="me-settings" />
-      <SettingRow to={href({ name: "setting", page: "device" })} title={W.nodes} testid="nav-nodes" />
-      <ScenarioRow />
-    </Group>
+    <div class="me-column"><ProfileMenu /></div>
+    <div class="me-column">
+      <Appearance />
+      <Group title={W.moreLinks}>
+        <SettingRow to={href({ name: "settings" })} title={W.settings} sub={[W.bell, W.agents, W.models, W.machine].join(", ")} lead={<span class="me-icon"><GearIcon /></span>} testid="me-settings" />
+        <SettingRow to={href({ name: "setting", page: "device" })} title={W.nodes} sub={named} lead={<span class="me-icon"><ServerIcon /></span>} testid="nav-nodes" />
+        <ScenarioRow lead={<span class="me-icon"><ScenarioIcon /></span>} />
+      </Group>
+    </div>
   </div>;
 }

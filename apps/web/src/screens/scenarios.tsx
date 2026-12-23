@@ -1,3 +1,4 @@
+import type { ComponentChildren } from "preact";
 import { useCallback, useState } from "preact/hooks";
 import { useService } from "../data/use-service";
 import { linkClick } from "../router";
@@ -8,8 +9,8 @@ import { AgentMark, agentName, Disclosure, useApp } from "../ui/parts";
 import { SCENARIO_WORD as S, SEP, W } from "../../../client/src/words";
 import "./scenarios.css";
 
-export function ScenarioRow() {
-  return <SettingRow to="#/scenarios" title={S.title} testid="nav-scenarios" />;
+export function ScenarioRow({ lead }: { lead?: ComponentChildren }) {
+  return <SettingRow to="#/scenarios" title={S.title} lead={lead} testid="nav-scenarios" />;
 }
 
 export function ScenarioEntry({ agent }: { agent: string }) {

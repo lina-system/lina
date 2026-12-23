@@ -4,7 +4,7 @@ import { gotoSynthetic } from "./helpers";
 test.use({ serviceWorkers: "block", reducedMotion: "reduce" });
 
 test("raised lists share a tinted pane and a centered column with room inside each card", async ({ page }) => {
-  for (const route of ["me", "settings", "settings/agents", "nodes", "scenarios", "todos"]) {
+  for (const route of ["settings", "settings/agents", "nodes", "scenarios", "todos"]) {
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
@@ -42,21 +42,26 @@ test("a scenario screen fits its pane when an item opens beside it", async ({ pa
   }
 });
 
-test("the profile disclosure remains visible and the theme underline clears the card", async ({ page }) => {
+test("Me centres its columns on the tinted pane and every card fills its column", async ({ page }) => {
   await gotoSynthetic(page, "#/me");
-  await expect.soft(page.locator(".person-face .icon").last()).toBeVisible();
-  const card = (await page.locator(".me-controls").boundingBox())!;
-  const tab = (await page.locator(".profile-mode [aria-pressed=true]").boundingBox())!;
-  expect(card.y + card.height - tab.y - tab.height).toBe(12);
+  await expect.soft(page.locator(".person-more")).toBeVisible();
+  const { ground, left, right, columns } = await page.locator(".me-screen").evaluate(el => {
+    const pane = el.closest(".phone-main, .list-pane")!.getBoundingClientRect(), all = [...el.querySelectorAll(".me-column")];
+    return { ground: getComputedStyle(el.parentElement!).backgroundColor, left: all[0].getBoundingClientRect().left - pane.left, right: pane.right - all.at(-1)!.getBoundingClientRect().right,
+      columns: all.map(column => [column.getBoundingClientRect().width, ...[...column.querySelectorAll(".group-card")].map(card => card.getBoundingClientRect().width)]) };
+  });
+  expect(ground).toMatch(page.viewportSize()!.width > 900 ? /^rgb\((239, 244, 241|32, 37, 42)\)$/ : /^rgb\(243, 246, 244\)$/);
+  expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
+  for (const [column, ...cards] of columns) expect(cards).toEqual([column, column]);
 });
 
 test("profile controls have equal heights and a shared trailing inset", async ({ page }) => {
   await gotoSynthetic(page, "#/me");
-  const bounds = await page.locator(".me-controls > *").evaluateAll(nodes => nodes.map(row => ({
+  const bounds = await page.locator(".me-screen .settings-row > *").evaluateAll(nodes => nodes.map(row => ({
     height: row.getBoundingClientRect().height,
     inset: row.getBoundingClientRect().right - row.lastElementChild!.getBoundingClientRect().right,
   })));
-  expect(bounds).toEqual(Array(3).fill({ height: 68, inset: 0 }));
+  expect(bounds).toEqual(Array(4).fill({ height: 65, inset: 0 }));
 });
 
 test("quick add placeholder and task titles share a text start", async ({ page }) => {

@@ -14,7 +14,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       await expect(group).toHaveCSS("box-shadow", "none");
     }
     for (const [route, selector] of [
-      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-controls, .me-screen .rows"],
+      ["todos", ".todo-section > .rows.group-card, .todo-agent"], ["me", ".me-screen .group-card"],
       ["settings", ".settings-index .rows"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes > .rows"], ["scenarios", ".scenario-catalog .empty"],
       ["talk/ag-1/me", ".agent-work .rows"],
@@ -73,7 +73,7 @@ for (const width of [390, 768, 1440]) {
     test.skip(info.project.name !== (width === 390 ? "phone" : "wide"));
     await page.setViewportSize({ width, height: 900 });
     for (const [route, selectors] of [
-      ["me", [".person-face > .one-line", ".me-controls .profile-row > span:first-of-type", ".me-screen .row .title"]],
+      ["me", [".me-column:first-child .settings-head span"]],
       ["settings", [".settings-head span", ".settings-index .row .title", ".settings-index .row .lines > .sub"]],
       ["scenarios", [".scenario-catalog .empty"]],
       ["desk", [".desk .section-head", ".desk-columns button:first-child", ".desk-tree > li > .desk-row .icon", ".desk-tree > .desk-file-row .desk-name"]],
@@ -85,11 +85,11 @@ for (const width of [390, 768, 1440]) {
       } else await gotoSynthetic(page, `#/${route}`);
       const pane = (await page.locator(".phone-main, .list-pane").boundingBox())!;
       const layered = ["me", "settings", "scenarios"].includes(route);
-      const columnInset = layered ? Math.max(0, (pane.width - 850) / 2)
+      const columnInset = layered ? Math.max(0, (pane.width - (route === "me" ? 1092 : 850)) / 2)
         : route === "feed" && width >= 900 ? Math.max(0, (pane.width - 690) / 2) : 0;
       for (const selector of selectors) {
         const insideCard = layered && selector !== ".settings-head span";
-        const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
+        const edge = pane.x + columnInset + 16 + (insideCard ? (route === "me" && width >= 900 ? 20 : 16) : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
         if (route === "scenarios") {
@@ -262,10 +262,10 @@ test("quick-add shares both edges with the task groups at 390", async ({ page })
   }
 });
 
-test("Me groups the profile row with its controls", async ({ page }) => {
+test("Me keeps the owner's card in one column with its quick settings", async ({ page }) => {
   await gotoSynthetic(page, "#/me");
   await expect(page.getByTestId("person")).toBeVisible();
-  expect(await page.getByTestId("person").evaluate(el => el.closest(".me-controls.group-card") !== null)).toBe(true);
+  expect(await page.getByTestId("person").evaluate(el => el.matches(".group-card") && el.closest(".me-column")!.querySelector("[data-testid=me-bell]") !== null)).toBe(true);
 });
 
 test("a current timeline has no new-post prompt", async ({ page }) => {

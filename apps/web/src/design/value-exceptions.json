@@ -76,5 +76,71 @@
     "value": "#fff",
     "count": 1,
     "reason": "A Word document's page is white paper in both schemes, as the document was written."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#f1f5f2",
+    "count": 1,
+    "reason": "The scheme picker's picture: its light ground, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#ffffff",
+    "count": 1,
+    "reason": "The scheme picker's picture: its light panel, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#d6e0da",
+    "count": 1,
+    "reason": "The scheme picker's picture: its light lines, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#1b3a35",
+    "count": 1,
+    "reason": "The scheme picker's picture: its light heading, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#e4ece7",
+    "count": 1,
+    "reason": "The scheme picker's picture: its light rail, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#14201d",
+    "count": 1,
+    "reason": "The scheme picker's picture: its dark ground, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#1f2d29",
+    "count": 1,
+    "reason": "The scheme picker's picture: its dark panel, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#33443f",
+    "count": 1,
+    "reason": "The scheme picker's picture: its dark lines, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#cfe2d9",
+    "count": 1,
+    "reason": "The scheme picker's picture: its dark heading, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#0f1916",
+    "count": 1,
+    "reason": "The scheme picker's picture: its dark rail, the same whichever scheme the page is in."
+  },
+  {
+    "file": "web/src/screens/appearance.css",
+    "value": "#2e7a6a",
+    "count": 1,
+    "reason": "The scheme picker's picture: its button, the same whichever scheme the page is in."
   }
 ]

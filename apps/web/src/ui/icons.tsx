@@ -35,6 +35,11 @@ export const DocsIcon = () => <Icon size={16}><path d="M6.5 3.5h7l4 4v13h-11z" /
 export const ResearchIcon = () => <Icon size={16}><circle cx="10.5" cy="10.5" r="6" /><path d="m15 15 5 5" /></Icon>;
 export const DeviceKindIcon = () => <Icon size={16}><rect x="3.5" y="5" width="17" height="11" rx="2" /><path d="M9 19.5h6M12 16v3.5" /></Icon>;
 export const NodeIcon = () => <Icon><path d="M2 4h20v12H2zM12 16v4m-5 0h10" /></Icon>;
+export const ServerIcon = () => <Icon><rect x="3.5" y="4" width="17" height="7" rx="1.5" /><rect x="3.5" y="13" width="17" height="7" rx="1.5" /><path d="M7 7.5h.5M7 16.5h.5" /></Icon>;
+export const ScenarioIcon = () => <Icon><path d="M13 5h8M13 12h8M13 19h8M3 17l2 2 4-4M3 7l2 2 4-4" /></Icon>;
+export const EyeIcon = () => <Icon><path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" /></Icon>;
+export const SunIcon = () => <Icon><circle cx="12" cy="12" r="4" /><path d="M12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1" /></Icon>;
+export const MoonIcon = () => <Icon><path d="M20 14.5A8.5 8.5 0 1 1 9.5 4a7 7 0 0 0 10.5 10.5z" /></Icon>;
 export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" /></Icon>;
 export const ChatIcon = () => <Icon><path d="M4 5h16v11h-8.5L7 20v-4H4z" /></Icon>;
 export const NoteIcon = () => <Icon><path d="M6 3.5h12v17H6zM9.5 3.5v17M12.5 8h3M12.5 11.5h3" /></Icon>;

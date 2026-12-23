@@ -18,12 +18,12 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   }
   const state = () => read<DndStatus>(dnd);
   const set = async (data: DndState) => expect((await request.put(dnd, { headers, data })).status()).toBe(200);
-  const person = page.getByTestId("person"), toggle = page.getByTestId("dnd-toggle"), hours = page.getByTestId("settings-dnd");
+  const person = page.getByTestId("person"), hours = page.getByTestId("settings-dnd");
   const start = hours.getByLabel("시작"), end = hours.getByLabel("종료");
   const save = hours.getByRole("button", { name: "저장" });
   const capture = async (name: string) => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
-    for (const target of await page.locator("[data-testid=dnd-toggle], .dnd-hours input, .model-use-fields select").all()) {
+    for (const target of await page.locator(".dnd-hours input, .model-use-fields select").all()) {
       const style = await target.evaluate((el) => ({ radius: getComputedStyle(el).borderRadius, token: getComputedStyle(el).getPropertyValue("--r-block").trim(), height: el.getBoundingClientRect().height }));
       expect(style.radius).toBe(style.token);
       expect(style.height).toBeGreaterThanOrEqual(44);
@@ -37,30 +37,9 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   await page.getByTestId("nav-settings").click();
   await person.click();
   await page.getByTestId("profile-menu").waitFor();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await capture("off");
-  await set({ enabled: true, until: new Date(Date.now() + 3500).toISOString(), zone: "UTC" });
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await expect(toggle).toHaveAttribute("aria-checked", "false", { timeout: 8000 });
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect((await state()).enabled).toBe(true);
-  await capture("on");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  const until = new Date(Date.now() + 3600000);
-  await set({ enabled: true, until: until.toISOString(), zone: "UTC" });
-  await expect(toggle).toContainText(`${await page.evaluate((iso) => new Date(iso).toTimeString().slice(0, 5), until.toISOString())}까지`);
-  await capture("timed");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  expect((await state()).until).toBeUndefined();
   const time = (hours: number) => new Date(Date.now() + hours * 3600000).toISOString().slice(11, 16);
   const schedule = { daily_start: time(-1), daily_end: time(1), zone: "UTC" };
-  await set(schedule);
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
+  await set({ ...schedule, enabled: false, override_until_next_window: new Date(Date.now() + 3600000).toISOString() });
   const released = await state();
   expect(released).toMatchObject({ ...schedule, active: false, override_until_next_window: expect.any(String) });
   await alerts();
@@ -75,10 +54,6 @@ test("shared quiet hours, timed changes, retry and settings after reopening", as
   await page.getByTestId("nav-settings").click();
   await person.click();
   await page.getByTestId("profile-menu").waitFor();
-  await expect(toggle).toHaveAttribute("aria-checked", "false");
-  await toggle.click();
-  await expect(toggle).toHaveAttribute("aria-checked", "true");
-  expect((await state()).override_until_next_window).toBeUndefined();
   await set({ ...schedule, override_until_next_window: new Date(Date.now() - 3600000).toISOString() });
   const resumed = await state();
   expect(resumed).toMatchObject({ ...schedule, enabled: false, active: true });

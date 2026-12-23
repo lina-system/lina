@@ -9,7 +9,7 @@ test("page headers follow the content column and share a surface", async ({ page
     await page.setViewportSize({ width, height: 844 });
     let surface: string | undefined;
     for (const [route, content] of [
-      ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".me-controls"],
+      ["desk", ".desk-search input"], ["feed", ".feed-post"], ["me", ".person-face"],
       ["settings", ".settings-warnings"], ["settings/agents", ".settings-page .rows"],
       ["nodes", ".nodes .group-card"], ["scenarios", ".scenario-catalog .empty"], ["scenarios/one", ".scenario-detail .empty"],
       ["todos", ".quick-add-form"], ["talk/ag-1", ".agent-talk"], ["threads/ag-1/G1", ".thread-head"],
@@ -24,7 +24,8 @@ test("page headers follow the content column and share a surface", async ({ page
       expect.soft(color, `${width} ${route}`).toBe(surface);
       const conversation = route.startsWith("talk/") || route.startsWith("threads/");
       const title = (await header.locator(conversation ? ".talk-head, .thread-head" : "[data-testid=screen-title]").boundingBox())!;
-      const edge = (await body.boundingBox())!.x;
+      // Me's title stands at the wide pane's edge; every other title starts on its content column.
+      const edge = route === "me" && width >= 900 ? (await header.boundingBox())!.x + 20 : (await body.boundingBox())!.x;
       const back = await header.evaluate(el => el.querySelector(".chat-back")?.getBoundingClientRect().toJSON());
       if (conversation) {
         expect.soft(back?.x + back?.width, `${width} ${route}`).toBeLessThanOrEqual(title.x);
@@ -409,11 +410,11 @@ test("phone controls and compact rows keep their gaps and empty labels align", a
   await gap(".goal-agent", ".goal-branch", 4);
   await gotoSynthetic(page, "#/me");
   await gap(".navbar", ".person-face", 12);
-  await gap(".person-face", ".me-controls > .person-face + *", 0);
-  await gap(".me-controls > .person-face + *", ".me-controls .underline-tabs", 12);
-  await gap(".me-controls", ".settings-group", 12);
+  await gap(".person-face", ".me-screen .settings-head", 16);
+  await gap(".me-screen .settings-head", ".me-screen .rows", 8);
+  await gap(".me-column", ".me-column + .me-column", 16);
   await gotoSynthetic(page, "#/me?page=profile");
-  await gap(".phone-page .navbar", ".profile-top", 12);
+  await gap(".phone-page .navbar", ".profile-rows", 12);
   await gotoSynthetic(page, "#/talk/ag-1/automations");
   await gap(".phone-page .navbar", ".agent-work .rows", 12);
   await gotoSynthetic(page, "#/desk");
