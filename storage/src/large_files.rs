@@ -105,7 +105,7 @@ pub struct Threshold {
 pub struct NotThreshold(String);
 
 impl Threshold {
-    /// The core reads no stored file, so this stays above every text it takes from a run or keeps for one.
+    /// The core reads no stored file, so this stays above a run's result, its progress and the content of an act.
     pub const MIN: u64 = MIB;
     /// The largest whole MiB that fits, in base64 and with a data URL's prefix, in the 20 MiB of a talk message. A
     /// larger threshold would leave files too long for a message and too small for the store.
