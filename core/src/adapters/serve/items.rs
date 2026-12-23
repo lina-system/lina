@@ -1196,11 +1196,15 @@ async fn answer_todo(
             }
             // Any to-do, since a goal's card that asks for a write in a folder has no once key.
             let pre_told = goals::todo_went(tx, todo).await?;
-            if app.owner.anybody() && pre_told.as_ref().is_some_and(asks_approval) && device.is_none() {
+            if pre_told.as_ref().is_some_and(asks_approval) && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
-                    "Only an owner device can answer an approval request.",
+                    if app.owner.anybody() {
+                        "Only an owner device can answer an approval request."
+                    } else {
+                        "Only an owner device can answer an approval request, and none is set: start lina-core serve with --owner-login and --owner-devices."
+                    },
                 )));
             }
             if let Some(refusal) = misbound(tx, pre_told.as_ref(), &expected, answer).await? {
