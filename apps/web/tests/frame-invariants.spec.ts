@@ -23,12 +23,6 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
       const sections = page.locator(selector);
       await expect(sections.first(), route).toBeVisible();
       for (const section of await sections.all()) {
-        if (route === "scenarios") {
-          await expect(section).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-          await expect(section).toHaveCSS("border-radius", "0px");
-          await expect(section).toHaveCSS("box-shadow", "none");
-          continue;
-        }
         await expect(section).toHaveCSS("background-color", colorScheme === "dark" ? "rgb(36, 42, 47)" : "rgb(255, 255, 255)");
         await expect(section).toHaveCSS("border-radius", "16px");
         await expect(section).toHaveCSS("box-shadow", colorScheme === "dark" ? /inset.*0px 2px 8px|0px 2px 8px.*inset/ : /0px 1px 2px.*0px 3px 10px/);
@@ -37,7 +31,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
   }
 });
 
-test("the desktop frame keeps its geometry, two shadows and quieter dividers", async ({ page }) => {
+test("the desktop frame keeps its geometry, two shadows and one divider colour", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
@@ -57,14 +51,14 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
         shadow: getComputedStyle(el.parentElement!, "::before").boxShadow,
         edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
         frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
-        divider: alpha(getComputedStyle(el).borderRightColor),
-        guide: alpha(getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor),
+        divider: getComputedStyle(el).borderRightColor,
+        guide: getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor,
       };
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
     expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
-    expect(surface.divider).toBeCloseTo(0.08, 2);
-    expect(surface.guide).toBeCloseTo(0.08, 2);
+    const separator = colorScheme === "dark" ? "rgb(54, 62, 67)" : "rgb(213, 223, 218)";
+    expect([surface.divider, surface.guide]).toEqual([separator, separator]);
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
@@ -98,6 +92,16 @@ for (const width of [390, 768, 1440]) {
         const edge = pane.x + columnInset + 16 + (insideCard ? 16 : 0);
         const labels = page.locator(selector);
         await expect(labels.first()).toBeVisible();
+        if (route === "scenarios") {
+          const centers = await labels.evaluateAll(nodes => nodes.map(node => {
+            const range = document.createRange();
+            range.selectNode(node.lastChild!);
+            const box = range.getBoundingClientRect();
+            return box.left + box.width / 2;
+          }));
+          expect.soft(centers.filter(x => Math.abs(x - pane.x - pane.width / 2) > 1), `${route} centred title`).toEqual([]);
+          continue;
+        }
         const positions = await labels.evaluateAll(nodes => nodes.map(node => {
           if (node instanceof SVGElement) return node.getBoundingClientRect().left;
           const range = document.createRange();
@@ -297,8 +301,8 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-test("the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone", async ({ page }) => {
-  for (const width of [768, 1440]) {
+for (const width of [768, 1440]) {
+  test(`the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, "#/feed");
     await page.getByTestId("create").focus();
@@ -310,7 +314,59 @@ test("the + menu stands clear of the rail that clips it and starts a to-do with 
     await page.keyboard.press("Enter");
     await expect(page.locator(".quick-add-form input").first()).toBeFocused();
     await expect(page.getByTestId("create-menu")).toHaveCount(0);
-  }
+  });
+}
+
+for (const [width, from, entry] of [
+  [1440, "#/feed?page=search", "todo"], [768, "#/talk/ag-3/me", "todo"], [768, "#/talk/ag-1/me", "message"],
+  [1440, "#/goals/G1", "todo"], [1440, "#/talk", "message"],
+] as const) {
+  test(`the + menu at ${width}px on ${from} starts a ${entry} with the cursor in its field`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, from, "", null);
+    await page.getByTestId("create").click();
+    await page.getByTestId(`create-${entry}`).click();
+    await expect(entry === "todo" ? page.locator(".quick-add-form input").first() : page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+  });
+}
+
+test("a new message from a chat that its panel covers opens the chat with the cursor in its field", async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  await page.getByTestId("talk-panel").click();
+  await page.getByTestId("toggle-goals").click();
+  await expect(page.getByTestId("goal-list")).toBeVisible();
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "page");
+  await page.getByTestId("create").click();
+  await page.getByTestId("create-message").click();
+  await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+});
+
+test("Search opened by its shortcut closes the + menu", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/feed");
+  await page.getByTestId("create").click();
+  await expect(page.getByTestId("create-menu")).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByTestId("search-palette")).toBeVisible();
+  await expect(page.getByTestId("create-menu")).toHaveCount(0);
+});
+
+test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  const toggle = page.getByTestId("toggle-goals"), list = page.getByTestId("goal-list"), strip = page.getByTestId("goal-strip"), panel = page.getByTestId("side-panel");
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("talk-panel").click();
+  await expect(panel).toBeVisible();
+  await toggle.click();
+  await expect(list).toBeVisible();
+  await toggle.click();
+  await expect(strip).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(panel).toHaveCount(0);
+  await expect(strip).toBeVisible();
 });
 
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {

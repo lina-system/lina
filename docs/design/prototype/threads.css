@@ -93,6 +93,7 @@ body:has(#goal-board) .workspace > header {
   border-radius: var(--r-ctl);
   background: var(--accent-fill);
   color: var(--on-accent);
+  box-shadow: var(--shadow-accent);
 }
 #goal-board .g-mini .g-new:hover {
   background: var(--accent-fill);
@@ -265,6 +266,11 @@ body:has(#goal-board) .workspace > header {
   align-self: center;
   width: 28px;
   min-height: 28px;
+}
+@media (min-width: 901px) {
+  #goal-board .g-all[aria-pressed='true'] {
+    box-shadow: var(--shadow-pressed);
+  }
 }
 .goal-people .face {
   width: 26px;
