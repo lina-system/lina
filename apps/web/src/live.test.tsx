@@ -481,6 +481,42 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
   });
 
+  test("a read that never answers is given up, so the banner leaves once the core can be read again", async () => {
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const limit = new AbortController(); setTimeout(() => limit.abort(), ms); return limit.signal; });
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    const dead = new HttpSource("web", { token: () => "token-a", fetch: (_, init) => new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new Error("aborted")))) });
+    let hanging = false;
+    source.read = ((name, id) => (hanging ? dead.read(name, id) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    hanging = true;
+    void store.refresh();
+    await stepUi(10);
+    hanging = false;
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    source.setStreamDown(false);
+    await stepUi(2 * 60_000);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    expect(store.live).toBe("open");
+  });
+
+  test("a reconnect that never answers is given up and tried again", async () => {
+    const source = new SyntheticSource(), changes = source.changes.bind(source);
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    source.changes = () => ({ close() {} });
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS + BACKOFF_MAX_MS);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    source.changes = changes;
+    await stepUi(2 * 60_000);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    expect(store.live).toBe("open");
+  });
+
   test("to-dos confirmed unchanged keep the time of that answer across a reload", async () => {
     vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
     const { copyIn } = keptCopies(), source = new SyntheticSource();

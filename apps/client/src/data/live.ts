@@ -2,7 +2,7 @@ import { SETTINGS_HISTORY, type ChangeEvent, type ChangeMessage } from "../api/c
 import type { ChangeSocket } from "./source";
 import type { Store, Want } from "./store";
 
-export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 3_000, HEAL_TRIES = 8;
+export const BACKOFF_BASE_MS = 1_000, BACKOFF_MAX_MS = 30_000, LIVE_SETTLE_MS = 3_000, HEAL_TRIES = 8, CONNECT_LIMIT_MS = 30_000;
 export const backoffMs = (attempt: number, random: () => number) =>
   Math.round(Math.min(BACKOFF_MAX_MS, BACKOFF_BASE_MS * 2 ** attempt) * (0.5 + random() / 2));
 
@@ -138,6 +138,10 @@ export class Live {
       },
     });
     this.socket = socket;
+    this.host.setTimeout(() => {
+      if (!first || this.socket !== socket) return;
+      socket.close(); this.socket = null; this.wentDown(); this.retry();
+    }, CONNECT_LIMIT_MS);
   }
 
   private receive(message: ChangeMessage, fromTail: boolean, opened: boolean): void {

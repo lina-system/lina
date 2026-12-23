@@ -43,6 +43,9 @@ export function eventsUrl(href: string, ticket: string, since: string | null): s
 }
 const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_READ: WriteResult<never> = { ok: false, status: 412, detail: null };
 
+// The store reads one list at a time, so a request that a dead network never answers would hold back every later one.
+const READ_LIMIT_MS = 30_000;
+
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
   readonly readTimeline = readTimeline;
@@ -84,7 +87,7 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; socket?.close(); } };
   }
 
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS));
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (!token) return headers;
