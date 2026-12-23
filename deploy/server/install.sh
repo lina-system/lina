@@ -256,7 +256,7 @@ check_backup() {
         return 1
     fi
     areas=$(printf '%s\n' inbox brain "$areas" | sed '/^$/d' | sort -u) || return 1
-    mapfile -t held <<<"$areas"
+    mapfile -t held <<<"$areas" || return 1
     for name in "${held[@]}"; do
         repo=$root/repos/$name.git
         [[ -d $repo ]] || continue
