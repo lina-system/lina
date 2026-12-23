@@ -651,8 +651,8 @@ impl Read {
                             entry.title = title;
                         } else {
                             // A secret that begins in the title and ends below it is masked only in the entry's text.
-                            // An identifier that repeats the title would keep it.
-                            entry.key.take_if(|key| key.contains(&entry.title));
+                            // The feed's identifier may hold it too, in a form that no mask knows.
+                            entry.key = None;
                             let line = shown.lines().next().unwrap_or_default();
                             entry.title = mask(line.strip_prefix("## ").unwrap_or(line));
                         }

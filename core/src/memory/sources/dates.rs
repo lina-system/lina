@@ -89,6 +89,10 @@ fn stamp_day(stamp: &str) -> Option<NaiveDate> {
 
 pub(super) fn iso(s: &str) -> Option<NaiveDate> {
     // chrono reads the year zero, signed and longer years. PostgreSQL refuses them, which would abort the source insert.
+    // It also skips blanks, so `26- 06- 15` would be a day of the year 26.
+    if !s.bytes().take(4).all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let day = NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()?;
     (1..=9999).contains(&day.year()).then_some(day)
 }

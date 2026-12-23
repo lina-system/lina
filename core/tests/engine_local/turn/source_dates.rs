@@ -341,11 +341,13 @@ async fn a_title_masked_only_on_its_own_stays_masked() {
 #[tokio::test]
 async fn an_entrys_title_and_key_keep_nothing_its_text_hides() {
     let c = TurnCtx::new("source_title_mask").await;
-    let title = "-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ";
+    let title = "-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ more";
+    // The reader takes the tags out of a title and leaves the identifier as it is.
+    let key = "<b>-----BEGIN PRIVATE KEY----- aW52ZW50ZWQ</b> more";
     let text = format!("## {title}\n\n> aW52ZW50ZWQ= -----END PRIVATE KEY-----");
     c.stand_in.next(&web_read(json!({
         "type":"read", "kind":"web_page", "source":"https://example.test/old", "text": text,
-        "feed":{"total":1, "entries":[{"key":title, "title":title, "start":0, "end":text.chars().count()}]}
+        "feed":{"total":1, "entries":[{"key":key, "title":title, "start":0, "end":text.chars().count()}]}
     })));
     c.post("Read the news.").await;
     c.settled(1).await;
