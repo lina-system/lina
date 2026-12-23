@@ -177,18 +177,21 @@ final class ScreenActionTests: XCTestCase {
         let f = ScreenFixture()
         let started = DispatchSemaphore(value: 0), release = DispatchSemaphore(value: 0)
         f.onPicture = { started.signal(); release.wait(); throw HelperError(.timeout, "released") }
-        let dispatcher = ActionDispatcher(actions: ["screen.text": f.actions.text, "status": Action { _ in [:] }])
-        let policy = parsePolicy(#"{"actions":{"screen.text":{}}}"#)
-        let request = Request(action: "screen.text", args: f.approved)
-        let hanging = DispatchGroup()
-        for _ in 0..<4 {
-            DispatchQueue.global().async(group: hanging) { _ = dispatcher.dispatch(request, policy: policy) }
-            XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+        // It hangs before the capture, so the test takes no picture.
+        let screenshot = ScreenshotAction.make(outbox: Outbox(home: NSTemporaryDirectory())) { started.signal(); release.wait(); return [:] }
+        let policy = parsePolicy(#"{"actions":{"screen.text":{},"screenshot":{}}}"#)
+        for request in [Request(action: "screen.text", args: f.approved), Request(action: "screenshot")] {
+            let dispatcher = ActionDispatcher(actions: ["screen.text": f.actions.text, "screenshot": screenshot, "status": Action { _ in [:] }])
+            let hanging = DispatchGroup()
+            for _ in 0..<4 {
+                DispatchQueue.global().async(group: hanging) { _ = dispatcher.dispatch(request, policy: policy) }
+                XCTAssertEqual(started.wait(timeout: .now() + 5), .success)
+            }
+            XCTAssertNil(dispatcher.dispatch(Request(action: "status"), policy: policy).error, request.action)
+            XCTAssertEqual(dispatcher.dispatch(request, policy: policy).error?.code, .busy, "abandoned captures cannot pile up")
+            for _ in 0..<4 { release.signal() }
+            XCTAssertEqual(hanging.wait(timeout: .now() + 5), .success)
         }
-        XCTAssertNil(dispatcher.dispatch(Request(action: "status"), policy: policy).error)
-        XCTAssertEqual(dispatcher.dispatch(request, policy: policy).error?.code, .busy, "abandoned captures cannot pile up")
-        for _ in 0..<4 { release.signal() }
-        XCTAssertEqual(hanging.wait(timeout: .now() + 5), .success)
     }
 
     func testClientWaitsLongerThanAScreenActionMayTake() {
@@ -276,6 +279,38 @@ final class ScreenActionTests: XCTestCase {
         let two = one + [named(.string("https://bank.example.com"), embedded: false)]
         XCTAssertEqual(try f.text()["pages"], .array(two))
         XCTAssertEqual(try f.outline()["pages"], .array(two))
+    }
+
+    func testPageWithAnEmptyFrameIsNamed() throws {
+        let f = ScreenFixture()
+        let page = FakeElement("AXWebArea", frame: CGRect(x: 10, y: 10, width: 10, height: 0), [FakeElement("AXStaticText", frame: box)])
+        page.address = "https://bank.example.com"
+        f.root.children = [page]
+        let named: JSONValue = .array([.object(["address": .string("https://bank.example.com"), "embedded": .bool(false)])])
+        XCTAssertEqual(try f.outline()["pages"], named)
+        XCTAssertEqual(try f.text()["pages"], named)
+    }
+
+    func testValuesRefuseAnyPageThatChangedAfterTheOutline() throws {
+        for embedded in [false, true] {
+            let f = ScreenFixture()
+            let text = FakeElement("AXStaticText", frame: box, text: "text of the second page")
+            let first = FakeElement("AXWebArea", frame: box, text: "first"), second = FakeElement("AXWebArea", frame: box, [text])
+            first.address = f.address; second.address = "https://docs.example.com"
+            if embedded { first.children = [second]; f.root.children = [first] } else { f.root.children = [first, second] }
+            let ids = nodes(try f.outline()).compactMap { $0["id"]?.string }
+            XCTAssertEqual(ids.count, 4)
+            XCTAssertEqual(try f.values([ids[3]]).first?["value"], .string("text of the second page"))
+
+            second.address = "https://bank.example.com"
+            assertHelperError(.windowChanged) { _ = try f.values([ids[3]]) }
+            XCTAssertEqual(text.valueReads, 1, "nothing is read from the new page")
+            XCTAssertEqual(try f.values([ids[1]]).first?["value"], .string("first"), "a page that did not change stays readable")
+
+            second.address = "https://docs.example.com"
+            text.onSnapshot = { second.address = "https://bank.example.com" }
+            assertHelperError(.windowChanged) { _ = try f.values([ids[3]]) }
+        }
     }
 
     func testLabelOfASecureFieldIsNotReturned() throws {

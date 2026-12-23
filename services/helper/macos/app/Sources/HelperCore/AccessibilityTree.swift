@@ -177,7 +177,7 @@ struct SystemAccessibilityElement: AccessibilityElement {
             // caller could not tell that a plain field asks for a password.
             if let title = try element(kAXTitleUIElementAttribute) {
                 let snapshot = try title.snapshot()
-                if snapshot["role"] == .string(kAXStaticTextRole), try !title.isBelowSecureField() {
+                if snapshot["role"] == .string(kAXStaticTextRole), try !title.isBelowSecureFieldOrUnknown() {
                     parts.append(try AccessibilityTree.value(of: title, snapshot: snapshot))
                 }
             }
@@ -186,7 +186,10 @@ struct SystemAccessibilityElement: AccessibilityElement {
         let label = parts.compactMap { $0 }.filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " ")
         return label.isEmpty ? nil : label
     }
-    /// True as well when the way up to the application could not be checked.
+    /// Unknown when the way up to the application could not be checked, also because a parent is gone.
+    private func isBelowSecureFieldOrUnknown() throws -> Bool {
+        do { return try isBelowSecureField() } catch let error as HelperError where error.code == .targetNotFound { return true }
+    }
     private func isBelowSecureField() throws -> Bool {
         var element = self
         // The parents an app reports could form a loop.

@@ -73,7 +73,7 @@ The caller asks and the helper answers. The caller decides from the facts of `sc
 - `app` and `window` are `null` while the screen is locked. `window` alone is `null` when the app has no focused window, or when it has two windows with the same frame and the focused one cannot be told.
 - Pass the `id` and `address` from `screen.next` as `window` and `address`, so a window or page that came to the front since is refused. A page with an address is refused when `address` is left out. The content of a browser's page is refused when its address cannot be read. Node ids are valid for the latest outline only.
 - `screen.outline` takes `max_depth` (64) and `max_nodes` (2000) from the policy. `truncated` says that nodes may be missing, because of a limit or because the app did not give them.
-- `pages` lists every page found in the window: its `address` (`null` when it gives no web address) and `embedded`, which is `true` for a frame inside another page. `screen.next` names one address only, so look at `pages` before you use the content: a second entry that is not `embedded` is a page beside the one you decided on. A truncated outline may lack pages. The ids for `screen.values` come from that outline.
+- `pages` lists every page found in the window: its `address` (`null` when it gives no web address) and `embedded`, which is `true` for a frame inside another page. `screen.next` names one address only, so look at `pages` before you use the content: a second entry that is not `embedded` is a page beside the one you decided on. A truncated outline may lack pages. The ids for `screen.values` come from that outline, and are refused when the address of a page they are in has changed since.
 - The checks are made before and after a read, not during it. `screen.values` checks what is above a node once per request, and `screen.text` does not see a page that came and went while the picture was taken.
 - Labels are content: they hold the window title and visible text of the page. A label can include the text next to a field, so the caller can recognise a password field that lacks the secure role.
 
@@ -83,7 +83,7 @@ A read that cannot be made fails with one of these codes, never with an empty re
 | --- | --- |
 | `permission_missing` | The grant in `detail` (`accessibility` or `screen_recording`) is missing. |
 | `reapproval_required` | Screen Recording is granted, but macOS declined the capture until the person approves it again. `status` estimates the date in `screen_recording.next_alert`. |
-| `window_changed` | Another window or page is in front. Start again from `screen.next`. |
+| `window_changed` | Another window or page is in front, or a page the nodes are in changed after the outline. Start again from `screen.next`. |
 | `protected_content` | The address of a browser's page cannot be read. For `screen.text` also: the window has a secure field, or one cannot be ruled out. |
 | `target_not_found` | No usable window is in front, the screen is locked, or a node id is not from the latest outline. |
 | `timeout` | The answer did not come in time. For `screen.text`, macOS may be waiting for the person to approve Screen Recording again; `status` still answers. |

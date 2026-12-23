@@ -145,7 +145,9 @@ final class AccessibilityTreeTests: XCTestCase {
         XCTAssertEqual(try label(subrole: "AXUnknown"), "Password")
         XCTAssertNil(try label(subrole: "AXSecureTextField"))
         XCTAssertNil(try label(subrole: "AXUnknown", parentSubrole: "AXSecureTextField"))
-        XCTAssertNil(try label(subrole: "AXUnknown", parent: .failure), "what is above the text could not be checked")
+        for error in [AXError.failure, .invalidUIElement] {
+            XCTAssertNil(try label(subrole: "AXUnknown", parent: error), "what is above the text could not be checked")
+        }
     }
     func testExpiredWorkDoesNotRead() throws {
         let root = FakeElement("AXButton")

@@ -76,6 +76,8 @@ final class ScreenActions: Sendable {
         /// Every element of the walk with the index of its parent, the ones without a node too.
         let visited: [(element: any AccessibilityElement, parent: Int?)]
         let ids: [String: Int]
+        /// The address the outline named for each page, by the index of its element.
+        let pages: [Int: JSONValue]
     }
     /// A settle stays unreported until a request has answered with it.
     private struct Settles {
@@ -148,8 +150,9 @@ final class ScreenActions: Sendable {
             var branch: [Int] = []
             var clips: [CGRect] = []
             var pages = Pages()
+            var addresses: [Int: JSONValue] = [:]
             let complete = try AccessibilityTree.walk(window.root, depth: depth, maxNodes: maxNodes, context: context) { element, snapshot, _, level in
-                try pages.visit(element, snapshot, level: level, in: window)
+                addresses[visited.count] = try pages.visit(element, snapshot, level: level, in: window)
                 branch.removeSubrange(level...)
                 visited.append((element, branch.last))
                 branch.append(visited.count - 1)
@@ -171,7 +174,7 @@ final class ScreenActions: Sendable {
             }
             // The page could have changed during the walk.
             _ = try frontWindow(context, id: window.id, address: window.address)
-            latest.withLock { $0 = Outline(window: window.id, address: window.address, visited: visited, ids: ids) }
+            latest.withLock { $0 = Outline(window: window.id, address: window.address, visited: visited, ids: ids, pages: addresses) }
             return ["window": .number(Double(window.id)), "address": Self.text(window.address), "pages": .array(pages.list),
                     "nodes": .array(nodes), "truncated": .bool(!complete)]
         }
@@ -188,7 +191,18 @@ final class ScreenActions: Sendable {
             guard let asked = latest.withLock({ $0 }), names.allSatisfy({ asked.ids[$0] != nil }) else {
                 throw HelperError(.targetNotFound, "node id is not from the latest outline")
             }
-            _ = try frontWindow(context, id: asked.window, address: asked.address)
+            // The window has one address, but the nodes can be in a page beside the first one or inside it.
+            let pages = Set(names.flatMap { sequence(first: asked.ids[$0]!) { asked.visited[$0].parent } }).filter { asked.pages[$0] != nil }
+            func checkPages() throws {
+                _ = try frontWindow(context, id: asked.window, address: asked.address)
+                for page in pages {
+                    try context.checkDeadline()
+                    guard Self.text(try asked.visited[page].element.pageAddress()) == asked.pages[page] else {
+                        throw HelperError(.windowChanged, "a page in the window changed after the outline")
+                    }
+                }
+            }
+            try checkPages()
             // A field can become secure after the outline, and the text below it then repeats the password.
             var checked: [Int: Bool] = [:]
             func isSecure(_ index: Int) throws -> Bool {
@@ -209,7 +223,7 @@ final class ScreenActions: Sendable {
                                 "protected": .bool(below || AccessibilityTree.isSecure(snapshot)),
                                 "truncated": .bool((value?.count ?? 0) > Self.valueLimit)])
             }
-            _ = try frontWindow(context, id: asked.window, address: asked.address)
+            try checkPages()
             return ["values": .array(values)]
         }
     }
@@ -257,11 +271,15 @@ final class ScreenActions: Sendable {
         /// The level of the page the walk is in. Pages below it are frames embedded in it.
         private var outer: Int?
 
-        mutating func visit(_ element: any AccessibilityElement, _ snapshot: [String: JSONValue], level: Int, in window: ScreenWindow) throws {
+        /// Returns the address it listed, or nil when the element is no page.
+        @discardableResult
+        mutating func visit(_ element: any AccessibilityElement, _ snapshot: [String: JSONValue], level: Int, in window: ScreenWindow) throws -> JSONValue? {
             if let page = outer, level <= page { outer = nil }
-            guard ScreenActions.isPage(snapshot, in: window.frame) else { return }
-            list.append(.object(["address": ScreenActions.text(try element.pageAddress()), "embedded": .bool(outer != nil)]))
+            guard ScreenActions.isPage(snapshot, in: window.frame) else { return nil }
+            let address = ScreenActions.text(try element.pageAddress())
+            list.append(.object(["address": address, "embedded": .bool(outer != nil)]))
             outer = outer ?? level
+            return address
         }
     }
 
@@ -277,9 +295,9 @@ final class ScreenActions: Sendable {
     }
 
     private static func text(_ value: String?) -> JSONValue { value.map(JSONValue.string) ?? .null }
-    /// A page without a frame counts too, as it could be visible.
+    /// A page without a frame, or with an empty one, counts too: what is in it could be visible.
     static func isPage(_ snapshot: [String: JSONValue], in window: CGRect) -> Bool {
-        snapshot["role"] == .string("AXWebArea") && rect(snapshot["frame"]).map { !$0.isEmpty && $0.intersects(window) } ?? true
+        snapshot["role"] == .string("AXWebArea") && rect(snapshot["frame"]).map { $0.isEmpty || $0.intersects(window) } ?? true
     }
     static func rect(_ value: JSONValue?) -> CGRect? {
         guard let frame = value?.object, case .number(let x) = frame["x"], case .number(let y) = frame["y"],
