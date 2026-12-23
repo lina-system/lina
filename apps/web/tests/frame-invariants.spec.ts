@@ -297,8 +297,8 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
-test("the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone", async ({ page }) => {
-  for (const width of [768, 1440]) {
+for (const width of [768, 1440]) {
+  test(`the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await gotoSynthetic(page, "#/feed");
     await page.getByTestId("create").focus();
@@ -310,8 +310,8 @@ test("the + menu stands clear of the rail that clips it and starts a to-do with 
     await page.keyboard.press("Enter");
     await expect(page.locator(".quick-add-form input").first()).toBeFocused();
     await expect(page.getByTestId("create-menu")).toHaveCount(0);
-  }
-});
+  });
+}
 
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
