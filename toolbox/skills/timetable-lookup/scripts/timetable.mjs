@@ -184,7 +184,7 @@ function search(sheets, { from, to, date, after, before }) {
         routes.push(...current.filter(({ direct }) => direct));
         continue;
       }
-      if (row.slice(0, current[0]?.start ?? 0).some(isTime)) throw new Unreadable('columns_changed', `${sheet}: a time stands before the first ${TRAIN} column`);
+      if (row.slice(0, current[0]?.start ?? Infinity).some(isTime)) throw new Unreadable('columns_changed', `${sheet}: a time stands before the first ${TRAIN} column`);
       for (const { start, end, at, headings, stations, dep, arr, direct, timed } of current) {
         const number = plain(row[start]);
         const where = `${sheet}, train ${number || '(no number)'}`;
@@ -200,6 +200,7 @@ function search(sheets, { from, to, date, after, before }) {
           timed.add(start + i);
           times.push(minutes);
         });
+        if (times.length && !number) throw new Unreadable('train_unknown', `${sheet}: a row has times but no train number`);
         // A column that moved makes the train arrive before it left, which past midnight reads as almost a day.
         const trip = times.reduce((sum, minutes, i) => sum + (i ? (minutes - times[i - 1] + DAY_MINUTES) % DAY_MINUTES : 0), 0);
         if (trip > LONGEST_TRIP) throw new Unreadable('time_unknown', `${where}: its times do not follow the order of the stations`);

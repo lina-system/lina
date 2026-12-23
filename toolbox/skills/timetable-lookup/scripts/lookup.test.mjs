@@ -192,6 +192,13 @@ test('changed or corrupted columns are never read as no trains', async () => {
     ['columns_changed', workbook({ 가상선: SHEET.map((row, r) => (r ? row.with(4, undefined) : row)) })],
     ['time_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]), second(SHEET[1]).with(second(SHEET[1]).indexOf('열차번호'), '번호'), second(SHEET[2])] })],
     ['time_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).toSpliced(2, 1)] })],
+    // The first of two stacked tables lost its train number heading.
+    ['columns_changed', workbook({ 가상선: [HEADER.with(0, ''), first(SHEET[2]), HEADER, first(SHEET[3])] })],
+    ['columns_changed', workbook({ 가상선: [HEADER.with(0, '번호'), first(SHEET[2]), HEADER, first(SHEET[3])] })],
+    // A station column slid down one row.
+    ...[2, 4].map((column) => ['train_unknown', workbook({ 가상선: [HEADER, first(SHEET[2]).with(column, undefined), Array(6).fill(undefined).with(column, SHEET[2][column])] })]),
+    // A lost heading over times that are stored with their day.
+    ['columns_changed', workbook({ 가상선: [title, SHEET[1].with(0, ''), ...trains.map((row) => row.map((cell, i) => (typeof cell === 'number' && i < 6 ? 46082 + cell : cell)))] })],
     // A table that lost all its headings, with its times written in another form.
     ['columns_changed', workbook({ 가상선: [title, [...Array(6).fill(undefined), ...second(SHEET[1])], ...trains.map((row) => [...written(first(row), '08:10:00'), ...second(row)])] })],
     ['columns_changed', workbook({ 가상선: [title, first(SHEET[1]), ...trains.map((row) => [...first(row), ...written(second(row), '8:30')])] })],
