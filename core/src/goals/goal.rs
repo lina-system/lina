@@ -98,7 +98,8 @@ const UNDO: &str =
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
 const GOAL_META: &str =
-    "SELECT agent, title, line FROM goals.goals WHERE goal_id = $1 AND task_id IS NULL";
+    "SELECT agent, title, line, (extract(epoch FROM state_at) * 1000000)::bigint
+    FROM goals.goals WHERE goal_id = $1 AND task_id IS NULL";
 const GOAL_DONE_AND_VERIFIED: &str = "SELECT EXISTS (
         SELECT 1 FROM goals.goals g
         WHERE g.goal_id = $1 AND g.state = 'done'
@@ -844,7 +845,8 @@ async fn record_goal_end_outgoing(
         outgoing::Purpose::Answer
     };
     let once_key = if stopped {
-        format!("goal_stop:{id_str}")
+        // A resumed goal can stop again, and each stop is told once.
+        format!("goal_stop:{id_str}:{}", meta.get::<_, i64>(3))
     } else {
         format!("goal_end:{id_str}")
     };
