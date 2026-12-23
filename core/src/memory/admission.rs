@@ -815,6 +815,126 @@ Shall I email the studio for the $85 non-refundable deposit and note pottery as 
                 "노트북을 안 샀어요.",
                 "앤은 카메라를 구매했다.",
             ),
+            (
+                "주인은 파리에 살아요.",
+                "저는 파리에 살아 보고 싶어요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리에 살아 봤어요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에서 근무한다.",
+                "파리에서 일해 봤어요.",
+                "앤은 리옹에서 근무한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "제가 파리에 산다 치고 계산해 주세요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 와인을 만 원에 삽니다.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 파리에 거주한다.",
+                "저는 파리 빵 맛에 살아요.",
+                "앤은 리옹에 거주한다.",
+            ),
+            (
+                "주인은 노트북을 구매했다.",
+                "민수도 노트북을 샀어요.",
+                "앤은 카메라를 구매했다.",
+            ),
+            (
+                "The person does not live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person never bought a car.",
+                "I purchased a car.",
+                "Ann bought a boat.",
+            ),
+            (
+                "주인은 노트북을 안 샀다.",
+                "노트북을 구매했어요.",
+                "앤은 카메라를 샀다.",
+            ),
+            (
+                "The person used to live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person will live in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "The person's sister lives in Paris.",
+                "I reside in Paris.",
+                "I live in Lyon.",
+            ),
+            (
+                "주인의 동생은 파리에 살아요.",
+                "저는 파리에 거주해요.",
+                "저는 리옹에 살아요.",
+            ),
+            (
+                "The person detests olives.",
+                "I hate to admit it, but I love olives.",
+                "Ann detests beets.",
+            ),
+            (
+                "The person relocated to Paris.",
+                "I moved the meeting to Paris.",
+                "Ann relocated to Lyon.",
+            ),
+            (
+                "The person assisted Mira.",
+                "I helped myself to Mira's cake.",
+                "Ann assisted Rowan.",
+            ),
+            (
+                "The person resides in Paris.",
+                "I live nowhere near Paris.",
+                "Ann resides in Lyon.",
+            ),
+            (
+                "The person purchased a car.",
+                "I bought neither car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "I bought a car. Just kidding!",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "Mira wrote \"Hello. I bought a car. Bye.\"",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person purchased a car.",
+                "Mira's message:\nI bought a car.",
+                "Ann purchased a boat.",
+            ),
+            (
+                "The person resides in Paris.",
+                "Ann thinks I live in Paris.",
+                "Tom resides in Lyon.",
+            ),
+            (
+                "The person lives in Paris.",
+                "I reside in Rome. I visited Paris.",
+                "I live in Lyon.",
+            ),
         ] {
             if !borrowed_from_context(text, own, &[outside])
                 || !borrowed_from_replies(text, &[(own, outside)])
