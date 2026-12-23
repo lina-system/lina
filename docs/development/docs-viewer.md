@@ -42,7 +42,7 @@ bun scripts/docs-viewer/build.mjs --input review.json --out review-site
 | `aliases` | Map a selected path to a unique HTML file name to preserve an existing URL. |
 | `notes` | Explicit supplementary pages with `path`, `file`, and `text`. Their contents appear in the output. |
 
-Use lowercase SHA-256 hex over the UTF-8 file bytes, including the final newline. For a curated comparison, supply `hunks` on a review. Each item has one-based `oldStart` and `newStart` lines, exact `before` and `after` excerpts, and an optional `group`. Use an empty string for an absent side. The excerpts must cover every edit in order.
+Use lowercase SHA-256 hex over the UTF-8 file bytes, including the final newline. For a curated comparison, supply `hunks` on a review. Each item has one-based `oldStart` and `newStart` lines, exact `before` and `after` excerpts, and an optional `group`. Use an empty string for an absent side. The excerpts must cover every edit in order, including changes to indentation.
 
 Keep the input and output outside version control. The output includes all selected editions and their source text. External references and excluded files appear as text. Diagrams appear as code. The viewer runs no translation service and makes no browser requests to external sites.
 
