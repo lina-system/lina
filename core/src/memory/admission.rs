@@ -104,14 +104,14 @@ const ACK_PHRASES: &[&str] = &[
 const STOPWORDS: &[&str] = &[
     "about", "accepted", "after", "agent", "agreed", "all", "also", "an", "and", "answered", "any",
     "are", "as", "at", "be", "been", "before", "being", "both", "but", "by", "can", "chose",
-    "chosen", "could", "did", "do", "does", "each", "ever", "every", "for", "from", "had", "has",
-    "have", "he", "her", "here", "him", "his", "if", "in", "instead", "into", "is", "it", "its",
-    "just", "may", "me", "might", "mine", "more", "most", "must", "my", "no", "not", "of", "ok",
-    "okay", "on", "only", "or", "other", "our", "over", "owner", "person", "replied", "said",
-    "same", "shall", "she", "should", "so", "some", "stated", "still", "such", "than", "that",
-    "the", "their", "them", "then", "there", "they", "this", "to", "too", "under", "us", "user",
-    "very", "want", "wanted", "wants", "was", "we", "were", "what", "when", "where", "which",
-    "while", "who", "will", "with", "would", "yes", "you", "your",
+    "chosen", "could", "did", "do", "does", "each", "every", "for", "from", "had", "has", "have",
+    "he", "her", "here", "him", "his", "if", "in", "instead", "into", "is", "it", "its", "just",
+    "may", "me", "might", "mine", "more", "most", "must", "my", "no", "not", "of", "ok", "okay",
+    "on", "only", "or", "other", "our", "over", "owner", "person", "replied", "said", "same",
+    "shall", "she", "should", "so", "some", "stated", "still", "such", "than", "that", "the",
+    "their", "them", "then", "there", "they", "this", "to", "too", "under", "us", "user", "very",
+    "want", "wanted", "wants", "was", "we", "were", "what", "when", "where", "which", "while",
+    "who", "will", "with", "would", "yes", "you", "your",
 ];
 
 const KOREAN_ENDINGS: &[&str] = &[
@@ -313,7 +313,7 @@ pub(crate) fn ground(
         return Some(json!({
             "status": "refused",
             "reason": "acknowledgement",
-            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about the person keeps that whole question as a statement, in its own words, and nothing more."
+            "error": "A bare acknowledgement states no fact of the person's to keep. A yes to your direct question about a plain fact of the person's life keeps that whole question as a statement, in its own words and tense, and nothing more."
         }));
     };
     if !outside.is_empty() && borrowed_from_context(text, &own_words, outside) {

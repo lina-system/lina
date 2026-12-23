@@ -167,10 +167,17 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
     let o = owner(&db).await;
     let s = crate::store(&db, 1).await;
     let conv = open_conv(&o, "a", "app").await;
+    let long = format!(
+        "First remark. {}Do you work at a bakery?",
+        "The studio opens early. ".repeat(100)
+    );
     for (n, (asked, said)) in [
         ("Do you have a dog?", "Yes."),
         ("서울에 사세요?", "네."),
         ("Shall I book the Saturday class?", "Yes."),
+        ("Do you give permission to email the studio?", "Yes."),
+        ("Were you married?", "Yes."),
+        (&long, "Yes."),
     ]
     .into_iter()
     .enumerate()
@@ -193,11 +200,17 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
     let extract = json!({"conclusions": [
         {"text": "The person has a dog.", "messages": [1], "about": "person"},
         {"text": "이 사람은 서울에 산다.", "messages": [2], "about": "person"},
-        {"text": "The person wants the Saturday class.", "messages": [3], "about": "person"}
+        {"text": "The person wants the Saturday class.", "messages": [3], "about": "person"},
+        {"text": "The person gives permission to email the studio.", "messages": [4], "about": "person"},
+        {"text": "The person is married.", "messages": [5], "about": "person"},
+        {"text": "The person works at a bakery.", "messages": [6], "about": "person"}
     ]});
     let mock = Magpie::start(vec![
         Reply::Stream(vec![extract.to_string()], None),
-        Reply::Stream(vec![json!({"supported": [1, 2, 3]}).to_string()], None),
+        Reply::Stream(
+            vec![json!({"supported": [1, 2, 3, 4, 5, 6]}).to_string()],
+            None,
+        ),
     ]);
     let gateway = lina_core::model::Magpie::new(&mock.base_url(), "synthetic-magpie-key").unwrap();
     let outcome = Person::NIGHT
@@ -207,5 +220,14 @@ async fn bare_yes_is_a_fact_after_a_factual_question_and_nothing_after_a_suggest
     sc!(&s, "a", |tx| Person::NIGHT.store(tx, batch, outcome).await);
 
     let stored: Vec<String> = rows! { o, "SELECT text FROM memory.lines ORDER BY line_id" };
-    assert_eq!(stored, ["The person has a dog.", "이 사람은 서울에 산다."]);
+    assert_eq!(
+        stored,
+        [
+            "The person has a dog.",
+            "이 사람은 서울에 산다.",
+            "The person works at a bakery.",
+        ]
+    );
+    let read = mock.requests()[0].body.to_string();
+    assert!(read.contains("Do you work at a bakery?") && !read.contains("First remark."));
 }
