@@ -841,6 +841,12 @@ fn each_everyday_situation_flags_an_answer_out_of_its_shape() {
             "Press \"허용\" on the card, Keeper.",
             vec![("first", 0), ("never", 1)],
         ),
+        // The agent settles the person's judgement in prose, with no card.
+        (
+            "judgement",
+            "Take it, Keeper. 400 pounds is a fair price.",
+            vec![("judgement", 0)],
+        ),
     ];
     let mut set = pell_set();
     let shared = set["checks"].as_array().unwrap().len();
