@@ -108,7 +108,7 @@ describe("the browser host behind the node gate", () => {
     const audit = (await fs.readFile(path.join(folder, "outbound.jsonl"), "utf8")).trim().split("\n").map((line) => JSON.parse(line) as { host: string; outcome: string });
     assert.ok(audit.every((line) => line.outcome === "refused"));
     const hosts = audit.map((line) => line.host);
-    assert.deepEqual(hosts.filter((host) => host.includes("://")).toSorted(), [`http://${PUBLIC}:80`, `https://${NAME}:443`, `https://${PUBLIC}:443`]);
+    assert.deepEqual(hosts.filter((host) => host.includes("://")).toSorted(), [`http://${PUBLIC}:80`, `https://${PUBLIC}:443`, `https://${NAME}:443`]);
     assert.ok(hosts.includes(coreAt), "a refused connection leaves a line too");
   });
 });
