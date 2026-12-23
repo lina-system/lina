@@ -14,6 +14,7 @@ mod fetch;
 mod folder;
 mod forge_check;
 pub mod mac_slot;
+mod machine_checks;
 mod measure;
 mod outbound;
 mod outbox;
@@ -1769,8 +1770,10 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         folder.to_owned(),
         std::time::Instant::now,
     ));
+    let machine_checks = tokio::spawn(machine_checks::run(Arc::clone(&runner.core)));
     runner.serve(reports, noted).await;
     snapshots.abort();
+    machine_checks.abort();
     Ok(())
 }
 

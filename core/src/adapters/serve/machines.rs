@@ -228,6 +228,30 @@ async fn helper_report(
     record(&app, name, Via::Helper, device.name().to_owned(), body).await
 }
 
+async fn reader_name(app: &App, reader: MachineId) -> Res<String> {
+    let mut names = app
+        .shared(async |tx| nodes::names(tx, &[reader.0]).await)
+        .await?;
+    Ok(names.remove(&reader.0).unwrap_or_default())
+}
+
+/// The machines whose entries name this node in `read_by`, and where to reach each.
+pub(super) async fn to_check(app: &App, reader: MachineId) -> JsonRes {
+    let reader = reader_name(app, reader).await?;
+    let roster = app.shared(async |tx| roster::current(tx).await).await?;
+    let machines: Vec<Value> = roster
+        .machines
+        .iter()
+        .filter(|entry| Via::Check.may_report(entry, &reader))
+        .map(|entry| {
+            let identity = &entry.identity;
+            let host = identity.address.as_ref().or(identity.network_name.as_ref());
+            json!({"name": entry.name, "host": host.unwrap_or(&entry.name)})
+        })
+        .collect();
+    Ok(Json(json!(machines)))
+}
+
 /// A node hands in the read-only check it made of a machine that can run neither a node nor the helper.
 pub(super) async fn check_report(
     app: &App,
@@ -235,10 +259,7 @@ pub(super) async fn check_report(
     name: String,
     body: Result<Bytes, BytesRejection>,
 ) -> Res<StatusCode> {
-    let names = app
-        .shared(async |tx| nodes::names(tx, &[reader.0]).await)
-        .await?;
-    let from = names.get(&reader.0).cloned().unwrap_or_default();
+    let from = reader_name(app, reader).await?;
     record(app, name, Via::Check, from, body).await
 }
 

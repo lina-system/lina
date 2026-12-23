@@ -335,9 +335,13 @@ The file of an edit is the JSON list under `machines` in the output of `machine 
 
 **Entries of nodes.** An invite creates the entry of its name or reuses it, and the caller can give the roles. Without them `linux_build_server` is assumed, the entry says `roles_assumed`, and the owner's edit or the node's first report settles it. Joining, renaming, renewing and removing a node add their own revisions. A joined node cannot lose its entry through an edit or an undo. The upgrade gave each existing node an entry from what it had reported.
 
-**Who takes runs.** A machine with a build or GPU role takes runs and Forge checks. A machine that is only a user computer or only the main core reports and takes none, and neither does one that is draining or retired. On a computer that is both, only the node that finds the server beside it (`facts.beside_server`) takes runs, and its [pressure](#pressure-eviction-and-requeue) closes admission while the person is active.
+**Who takes runs.** A machine with a build or GPU role takes runs and Forge checks. A machine that is only a user computer or only the main core reports and takes none, and neither does one that is draining or retired. On a computer that is both, only the node that finds the server beside it (`facts.beside_server`) takes runs, and its [pressure](#pressure-eviction-and-requeue) closes admission while the person is active. A run that needs `screen_recording` or `accessibility` never goes to a user computer. Its node's grants are not offered to runs, because only the helper controls that screen.
 
-**Who reports.** A work machine reports through its node's polls. A user computer reports for itself through the helper (`PUT /api/lina/machines/reports/{name}`). For a device with neither, the entry names in `read_by` the machine whose node sends a read-only check (`PUT /api/lina/node/machine-reports/{name}`). Such a report changes only the shown status. The server keeps the last one in memory until it restarts.
+**Who reports.** A work machine reports through its node's polls. A user computer reports for itself through the helper, at start and every 10 minutes (`PUT /api/lina/machines/reports/{name}`). The report is `ok` while the helper holds the OS permissions its policy needs. The helper must run under the entry's name (`LINA_HELPER_MACHINE`), on an owner device whose name is the entry's name or network name.
+
+For a device with neither a node nor the helper, the entry names in `read_by` the machine whose node checks it. The node asks for its list at start and every 10 minutes (`GET /api/lina/node/machine-reports`). It opens one TCP connection to port 22 of the entry's address, network name or name, sends nothing, and hands in the result (`PUT /api/lina/node/machine-reports/{name}`). A refused connection counts as an answer. The check says that the machine is reachable and nothing about its state.
+
+Either report changes only the shown status. The server keeps the last one in memory until it restarts.
 
 ### Rendered places
 

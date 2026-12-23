@@ -305,6 +305,14 @@ paths:
         '409': {description: Request closed, expired or assigned to another node}
         '400': {description: Invalid outcome or unexpected field}
         '500': {$ref: '#/components/responses/StoreError'}
+  /machine-reports:
+    get:
+      operationId: nodeMachinesToCheck
+      description: The machines whose roster entries name this node in read_by, for its read-only checks. host is the address, the network name or, with neither, the name of the entry.
+      responses:
+        '200': {content: {application/json: {schema: {type: array, items: {type: object, additionalProperties: false, required: [name, host], properties: {name: {type: string}, host: {type: string}}}}}}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '500': {$ref: '#/components/responses/StoreError'}
   /machine-reports/{name}:
     put:
       operationId: nodeMachineReport

@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::button::{api, gated};
 use super::live::{capacity, prepare};
-use super::{Harness, ScriptedRunner, TaskOpts, goals, run_state};
+use super::{Harness, ScriptedRunner, TaskOpts, eventually, goals, nodes, run_state};
 
 async fn read(h: &Harness) -> Value {
     let (status, view) = api(h, Method::GET, "/machines", None).await;
@@ -173,6 +173,79 @@ async fn a_read_only_report_is_shown_and_makes_no_node_out_of_the_machine() {
     let (_, nodes) = api(&h, Method::GET, "/nodes", None).await;
     assert_eq!(nodes["nodes"].as_array().unwrap().len(), 2);
     assert_eq!(run_state(&h.store, run).await, "queued");
+}
+
+#[tokio::test]
+async fn a_node_checks_the_machines_that_name_it_and_changes_only_what_is_shown() {
+    let (h, _gate) = gated("roster_checks", &[]).await;
+    let token = h.join("shed").await.1;
+    let read = |name: &str, address: &str, by: &str| {
+        let mut entry = machine(name, &["user_computer"]);
+        entry["identity"] = json!({"address": address});
+        entry["read_by"] = json!(by);
+        entry
+    };
+    set(
+        &h,
+        json!([
+            machine("shed", &["linux_build_server"]),
+            // This machine answers for itself, with a connection or a refusal.
+            read("tablet", "127.0.0.1", "shed"),
+            read("frame", "frame.invalid", "shed"),
+            read("watch", "127.0.0.1", "tablet"),
+        ]),
+    )
+    .await;
+    let _node = h.runner("shed", &token, 1, &[]);
+    let view = eventually("both checks are shown", async || {
+        let view = self::read(&h).await;
+        let shown = |i: usize| !view["machines"][i]["report"].is_null();
+        (shown(1) && shown(2)).then_some(view)
+    })
+    .await;
+    let report = |i: usize| &view["machines"][i]["report"];
+    assert_eq!(
+        (&report(1)["ok"], &report(1)["from"]),
+        (&json!(true), &json!("shed"))
+    );
+    assert_eq!(
+        (&report(2)["ok"], &report(2)["via"]),
+        (&json!(false), &json!("check"))
+    );
+    assert!(report(3).is_null(), "{view}");
+    let (_, nodes) = api(&h, Method::GET, "/nodes", None).await;
+    assert_eq!(nodes["nodes"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn work_that_needs_the_screen_never_reaches_the_node_on_the_persons_computer() {
+    let (h, _gate) = gated("roster_screen", &[]).await;
+    let laptop = h.scripted(&h.join("laptop").await.1);
+    let studio = h.scripted(&h.join("studio").await.1);
+    set(
+        &h,
+        json!([
+            machine("laptop", &["main_core", "user_computer"]),
+            machine("studio", &["mac_build_machine"]),
+        ]),
+    )
+    .await;
+    let mut poll = capacity(32_000);
+    poll["facts"]["beside_server"] = json!(true);
+    poll["facts"]["permissions"] = json!(["screen_recording", "accessibility"]);
+    let screen = TaskOpts {
+        needs: goals::Needs {
+            permissions: vec![nodes::Grant::ScreenRecording],
+            ..goals::Needs::NONE
+        },
+        ..Default::default()
+    };
+    let run = h.queue_one("Look at the screen", screen).await.2;
+    // The person is away and there is room, so only the need for the screen keeps the run off the laptop.
+    assert!(prepare(&laptop, &poll).await.is_null());
+    let plain = queue(&h, "Build").await;
+    assert_eq!(prepare(&laptop, &poll).await["run"], json!(plain.0));
+    assert_eq!(prepare(&studio, &poll).await["run"], json!(run.0));
 }
 
 #[tokio::test]
