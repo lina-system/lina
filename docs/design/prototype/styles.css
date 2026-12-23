@@ -3149,10 +3149,14 @@ main:has(> .fileDetail > .deskSide) {
 }
 .deskDiff > div {
   display: grid;
-  grid-template-columns: 24px 14px minmax(0, 1fr);
-  padding: 2px 8px;
+  grid-template-columns: 40px 16px minmax(0, 1fr);
+  padding: 2px 12px 2px 0;
   font-family: var(--font-mono);
   font-size: 13px;
+}
+.deskDiff > div > small {
+  padding-right: 8px;
+  text-align: right;
 }
 .deskDiff .isGone {
   background: color-mix(in srgb, var(--red) 10%, transparent);
@@ -3189,6 +3193,8 @@ main:has(> .fileDetail > .deskSide) {
   field-sizing: content;
   min-height: 176px;
   max-height: 60vh;
+  padding: 12px 14px 14px;
+  line-height: 27px;
 }
 .deskEdit .actions {
   padding-top: 25px;

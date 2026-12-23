@@ -44,9 +44,8 @@
 .is-framed .version-line { font-size: var(--t-sub); line-height: var(--lh-sub); }
 .version-line > b { font-weight: inherit; }
 .is-framed .version-line > b { color: var(--label); font-weight: var(--w-strong); font-size: var(--t-label); }
-.is-framed .version-line:has(> .icon) { display: flex; align-items: center; }
-.version-line > .icon { width: 16px; height: 16px; margin-right: 8px; }
-.is-framed .version-gap { width: 10px; overflow: hidden; color: transparent; }
+.version-line > .icon { display: inline-block; width: 16px; height: 16px; margin-right: 8px; vertical-align: -3px; }
+.is-framed .version-gap { color: transparent; }
 .version-editing { padding: 3px 8px; border-radius: var(--r-row); background: var(--info-soft); color: var(--info-text); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-strong); }
 .version-counts { flex: none; display: flex; gap: 8px; font-variant-numeric: tabular-nums; }
 .version-counts > b { color: var(--flat-ink); font-weight: var(--w-strong); }
@@ -62,11 +61,11 @@
 .version-sides > header > .one-line { flex: 1; font-family: var(--font-mono); }
 .version-sides { max-width: 920px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
 .version-sides table { width: 100%; table-layout: fixed; border-collapse: collapse; }
-.version-sides col.is-number { width: 48px; }
+.version-sides col.is-number { width: 40px; }
 .version-sides th { padding: 6px var(--inset); border-bottom: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); text-align: left; }
-.version-sides td { padding: 2px 8px; font-family: var(--font-mono); vertical-align: top; white-space: pre-wrap; }
+.version-sides td { padding: 2px 12px 2px 0; font-family: var(--font-mono); vertical-align: top; white-space: pre-wrap; }
 .version-sides tbody::before, .version-sides tbody::after { content: ""; display: block; height: 6px; }
-.version-sides td.is-number { color: var(--label-2); text-align: right; }
+.version-sides td.is-number { padding-right: 8px; color: var(--label-2); font-size: var(--t-meta); text-align: right; white-space: nowrap; }
 .version-sides :is(th + th, td:nth-child(3)) { border-left: var(--line) solid var(--separator); }
 .version-sides td > b { display: inline-block; width: 16px; }
 .version-sides td[data-sign="-"] { background: color-mix(in srgb, var(--red) 10%, transparent); }
@@ -81,7 +80,7 @@
 @media (min-width: 1144px) { .is-framed .version-editor > label + .file-actions { padding-top: 24px; } }
 .is-framed .version-editor > label { color: var(--label); font-weight: var(--w-strong); }
 /* The field starts as tall as drawn and grows with the text. */
-.is-framed .version-editor textarea { field-sizing: content; min-height: 176px; max-height: 60vh; border-color: var(--field-line); border-radius: var(--r-box); font-weight: var(--w-regular); }
+.is-framed .version-editor textarea { field-sizing: content; min-height: 176px; max-height: 60vh; padding: 12px 14px 14px; line-height: 27px; border-color: var(--field-line); border-radius: var(--r-box); font-weight: var(--w-regular); }
 .desk-file-body > .version-history { margin-top: 8px; }
 .version-history > .desk-body-head { margin-bottom: 8px; }
 .version-history ol { margin: 0; padding: 0; list-style: none; }

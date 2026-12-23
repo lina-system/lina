@@ -195,8 +195,10 @@
 .panes:not(.is-folded) > .list-pane:has(> .desk) { grid-area: 2 / 1; }
 .panes:not(.is-folded):has(> .list-pane > .desk) > .detail-pane { grid-area: 1 / 2 / 3 / 3; }
 .toolbar .desk-filter-toggle.tool { background: none; }
-.toolbar .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
-.toolbar .desk-filter-toggle.tool[data-active] { background: var(--flat-select); color: var(--flat-ink); }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool { width: 28px; }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool > .icon { width: 16px; height: 16px; }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
+.toolbar:has(+ .panes > .list-pane > .desk) .toolbar-tools > .tool.desk-filter-toggle[data-active] { background: var(--flat-select); color: var(--flat-ink); }
 .desk-search:has(> .desk-search-form[hidden]) + .desk-filter { margin-top: 0; }
 :is(.desk-search:has(> .desk-search-form:not([hidden])), .desk-filter) + .desk-files { margin-top: var(--control-gap); }
 .desk-files { margin-inline: var(--inset); padding: 0 10px 10px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); }
@@ -255,11 +257,12 @@
 .desk-copy:hover { background: var(--hover); }
 .desk-copy > .icon { width: 14px; height: 14px; }
 .desk-code > .code-block { border: 0; border-radius: 0; }
-.desk-code .md-code { padding-block: 10px; }
+.desk-code .md-code { padding: 10px 0 10px 14px; }
+.desk-code .code-line::before { width: calc(max(var(--code-digits, 2), 2) * 1ch); margin-right: 14px; }
 .desk-code .md-code code { font-family: var(--font-mono); line-height: 22px; }
 .desk-code > .code-block > .code-head { display: none; }
 /* Prose has long lines: they wrap past the number column instead of running off the pane. */
-.is-framed .code-line { --hang: calc(var(--code-digits, 2) * 1ch + 16px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; overflow-wrap: anywhere; }
+.is-framed .code-line { --hang: calc(max(var(--code-digits, 2), 2) * 1ch + 14px); padding-left: var(--hang); text-indent: calc(-1 * var(--hang)); white-space: pre-wrap; overflow-wrap: anywhere; }
 .desk-segments { display: inline-flex; padding: 2px; border-radius: var(--r-block); background: var(--tab-track); }
 .desk-segments > button { min-width: 44px; min-height: 28px; padding: 0 12px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk-segments > button[aria-pressed=true] { background: var(--tab-current); font-weight: var(--w-strong); box-shadow: var(--shadow-raise); }
