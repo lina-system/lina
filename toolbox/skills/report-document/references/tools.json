@@ -1,6 +1,6 @@
 {
   "report": {
-    "description": "Write a long report as a document the person opens from the chat. Use it when you have more to tell than about three short chat messages: a long result, findings, a plan, a review. The full text (markdown: headings, tables, lists, links) goes into body. The chat shows the report's title and summary and your line on what the person must do with it, so never paste the report's text into the chat.",
+    "description": "Write a long report as a document the person opens from the chat. Use it when you have more to tell than about three short chat messages: a long result, findings, a plan, a review. The full text (markdown: headings, tables, lists, links) goes into body. The chat shows the report's title and summary and your line on what the person must do with it, so never paste the report's text into the chat. Before the first report of a turn whose body is in Korean, read `report_guide`.",
     "parameters": {
       "type": "object",
       "properties": {
