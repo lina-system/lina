@@ -2514,7 +2514,8 @@ esac
         assert!(!root.join("created").exists());
     }
 
-    // lina#1827: a first start records the tool's version line; a resume reports the recorded one, unknown included.
+    // lina#1827: a first start records the tool's version line; a resume of a tool with no pin reports the recorded one,
+    // unknown included.
     #[tokio::test]
     async fn a_resume_reports_the_tool_version_its_first_start_recorded() {
         let temp = TempDir::new("tool_version_resume");
