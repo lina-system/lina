@@ -43,3 +43,5 @@ export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;
 export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;
+export const ReconnectingIcon = () => <Icon><path d="M21 12a9 9 0 1 1-6.2-8.56" /></Icon>;
+export const OfflineIcon = () => <Icon><path d="M12 20h.01M8.5 16.4a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5.2-2.7M19 12.9a10 10 0 0 0-2-1.5M2 8.8a15 15 0 0 1 4.2-2.6M22 8.8a15 15 0 0 0-11.3-3.8M2 2l20 20" /></Icon>;

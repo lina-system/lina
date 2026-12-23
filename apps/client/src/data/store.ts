@@ -31,7 +31,7 @@ export function nextPaint(): Promise<void> {
 }
 
 export class Store {
-  version = 0; refreshes = 0; lastOk: number | null = null; offline = false; live: LiveState = "connecting";
+  version = 0; refreshes = 0; lastOk: number | null = null; offlineSince: number | null = null; live: LiveState = "connecting";
   boardFailed = false; denied = false; catchingUp = false;
   private readonly entries = new Map<string, Entry>();
   private readonly listeners = new Set<() => void>();
@@ -60,6 +60,8 @@ export class Store {
     if (kept) this.restore(kept);
     this.shown = this.read();
   }
+
+  get offline(): boolean { return this.offlineSince !== null; }
 
   private restore(kept: StoredSnapshot): void {
     for (const [key, route] of Object.entries(kept.routes)) {
@@ -100,7 +102,7 @@ export class Store {
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
-      this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
+      this.offlineSince = result.kind === "failed" && result.offline ? (this.offlineSince ?? result.at) : null; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
     switch (result.kind) {

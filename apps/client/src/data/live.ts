@@ -99,7 +99,8 @@ export class Live {
 
   private healLater(): void {
     if (!this.store.healable()) { this.healTries = 0; this.clear("healing"); return; }
-    if (this.stopped || this.healing !== null || this.healTries >= HEAL_TRIES || this.store.offline || this.hidden()) return;
+    // With no socket the reconnect reads the failed lists again; a socket that outlived the failure brings no reconnect.
+    if (this.stopped || this.healing !== null || this.healTries >= HEAL_TRIES || (this.store.offline && !this.socket) || this.hidden()) return;
     this.healing = this.host.setTimeout(() => { this.healing = null; void this.store.readFailed(); }, backoffMs(this.healTries++, this.host.random));
   }
 
@@ -109,7 +110,8 @@ export class Live {
   }
 
   private wentDown(): void {
-    if (this.settling === null && this.store.live === "open") this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
+    // A first connection has nothing to lose yet, unless a kept copy is already on screen.
+    if (this.settling === null && (this.store.live === "open" || this.store.catchingUp)) this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
   }
 
   private connect(): void {

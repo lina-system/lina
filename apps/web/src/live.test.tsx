@@ -6,6 +6,7 @@ import { BACKOFF_MAX_MS, backoffMs, Live, LIVE_SETTLE_MS, routesFor, type LiveHo
 import { nowSeconds, type Source } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
+import { clock, clockAt } from "../../client/src/time";
 import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, settle, setWide } from "./test/helpers";
@@ -393,6 +394,68 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(v3.getByTestId("freshness-line").textContent).toBe("갱신 지연");
   });
 
+  test("a page hidden for minutes and reopened offline says when the to-dos last arrived", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const source = new SyntheticSource();
+    const { view } = openUi(source);
+    await stepUi(5_000);
+    show("hidden");
+    await stepUi(5 * 60_000);
+    source.setStreamDown(true);
+    show("visible");
+    await stepUi(LIVE_SETTLE_MS - 1);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    await stepUi(1);
+    expect(view.getByTestId("connection-banner").textContent).toBe("실시간 연결을 다시 잇는 중마지막 갱신 08:00");
+  });
+
+  test("a failed to-do read shows the banner only once it outlasts the settle, and heals on the open stream", async () => {
+    vi.setSystemTime(new Date(2026, 6, 29, 8, 0, 0));
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5 * 60_000);
+    const banners = trackWords(view.container, () => view.queryByTestId("connection-banner")?.textContent ?? "");
+
+    away = true;
+    await act(async () => store.refresh());
+    await stepUi(400);
+    away = false;
+    await stepUi(60_000);
+    expect(banners).toEqual([""]);
+
+    away = true;
+    const arrived = clock(store.lastOk!);
+    await act(async () => store.refresh());
+    await stepUi(LIVE_SETTLE_MS + 1_000);
+    expect(banners).toEqual(["", `연결 끊김마지막 갱신 ${arrived}`]);
+    expect(store.live).toBe("open");
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(banners.at(-1)).toBe("");
+  });
+
+  test("an outage is announced once, however often the to-dos are left and reopened", async () => {
+    const source = new SyntheticSource();
+    const { view } = openUi(source, "#/todos", false);
+    await stepUi(5_000);
+    const region = view.getByTestId("connection-status"), said = trackWords(view.container, () => region.textContent ?? "");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    for (const hash of ["#/items/T4", "#/todos"]) {
+      await go(hash);
+      await stepUi(1_000);
+    }
+    expect(view.getByTestId("connection-banner").closest("[role=status], [aria-live]")).toBeNull();
+    expect(view.getByTestId("connection-status")).toBe(region);
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    source.setStreamDown(false);
+    await stepUi(BACKOFF_MAX_MS);
+    expect(said).toEqual(["", "연결 끊김", ""]);
+  });
+
   test("kept copy two minutes old draws rows immediately and updates freshness after catchup", async () => {
     const items = new Map<string, string>();
     const copyIn = () => storedCopy(new HttpSource("web", { fetch: (() => Promise.reject(new Error("no core"))) as typeof fetch, token: () => "token-a" }), {
@@ -418,11 +481,14 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     const words = trackWords(view.container, line);
     expect(view.getAllByTestId("todo-row").length).toBeGreaterThan(0);
     expect(read).not.toHaveBeenCalled();
+    expect(view.queryByTestId("connection-banner")).toBeNull();
     await stepUi(LIVE_SETTLE_MS * 2);
     expect(line()).toBe("갱신 지연");
+    expect(view.getByTestId("connection-banner").textContent).toContain(`마지막 갱신 ${clockAt(kept.routes.items.receivedAt, nowSeconds())}`);
     source.setStreamDown(false);
     await stepUi(LIVE_SETTLE_MS * 10);
     expect(line()).toBe("");
+    expect(view.queryByTestId("connection-banner")).toBeNull();
     expect(words).toEqual(["갱신 지연", ""]);
   });
 
