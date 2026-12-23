@@ -71,6 +71,8 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
   const left = deadline === undefined ? null : typeof deadline === "number" ? Math.ceil(deadline - now) : 0;
   // An open question or approval is a card of words and buttons with no mark; every other card is a row behind its mark.
   const asks = card.mark.kind === "question";
+  // Outside the chat, the to-do list and the detail draw the reason themselves.
+  const reason = card.reason && !selected ? <span class="item-card-reason">{card.reason}</span> : null;
   const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
     <div class={look ? `item-card ${look}` : "item-card"} data-testid="item-card" data-item={id} role={card.folded ? "group" : undefined} aria-label={card.folded ? (card.status ? `${card.title}${SEP}${card.status}` : card.title) : undefined}>
@@ -81,8 +83,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
           {dockLabel}
           {card.above ? <span class="item-card-above one-line">{card.above}</span> : null}
           {selected ? <span class="item-card-title">{card.title}</span> : <button type="button" class="item-card-title" onClick={() => openItem({ kind: "item", id: item.id })}>{card.title}</button>}
-          {/* Outside the chat, the to-do list and the detail draw the reason themselves. */}
-          {card.reason && !selected ? <span class="item-card-reason">{card.reason}</span> : null}
+          {asks ? null : reason}
           {card.approval?.line ? <span class={`item-card-command${card.approval.code ? " is-code" : ""}`}>{card.approval.line}</span> : null}
           {card.folded ? (
             card.status ? <span class="item-card-answer">{card.status}</span> : null
@@ -107,6 +108,7 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, quot
           ))}
         </div>
       ) : null}
+      {asks ? reason : null}
       {card.rest ? <button type="button" class="item-card-rest" disabled={busy} onClick={() => void actions.choose(id, { rest: "as_recommended" })}>{W.restAsRecommended}</button> : null}
       {card.spend ? (
         <div class="item-card-spend" data-testid="item-card-spend">

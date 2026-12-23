@@ -2314,7 +2314,7 @@ const drivers = {
       check(marks.chevrons === 0 && marks.timed.length === 0, `chevrons ${marks.chevrons}; faces with a time: ${JSON.stringify(marks.timed)}`);
       return JSON.stringify(marks);
     });
-    await step("read the questions: the kind line, the reason under the title, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
+    await step("read the questions: the kind line, the reason under the options, round chips in a row, the recommended one first, filled and starred, pictures two in a row over the same chips, the rest control", async () => {
       const asks = await page.evaluate(() => {
         const of = (id) => document.querySelector(`[data-testid=item-card][data-item="${id}"]`);
         const style = (node) => getComputedStyle(node);
@@ -2340,7 +2340,7 @@ const drivers = {
           titleCut: title.scrollHeight > title.clientHeight + 1 || style(title).whiteSpace === "nowrap",
           reasons: ["c-ask-1", "c-ask-3"].map((id) => {
             const reason = of(id).querySelector(".item-card-reason"), box = reason.getBoundingClientRect();
-            return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: box.top >= of(id).querySelector(".item-card-title").getBoundingClientRect().bottom && box.bottom <= tiles(id)[0].getBoundingClientRect().top };
+            return { text: reason.innerText.trim(), size: style(reason).fontSize, whole: reason.scrollWidth <= reason.clientWidth + 1 && box.right <= of(id).getBoundingClientRect().right, placed: tiles(id).every((tile) => box.top >= tile.getBoundingClientRect().bottom) };
           }),
           fields: document.querySelectorAll("[data-testid=agent-talk] .talk-card input, [data-testid=agent-talk] .talk-card textarea").length,
         };

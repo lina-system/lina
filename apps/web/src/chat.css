@@ -112,6 +112,8 @@
 .talk-card > .item-card.is-row > :is(.item-card-prepared, .item-card-spend, .write-error) { padding-inline: calc(var(--inset) + var(--mark-slot) + var(--mark-gap)) var(--inset); }
 .talk-card .item-card-status > .one-line { white-space: normal; overflow-wrap: anywhere; }
 .talk-card .item-card-tiles { padding-bottom: var(--inset); }
+.talk-card .item-card-tiles:has(+ .item-card-reason) { padding-bottom: var(--control-gap); }
+.talk-card > .item-card > .item-card-reason:last-child { margin-bottom: var(--inset); }
 /* Keep the 19px mark inside its own button so the card edge cannot clip the touch target. */
 .stack .agent-talk button.item-card-mark { display: grid; place-items: center; width: var(--hit); height: var(--hit); border: 0; border-radius: 0; background: none; }
 .stack .agent-talk button.item-card-mark::after { position: static; box-sizing: border-box; width: 19px; height: 19px; border: 1.6px solid var(--field-line); border-radius: var(--r-round); }

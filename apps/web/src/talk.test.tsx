@@ -611,7 +611,7 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
     expect(within(folded).getByRole("button", { name: "앨범 표지는 어느 사진으로 할까요?" })).toBeTruthy();
   });
 
-  test("a question's reason stands under its title while it is open, once it is answered and after a reload, and the to-do list says it once (lina#1670)", async () => {
+  test("a question's reason stands under its options while it is open and under its title once it is answered and after a reload, and the to-do list says it once (lina#1670)", async () => {
     const ID = "ask-why", TITLE = "원본 사진은 언제 지울까요?", REASON = "원본이 디스크의 절반을 써요. 일주일이면 사본을 확인할 수 있어요.";
     class Asking extends SyntheticSource {
       /** As when the answered question is older than what the lists hold. */
@@ -643,7 +643,8 @@ describe("talk folded questions, header, failures, focus, reconnect, reload and 
 
     const view = await openApp("#/talk/ag-1", { source: again() }), chat = within(view.getByTestId("agent-talk"));
     const open = await chat.findByTestId("item-card");
-    expect(underTitle(open)).toBe(REASON);
+    expect(within(open).getByRole("group", { name: TITLE }).nextElementSibling?.textContent).toBe(REASON);
+    expect(within(open).getAllByText(REASON)).toHaveLength(1);
     fireEvent.click(within(open).getByRole("button", { name: "그대로 두기" }));
     expect(underTitle(await chat.findByRole("group", { name: `${TITLE}${SEP}그대로 두기` }))).toBe(REASON);
     view.unmount();

@@ -38,7 +38,7 @@ function askCard(t, i) {
   const note = t.note ? `<span>${esc(t.note)}</span>` : ''
   return t.done
     ? `<div id="task${i}" class="ask settled">${icon('check')}<div><strong>${esc(t.title)}</strong>${t.kind === 'ask' ? note : ''}<small>${esc(t.done)}</small></div></div>`
-    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong>${note}<div class="options">${decisions(t, i)}</div></div>`
+    : `<div id="task${i}" class="ask ${t.kind}"><small>${askWord[t.kind]} · ${names[t.a]} · ${t.goal}</small><strong>${esc(t.title)}</strong><div class="options">${decisions(t, i)}</div>${note}</div>`
 }
 function conversation() {
   const w = waiting(agent)
