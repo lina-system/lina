@@ -878,6 +878,9 @@ pub async fn routine_set(
     change: RoutineChange<'_>,
     now: DateTime<Utc>,
 ) -> Result<Result<RoutineId, RoutineError>, StoreError> {
+    if name.trim().is_empty() {
+        return Ok(Err(RoutineError::Name));
+    }
     lock(tx).await?;
     let occurrence_key = match change.occurrence_key {
         Some(raw) => match clean_occurrence_key(raw) {
