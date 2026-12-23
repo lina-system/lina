@@ -84,7 +84,7 @@ pub enum Error {
     SourceChanged,
     #[error("the passage is not on the page; copy it exactly as it was read")]
     PassageMissing,
-    #[error("the passage starts or ends inside a number; quote the whole number")]
+    #[error("the passage starts or ends inside a number or a word; quote it whole")]
     PassageCut,
     #[error("the passage was forgotten")]
     PassageForgotten,

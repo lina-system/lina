@@ -92,10 +92,11 @@ DECLARE
     no_measure constant text := '(?![ \t]*(?:[%‰°$€£₩a-z]|퍼센트|킬로)|[만억배점도원명개시])';
     -- ~1-0-2027<12~ is the year of a last day in January after a first day in December: not 2027.
     date_range constant text := '\1.\3.\4 ~ ~\5-\6~ ~\5-0~ ~\5-0-\1<\3~ ';
-    -- A year after a date, not a count: "5 March 2027", but not "March 5, 1500 seats" or "3월 5일 2000명".
-    a_year constant text := '((?:19|20)\d{2})(?![\da-z%‰°€£₩]|(?!년|에|부터|까지|의|은)[가-힣]'
-        || '|[ \t]*(?:(?:[명원석개장]|여)(?:[을이은에의만씩]|까지|으로)?(?![가-힣])'
-        || '|(?:people|won|percent)\M|(?!(?:is|was|has|as|this|its)\M)[a-z]+s\M))';
+    -- The year after a date. A wrong year is worse than a refused day, so it is a count only where a sign or a Korean
+    -- counter says so: "3월 5일 2000명", but not "March 5, 2000 seats" or "5 March 2026 개막".
+    a_year constant text := '((?:19|20)\d{2})(?![\d%‰°€£₩]'
+        || '|(?!대만)(?:여[ \t]*)?[명원석개장대](?:[을를이가은에의만씩]|까지|으로)?(?![가-힣])'
+        || '|[ \t]+(?:명[을이은]?|원)(?![가-힣]))';
     t text := lower(normalize(body, NFKC));
     dated text;
 BEGIN
@@ -172,7 +173,8 @@ CREATE FUNCTION memory.feed_names(body text) RETURNS text[]
     CROSS JOIN LATERAL (SELECT memory.feed_plain(array_to_string(f.m, '')) AS name) AS n;
 $$;
 
--- Where *passage* stands in *body* without starting or ending inside a number, as "55" does in "55,000".
+-- Where *passage* stands in *body* without starting or ending inside a number, as "55" does in "55,000", or inside a word
+-- of Latin letters, as "may 5" does in "dismay 5".
 CREATE FUNCTION memory.feed_places(body text, passage text) RETURNS integer[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
     WITH parts AS (
@@ -185,6 +187,8 @@ CREATE FUNCTION memory.feed_places(body text, passage text) RETURNS integer[]
     SELECT coalesce(array_agg(p.place::integer ORDER BY p.n), '{}')
     FROM parts AS p
     WHERE p.next_part IS NOT NULL
+        AND right(p.part, 1) || left(passage, 1) !~ '[A-Za-z\u00c0-\u024f]{2}'
+        AND right(passage, 1) || left(p.next_part, 1) !~ '[A-Za-z\u00c0-\u024f]{2}'
         AND right(p.part, 2) || E'\n' || left(passage, 2) !~ '\d(?:\n|[.,:]\n|\n[.,:])\d'
         AND right(passage, 2) || E'\n' || left(p.next_part, 2) !~ '\d(?:\n|[.,:]\n|\n[.,:])\d';
 $$;

@@ -1560,7 +1560,7 @@ async fn a_passage_cut_short_supports_no_more_than_its_page() {
         let answer = w.propose("alpha", turn, source, &p).await;
         answer.map_err(|error| error.to_string())
     };
-    let inside = "the passage starts or ends inside a number; quote the whole number";
+    let inside = "the passage starts or ends inside a number or a word; quote it whole";
     for (page, passage, summary, event_on, why) in [
         (
             "It opens March 5 - 20% off all tickets.",
@@ -1618,6 +1618,27 @@ async fn a_passage_cut_short_supports_no_more_than_its_page() {
             None,
             Some(inside),
         ),
+        (
+            "To their dismay 5 people came to see it.",
+            "may 5 people came to see it.",
+            "It is on May 5.",
+            day(2027, 5, 5),
+            Some(inside),
+        ),
+        (
+            "The hall opens on 5 Marching Band St.",
+            "The hall opens on 5 March",
+            "It is on March 5.",
+            day(2027, 3, 5),
+            Some(inside),
+        ),
+        (
+            "The café opens on 5 March.",
+            "é opens on 5 March.",
+            "It is on March 5.",
+            day(2027, 3, 5),
+            Some(inside),
+        ),
     ] {
         let answer = said(page, passage, summary, None).await;
         let missing = "the passage does not support this in the title or summary: ";
@@ -1647,6 +1668,16 @@ async fn a_passage_cut_short_supports_no_more_than_its_page() {
             "신청은 2027. 3. 5.부터 받습니다.",
             "신청은 2027. 3. 5.",
             "It opens on March 5, 2027.",
+        ),
+        (
+            "The fair opens on March 5th.",
+            "The fair opens on March 5",
+            "It opens on March 5.",
+        ),
+        (
+            "축제 입장은 3월 5일에 시작합니다.",
+            "축제 입장은 3월 5일",
+            "It opens on March 5.",
         ),
     ] {
         let answer = said(page, passage, summary, day(2027, 3, 5)).await;
@@ -1788,15 +1819,18 @@ async fn a_number_beside_a_date_neither_hides_it_nor_gives_it_a_year() {
             "It opens March 5, 1500 seats in all.",
             "From March 5 there are 1500 seats.",
         ),
+        ("", "3월 5일 2000원에 판매합니다.", "3월 5일에 2000원."),
         (
             "",
-            "It opens on 5 March. 2000 seats are free.",
-            "On March 5, 2000 seats are free.",
+            "3월 5일 2000대 한정 판매합니다.",
+            "3월 5일 2000대 판매.",
         ),
+        ("", "3월 5일 2000개를 나눠 줍니다.", "3월 5일 2000개."),
+        ("", "3월 5일 2000여 명이 옵니다.", "3월 5일 2000여 명."),
         (
             "",
-            "It opens on March 5, 2000 people can come.",
-            "On March 5, 2000 people can come.",
+            "The hall opens on March 5.",
+            "On March 5, 2027 tickets go on sale.",
         ),
         (
             "",
@@ -1819,6 +1853,26 @@ async fn a_number_beside_a_date_neither_hides_it_nor_gives_it_a_year() {
     }
     for passage in [
         "It opened on 5 March 2026.",
+        "It opened on 5 Mar. 2026.",
+        "On 5 March 2026 tickets went on sale.",
+        "On March 5, 2026 tickets went on sale.",
+        "On 5 March 2026 doors open at 7.",
+        "The 5 March 2026 concerts were free.",
+        "The fair of 5 March 2026 starts at 7.",
+        "The 5 March 2026 Paris concert was free.",
+        "It ran on 5 March 2026 across the city.",
+        "On 5 March 2026 people came to the hall.",
+        "It ran March 5-7, 2026 tickets included.",
+        "The show of 5 March 2026 $20 at the door.",
+        "공연은 5 March 2026입니다.",
+        "공연은 5 March 2026이며 무료입니다.",
+        "공연은 5 March 2026과 같습니다.",
+        "공연은 5 March 2026 개막했습니다.",
+        "공연은 5 March 2026 개막 예정입니다.",
+        "공연은 5 March 2026 대전 공연입니다.",
+        "공연은 5 March 2026 대만 공연입니다.",
+        "공연은 5 March 2026 명동에서 열렸습니다.",
+        "공연은 5 March 2026 장에 갔습니다.",
         "It opened on March 5, 2026 at the hall.",
         "The concert of 5 March 2026 was free.",
         "The 5 March 2026 concert was free.",
@@ -1839,6 +1893,26 @@ async fn a_number_beside_a_date_neither_hides_it_nor_gives_it_a_year() {
         let answer = said(&body, passage, "It was on March 5, 2026.", day(2026, 3, 5)).await;
         if !matches!(answer, Ok(Contributed::Added(_))) {
             wrong.push(format!("{passage:?}: 2026: {answer:?}"));
+        }
+    }
+    // In doubt a number from 1900 to 2099 is the year: a refused day costs less than a wrong year.
+    for (passage, summary) in [
+        (
+            "It opens on 5 March. 2000 seats are free.",
+            "On March 5, 2000 seats are free.",
+        ),
+        (
+            "It opens on March 5, 2000 people can come.",
+            "On March 5, 2000 people can come.",
+        ),
+    ] {
+        let answer = said(passage, passage, "It takes place.", day(2027, 3, 5)).await;
+        if !matches!(answer, Err(Error::UnsupportedEventDate)) {
+            wrong.push(format!("{passage:?}: in doubt: {answer:?}"));
+        }
+        let answer = said(passage, passage, summary, None).await;
+        if !matches!(answer, Ok(Contributed::Added(_))) {
+            wrong.push(format!("{passage:?}: {summary}: {answer:?}"));
         }
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
