@@ -67,6 +67,19 @@ impl Scene {
             )
             .await
             .unwrap();
+        // The core names the agent of a transaction with set_config. This one shows the name in pg_stat_activity too.
+        owner
+            .batch_execute(
+                "CREATE SCHEMA seen;
+                GRANT USAGE ON SCHEMA seen TO lina_app;
+                CREATE FUNCTION seen.set_config(setting text, value text, here boolean) RETURNS text LANGUAGE sql AS $$
+                    SELECT pg_catalog.set_config('application_name', value, here);
+                    SELECT pg_catalog.set_config(setting, value, here) $$;
+                DO $$ BEGIN EXECUTE format('ALTER ROLE lina_app IN DATABASE %I SET search_path = seen, pg_catalog, public',
+                    current_database()); END $$",
+            )
+            .await
+            .unwrap();
         for hold in Hold::ALL {
             let (key, (table, when)) = (hold as i64, hold.insert());
             owner
@@ -120,45 +133,36 @@ impl Scene {
     /// Waits until a session waits at `hold`.
     async fn reached(&self, hold: Hold) {
         let what = format!("nothing is held at {}", hold.insert().0);
-        let key = (hold as i64).to_string();
-        until(&what, async || self.waiting_for(&key).await > 0).await;
-    }
-
-    /// How many sessions wait for the advisory lock of `key`, an SQL expression.
-    async fn waiting_for(&self, key: &str) -> i64 {
         let sql = format!(
-            "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+            "SELECT count(*) > 0 FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
                 WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
-                    AND ((classid::bigint << 32) | objid::bigint) = {key}"
+                    AND ((classid::bigint << 32) | objid::bigint) = {}",
+            hold as i64
         );
-        self.owner.query_one(&sql, &[]).await.unwrap().get(0)
+        until(&what, async || self.holds(&sql).await).await;
     }
 
-    /// Waits until the core waits for the events lock to store the message. The loop that tells of run activity takes
-    /// the lock about every 10 s and then stays in line until the plan ends, so the message is the second in line.
+    async fn holds(&self, sql: &str) -> bool {
+        self.owner.query_one(sql, &[]).await.unwrap().get(0)
+    }
+
+    /// Waits until the core waits for the events lock to store the message. The loop that tells of run activity waits
+    /// for it too, but in no agent's name. The plan is in the agent's name, but it has the lock.
     async fn message_waits(&self) {
-        until("the message does not wait for the plan", async || {
-            self.waiting_for("hashtextextended('public.events', 0)")
-                .await
-                >= 2
-        })
-        .await;
+        let sql = "SELECT count(*) > 0 FROM pg_stat_activity
+            WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'
+                AND application_name = 'alpha' AND query LIKE '%public.events%'";
+        let late = "the message does not wait for the plan";
+        until(late, async || self.holds(sql).await).await;
     }
 
     /// Waits until the core waits for the events lock to scrub the search's stored result.
     async fn scrub_waits(&self) {
-        let sql = "SELECT count(*) FROM pg_stat_activity
+        let sql = "SELECT count(*) > 0 FROM pg_stat_activity
             WHERE datname = current_database() AND wait_event_type = 'Lock' AND wait_event = 'advisory'
                 AND query LIKE 'UPDATE talk.messages%SET content = $2%'";
-        until("the scrub does not wait for the plan", async || {
-            self.owner
-                .query_one(sql, &[])
-                .await
-                .unwrap()
-                .get::<_, i64>(0)
-                > 0
-        })
-        .await;
+        let late = "the scrub does not wait for the plan";
+        until(late, async || self.holds(sql).await).await;
     }
 
     /// The search has its result, something is forgotten, the plan takes the events lock, and only then does the
