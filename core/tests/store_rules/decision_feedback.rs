@@ -1,5 +1,5 @@
-//! Feedback on a goal's decisions (migration 0385, lina#1684): one row for each message and decision, which the app adds
-//! and never changes, seen only in the owner's conversations, and gone with the message it came from.
+//! Feedback on a goal's decisions (lina#1684): one row for each message and decision, which the app adds and never
+//! changes, seen and added only in the owner's conversations, and gone with the message it came from.
 
 use tokio_postgres::error::SqlState;
 
@@ -40,6 +40,10 @@ async fn feedback_is_kept_once_unchanged_and_leaves_with_its_message() {
     )
     .await;
     assert_eq!(query_strs(&other, KEPT).await, Vec::<String>::new());
+    refused! { &other, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "INSERT INTO goals.decision_feedback (message_uid, decision_id, goal_id, finished_at)
+            VALUES ('order', 1, '00000000-0000-0000-0000-000000000da1', now())";
+    }
     assert_eq!(query_strs(&a, KEPT).await, ["first", "second"]);
 
     let forget = "SELECT outcome FROM talk.forget_message('first', (SELECT message_id FROM talk.messages WHERE uid = 'order'), 'owner')";
