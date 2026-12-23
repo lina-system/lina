@@ -61,7 +61,7 @@ test("profile controls have equal heights and a shared trailing inset", async ({
     height: row.getBoundingClientRect().height,
     inset: row.getBoundingClientRect().right - row.lastElementChild!.getBoundingClientRect().right,
   })));
-  expect(bounds).toEqual(Array(4).fill({ height: 65, inset: 0 }));
+  expect(bounds).toEqual(Array(5).fill({ height: 65, inset: 0 }));
 });
 
 test("quick add placeholder and task titles share a text start", async ({ page }) => {

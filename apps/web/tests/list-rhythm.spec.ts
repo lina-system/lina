@@ -17,7 +17,7 @@ test("both Me lists use one uninterrupted row rhythm and the scheme pictures sha
     const rect = el.getBoundingClientRect();
     return [rect.height, el.previousElementSibling ? rect.top - el.previousElementSibling.getBoundingClientRect().bottom : 0];
   }));
-  expect.soft(rows).toEqual(Array(4).fill([65, 0]));
+  expect.soft(rows).toEqual(Array(5).fill([65, 0]));
   const pictures = await page.locator(".scheme-view").evaluateAll(all => all.map(el => {
     const box = el.getBoundingClientRect();
     return [Math.round(box.width), box.height];

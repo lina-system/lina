@@ -83,6 +83,7 @@ export function ProfileMenu() {
         <li class="row settings-row"><button type="button" class="row-button" aria-haspopup={wide ? "dialog" : undefined} onClick={show("notices")} data-testid="me-bell">
           <span class="me-icon"><BellIcon /></span><Lines title={W.bell} sub={unread !== undefined ? W.unread(unread) : store.status("notices") === "pending" ? W.loading : W.readFailed()} /><Disclosure />
         </button></li>
+        <li class="row settings-row"><NotificationSwitch /></li>
       </Group>
       {wide && open && card.current ? <Menu opener={open.opener} card={card.current} layer={open.layer} onClose={close} /> : null}
       {page === "notices" ? <Notices onBack={back} onClose={close} /> : page === "profile" ? (

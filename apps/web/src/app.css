@@ -27,7 +27,7 @@ button:disabled { cursor: default; }
    thinner one. */
 :focus-visible { outline: var(--ring-width) solid var(--ring); outline-offset: var(--ring-offset); box-shadow: inset 0 0 0 2px var(--focus-inner); }
 :where(:focus-visible) { border-radius: var(--r-ctl); }
-:is(.row > :is(a, .row-button), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
+:is(.row > :is(a, .row-button, .profile-row), .todo-line > .row-button, .desk-row, .search-row, .report-version, .talk-waiting button, .code-copy, .desk-columns button, .output-card, .flat-row, summary):focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 :is(.app-sidebar, .goal-list) :is(a, button):focus-visible { outline-width: 2px; outline-offset: -2px; }
 .settings :is(button, input, select, textarea):focus-visible { outline-offset: 1px; }
 .is-red { color: var(--red-text); }
@@ -356,7 +356,7 @@ html[data-nav="pop"]::view-transition-new(phone-screen) { animation-name: stack-
   box-shadow: inset 0 calc(-1 * var(--line)) var(--separator);
 }
 .settings .rows .row > :is(a, .row-body, .row-button) { gap: var(--gap); min-height: var(--row-tall); padding: var(--section-bottom) 0; }
-.settings .row > :is(a, .row-button):hover:not(:disabled) { background: var(--soft); }
+.settings .row > :is(a, .row-button, .profile-row):hover:not(:disabled) { background: var(--soft); }
 .settings .title { line-height: var(--lh-label); }
 .settings .title > strong { margin-left: 4px; font-variant-numeric: tabular-nums; }
 .settings .sub { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }

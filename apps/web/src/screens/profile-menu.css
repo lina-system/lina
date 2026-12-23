@@ -18,6 +18,12 @@
 .me-screen .settings-row > :is(a, .row-button) { --gap: 14px; border-radius: var(--r-ctl); }
 .me-icon { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--r-ctl); background: var(--soft); color: var(--flat-ink); }
 .me-icon > .icon { width: 17px; height: 17px; }
+/* The notification switch takes the shape of the rows beside it: its icon in a tile, its state under its name. */
+.me-screen .settings-row > .profile-row { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-content: center; gap: 3px 14px; min-height: var(--row-tall); padding: var(--section-bottom) 0; border-radius: var(--r-ctl); white-space: normal; }
+.me-screen .settings-row > .profile-row > .icon { grid-row: 1 / 3; align-self: center; width: 32px; height: 32px; padding: 7.5px; border-radius: var(--r-ctl); background: var(--soft); color: var(--flat-ink); }
+.me-screen .settings-row > .profile-row > span:not(.switch) { font-weight: var(--w-row); }
+.me-screen .settings-row > .profile-row > small { grid-column: 2; font-size: var(--t-meta); line-height: var(--lh-meta); }
+.me-screen .settings-row > .profile-row > .switch { grid-area: 1 / 3 / 3; align-self: center; }
 
 .me-screen .person-face { display: flex; align-items: center; gap: 18px; width: 100%; min-height: 134px; padding: 22px 24px; text-align: left; transition: background-color var(--motion); }
 @media (hover: hover) { .me-screen .person-face:hover { background: color-mix(in srgb, var(--hover) 50%, var(--card-raised)); } }
@@ -45,9 +51,9 @@
 .profile-mode + .profile-row { position: relative; margin-top: 9px; }
 .profile-mode + .profile-row::before { content: ""; position: absolute; inset: -5px 0 auto; border-top: var(--line) solid var(--separator); }
 /* The menu's switch is a step smaller than the one a settings row holds. */
-.profile-row > .switch { width: 34px; height: 20px; }
-.profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
-.profile-row[role="switch"][aria-checked="true"] > .switch::after { transform: translateX(14px); }
+:is(.profile-menu, .profile-rows) > .profile-row > .switch { width: 34px; height: 20px; }
+:is(.profile-menu, .profile-rows) > .profile-row > .switch::after { top: 2px; left: 2px; width: 16px; height: 16px; }
+:is(.profile-menu, .profile-rows) > .profile-row[aria-checked="true"] > .switch::after { transform: translateX(14px); }
 .profile-rows { padding-inline: 6px; }
 
 /* The notices take the menu's place: their list scrolls under its head and reads the older page at its end. */
