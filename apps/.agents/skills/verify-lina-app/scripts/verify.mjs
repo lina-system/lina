@@ -2404,7 +2404,7 @@ const drivers = {
         };
       });
       check(JSON.stringify(asks.text) === JSON.stringify(["가족만 추천*", "친구까지", "링크 받은 사람 모두"]) && asks.radius === "999px" && asks.chipGap === 8 && asks.inRow, "the text chips read " + JSON.stringify(asks));
-      check(JSON.stringify(asks.reasons) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "바다 사진이 가장 많이 나온 여행이에요.", null]) && asks.reasonUnder, "the reasons read " + JSON.stringify(asks));
+      check(JSON.stringify(asks.reasons) === JSON.stringify(["아이 사진이 많아요. 가족만 열어 두면 나중에 넓히기 쉬워요.", "바다 사진이 가장 많이 나온 여행이에요.", "두 날 모두 비어 있어요."]) && asks.reasonUnder, "the reasons read " + JSON.stringify(asks));
       check(asks.pictures[0] === "바다 추천*" && asks.pictures[1] === "산" && asks.pictureRow && asks.pictureGap === 12 && asks.pictureAbove && asks.ratios.every((ratio) => Math.abs(ratio - 4 / 3) < 0.02), "the picture tiles read " + JSON.stringify(asks));
       check(JSON.stringify(asks.plain) === JSON.stringify(["화요일 오전", "목요일 오후"]), "with no recommendation the tiles read " + JSON.stringify(asks.plain));
       check(JSON.stringify(asks.rest) === JSON.stringify(["c-ask-1", "c-ask-2"]), "the rest control sits under " + JSON.stringify(asks.rest));
