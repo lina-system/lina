@@ -7,7 +7,10 @@ import { keepToken } from "./token-entry";
 
 const TONE = { done: "done", failed: "failed", skipped: "neutral" } as const;
 
-/** `connected` is a device that is signed in already: its sign-in is replaced only when the person says so. */
+/**
+ * `connected` is a device that is signed in already: its sign-in is replaced only when the person says so.
+ * `onKept` takes this screen away, unless the app starts again: then it stands until the new page does.
+ */
 export function PairEntry({ store, code, connected, onKept, onLeave }: { store: Store; code: string; connected: boolean; onKept: (token: string) => void; onLeave: () => void }) {
   const [asking, setAsking] = useState(connected), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false);
   useEffect(() => {
@@ -17,8 +20,7 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
       // Another QR opened meanwhile replaced this screen, and its sign-in is the one that counts.
       if (!current) return;
       if (!result.ok) return setFailed(result.check);
-      if (keepToken(store, result.data.token, onKept)) return setUnkept(true);
-      onLeave();
+      if (keepToken(store, result.data.token, onKept)) setUnkept(true);
     });
     return () => { current = false; };
   }, [asking, tries]);

@@ -411,16 +411,19 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   const [pairCode, dropPairCode] = usePairCode();
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
-  const signIn = (token: string) => {
+  /** False when the app starts again for this token. */
+  const signIn = (token: string): boolean => {
     if (!samePerson(token, kept)) clearDrafts();
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
       store.credentialRefused();
-      return restart();
+      restart();
+      return false;
     }
     claimKeptWords();
     setKept(token);
+    return true;
   };
   // Another window signed in or out: for anyone else this one asks for the token again, and its drafts are cleared.
   useEffect(() => {
@@ -460,7 +463,7 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={kept !== null && !store.denied} onKept={signIn} onLeave={dropPairCode} />;
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={kept !== null && !store.denied} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
   if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>

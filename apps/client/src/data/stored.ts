@@ -23,6 +23,7 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
   const clear = () => { writeStorage(key, null, store()); };
   return {
     load() {
+      if (!source.mayKeep()) { clear(); return null; }
       let kept: Partial<Kept> | null;
       try { const text = readStorage(key, store()); kept = text === null ? null : (JSON.parse(text) as Partial<Kept>); } catch { clear(); return null; }
       if (kept === null) return null;
@@ -31,6 +32,8 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       return { cursor: kept.cursor, owner: typeof kept.owner === "string" ? kept.owner : null, routes: kept.routes };
     },
     save(snapshot) {
+      // An answer to the former sign-in can still come after another one was stored (lina#1202).
+      if (!source.mayKeep()) return;
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
       if (text.length > STORED_MAX_CHARS || !writeStorage(key, text, store())) clear();
     },

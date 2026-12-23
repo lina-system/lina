@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
 import decodeQR from "qr/decode.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ITEMS_PATH, routePath, type RouteName, type Routes } from "../../client/src/api/client";
@@ -6,13 +6,15 @@ import { HttpSource } from "../../client/src/data/http-source";
 import { routesFor } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
+import { storedCopy, storedKey } from "../../client/src/data/stored";
 import { TOKEN_KEY } from "../../client/src/data/token";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { PAIR_WORD as P, W } from "../../client/src/words";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { bindPairLink } from "./pair-link";
-import { openApp, openGate, setWide, typeText } from "./test/helpers";
+import { FAKE_TIMERS, makeGoal, openApp, openGate, settle, setWide, signedIn, typeText } from "./test/helpers";
+import { TICK_MS } from "./ui/actions";
 
 const CODE = "ABCDEFGHJK", TOKEN = "paired-device-token", NAME = "거실 태블릿", PAIR = "/api/lina/pair";
 
@@ -264,5 +266,93 @@ describe("the device that opens the QR's address", () => {
     const owner = await open(accepted);
     await waitFor(() => expect(owner.store.get("settings")?.writable).toBe(true));
     expect(owner.view.queryByTestId("device-limits")).toBeNull();
+  });
+});
+
+describe("a QR that takes the place of a sign-in", () => {
+  type Sent = { url: string; token: string | null; body: string };
+  const COPY = storedKey(window.location.origin), FORMER = "goal of the first account";
+
+  /** The app on a page of its own, with the token and the saved copy that the browser holds. */
+  async function page(hash: string, core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
+    const token = localStorage.getItem(TOKEN_KEY), sent: Sent[] = [], restart = vi.fn();
+    const source = signedIn(core, ["pair", "answer", "agentTalk"], async (input, init) => {
+      const url = String(input);
+      sent.push({ url, token: new Headers(init?.headers).get("X-Lina-Token"), body: String(init?.body ?? "") });
+      return url === PAIR ? Response.json({ token: TOKEN, id: "00000000-0000-4000-8000-000000000001", name: NAME }) : new Response(null, { status: 429 });
+    });
+    if (token === null) localStorage.removeItem(TOKEN_KEY); else localStorage.setItem(TOKEN_KEY, token);
+    setWide(true);
+    window.history.replaceState(null, "", `/app/${hash}`);
+    unbind();
+    unbind = bindPairLink();
+    const store = new Store(source, { stored: storedCopy(source) });
+    render(<App store={store} restart={restart} />);
+    await act(settle);
+    return { store, source, sent, restart, writes: () => sent.filter((each) => each.url !== PAIR) };
+  }
+  const scanQr = () => act(async () => { window.location.hash = `#pair=${CODE}`; await new Promise((done) => window.addEventListener("hashchange", done, { once: true })); });
+  const accept = async () => { fireEvent.click(screen.getByTestId("pair-replace")); await act(settle); expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN); };
+  const field = () => within(screen.getByTestId("agent-talk")).getByRole("textbox") as HTMLTextAreaElement;
+  const sendWords = async () => { fireEvent.click(within(screen.getByTestId("agent-talk")).getByRole("button", { name: W.send })); await act(settle); };
+  const keepCopy = (source: HttpSource) => storedCopy(source)!.save({ cursor: "cursor-of-a", owner: null, routes: { items: { data: { items: [makeGoal({ title: FORMER })] }, receivedAt: 1 } } });
+
+  beforeEach(() => localStorage.setItem(TOKEN_KEY, "token-a"));
+
+  test("an unsent chat message stays with a device that declines and is neither shown nor sent after it accepts", async () => {
+    const first = await page("#/talk/ag-1");
+    typeText(field(), "words of the first account");
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-leave"));
+    await act(settle);
+    expect(field().value).toBe("words of the first account");
+    await scanQr();
+    await accept();
+    expect(first.restart).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId("agent-talk")).toBeNull();
+    await act(async () => cleanup());
+
+    const second = await page("#/talk/ag-1");
+    expect(field().value).toBe("");
+    typeText(field(), "words of the second account");
+    await sendWords();
+    expect(second.sent.map((each) => each.token)).toEqual([TOKEN]);
+    expect(JSON.stringify([...first.writes(), ...second.writes()])).not.toContain("words of the first account");
+  });
+
+  test("a to-do marked as done just before the QR is accepted is not written as the new sign-in", async () => {
+    const { writes, restart } = await page("#/todos");
+    vi.useFakeTimers(FAKE_TIMERS);
+    fireEvent.click(screen.getAllByRole("button", { name: /완료로 표시$/ })[0]);
+    window.location.hash = `#pair=${CODE}`;
+    await act(async () => { window.dispatchEvent(new HashChangeEvent("hashchange")); });
+    await accept();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2 * TICK_MS); });
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(writes()).toEqual([]);
+  });
+
+  test("the saved copy and its place in the event stream end with the sign-in, also when its last answer comes late", async () => {
+    const core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), gate = openGate(), read = core.read.bind(core);
+    const { store, source } = await page("#/todos", core);
+    keepCopy(source);
+    vi.spyOn(core, "read").mockImplementation(async (name, id) => { const answer = await read(name, id); await gate.promise; return answer; });
+    const late = store.refresh();
+    await scanQr();
+    await accept();
+    expect(localStorage.getItem(COPY)).toBeNull();
+    await act(async () => { gate.open(); await late; });
+    expect(localStorage.getItem(COPY)).toBeNull();
+  });
+
+  test("a copy that a signed-out device still holds is not shown to the one that pairs there next", async () => {
+    const { source } = await page("#/todos");
+    keepCopy(source);
+    await act(async () => cleanup());
+    localStorage.removeItem(TOKEN_KEY);
+    const { store } = await page(`#pair=${CODE}`);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(store.restored).toBeNull();
+    expect(JSON.stringify(store.listed())).not.toContain(FORMER);
   });
 });
