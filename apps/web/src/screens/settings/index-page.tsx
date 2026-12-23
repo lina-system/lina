@@ -18,7 +18,7 @@ const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;
 
 function useSummary(): Partial<Record<Page, string>> {
-  const { edits, settings, models, store } = useSettings(), push = useContext(PushCtx);
+  const { edits, settings, store } = useSettings(), push = useContext(PushCtx);
   const total = store.get("agentUsage")?.total, agents = store.get("agents")?.agents, last = store.get("settingsHistory", SETTINGS_HISTORY.recent)?.revisions[0];
   const connections = store.status("connections") === "ok" ? store.get("connections")?.connections : undefined;
   const common: Partial<Record<Page, string>> = {
@@ -31,7 +31,7 @@ function useSummary(): Partial<Record<Page, string>> {
   return {
     ...common,
     devices: some(devicesOf(settings, store.get("devices")).map((d) => d.name)),
-    history: last && historyLine(last, settings, models).title,
+    history: last && historyLine(last, settings).title,
     advanced: W.ruleCount(rulesOf(settings).length),
   };
 }

@@ -2,6 +2,7 @@ import levels from "../../../../contracts/models/efforts.json" with { type: "jso
 import type { Effort } from "../api/client";
 import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
+import { SETTINGS_WORD as S } from "../settings-words";
 import { serviceName, SEP, W } from "../words";
 
 export const BUILTIN_RUNNER = "lina-engine", CAP_MIN = 1, CAP_MAX = 16, RULE_SIZES = ["S", "M", "L"] as const, ACCESS = ["read-only", "workspace-write", "full"] as const;
@@ -35,9 +36,22 @@ export function runnerTable(settings: Settings): [string, SettingsRunner][] {
   return [...table];
 }
 
+const TOOLS: Readonly<Record<string, string>> = { [BUILTIN_RUNNER]: W.wordmark, claude: "Claude Code", codex: "Codex", cursor: "Cursor", antigravity: "Antigravity" };
+/** What the core says a runner runs: its type, or for a command the program. Only a runner without either is told by its key. */
+const toolOf = (key: string, { type, argv }: SettingsRunner) => [type, argv?.[0]?.split("/").at(-1), key].flatMap((word) => (word && Object.hasOwn(TOOLS, word) ? [TOOLS[word]] : []))[0];
+
+/** A runner goes by its tool, never by its model. A key is free text, so a name that is taken gets the runner's own key behind it. */
 export function runnerName(name: string, settings: Settings): string {
-  const row = runnerTable(settings).find(([key]) => key === name);
-  return !row ? W.workModels : row[1].model ? modelLabel(row[1].model, settings, []) : W.ownModel;
+  const table = new Map<string, SettingsRunner>([...runnerTable(settings), ...(settings.worker?.runners?.[name] || name === BUILTIN_RUNNER ? [] : [[name, {}] as const])]);
+  const tools = new Map([...table].map(([key, runner]) => [key, toolOf(key, runner)])), used = new Set([...tools].flatMap(([key, tool]) => (tool ? [] : [key])));
+  for (const [key, tool] of tools) {
+    if (!tool) continue;
+    let own = [...tools.values()].filter((each) => each === tool).length > 1 ? `${tool}${SEP}${key}` : tool;
+    while (used.has(own)) own += `${SEP}${key}`;
+    if (key === name) return own;
+    used.add(own);
+  }
+  return name;
 }
 
 export const defaultRunner = (settings: Settings) => settings.worker?.default_runner || BUILTIN_RUNNER;
@@ -114,18 +128,13 @@ export function parseModel(value: string | undefined | null, settings: Settings)
 
 export const modelValue = (model: Pick<SettingsModel, "provider" | "id">, effort: string | null) => `${model.provider}/${model.id}${effort ? `:${effort}` : ""}`;
 export const findModel = (ref: ModelRef | null, models: readonly SettingsModel[]) => (ref ? models.find((m) => m.provider === ref.provider && m.id === ref.id) : undefined);
-export const modelLabel = (value: string | undefined | null, settings: Settings, models: readonly SettingsModel[]) => {
-  if (!value) return W.defaultValue;
-  const ref = parseModel(value, settings), model = findModel(ref, models);
-  return model ? model.id : (ref?.id ?? value);
-};
 
+/** The core's lines, which name a runner by its key and the model that steps in by its value. */
 export function warningLines(view: SettingsModels, settings: Settings): string[] {
-  const checks = [...view.runners, ...view.modes, view.fallback];
-  const values = [...new Set(checks.flatMap((c) => [c.model, c.fallback]).filter((v): v is string => Boolean(v)))].sort((a, b) => b.length - a.length);
+  const values = [...new Set([...view.runners, ...view.modes].flatMap(({ fallback }) => fallback ?? []))].sort((a, b) => b.length - a.length);
   const runnerOf = new Map(view.runners.flatMap((c) => (c.warning ? [[c.warning, c.name] as const] : [])));
   const named = (line: string) => { const r = runnerOf.get(line); return r && line.startsWith(r) ? `${runnerName(r, settings)}${line.slice(r.length)}` : line; };
-  return view.warnings.map((line) => values.reduce((text, v) => text.split(v).join(modelLabel(v, settings, view.models)), named(line)));
+  return view.warnings.map((line) => values.reduce((text, v) => text.split(v).join(W.otherModel), named(line)));
 }
 
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
@@ -193,9 +202,8 @@ function ruleWords(from: unknown, to: unknown, settings: Settings): string[] {
   return words;
 }
 
-function changeWords(change: SettingsChange, settings: Settings, models: readonly SettingsModel[]): string[] {
+function changeWords(change: SettingsChange, settings: Settings): string[] {
   const parts = change.path.split("."), to = change.to;
-  const model = (v: unknown) => (typeof v === "string" ? modelLabel(v, settings, models) : W.followDefault);
   const num = (v: unknown) => (typeof v === "number" ? v : W.defaultValue);
   if (isEntry(parts)) {
     const name = parts.at(-1) ?? change.path;
@@ -204,20 +212,18 @@ function changeWords(change: SettingsChange, settings: Settings, models: readonl
   }
   if (change.path === "worker.routing") return ruleWords(change.from, to, settings);
   if (change.path === "worker.default_runner") return [`${W.defaultRunner} ${typeof to === "string" ? runnerName(to, settings) : W.defaultValue}`];
-  if (change.path === "worker.models.fallback") return [`${W.fallbackModel} ${model(to)}`];
-  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "defaults" && parts[3]) return [`${W.modeDefault(parts[3])} ${W.model} ${model(to)}`];
   if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "aliases" && parts[3]) return [W.alias(parts[3])];
   const runnerMap: Record<string, (n: string) => string> = {
-    on: (n) => `${n} ${onOff(to)}`, model: (n) => `${n} ${W.model} ${model(to)}`, fallback_model: (n) => `${n} ${W.fallbackModel} ${model(to)}`,
+    on: (n) => `${n} ${onOff(to)}`,
     access: (n) => `${n} ${W.access} ${typeof to === "string" && Object.hasOwn(W.accessWord, to) ? W.accessWord[to] : W.defaultValue}`, argv: (n) => `${n} ${W.command}`,
   };
   const deviceMap: Record<string, (n: string) => string> = {
     off: (n) => `${n} ${onOff(to !== true)}`, cap: (n) => `${n} ${W.concurrency} ${num(to)}`, named_cap: (n) => `${n} ${W.concurrency} ${num(to)}`,
     no_repo: (n) => `${n} ${W.repoWork} ${onOff(to !== true)}`, fast: (n) => `${n} ${W.fastMachine} ${onOff(to === true)}`,
   };
-  if (parts[0] === "worker" && parts[1] === "runners" && parts[2]) return [runnerMap[parts[3]]?.(runnerName(parts[2], settings)) ?? `${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`];
+  if (parts[0] === "worker" && parts[1] === "runners" && parts[2] && !(parts.length === 4 && MODEL_FIELDS.includes(parts[3]))) return [runnerMap[parts[3]]?.(runnerName(parts[2], settings)) ?? `${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`];
   if (parts[0] === "devices" && parts[1] === "nodes" && parts[2]) return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
-  const { label, to: after } = changeValue(change, settings, models);
+  const { label, to: after } = changeValue(change, settings);
   return [[label, after].filter(Boolean).join(" ")];
 }
 
@@ -225,12 +231,13 @@ export interface ChangedValue { readonly label: string; readonly from: string; r
 
 // Only old history lines still name these, so their words stay here.
 const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
+const MODEL_FIELDS = ["model", "fallback_model"];
 const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
-function changeValue(change: SettingsChange, settings: Settings, models: readonly SettingsModel[]): ChangedValue {
+function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
   const parts = change.path.split("."), field = parts.at(-1) ?? change.path;
   const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
-  const model = (none: string) => (v: unknown) => (typeof v === "string" ? modelLabel(v, settings, models) : none);
+  const modelChanged = (what: string): ChangedValue => ({ label: `${what} ${S.changed}`, from: "", to: "" });
   const effort = (none: string) => (v: unknown) => (typeof v === "string" ? effortWord(v) : none);
   const flag = (onWhenAbsent: boolean, reversed = false) => (v: unknown) => ((typeof v === "boolean" ? v !== reversed : onWhenAbsent) ? W.switchOn : W.switchOff);
   const plainWord = (none: string) => (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : none);
@@ -240,16 +247,16 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
     return { label: change.to === null ? W.remove(thing) : change.from === null ? W.added(thing) : thing, from: "", to: "" };
   }
   if (change.path === "worker.default_runner") return both(W.defaultRunner, (v) => runnerName(typeof v === "string" ? v : BUILTIN_RUNNER, settings));
-  if (change.path === "worker.models.fallback") return both(W.fallbackModel, model(W.empty));
-  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "defaults") return both(`${W.modeDefault(field)} ${W.model}`, model(W.defaultValue));
+  if (change.path === "worker.models.fallback") return modelChanged(W.fallbackModel);
+  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "defaults") return modelChanged(`${W.modeDefault(field)} ${W.model}`);
   if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4) {
     const name = runnerName(parts[2], settings);
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
     const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
     if (field === "model" && was && is && was.provider === is.provider && was.id === is.id) return { label: `${name} ${W.effort}`, from: was.effort ? effortWord(was.effort) : W.defaultValue, to: is.effort ? effortWord(is.effort) : W.defaultValue };
-    if (field === "model") return both(`${name} ${W.model}`, (v) => [model(W.ownModel)(v), typeof v === "string" && effortOf(v, settings) ? effortWord(effortOf(v, settings)!) : ""].filter(Boolean).join(SEP));
-    if (field === "fallback_model") return both(`${name} ${W.fallbackModel}`, model(W.followDefault));
+    if (field === "model") return modelChanged(`${name} ${W.model}`);
+    if (field === "fallback_model") return modelChanged(`${name} ${W.fallbackModel}`);
     if (field === "access") return both(`${name} ${W.access}`, access);
   }
   if (parts[0] === "devices" && parts[1] === "nodes" && parts.length === 4) {
@@ -261,7 +268,7 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
   }
   if (parts[0] === "model_uses") {
     const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
-    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : both(`${name} ${W.model}`, model(none));
+    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : modelChanged(`${name} ${W.model}`);
   }
   if (change.path === "notifications.enabled") return both(W.bell, flag(true));
   if (parts[0] === "dnd") {
@@ -273,19 +280,19 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
   return both(change.path, (v) => (v === null ? W.empty : JSON.stringify(v)));
 }
 
-export function changedValues(changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]): ChangedValue[] {
-  return valuesOf(entriesOf(changes, settings), settings, models);
+export function changedValues(changes: readonly SettingsChange[], settings: Settings): ChangedValue[] {
+  return valuesOf(entriesOf(changes, settings), settings);
 }
 
 /** What undoing the latest change does. It is reversed only after its lines are joined: whether an entry was added or removed shows in the settings it led to. */
-export function undoValues(changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]): ChangedValue[] {
-  return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings, models);
+export function undoValues(changes: readonly SettingsChange[], settings: Settings): ChangedValue[] {
+  return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings);
 }
 
-const valuesOf = (changes: readonly SettingsChange[], settings: Settings, models: readonly SettingsModel[]) =>
+const valuesOf = (changes: readonly SettingsChange[], settings: Settings) =>
   changes.flatMap((change) => change.path === "worker.routing"
     ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
-    : [changeValue(change, settings, models)]);
+    : [changeValue(change, settings)]);
 
 const entryOf = (path: string) => {
   const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
@@ -315,12 +322,12 @@ function entriesOf(changes: readonly SettingsChange[], settings: Settings): Sett
   });
 }
 
-export function changesLine(line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): string {
-  const words = entriesOf(line.changes, settings).flatMap((c) => changeWords(c, settings, models));
+export function changesLine(line: SettingsAuditLine, settings: Settings): string {
+  const words = entriesOf(line.changes, settings).flatMap((c) => changeWords(c, settings));
   return !words.length ? W.noChange : words.length > 1 ? `${words[0]} ${W.more(words.length - 1)}` : words[0];
 }
 
-export const historyLine = (line: SettingsAuditLine, settings: Settings, models: readonly SettingsModel[]): { title: string; sub: string; at: string; place: string } => {
+export const historyLine = (line: SettingsAuditLine, settings: Settings): { title: string; sub: string; at: string; place: string } => {
   const at = dateClock(line.at), place = [line.by && (W.byKind[line.by.kind] ?? line.by.kind), line.by?.device !== "local" && line.by?.device].filter(Boolean).join(SEP);
-  return { title: changesLine(line, settings, models), at, place, sub: [at, place].filter(Boolean).join(SEP) };
+  return { title: changesLine(line, settings), at, place, sub: [at, place].filter(Boolean).join(SEP) };
 };

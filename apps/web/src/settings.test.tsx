@@ -52,14 +52,14 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
     expect(["devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
-    expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
+    expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다", "dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
-    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["기본 모델model-a"]);
+    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);
     expect(titles(view.getAllByTestId("service-quota"))).toEqual(["Claude", "ChatGPT"]);
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
-    expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
-    expect(rulesIn(view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]);
+    expect(view.queryByRole("switch", { name: `Claude Code ${W.turnOn}` })).toBeNull();
+    expect(rulesIn(view)).toEqual(["1. 문서 → Codex", "2. 급함 · S → dsh", "그 외 → Claude Code"]);
     await go(view, "devices");
     expect(within(view.getByTestId("devices-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["모래톱연결됨", "솔방울연결됨 · 탐색 실패", "물레방아연결 끊김 · 글결 실패"]);
     expect(within(view.getByTestId("devices-files")).getByTestId("row").textContent).toBe("징검돌연결됨");
@@ -67,7 +67,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await go(view, "history");
     await waitFor(() => expect(historyOf(view)).toEqual([
       ["모래톱 동시 작업 2 외 1개", expect.stringMatching(/^\d+월 \d+일 \d\d:\d\d · 바깥 편집$/)],
-      ["model-c 모델 model-c", expect.stringMatching(/ · 앱 · 나침반$/)],
+      [`Codex ${W.effort} 보통`, expect.stringMatching(/ · 앱 · 나침반$/)],
       ["모래톱 추가 외 9개", expect.stringMatching(/ · CLI$/)],
     ]));
     expect(view.getByTestId("rollback").hasAttribute("disabled")).toBe(false);
@@ -159,26 +159,26 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vEff.view.unmount();
 
     const vAcc = await openSet("#/settings/runner/dsh", { source: again(vEff.synthetic) });
-    const access = within(vAcc.view.getByTestId("runner-access")).getByRole<HTMLSelectElement>("combobox", { name: `model-d ${W.access}` });
+    const access = within(vAcc.view.getByTestId("runner-access")).getByRole<HTMLSelectElement>("combobox", { name: `dsh ${W.access}` });
     expect([...access.options].filter((option) => !option.disabled).map((option) => option.text)).toEqual(["읽기만", "작업 폴더 쓰기", "전체"]);
     fireEvent.change(access, { target: { value: "workspace-write" } });
     await waitFor(() => expect(vAcc.synthetic.scene.settings.revisions[5].worker?.runners?.dsh.access).toBe("workspace-write"));
     vAcc.view.unmount();
 
     const vOff = (await openSet("#/settings/default-runner")).view;
-    await waitFor(() => expect(vOff.getByRole("radio", { name: `model-d · ChatGPT · ${W.switchOff}` })).toBeTruthy());
+    await waitFor(() => expect(vOff.getByRole("radio", { name: `dsh · ChatGPT · ${W.switchOff}` })).toBeTruthy());
     vOff.unmount();
     const sDef = makeSrc();
     sDef.scene.settings.revisions[3].worker!.runners!.dsh.on = false;
     const vDef = await openSet("#/settings/default-runner", { source: sDef });
-    expect(titles(vDef.view.getAllByRole("radio"))).toEqual([W.ownModel, "model-a", "model-c"]);
+    expect(titles(vDef.view.getAllByRole("radio"))).toEqual(["LINA", "Claude Code", "Codex"]);
     const pDef = vi.spyOn(sDef, "patchSettings");
-    fireEvent.click(vDef.view.getByRole("radio", { name: `model-c · ChatGPT · ${W.usedUp}` }));
+    fireEvent.click(vDef.view.getByRole("radio", { name: `Codex · ChatGPT · ${W.usedUp}` }));
     await waitFor(() => expect(pDef).toHaveBeenCalledWith({ worker: { default_runner: "codex" } }, expect.any(String)));
     vDef.view.unmount();
 
     const vRun = (await openSet("#/settings/runner/codex")).view;
-    expect(vRun.getByTestId("screen-title").textContent).toBe("model-c");
+    expect(vRun.getByTestId("screen-title").textContent).toBe("Codex");
     expect([vRun.queryByTestId("argv"), vRun.getByTestId("setting-page").textContent?.match(/codex|exec/)]).toEqual([null, null]);
   });
 
@@ -201,38 +201,38 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       if (pRace.mock.calls.length === 1) elsewhere.settingsWrittenElsewhere("솔방울");
       return res;
     });
-    fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → model-d 위로" }));
-    fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
+    fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → dsh 위로" }));
+    fireEvent.click(vRace.view.getByRole("button", { name: "급함 · S → dsh 삭제" }));
     await waitFor(() => expect(vRace.view.getByTestId("toast").textContent).toBe(W.settingsStale));
     await waitFor(() => expect(vRace.view.getByTestId("setting-page").dataset.revision).toBe("r5"));
     expect(pRace).toHaveBeenCalledOnce();
-    expect(rulesIn(vRace.view)).toEqual(["1. 급함 · S → model-d", "2. 문서 → model-c", "그 외 → model-a"]);
+    expect(rulesIn(vRace.view)).toEqual(["1. 급함 · S → dsh", "2. 문서 → Codex", "그 외 → Claude Code"]);
     vRace.view.unmount();
 
     const v422 = await openSet("#/settings/runner/claude");
-    fireEvent.click(switchOf(v422.view, "model-a 켜기"));
+    fireEvent.click(switchOf(v422.view, "Claude Code 켜기"));
     await waitFor(() => expect(v422.view.getByTestId("write-error").textContent).toBe("worker.default_runner: runner 'claude' is off"));
-    expect(switchOf(v422.view, "model-a 켜기").getAttribute("aria-checked")).toBe("true");
+    expect(switchOf(v422.view, "Claude Code 켜기").getAttribute("aria-checked")).toBe("true");
     expect(revisionOf(v422.synthetic.scene.settings).id).toBe("r3");
     v422.view.unmount();
 
     const v429 = await openSet("#/settings/advanced");
     let ans429: (r: WriteResult<SettingsWritten>) => void = () => {};
     const p429 = vi.spyOn(v429.synthetic, "patchSettings").mockImplementationOnce(() => new Promise((r) => (ans429 = r)));
-    fireEvent.click(v429.view.getByRole("button", { name: "문서 → model-c 삭제" }));
-    await waitFor(() => expect(v429.view.queryByRole("button", { name: "문서 → model-c 삭제" })).toBeNull());
-    fireEvent.click(v429.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
+    fireEvent.click(v429.view.getByRole("button", { name: "문서 → Codex 삭제" }));
+    await waitFor(() => expect(v429.view.queryByRole("button", { name: "문서 → Codex 삭제" })).toBeNull());
+    fireEvent.click(v429.view.getByRole("button", { name: "급함 · S → dsh 삭제" }));
     ans429({ ok: false, status: 429, detail: null });
-    await waitFor(() => expect(rulesIn(v429.view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]));
+    await waitFor(() => expect(rulesIn(v429.view)).toEqual(["1. 문서 → Codex", "2. 급함 · S → dsh", "그 외 → Claude Code"]));
     expect(p429).toHaveBeenCalledOnce();
     expect(v429.view.getAllByTestId("write-error").map((l) => l.textContent)).toEqual([W.errTooMany]);
     v429.view.unmount();
 
     const vRule = await openSet("#/settings/advanced");
-    expect(vRule.view.queryByRole("button", { name: "문서 → model-c 위로" })).toBeNull();
-    fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → model-d 위로" }));
+    expect(vRule.view.queryByRole("button", { name: "문서 → Codex 위로" })).toBeNull();
+    fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → dsh 위로" }));
     await waitFor(() => expect(vRule.synthetic.scene.settings.revisions).toHaveLength(5));
-    fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → model-d 삭제" }));
+    fireEvent.click(vRule.view.getByRole("button", { name: "급함 · S → dsh 삭제" }));
     await waitFor(() => expect(vRule.synthetic.scene.settings.revisions).toHaveLength(6));
     expect(vRule.synthetic.scene.settings.revisions[5].worker?.routing).toEqual([{ name: "docs", when: { labels_any: ["문서"] }, runner: "codex" }]);
     vRule.view.unmount();
@@ -242,17 +242,17 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(vNew.view.getByTestId("rule-save")).toHaveProperty("disabled", true);
     typeText(form.getByRole("textbox", { name: W.ruleLabel }) as HTMLInputElement, "검토");
     fireEvent.change(form.getByRole("combobox", { name: W.ruleSize }), { target: { value: "M" } });
-    fireEvent.change(form.getByRole("combobox", { name: W.workModels }), { target: { value: "dsh" } });
+    fireEvent.change(form.getByRole("combobox", { name: W.runner }), { target: { value: "dsh" } });
     fireEvent.click(vNew.view.getByTestId("rule-save"));
     await waitFor(() => expect(vNew.synthetic.scene.settings.revisions).toHaveLength(7));
     expect(vNew.synthetic.scene.settings.revisions[6].worker?.routing?.at(-1)).toEqual({ name: "rule-2", when: { labels_any: ["검토"], size: ["M"] }, runner: "dsh" });
-    expect([rulesIn(vNew.view)[1], form.getByRole<HTMLInputElement>("textbox", { name: W.ruleLabel }).value, form.getByRole<HTMLSelectElement>("combobox", { name: W.ruleSize }).value]).toEqual(["2. 검토 · M → model-d", "", ""]);
+    expect([rulesIn(vNew.view)[1], form.getByRole<HTMLInputElement>("textbox", { name: W.ruleLabel }).value, form.getByRole<HTMLSelectElement>("combobox", { name: W.ruleSize }).value]).toEqual(["2. 검토 · M → dsh", "", ""]);
     vNew.view.unmount();
 
     for (const wide of [false, true]) {
       const vAlways = await openSet("#/settings/advanced", { wide });
       const controls = () => within(vAlways.view.getByTestId("settings-rules")).getAllByRole("button").map((button) => [button.textContent, button.getAttribute("aria-label")]);
-      const shown = [[W.delete, "문서 → model-c 삭제"], [W.up, "급함 · S → model-d 위로"], [W.delete, "급함 · S → model-d 삭제"]];
+      const shown = [[W.delete, "문서 → Codex 삭제"], [W.up, "급함 · S → dsh 위로"], [W.delete, "급함 · S → dsh 삭제"]];
       expect(controls()).toEqual(shown);
       await go(vAlways.view, "runner/codex");
       window.location.hash = "#/settings";
@@ -306,8 +306,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const vEmpty = (await openSet("#/settings", { source: makeSrc("empty") })).view;
     expect(vEmpty.getByTestId("screen-settings").dataset.revision).toBe("r0");
     await go(vEmpty, "advanced");
-    expect(vEmpty.getByTestId("settings-defaults").textContent).toContain("기본 모델자체 모델");
-    expect(rulesIn(vEmpty)).toEqual(["그 외 → 자체 모델"]);
+    expect(vEmpty.getByTestId("settings-defaults").textContent).toContain(`${W.defaultRunner}LINA`);
+    expect(rulesIn(vEmpty)).toEqual(["그 외 → LINA"]);
     expect(within(vEmpty.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     await go(vEmpty, "history");
     expect(vEmpty.getByTestId("rollback").hasAttribute("disabled")).toBe(true);
@@ -324,8 +324,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const vDown = (await openSet("#/settings", { source: sDown })).view;
     await waitFor(() => expect(vDown.getByTestId("models-stale").textContent).toBe(lineDown));
     expect(vDown.getAllByTestId("settings-warning").map((e) => e.textContent)).toEqual([
-      `model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
-      `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
+      `Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
+      `dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
     const vLeft = (await openSet("#/settings/advanced", { source: again(sDown) })).view;
@@ -340,7 +340,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     await waitFor(() => expect(vLive.view.getByTestId("screen-settings").dataset.revision).toBe("r4"));
     await waitFor(() => expect(nowOn(vLive.view, "history")).toBe("모래톱 동시 작업 3"));
     expect(elsewhere.settingsPatchedElsewhere({ worker: { runners: { dsh: { model: "anthropic/model-a" } } } })).toEqual({ ok: true, rev: "r5" });
-    await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다"]));
+    await waitFor(() => expect(vLive.view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다"]));
     elsewhere.modelChangedElsewhere("model-c", { state: "ok", left: 55, resetAt: null });
     await waitFor(() => expect(vLive.view.queryByTestId("settings-warnings")).toBeNull());
     expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });
@@ -359,17 +359,17 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const docs = { name: "docs", when: { labels_any: ["docs"] }, runner: "codex" };
     const quick = { name: "quick", when: { labels_any: ["quick"], size: ["S" as const] }, runner: "dsh" };
     expect([
-      changesLine(lineFn([{ path: "devices.nodes.build-a", from: null, to: { role: "work", cap: 2 } }]), {}, []),
-      changesLine(lineFn([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}, []),
-      changesLine(lineFn([{ path: "devices.nodes.모래톱.cap", from: 1, to: 2 }]), {}, []),
-      changesLine(lineFn([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), cfg, []),
-      changesLine(lineFn([{ path: "devices", from: null, to: { nodes: { "build-a": { role: "work" }, "files-b": { role: "files" } } } }]), {}, []),
-      changesLine(lineFn([{ path: "devices", from: { nodes: { "build-a": { cap: 1 } } }, to: { nodes: { "build-a": { cap: 3 } } } }]), {}, []),
-      changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [docs, quick] }]), {}, []),
-      changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [docs] }]), {}, []),
-      changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [quick, docs] }]), {}, []),
-      changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [{ ...docs, runner: "dsh" }] }]), cfg, []),
-    ]).toEqual(["build-a 추가", "작업 모델 삭제", "모래톱 동시 작업 2", "자체 모델 접근 권한 전체", "build-a 추가 외 1개", "build-a 동시 작업 3", "quick · S 규칙 추가", "quick · S 규칙 삭제", "배정 규칙 순서", "docs → 자체 모델"]);
+      changesLine(lineFn([{ path: "devices.nodes.build-a", from: null, to: { role: "work", cap: 2 } }]), {}),
+      changesLine(lineFn([{ path: "worker.runners.dsh", from: { type: "command" }, to: null }]), {}),
+      changesLine(lineFn([{ path: "devices.nodes.모래톱.cap", from: 1, to: 2 }]), {}),
+      changesLine(lineFn([{ path: "worker.runners.codex.access", from: "read-only", to: "full" }]), cfg),
+      changesLine(lineFn([{ path: "devices", from: null, to: { nodes: { "build-a": { role: "work" }, "files-b": { role: "files" } } } }]), {}),
+      changesLine(lineFn([{ path: "devices", from: { nodes: { "build-a": { cap: 1 } } }, to: { nodes: { "build-a": { cap: 3 } } } }]), {}),
+      changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [docs, quick] }]), {}),
+      changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [docs] }]), {}),
+      changesLine(lineFn([{ path: "worker.routing", from: [docs, quick], to: [quick, docs] }]), {}),
+      changesLine(lineFn([{ path: "worker.routing", from: [docs], to: [{ ...docs, runner: "dsh" }] }]), cfg),
+    ]).toEqual(["build-a 추가", "dsh 삭제", "모래톱 동시 작업 2", "Codex 접근 권한 전체", "build-a 추가 외 1개", "build-a 동시 작업 3", "quick · S 규칙 추가", "quick · S 규칙 삭제", "배정 규칙 순서", "docs → dsh"]);
   });
 });
 

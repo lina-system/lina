@@ -26,7 +26,7 @@ export const pageParts = (page: string): string[] => (page.startsWith("device/")
 export function settingTitle(page: string, settings?: Settings, names?: ReadonlyMap<string, string>): string {
   const [kind, name, field] = pageParts(page);
   if (kind === "agent") return names?.get(name) || W.agentSettings;
-  if (kind === "runner") return field === "effort" ? W.effort : name && settings ? runnerName(name, settings) : W.workModels;
+  if (kind === "runner") return field === "effort" ? W.effort : name && settings ? runnerName(name, settings) : W.runner;
   return kind === "device" ? (name ?? W.machine) : (PAGE_TITLE[kind] ?? W.settings);
 }
 

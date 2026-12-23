@@ -1,6 +1,6 @@
 import { useState } from "preact/hooks";
 import type { SettingsRule } from "../../../../client/src/api/client";
-import { BUILTIN_RUNNER, defaultRunner, newRule, RULE_SIZES, ruleLabel, rulesOf, runnerName, runnerTable, workKinds, type RuleSize } from "../../../../client/src/model/settings";
+import { defaultRunner, newRule, RULE_SIZES, ruleLabel, rulesOf, runnerName, runnerTable, workKinds, type RuleSize } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { CODE_WORD, KIND_TITLE, W } from "../../../../client/src/words";
 import { KoreanInput } from "../../korean-input";
@@ -44,7 +44,7 @@ function RuleForm({ onAdd }: { onAdd: (label: string, size: RuleSize | null, run
     <form class="settings-form settings-rule-form" aria-label={W.ruleAdd} data-testid="rule-form" onSubmit={(event) => { event.preventDefault(); if (!text) return; onAdd(text, size, runner); setLabel(""); setSize(null); }}>
       <KoreanInput label={W.ruleLabel} value={label} onValue={setLabel} placeholder={S.example.label} />
       <label>{W.ruleSize}<select value={size ?? ""} onChange={({ currentTarget }) => setSize(RULE_SIZES.find((each) => each === currentTarget.value) ?? null)}><option value="">{W.anySize}</option>{RULE_SIZES.map((each) => <option key={each} value={each}>{each}</option>)}</select></label>
-      <label>{W.workModels}<select value={runner} onChange={({ currentTarget }) => setRunner(currentTarget.value)}>{runnerTable(settings).map(([name]) => <option key={name} value={name}>{runnerName(name, settings)}</option>)}</select></label>
+      <label>{W.runner}<select value={runner} onChange={({ currentTarget }) => setRunner(currentTarget.value)}>{runnerTable(settings).map(([name]) => <option key={name} value={name}>{runnerName(name, settings)}</option>)}</select></label>
       <button type="submit" class="settings-plain" disabled={!text} data-testid="rule-save">{W.ruleAdd}</button>
     </form></section>
   );
@@ -61,7 +61,7 @@ export function AdvancedPage() {
   return (
     <Columns
       main={<>
-        <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runner === BUILTIN_RUNNER ? W.wordmark : runnerName(runner, settings)} />)}</Group>
+        <Group title={W.tabWork} testid="settings-work">{workKinds(settings).map(([kind, runner]) => <SettingRow key={kind} title={KIND_TITLE[kind]} value={runnerName(runner, settings)} />)}</Group>
         <RulesGroup />
         <DefaultsGroup />
       </>}

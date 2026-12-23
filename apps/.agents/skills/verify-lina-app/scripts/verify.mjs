@@ -1400,12 +1400,12 @@ const drivers = {
         await page.getByRole("radio", { name, exact: true }).click();
         await page.getByRole("radio", { name, exact: true, checked: true }).waitFor();
       }
-      await header.getByRole("button", { name: "model-a", exact: true }).click();
+      await header.getByRole("button", { name: "Claude Code", exact: true }).click();
       await page.locator('[data-testid="setting-page"][data-page="runner/claude"]').waitFor();
-      await page.getByText("model-a", { exact: true }).first().waitFor();
+      await page.getByText("Claude Code", { exact: true }).first().waitFor();
       await page.getByText("최대", { exact: true }).first().waitFor();
       await settled(page);
-      return "없음 → 최대, model-a";
+      return "없음 → 최대, Claude Code";
     });
     await step("name the side to update for a core of another release, and nothing for the app's own or an unknown one", async () => {
       const release = packageVersion(), notice = page.getByTestId("version-notice");

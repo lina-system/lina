@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
 import type { Settings, SettingsChange, SettingsModel, SettingsView } from "../../client/src/api/client";
 import { Store } from "../../client/src/data/store";
-import { changedValues, diffFields, mergePatch, parseModel, ruleLabel, undoValues } from "../../client/src/model/settings";
+import { changedValues, changesLine, diffFields, mergePatch, parseModel, ruleLabel, runnerName, runnerTable, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
@@ -175,7 +175,7 @@ describe("the models are fixed on the service side", () => {
       const own = view.container.querySelector(wide ? ".settings-body" : ".phone-main")!, choices = [...own.querySelectorAll<HTMLElement>("input, select, textarea, [role=radio], [role=switch]")];
       const controls = [...choices, ...[...own.querySelectorAll<HTMLElement>("button")].filter((each) => !choices.includes(each))];
       expect(controls.filter((each) => (each as HTMLInputElement).name === "model" || /^(모델|대체 모델)$/.test(each.closest("label")?.firstChild?.textContent ?? each.getAttribute("aria-label") ?? "")), hash).toEqual([]);
-      // A runner goes by its model's name, so a choice is told by what it saves and an option by its value.
+      expect(own.outerHTML.match(/[^<>]*model-[a-d]\b[^<>]*/g), `${hash} names a model`).toBeNull();
       expect([...own.querySelectorAll("option")].map(({ value }) => value).filter((value) => ids.includes(value)), hash).toEqual([]);
       for (const control of controls) {
         if (!control.isConnected) continue;
@@ -189,13 +189,61 @@ describe("the models are fixed on the service side", () => {
     expect(pages).toEqual(expect.arrayContaining(["agents", "agent/ag-1", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/claude", "runner/claude/effort", "runner/codex/effort"].map((page) => `#/settings/${page}`)));
   }, 30_000);
 
+  describe("a runner is named by its tool", () => {
+    const runners = (table: NonNullable<Settings["worker"]>["runners"]): Settings => ({ worker: { runners: table } });
+    const namesIn = (settings: Settings) => runnerTable(settings).map(([key]) => runnerName(key, settings));
+
+    test("by what the core says it runs, and by its key where that is no tool the app knows", () => {
+      expect(namesIn(runners({ claude: { type: "claude", model: "anthropic/model-a" }, codex: { type: "command", argv: ["/opt/bin/codex", "exec", "-"] }, dsh: { type: "command", argv: ["dsh", "-"] }, night: { type: "claude-next" }, cursor: { type: "command" } })))
+        .toEqual(["LINA", "Claude Code", "Codex", "dsh", "night", "Cursor"]);
+    });
+
+    test.each([
+      ["two of one tool", { claude: { type: "claude" }, night: { type: "claude" } }, ["LINA", "Claude Code · claude", "Claude Code · night"]],
+      ["a key that reads like a tool", { codex: { type: "command", argv: ["codex"] }, "Codex": { type: "command", argv: ["other"] } }, ["LINA", "Codex · codex", "Codex"]],
+      ["a key that reads like a longer name", { claude: { type: "claude" }, night: { type: "claude" }, "Claude Code · night": { type: "command" } }, ["LINA", "Claude Code · claude", "Claude Code · night · night", "Claude Code · night"]],
+      ["a key that reads like the built-in one", { "LINA": { type: "command" } }, ["LINA · lina-engine", "LINA"]],
+    ])("%s never share a name", (_, table, names) => {
+      expect(namesIn(runners(table))).toEqual(names);
+      expect(new Set(names).size).toBe(names.length);
+    });
+
+    test("its name does not follow its model, and a removed one keeps its own", () => {
+      const now = runners({ claude: { type: "claude" } });
+      expect(runnerName("claude", mergePatch(now, { worker: { runners: { claude: { model: "openai/model-c:high" } } } }))).toBe("Claude Code");
+      expect(runnerName("codex", now)).toBe("Codex");
+      expect(runnerName("dsh", now)).toBe("dsh");
+    });
+
+    test.each([
+      ["a runner's model", { worker: { runners: { codex: { model: "anthropic/model-b:high" } } } }, "Codex 모델 바뀜"],
+      ["a runner's fallback", { worker: { runners: { codex: { fallback_model: "openai/model-d" } } } }, "Codex 대체 모델 바뀜"],
+      ["the fallback", { worker: { models: { fallback: "openai/model-d" } } }, "대체 모델 바뀜"],
+      ["a mode's default", { worker: { models: { defaults: { code: "openai/model-d" } } } }, "code 기본 모델 바뀜"],
+      ["a use", { model_uses: { goal: { model: "openai/model-d" } } }, "목표 모델 바뀜"],
+    ])("a history line says that %s changed and names no model", (_, patch, words) => {
+      const before = currentSettings(scene.settings), after = mergePatch(before, patch), changes = diffFields(before, after);
+      expect(changesLine({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes }, after)).toBe(words);
+      for (const values of [changedValues(changes, after), undoValues(changes, after)]) expect(values).toEqual([{ label: words, from: "", to: "" }]);
+    });
+
+    test.each([true, false])("the search finds a runner by its tool, its key and never by its model (wide %s)", async (wide) => {
+      const view = await open("#/settings", makeSrc(), wide);
+      search(view, "codex");
+      await waitFor(() => expect(links(view).map((link) => link.getAttribute("href"))).toEqual(["#/settings/runner/codex"]));
+      for (const query of ["model-c", "작업 모델", "기본 모델"]) { search(view, query); await waitFor(() => expect(links(view)).toEqual([])); }
+      search(view, W.defaultRunner);
+      await waitFor(() => expect(links(view).map((link) => link.getAttribute("href"))).toEqual(["#/settings/default-runner"]));
+    });
+  });
+
   describe("a runner's saved models", () => {
     const runner = (source: SyntheticSource, name = "codex") => currentSettings(source.scene.settings).worker!.runners![name];
 
     test("access and on or off send no model and leave both as saved", async () => {
       const source = makeSrc(), patch = vi.spyOn(source, "patchSettings"), view = await open("#/settings/runner/codex", source), { model, fallback_model } = runner(source);
       fireEvent.change(within(view.getByTestId("runner-access")).getByRole("combobox"), { target: { value: "full" } });
-      fireEvent.click(view.getByRole("switch", { name: `model-c ${W.turnOn}` }));
+      fireEvent.click(view.getByRole("switch", { name: `Codex ${W.turnOn}` }));
       await waitFor(() => expect(runner(source)).toMatchObject({ access: "full", on: false }));
       expect(patch.mock.calls.map(([sent]) => sent)).toEqual([{ worker: { runners: { codex: { access: "full" } } } }, { worker: { runners: { codex: { on: false } } } }]);
       expect(runner(source)).toMatchObject({ model, fallback_model });
@@ -217,7 +265,7 @@ describe("the models are fixed on the service side", () => {
       const view = await open("#/settings/runner/codex/effort", source);
       fireEvent.click(await view.findByRole("radio", { name: "낮음" }));
       await view.findByTestId("settings-conflict");
-      expect(view.getByTestId("settings-conflict").querySelector(".settings-changes:last-of-type")?.textContent).toBe(`${S.changed}model-b ${W.effort}높음→낮음`);
+      expect(view.getByTestId("settings-conflict").querySelector(".settings-changes:last-of-type")?.textContent).toBe(`${S.changed}Codex ${W.effort}높음→낮음`);
       fireEvent.click(view.getByTestId("conflict-save"));
       await waitFor(() => expect(runner(source).model).toBe("anthropic/model-b:low"));
     });
@@ -510,12 +558,12 @@ test("a lost change that already equals the saved value does not come back later
 
 test("the notification switch reads as words in the history", () => {
   const { settings } = makeSrc().scene;
-  expect(changedValues([{ path: "notifications.enabled", from: null, to: false }], currentSettings(settings), settings.models)).toEqual([{ label: W.bell, from: W.switchOn, to: W.switchOff }]);
+  expect(changedValues([{ path: "notifications.enabled", from: null, to: false }], currentSettings(settings))).toEqual([{ label: W.bell, from: W.switchOn, to: W.switchOff }]);
 });
 
 test("quiet hours in old history lines read as words", () => {
   const { settings } = makeSrc().scene;
-  expect(changedValues([{ path: "dnd.enabled", from: false, to: true }], currentSettings(settings), settings.models)).toEqual([{ label: "방해 금지", from: W.switchOff, to: W.switchOn }]);
+  expect(changedValues([{ path: "dnd.enabled", from: false, to: true }], currentSettings(settings))).toEqual([{ label: "방해 금지", from: W.switchOff, to: W.switchOn }]);
 });
 
 describe("change lines as the core records them, one per field and without an empty side", () => {
@@ -533,11 +581,11 @@ describe("change lines as the core records them, one per field and without an em
   test.each([
     ["device", device, "새노드"],
     ["alias", { worker: { models: { aliases: { quick: { provider: "anthropic", id: "model-a" } } } } }, W.alias("quick")],
-    ["runner", { worker: { runners: { extra: { type: "claude", model: "anthropic/model-a", on: true } } } }, "model-a"],
+    ["runner", { worker: { runners: { extra: { type: "claude", model: "anthropic/model-a", on: true } } } }, "Claude Code · extra"],
   ])("an added %s is one line, and its undo removes it", (_, patch, name) => {
     const after = mergePatch(start, patch), lines = recorded(start, after);
-    expect(labels(changedValues(lines, after, scene.models))).toEqual([W.added(name)]);
-    expect(labels(undoValues(lines, after, scene.models))).toEqual([W.remove(name)]);
+    expect(labels(changedValues(lines, after))).toEqual([W.added(name)]);
+    expect(labels(undoValues(lines, after))).toEqual([W.remove(name)]);
   });
 
   // A device that joined is listed without a settings entry, and the built-in runner needs none: their first change makes the entry.
@@ -547,40 +595,40 @@ describe("change lines as the core records them, one per field and without an em
     ["given a limit", { cap: 3 }, W.concurrency, "3", "1"],
   ])("undoing the first change of a joined device, %s, resets the value and does not remove the device", (_, fields, word, from, to) => {
     const after = mergePatch(unlisted, { devices: { nodes: { "모래톱": fields } } }), value = { label: `모래톱 ${word}`, from, to };
-    expect(undoValues(recorded(unlisted, after), after, scene.models)).toEqual([value]);
-    expect(changedValues(recorded(after, unlisted), unlisted, scene.models)).toEqual([value]);
+    expect(undoValues(recorded(unlisted, after), after)).toEqual([value]);
+    expect(changedValues(recorded(after, unlisted), unlisted)).toEqual([value]);
   });
 
   test("the first access choice of the built-in runner names the access", () => {
     const before = mergePatch(start, { worker: { runners: { "lina-engine": null } } }), after = mergePatch(before, { worker: { runners: { "lina-engine": { type: "lina-engine", access: "full" } } } });
     // The app writes the runner's type along with the choice; that line is no choice of anyone.
-    for (const values of [changedValues, undoValues]) expect(labels(values(recorded(before, after), after, scene.models))).toEqual([expect.stringContaining(W.access)]);
+    for (const values of [changedValues, undoValues]) expect(labels(values(recorded(before, after), after))).toEqual([expect.stringContaining(W.access)]);
   });
 
   test("a device with a dot in its name is not taken for another one added or removed", () => {
     const before = mergePatch(start, { devices: { nodes: { "새.노드": { host: "h", off: true } } } }), after = mergePatch(before, { devices: { nodes: { "새.노드": { off: null } } } }), lines = recorded(before, after);
-    for (const label of labels([...changedValues(lines, after, scene.models), ...undoValues(lines, after, scene.models)])) expect([W.added("새"), W.remove("새")]).not.toContain(label);
+    for (const label of labels([...changedValues(lines, after), ...undoValues(lines, after)])) expect([W.added("새"), W.remove("새")]).not.toContain(label);
   });
 
   test("a device whose name starts with another one's name and a dot keeps its own lines", () => {
     const after = mergePatch(start, { devices: { nodes: { "새": { host: "node-a" }, "새.노드": { host: "node-b", cap: 3 } } } }), lines = recorded(start, after);
-    for (const words of [labels(changedValues(lines, after, scene.models)), labels(undoValues(lines, after, scene.models))]) expect(words.filter((label) => label.includes("새.노드"))).toHaveLength(2);
+    for (const words of [labels(changedValues(lines, after)), labels(undoValues(lines, after))]) expect(words.filter((label) => label.includes("새.노드"))).toHaveLength(2);
   });
 
   test("a removed device is one line, and its undo adds it", () => {
     const after = mergePatch(start, { devices: { nodes: { "모래톱": null } } }), lines = recorded(start, after);
-    expect(labels(changedValues(lines, after, scene.models))).toEqual([W.remove("모래톱")]);
-    expect(labels(undoValues(lines, after, scene.models))).toEqual([W.added("모래톱")]);
+    expect(labels(changedValues(lines, after))).toEqual([W.remove("모래톱")]);
+    expect(labels(undoValues(lines, after))).toEqual([W.added("모래톱")]);
   });
 
   test("a first value for one field of a kept or since removed device is not an added device", () => {
     const before = mergePatch(start, device), after = mergePatch(before, { devices: { nodes: { "새노드": { fast: true } } } });
-    for (const now of [after, start]) expect(changedValues(recorded(before, after), now, scene.models)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
+    for (const now of [after, start]) expect(changedValues(recorded(before, after), now)).toEqual([{ label: `새노드 ${W.fastMachine}`, from: W.switchOff, to: W.switchOn }]);
   });
 
   test("a first value for a device the settings do not list yet is offered as that value", () => {
     const mine = diffFields(start, mergePatch(start, { devices: { nodes: { "새노드": { off: true } } } }));
-    expect(changedValues(mine, start, scene.models)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
+    expect(changedValues(mine, start)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
   });
 });
 
@@ -736,7 +784,7 @@ test.each([
   const source = makeSrc();
   vi.spyOn(source, "patchSettings").mockResolvedValue({ ok: false, status, detail });
   const view = await open("#/settings/runner/claude", source);
-  fireEvent.click(await view.findByRole("switch", { name: "model-a 켜기" }));
+  fireEvent.click(await view.findByRole("switch", { name: "Claude Code 켜기" }));
   await waitFor(() => expect(view.getByTestId("setting-page").textContent).toContain(detail ?? W.writeFailed));
   expect(view.queryByTestId("runner-refused") !== null).toBe(blamed);
 });
