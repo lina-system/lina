@@ -13,19 +13,19 @@ async fn setup(name: &str) -> (support::Database, Client) {
     let db = db_init(name, &["alpha"]);
     db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
     let o = owner(&db).await;
-    batch! { o, "INSERT INTO memory.channel_accounts (channel, key, read_since) VALUES
+    batch! { o, "INSERT INTO channels.accounts (channel, key, read_since) VALUES
         ('talk', 'own', '2026-01-01Z'), ('talk', 'other', NULL);
-        INSERT INTO memory.channel_rooms (account_id, key)
-        SELECT account_id, 'room' FROM memory.channel_accounts WHERE key = 'own'" };
+        INSERT INTO channels.rooms (account_id, key)
+        SELECT account_id, 'room' FROM channels.accounts WHERE key = 'own'" };
     (db, o)
 }
 
 /// `count` messages of one sender, a minute apart, from `before` before NOW.
 async fn write(o: &Client, sender: &str, before: &str, count: i32) {
-    ex! { o, "INSERT INTO memory.channel_messages (room_id, key, sender, ts, text, live)
+    ex! { o, "INSERT INTO channels.messages (room_id, key, sender, ts, text, live)
         SELECT r.room_id, gen_random_uuid()::text, a.account_id,
             $1::text::timestamptz - $2::text::interval + n * interval '1 minute', 'x', false
-        FROM memory.channel_rooms r, memory.channel_accounts a, generate_series(0, $3 - 1) AS n
+        FROM channels.rooms r, channels.accounts a, generate_series(0, $3 - 1) AS n
         WHERE r.key = 'room' AND a.key = $4", NOW, before, count, sender };
 }
 
@@ -107,9 +107,9 @@ async fn a_stopped_source_is_a_gap_and_not_a_quiet_week() {
     let (_db, o) = setup("rhythm_gaps").await;
     ten_weeks(&o).await;
     // Read again since, but silent from the start of the third week before now.
-    batch! { o, "INSERT INTO memory.channel_passes (channel, node, good_at, good_messages)
+    batch! { o, "INSERT INTO channels.passes (channel, node, good_at, good_messages)
         VALUES ('talk', 'm1', '2026-12-20T23:50:00Z', 0);
-        INSERT INTO memory.channel_silences VALUES ('talk', '2026-11-30T00:00:00Z')" };
+        INSERT INTO channels.silences VALUES ('talk', '2026-11-30T00:00:00Z')" };
     let past = ask(&o, "room", NOW).await;
     eq! { gaps(&past), [vec![false; 8], vec![true, false]].concat() };
     eq! { past["gaps_left_out"]["weeks"], 9 };
@@ -119,8 +119,8 @@ async fn a_stopped_source_is_a_gap_and_not_a_quiet_week() {
     eq! { past["gaps_left_out"]["latest_flag"], "low" };
 
     // Now stopped for ten days: the latest week cannot be called low, and the old count still is.
-    batch! { o, "DELETE FROM memory.channel_silences;
-        UPDATE memory.channel_passes SET good_at = '2026-12-11T00:00:00Z',
+    batch! { o, "DELETE FROM channels.silences;
+        UPDATE channels.passes SET good_at = '2026-12-11T00:00:00Z',
             failed_at = '2026-12-12T00:00:00Z', failed_code = 'timeout'" };
     let stopped = ask(&o, "room", NOW).await;
     eq! { gaps(&stopped), [vec![false; 9], vec![true]].concat() };
@@ -129,7 +129,7 @@ async fn a_stopped_source_is_a_gap_and_not_a_quiet_week() {
     eq! { stopped["gaps_counted"]["latest_flag"], "low" };
 
     // One failed pass after a recent good one is not a stopped source.
-    batch! { o, "UPDATE memory.channel_passes SET good_at = '2026-12-20T23:40:00Z', failed_at = '2026-12-20T23:50:00Z'" };
+    batch! { o, "UPDATE channels.passes SET good_at = '2026-12-20T23:40:00Z', failed_at = '2026-12-20T23:50:00Z'" };
     let brief = ask(&o, "room", NOW).await;
     eq! { gaps(&brief), vec![false; 10] };
     eq! { brief["latest"]["coverage"], "not_known" };
@@ -139,7 +139,7 @@ async fn a_stopped_source_is_a_gap_and_not_a_quiet_week() {
 async fn a_stopped_machine_is_no_gap_while_another_reads_the_channel() {
     let (_db, o) = setup("rhythm_machines").await;
     ten_weeks(&o).await;
-    batch! { o, "INSERT INTO memory.channel_passes
+    batch! { o, "INSERT INTO channels.passes
             (channel, node, good_at, good_messages, failed_at, failed_code, held_at)
         VALUES ('talk', 'failed', '2026-10-01Z', 0, '2026-10-02Z', 'timeout', NULL),
             ('talk', 'held', '2026-10-01Z', 0, '2026-10-02Z', 'signed_out', '2026-10-02Z'),
@@ -150,13 +150,13 @@ async fn a_stopped_machine_is_no_gap_while_another_reads_the_channel() {
     eq! { read["gaps_left_out"], read["gaps_counted"] };
 
     // Once every machine has stopped, the gap starts at the last good pass on any of them.
-    batch! { o, "UPDATE memory.channel_passes SET good_at = '2026-12-11Z' WHERE node = 'good'" };
+    batch! { o, "UPDATE channels.passes SET good_at = '2026-12-11Z' WHERE node = 'good'" };
     let stopped = ask(&o, "room", NOW).await;
     eq! { gaps(&stopped), [vec![false; 9], vec![true]].concat() };
     eq! { stopped["latest"]["coverage"], "gap" };
 
     // Without a good pass on any machine it starts at the first failure.
-    batch! { o, "UPDATE memory.channel_passes SET good_at = NULL, good_messages = NULL" };
+    batch! { o, "UPDATE channels.passes SET good_at = NULL, good_messages = NULL" };
     eq! { gaps(&ask(&o, "room", NOW).await), vec![true; 10] };
 }
 

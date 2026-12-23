@@ -1,9 +1,13 @@
 //! `lina-core messages rhythm`: a room's weekly message counts against its usual rhythm, and who opens the
 //! conversations (lina#62).
 
+use std::sync::LazyLock;
+
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
+
+use crate::channels::records;
 
 const DAY: i64 = 24 * 60 * 60 * 1_000_000;
 const WEEK: i64 = 7 * DAY;
@@ -30,16 +34,24 @@ pub struct Ask<'a> {
     pub now: DateTime<Utc>,
 }
 
-const ROOM: &str = "SELECT r.room_id FROM memory.channel_rooms AS r JOIN memory.channel_accounts AS a USING (account_id)
+static ROOM: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT r.room_id FROM ({rooms}) AS r JOIN ({accounts}) AS a USING (account_id)
      WHERE NOT r.left_out AND $1 IN ('room:' || r.room_id, r.key, a.channel || ':' || r.key, r.name)
-     ORDER BY r.room_id";
+     ORDER BY r.room_id",
+        accounts = records::ACCOUNTS,
+        rooms = records::ROOMS
+    )
+});
 
 /// The room, and every other room held with the same person alone. Only a link the owner confirmed makes two accounts
 /// one person.
-const ROOMS: &str = "WITH person AS (
+static ROOMS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH person AS (
          SELECT min(l.person_id) AS id
-         FROM (SELECT DISTINCT m.sender FROM memory.channel_messages AS m
-               JOIN memory.channel_accounts AS a ON a.account_id = m.sender
+         FROM (SELECT DISTINCT m.sender FROM ({messages}) AS m
+               JOIN ({accounts}) AS a ON a.account_id = m.sender
                WHERE m.room_id = $1 AND a.read_since IS NULL) AS other
          LEFT JOIN memory.person_links AS l ON l.account_id = other.sender
          HAVING count(*) = count(l.person_id) AND count(DISTINCT l.person_id) = 1
@@ -48,47 +60,66 @@ const ROOMS: &str = "WITH person AS (
      UNION
      SELECT r.room_id FROM person
      JOIN memory.person_links AS l ON l.person_id = person.id
-     JOIN memory.channel_messages AS m ON m.sender = l.account_id
-     JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
+     JOIN ({messages}) AS m ON m.sender = l.account_id
+     JOIN ({rooms}) AS r ON r.room_id = m.room_id
      WHERE NOT r.left_out AND NOT EXISTS (
-         SELECT FROM memory.channel_messages AS o JOIN memory.channel_accounts AS a ON a.account_id = o.sender
+         SELECT FROM ({messages}) AS o JOIN ({accounts}) AS a ON a.account_id = o.sender
          WHERE o.room_id = r.room_id AND a.read_since IS NULL
              AND NOT EXISTS (SELECT FROM memory.person_links AS same
-                             WHERE same.account_id = o.sender AND same.person_id = person.id))";
+                             WHERE same.account_id = o.sender AND same.person_id = person.id))",
+        accounts = records::ACCOUNTS,
+        messages = records::MESSAGES,
+        rooms = records::ROOMS
+    )
+});
 
-const FIRST: &str =
-    "SELECT (extract(epoch FROM min(ts)) * 1000000)::bigint FROM memory.channel_messages
-     WHERE room_id = ANY($1)";
+static FIRST: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT (extract(epoch FROM min(ts)) * 1000000)::bigint FROM ({messages}) AS m
+     WHERE room_id = ANY($1)",
+        messages = records::MESSAGES
+    )
+});
 
 /// The messages of the window, and the last one before it, which says whether the window opens inside a conversation.
-const MESSAGES: &str = "SELECT (extract(epoch FROM m.ts) * 1000000)::bigint, a.read_since IS NOT NULL
-     FROM memory.channel_messages AS m JOIN memory.channel_accounts AS a ON a.account_id = m.sender
+static MESSAGES: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "SELECT (extract(epoch FROM m.ts) * 1000000)::bigint, a.read_since IS NOT NULL
+     FROM ({messages}) AS m JOIN ({accounts}) AS a ON a.account_id = m.sender
      WHERE m.room_id = ANY($1) AND m.ts < $3::text::timestamptz
-         AND m.ts >= coalesce((SELECT max(b.ts) FROM memory.channel_messages AS b
+         AND m.ts >= coalesce((SELECT max(b.ts) FROM ({messages}) AS b
                                WHERE b.room_id = ANY($1) AND b.ts < $2::text::timestamptz), $2::text::timestamptz)
-     ORDER BY m.ts, m.message_id";
+     ORDER BY m.ts, m.message_id",
+        accounts = records::ACCOUNTS, messages = records::MESSAGES
+    )
+});
 
 /// The recorded times without a good pass of at least a day, the span after which a channel counts as silent. A
 /// channel is stopped only when none of its machines has a good pass since, as for its silence notice. The store keeps
 /// each machine's last good and last failed pass and the last told silence, so an older stop that ended is not here,
 /// nor is a hold that was lifted; append-only coverage (lina#1966) can replace this query. A silence that ended says
 /// only that its first day had no good pass.
-const GAPS: &str = "WITH channels AS (
-         SELECT DISTINCT a.channel FROM memory.channel_rooms AS r JOIN memory.channel_accounts AS a USING (account_id)
+static GAPS: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "WITH channels AS (
+         SELECT DISTINCT a.channel FROM ({rooms}) AS r JOIN ({accounts}) AS a USING (account_id)
          WHERE r.room_id = ANY($1)
      ),
-     passes AS (SELECT p.* FROM memory.channel_passes AS p JOIN channels USING (channel)),
+     passes AS (SELECT p.* FROM ({passes}) AS p JOIN channels USING (channel)),
      stops AS (
          SELECT coalesce(max(good_at), min(failed_at)) AS since, NULL::timestamptz AS until
          FROM passes GROUP BY channel
          UNION ALL
          SELECT s.since, CASE WHEN EXISTS (SELECT FROM passes AS p WHERE p.channel = s.channel AND p.good_at > s.since)
              THEN s.since + interval '1 day' END
-         FROM memory.channel_silences AS s JOIN channels USING (channel)
+         FROM ({silences}) AS s JOIN channels USING (channel)
      ),
      spans AS (SELECT since, coalesce(until, $2::text::timestamptz) AS until FROM stops)
      SELECT (extract(epoch FROM since) * 1000000)::bigint, (extract(epoch FROM until) * 1000000)::bigint
-     FROM spans WHERE until - since >= interval '1 day'";
+     FROM spans WHERE until - since >= interval '1 day'",
+        accounts = records::ACCOUNTS, passes = records::PASSES, rooms = records::ROOMS, silences = records::SILENCES
+    )
+});
 
 /// Seven days from `from`.
 struct Week {
@@ -158,7 +189,7 @@ fn compare(baseline: &[&Week], latest: Option<&Week>) -> Value {
 
 pub async fn rhythm(client: &Client, ask: &Ask<'_>) -> Result<Value, RhythmError> {
     let found: Vec<i64> = client
-        .query(ROOM, &[&ask.room])
+        .query(&**ROOM, &[&ask.room])
         .await?
         .iter()
         .map(|r| r.get(0))
@@ -172,7 +203,7 @@ pub async fn rhythm(client: &Client, ask: &Ask<'_>) -> Result<Value, RhythmError
         }
     };
     let rooms: Vec<i64> = client
-        .query(ROOMS, &[&room])
+        .query(&**ROOMS, &[&room])
         .await?
         .iter()
         .map(|r| r.get(0))
@@ -183,12 +214,12 @@ pub async fn rhythm(client: &Client, ask: &Ask<'_>) -> Result<Value, RhythmError
         .expect("a time within the store's range")
         .to_rfc3339();
     let latest_from = now - WEEK;
-    let first: Option<i64> = client.query_one(FIRST, &[&rooms]).await?.get(0);
+    let first: Option<i64> = client.query_one(&**FIRST, &[&rooms]).await?.get(0);
     let elapsed = first.map_or(0, |first| (latest_from - first).max(0) / WEEK);
     let count = elapsed.min(ask.weeks.into());
     let start = latest_from - count * WEEK;
     let gaps: Vec<(i64, i64)> = client
-        .query(GAPS, &[&rooms, &until])
+        .query(&**GAPS, &[&rooms, &until])
         .await?
         .iter()
         .map(|r| (r.get(0), r.get(1)))
@@ -210,7 +241,7 @@ pub async fn rhythm(client: &Client, ask: &Ask<'_>) -> Result<Value, RhythmError
         .expect("hours in 16 bits fit");
     let mut previous = None;
     for row in client
-        .query(MESSAGES, &[&rooms, &time(start), &until])
+        .query(&**MESSAGES, &[&rooms, &time(start), &until])
         .await?
     {
         let (at, owner): (i64, bool) = (row.get(0), row.get(1));

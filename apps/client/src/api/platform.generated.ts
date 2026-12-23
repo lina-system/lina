@@ -128,7 +128,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in memory.channel_passes. */
+        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes. */
         post: operations["ingestChannelPass"];
         delete?: never;
         options?: never;
@@ -1187,6 +1187,10 @@ export interface components {
         MailReader: {
             field?: string;
             item: string;
+            /**
+             * @deprecated
+             * @description Accepted for settings saved by earlier releases. It has no effect.
+             */
             shared_mailboxes?: string[];
         };
         Model: {
