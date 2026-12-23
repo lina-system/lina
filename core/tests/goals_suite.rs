@@ -98,6 +98,8 @@ mod push;
 mod receipt;
 #[path = "goals_suite/recheck.rs"]
 mod recheck;
+#[path = "goals_suite/reply_evidence.rs"]
+mod reply_evidence;
 #[path = "goals_suite/routine.rs"]
 mod routine;
 #[path = "goals_suite/run_note.rs"]

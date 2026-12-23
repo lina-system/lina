@@ -213,10 +213,6 @@ storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read go
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.runs
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read goals.tasks
 storage/postgres/migrations/0276_memory_reads.sql:memory.goal_rule_reads read talk.turns
-storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_accounts
-storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_messages
-storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_passes
-storage/postgres/migrations/0282_todo_evidence.sql:goals.todo_evidence_shown read memory.channel_rooms
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.conversations
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.messages
 storage/postgres/migrations/0287_routine_outcomes.sql:world.agent_list read talk.turns

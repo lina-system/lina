@@ -20,6 +20,8 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 - `lina-core keep channels pass|failed <channel> <node> <at> <messages|code>` and `held|lift <channel> <node>`: records poll health. Refusal codes (`sign_in_refused`, `grant_refused`, `challenge`, `signed_out`, `rate_limited`) set `held_at` and emit `channel_failing` or `channel_silent` notices when `channels.<name>` is enabled.
 - `POST /api/lina/channels/intake` (owner device, `X-Lina-Token`): HTTP intake used by LINA Helper on the owner's Mac. Stores new messages idempotently through the same owner-store batch path as `lina-core keep channels` (deduplicating identical messages handed in from multiple Macs by `(room_id, key)`), updates identity-linking proposals, and records every pass in `memory.channel_passes` -- including empty (`0`-message) passes and failed passes (`key_mismatch`, `grant_refused`, `store_missing`, `store_unreadable`).
 
+A stored message can also answer a request that intake filed as a to-do. The core then links it to that to-do in the same transaction ([goals.md](goals.md#questions-nobody-answers)).
+
 ## LINA Helper readers on macOS
 
 LINA Helper (`services/helper/macos`) reads KakaoTalk and then the Mac's Messages (`chat.db`) directly on the owner's Mac on a 10-minute cadence when policy grants `channels.read`:

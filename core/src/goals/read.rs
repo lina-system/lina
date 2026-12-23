@@ -241,7 +241,12 @@ macro_rules! item_select {
                                   ELSE '{}'::jsonb END
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
-                                       FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
+                                       FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb)
+                          || coalesce((SELECT jsonb_build_object('replies', jsonb_agg(jsonb_build_object(
+                                               'source', 'chan:' || r.message, 'sender', r.sender, 'own', r.own,
+                                               'at', floor(extract(epoch FROM r.at))::bigint, 'excerpt', r.excerpt)
+                                           ORDER BY r.at DESC, r.message DESC))
+                                       FROM goals.todo_replies(w.todo_id) r HAVING count(*) > 0), '{}'::jsonb))::json
                       FROM goals.todos w
                       LEFT JOIN goals.goals g ON g.goal_id = w.goal_id
                       WHERE w.todo_id = i.item_id)

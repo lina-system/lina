@@ -1,0 +1,169 @@
+-- A channel reply as evidence on the to-do of its thread (lina#1595). Intake files an outside request as a to-do with
+-- the request's thread and message id (public.intake_decisions). A later stored message of that thread is linked to
+-- the open to-do, once, when the one who asked or the person wrote it. Anyone else in the thread links nothing.
+-- A link is a goals.todo_evidence row of the kind `reply`, so the rules of 0282 hold for it as they are: only the
+-- person ends a to-do that has one, and the row goes when its message goes. The row holds no text and no agent: the
+-- excerpt is read from the message each time (goals.todo_replies), so it follows an edit and never outlives its
+-- source. A reply says what was written, not that the to-do is settled, so goals.todo_evidence_shown, which the
+-- person's check on several to-dos goes by, leaves it out. A to-do still has at most one line that settles it.
+-- The core matches, no agent or model does: when a message is stored and when a request is filed, whichever comes
+-- last. Both run at commit under the events lock, so of two at once the later sees the earlier, and the lock is the
+-- last one either takes. Evidence that comes or goes is a `todo` event, so a board drops a withdrawn excerpt.
+-- Existing rows stay as they are and no old message is matched.
+-- Rollback: DROP TRIGGER attach_replies ON memory.channel_messages; DROP TRIGGER attach_replies ON
+--     public.intake_decisions; DROP TRIGGER todo_evidence_changed ON goals.todo_evidence; DROP FUNCTION
+--     goals.attach_replies(), goals.todo_evidence_changed(), goals.todo_replies(uuid); delete the `reply` rows; restore
+--     goals.todo_evidence_shown(uuid), the primary key, the kind check and both NOT NULL as in 0282; DROP FUNCTION
+--     memory.thread_replies(text, text, text, bigint), memory.channel_thread(bigint), memory.channel_message_shown(bigint);
+--     DROP INDEX memory.channel_rooms_key.
+
+ALTER TABLE goals.todo_evidence
+    DROP CONSTRAINT todo_evidence_pkey,
+    ADD CONSTRAINT todo_evidence_pkey PRIMARY KEY (todo_id, source, kind),
+    DROP CONSTRAINT todo_evidence_kind_check,
+    ADD CONSTRAINT todo_evidence_kind_check CHECK (kind IN ('approval_mail', 'sent_mail', 'approval_notice', 'reply')),
+    ALTER COLUMN line DROP NOT NULL,
+    ALTER COLUMN agent DROP NOT NULL,
+    ADD CONSTRAINT todo_evidence_reply_check CHECK (
+        (kind = 'reply') = (line IS NULL) AND (kind = 'reply') = (agent IS NULL)
+    );
+CREATE UNIQUE INDEX todo_evidence_settles ON goals.todo_evidence (todo_id) WHERE kind <> 'reply';
+
+CREATE INDEX channel_rooms_key ON memory.channel_rooms (key);
+
+-- The thread a stored message belongs to: its room. A mail thread is a room of its own, and no other channel stores
+-- a thread inside a room.
+CREATE FUNCTION memory.channel_thread(message bigint) RETURNS text
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT r.key FROM memory.channel_messages AS m JOIN memory.channel_rooms AS r USING (room_id)
+    WHERE m.message_id = channel_thread.message;
+END;
+REVOKE ALL ON FUNCTION memory.channel_thread(bigint) FROM PUBLIC;
+
+-- The replies to message *asked_key* of *thread*, sent by *asked_by*: later messages of the same room by the account
+-- that asked or by the person's own account, stored since the channel was switched on, with something in them. A
+-- request that is not stored, or that someone else sent, has none. Two own accounts can hold a copy of one room each;
+-- the first stored copy answers for both, so a message is not linked twice. *stored* is the message that just came:
+-- unless it is the request, it alone is looked at, so a busy room is not read again for each of its messages. A
+-- message that is being deleted is passed over: waiting for it under the events lock could deadlock with the delete.
+CREATE FUNCTION memory.thread_replies(thread text, asked_key text, asked_by text, stored bigint) RETURNS SETOF bigint
+    LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    request record;
+    candidates bigint[] := ARRAY[stored];
+BEGIN
+    SELECT q.message_id, q.room_id, q.ts, q.sender, r.account_id AS own INTO request
+    FROM memory.channel_rooms AS r
+    JOIN memory.channel_messages AS q USING (room_id)
+    JOIN memory.channel_accounts AS s ON s.account_id = q.sender
+    WHERE r.key = thread AND NOT r.left_out AND q.key = asked_key
+        AND lower(asked_by) IN (lower(s.key), lower(s.name), lower(s.mail))
+    ORDER BY q.message_id
+    LIMIT 1;
+    IF NOT FOUND THEN
+        RETURN;
+    END IF;
+    IF stored IS NULL OR stored = request.message_id THEN
+        candidates := ARRAY(SELECT m.message_id FROM memory.channel_messages AS m WHERE m.room_id = request.room_id);
+    END IF;
+    RETURN QUERY
+    SELECT m.message_id
+    FROM memory.channel_messages AS m
+    WHERE m.message_id = ANY (candidates) AND m.room_id = request.room_id
+        AND m.live AND m.ts > request.ts AND m.sender IN (request.sender, request.own)
+        AND (m.text ~ '\S' OR m.attachments <> '[]'::jsonb)
+    FOR KEY SHARE SKIP LOCKED;
+END $$;
+REVOKE ALL ON FUNCTION memory.thread_replies(text, text, text, bigint) FROM PUBLIC;
+
+-- A stored message as the board may show it, and no row while it may not: its room was left out, its account is no
+-- longer read, or a machine is held on its channel. A message with no text is shown by its attachments' names.
+CREATE FUNCTION memory.channel_message_shown(message bigint)
+    RETURNS TABLE (sender text, own boolean, at timestamptz, excerpt text)
+    LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp
+BEGIN ATOMIC
+    SELECT coalesce(s.name, s.key), m.sender = r.account_id, m.ts,
+        coalesce(nullif(memory.excerpt(m.text, '{}'), ''),
+                 (SELECT string_agg(a.file ->> 'name', ', ') FROM jsonb_array_elements(m.attachments) AS a(file)), '')
+    FROM memory.channel_messages AS m
+    JOIN memory.channel_rooms AS r USING (room_id)
+    JOIN memory.channel_accounts AS own ON own.account_id = r.account_id
+    JOIN memory.channel_accounts AS s ON s.account_id = m.sender
+    WHERE m.message_id = channel_message_shown.message AND NOT r.left_out AND own.read_since IS NOT NULL
+        AND NOT EXISTS (SELECT FROM memory.channel_passes AS p WHERE p.channel = own.channel AND p.held_at IS NOT NULL);
+END;
+REVOKE ALL ON FUNCTION memory.channel_message_shown(bigint) FROM PUBLIC;
+
+-- As in 0282, without the replies.
+CREATE OR REPLACE FUNCTION goals.todo_evidence_shown(todo uuid) RETURNS TABLE (kind text, line text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT e.kind, e.line
+    FROM goals.todo_evidence AS e
+    JOIN goals.todos AS w ON w.todo_id = e.todo_id
+    WHERE e.todo_id = todo_evidence_shown.todo AND e.kind <> 'reply' AND w.shown_at IS NOT NULL
+        AND EXISTS (SELECT FROM memory.channel_message_shown(e.source));
+$$;
+
+-- The replies linked to a to-do that the board may show, the newest ten: a busy room must not fill the list.
+CREATE FUNCTION goals.todo_replies(todo uuid)
+    RETURNS TABLE (message bigint, sender text, own boolean, at timestamptz, excerpt text)
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT e.source, m.sender, m.own, m.at, m.excerpt
+    FROM goals.todo_evidence AS e
+    JOIN goals.todos AS w ON w.todo_id = e.todo_id
+    CROSS JOIN LATERAL memory.channel_message_shown(e.source) AS m
+    WHERE e.todo_id = todo_replies.todo AND e.kind = 'reply' AND w.shown_at IS NOT NULL
+    ORDER BY m.at DESC, e.source DESC
+    LIMIT 10;
+$$;
+REVOKE ALL ON FUNCTION goals.todo_replies(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION goals.todo_replies(uuid) TO lina_app;
+
+-- With the owner's rights: the one who files a request reads no channel message and writes no evidence.
+CREATE FUNCTION goals.attach_replies() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    filed uuid;
+    stored bigint;
+    in_thread text;
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('public.events', 0));
+    IF TG_TABLE_NAME = 'intake_decisions' THEN
+        filed := NEW.decision_id;
+        in_thread := NEW.thread_key;
+    ELSE
+        stored := NEW.message_id;
+        in_thread := memory.channel_thread(stored);
+    END IF;
+    INSERT INTO goals.todo_evidence (todo_id, kind, source)
+    SELECT w.todo_id, 'reply', r.reply
+    FROM public.intake_decisions AS d
+    JOIN goals.todos AS w ON w.todo_id = d.target_id AND w.state = 'open'
+    CROSS JOIN LATERAL memory.thread_replies(d.thread_key, d.source_id, d.sender, stored) AS r(reply)
+    WHERE d.thread_key = in_thread AND d.source = 'outside' AND d.route = 'owner_todo'
+        AND (filed IS NULL OR d.decision_id = filed)
+    ON CONFLICT DO NOTHING;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION goals.attach_replies() FROM PUBLIC;
+
+CREATE CONSTRAINT TRIGGER attach_replies AFTER INSERT ON memory.channel_messages
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.live)
+    EXECUTE FUNCTION goals.attach_replies();
+CREATE CONSTRAINT TRIGGER attach_replies AFTER INSERT ON public.intake_decisions
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN (NEW.source = 'outside' AND NEW.route = 'owner_todo' AND NEW.thread_key IS NOT NULL)
+    EXECUTE FUNCTION goals.attach_replies();
+
+CREATE FUNCTION goals.todo_evidence_changed() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM pg_advisory_xact_lock(hashtextextended('public.events', 0));
+    INSERT INTO public.events (source, kind, id) VALUES ('goals', 'todo', coalesce(NEW.todo_id, OLD.todo_id)::text);
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION goals.todo_evidence_changed() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER todo_evidence_changed AFTER INSERT OR DELETE ON goals.todo_evidence
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    EXECUTE FUNCTION goals.todo_evidence_changed();
