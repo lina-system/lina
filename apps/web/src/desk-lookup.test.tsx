@@ -118,7 +118,7 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
   expect(versions).toEqual([first, second]);
 });
 
-test("a stale restore shows the latest file with a warning until the reader restores again", async () => {
+test.each([["a compare", ["v1", "v1 복원"]], ["the history list", ["v1 복원"]]])("a stale restore from %s shows the latest file with a warning until the reader restores again", async (_, steps) => {
   const first = `"${"a".repeat(40)}"`, latest = `"${"b".repeat(40)}"`;
   const attempts: (string | null)[] = [];
   const http = new HttpSource("web", { fetch: async (url, init) => {
@@ -135,7 +135,7 @@ test("a stale restore shows the latest file with a warning until the reader rest
   const files = vi.spyOn(source, "deskFile"), lookups = vi.spyOn(source, "deskLookup");
   const app = await openApp("#/desk/inbox/G1/changes.md", { source });
   const restore = async () => {
-    for (const name of ["v1", "v1 복원"]) fireEvent.click(await app.findByRole("button", { name }));
+    for (const name of steps) fireEvent.click(await app.findByRole("button", { name }));
   };
   await app.findByText("Initial verse");
   await restore();
