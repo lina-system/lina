@@ -48,7 +48,7 @@ fn leave_out(db: &Database, room: &str) {
 }
 
 async fn mail(db: &Database, key: &str) -> i64 {
-    let sql = "SELECT message_id FROM memory.channel_messages WHERE key = $1";
+    let sql = "SELECT message_id FROM channels.messages WHERE key = $1";
     owner(db)
         .await
         .query_one(sql, &[&key])
@@ -213,7 +213,7 @@ async fn an_agent_never_ends_the_person_s_own_to_do_whatever_source_it_names() {
     let deletion = deleting.transaction().await.unwrap();
     let gone = deletion
         .execute(
-            "DELETE FROM memory.channel_messages WHERE message_id = $1",
+            "DELETE FROM channels.messages WHERE message_id = $1",
             &[&sent],
         )
         .await

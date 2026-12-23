@@ -179,7 +179,7 @@ async fn unreadable_profile(name: &str, after: usize) {
     let period = gap.get::<_, i64>(2);
     f.source.lock().unwrap().account = "other-period@example.test";
     f.reader_pass().await;
-    assert!(c.query_one("SELECT EXISTS(SELECT FROM memory.channel_passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_, bool>(0));
+    assert!(c.query_one("SELECT EXISTS(SELECT FROM channels.passes WHERE node='core' AND channel='mail' AND failed_code='bad_response')", &[]).await.unwrap().get::<_, bool>(0));
     assert_eq!(period_restart::counts(&f).await, [1, 0, 0, 0]);
     f.source.lock().unwrap().account = "period@example.test";
     for _ in 0..2 {

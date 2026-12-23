@@ -202,7 +202,7 @@ fn owner_mail_count_lifecycle() {
     };
     let verify = async |f: &Fixture, id: Uuid, revision: i64, account: &str| {
         let c = f.store.client().await.unwrap();
-        let sql = "SELECT count(*) FROM memory.routine_bindings b JOIN memory.channel_accounts a USING(account_id) JOIN memory.routine_periods p ON p.binding_id=b.id JOIN memory.routine_records o ON o.period_id=p.id JOIN public.fires f ON f.turn_id=o.turn_id WHERE b.routine_id=$1 AND b.revision=$2 AND a.key=$3 AND f.routine_revision=b.revision AND f.slot=p.ends_at AND f.dispatch='ended' AND memory.source_is_live(o.source_id) AND NOT o.backfilled";
+        let sql = "SELECT count(*) FROM memory.routine_bindings b JOIN channels.accounts a USING(account_id) JOIN memory.routine_periods p ON p.binding_id=b.id JOIN memory.routine_records o ON o.period_id=p.id JOIN public.fires f ON f.turn_id=o.turn_id WHERE b.routine_id=$1 AND b.revision=$2 AND a.key=$3 AND f.routine_revision=b.revision AND f.slot=p.ends_at AND f.dispatch='ended' AND memory.source_is_live(o.source_id) AND NOT o.backfilled";
         println!("OWNER checking revision {revision}");
         let outcome = tokio::time::timeout(Duration::from_secs(22), async {
             while c
@@ -301,7 +301,7 @@ fn owner_mail_count_lifecycle() {
         let after=f.store.client().await.unwrap().query_one(missing,&[&id,&latest]).await.unwrap().get::<_,i64>(0);
         f.source.lock().unwrap().partial=Some(after);
         let totals=async |account:&str| {
-            let row=f.store.client().await.unwrap().query_one("SELECT count(*),count(o.id),count(*) FILTER (WHERE o.backfilled AND memory.source_is_live(o.source_id) AND p.ends_at>p.starts_at AND m.native->>'mail_period'=p.id::text AND s.turn_id=o.turn_id) FROM memory.routine_periods p JOIN memory.routine_bindings b ON b.id=p.binding_id JOIN memory.channel_accounts a USING(account_id) LEFT JOIN memory.routine_records o ON o.period_id=p.id LEFT JOIN memory.sources s ON s.source_id=o.source_id LEFT JOIN talk.messages m ON m.message_id=s.message_id WHERE a.key=$1",&[&account]).await.unwrap();
+            let row=f.store.client().await.unwrap().query_one("SELECT count(*),count(o.id),count(*) FILTER (WHERE o.backfilled AND memory.source_is_live(o.source_id) AND p.ends_at>p.starts_at AND m.native->>'mail_period'=p.id::text AND s.turn_id=o.turn_id) FROM memory.routine_periods p JOIN memory.routine_bindings b ON b.id=p.binding_id JOIN channels.accounts a USING(account_id) LEFT JOIN memory.routine_records o ON o.period_id=p.id LEFT JOIN memory.sources s ON s.source_id=o.source_id LEFT JOIN talk.messages m ON m.message_id=s.message_id WHERE a.key=$1",&[&account]).await.unwrap();
             [0,1,2].map(|i|row.get::<_,i64>(i))
         };
         assert_eq!(totals(B).await,[3,1,0]);
