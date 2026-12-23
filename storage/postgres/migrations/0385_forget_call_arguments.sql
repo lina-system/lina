@@ -116,8 +116,9 @@ CREATE FUNCTION memory.messages_of_rule(rule uuid) RETURNS SETOF text
 $$;
 REVOKE ALL ON FUNCTION memory.messages_of_rule(uuid) FROM PUBLIC;
 
--- The calls of these turns that carry the person's words, each with its result when it has one. A rule call that only
--- lists carries none.
+-- The calls of these turns that carry the person's words, each with its result when it has one. A later call can have the
+-- same id, so the next result with that id counts only when this call is the one it answers. A rule call that only lists
+-- carries no words.
 CREATE FUNCTION talk.keeping_calls(turns uuid[])
     RETURNS TABLE (turn_id uuid, made bigint, call_id text, tool text, args jsonb, result bigint, content text)
     LANGUAGE sql STABLE ROWS 5 SET search_path = pg_catalog, pg_temp AS $$
@@ -131,7 +132,7 @@ CREATE FUNCTION talk.keeping_calls(turns uuid[])
         WHERE t.turn_id = m.turn_id AND t.role = 'tool' AND t.tool_call_id = c.call ->> 'id'
             AND t.message_id > m.message_id AND t.forgotten_at IS NULL
         ORDER BY t.message_id LIMIT 1
-    ) AS r ON true
+    ) AS r ON talk.calling_message(r.message_id) = m.message_id
     WHERE m.turn_id = ANY(turns) AND m.role = 'assistant'
         AND c.call #>> '{function,name}' = ANY(talk.keeping_tools())
         AND a.args ->> 'action' IS DISTINCT FROM 'list';
