@@ -61,11 +61,11 @@ Numbers are big endian. Each seal makes a new random data key and new nonces.
 
 - **Body AAD:** `lina.envelope-body.v1`, NUL, version, suite, then the place.
 - **Data key AAD:** `lina.envelope-key.v1`, NUL, version, suite, key id, epoch, then the place.
-- **The place:** the area's number (1 byte), the owner and the object, each after its length (8 bytes), and the revision (8 bytes). The envelope does not hold it. Whoever opens an envelope names the place they expect, so a copy elsewhere is refused.
+- **The place:** the area's number (1 byte: 1 vault item, 2 OAuth grant, 3 node state, 4 end report, 5 a vault's root key), the owner and the object, each after its length (8 bytes), and the revision (8 bytes). The envelope does not hold it. Whoever opens an envelope names the place they expect, so a copy elsewhere is refused.
 
 The body's AAD leaves out the key id and epoch. A rotation can therefore replace the header and leave the body's nonce, ciphertext and tag as they are.
 
-**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use.
+**Rotation** has one order, in `rotate`: write with the new key while both open, wrap each remaining data key anew and check it, then take the older keys out of use. It keeps no state of its own. After a stop at any point the same call goes on. An envelope that cannot be wrapped anew ends the rotation, and the older keys stay in use. If another key becomes the current one meanwhile, the rotation fails and leaves the rest to the newer one. The store has to check that in one step with each replaced header and with the retirement.
 
 What it does not do:
 

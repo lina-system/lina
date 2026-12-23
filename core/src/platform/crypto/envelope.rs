@@ -47,6 +47,8 @@ pub enum Error {
     Refused,
     #[error("could not encrypt")]
     Encrypt,
+    #[error("another key became the current one during the rotation")]
+    Overtaken,
 }
 
 /// Which key-encryption key wrapped a data key. It stands readable in the header.
@@ -95,6 +97,8 @@ pub enum Area {
     OauthGrant = 2,
     NodeState = 3,
     EndReport = 4,
+    /// The root key of a vault, sealed under its recovery key (#2140).
+    VaultRootKey = 5,
 }
 
 /// Where an envelope belongs. The envelope does not hold it: whoever opens one says what they expect. An older envelope put
@@ -183,29 +187,32 @@ pub trait Rotating: Keys + Sync {
     /// Some of the envelopes under any other key than `to`. Empty only when there is none.
     fn behind(&self, to: KeyName) -> impl Future<Output = Result<Vec<Behind>, Self::Error>> + Send;
 
-    /// Puts `header` in place of the header of `was`, if that is still the stored one. Otherwise it changes nothing.
+    /// Puts `header` in place of the header of `was`, if that is still the stored one and the key `header` names is still the
+    /// current one. Checks and writes in one step, and otherwise changes nothing.
     fn replace(
         &self,
         was: &Behind,
         header: &[u8; HEADER],
     ) -> impl Future<Output = Result<(), Self::Error>> + Send;
 
-    /// Takes every key but `to` out of use: nothing live needs them any more. A backup from before the rotation still does,
-    /// so the store decides whether it keeps them elsewhere.
-    fn retire_others(&self, to: KeyName) -> impl Future<Output = Result<(), Self::Error>> + Send;
+    /// Takes every key but `to` out of use and returns true. In one step with that, it checks that `to` is still the current
+    /// key and that nothing live names another one; otherwise it retires nothing and returns false. A backup from before the
+    /// rotation still needs the older keys, so the store decides whether it keeps them elsewhere.
+    fn retire_others(&self, to: KeyName) -> impl Future<Output = Result<bool, Self::Error>> + Send;
 }
 
 /// Moves every envelope of `owner` to the key `to`, then retires the older keys. It keeps no state of its own: after a
-/// stop anywhere, the same call goes on. An envelope that cannot be wrapped anew ends it, and the older keys stay.
+/// stop anywhere, the same call goes on. An envelope that cannot be wrapped anew ends it, and the older keys stay. So does a
+/// rotation to another key that begins meanwhile: this one then fails and leaves the rest to that one.
 pub async fn rotate<R: Rotating>(store: &R, owner: &[u8], to: KeyName) -> Result<(), R::Error> {
     store.write_with(to).await?;
-    if store.current()?.name != to {
-        return Err(Error::UnknownKey.into());
-    }
-    loop {
+    while store.current()?.name == to {
         let behind = store.behind(to).await?;
         if behind.is_empty() {
-            return store.retire_others(to).await;
+            if store.retire_others(to).await? {
+                return Ok(());
+            }
+            break;
         }
         for was in &behind {
             let place = Place {
@@ -218,6 +225,7 @@ pub async fn rotate<R: Rotating>(store: &R, owner: &[u8], to: KeyName) -> Result
             store.replace(was, &header).await?;
         }
     }
+    Err(Error::Overtaken.into())
 }
 
 struct Header {
@@ -603,10 +611,36 @@ mod tests {
         rows: BTreeMap<Vec<u8>, Vec<u8>>,
     }
 
+    impl Disk {
+        fn write_with(&mut self, epoch: u32) {
+            self.keys.retain(|key| *key != epoch);
+            self.keys.insert(0, epoch);
+        }
+
+        fn retire_others(&mut self, epoch: u32) -> bool {
+            let done = |envelope: &Vec<u8>| unauthenticated_key_name(envelope) == Ok(name(epoch));
+            let safe = self.keys[0] == epoch && self.rows.values().all(done);
+            if safe {
+                self.keys.retain(|key| *key == epoch);
+            }
+            safe
+        }
+
+        fn move_all(&mut self, epoch: u32) {
+            for (object, envelope) in &mut self.rows {
+                let header = rewrap(&ring(&self.keys), name(epoch), place(object), envelope);
+                envelope[..HEADER].copy_from_slice(&header.unwrap());
+            }
+        }
+    }
+
     /// Keeps what was written across a stop, which comes before or after the write of one step.
     struct Vault {
         disk: Mutex<Disk>,
         stop: Mutex<Option<(usize, bool)>>,
+        steps: Mutex<usize>,
+        /// The steps before which another rotation, to key 3, moves everything and retires the rest.
+        other: Option<(usize, usize)>,
     }
 
     impl Vault {
@@ -621,10 +655,27 @@ mod tests {
                     rows: rows.into(),
                 }),
                 stop: Mutex::new(None),
+                steps: Mutex::new(0),
+                other: None,
             }
         }
 
         fn step<T>(&self, write: impl FnOnce(&mut Disk) -> T) -> Result<T, Ended> {
+            let at = {
+                let mut steps = self.steps.lock().unwrap();
+                *steps += 1;
+                *steps - 1
+            };
+            if let Some((moves, retires)) = self.other {
+                let mut disk = self.disk.lock().unwrap();
+                if at == moves {
+                    disk.write_with(3);
+                    disk.move_all(3);
+                }
+                if at == retires {
+                    disk.retire_others(3);
+                }
+            }
             let mut stop = self.stop.lock().unwrap();
             let now = match stop.as_mut() {
                 Some((0, after)) => Some(*after),
@@ -678,10 +729,7 @@ mod tests {
         type Error = Ended;
 
         async fn write_with(&self, to: KeyName) -> Result<(), Ended> {
-            self.step(|disk| {
-                disk.keys.retain(|epoch| *epoch != to.epoch);
-                disk.keys.insert(0, to.epoch);
-            })
+            self.step(|disk| disk.write_with(to.epoch))
         }
 
         async fn behind(&self, to: KeyName) -> Result<Vec<Behind>, Ended> {
@@ -703,14 +751,15 @@ mod tests {
         async fn replace(&self, was: &Behind, header: &[u8; HEADER]) -> Result<(), Ended> {
             self.step(|disk| {
                 let row = disk.rows.get_mut(&was.object).unwrap();
-                if *row == was.envelope {
+                let current = unauthenticated_key_name(header) == Ok(name(disk.keys[0]));
+                if current && *row == was.envelope {
                     row[..HEADER].copy_from_slice(header);
                 }
             })
         }
 
-        async fn retire_others(&self, to: KeyName) -> Result<(), Ended> {
-            self.step(|disk| disk.keys.retain(|epoch| *epoch == to.epoch))
+        async fn retire_others(&self, to: KeyName) -> Result<bool, Ended> {
+            self.step(|disk| disk.retire_others(to.epoch))
         }
     }
 
@@ -738,6 +787,34 @@ mod tests {
         }
         // write_with, three searches, three replacements and retire_others, each stopped before and after.
         assert_eq!(stops, 16);
+    }
+
+    /// The other one starts before each step of the first, and retires at once, one step later, or not before the first ends.
+    #[tokio::test]
+    async fn a_rotation_overtaken_by_another_fails_and_loses_nothing() {
+        const RETIRES: usize = 7;
+        for later in [0, 1, 100] {
+            for moves in 0..=RETIRES {
+                let mut vault = Vault::new();
+                vault.other = Some((moves, moves + later));
+                let ended = rotate(&vault, OWNER, name(2)).await;
+                vault.assert_readable();
+                if moves == 0 {
+                    // The other one was there first, so this one overtakes it.
+                    assert_eq!(ended, Ok(()));
+                    vault.assert_only(2);
+                    continue;
+                }
+                assert!(ended.is_err(), "{moves} {later}");
+                if moves == RETIRES {
+                    assert_eq!(ended, Err(Ended::Envelope(Error::Overtaken)));
+                }
+                assert_eq!(vault.disk.lock().unwrap().keys[0], 3);
+                vault.other = None;
+                rotate(&vault, OWNER, name(3)).await.unwrap();
+                vault.assert_only(3);
+            }
+        }
     }
 
     #[tokio::test]
