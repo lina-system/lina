@@ -31,6 +31,7 @@ use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_READY_BYTES: usize = 64 * 1024;
+const NOT_ENABLED: &str = "the server is switched off or its entry cannot be read";
 
 /// Scoped proxy credentials handed to an engine session instead of raw OAuth tokens.
 pub struct ProxyRouteGrant {
@@ -80,10 +81,20 @@ enum RefreshError {
     Ended(String),
 }
 
-impl From<String> for RefreshError {
-    fn from(message: String) -> Self {
-        Self::Ended(message)
-    }
+/// Whether the provider refused the refresh token or the client, rather than failed to decide. OAuth does so with 400
+/// or 401 (RFC 6749, section 5.2). Some providers send the same error with 403, and GitHub sends its own with 200.
+fn refuses(status: StatusCode, reply: Option<&Value>) -> bool {
+    matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED)
+        || !status.is_server_error()
+            && matches!(
+                reply.and_then(|reply| reply["error"].as_str()),
+                Some(
+                    "invalid_grant"
+                        | "invalid_client"
+                        | "unauthorized_client"
+                        | "bad_refresh_token"
+                )
+            )
 }
 
 pub struct McpOAuthProxy {
@@ -306,6 +317,10 @@ impl McpOAuthProxy {
         RefreshError::Unavailable(self.record_diagnostic(raw))
     }
 
+    fn ended(&self, raw: &str) -> RefreshError {
+        RefreshError::Ended(self.record_diagnostic(raw))
+    }
+
     async fn refresh_coalesced(
         self: &Arc<Self>,
         coord: &Arc<GrantCoordinator>,
@@ -331,8 +346,11 @@ impl McpOAuthProxy {
     ) -> RefreshResult {
         let snapshot = {
             let state = coord.pub_lock.lock().await;
-            if !state.active || !self.store.enabled(&state.record).await {
-                return Err("grant is signed out or disabled".to_owned().into());
+            if !state.active {
+                return Err(RefreshError::Ended("grant is signed out".to_owned()));
+            }
+            if !self.store.enabled(&state.record).await {
+                return Err(self.unavailable(NOT_ENABLED));
             }
             if state.record.generation != expected_gen {
                 return Ok(state.record.generation);
@@ -341,7 +359,7 @@ impl McpOAuthProxy {
         };
 
         let token_endpoint = snapshot.token_endpoint.as_deref().ok_or_else(|| {
-            self.record_diagnostic(&format!(
+            self.ended(&format!(
                 "no token_endpoint configured for account {}",
                 snapshot.key.account
             ))
@@ -352,7 +370,7 @@ impl McpOAuthProxy {
             .as_deref()
             .filter(|t| !t.is_empty())
             .ok_or_else(|| {
-                self.record_diagnostic(&format!(
+                self.ended(&format!(
                     "no refresh_token available for account {}; sign-in required",
                     snapshot.key.account
                 ))
@@ -387,9 +405,12 @@ impl McpOAuthProxy {
             .map_err(|e| self.unavailable(&format!("token refresh request failed: {e}")))?;
 
         let status = resp.status();
-        let body_text = resp.text().await.unwrap_or_default();
+        let body = resp.text().await;
 
-        let parsed: Option<Value> = serde_json::from_str(&body_text).ok();
+        let parsed = body
+            .as_ref()
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
         if let Some(val) = &parsed {
             let state = coord.pub_lock.lock().await;
             for mask in state.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
@@ -398,22 +419,24 @@ impl McpOAuthProxy {
             }
         }
 
-        // OAuth refuses a refresh token with 400, and the client with 400 or 401 (RFC 6749, section 5.2).
-        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED) {
-            let refused = self.record_diagnostic(&format!("token refresh returned {status}"));
-            return Err(refused.into());
+        if refuses(status, parsed.as_ref()) {
+            return Err(self.ended(&format!("token refresh was refused with {status}")));
         }
         if !status.is_success() {
             return Err(self.unavailable(&format!("token refresh returned {status}")));
         }
 
-        let val =
-            parsed.ok_or_else(|| self.record_diagnostic("token refresh returned invalid JSON"))?;
+        let val = parsed.ok_or_else(|| {
+            self.unavailable(&match body {
+                Ok(_) => "token refresh returned invalid JSON".to_owned(),
+                Err(e) => format!("token refresh reply broke off: {e}"),
+            })
+        })?;
         let new_access = val
             .get("access_token")
             .and_then(Value::as_str)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| self.record_diagnostic("token refresh response missing access_token"))?
+            .ok_or_else(|| self.unavailable("token refresh response missing access_token"))?
             .to_owned();
         let new_refresh = val
             .get("refresh_token")
@@ -428,20 +451,15 @@ impl McpOAuthProxy {
             .map(|secs| issued_at.saturating_add(secs));
 
         if expires_at.is_some_and(|expiry| expiry <= now_epoch_secs()) {
-            return Err(self
-                .record_diagnostic("token refresh returned an expired token")
-                .into());
+            return Err(self.ended("token refresh returned an expired token"));
         }
         let mut state = coord.pub_lock.lock().await;
-        if !state.active
-            || state.record.generation != expected_gen
-            || !self.store.enabled(&state.record).await
-        {
+        if !state.active || state.record.generation != expected_gen {
             return Err(self
-                .record_diagnostic(
-                    "grant was signed out or rotated during refresh; discarding stale tokens",
-                )
-                .into());
+                .ended("grant was signed out or rotated during refresh; discarding stale tokens"));
+        }
+        if !self.store.enabled(&state.record).await {
+            return Err(self.unavailable(NOT_ENABLED));
         }
 
         let mut updated = state.record.clone();
@@ -454,11 +472,9 @@ impl McpOAuthProxy {
 
         if let Err(err) = self.store.commit(&updated) {
             state.active = false;
-            return Err(self
-                .record_diagnostic(&format!(
-                    "failed to commit refreshed OAuth grant {grant_id}: {err}"
-                ))
-                .into());
+            return Err(self.ended(&format!(
+                "failed to commit refreshed OAuth grant {grant_id}: {err}"
+            )));
         }
 
         state.issued_at = Some(issued_at);
