@@ -81,7 +81,6 @@ export function devicesOf(settings: Settings, machines: NodesView | undefined): 
 
 export const connectionWord = (row: DeviceRow) => (row.connected === null ? "" : row.connected ? W.connected : W.offline);
 export const failureWords = (row: DeviceRow) => row.tools.filter((r) => r.state === "failing").map((r) => W.toolFailed(r.name, r.failure ? W.failureWord[r.failure.kind] : W.toolState.failing));
-export const nodeLine = (row: DeviceRow) => [connectionWord(row), ...failureWords(row)].filter(Boolean).join(SEP);
 export const joinCommand = (origin: string, invite: NodeInvite) => `lina-node join ${origin} ${invite.code}`;
 export const nodeMeasure = (node: RecordNode) => [node.os && W.osWord[node.os], node.arch, node.cpus !== null && W.cpuCount(node.cpus), node.memory !== null && W.memoryGb(Math.round(node.memory / 1024)), W.gpuCount(node.gpus.length)].filter(Boolean).join(SEP);
 

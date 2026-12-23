@@ -34,6 +34,7 @@ button:disabled { cursor: default; }
 .is-orange { color: var(--orange-text); }
 .one-line, .freshness, .card-row .lines > .sub, .settings-value { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .one-line { display: block; min-width: 0; }
+.whole { display: inline-block; }
 .wrap-line { display: block; min-width: 0; white-space: normal; word-break: keep-all; overflow-wrap: anywhere; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .count-pair .count, .trail, .talk-time, .report-table .is-number, .chart-share, .chart-stat dd, .chart-row-value, .report-diagram-zoom { font-variant-numeric: tabular-nums; }

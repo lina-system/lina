@@ -4,7 +4,7 @@ import { useState } from "preact/hooks";
 import type { NodeInvite, RecordNode } from "../../../client/src/api/client";
 import type { Source, WriteResult } from "../../../client/src/data/source";
 import { KoreanInput } from "../korean-input";
-import { capOf, connectionWord, devicesOf, failureWords, hasReport, joinCommand, nodeLine, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
+import { capOf, connectionWord, devicesOf, failureWords, hasReport, joinCommand, nodeMeasure, type DeviceRow } from "../../../client/src/model/settings";
 import { back, currentPath, href, navigate, openPage } from "../router";
 import { span } from "../../../client/src/time";
 import { ErrorLine, useApp, useDismiss } from "../ui/parts";
@@ -83,25 +83,25 @@ function JoinSheet({ onClose, renewed = null }: { onClose: () => void; renewed?:
 }
 
 export const roomState = (live: NonNullable<RecordNode["live"]>) => live.disk_mib === 0 ? W.nodeDisk : W.nodePressure[live.pressure];
-export const roomLine = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)].join(SEP);
+export const roomParts = (live: NonNullable<RecordNode["live"]>) => [W.memoryGb(Number((live.avail_memory_mib / 1024).toFixed(1))), W.cpuCount(Number(live.avail_cpus.toFixed(2))), W.gpuCount(live.free_gpus.length)];
 
 export const nodeCap = (row: DeviceRow, live: RecordNode["live"]) => live?.cap ?? capOf(row);
 
-function stateOf(row: DeviceRow, live: RecordNode["live"]) {
-  const off = row.device.off && `${W.nodeAssigned} ${W.switchOff}`;
-  if (!row.connected || !live) return [off, nodeLine(row)].filter(Boolean).join(SEP);
+function stateOf(row: DeviceRow, live: RecordNode["live"]): string[] {
+  const off = row.device.off ? [`${W.nodeAssigned} ${W.switchOff}`] : [];
+  if (!row.connected || !live) return [...off, connectionWord(row), ...failureWords(row)].filter(Boolean);
   const room = roomState(live), free = room === W.nodePressure.ok;
-  return [off, off && free ? W.connected : room, ...failureWords(row), roomLine(live)].filter(Boolean).join(SEP);
+  return [...off, off.length && free ? W.connected : room, ...failureWords(row), ...roomParts(live)];
 }
 
-function NodeRow({ name, sub, control }: { name: string; sub: string; control?: ComponentChildren }) {
+function NodeRow({ name, sub, control }: { name: string; sub: string | readonly string[]; control?: ComponentChildren }) {
   const { wide } = useApp();
   return <SettingRow to={pageHref(`device/${name}`)} lead={wide ? <span class="settings-lead"><LaptopIcon /></span> : undefined} title={name} sub={sub} control={control} testid="node-row" />;
 }
 
 function WorkNode({ row, live }: { row: DeviceRow; live: RecordNode["live"] }) {
   const signIn = row.connected && row.tools.find((tool) => tool.state === "failing" && tool.failure?.kind === "no_token");
-  return <NodeRow name={row.name} sub={stateOf(row, live)} control={signIn ? <ToolSignIn machine={row.name} tool={signIn} /> : <Pill text={connectionWord(row)} tone={row.connected ? "done" : "failed"} />} />;
+  return <NodeRow name={row.name} sub={stateOf(row, live)} control={signIn ? <ToolSignIn machine={row.name} tool={signIn} /> : row.connected ? <Pill text={W.connected} tone="done" /> : undefined} />;
 }
 
 export const NodesScreen = () => <SettingsShell page="nodes"><NodesPage /></SettingsShell>;

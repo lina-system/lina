@@ -74,7 +74,7 @@ describe("nodes screen", () => {
   test.each([true, false])("one list says each work node's state and each failing tool's failure, and a row opens the node's page (wide %s)", async (wide) => {
     const view = await openApp("#/nodes", { wide });
     await waitFor(() => expect(view.getAllByTestId("node-row")).toHaveLength(3));
-    expect(nodeRows(view)).toEqual(["모래톱|사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개|연결됨", "솔방울|연결됨 · 탐색 로그인 필요|탐색 로그인", "물레방아|연결 끊김 · 글결 시간 초과|연결 끊김"]);
+    expect(nodeRows(view)).toEqual(["모래톱|사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개|연결됨", "솔방울|연결됨 · 탐색 로그인 필요|탐색 로그인", "물레방아|연결 끊김 · 글결 시간 초과"]);
     expect(view.getByTestId("screen-nodes").querySelectorAll("ul")).toHaveLength(1);
     expect(view.queryByTestId("nodes-summary") !== null).toBe(wide);
     expect(view.getAllByTestId("node-row")[0].querySelector("a")!.getAttribute("aria-label")).toBe("모래톱 · 사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개");

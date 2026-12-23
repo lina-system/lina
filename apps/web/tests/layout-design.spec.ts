@@ -153,6 +153,14 @@ test.describe("drawn design", () => {
     }
   });
 
+  test("the totals beside the nodes start level with the title of the list", async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await gotoSynthetic(page, "#/nodes");
+    const title = (await page.locator(".nodes .settings-head").boundingBox())!, total = (await page.getByTestId("nodes-summary").locator("> div").first().boundingBox())!;
+    expect(total.x).toBeGreaterThan(title.x + title.width);
+    expect(Math.abs(total.y - title.y)).toBeLessThanOrEqual(0.5);
+  });
+
   test("the page links its manifest and touch icon and asks to open as an app", async ({ page, request }) => {
     await page.goto(APP);
     expect((await (await request.get(await page.locator('link[rel="manifest"]').evaluate((l: HTMLLinkElement) => l.href))).json()).display).toBe("standalone");

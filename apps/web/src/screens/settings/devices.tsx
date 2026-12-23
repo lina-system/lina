@@ -5,7 +5,7 @@ import { ago } from "../../../../client/src/time";
 import { SEP, W } from "../../../../client/src/words";
 import { DriveIcon, FileIcon, LaptopIcon, NodeIcon, RetryIcon, ServerIcon } from "../../ui/icons";
 import { ErrorLine, Link, useApp } from "../../ui/parts";
-import { NodeActions, nodeCap, roomLine, roomState } from "../nodes";
+import { NodeActions, nodeCap, roomParts, roomState } from "../nodes";
 import { Group, Lines, pageHref, Pill, SettingRow, SwitchRow } from "../settings-parts";
 import { MachineToolRow } from "./machine-tools";
 import { Columns, Facts, Notice } from "./parts";
@@ -61,7 +61,7 @@ function Room({ name, live }: { name: string; live: NonNullable<RecordNode["live
   return (
     <section class="settings-group settings-card settings-room" aria-label={S.room} data-testid="device-room">
       <span class="settings-room-icon"><ServerIcon /></span>
-      <Lines title={name} sub={roomLine(live)} />
+      <Lines title={name} sub={roomParts(live)} />
       <Pill text={roomState(live)} tone={live.disk_mib === 0 || live.pressure !== "ok" ? "waiting" : "done"} />
     </section>
   );

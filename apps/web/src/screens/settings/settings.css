@@ -96,8 +96,8 @@
   .settings-columns.is-single { grid-template-columns: minmax(0, 1fr); }
   .is-slim .settings-stats { grid-template-columns: minmax(0, 1fr); }
   .settings-column + .settings-column:not(:empty) { margin-top: 0; }
-  /* When only one column opens with a title, the other starts at that title's card. */
-  .settings-column:has(> .settings-group:first-child > .settings-head) + .settings-column:not(:has(> .settings-group:first-child > .settings-head)),
+  /* When only one column opens with a title, the other starts at that title's card. Totals in a slim column start at the title. */
+  .settings-columns:not(.is-slim) > .settings-column:has(> .settings-group:first-child > .settings-head) + .settings-column:not(:has(> .settings-group:first-child > .settings-head)),
   .settings-columns:has(> .settings-column + .settings-column > .settings-group:first-child > .settings-head) > .settings-column:first-child:not(:has(> .settings-group:first-child > .settings-head)) { padding-top: calc(var(--lh-sub) + 7px); } /* 7px is --section-bottom at the title's own size; on the column it would resolve at body size. */
 }
 

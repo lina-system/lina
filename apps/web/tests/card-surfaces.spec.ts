@@ -75,19 +75,25 @@ test("quick add placeholder and task titles share a text start", async ({ page }
 test("node states end on one line and the add action has its own surface", async ({ page }) => {
   await gotoSynthetic(page, "#/nodes");
   const ends = await page.getByTestId("node-row").locator(".settings-pill, button").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
-  expect(ends).toHaveLength(3);
-  expect(ends).toEqual(Array(3).fill(ends[0]));
+  expect(ends).toHaveLength(2);
+  expect(ends).toEqual(Array(2).fill(ends[0]));
   await expect(page.getByTestId("node-join")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
 });
 
 test("the rows by use share their columns and stay inside the card", async ({ page }) => {
   await gotoSynthetic(page, "#/settings/usage", "&usage=demo");
-  const rows = await page.getByTestId("usage-use").evaluateAll(all => all.map(el => {
+  const read = () => page.getByTestId("usage-use").evaluateAll(all => all.map(el => {
     const row = el.getBoundingClientRect(), box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
     return { name: box(".usage-name").left, bar: [box("progress").left, box("progress").width], share: box(".usage-share").right, tokens: box(".usage-tokens").right, inside: box(".usage-tokens").right <= row.right };
   }));
+  const rows = await read();
   expect(rows).toHaveLength(7);
   expect(rows).toEqual(Array(7).fill({ ...rows[0], inside: true }));
+  // The largest number a sum can hold widens the column of every row alike.
+  await page.getByTestId("usage-use").nth(1).locator(".usage-tokens").evaluate(el => { el.textContent = `${Number.MAX_SAFE_INTEGER.toLocaleString("ko-KR")} 토큰`; });
+  const wide = await read();
+  expect(wide).toEqual(Array(7).fill({ ...wide[0], inside: true }));
+  expect(wide[0].bar[1]).toBeGreaterThan(80);
 });
 
 test("quick add, grouping and cards line up, with space for a wrapped goal", async ({ page }) => {

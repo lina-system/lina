@@ -63,10 +63,21 @@ for (const width of [390, 1440]) test(`every node stands once, in one card, with
   await expect(cards).toHaveCount(1);
   await expect(cards.getByTestId("node-row")).toHaveCount(3);
   const rows = await cards.getByTestId("node-row").evaluateAll(all => all.map(el => {
-    const row = el.getBoundingClientRect(), state = el.querySelector(".sub")!.getBoundingClientRect(), end = el.querySelector(".settings-pill, button")!.getBoundingClientRect();
+    const row = el.getBoundingClientRect(), state = el.querySelector(".sub")!.getBoundingClientRect(), end = el.querySelector(".settings-pill, button, .disclosure")!.getBoundingClientRect();
     return { left: el.querySelector(".title")!.getBoundingClientRect().left, tall: row.height >= 44, inside: state.bottom <= row.bottom && end.right <= row.right && end.bottom <= row.bottom, apart: state.right <= end.left };
   }));
   expect(rows).toEqual(Array(3).fill({ left: rows[0].left, tall: true, inside: true, apart: true }));
+  const broken = await cards.locator(".sub").evaluateAll(all => all.flatMap(sub => sub.textContent!.split(" · ").filter(part => {
+    const walker = document.createTreeWalker(sub, NodeFilter.SHOW_TEXT), range = document.createRange();
+    for (let text = walker.nextNode(); text; text = walker.nextNode()) {
+      const at = text.textContent!.indexOf(part);
+      if (at < 0) continue;
+      range.setStart(text, at); range.setEnd(text, at + part.length);
+      return new Set([...range.getClientRects()].map(({ top }) => top)).size !== 1;
+    }
+    return true;
+  })));
+  expect(broken).toEqual([]);
 });
 
 test("the scenario empty state is a raised card", async ({ page }) => {
