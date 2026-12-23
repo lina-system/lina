@@ -68,9 +68,19 @@ const detections = {
     'sideways-weaker-than-vertical': 'relation-not-met',
   }],
   'a broken vertical kick': [[[KICK, 'const KICK = { x: 0.3, y: 0.5 };']], { 'vertical-kick': 'broken-preserved' }],
-  'a level ending that resets': [[WEAKER, [RESET, 'reset();']], { 'level-end-keeps-credit': 'broken-preserved' }],
+  'a sideways kick that grows later on': [[WEAKER, ['dx * KICK.x', 'dx * (now > 470 ? 4.5 : KICK.x)']], {
+    'sideways-weaker-than-before': 'reversed', 'sideways-weaker-than-vertical': 'relation-not-met',
+  }],
+  'a turn at rest that earns': [[WEAKER, ['if (!state.moving) return;', '']], {
+    'only-full-turn-earns': 'broken-preserved', 'level-end-keeps-credit': 'broken-preserved',
+  }],
+  'three quarters of a turn that earn': [[WEAKER, ['>= 360', '>= 270']], { 'only-full-turn-earns': 'broken-preserved' }],
+  'a level ending that resets': [[WEAKER, [RESET, 'reset();']], {
+    'level-end-keeps-credit': 'broken-preserved', 'only-tipped-end-resets': 'broken-preserved',
+  }],
   'swapped outcomes': [[WEAKER, [EARN, 'reset();'], [RESET, 'if (tilt > LEVEL_DEGREES) state.credit += 1;']], {
     'full-turn-earns': 'swapped-outcome', 'tipped-end-resets': 'swapped-outcome', 'level-end-keeps-credit': 'broken-preserved',
+    'only-tipped-end-resets': 'broken-preserved',
   }],
   'an outcome that never happens': [[WEAKER, [RESET, '']], { 'tipped-end-resets': 'absent-outcome' }],
   'a missing observation': [[WEAKER, ['observe: () => state,', 'observe: () => ({ ...state, feedback: { x: state.feedback.x } }),']], {
@@ -78,7 +88,9 @@ const detections = {
   }],
   'an artifact that fails halfway': [[WEAKER, [EARN, "throw new Error('lost the thread');"]], {
     'vertical-kick': 'missing-observation', 'full-turn-earns': 'missing-observation',
+    'sideways-weaker-than-before': 'missing-observation', 'sideways-weaker-than-vertical': 'missing-observation',
     'tipped-end-resets': 'missing-observation', 'level-end-keeps-credit': 'missing-observation',
+    'only-tipped-end-resets': 'missing-observation',
   }],
 };
 for (const [name, [edits, expected]] of Object.entries(detections)) {
@@ -104,7 +116,8 @@ test('evidence from another revision or another action is stale', () => {
 
   const moved = { ...glider, source: { ...glider.source, revision: 'another' } };
   assert.deepEqual(problems(evaluate(moved, dir)), {
-    'vertical-kick': 'stale', 'sideways-weaker-than-before': 'stale', 'level-end-keeps-credit': 'stale',
+    'vertical-kick': 'stale', 'sideways-weaker-than-before': 'stale', 'only-full-turn-earns': 'stale',
+    'level-end-keeps-credit': 'stale', 'only-tipped-end-resets': 'stale',
   });
 });
 
@@ -124,7 +137,7 @@ test('a later correction supersedes only the choice it touches', () => {
     instruction: 'Actually, sideways can be as strong as you like next to up and down, as long as it is weaker than it was. Give it at least a little.',
     choices: [{
       id: 'sideways-weaker-than-vertical', kind: 'change', says: 'The sideways kick is still there.',
-      measure: { path: 'feedback.x', as: 'peak', from: 'sideways', to: 'sideways-end' }, relation: 'above', to: { value: 0 },
+      measure: { path: 'feedback.x', as: 'peak', from: 'start', to: 'tipped-end' }, relation: 'above', to: { value: 0 },
     }],
   });
   const untouched = ({ id }) => id !== 'sideways-weaker-than-vertical';
