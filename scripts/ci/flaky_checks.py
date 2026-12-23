@@ -25,8 +25,9 @@ Api = Callable[..., object]
 LEDGER_TITLE = "CI: checks that failed and then passed on the same tree"
 UPKEEP_MILESTONE = "Upkeep (rolling)"
 LOOKBACK, REPEAT = timedelta(days=7), 2
-# Fails only when one of its parts fails, and that part is recorded itself.
-GATES = frozenset({"Engine contract"})
+# Fails only when one of its parts fails, and that part is recorded itself, or when the parts were cancelled, as in an
+# entry the merge queue dropped.
+GATES = frozenset({"Engine contract", "Engine contract (goal)", "Rust tests (Linux)"})
 MARK = re.compile(r"<!-- flaky-check (\{.*?\}) -->")
 _TIMESTAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ")
 _COLOR = re.compile(r"\x1b\[[\d;]*m")
