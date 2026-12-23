@@ -18,9 +18,9 @@ A missing answer at any step means nothing is collected.
 For typed text the title is read again before each look at the field, and a new title is decided before anything else is read. What happens to the burst then:
 
 - **The new title is excluded:** the burst is dropped.
-- **The text goes on:** the burst stays open and keeps its first title. This is the case when the title is made from the text, as in a mail's subject field, or shares a word with the last title, as with an "Edited" mark.
-- **The text was replaced,** as when a chat shows another conversation: the burst ends under its first title, and what follows belongs to the new one. If input since the last look may have erased the text, it is dropped and counted instead.
-- **A title with nothing in common** with the text or the last title stands for another document, so it ends the burst as well. It never cuts a number, and it cuts at most once in 2 seconds.
+- **The text was replaced** by anything other than keys, less than 2 seconds before or after the new title, as when a chat shows another conversation: the burst ends, and what follows belongs to the new title. The text goes out under its first title if it still stood at the last look before the change. If input may have erased it, or it may hold letters of both documents, it is dropped and counted.
+- **The text goes on and the title has another word in place of one,** as "Bob - Chat" after "Alice - Chat": this stands for another document, so it ends the burst as well. A shared word does not prevent that. Such a title does not cut a number, and it cuts at most once in 2 seconds, unless input is in doubt (see "Erased text" below).
+- **The text goes on and the title only gains or loses words,** as with an "Edited" mark, or takes its new words from the text's first line, as in a mail's subject field: the burst stays open and keeps its first title. A letter typed right after a shortcut or click is the exception: then the burst is dropped and counted.
 
 At the hand-over the decision is asked about the first and the current title, so text typed just before a move to an excluded title is dropped.
 
@@ -50,8 +50,8 @@ A stream reads `not_granted`, `off`, `not_connected`, `permission_missing`, `pau
 
 - **No keys.** The event tap reports that a key went down and whether it was Return without a shortcut, never any other key. The text comes from the field itself, compared with what stood there before typing.
 - **Composition.** Text an input method has not committed is left out, and a pause does not end a burst while a syllable is open. A field that reports a composition outside its own text is not read. If an app does not report composition and an input method is selected, its text is read only after the field is left.
-- **Bursts** end after 2 seconds without a key, on an app, window or field switch, on a title that stands for other text (see above), and when Return empties the field, as on sending a message.
-- **Erased text** is not recorded: a field emptied in any other way than by Return leaves nothing. Return counts only if no other key, shortcut or click is unexplained since the last look. Otherwise the text may have been erased, or its last letters were never seen, so the burst is dropped and counted. The same holds if the field cannot be read again.
+- **Bursts** end after 2 seconds without a key, on an app, window or field switch, on a title that stands for another document (see above), and when Return empties the field, as on sending a message.
+- **Erased text** is left out as far as the field shows it in time (see [Known gaps](#known-gaps)). A field emptied in any other way than by Return leaves nothing. Return counts only if no other key, shortcut or click is in doubt. Input is in doubt until the field has answered it, or until a check about half a second later finds nothing more to come. Until then the text may have been erased, or its last letters were never seen, so a burst that ends is dropped, and counted if typed text had been seen. The same holds if the field cannot be read again.
 - **Typed, not written by the app.** Changes that follow a shortcut or a click are not typed text. After a key, an insertion counts as typed only if it is at most one character longer than the number of keys pressed. Composed text that the key commits comes on top. A terminal's output, a long completion or a recalled message is longer and is left out.
 - **Protected fields.** Secure fields and fields whose name is on the lists in `CaptureMask.swift` and `CaptureField.swift` (passwords, codes, tokens, keys, cards, accounts, payment, national ID numbers) are never read. The same holds for one-line fields without a label, for unknown roles and sites, for a browser's own pages and extensions, and while macOS secure input is active. A key press there ends in the event tap: no text, time, count or record. Keys pressed before the app reports the new focus are held in memory for a moment and never handed over.
 - A field with more than 100,000 characters is not read.
@@ -78,24 +78,30 @@ The clipboard is checked every half second and right before an app switch. One c
 
 **Protected content that can still get through**
 
-- Field names are recognized in English and Korean, and neither list is complete. In German, French, Spanish, Japanese and simplified Chinese only the word for "password" is. A visible password, code, card or ID field with another name, such as plain "Code" or "Account", is read.
+- Field names are recognized in English and Korean, and neither list is complete. In German, French, Spanish, Japanese and simplified Chinese only the word for "password" is. A visible password, code, card or ID field with another name, such as plain "Code" or "Account", is read. The lists also refuse some ordinary fields, such as "Enter code here" or "Token name".
 - An unlabelled text area is read. Masking there catches only labelled secrets and known shapes.
 - Masking sees one burst and the field around it. A card number typed with a pause of 2 seconds or more goes out in parts, and the first part may not be masked.
 - Text that stood in the field for 2 seconds without a key is already handed over when it is erased later.
+- An app that needs longer than one check (half a second) to act on a deletion can still let erased text through, if Return follows or the app is left. Rarely, a somewhat faster one can too.
+- If the app is left before a deletion shows, erased text can be recorded: a single Delete, or a cut or another shortcut with no key after it. The first looks like a key for the next field, the second like leaving by a shortcut.
 
 **Typed text that is missing or cut**
 
 - Text the app writes is told apart by its length only. Up to one character more than the keys pressed in the last half second to second passes as typed.
 - A word that autocorrect replaces can be left out, except for its unchanged letters. So can a kanji or hanzi conversion in an app that hides composition.
 - A message sent with a button or a shortcut is recorded only as far as an earlier pause had already ended the burst.
-- A message sent within about half a second to a second of a paste or another shortcut is dropped and counted, because a paste and then Return looks the same as a cut and then Return. The same holds if its last letters were not seen before it left, or the next message was begun before the field was looked at again.
-- When a title with nothing in common with the last one appears, letters typed since the last look, or a syllable still open, can be missing. After any new title, a paste, cut or correction within 2 seconds can drop the burst, which is counted.
+- A message sent within about half a second to a second of a paste or another shortcut is dropped and counted, because a paste and then Return looks the same as a cut and then Return. So is one sent that soon after a click, even with letters typed in between, or after any key that changes nothing, such as an arrow or a second Return. In a slow app this can last longer. The same holds if its last letters were not seen before it left, or the next message was begun before the field was looked at again.
+- A message that was sent before any of it was seen leaves nothing, not even a count.
+- After a dropped message, a new title within 2 seconds drops the next one as well. This affects slow apps that name their window after the text.
+- Text replaced without keys, as by a completion or correction that leaves less than half of what was typed, is dropped and counted.
+- When a title that stands for another document appears, letters typed since the last look, or a syllable still open, can be missing. After any new title, a paste, cut or correction within 2 seconds can drop the burst, which is counted.
 - An open burst is dropped without a count if macOS secure input is active when the app, window or field changes.
 - An app that answers no Accessibility request within 0.25 seconds is treated as unreadable for that moment.
 
 **Labels and rules**
 
-- An app that shows new content before it changes the title is seen under the old title until then. One that shows it more than 2 seconds after the title may have its first letters counted under the old one.
+- An app that shows new content before it changes the title is seen under the old title until then. Letters typed into an empty new document can go out under the old title if the new one follows more than about half a second after the click.
+- A title that only gains or loses words, or takes them from the text, can keep a burst open although it names another document, as "Alice, Bob" after "Alice". If the text does not change with it, or changes 2 seconds or more apart, what is typed next goes out under the first title. The same holds for a new title in the middle of a number, or within 2 seconds of one that already cut the burst.
 - A framed page is known by the frame's own host. A rule against the outer site does not match it.
 - Browser pages without a readable host, and extension pages, are refused as a whole, not by name.
 - A copy carries the app and title in front when the clipboard is checked, up to half a second later. Only an app switch checks it first.
