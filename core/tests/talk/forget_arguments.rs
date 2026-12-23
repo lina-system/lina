@@ -197,6 +197,14 @@ async fn forget_while_running(holder: &'static str, agent: &str, forget: &str, w
     }
 }
 
+/// Keeps the result of `call_keep` from being stored until the lock is given back.
+const HOLD_RESULT: &str = "CREATE FUNCTION talk.hold_result() RETURNS trigger LANGUAGE plpgsql AS $$
+     BEGIN IF NEW.tool_call_id = 'call_keep' THEN PERFORM pg_advisory_xact_lock(380); END IF; RETURN NEW; END $$;
+     CREATE TRIGGER hold_result BEFORE INSERT ON talk.messages FOR EACH ROW EXECUTE FUNCTION talk.hold_result();
+     SELECT pg_advisory_lock(380);";
+
+const WAITS_ADVISORY: &str = "pg_locks JOIN pg_database AS d ON d.oid = database WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted";
+
 #[tokio::test]
 async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
     const GONE: &str = "Rowan keeps quartz bells by the door.";
@@ -206,18 +214,10 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
         rs! { rcall!("call_keep", remember {"text": GONE}), says("Kept."), says("Still here.") },
     );
     let own = owner(&db).await;
-    own.batch_execute(
-        "CREATE FUNCTION talk.hold_result() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN IF NEW.tool_call_id = 'call_keep' THEN PERFORM pg_advisory_xact_lock(380); END IF; RETURN NEW; END $$;
-         CREATE TRIGGER hold_result BEFORE INSERT ON talk.messages FOR EACH ROW EXECUTE FUNCTION talk.hold_result();
-         SELECT pg_advisory_lock(380);",
-    )
-    .await
-    .unwrap();
+    own.batch_execute(HOLD_RESULT).await.unwrap();
     let forget = async {
         until("the result to wait", || async {
-            let waiting: i64 = db_cnt(&db, "pg_locks JOIN pg_database AS d ON d.oid = database WHERE d.datname = current_database() AND locktype = 'advisory' AND NOT granted").await;
-            (waiting > 0).then_some(())
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
         })
         .await;
         forget_as(&owner(&db).await, "alpha", LINE, GONE).await;
@@ -265,6 +265,104 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
     done(&frames);
     let next = &m.requests()[1];
     emptied(next, "call_keep");
+    has! { &pair(next, "call_dock").1; "Birch oars" };
+}
+
+/// The turn stores the remember result while its own forget, in the same batch, is unfinished and holds the lock the
+/// result waits for.
+#[tokio::test]
+async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for_it() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    let db = alpha_db("talk_forget_args_same_turn");
+    let dock = dock(&db).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_keep" => remember {"text": KEPT};
+                "call_forget" => forget {"refs": [&dock]};
+            },
+            says("Both done."),
+        },
+    );
+    let own = owner(&db).await;
+    own.batch_execute(
+        "CREATE FUNCTION memory.hold_forget() RETURNS trigger LANGUAGE plpgsql AS $$
+         BEGIN PERFORM pg_advisory_xact_lock(381); RETURN NEW; END $$;
+         CREATE TRIGGER hold_forget BEFORE INSERT ON memory.forgotten FOR EACH ROW EXECUTE FUNCTION memory.hold_forget();
+         SELECT pg_advisory_lock(381);",
+    )
+    .await
+    .unwrap();
+    let release = async {
+        until("the forget and the result to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await == 2).then_some(())
+        })
+        .await;
+        own.batch_execute("SELECT pg_advisory_unlock(381)")
+            .await
+            .unwrap();
+    };
+    let said = format!("I keep coral whistles in the shed. Keep that, and forget {dock}.");
+    let turn = tokio::time::timeout(Duration::from_secs(60), post(&core, "alpha", &said));
+    let (frames, ()) = tokio::join!(turn, release);
+    done(&frames.expect("the turn hangs"));
+    let next = &m.requests()[1];
+    assert_eq!(pair(next, "call_keep").0, json!({"text": KEPT}));
+    has! { &pair(next, "call_forget").1; "forgotten" };
+}
+
+/// Something was forgotten since the engine began, so the remember result starts it again. The turn must not wait then
+/// for the row of its conversation: a forget of its own can hold it, and only the turn moves that call on. Here the test
+/// holds the row, and the other call of the batch shows whether the turn still moves.
+#[tokio::test]
+async fn a_remember_result_after_a_forget_does_not_wait_for_the_conversation() {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
+    const OTHER: &str = "Old ropes lie in the boat.";
+    let (db, _, _) = start_agents("talk_forget_args_row", &["alpha", "beta"], vec![]);
+    let dock = dock(&db).await;
+    db_exec(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', $1)", &[&OTHER]).await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcalls! {
+                "call_keep" => remember {"text": KEPT};
+                "call_dock" => open {"ref": &dock};
+            },
+            says("Checked."),
+        },
+    );
+    let (result, line, row) = (owner(&db).await, owner(&db).await, owner(&db).await);
+    result.batch_execute(HOLD_RESULT).await.unwrap();
+    line.batch_execute(&format!("BEGIN; SELECT FROM memory.lines WHERE '{dock}' = 'line:' || line_id FOR UPDATE")).await.unwrap();
+    let steps = async {
+        until("the result to wait", || async {
+            (db_cnt(&db, WAITS_ADVISORY).await > 0).then_some(())
+        })
+        .await;
+        open_waits(&db).await;
+        forget_as(&owner(&db).await, "alpha", LINE, OTHER).await;
+        row.batch_execute("BEGIN; SELECT FROM talk.conversations WHERE agent_id = 'beta' FOR NO KEY UPDATE").await.unwrap();
+        result.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
+        until("the turn to take the result", || async {
+            let taken = db_cnt(&db, "talk.tool_calls WHERE call_id = 'call_keep' AND state = 'done'").await;
+            let stuck = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%UPDATE talk.conversations%'").await;
+            (taken + stuck > 0).then_some(())
+        })
+        .await;
+        line.batch_execute("COMMIT").await.unwrap();
+        until("the open to end while the row is held", || async {
+            let ended = "talk.messages WHERE role = 'tool' AND tool_call_id = 'call_dock'";
+            (db_cnt(&db, ended).await > 0).then_some(())
+        })
+        .await;
+        row.batch_execute("COMMIT").await.unwrap();
+    };
+    let said = "I keep coral whistles in the shed. Keep that and check the dock.";
+    let (frames, ()) = tokio::join!(post(&core, "beta", said), steps);
+    done(&frames);
+    let next = &m.requests()[1];
+    assert_eq!(pair(next, "call_keep").0, json!({"text": KEPT}));
     has! { &pair(next, "call_dock").1; "Birch oars" };
 }
 

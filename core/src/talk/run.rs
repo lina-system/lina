@@ -2121,8 +2121,9 @@ async fn scrub_racy_tool_result_in_tx(
     call_id: &str,
     scrub_session_lines: bool,
 ) -> Result<(), StoreError> {
-    tx.execute(
-        "UPDATE talk.messages
+    let scrubbed = tx
+        .execute(
+            "UPDATE talk.messages
          SET content = $2,
              content_sha256 = encode(sha256(convert_to($2, 'UTF8')), 'hex'),
              native = jsonb_set(coalesce(native, '{}'::jsonb), '{failed}', 'true'::jsonb)
@@ -2131,9 +2132,14 @@ async fn scrub_racy_tool_result_in_tx(
            AND role = 'tool'
            AND tool_name IN ('search', 'open', 'expand', 'ask')
            AND forgotten_at IS NULL",
-        &[&uid, &RACY_TOOL_NOTE, &agent],
-    )
-    .await?;
+            &[&uid, &RACY_TOOL_NOTE, &agent],
+        )
+        .await?;
+    if scrubbed == 0 {
+        // A remember result, which the store empties itself. Ending here also keeps the turn from waiting for the
+        // conversation's row while a forget that the turn is running holds it.
+        return Ok(());
+    }
     if scrub_session_lines {
         let rows = tx
             .query(
