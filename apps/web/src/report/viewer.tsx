@@ -74,8 +74,8 @@ function sameBlock(blocks: readonly Element[], { text, at, fromEnd }: Place): nu
 // Crossing 900 px draws the report anew in the other shell, in the same pass that removes this one.
 let left: { readonly key: string; readonly place: Place | null } | null = null;
 
-function useReadingPlace(report: { current: HTMLElement | null }, key: string, drawn: boolean): void {
-  const place = useRef<Place | null>(null), put = useRef(-1), size = useRef("");
+function useReadingPlace(report: { current: HTMLElement | null }, key: string, drawn: boolean, revision: string): void {
+  const place = useRef<Place | null>(null), put = useRef(-1), size = useRef(""), shown = useRef(revision);
   const sizeNow = () => `${report.current!.offsetWidth}x${report.current!.offsetHeight}`;
   const read = () => {
     const el = report.current!;
@@ -100,6 +100,11 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     put.current = scroller.scrollTop;
     size.current = sizeNow();
   };
+  // Read while the last version is still drawn: a scroll whose event comes after the new one would be placed in the wrong text.
+  if (shown.current !== revision) {
+    shown.current = revision;
+    if (drawn && report.current) note();
+  }
   useLayoutEffect(() => {
     if (!drawn) return;
     place.current = left?.key === key ? left.place : null;
@@ -120,7 +125,7 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
       queueMicrotask(() => { left = null; });
     };
   }, [key, drawn]);
-  useResize(() => (drawn ? report.current : null), hold, [key, drawn]);
+  useResize(() => (drawn ? report.current : null), hold, [key, drawn, revision]);
 }
 
 /**
@@ -133,7 +138,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
   const article = useRef<HTMLElement>(null);
   useEscape(onEscape ?? onClose);
-  useReadingPlace(article, key, Boolean(report));
+  useReadingPlace(article, key, Boolean(report), `${report?.shownVersion}:${report?.updatedAt}`);
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
   const close = onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null;

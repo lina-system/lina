@@ -236,12 +236,48 @@ test("words waiting for their chat give way to what the person selects meanwhile
   await page.setViewportSize({ width: 1280, height: 900 });
   const release = await holdChatAnew(page);
   await expect(field(page)).toBeFocused();
-  await page.keyboard.press("End");
+  // Words selected by script leave the field focused without its caret, which a person's own selection never does.
+  await field(page).evaluate((el) => { const area = el as HTMLTextAreaElement; area.setSelectionRange(area.value.length, area.value.length); });
   await page.keyboard.press("Shift+ArrowLeft");
   await release();
   expect(await selected(page)).not.toBe(CHAT_WORDS);
   await page.keyboard.type("글");
   await expect(field(page)).toHaveValue("이어서 쓸 글");
+});
+
+/** Sends a new version of the long report with paragraphs added at its top, and waits until it is drawn. */
+async function addAbove(page: Page, core: Core, added: number): Promise<void> {
+  const key = routePath("report", REPORT_IDS.long), was = core.bodies().get(key) as { version: number; body: string; versions: { version: number; at: number }[] }, version = was.version + 1;
+  core.bodies().set(key, { ...was, version, shownVersion: version, versions: [...was.versions, { ...was.versions.at(-1)!, version }], body: `${Array.from({ length: added }, (_, i) => `${version}판에 새로 넣은 ${i + 1}번째 문단입니다.`).join("\n\n")}\n\n${was.body}` });
+  core.socket()!.send(JSON.stringify({ cursor: `c${version}`, events: [{ source: "reports", kind: "updated", id: REPORT_IDS.long, at: Math.floor(Date.now() / 1000) }] }));
+  await expect(page.locator(".report-body")).toContainText(`${version}판에 새로 넣은 ${added}번째`);
+}
+
+test("a scroll just before a new version is drawn keeps the place it reached", async ({ page }) => {
+  // The page scrolls as the new version's answer is read, so the scroll's own event comes after the drawing.
+  await page.addInitScript((id) => {
+    const real = window.fetch.bind(window);
+    window.fetch = async (...args) => {
+      const answer = await real(...args), scroll = (window as unknown as { __scroll?: () => void }).__scroll;
+      if (!scroll || !answer.url.includes(`/reports/${id}`) || answer.url.includes("/images/")) return answer;
+      const body = await answer.arrayBuffer();
+      scroll();
+      return new Response(body, { status: answer.status, headers: answer.headers });
+    };
+  }, REPORT_IDS.long);
+  await page.setViewportSize({ width: 390, height: 900 });
+  const core = await openCore(page, `#/talk/ag-1/reports/${REPORT_IDS.long}`);
+  await expect(byId(page, "report-lead")).toBeVisible();
+  await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
+  await readHeading(page);
+  await heading(page).evaluate((el) => {
+    let scroller = el.parentElement!;
+    while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
+    const hook = window as unknown as { __scroll?: () => void };
+    hook.__scroll = () => { delete hook.__scroll; scroller.scrollTop -= 40; };
+  });
+  await addAbove(page, core, 1);
+  await expect.poll(async () => Math.abs((await readingGap(page)) - 48)).toBeLessThanOrEqual(2);
 });
 
 for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
@@ -251,12 +287,8 @@ for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [3
     await expect(byId(page, "report-lead")).toBeVisible();
     await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
     await readHeading(page);
-    const key = routePath("report", REPORT_IDS.long);
     for (const added of [1, 3]) {
-      const was = core.bodies().get(key) as { version: number; shownVersion?: number; body: string; versions: { version: number; at: number }[] }, version = was.version + 1;
-      core.bodies().set(key, { ...was, version, shownVersion: version, versions: [...was.versions, { ...was.versions.at(-1)!, version }], body: `${Array.from({ length: added }, (_, i) => `${version}판에 새로 넣은 ${i + 1}번째 문단입니다.`).join("\n\n")}\n\n${was.body}` });
-      core.socket()!.send(JSON.stringify({ cursor: `c${version}`, events: [{ source: "reports", kind: "updated", id: REPORT_IDS.long, at: Math.floor(Date.now() / 1000) }] }));
-      await expect(page.locator(".report-body")).toContainText(`${version}판에 새로 넣은 ${added}번째`);
+      await addAbove(page, core, added);
       await expect.poll(async () => Math.abs((await readingGap(page)) - 8), { message: `${added} added above` }).toBeLessThanOrEqual(2);
     }
   });
