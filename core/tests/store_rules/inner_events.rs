@@ -226,6 +226,46 @@ async fn recorded_facts_move_the_state_once_with_no_model_and_nothing_moves_whil
     assert_eq!((notes, jobs), (0, 0), "no model, no inner layer");
 }
 
+/// What an agent feels about a goal rests on how it ended, so the appraisal is told and need not guess.
+#[tokio::test]
+async fn an_appraisal_of_an_ended_goal_is_told_whether_it_was_completed() {
+    let (db, owner) = open_owner("inner_events_goal_ending").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let ended: std::time::SystemTime = t0.into();
+    for (title, state) in [("Sort the shelf", "done"), ("Paint the door", "stopped")] {
+        let talk = seed_conv(&owner, "alpha", "owner", "goal").await;
+        owner
+            .execute(
+                "INSERT INTO goals.goals(goal_id, agent, conversation_id, title, direction, state, state_why, state_at)
+                 VALUES ($1, 'alpha', $2, $3, 'Do it.', $4, 'agent', $5)",
+                &[&Uuid::new_v4(), &talk, &title, &state, &ended],
+            )
+            .await
+            .unwrap();
+    }
+    let calm = || answer(json!({"kind": null, "felt": "calm", "plain_unsaid": "It is over"}));
+    let magpie = Magpie::start(vec![calm(), calm()]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let now = t0 + TimeDelta::minutes(1);
+    inner_events::pass(&store, &gateway, &AgentId::new("alpha"), now, CONFIG())
+        .await
+        .unwrap();
+
+    let asked = magpie.requests();
+    assert_eq!(asked.len(), 2);
+    for told in [
+        "A goal ended, completed: Sort the shelf",
+        "A goal ended, stopped before it was completed: Paint the door",
+    ] {
+        let with = asked.iter().filter(|r| r.body.to_string().contains(told));
+        assert_eq!(with.count(), 1, "{told}");
+    }
+}
+
 #[tokio::test]
 async fn an_answer_before_the_bound_cancels_the_question() {
     let (db, owner) = open_owner("inner_events_answered").await;

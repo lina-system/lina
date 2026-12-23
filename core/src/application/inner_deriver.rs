@@ -879,10 +879,9 @@ async fn prepare_context(
                             event_kind: job.event_kind.as_str(),
                             occurred_at: job.occurred_at.to_rfc3339(),
                             speaker: None,
-                            text: goals::goal_title(tx, *goal_id).await?.map_or_else(
-                                || "A goal ended.".to_owned(),
-                                |title| format!("A goal ended: {title}"),
-                            ),
+                            text: goals::told_ending(tx, *goal_id)
+                                .await?
+                                .unwrap_or_else(|| "A goal ended.".to_owned()),
                             reply: None,
                             first_after_gap: false,
                         },
