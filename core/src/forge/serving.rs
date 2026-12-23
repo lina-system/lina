@@ -223,6 +223,12 @@ fn moves(request: &[u8], branch: &str) -> Result<Option<Move>, &'static str> {
     }))
 }
 
+/// The commit `branch` is at in the repository in `folder`, empty when there is no such branch.
+async fn tip(folder: &Path, branch: &str) -> Result<String, ForgeError> {
+    let name = format!("refs/heads/{branch}");
+    line(folder, &["for-each-ref", "--format=%(objectname)", &name]).await
+}
+
 impl Git {
     /// The turn of `run` to push. A run has one, so that what its pushes hold on the core's disk does not add up.
     pub async fn turn(&self, run: Uuid) -> OwnedMutexGuard<()> {
@@ -314,6 +320,7 @@ impl Git {
             let to = quarantine.0.to_string_lossy();
             let clone = ["clone", "--quiet", "--bare", "--shared", "--template="];
             git(folder, &[&clone[..], &["--", ".", &to]].concat()).await?;
+            let before = tip(&quarantine.0, branch).await?;
             let args = [
                 "-c",
                 "receive.denyNonFastForwards=true",
@@ -333,16 +340,18 @@ impl Git {
             if !output.status.success() {
                 return Err(ForgeError::Git(NAME.to_owned(), trim_lossy(&output.stderr)));
             }
-            Ok(output.stdout)
+            Ok((before, output.stdout))
         };
-        let answer = timeout(GIT_LIMIT, run)
+        let (before, answer) = timeout(GIT_LIMIT, run)
             .await
             .map_err(|_| ForgeError::Timeout(NAME.to_owned()))??;
-        let name = format!("refs/heads/{branch}");
-        let tip = ["for-each-ref", "--format=%(objectname)", &name];
+        let Move { from, to } = &push.moves;
+        let unborn = from.bytes().all(|b| b == b'0');
+        let expected = if unborn { "" } else { from };
         Ok(Checked {
             answer,
-            accepted: line(&quarantine.0, &tip).await? == push.moves.to,
+            // A refused push can name the commit the branch is at already as its new one.
+            accepted: before == expected && tip(&quarantine.0, branch).await? == *to,
             moves: push.moves,
             home,
             quarantine,

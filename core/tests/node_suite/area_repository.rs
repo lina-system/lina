@@ -452,6 +452,21 @@ async fn a_node_reads_the_repository_of_the_run_it_holds_and_moves_only_the_run_
         assert!(!forced && said.contains("non-fast-forward"), "{said}");
         assert_eq!(holding(&area.bare(), ""), kept, "refused push {n}");
     }
+    // Its new commit is where the branch is already, so only the old one tells that git refused it.
+    let mut refused = Vec::new();
+    for (n, old) in [(3_u8, root.as_str()), (4, UNBORN)] {
+        let other = commit("other.bin", &[&[n], &big[..]].concat());
+        let kept = holding(&area.bare(), "");
+        let body = [moving(old, &first, &branch), pack(&clone, &other)].concat();
+        let push = hold.ask(Method::POST, "/git-receive-pack").body(body);
+        let answer = push.send().await.unwrap();
+        let status = answer.status();
+        let said = answer.text().await.unwrap();
+        let ng = said.contains(&format!("ng refs/heads/{branch}"));
+        refused.push((status, ng, holding(&area.bare(), "") == kept));
+    }
+    assert_eq!(refused, [(StatusCode::OK, true, true); 2]);
+    assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
 
     // Git compresses a fetch request over a kibibyte, which one that asks for this many commits always is.
     git(&clone, &["reset", "-q", "--hard", &first]);
