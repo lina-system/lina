@@ -172,14 +172,15 @@ export class Secrets {
   }
 
   /** Marks the characters of the text that belong to a secret. Null when that is too much to search. */
-  #held(text: string): Uint8Array | null {
-    const typed = this.#typed.length;
+  #held(text: string, longOnly = false): Uint8Array | null {
+    const wanted = longOnly ? this.#typed.filter((t) => t.edge === null) : this.#typed;
+    const typed = wanted.length;
     this.#steps -= (text.length + START) * (this.#patterns.length + (typed && typed + PREPARE));
     if (this.#steps < 0) return null;
     const held = new Uint8Array(text.length);
     for (const { pattern } of this.#patterns) for (const m of text.matchAll(pattern)) held.fill(1, m.index, m.index + m[0].length);
     for (const grouped of [true, false]) {
-      const values = this.#typed.filter((t) => t.grouped === grouped);
+      const values = wanted.filter((t) => t.grouped === grouped);
       if (values.length === 0) continue;
       const view = viewOf(text, !grouped);
       for (const value of values) mark(text, view, value, held);
@@ -187,10 +188,10 @@ export class Secrets {
     return held;
   }
 
-  /** Which of the texts, put together with `glue` between them, hold a secret or a piece of one. Fails when that is too
-   * much to search. */
-  within(texts: string[], glue: string): Set<number> {
-    const held = this.#held(texts.join(glue));
+  /** Which of the texts, put together with `glue` between them, hold a secret or a piece of one. With `longOnly` short
+   * typed values do not count. Fails when that is too much to search. */
+  within(texts: string[], glue: string, longOnly = false): Set<number> {
+    const held = this.#held(texts.join(glue), longOnly);
     if (!held) throw new Error("the page holds too much text to search");
     const found = new Set<number>();
     let start = 0;

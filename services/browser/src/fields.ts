@@ -34,9 +34,9 @@ export function readField(this: Element): Field {
 const NOT_TYPED = new Set(["hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color"]);
 
 const NAMED_SENSITIVE = [
-  /pass ?(word|code|phrase)|passwd|pwd|\bpin\b|비밀 ?번호|비번|암호/,
-  /one ?time|\bt?otp(code)?\b|\b[2m]fa\b|(verification|authentication|security|auth|sms) ?code|인증 ?(번호|코드)|보안 ?코드|일회용/,
-  /card ?(number|num\b|no\b|#|expir)|(credit|debit) ?card|\bcc ?(number|num|no|exp|csc|cvc|cvv)|\b(cvc|cvv|csc)(code)?\b|카드 ?번호/,
+  /pass ?(word|code|phrase)|passwd|pwd|\bpin(code)?\b|비밀 ?번호|비번|암호/,
+  /one ?time|\bt?otp(code|field|input)?\b|\b[2m]fa\b|(verification|authentication|security|auth|sms) ?code|인증 ?(번호|코드)|보안 ?코드|일회용/,
+  /card ?(number|num\b|no\b|#|expir)|(credit|debit) ?card|\bcc ?(number|num|no|exp|csc|cvc|cvv)|\b(cvc|cvv|csc)(code)?\b|^card( part)? \d+$|카드 ?번호/,
   /(account|acct) ?(number|num\b|no\b|#)|\b(account|acct)( id)?[ \d:*]*$|\biban\b|routing ?(number|no\b)|sort ?code|계좌/,
 ];
 
@@ -47,6 +47,7 @@ export function isSensitive(field: Field): boolean {
   return field.hints.some((hint) => {
     // `cardNumber`, `card_number`, `Card number` and `cardNumber1` are one name.
     const words = hint.replace(/([a-z])([A-Z])|([A-Z])(?=[A-Z][a-z])|([A-Za-z])(?=\d)/g, "$1$3$4 $2").replace(/[\s_.[\]-]+/g, " ").trim().toLowerCase();
-    return NAMED_SENSITIVE.some((pattern) => pattern.test(words));
+    // An abbreviation in capitals can run into the next word (`OTPinput`), so the name also counts as it is written.
+    return NAMED_SENSITIVE.some((pattern) => pattern.test(words) || pattern.test(hint.toLowerCase()));
   });
 }

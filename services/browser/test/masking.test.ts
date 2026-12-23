@@ -77,8 +77,11 @@ const PAGES: Record<string, string> = {
     <svg ${at([40, 260, 400, 200])}><text id="t" x="0" y="30" font-size="20" fill="rgb(${RED})">${CARD}</text><use href="#t" y="100"/></svg>
     <button aria-label="Pay with 4242\u20134242\u20134242\u20134242" ${field([300, 200, 50, 30])}></button>
     <button aria-label="Use my  s3cret! pass now" ${field([400, 200, 50, 30])}></button>${plain(ORDINARY)}`,
-  "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>
-    <style>.h::after{content:"";position:absolute;inset:0}</style><div class="h"></div><table width="100%" height="100"><tr><td>cell</table><svg viewBox="0 0 100 100" width="100" height="100"></svg>`,
+  "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
+  "/short-overlay": `${STYLE}<style>.h::after{content:"";position:absolute;inset:0}</style><input autocomplete="cc-csc" value="100" ${field(PW)}><div style="width:100%"><section class="h" ${at([0, 100, 600, 300])}>text</section></div>`,
+  "/short-table": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><table width="100%" style="margin-top:100px"><tr><td>cell</table>`,
+  "/short-drawing": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><svg viewBox="0 0 100 100" ${at([0, 100, 600, 300])}></svg>`,
+  "/long-size": `${STYLE}<input autocomplete="cc-number" value="${CARD}" ${field(PW)}><div width="${CARD}" ${at([40, 100, 200, 30])}></div><div class="n${CARD}" ${at([40, 140, 200, 30])}></div>${plain(ORDINARY)}`,
   "/in-broken": `${STYLE}<script>Object.defineProperty(HTMLInputElement.prototype, "labels", { get() { throw new Error("no labels"); } });</script><input type="password" ${field([20, 20, 100, 30])}>`,
   "/frame-broken": `${STYLE}<iframe src="/in-broken" ${at(FRAME)}></iframe>${plain([40, 440, 300, 60])}`,
   "/element": `${STYLE}<div style="height:1500px"></div><section aria-label="Payment" style="position:relative;margin-left:70.5px;width:400px;height:200px;background:rgb(${PLAIN})">
@@ -284,15 +287,26 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
-  it("paints no element whose class, id, style or size happens to hold a short value", async () => {
-    await withRun("/short", async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
+  for (const [what, url] of [["a class, id or style", "/short"], ["an empty generated box", "/short-overlay"], ["a table width", "/short-table"], ["a viewBox", "/short-drawing"]] as const) {
+    it(`paints nothing for a short value that ${what} happens to hold`, async () => {
+      await withRun(url, async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
+    });
+  }
+
+  it("still finds a long value in a size or a class", async () => {
+    await withRun("/long-size", async (run) => {
+      const shot = await shoot(run);
+      shot.filled([40, 100, 200, 30], BLACK, "the element with the number as its width");
+      shot.filled([40, 140, 200, 30], BLACK, "the element with the number in its class");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
   });
 
   it("knows a sensitive field by a numbered, joined or shortened name", () => {
     const named = (name: string) => isSensitive({ type: "text", autocomplete: "", hints: [name], value: "", shown: "" });
-    const sensitive = ["otp1", "otp_1", "totpCode", "pin1", "PINCode", "mfaCode", "2fa", "smsCode", "cvv2", "cvvcode", "cardNo1", "cardNumber2", "acctNo", "account1", "IBANNumber", "userpwd"];
+    const sensitive = ["otp1", "otp_1", "totpCode", "pin1", "PINCode", "mfaCode", "2fa", "smsCode", "cvv2", "cvvcode", "cardNo1", "cardNumber2", "acctNo", "account1", "IBANNumber", "userpwd", "card1", "cardPart1", "pincode", "otpfield", "OTPinput"];
     assert.deepEqual(sensitive.filter((name) => !named(name)), []);
-    const ordinary = ["address1", "line2", "shipping1", "accountHolder", "discountCode", "company", "phone2"];
+    const ordinary = ["address1", "line2", "shipping1", "accountHolder", "discountCode", "company", "phone2", "discard", "discard1", "postcard 1", "postcode", "spincode", "card", "cc1", "Card 1 title"];
     assert.deepEqual(ordinary.filter(named), []);
   });
 

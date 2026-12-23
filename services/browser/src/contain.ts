@@ -31,9 +31,12 @@ export type Scan = "clean" | "shows";
 
 const TEXT_NODE = 3;
 const FIELDS = new Set(["INPUT", "TEXTAREA"]);
-/** Attributes a page does not show as they are, and which often hold a number a short value equals. What styles draw with
- * them is read from the styles. */
-const NOT_SHOWN = new Set(["class", "style", "id", "width", "height", "viewBox"]);
+/** Attributes that hold names, sizes or geometry. A short value often equals a part of one, so only longer values are looked
+ * for in them. What styles draw with them is read from the styles. */
+const NOT_TEXT = new Set(
+  ("class style id width height viewBox size sizes border cellpadding cellspacing colspan rowspan cols rows maxlength minlength tabindex " +
+    "x y x1 y1 x2 y2 cx cy r rx ry dx dy d points transform offset opacity stroke-width stroke-dasharray font-size").split(" "),
+);
 /** How long the scan of a page after a sign-in may take. */
 const SCAN_MS = 10_000;
 /** How long one reading for a screenshot may take, and how much of it the frames may take: first to be read, then to find
@@ -270,22 +273,24 @@ function generated(this: Element): Record<string, string> {
  * CSS, so no start is searched twice. */
 const DRAWN = /url\((?:\\.|[^)"'\\])*|"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?/gis;
 
-/** The texts of a node that can show in its own box. */
-function textsOf(node: DomNode, field: Field | undefined): string[] {
-  if (node.nodeType === TEXT_NODE) return [node.nodeValue];
-  const attributes = (node.attributes ?? []).flatMap((value, i, all) => {
-    if (i % 2 === 0) return [];
+/** The texts of a node that can show in its own box. In those of `longOnly` a short value tells nothing. */
+function textsOf(node: DomNode, field: Field | undefined): { text: string; longOnly: boolean }[] {
+  if (node.nodeType === TEXT_NODE) return [{ text: node.nodeValue, longOnly: false }];
+  const texts = [...(field ? [field.value, field.shown] : [])].map((text) => ({ text, longOnly: false }));
+  node.attributes?.forEach((text, i, all) => {
+    if (i % 2 === 0) return;
     const name = all[i - 1]!;
-    return name === "style" ? (value.match(DRAWN) ?? []) : NOT_SHOWN.has(name) ? [] : [value];
+    texts.push({ text, longOnly: NOT_TEXT.has(name) });
+    if (name === "style") for (const drawn of text.match(DRAWN) ?? []) texts.push({ text: drawn, longOnly: false });
   });
-  return [...(field ? [field.value, field.shown] : []), ...attributes];
+  return texts;
 }
 
 /** Which nodes one of the texts of repeats a secret, as written or percent-encoded. */
-function repeating(texts: [DomNode, string][], secrets: Secrets): DomNode[] {
+function repeating(texts: [DomNode, string][], secrets: Secrets, longOnly = false): DomNode[] {
   const all = texts.flatMap(([node, text]): [DomNode, string][] => (text.includes("%") ? [[node, text], [node, text.replace(/(?:%[0-9a-f]{2})+/gi, (codes) => decoded(codes))]] : [[node, text]]));
   // One search for all of them. The character between them is no separator, letter or digit, so each stands alone.
-  return [...secrets.within(all.map(([, text]) => text), "\0")].map((i) => all[i]![0]);
+  return [...secrets.within(all.map(([, text]) => text), "\0", longOnly)].map((i) => all[i]![0]);
 }
 
 /** The areas of a document that show a sensitive field or repeat a secret. */
@@ -293,10 +298,13 @@ async function shownIn({ nodes, fields }: Doc, ask: Ask, place: Place, secrets: 
   const texts = nodes.filter((node) => node.nodeType === TEXT_NODE);
   // Joined in document order, so a value a page split over adjacent text nodes is found too.
   const split = secrets.within(texts.map((node) => node.nodeValue), "");
+  const parts = nodes.flatMap((node) => textsOf(node, fields.get(node)).map((part) => ({ node, ...part })));
+  const pick = (longOnly: boolean) => parts.filter((part) => part.longOnly === longOnly).map(({ node, text }): [DomNode, string] => [node, text]);
   const shows = new Set([
     ...[...fields].filter(([, field]) => isSensitive(field)).map(([node]) => node),
     ...texts.filter((_, i) => split.has(i)),
-    ...repeating(nodes.flatMap((node) => textsOf(node, fields.get(node)).map((text): [DomNode, string] => [node, text])), secrets),
+    ...repeating(pick(false), secrets),
+    ...repeating(pick(true), secrets, true),
   ]);
   // A page asks one call for each element with a generated box, so none when there is nothing to find.
   const styled = secrets.size > 0 ? nodes.filter((node) => node.pseudoElements) : [];
