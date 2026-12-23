@@ -250,6 +250,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/goals/board": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What waits on the person across all agents, what is under way and what ended (lina#384), in the order to show it. The core decides the groups and the order; a client sorts nothing again. An item is in one group at most. */
+        get: operations["getBoard"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/goals/items": {
         parameters: {
             query?: never;
@@ -375,6 +392,23 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["reopenItem"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/goals/items/{id}/seen": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** @description The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do. */
+        post: operations["markGoalSeen"];
         delete?: never;
         options?: never;
         head?: never;
@@ -921,6 +955,49 @@ export interface components {
             repo: string;
             runs: string[];
             tasks: string[];
+        };
+        Board: {
+            /** @description Goals that ended in the last 7 days and that the person has not opened since, newest end first. A goal its agent stopped with nothing failed is here with its state `stopped`. A goal the person ended is not, and neither is a part handed to another agent. */
+            done: components["schemas"]["GoalItem"][];
+            /** @description Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first. */
+            needs_me: components["schemas"]["BoardWait"][];
+            /** @description Open to-dos of the person's own. Earliest due date first, then those without one, oldest first. */
+            own: components["schemas"]["TodoItem"][];
+            /** @description Goals with a run queued, running or checking, in the order they were opened. */
+            working: components["schemas"]["BoardWork"][];
+        };
+        BoardFailure: {
+            /** @description The line of the failed run, else the line of the goal. What an unverified run claims of itself is never here. */
+            line: string;
+            /** Format: uuid */
+            run: string | null;
+            /**
+             * Format: uuid
+             * @description The task of the failed run; null when the goal stopped at a limit and no run failed.
+             */
+            task: string | null;
+        };
+        BoardWait: {
+            /** @description Why a goal waits; null for a to-do. */
+            failure: (components["schemas"]["BoardFailure"] | null) | null;
+            item: components["schemas"]["Item"];
+            /**
+             * Format: int64
+             * @description When the wait began, in Unix seconds. A question held back at first waits from when it was shown.
+             */
+            waiting_since: number;
+        };
+        BoardWork: {
+            item: components["schemas"]["GoalItem"];
+            /** @description The line of that run, else the line of the goal. */
+            line: string;
+            /**
+             * Format: uuid
+             * @description The run under way: a running one before a checking one before a queued one, then the newest.
+             */
+            run: string;
+            /** Format: uuid */
+            task: string;
         };
         /** @description A full commit id, never an abbreviation. */
         CommitId: string;
@@ -2657,6 +2734,36 @@ export interface operations {
             502: components["responses"]["ForgeError"];
         };
     };
+    getBoard: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-None-Match"?: components["parameters"]["IfNoneMatch"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    ETag: components["headers"]["ETag"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Board"];
+                };
+            };
+            304: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
     listItems: {
         parameters: {
             query?: {
@@ -2959,6 +3066,30 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
             409: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    markGoalSeen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: components["parameters"]["Id"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Item"];
+                };
+            };
+            401: components["responses"]["ErrorResponse"];
+            404: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

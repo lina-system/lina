@@ -36,6 +36,12 @@ paths:
       parameters: [{$ref: '#/components/parameters/Client'}]
       requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewItem'}}}}
       responses: {'201': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/board:
+    get:
+      operationId: getBoard
+      description: 'What waits on the person across all agents, what is under way and what ended (lina#384), in the order to show it. The core decides the groups and the order; a client sorts nothing again. An item is in one group at most.'
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {$ref: '#/components/headers/ETag'}}, content: {application/json: {schema: {$ref: '#/components/schemas/Board'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/check:
     post:
       operationId: checkItems
@@ -106,6 +112,12 @@ paths:
       operationId: markGoalDone
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /goals/items/{id}/seen:
+    post:
+      operationId: markGoalSeen
+      description: 'The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do.'
+      parameters: [{$ref: '#/components/parameters/Id'}]
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/title:
     post:
       operationId: renameGoal
@@ -596,6 +608,40 @@ components:
         versions: {type: array, items: {$ref: '#/components/schemas/ReportVersion'}}
     Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
     Items: {type: object, additionalProperties: false, required: [items], properties: {items: {type: array, items: {$ref: '#/components/schemas/Item'}}}}
+    Board:
+      type: object
+      additionalProperties: false
+      required: [needs_me, working, done, own]
+      properties:
+        needs_me: {type: array, description: 'Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first.', items: {$ref: '#/components/schemas/BoardWait'}}
+        working: {type: array, description: 'Goals with a run queued, running or checking, in the order they were opened.', items: {$ref: '#/components/schemas/BoardWork'}}
+        done: {type: array, description: 'Goals that ended in the last 7 days and that the person has not opened since, newest end first. A goal its agent stopped with nothing failed is here with its state `stopped`. A goal the person ended is not, and neither is a part handed to another agent.', items: {$ref: '#/components/schemas/GoalItem'}}
+        own: {type: array, description: 'Open to-dos of the person''s own. Earliest due date first, then those without one, oldest first.', items: {$ref: '#/components/schemas/TodoItem'}}
+    BoardWait:
+      type: object
+      additionalProperties: false
+      required: [item, waiting_since, failure]
+      properties:
+        item: {$ref: '#/components/schemas/Item'}
+        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown.'}
+        failure: {description: 'Why a goal waits; null for a to-do.', nullable: true, oneOf: [{$ref: '#/components/schemas/BoardFailure'}, {enum: [null]}]}
+    BoardFailure:
+      type: object
+      additionalProperties: false
+      required: [line, task, run]
+      properties:
+        line: {type: string, description: 'The line of the failed run, else the line of the goal. What an unverified run claims of itself is never here.'}
+        task: {type: string, format: uuid, nullable: true, description: 'The task of the failed run; null when the goal stopped at a limit and no run failed.'}
+        run: {type: string, format: uuid, nullable: true}
+    BoardWork:
+      type: object
+      additionalProperties: false
+      required: [item, task, run, line]
+      properties:
+        item: {$ref: '#/components/schemas/GoalItem'}
+        task: {type: string, format: uuid}
+        run: {type: string, format: uuid, description: 'The run under way: a running one before a checking one before a queued one, then the newest.'}
+        line: {type: string, description: 'The line of that run, else the line of the goal.'}
     NewItem: {type: object, additionalProperties: false, required: [text], properties: {agent: {type: string}, text: {type: string}, due: {type: string, format: date, nullable: true}}}
     NewShellRun:
       type: object
