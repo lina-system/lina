@@ -258,8 +258,8 @@ describe("plainText, nowMayShow, deskNodes", () => {
         { path: "quote.pdf", kind: "file", size: 10, changed_at: 1_796_000_000, changed_by: { kind: "agent", name: "LINA" } },
       ],
     });
-    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["scans", "scans"], ["싱글 발매 준비", id], ["quote.pdf", "quote.pdf"]]);
-    expect(nodes[1].children.map((node) => node.name)).toEqual(["result.md"]);
+    expect(nodes.map(({ name, path }) => [name, path])).toEqual([["싱글 발매 준비", id], ["scans", "scans"], ["quote.pdf", "quote.pdf"]]);
+    expect(nodes[0].children.map((node) => node.name)).toEqual(["result.md"]);
   });
 });
 

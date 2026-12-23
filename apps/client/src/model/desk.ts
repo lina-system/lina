@@ -1,4 +1,11 @@
 import type { DeskRepo, DeskTree } from "../api/client";
+import { SEP, W } from "../words";
+
+export const DESK_WORD = {
+  upload: "파일 올리기", exists: "같은 이름의 파일 있음", empty: "비어 있음", code: "코드",
+  folders: (n: number) => `폴더 ${n}개`, files: (n: number) => `파일 ${n}개`, kinds: (kind: string, n: number) => `${kind} ${n}개`,
+  current: "현재", comparing: "비교 중", editing: "편집 중",
+} as const;
 
 export type DeskNode = { readonly name: string; readonly path: string; readonly children: readonly DeskNode[] } & (
   | { readonly kind: "folder" }
@@ -16,6 +23,8 @@ function sortValue(node: Extract<DeskNode, { kind: "file" }>, column: DeskSort["
   }
 }
 
+const compareNames = (a: string, b: string) => a.localeCompare(b, "ko", { numeric: true });
+
 export function deskNodes(repo: DeskRepo, sort: DeskSort = { column: "name", direction: 1 }): DeskNode[] {
   const children = new Map<string, DeskNode[]>([["", []]]);
   for (const entry of repo.entries) if (entry.kind === "folder") children.set(entry.path, []);
@@ -27,11 +36,27 @@ export function deskNodes(repo: DeskRepo, sort: DeskSort = { column: "name", dir
   }
   for (const list of children.values()) list.sort((a, b) => {
     if (a.kind !== b.kind) return a.kind === "folder" ? -1 : 1;
-    if (a.kind === "folder" || b.kind === "folder") return (sort.column === "name" ? sort.direction : 1) * a.name.localeCompare(b.name);
+    if (a.kind === "folder" || b.kind === "folder") return (sort.column === "name" ? sort.direction : 1) * compareNames(a.name, b.name);
     const x = sortValue(a, sort.column), y = sortValue(b, sort.column);
-    return sort.direction * (typeof x === "number" && typeof y === "number" ? x - y : String(x).localeCompare(String(y), "ko", { numeric: true }));
+    return sort.direction * (typeof x === "number" && typeof y === "number" ? x - y : compareNames(String(x), String(y)));
   });
   return children.get("")!;
+}
+
+/** What a folder holds directly, as its row says it. */
+export function holdsLabel(nodes: readonly Pick<DeskNode, "kind">[]): string {
+  const folders = nodes.filter((node) => node.kind === "folder").length, files = nodes.length - folders;
+  return [folders && DESK_WORD.folders(folders), files && DESK_WORD.files(files)].filter(Boolean).join(SEP) || DESK_WORD.empty;
+}
+
+/** The folders above a file by the names the Desk shows: the inbox by its word and a goal's folder by its title. */
+export function deskPlace(tree: DeskTree | undefined, repo: string, path: string): string[] {
+  const entries = [tree?.inbox, ...(tree?.areas ?? []).flatMap((area) => area.repos)].find((held) => held?.repo === repo)?.entries;
+  const folders = path.split("/").slice(0, -1);
+  return [tree?.inbox.repo === repo ? W.deskInbox : repo, ...folders.map((name, i) => {
+    const at = folders.slice(0, i + 1).join("/");
+    return entries?.find((entry) => entry.kind === "folder" && entry.path === at)?.goal?.title ?? name;
+  })];
 }
 
 export const folderKey = (repo: string, path: string) => `${repo}/${path}`;
