@@ -674,15 +674,51 @@ async fn a_runner_that_starts_removes_the_secrets_an_earlier_one_left() {
 const NAMES_ITS_ENV: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 if [ "$1" = --version ]; then
-  env | sed -n "s|^\([A-Za-z_]*\)=.*|\1 $HOME|p" >> "$here/version-env"
+  env | sed -n "s|^\([A-Za-z_][A-Za-z0-9_]*\)=.*|\1 $HOME|p" >> "$here/version-env"
   cat "$here/omo-version"
   exit 0
 fi
 cat > /dev/null
-env | sed -n 's/^\([A-Za-z_]*\)=.*/sees \1/p'
+env | sed -n 's/^\([A-Za-z_][A-Za-z0-9_]*\)=.*/sees \1/p'
 echo "home $HOME"
 echo "password: $MAIL_PASSWORD"
 "#;
+
+/// What an external agent may see before its run is handed anything: the names kept of the node's environment, its
+/// `HOME`, and those a shell sets by itself.
+const CLEAN: [&str; 10] = [
+    "PATH", "LANG", "LC_ALL", "LC_CTYPE", "TZ", "HOME", "PWD", "OLDPWD", "SHLVL", "_",
+];
+
+/// What the node hands every run of an agent on a whole device.
+const HANDED: [&str; 18] = [
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "CURL_CA_BUNDLE",
+    "REQUESTS_CA_BUNDLE",
+    "GIT_SSL_CAINFO",
+    "OPENAI_BASE_URL",
+    "LINA_MODEL",
+];
+
+/// What this run is handed beside: its model route key and granted secret, and its preview when it has one.
+const OF_THIS_RUN: [&str; 4] = [
+    "OPENAI_API_KEY",
+    "MAIL_PASSWORD",
+    "LINA_PREVIEW_PORT",
+    "LINA_PREVIEW_BASE",
+];
 
 /// lina#2037: an external agent is given what the node hands its run and nothing else of the machine user's
 /// environment, and its version check, on the node and at the run's start, sees no more.
@@ -724,18 +760,18 @@ async fn an_external_agent_sees_its_granted_values_and_no_variable_of_the_machin
         printed(&log, "home ").unwrap().ends_with(&run_home),
         "{log}"
     );
-    let sees = |name: &str| log.lines().any(|l| l.strip_prefix("sees ") == Some(name));
-    assert!(!sees(HOST_CREDENTIAL.0), "{log}");
-    for handed in [
-        "PATH",
-        "TMPDIR",
-        "HTTPS_PROXY",
-        "SSL_CERT_FILE",
-        "OPENAI_BASE_URL",
-        "OPENAI_API_KEY",
-        "LINA_MODEL",
-    ] {
-        assert!(sees(handed), "{handed} did not arrive\n{log}");
+    // Every name is compared, so a filter that only drops what looks like a credential fails here too.
+    let seen: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.strip_prefix("sees "))
+        .collect();
+    let extra: Vec<&&str> = seen
+        .iter()
+        .filter(|n| !CLEAN.contains(n) && !HANDED.contains(n) && !OF_THIS_RUN.contains(n))
+        .collect();
+    assert!(extra.is_empty(), "the run sees {extra:?}");
+    for handed in HANDED.iter().chain(&["PATH", "OPENAI_API_KEY"]) {
+        assert!(seen.contains(handed), "{handed} did not arrive\n{log}");
     }
     assert_eq!(
         printed(&log, "password: "),
@@ -748,5 +784,10 @@ async fn an_external_agent_sees_its_granted_values_and_no_variable_of_the_machin
         checks.lines().any(|l| l.ends_with(&run_home)),
         "no check ran in the run's home\n{checks}"
     );
-    assert!(!checks.contains(HOST_CREDENTIAL.0), "{checks}");
+    let extra: Vec<&str> = checks
+        .lines()
+        .filter_map(|l| l.split(' ').next())
+        .filter(|n| !CLEAN.contains(n))
+        .collect();
+    assert!(extra.is_empty(), "a version check sees {extra:?}");
 }
