@@ -674,6 +674,14 @@ pub(crate) const EMBEDDABLE: &str =
      FROM talk.messages WHERE role IN ('user', 'assistant') AND content <> '' AND forgotten_at IS NULL
          AND holder = public.lina_current_person()";
 
+/// The messages a summary is built from. A goal wake's digest restates the goal's own rows, so it is never one of them;
+/// `talk.summary_inputs` leaves out the same rows (lina#1931).
+macro_rules! summary_input {
+    () => {
+        "m.forgotten_at IS NULL AND (m.native ? 'digest') IS NOT TRUE"
+    };
+}
+
 pub(crate) const TURNS: &str = "SELECT t.turn_id, t.conversation_id, t.seq, t.state
     FROM talk.turns AS t JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
     WHERE c.holder = public.lina_current_person()";
@@ -689,24 +697,70 @@ pub(crate) const LAST_PROMPT_TOKENS: &str = "SELECT c.conversation_id,
          ORDER BY last.seq DESC LIMIT 1)
     FROM talk.conversations AS c
     WHERE c.kind = 'app' AND c.holder = public.lina_current_person()";
-pub(crate) const TURN_SIZE: &str = "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
-         FROM talk.messages AS m WHERE m.turn_id = p.turn_id";
+pub(crate) const TURN_SIZE: &str = concat!(
+    "SELECT coalesce(sum(coalesce(length(m.content), 0) + coalesce(length(m.tool_calls::text), 0)), 0)::bigint
+         FROM talk.messages AS m WHERE m.turn_id = p.turn_id AND ",
+    summary_input!()
+);
 pub(crate) const GAP: &str = "SELECT FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
             WHERE t.conversation_id = placed.conversation_id AND t.seq > placed.prev_to AND t.seq < placed.from_turn AND m.forgotten_at IS NULL";
 pub(crate) const DATES: &str = "SELECT to_char(min(t.created_at), 'YYYY-MM-DD') || ' to ' || to_char(max(t.created_at), 'YYYY-MM-DD')
          FROM talk.turns AS t
          WHERE t.conversation_id = s.conversation_id AND t.seq BETWEEN s.from_turn AND s.to_turn";
-pub(crate) const SUMMARY_MESSAGES: &str = "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
+pub(crate) const SUMMARY_MESSAGES: &str = concat!(
+    "SELECT string_agg('[msg:' || m.uid || '] ' || coalesce(m.role, '') || E'\\n' || coalesce(m.content, '')
                     || coalesce((SELECT string_agg(E'\\ncall ' || (c.call -> 'function' ->> 'name') || ' '
                                                    || (c.call -> 'function' ->> 'arguments'), '')
                                  FROM jsonb_array_elements(m.tool_calls) AS c (call)), ''),
                     E'\\n\\n' ORDER BY t.seq, m.message_id)
              FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-             WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids)
-                 AND m.forgotten_at IS NULL";
+             WHERE t.conversation_id = s.conversation_id AND t.turn_id = ANY(s.turn_ids) AND ",
+    summary_input!()
+);
 
-/// A routine prompt or goal digest must keep its speaker in the summary.
-pub(crate) const MESSAGES: &str = "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
+/// A routine prompt must keep its speaker in the summary.
+pub(crate) const MESSAGES: &str = concat!(
+    "SELECT CASE WHEN m.role = 'user' AND m.speaker <> 'owner' THEN m.speaker ELSE m.role END,
         coalesce(m.content, ''), m.tool_calls, m.message_id::text || ':' || m.xmin::text
     FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
-    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND m.forgotten_at IS NULL ORDER BY t.seq, m.message_id";
+    WHERE t.conversation_id = $1 AND t.seq BETWEEN $2 AND $3 AND ",
+    summary_input!(),
+    " ORDER BY t.seq, m.message_id"
+);
+
+pub(crate) const DIGESTS: &str = "SELECT m.message_id
+    FROM talk.turns AS t JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    WHERE t.conversation_id = $1 AND m.native ? 'digest'";
+
+/// A turn with something to summarise, and the message to open it at: what was said in it before a note of the core.
+pub(crate) struct SummaryTurn {
+    pub seq: i64,
+    pub day: String,
+    pub uid: String,
+}
+
+const SUMMARY_TURNS: &str = concat!(
+    "SELECT t.seq, to_char(t.created_at, 'YYYY-MM-DD'), said.uid
+    FROM talk.turns AS t CROSS JOIN LATERAL (
+        SELECT m.uid FROM talk.messages AS m WHERE m.turn_id = t.turn_id AND ",
+    summary_input!(),
+    " ORDER BY m.speaker = 'gateway', m.message_id LIMIT 1) AS said
+    WHERE t.conversation_id = $1 AND t.seq <= $2 ORDER BY t.seq"
+);
+
+pub(crate) async fn summary_turns(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    through: i64,
+) -> Result<Vec<SummaryTurn>, StoreError> {
+    Ok(tx
+        .query(SUMMARY_TURNS, &[&conversation, &through])
+        .await?
+        .into_iter()
+        .map(|row| SummaryTurn {
+            seq: row.get(0),
+            day: row.get(1),
+            uid: row.get(2),
+        })
+        .collect())
+}
