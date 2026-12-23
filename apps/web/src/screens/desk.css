@@ -227,12 +227,13 @@
 .detail-pane:has(> .detail-frame > .is-framed) { padding: 0; }
 .detail-pane:has(> .detail-frame > .is-framed:is([data-preview=pdf], [data-preview=markdown])) { background: var(--bg-2); }
 .detail.desk-file.is-framed { max-width: none; padding: 0; }
-.desk-file-bar { position: sticky; z-index: 2; top: 0; display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto; align-items: center; column-gap: 10px; min-height: var(--toolbar); padding: 7px 8px 7px 28px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
+/* A long name wraps before the size beside it gives up its one line, and the folders above add nothing to either column. */
+.desk-file-bar { position: sticky; z-index: 2; top: 0; display: grid; grid-template-columns: minmax(0, auto) 1fr auto auto; align-items: center; column-gap: 10px; min-height: var(--toolbar); padding: 7px 8px 7px 28px; border-bottom: var(--line) solid var(--separator); background: var(--bg); }
 .desk-file .desk-file-bar :is(.file-path, .head-line) { margin: 0; color: var(--label-2); }
-.desk-file-bar > .file-path { grid-area: 1 / 1 / 2 / 3; }
+.desk-file-bar > .file-path { grid-area: 1 / 1 / 2 / 3; min-width: 0; }
 .desk-file .desk-file-bar > .detail-title { grid-area: 2 / 1; min-width: 0; font-weight: var(--w-title); font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 .desk-file-bar > .detail-title:first-child { grid-row: 1 / 3; }
-.desk-file-bar > .head-line { grid-area: 2 / 2; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.desk-file-bar > .head-line { grid-area: 2 / 2; white-space: nowrap; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk-file-bar > .file-actions { grid-area: 1 / 3 / 3 / 4; flex-wrap: nowrap; margin: 0; }
 .desk-file-bar > .close-button { grid-area: 1 / 4 / 3 / 5; }
 .desk-file-bar .empty { padding: 0; }
