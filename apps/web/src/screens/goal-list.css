@@ -148,7 +148,46 @@
 /* The link owns the whole row until hover, keyboard focus or a held press reveals related work. */
 .split .goal-row:is(:hover, :focus-within) > button, .stack .goal-row > button:is(:focus, :active) { opacity: 1; pointer-events: auto; }
 
-/* Related work: beside the list on a wide window, so the rows keep their place. A held row shows the same sheet until release. */
+/* Related work on a wide window stands beside its row at the list's edge, with a tail that points at the row. Holding
+   Space on a row shows the same panel until release. The body scrolls, so the tail outside it is not cut. */
+.goal-related { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) - 7px); width: min(320px, calc(100vw - var(--rail) - var(--goals) - 18px)); border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); box-shadow: var(--shadow-float); }
+.goal-related[aria-hidden=true] { visibility: hidden; }
+.goal-related[data-preview] { pointer-events: none; }
+.goal-related::before { content: ""; position: absolute; top: calc(var(--tail, 28px) - 6px); left: -6.5px; width: 12px; height: 12px; transform: rotate(45deg); border: solid var(--edge); border-width: 0 0 var(--line) var(--line); background: var(--raised); }
+.goal-related[data-loose]::before { display: none; }
+.related-body { max-height: calc(100dvh - 34px); padding: 14px 18px 13px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; overflow-wrap: anywhere; }
+.related-title { display: block; margin: 0 24px 6px 0; font-weight: var(--w-strong); }
+.goal-list .goal-related > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
+.related-row { display: flex; align-items: center; gap: 8px; min-height: 32px; margin-inline: -8px; padding: 5px 8px; transition: background-color var(--motion); }
+.related-row > .icon, .related-row > .plan-mark { flex: none; }
+.related-row > .icon { color: var(--label-2); }
+.related-row > span:not(.plan-mark, .mark) { flex: 1; min-width: 0; }
+.related-row small:not(.state-pill) { color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.related-row > .mark { width: var(--face); height: var(--face); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.goal-related .related-progress { color: var(--accent); font-weight: var(--w-strong); }
+.related-progress > .icon:first-child { color: inherit; }
+.related-progress > .icon:last-child { width: 16px; height: 16px; }
+.related-question > .icon { color: var(--orange-text); }
+.related-part { margin-top: 8px; padding-top: 11px; border-top: var(--line) solid var(--separator); }
+.related-part > :is(h3, p) { margin: 0; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+.related-part > h3 { margin-bottom: 7px; font-weight: var(--w-strong); }
+.related-part > ol { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.related-part li > .related-row { gap: 10px; }
+.related-part li :is(strong, small:not(.state-pill)) { display: block; }
+.related-part li strong { font-weight: var(--w-strong); }
+.related-row > .plan-mark[data-state=in_progress] { border-width: 1.5px; background: radial-gradient(circle, var(--accent) 1.5px, transparent 2px); }
+@media (hover: hover) { .related-row:hover { background: var(--hover); } }
+
+/* A held row's menu on a wide window, over the list's edge. The entry in hand is the focused one. */
+.goal-menu { position: fixed; z-index: 6; left: calc(var(--rail) + var(--goals) - 20px); display: flex; flex-direction: column; width: 248px; padding: 6px; border: var(--line) solid var(--edge); border-radius: var(--r-box); background: var(--raised); box-shadow: var(--shadow-float); }
+.goal-menu > b { padding: 6px 10px 4px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.goal-list .goal-menu > button { justify-content: flex-start; gap: 10px; min-height: 36px; padding: 0 10px; border-radius: var(--r-ctl); color: var(--label); text-align: left; }
+.goal-list .goal-menu > button:focus { background: color-mix(in srgb, var(--label) 7%, transparent); }
+.goal-menu > button > .icon { flex: none; width: 17px; height: 17px; color: var(--label-2); }
+.goal-row.is-renaming { flex-wrap: wrap; padding: 3px 8px 3px calc(var(--row-start) - 10px); }
+.is-renaming > .write-error { flex-basis: 100%; margin: 4px 0; }
+
+/* On a phone the panel stands in the list, and a held row shows it as a sheet until release. */
 .goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }
 .goal-solo[aria-hidden=true] { visibility: hidden; }
 .goal-solo[data-preview] { overflow: hidden; pointer-events: none; }
@@ -156,7 +195,6 @@
 .goal-solo[data-preview] > b { padding-right: 0; }
 .goal-list .goal-solo > button { position: absolute; top: 8px; right: 8px; width: 32px; min-height: 32px; border-radius: var(--r-ctl); }
 .goal-solo a { color: var(--accent); }
-.split .goal-solo { position: fixed; z-index: 5; top: calc(var(--frame-inset) + var(--toolbar) + 8px); left: calc(var(--rail) + var(--goals) + 8px); width: min(342px, calc(100vw - var(--rail) - var(--goals) - 18px)); max-height: calc(100dvh - var(--toolbar) - 36px); overflow-y: auto; box-shadow: var(--shadow-float); }
 .stack .goal-solo { margin-bottom: 8px; }
 .stack .goal-solo[data-preview] { position: fixed; z-index: 5; inset: auto 10px max(10px, var(--safe-bottom)); max-height: 43dvh; margin: 0; padding: 16px; border-radius: var(--r-menu); box-shadow: var(--shadow-float); }
 /* A row held in the lower half would sit under the sheet, so the sheet goes to the top. */

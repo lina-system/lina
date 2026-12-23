@@ -578,29 +578,110 @@ test("the goal list is 340 px wide and 296 px through 1120 px, and its head is o
   }
 });
 
-test("holding a goal or Space previews links until release and restores a previous solo", async ({ page }) => {
+test("on a wide window related work stands beside its row, inside the window, with the progress link, the open question and each plan step's state", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  // Short enough that the lower rows leave no room under them and the list scrolls.
+  await page.setViewportSize({ width: 1280, height: 620 });
+  await page.goto(`${APP}#/talk/ag-1`);
+  const panel = list(page).getByTestId("goal-solo");
+  const place = (id: string) => panel.evaluate((el, row) => {
+    const box = el.getBoundingClientRect(), at = document.querySelector(`[data-goal="${row}"]`)!.getBoundingClientRect(), middle = at.top + at.height / 2;
+    return { beside: Math.abs(box.left - el.closest("nav")!.getBoundingClientRect().right) <= 8, level: box.top < middle && middle < box.bottom, inside: box.top >= 0 && box.bottom <= innerHeight && box.right <= innerWidth, below: Math.round(middle - box.top) };
+  }, id);
+  await (await related(page, "G1")).click();
+  await expect(panel.getByRole("link", { name: "진행 상황과 결과물" })).toHaveAttribute("href", "#/goals/G1");
+  await expect(panel.getByRole("link", { name: "배포를 금요일 오후에 할지 결정 필요" }).locator(".state-pill")).toHaveText("답 대기");
+  await expect(panel.getByRole("list", { name: "계획" }).getByRole("listitem").locator(".state-pill")).toHaveText(["진행 중"]);
+  const upper = await place("G1");
+  expect(upper).toMatchObject({ beside: true, level: true, inside: true });
+  // The panel goes with its row when the list scrolls.
+  const rowTop = await goal(page, "G1").evaluate(el => el.getBoundingClientRect().top);
+  await list(page).locator(".goals-body").evaluate(el => { el.scrollTop = 40; });
+  expect(await goal(page, "G1").evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(rowTop);
+  await expect.poll(() => place("G1")).toEqual(upper);
+  await (await related(page, "G2")).click();
+  await expect(panel.getByRole("list", { name: "계획" }).getByRole("listitem")).toHaveCount(3);
+  await expect.poll(() => place("G2")).toMatchObject({ beside: true, level: true, inside: true });
+  expect((await place("G2")).below, "the row is lower on a panel the window's foot holds up").toBeGreaterThan(upper.below);
+});
+
+test("on a wide window holding a goal or Shift+F10 opens its menu, whose entries open related work, quote the goal in chat and rename it", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-2`);
+  const row = goal(page, "G1"), menu = page.getByRole("menu", { name: "릴리스 노트 정리" }), entries = menu.getByRole("menuitem"), panel = list(page).getByTestId("goal-solo");
+  const before = page.url();
+  await row.hover();
+  await page.mouse.down();
+  await expect(menu).toBeVisible();
+  await page.mouse.up();
+  await expect(entries).toHaveText(["관련 작업 보기", "대화에 인용", "이름 바꾸기"]);
+  await expect(page).toHaveURL(before);
+  await expect(entries.nth(0)).toBeFocused();
+  // The arrow keys go round, and Escape gives the focus back to the row.
+  await page.keyboard.press("ArrowUp");
+  await expect(entries.nth(2)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(entries.nth(0)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(row).toBeFocused();
+  await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("Enter");
+  await expect(panel).toContainText("진행 상황과 결과물");
+  await expect(row).toBeFocused();
+  // Escape in the menu leaves the related work that is open; a press elsewhere closes the menu too.
+  await page.keyboard.press("Shift+F10");
+  await expect(entries.nth(0)).toHaveText("관련 작업 닫기");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeVisible();
+  await page.keyboard.press("Shift+F10");
+  await list(page).getByRole("heading", { name: "홈" }).click();
+  await expect(menu).toHaveCount(0);
+  // Renaming happens in the row: Escape keeps the name, Enter saves it, and the row takes the focus back.
+  const name = list(page).getByRole("textbox", { name: "목표 이름" });
+  const rename = async (text: string, key: string) => {
+    await row.focus();
+    await page.keyboard.press("Shift+F10");
+    await entries.nth(2).click();
+    await expect(name).toBeFocused();
+    await name.fill(text);
+    await name.press(key);
+    await expect(name).toHaveCount(0);
+    await expect(row).toBeFocused();
+  };
+  await rename("바뀌지 않을 이름", "Escape");
+  await expect(row).toContainText("릴리스 노트 정리");
+  await rename("릴리스 노트 정리 2", "Enter");
+  await expect(row).toContainText("릴리스 노트 정리 2");
+  // The quote points the next message of the goal's agent at the goal.
+  await page.keyboard.press("Shift+F10");
+  await page.getByRole("menuitem", { name: "대화에 인용" }).click();
+  await expect(page).toHaveURL(/#\/talk\/ag-1$/);
+  await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리 2");
+});
+
+test("holding a goal on a phone or Space previews links until release and restores a previous solo", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await openList(page);
   const before = page.url(), row = goal(page, "G1"), panel = list(page).getByTestId("goal-solo");
-  await row.hover();
-  await page.mouse.down();
-  await expect(panel).toBeVisible();
-  if (!phoneViewport(page)) {
-    const edge = await list(page).evaluate(el => el.getBoundingClientRect().right);
-    expect(await panel.evaluate(el => el.getBoundingClientRect().left)).toBeGreaterThanOrEqual(edge);
-  }
-  await page.mouse.up();
-  await expect(panel).toHaveCount(0);
-  if (!phoneViewport(page)) {
-    // A native WebKit link drag can swallow pointerup and the next pointerdown.
-    await page.mouse.click(8, 8);
+  if (phoneViewport(page)) {
+    await row.hover();
+    await page.mouse.down();
+    await expect(panel).toBeVisible();
+    await page.mouse.up();
+    await expect(panel).toHaveCount(0);
+  } else {
+    // The menu a hold opens outlives the release, wherever that is, and the next hold works again.
+    const menu = page.getByTestId("goal-menu");
     for (let attempt = 0; attempt < 2; attempt++) {
       await row.hover();
       await page.mouse.down();
-      await expect(panel).toBeVisible();
+      await expect(menu).toBeVisible();
       await page.mouse.move(page.viewportSize()!.width - 4, 400);
       await page.mouse.up();
-      await expect(panel).toHaveCount(0);
+      await expect(menu).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(menu).toHaveCount(0);
     }
   }
   await expect(page).toHaveURL(before);
