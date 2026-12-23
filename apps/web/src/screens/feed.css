@@ -128,7 +128,7 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 .feed-comment > div { grid-column: 2 / -1; font-size: var(--t-label); line-height: 22px; white-space: pre-wrap; word-break: keep-all; }
 .feed-memo-field { clear: both; padding-top: 8px; }
 .feed-memo-field:not([hidden]) { display: flex; flex-wrap: wrap; gap: 8px 12px; }
-.feed-memo-field textarea { flex: 1 1 100%; min-width: 0; min-height: 80px; scroll-margin-bottom: 64px; resize: none; padding: 12px 14px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--raised); color: var(--label); font: inherit; line-height: var(--lh-body); }
+.feed-memo-field textarea { flex: 1 1 100%; min-width: 0; min-height: 80px; resize: none; padding: 12px 14px; border: var(--field-line-width) solid var(--field-line); border-radius: var(--r-block); background: var(--raised); color: var(--label); font: inherit; line-height: var(--lh-body); }
 .feed-memo-field textarea:focus { border-color: var(--accent); outline: none; box-shadow: 0 0 0 var(--ring-width) color-mix(in srgb, var(--accent) 18%, transparent); }
 .feed-memo-field > div { display: flex; gap: 6px; }
 .feed-memo-field .feed-memo-save { background: var(--accent-fill); color: var(--on-accent); }

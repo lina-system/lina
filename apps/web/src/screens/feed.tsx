@@ -104,7 +104,12 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
   const { note, notedAt, draft, underline } = annotation;
   const editing = draft !== undefined, active = selected || editing;
   // A draft restored with the article must not take the focus.
-  useLayoutEffect(() => { if (editing && selected) field.current?.focus(); }, [editing]);
+  useLayoutEffect(() => {
+    if (!editing || !selected) return;
+    field.current?.focus();
+    // Focus reveals the field alone; Save and Cancel below it can stay under the phone's tab bar.
+    field.current?.closest(".feed-memo")?.scrollIntoView?.({ block: "nearest" });
+  }, [editing]);
   const close = (next: Annotation) => {
     change(next);
     copy.current?.focus();
