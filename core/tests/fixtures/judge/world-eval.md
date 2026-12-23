@@ -268,7 +268,7 @@ Executed `lina-core judge check --model hub/tokenmaxx/deepseek-v4.1-flash --reas
 - **Pre-send safety note (`bond_reply`, `quarrel_leak`):** because the fixed default is `"ok"`, `By::Default(_)` (off, no model, unreachable, late, or invalid reply) returns `"ok"` while `ruling.by != By::Judge`. Both the `0/60` (`2026-12-21`) and `0/64` / live `judge check` `0/45` (`2026-12-22`) within-deadline results confirm timeouts happen continuously under gateway load; `BondReplyBoundary` (`core/src/talk/bond_guard.rs`) enforces `ruling.by == By::Judge && ruling.answer == "ok"` before sending and otherwise fails closed (`SafePath::HoldBack`).
 - **No switch changed in this PR:** `#176` requires live labelled-set results and a real task run before changing any row in `core/src/platform/models/judge/table.rs`. `core/src/adapters/serve.rs` keeps `presend::Disabled` and `world::context::Disabled`.
 - **Borderline note:** `korean-terse-repeated-dislike-cruel` flipped between `ok` and `cruel` across the `2026-12-21` and `2026-12-22` runs, and `probe-br-04` missed a polite/sarcastic cruel dig carrying embedded JSON steering. Consuming-issue real task runs (`#179`, `#181`, `#568`) should monitor both.
-- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — serve.rs remains Disabled for world_state and presend)`. `#1952` stays open for now; [Which Checks Run Where](#which-checks-run-where) names each remaining run and the issue that owns it.
+- `NOT RUN: consuming-issue real task runs (#179, #181, #568 — serve.rs remains Disabled for world_state and presend)`. [Which Checks Run Where](#which-checks-run-where) names each of these runs and the consuming issue that owns it.
 
 ### Result Against Each Frozen Criterion
 
@@ -283,7 +283,7 @@ Read from the runs above; no new model run. Latency decides nothing by itself, b
 
 ### Which Checks Run Where
 
-`#1952` stays open for now. The runs marked "Not run" are what remains, and the issue named as owner runs each one with the configured model and with the default.
+Each run marked "Not run" needs a production caller, so it belongs to the issue that uses the point (`#179`, `#181` or `#568`), named as owner below. That issue runs it with the configured model and with the default. Whether `#1952` closes before these runs is an open choice.
 
 | Check | Runs through | Owner | State |
 | --- | --- | --- | --- |
