@@ -858,33 +858,35 @@ async fn prepare_inner(
 
 /// Who an item that names no agent goes to, and why. The person's words that answer an item or follow a goal's thread
 /// go to the agent that keeps it, so a change of lead never moves them (lina#1634); words that open with a served
-/// agent's name go to that agent. Everything else goes to its area's default, else to the lead.
+/// agent's name go to that agent. A name that opens a reply, or words on an open goal's thread, can be the answer itself
+/// and calls nobody; on an ended goal's thread it does. Everything else goes to its area's default, else to the lead.
 async fn recipient(
     tx: &Transaction<'_>,
     request: &IntakeRequest,
     text: &str,
 ) -> Result<Option<(String, String)>, StoreError> {
     if request.source == Source::Owner {
+        let served = responsibilities::served_agents(tx).await?;
+        let named = responsibilities::named_agent(text, &served);
         let mut item = None;
         if let Some(reply_to) = request.reply_to {
             item = store::resolve_reply_target(tx, reply_to)
                 .await?
                 .map(|target| target.question_item.unwrap_or(target.target_id));
         }
-        if item.is_none()
-            && let Some(key) = effective_thread_key(request)
-        {
+        let replied = item.is_some();
+        if !replied && let Some(key) = effective_thread_key(request) {
             item = store::find_thread_goal(tx, &key).await?;
         }
         if let Some(item) = item
             && let Some(place) = goals::session::item_place(tx, item).await?
+            && (replied || named.is_none() || place.goal_state.as_deref() == Some("open"))
         {
             let keeper = place.agent.as_str().to_owned();
             let note = format!("routed to {keeper}, which keeps {item}");
             return Ok(Some((keeper, note)));
         }
-        let served = responsibilities::served_agents(tx).await?;
-        if let Some(named) = responsibilities::named_agent(text, &served) {
+        if let Some(named) = named {
             return Ok(Some((named.to_owned(), format!("{named} was named"))));
         }
     }

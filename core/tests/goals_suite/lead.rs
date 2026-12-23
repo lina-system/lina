@@ -255,8 +255,12 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
     let colour = asked(&team.s, "alpha", None, "Which colour is the door?").await;
     let trip = open_goal(&team.s, "gamma", "Plan the trip", None).await;
     let day = asked(&team.s, "gamma", Some(trip), "Which day do we leave?").await;
+    let tickets = asked(&team.s, "gamma", Some(trip), "Who keeps the tickets?").await;
     let trip_conversation = conversation_of(&team.s, trip).await;
-    ex! { &team.s, "INSERT INTO public.intake_thread_links (thread_key, goal_id, agent) VALUES ('trip', $1, 'gamma')", trip.0 };
+    let skis = open_goal(&team.s, "gamma", "Wax the skis", None).await;
+    for (key, goal) in [("trip", trip), ("skis", skis)] {
+        ex! { &team.s, "INSERT INTO public.intake_thread_links (thread_key, goal_id, agent) VALUES ($1, $2, 'gamma')", key, goal.0 };
+    }
     team.changed(json!({"lead": "beta"})).await;
 
     let door = team
@@ -267,6 +271,9 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
     for (words, more) in [
         ("On Friday then", json!({"reply_to": day.0})),
         ("Make it two nights", json!({"thread_key": "trip"})),
+        // The name of another agent can be the answer itself.
+        ("Beta, as always", json!({"reply_to": tickets.0})),
+        ("Beta, then the train", json!({"thread_key": "trip"})),
     ] {
         eq! { team.said(words, more).await["agent"], "gamma", "{words}" };
         eq! { team.heard("gamma", words).await, [trip_conversation] };
@@ -298,6 +305,16 @@ async fn words_that_answer_follow_a_thread_or_name_an_agent_pass_the_new_lead_by
         .await;
     eq! { late["agent"], "gamma", "{late}" };
     eq! { team.heard("gamma", "That was two nights too many").await.len(), 1 };
+    // Once a goal is done or stopped, an agent called on its thread hears the words itself.
+    ok! { sc! { &team.s, "gamma", |tx| goals::goal_stop(tx, skis, "There is no snow.").await } };
+    eq! { team.said("Those were my old skis", json!({"thread_key": "skis"})).await["agent"], "gamma" };
+    for (words, key) in [
+        ("@beta which trip comes next?", "trip"),
+        ("Beta, whose skis are these?", "skis"),
+    ] {
+        eq! { team.said(words, json!({"thread_key": key})).await["agent"], "beta", "{words}" };
+        eq! { team.heard("beta", words).await.len(), 1 };
+    }
 
     eq! { team.said("Gamma, what is left to pack?", json!({})).await["agent"], "gamma" };
     eq! { team.said("What is left today?", json!({})).await["agent"], "beta" };
