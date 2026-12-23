@@ -928,7 +928,12 @@ enum Gap {
     ServerError,
     /// Every try of a message that holds [`NEVER_STORED`] gets a 500 and does not reach the core; the others pass.
     AlwaysFails,
+    /// As [`Gap::AfterTheStart`], and of the first [`FAILING_LOOKS`] looks at the history only the 15th passes.
+    LooksFail,
 }
+
+/// 30 failures, as many as the bridge takes in a row, and one look that works.
+const FAILING_LOOKS: usize = 31;
 
 const NEVER_STORED: &str = "The store cannot take this.";
 
@@ -987,6 +992,13 @@ async fn pass(
     {
         return store_failed();
     }
+    if talk && method == Method::GET && matches!(hop.gap, Gap::LooksFail) {
+        see();
+        let look = hop.count(&Method::GET);
+        if look <= FAILING_LOOKS && look != 15 {
+            return store_failed();
+        }
+    }
     headers.remove("host");
     let mut answer = client()
         .request(method.clone(), format!("{}{uri}", hop.core))
@@ -996,14 +1008,17 @@ async fn pass(
         .await
         .unwrap();
     let status = answer.status();
-    if message && matches!(hop.gap, Gap::AfterTheStart) && hop.count(&Method::POST) == 0 {
+    if message
+        && matches!(hop.gap, Gap::AfterTheStart | Gap::LooksFail)
+        && hop.count(&Method::POST) == 0
+    {
         let start = answer.chunk().await.unwrap().unwrap();
         see();
         let cut = futures_util::stream::iter([Ok(start), Err(std::io::Error::other("cut"))]);
         return Response::new(Body::from_stream(cut));
     }
     let whole = answer.bytes().await.unwrap();
-    if talk {
+    if message || (talk && !matches!(hop.gap, Gap::LooksFail)) {
         see();
     }
     if message && matches!(hop.gap, Gap::AfterTheAnswer) {
@@ -1206,6 +1221,33 @@ async fn telegram_goes_on_after_a_message_the_core_always_fails_on() {
         "Hello, owner.",
     ];
     assert_eq!(bot.lock().unwrap().sent, texts.map(|t| (CHAT, t.into())));
+}
+
+#[tokio::test]
+async fn telegram_recovers_the_reply_when_looks_at_the_history_fail_now_and_then() {
+    let (release, gate) = mpsc::channel();
+    let (_db, _m, core) = start_alpha(
+        "telegram_looks_fail",
+        rs! { Reply::Gated(vec!["Still ".into(), "here.".into()], gate) },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::LooksFail).await;
+    deliver(&bot, 7, OWNER, "Take your time.");
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_looks_fail"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    // One look a second: about half of what `until` allows.
+    until("the last failing look", || async {
+        (hop.count(&Method::GET) >= FAILING_LOOKS).then_some(())
+    })
+    .await;
+    release.send(()).unwrap();
+    confirmed(&bot, 0, 7).await;
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, "Still here.".into())]);
 }
 
 #[tokio::test]

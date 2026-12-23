@@ -141,11 +141,11 @@ impl Client {
     }
 
     /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and `id` makes
-    /// asking again safe. Gives up only on a core that answers with nothing but 5xx.
+    /// asking again safe. Gives up after [`MAX_CORE_FAILURES`] 5xx with no working look at the history between them.
     async fn talk(&self, agent: &str, id: Uuid, parts: &[Value]) -> Result<Vec<String>, Error> {
         let mut failures = 0;
         loop {
-            match self.ask_core(agent, id, parts).await {
+            match self.ask_core(agent, id, parts, &mut failures).await {
                 Err(error @ Error::CoreFailed(_)) => {
                     self.log(&error);
                     failures += 1;
@@ -163,7 +163,13 @@ impl Client {
         }
     }
 
-    async fn ask_core(&self, agent: &str, id: Uuid, parts: &[Value]) -> Result<Vec<String>, Error> {
+    async fn ask_core(
+        &self,
+        agent: &str,
+        id: Uuid,
+        parts: &[Value],
+        failures: &mut u32,
+    ) -> Result<Vec<String>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
             .json(&json!({"id": id.to_string(), "parts": parts}))
@@ -181,13 +187,19 @@ impl Client {
             (data["delivery"] == "duplicate").then(|| data["message_id"].as_str())?
         });
         match taken_before {
-            Some(message) => self.answered_before(agent, message).await,
+            Some(message) => self.answered_before(agent, message, failures).await,
             None => Ok(answers(&events)),
         }
     }
 
-    /// The core answers a repeat with no reply of its own; the history has the first one's.
-    async fn answered_before(&self, agent: &str, message: &str) -> Result<Vec<String>, Error> {
+    /// The core answers a repeat with no reply of its own; the history has the first one's. A look that works sets
+    /// `failures` back. The `duplicate` before it does not: a history that always fails must not hold back the bot.
+    async fn answered_before(
+        &self,
+        agent: &str,
+        message: &str,
+        failures: &mut u32,
+    ) -> Result<Vec<String>, Error> {
         loop {
             let resp = self
                 .core_get(&format!("agents/{agent}/talk"))
@@ -198,6 +210,7 @@ impl Client {
                 return Err(refusal(resp).await);
             }
             let history: Value = resp.json().await.map_err(Error::http)?;
+            *failures = 0;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
             let Some(taken) = entries.find(|entry| entry["id"] == message) else {
