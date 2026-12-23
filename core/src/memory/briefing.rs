@@ -680,6 +680,11 @@ async fn relationship(
     card(tx, RELATIONSHIP_HEADING, cap, top, &[slug]).await
 }
 
+/// The card of the agent's own relationship memory with the person; empty while it holds nothing.
+pub async fn pair_card(tx: &Transaction<'_>) -> Result<String, StoreError> {
+    relationship(tx, RELATIONSHIP_CAP, RELATIONSHIP_COMPILED_CAP).await
+}
+
 async fn agent_page_compiled(
     tx: &Transaction<'_>,
     about: &AgentId,

@@ -14,6 +14,7 @@ use serde_json::{Map, Value, json};
 
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res, holds, query, stamped};
+use crate::application::relationship_line;
 use crate::goals;
 use crate::model::Embed as _;
 use crate::settings::{self, ModelChoice, SettingsEdit, SettingsRevision, SettingsWrite};
@@ -493,7 +494,15 @@ async fn agent_settings(
 ) -> JsonRes {
     let id = AgentId::new(agent);
     let view = app
-        .scoped(&id, async |tx| agent::settings_view(tx, &id).await)
+        .scoped(&id, async |tx| {
+            let mut view = agent::settings_view(tx, &id).await?;
+            if let Some(view) = &mut view
+                && let Some(line) = relationship_line::current(tx).await?
+            {
+                view["relationship"] = Value::String(line);
+            }
+            Ok(view)
+        })
         .await?
         .ok_or_else(|| Refusal::unknown_agent(&id))?;
     Ok(Json(view))

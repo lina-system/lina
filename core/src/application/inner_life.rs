@@ -1,6 +1,8 @@
-//! Background work on what agents feel. It runs at start and when a turn ends, never on the reply path.
+//! Background work on what agents feel. It runs at start, when a turn ends and after
+//! a refiner pass, never on the reply path.
 
 use crate::application::display_rule::{self, Reading};
+use crate::application::relationship_line;
 use crate::services::Services;
 use crate::store::{self, StoreError};
 use crate::world::agent;
@@ -19,14 +21,25 @@ async fn pass(services: &Services) -> Result<(), StoreError> {
         .store
         .shared(async |tx| agent::with_model(tx).await)
         .await?;
+    let (store, model) = (&services.store, &services.model);
     for agent in &agents {
-        if let Reading::Refused(reason) =
-            display_rule::read(&services.store, &services.model, agent).await?
-        {
-            eprintln!(
-                "lina-core: the display rule of agent {} was not read: {reason}",
-                agent.as_str()
-            );
+        let made = [
+            (
+                "display rule",
+                display_rule::read(store, model, agent).await?,
+            ),
+            (
+                "relationship line",
+                relationship_line::write(store, model, agent).await?,
+            ),
+        ];
+        for (what, made) in made {
+            if let Reading::Refused(reason) = made {
+                eprintln!(
+                    "lina-core: agent {} keeps no new {what}: {reason}",
+                    agent.as_str()
+                );
+            }
         }
     }
     Ok(())

@@ -1270,6 +1270,34 @@ pub async fn set_reading(
     Ok(())
 }
 
+/// The agent's stored relationship sentence with the digest of the memory it was written from.
+pub async fn relationship_line(
+    tx: &Transaction<'_>,
+) -> Result<Option<(String, String)>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT relationship_line, relationship_digest FROM world.agents
+             WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
+                 AND relationship_line IS NOT NULL AND relationship_digest IS NOT NULL",
+            &[],
+        )
+        .await?
+        .map(|row| (row.get(0), row.get(1))))
+}
+
+pub async fn set_relationship_line(
+    tx: &Transaction<'_>,
+    line: &str,
+    digest: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT world.bond_set_relationship_line($1, $2)",
+        &[&line, &digest],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Renders bond state, display rule, leak word, and optional plain situational facts with zero
 /// digits, zero scale words, zero quoted speech, and zero imperative sentences.
 pub fn render_bond_state(

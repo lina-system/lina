@@ -97,6 +97,7 @@ pub async fn run(services: &Services, night: &Notify) {
         } else {
             pass(services).await;
         }
+        services.inner_life.notify_one();
         let wait = [
             person::quiet_wait(&services.store, opened).await,
             extract::due_wait(&services.store, opened).await,

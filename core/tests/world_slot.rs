@@ -11,8 +11,9 @@ use lina_core::goals;
 use lina_core::memory::briefing;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk;
+use lina_core::world::bonds::{self, BondEventInput, EventKind};
 use lina_core::world::context::{
-    Disabled, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
+    Disabled, FictionOrigin, Live, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
     WorldEventRecall,
 };
 use serde_json::json;
@@ -882,4 +883,253 @@ async fn kind_classification_invalidates_loaded_world_slot_mid_turn() {
     .unwrap();
     assert!(reopened_slot.is_none());
     assert_no_world(&reopened_prompt, "reopened prompt after kind tool");
+}
+
+#[tokio::test]
+async fn a_stored_mood_reaches_the_social_request_and_leaves_every_other_request_unchanged() {
+    const ABOUT: &str = "sharp dismissal during check-in";
+    let db = support::database("world_slot_live");
+    let own = owner(&db).await;
+    let store = app_store(&db).await;
+    let alpha = AgentId::new("alpha");
+    let beta = AgentId::new("beta");
+    seed_agent_and_relationship(&own, "alpha").await;
+    seed_agent_and_relationship(&own, "beta").await;
+    own.batch_execute(
+        r#"SELECT world.set_enabled(true, now());
+           INSERT INTO public.settings (rev, by, base, settings, changes) VALUES (1, '{"kind": "test"}', 0,
+               '{"model_uses": {"judge": {"model": "test-judge", "reasoning_effort": "low"}}}', '[]')"#,
+    )
+    .await
+    .unwrap();
+    let at = chrono::DateTime::parse_from_rfc3339("2026-12-21T12:00:00Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    let mut event =
+        BondEventInput::deriver_reading(EventKind::RoughWords, "live-ep-1", at.date_naive(), at);
+    event.about_phrase = Some(ABOUT.to_owned());
+    event.expected_phrase = Some("calm feedback".to_owned());
+    store
+        .scoped(&alpha, async |tx| {
+            bonds::apply(tx, &event).await.unwrap();
+            Ok(())
+        })
+        .await
+        .unwrap();
+    let world = Live::new(store.clone(), Arc::new(move || at));
+
+    let (app, goal, other) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    for (conversation, agent, kind) in [
+        (app, "alpha", "app"),
+        (goal, "alpha", "goal"),
+        (other, "beta", "app"),
+    ] {
+        own.execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, $3, 'BASE')",
+            &[&conversation, &agent, &kind],
+        )
+        .await
+        .unwrap();
+    }
+    let social = insert_turn(&own, "alpha", app, "running").await;
+    insert_msg(
+        &own,
+        "alpha",
+        app,
+        social,
+        "live:social",
+        "How are you?",
+        None,
+    )
+    .await;
+    let work = insert_turn(&own, "alpha", app, "running").await;
+    let item = json!({"ref": {"kind": "item", "id": "todo-1"}});
+    insert_msg(
+        &own,
+        "alpha",
+        app,
+        work,
+        "live:work",
+        "Check this report.",
+        Some(item),
+    )
+    .await;
+    let goal_turn = insert_turn(&own, "alpha", goal, "running").await;
+    let other_turn = insert_turn(&own, "beta", other, "running").await;
+
+    let ask = async |agent: &AgentId,
+                     conversation,
+                     turn,
+                     uid: &str,
+                     routine,
+                     is_goal,
+                     talk_,
+                     awaiting,
+                     reset,
+                     last| {
+        talk::test_assemble_open_prompt(
+            &store,
+            &world,
+            agent,
+            conversation,
+            turn,
+            uid,
+            routine,
+            "BASE",
+            is_goal,
+            talk_,
+            awaiting,
+            reset,
+            last,
+        )
+        .await
+        .unwrap()
+    };
+    let felt = ask(
+        &alpha,
+        app,
+        social,
+        "live:social",
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await;
+    assert!(felt.starts_with("BASE") && felt.contains(ABOUT), "{felt}");
+
+    for (label, prompt) in [
+        (
+            "protected work",
+            ask(
+                &alpha,
+                app,
+                work,
+                "live:work",
+                false,
+                false,
+                true,
+                false,
+                false,
+                false,
+            )
+            .await,
+        ),
+        (
+            "goal",
+            ask(
+                &alpha,
+                goal,
+                goal_turn,
+                "live:goal",
+                false,
+                true,
+                false,
+                false,
+                false,
+                false,
+            )
+            .await,
+        ),
+        (
+            "routine",
+            ask(
+                &alpha,
+                app,
+                social,
+                "live:social",
+                true,
+                false,
+                false,
+                false,
+                false,
+                false,
+            )
+            .await,
+        ),
+        (
+            "awaiting",
+            ask(
+                &alpha,
+                app,
+                social,
+                "live:social",
+                false,
+                false,
+                true,
+                true,
+                false,
+                false,
+            )
+            .await,
+        ),
+        (
+            "reset reply",
+            ask(
+                &alpha,
+                app,
+                social,
+                "live:social",
+                false,
+                false,
+                true,
+                false,
+                true,
+                false,
+            )
+            .await,
+        ),
+        (
+            "final record",
+            ask(
+                &alpha,
+                app,
+                social,
+                "live:social",
+                false,
+                false,
+                true,
+                false,
+                false,
+                true,
+            )
+            .await,
+        ),
+    ] {
+        assert_eq!(prompt, "BASE", "{label}");
+    }
+    let beside = ask(
+        &beta,
+        other,
+        other_turn,
+        "live:other",
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await;
+    assert!(!beside.contains(ABOUT), "{beside}");
+
+    own.execute("SELECT world.set_enabled(false, now())", &[])
+        .await
+        .unwrap();
+    let off = ask(
+        &alpha,
+        app,
+        social,
+        "live:social",
+        false,
+        false,
+        true,
+        false,
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(off, "BASE", "World is off");
 }
