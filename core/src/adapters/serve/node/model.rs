@@ -11,7 +11,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use futures_util::{Stream, stream};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use super::named::{Event, Named};
@@ -317,8 +317,8 @@ struct Sent {
 /// Also the model the answer named, as the engine reads it: the first event's `model` that is not empty, kept only when
 /// it is a model id. An event runs to its blank line or the end of the answer, and its `data:` lines are one text with a
 /// line break between them.
-/// And the usage the answer gave: the last event's that gave a count or a cost, as the gateway sent it but for what the
-/// ledger cannot hold ([`storable`]).
+/// And the usage the answer gave: the last event's that gave a count or a cost, with the fields the ledger reads
+/// ([`kept`]).
 #[derive(Default)]
 struct Answer {
     /// The start of the line so far.
@@ -331,9 +331,13 @@ struct Answer {
     ended: bool,
     named: Named,
     usage: Option<Value>,
+    /// The usage is the request's total, and not a count of the answer so far.
+    total: bool,
+    /// A choice gave its `finish_reason`, or the stream closed: a usage from here on is the total.
+    finished: bool,
 }
 
-/// What the ledger's sums read of a usage.
+/// What the ledger's sums read of a usage. One without any of them measures nothing.
 const AMOUNTS: [&str; 6] = [
     "total_tokens",
     "prompt_tokens",
@@ -342,29 +346,51 @@ const AMOUNTS: [&str; 6] = [
     "output_tokens",
     "cost",
 ];
+/// The cache counts and the reasoning count of a usage.
+const CACHE_HIT: &str = "prompt_cache_hit_tokens";
+const DETAILS: [(&str, &[&str]); 2] = [
+    (
+        "prompt_tokens_details",
+        &["cached_tokens", "cache_write_tokens"],
+    ),
+    ("completion_tokens_details", &["reasoning_tokens"]),
+];
 /// The largest count a node may report (`usage::Payload`), so the largest the relay keeps.
 const MOST: f64 = ((1_u64 << 53) - 1) as f64;
 
-/// Makes null what would fail a later read or write of the ledger: a number below zero or above [`MOST`], which the sums
-/// cannot cast, and a text with a NUL, which PostgreSQL refuses.
-fn storable(value: &mut Value) {
-    match value {
-        Value::Number(number) => {
-            // Through `f64`, since a number is kept as it was written and `1e-99999` is none for PostgreSQL.
-            *value = match number.as_f64().filter(|n| (0.0..=MOST).contains(n)) {
-                Some(_) if number.is_u64() => return,
-                Some(n) => json!(n),
-                None => Value::Null,
-            };
-        }
-        Value::String(text) if text.contains('\0') => *value = Value::Null,
-        Value::Array(values) => values.iter_mut().for_each(storable),
-        Value::Object(members) => {
-            members.retain(|name, _| !name.contains('\0'));
-            members.values_mut().for_each(storable);
-        }
-        _ => {}
+/// A number the ledger's sums can cast: from zero to [`MOST`].
+fn amount(value: &Value) -> Option<Value> {
+    let number = value.as_number()?;
+    // Through `f64`, since a number is kept as it was written and `1e-99999` is none for PostgreSQL.
+    let n = number.as_f64().filter(|n| (0.0..=MOST).contains(n))?;
+    Some(if number.is_u64() {
+        value.clone()
+    } else {
+        json!(n)
+    })
+}
+
+/// The known amounts of a usage, or nothing when it measures nothing. The rest of the gateway's object stays out: one
+/// that nests deep, or has a key or a text of an odd kind, could be written with the reservation and never read back.
+fn kept(usage: &Value) -> Option<Value> {
+    let amounts = |of: &Value, names: &[&str]| -> Map<String, Value> {
+        let known = names
+            .iter()
+            .filter_map(|name| Some(((*name).to_owned(), amount(&of[*name])?)));
+        known.collect()
+    };
+    let mut kept = amounts(usage, &AMOUNTS);
+    if kept.is_empty() {
+        return None;
     }
+    kept.extend(amounts(usage, &[CACHE_HIT]));
+    for (name, parts) in DETAILS {
+        let parts = amounts(&usage[name], parts);
+        if !parts.is_empty() {
+            kept.insert(name.to_owned(), Value::Object(parts));
+        }
+    }
+    Some(Value::Object(kept))
 }
 
 /// Enough to tell the closing event from any other.
@@ -392,6 +418,9 @@ impl Answer {
                 continue;
             }
             let line = std::mem::take(&mut self.line);
+            if data && line[DATA.len()..].trim_ascii() == b"[DONE]" {
+                (self.total, self.finished) = (true, true);
+            }
             if line.is_empty() {
                 self.event_ended();
             } else if line.trim_ascii_end() == b"data: [DONE]" {
@@ -405,14 +434,16 @@ impl Answer {
 
     fn event_ended(&mut self) {
         let event = std::mem::take(&mut self.event);
+        self.finished |= event.finished();
         if let Some(usage) = event.usage() {
             match serde_json::from_slice::<Value>(usage) {
-                Ok(mut usage) if AMOUNTS.iter().any(|name| usage[name].is_number()) => {
-                    storable(&mut usage);
-                    self.usage = Some(usage);
-                }
                 // `{}` or counts of null say no more than a usage of null does.
-                Ok(_) => {}
+                Ok(usage) => {
+                    if let Some(usage) = kept(&usage) {
+                        self.usage = Some(usage);
+                        self.total = self.finished || event.bare();
+                    }
+                }
                 // Too long to keep, or with half a surrogate pair in a text: the count before it is not the last.
                 Err(_) => self.usage = None,
             }
@@ -422,15 +453,15 @@ impl Answer {
         }
     }
 
-    /// The model the answer named and the usage it gave, once no more of it comes. An answer that broke off gives no
-    /// usage: a gateway may count as it goes, and a count so far is not the request's.
+    /// The model the answer named and the usage it gave, once no more of it comes. An answer that broke off after a count
+    /// so far gives no usage: a gateway may count as it goes, and that count is not the request's.
     fn over(&mut self) -> (Option<String>, Option<Value>) {
         self.event_ended();
         let model = match std::mem::take(&mut self.named) {
             Named::Model(model) => Some(model),
             _ => None,
         };
-        (model, self.usage.take().filter(|_| self.ended))
+        (model, self.usage.take().filter(|_| self.total))
     }
 }
 
@@ -882,8 +913,7 @@ mod tests {
     }
 
     #[test]
-    fn an_answer_that_ended_gives_its_last_usage_however_it_is_cut_and_one_that_broke_off_gives_none()
-     {
+    fn an_answer_gives_its_last_usage_however_it_is_cut_and_one_that_broke_off_no_count_so_far() {
         let given = |parts: &[&[u8]]| {
             let mut answer = Answer::default();
             parts.iter().for_each(|part| answer.passed(part));
@@ -891,14 +921,16 @@ mod tests {
         };
         let usage = json!({"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14,
             "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 2},
-            "cost": 0.25, "note": "a \"}\" b"});
+            "cost": 0.25});
+        let mut sent = usage.clone();
+        sent["note"] = json!("a \"}\" b");
         let text = r#"data: {"choices":[{"delta":{"content":"\"usage\":{\"total_tokens\":9}"}}],"usage":null}"#;
         let so_far =
             r#"data: {"choices":[{"usage":{"total_tokens":8}}],"usage":{"total_tokens":7}}"#;
-        let object = usage.to_string();
+        let object = sent.to_string();
         let (first, last) = object.split_at(object.find(',').unwrap() + 1);
         for event in [
-            format!("data: {{\"choices\":[],\"usage\":{usage}}}"),
+            format!("data: {{\"choices\":[],\"usage\":{sent}}}"),
             format!("data: {{\"choices\":[],\"usage\":{first}\ndata: {last}\ndata: }}"),
         ] {
             for ends in ["\n", "\r\n", "\r"] {
@@ -913,13 +945,32 @@ mod tests {
                         "{whole:?} cut at {at}"
                     );
                 }
-                assert_eq!(given(&[open.as_bytes()]), None, "no closing event");
+                let total = given(&[open.as_bytes()]);
+                assert_eq!(total.as_ref(), Some(&usage), "no closing event");
+            }
+        }
+        let finish = r#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#;
+        let goes_on = r#"data: {"choices":[{"finish_reason":"","delta":{"finish_reason":"stop"}},{"finish_reason":null}],"finish_reason":"stop"}"#;
+        let with_reason =
+            r#"data: {"usage":{"total_tokens":7},"choices":[{"finish_reason":"stop"}]}"#;
+        let seven = Some(json!({"total_tokens": 7}));
+        for (events, usage) in [
+            (vec![so_far], &None),
+            (vec![goes_on, so_far], &None),
+            (vec![so_far, finish], &None),
+            (vec![finish, so_far], &seven),
+            (vec![with_reason], &seven),
+            (vec![so_far, "data:[DONE]"], &seven),
+        ] {
+            let answer = format!("{}\n\n", events.join("\n\n"));
+            for at in 0..=answer.len() {
+                let (head, tail) = answer.as_bytes().split_at(at);
+                assert_eq!(&given(&[head, tail]), usage, "{answer:?} cut at {at}");
             }
         }
         let after = |event: &str| {
             given(&[format!("{so_far}\n\ndata: {event}\n\ndata: [DONE]\n\n").as_bytes()])
         };
-        let kept = Some(json!({"total_tokens": 7}));
         for nothing in [
             "null",
             "{}",
@@ -929,28 +980,29 @@ mod tests {
             "\"7\"",
             r#"{"total_tokens":null}"#,
             r#"{"total_tokens":"9"}"#,
+            r#"{"total_tokens":-1}"#,
         ] {
             assert_eq!(
                 after(&format!("{{\"usage\":{nothing}}}")),
-                kept,
+                seven,
                 "{nothing}"
             );
         }
         let odd = r#"{"usage":{"total_tokens":1e30,"prompt_tokens":-1,"completion_tokens":3,"cost":1e-99999,
             "input_tokens":9007199254740991,"output_tokens":9007199254740992,"a\u0000":1,
-            "details":[{"note":"\u0000","n":1e400,"ratio":0.5}]}}"#;
+            "prompt_cache_hit_tokens":5,"prompt_tokens_details":{"cached_tokens":1e400,"cache_write_tokens":2,"b":1},
+            "completion_tokens_details":[{"note":"\u0000"}]}}"#;
         assert_eq!(
             after(&odd.replace('\n', " ")),
             Some(
-                json!({"total_tokens": null, "prompt_tokens": null, "completion_tokens": 3, "cost": 0.0,
-                "input_tokens": 9_007_199_254_740_991_u64, "output_tokens": null,
-                "details": [{"note": null, "n": null, "ratio": 0.5}]})
+                json!({"completion_tokens": 3, "cost": 0.0, "input_tokens": 9_007_199_254_740_991_u64,
+                "prompt_cache_hit_tokens": 5, "prompt_tokens_details": {"cache_write_tokens": 2}})
             ),
-            "what the ledger cannot hold"
+            "only what the ledger reads and can hold"
         );
         assert_eq!(
             after("{\"usage\":{\"total_tokens\":9}"),
-            kept,
+            seven,
             "an event that is no JSON"
         );
         let long = "x".repeat(3 * 1024 * 1024);

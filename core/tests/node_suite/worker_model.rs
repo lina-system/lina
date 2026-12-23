@@ -57,11 +57,24 @@ async fn harness(name: &str) -> Harness {
                     "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pe\"}}}}],\"usage\":{}}}\n\n",
                     counted()
                 )),
-                Some(asked @ ("counted too high" | "counted with a NUL")) => {
-                    let odd = if asked == "counted too high" {
-                        r#""total_tokens":1e30"#
-                    } else {
-                        r#""note":"\u0000""#
+                Some("counted, no end") => Reply::Raw(format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pe\"}}}}]}}\n\ndata: {{\"choices\":[],\"usage\":{}}}\n\n",
+                    counted()
+                )),
+                Some(asked) if asked.starts_with("counted ") => {
+                    let odd = match asked {
+                        "counted too high" => r#""total_tokens":1e30"#.to_owned(),
+                        "counted with a NUL" => r#""note":"\u0000""#.to_owned(),
+                        // 126 levels with the usage itself, which `serde_json` reads alone but not inside another object.
+                        "counted too deep" => {
+                            format!(r#""note":{}{}"#, "[".repeat(125), "]".repeat(125))
+                        }
+                        // The name `serde_json` gives a number of its own. PostgreSQL puts the shorter key first.
+                        "counted with a number's key" => format!(
+                            r#""note":{{"{}":1,"$serde_json::private::Number":"x"}}"#,
+                            "k".repeat(40)
+                        ),
+                        _ => panic!("no answer for {asked:?}"),
                     };
                     Reply::Raw(format!(
                         "data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":11,\"completion_tokens\":3,{odd}}}}}\n\ndata: [DONE]\n\n"
@@ -126,6 +139,11 @@ async fn taken(name: &str) -> Taken {
     let h = harness(name).await;
     let (_, token) = h.join("box").await;
     let node = h.scripted(&token);
+    take(h, node, token).await
+}
+
+/// Queues a run and claims it.
+async fn take(h: Harness, node: super::ScriptedRunner, token: String) -> Taken {
     let opts = TaskOpts {
         tool: Some("lina-engine"),
         ..TaskOpts::default()
@@ -560,16 +578,17 @@ async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
 
 /// lina#2038: the relay's own reading is all the core has of a call its caller never reports.
 #[tokio::test]
-async fn a_request_with_no_report_keeps_the_usage_the_gateway_gave_and_one_that_broke_off_none() {
+async fn a_request_with_no_report_keeps_the_usage_the_gateway_gave_but_no_count_so_far() {
     let t = taken("requests_counted").await;
-    for content in ["counted", "counted half"] {
+    for content in ["counted", "counted half", "counted, no end"] {
         let answer = relay(&t, Some(&t.claim), &t.run, &request(content)).await;
         answer.bytes().await.unwrap();
     }
     stop(&t).await;
-    settled(&t, 2).await;
+    settled(&t, 3).await;
     let run: Uuid = t.run.parse().unwrap();
-    let sql = "SELECT failed, usage FROM public.model_calls WHERE run_id = $1 ORDER BY failed";
+    let sql = "SELECT failed, usage FROM public.model_calls WHERE run_id = $1
+        ORDER BY failed, usage IS NULL";
     let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -581,7 +600,56 @@ async fn a_request_with_no_report_keeps_the_usage_the_gateway_gave_and_one_that_
         .iter()
         .map(|r| (r.get(0), r.get(1)))
         .collect();
-    assert_eq!(got, [(false, Some(counted())), (true, None)]);
+    assert_eq!(
+        got,
+        [
+            (false, Some(counted())),
+            (true, Some(counted())),
+            (true, None)
+        ]
+    );
+}
+
+/// lina#2038: a usage that can be stored and not read back would stop the core each time it settles the run.
+async fn settles_with_its_count(name: &str, content: &str) {
+    let t = taken(name).await;
+    let id = Uuid::new_v4();
+    let answer = ask(&t, id, content).await;
+    assert!(answer.text().await.unwrap().contains("[DONE]"));
+    seen_to_end(&t, id).await;
+    stop(&t).await;
+    eventually("the ended run's request was not settled", async || {
+        (!rows(&t).await.is_empty()).then_some(())
+    })
+    .await;
+    assert_eq!(shown(&t).await["today"], 14);
+}
+
+#[tokio::test]
+async fn a_usage_that_nests_too_deep_to_read_back_settles_with_its_count() {
+    settles_with_its_count("requests_counted_deep", "counted too deep").await;
+}
+
+#[tokio::test]
+async fn a_usage_with_a_key_that_cannot_be_read_back_settles_with_its_count() {
+    settles_with_its_count("requests_counted_key", "counted with a number's key").await;
+}
+
+#[tokio::test]
+async fn a_run_whose_requests_cannot_be_read_does_not_keep_the_next_from_settling() {
+    let t = taken("requests_unreadable").await;
+    ask(&t, Uuid::new_v4(), "count").await.text().await.unwrap();
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "UPDATE goals.runs SET requests = requests ||
+        jsonb_build_object('deep', (repeat('[', 200) || repeat(']', 200))::jsonb) WHERE run_id = $1";
+    t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
+        .await;
+    stop(&t).await;
+    let next = take(t.h, t.node, t.token).await;
+    let id = Uuid::new_v4();
+    ask(&next, id, "counted").await.text().await.unwrap();
+    stop(&next).await;
+    assert_eq!(settled(&next, 1).await, [answered(id, Some(14))]);
 }
 
 /// lina#2038: a number no sum can cast would fail the usage page for good, and PostgreSQL refuses a NUL with the note
@@ -866,16 +934,20 @@ async fn a_core_killed_around_a_send_counts_what_the_gateway_received_once_and_n
 #[tokio::test]
 async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_report() {
     let mut t = taken("requests_limit_wait").await;
-    let id = Uuid::new_v4();
+    let [id, whole] = [(); 2].map(|()| Uuid::new_v4());
     ask(&t, id, "limited").await.text().await.unwrap();
     seen_going_out(&t, id).await;
+    ask(&t, whole, "counted").await.text().await.unwrap();
+    seen_to_end(&t, whole).await;
     let run: Uuid = t.run.parse().unwrap();
     let sql = "UPDATE goals.runs SET state = 'queued', claim = NULL, lease_until = NULL WHERE run_id = $1";
     t.h.shared(async |tx| Ok(tx.execute(sql, &[&run]).await?))
         .await;
     tokio::time::sleep(Duration::from_secs(11)).await;
     assert!(rows(&t).await.is_empty());
-    assert_eq!(on_the_way(&t).await[id.to_string()]["status"], 429);
+    let kept = on_the_way(&t).await;
+    assert_eq!(kept[id.to_string()]["status"], 429);
+    assert_eq!(kept[whole.to_string()]["usage"], counted());
     let next = Uuid::new_v4();
     let sql = "UPDATE goals.runs SET state = 'running', claim = $2, claim_generation = claim_generation + 1,
         lease_until = now() + interval '90 seconds' WHERE run_id = $1";
@@ -883,11 +955,12 @@ async fn a_run_that_waits_for_a_limit_keeps_its_requests_for_its_next_claim_to_r
         .await;
     assert_eq!(report(&t, id, "model-a").await, StatusCode::CONFLICT);
     t.claim = next.to_string();
-    for _ in 0..2 {
+    for id in [id, id, whole] {
         assert_eq!(report(&t, id, "model-a").await, StatusCode::NO_CONTENT);
     }
     assert_eq!(on_the_way(&t).await, json!({}));
-    assert_eq!(rows(&t).await, [answered(id, Some(150))]);
+    let want = [id, whole].map(|id| answered(id, Some(150)));
+    assert_eq!(rows(&t).await, want);
 }
 
 /// Runs `first` and `second` while a connection of its own holds the queue of the store's writers, and lets them go

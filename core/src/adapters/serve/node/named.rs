@@ -27,10 +27,15 @@ pub(super) struct Event {
     depth: u32,
     /// One bit for each open value, the innermost last: an object, or a list.
     objects: u128,
-    /// The last string among the object's own members, with its quotes, up to more than [`TOKEN`].
+    /// The last string among the members of the object or of a choice, with its quotes, up to more than [`TOKEN`].
     token: Vec<u8>,
     member: Member,
     named: Named,
+    /// `choices` is an empty list.
+    bare: bool,
+    /// The choice's member being read is `finish_reason`.
+    reason: bool,
+    finished: bool,
     /// The text of the `usage` member when it is an object or a list, up to more than [`USAGE`].
     usage: Vec<u8>,
 }
@@ -42,6 +47,7 @@ enum Member {
     Other,
     Model,
     Usage,
+    Choices,
 }
 
 /// What may come next.
@@ -166,11 +172,12 @@ impl Event {
         let own = self.depth == 1;
         match self.at {
             At::Text { key, part } => {
-                if own && self.token.len() <= TOKEN {
+                let held = own || self.in_choice();
+                if held && self.token.len() <= TOKEN {
                     self.token.push(byte);
                 }
                 if matches!(part, Part::Plain) && byte == b'"' {
-                    if own {
+                    if held {
                         self.text(key);
                     }
                     return Some(if key { At::Colon } else { At::Next });
@@ -203,7 +210,9 @@ impl Event {
         match (self.at, byte) {
             (At::Start, b'{') => self.open(true),
             (At::Key { .. }, b'"') => Some(self.string(true)),
-            (At::Key { first: true }, b'}') | (At::Value { first: true }, b']') => {
+            (At::Key { first: true }, b'}') => Some(self.close()),
+            (At::Value { first: true }, b']') => {
+                self.bare |= self.depth == 2 && self.member == Member::Choices;
                 Some(self.close())
             }
             (At::Colon, b':') => Some(At::Value { first: false }),
@@ -212,6 +221,7 @@ impl Event {
                     match self.member {
                         Member::Model => self.named = Named::NotYet,
                         Member::Usage => self.usage.clear(),
+                        Member::Choices => (self.bare, self.finished) = (false, false),
                         Member::Other => {}
                     }
                 }
@@ -253,8 +263,13 @@ impl Event {
         if self.depth == 0 { At::End } else { At::Next }
     }
 
+    /// The innermost open value is one of the objects in the `choices` list.
+    fn in_choice(&self) -> bool {
+        self.depth == 3 && self.objects == 0b101 && self.member == Member::Choices
+    }
+
     fn string(&mut self, key: bool) -> At {
-        if self.depth == 1 {
+        if self.depth == 1 || self.in_choice() {
             self.token.clear();
             self.token.push(b'"');
         }
@@ -262,13 +277,21 @@ impl Event {
         At::Text { key, part }
     }
 
-    /// A string among the object's own members has ended: a key, or a value.
+    /// A string among the members of the object or of a choice has ended: a key, or a value.
     fn text(&mut self, key: bool) {
         let text = serde_json::from_slice::<String>(&self.token).ok();
-        if key {
+        if self.in_choice() {
+            if key {
+                self.reason = text.as_deref() == Some("finish_reason");
+            } else if self.reason {
+                // Some gateways give an empty one with each part of an answer that goes on.
+                self.finished |= text.as_deref() != Some("");
+            }
+        } else if key {
             self.member = match text.as_deref() {
                 Some("model") => Member::Model,
                 Some("usage") => Member::Usage,
+                Some("choices") => Member::Choices,
                 _ => Member::Other,
             };
         } else if self.member == Member::Model {
@@ -284,6 +307,16 @@ impl Event {
     /// is no JSON object or gave none, as each event before the last does with `null`.
     pub(super) fn usage(&self) -> Option<&[u8]> {
         (matches!(self.at, At::End) && !self.usage.is_empty()).then_some(&self.usage)
+    }
+
+    /// Whether the event has an empty list of choices, as the one with the total that `include_usage` asks for does.
+    pub(super) fn bare(&self) -> bool {
+        matches!(self.at, At::End) && self.bare
+    }
+
+    /// Whether a choice of the event gave the reason it finished.
+    pub(super) fn finished(&self) -> bool {
+        matches!(self.at, At::End) && self.finished
     }
 
     /// What the event named: nothing when it broke off or is no JSON object.
