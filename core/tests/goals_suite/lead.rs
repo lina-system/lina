@@ -413,7 +413,7 @@ async fn calendar(team: &Team, overdue: GoalId, n: &str) -> Value {
         "flag": team.item(overdue.0).await["goal"]["flag"],
         "due_at": due_at,
         "schedule": schedule,
-        "reminder": [reminder.zone, reminder.due_at.to_rfc3339()],
+        "reminder": [reminder.zone, reminder.due_at.unwrap().to_rfc3339()],
     })
 }
 
