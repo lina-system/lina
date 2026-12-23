@@ -15,6 +15,7 @@ use crate::goals::check::record::{self, Ended};
 use crate::goals::delivery::{self, Identity, Receipt};
 use crate::goals::{self, Claim, End, RunId, Wait, verify};
 use crate::nodes::MachineId;
+use crate::panics;
 use crate::store::{self, StoreError, Transaction};
 use axum::body::Bytes;
 use axum::http::HeaderMap;
@@ -296,7 +297,7 @@ fn respond(app: Arc<App>, run: RunId, ended: Ended) -> Res {
         Ended::Stale => return Err(stale_claim()),
         Ended::Check(request) => return Ok(Json(request).into_response()),
         Ended::Complete => {
-            tokio::spawn(async move {
+            panics::spawn("verification", async move {
                 if let Err(error) = verify::one(
                     &app.services.store,
                     &app.services.home,

@@ -424,9 +424,9 @@ pub fn start(
     let tail = Arc::new(Mutex::new(Vec::new()));
     let secrets = super::servers::connector_secrets(&open.mcp_servers);
     let mask = redact::Exact::new(secrets.iter().map(String::as_str));
-    let errors = tokio::spawn(keep_tail(stderr, Arc::clone(&tail), mask));
+    let errors = panics::spawn("engine errors", keep_tail(stderr, Arc::clone(&tail), mask));
     let (writes, written) = mpsc::unbounded_channel();
-    tokio::spawn(write(stdin, written));
+    panics::spawn("engine input", write(stdin, written));
     let (commands, rx) = mpsc::unbounded_channel();
     let (reports, heard) = mpsc::unbounded_channel();
     let times = (launch.start_time, launch.stop_time);
