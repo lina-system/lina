@@ -483,16 +483,16 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
                 })
                 .collect();
             let percents: Vec<f64> = mains.iter().map(|(percent, _)| *percent).collect();
-            // An account whose pace is not known yet is left out of the average, not counted as zero.
-            let rate = |of: fn(&Paces) -> Option<Pace>| {
-                let known: Vec<f64> = mains
-                    .iter()
-                    .filter_map(|(_, p)| of(p))
-                    .map(|p| p.per_hour)
-                    .collect();
-                mean(&known)
+            // An account whose pace is not known yet is left out of the average, not counted as zero. The average covers
+            // no more hours than the least covered account in it.
+            let average = |of: fn(&Paces) -> Option<Pace>| {
+                let known: Vec<Pace> = mains.iter().filter_map(|(_, p)| of(p)).collect();
+                let rates: Vec<f64> = known.iter().map(|p| p.per_hour).collect();
+                let shortest = known.iter().map(|p| p.hours).min_by(f64::total_cmp);
+                (mean(&rates), shortest)
             };
-            let (five_hours, seven_days) = (rate(|p| p.five_hours), rate(|p| p.seven_days));
+            let (rate_5h, span_5h) = average(|p| p.five_hours);
+            let (rate_7d, span_7d) = average(|p| p.seven_days);
             let accounts: Vec<Value> = accounts
                 .iter()
                 .enumerate()
@@ -519,7 +519,8 @@ fn quota_view(data: &Value, history: &History, now: f64) -> Value {
                 .collect();
             json!({
                 "service": service, "percent": mean(&percents), "ratePerHour": null,
-                "ratePerHour5h": five_hours, "ratePerHour7d": seven_days, "accounts": accounts,
+                "ratePerHour5h": rate_5h, "ratePerHour7d": rate_7d,
+                "spanHours5h": span_5h, "spanHours7d": span_7d, "accounts": accounts,
             })
         })
         .collect();

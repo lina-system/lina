@@ -1391,6 +1391,10 @@ export interface components {
             /** @description The average 7-day rate of the accounts' main windows whose rate is known. */
             ratePerHour7d: number | null;
             service: string;
+            /** @description The shortest spanHours5h among the main windows averaged in ratePerHour5h: each of them covers at least these hours. Null when that rate is null. */
+            spanHours5h: number | null;
+            /** @description The shortest spanHours7d among the main windows averaged in ratePerHour7d: each of them covers at least these hours. Null when that rate is null. */
+            spanHours7d: number | null;
         };
         QuotaView: {
             at: number;

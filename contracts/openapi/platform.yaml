@@ -537,13 +537,15 @@ components:
         warn: {type: boolean}
     QuotaService:
       type: object
-      required: [service, percent, ratePerHour, ratePerHour5h, ratePerHour7d, accounts]
+      required: [service, percent, ratePerHour, ratePerHour5h, ratePerHour7d, spanHours5h, spanHours7d, accounts]
       properties:
         service: {type: string}
         percent: {type: number, nullable: true, description: The average over the accounts' main windows.}
         ratePerHour: {type: number, nullable: true, description: Always null. Read ratePerHour5h and ratePerHour7d.}
         ratePerHour5h: {type: number, nullable: true, description: The average 5-hour rate of the accounts' main windows whose rate is known.}
         ratePerHour7d: {type: number, nullable: true, description: The average 7-day rate of the accounts' main windows whose rate is known.}
+        spanHours5h: {type: number, nullable: true, description: 'The shortest spanHours5h among the main windows averaged in ratePerHour5h: each of them covers at least these hours. Null when that rate is null.'}
+        spanHours7d: {type: number, nullable: true, description: 'The shortest spanHours7d among the main windows averaged in ratePerHour7d: each of them covers at least these hours. Null when that rate is null.'}
         accounts: {type: array, items: {$ref: '#/components/schemas/QuotaAccount'}}
     UsageTokens: {type: object, required: [total, input, output, cacheRead], properties: {total: {type: integer, nullable: true}, input: {type: integer, nullable: true}, output: {type: integer, nullable: true}, cacheRead: {type: integer, nullable: true}}}
     UsageRow:

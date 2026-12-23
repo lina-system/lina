@@ -173,6 +173,8 @@ async fn the_quota_read_serves_each_windows_pace_from_the_stored_samples() {
 
     close(&claude["ratePerHour5h"], (1.0 + 0.0) / 2.0);
     close(&claude["ratePerHour7d"], 55.0 / 168.0 / 2.0);
+    close(&claude["spanHours5h"], 5.0);
+    close(&claude["spanHours7d"], 168.0);
     assert_eq!(
         magpie.quota_requests().len(),
         1,
@@ -298,6 +300,13 @@ async fn a_reading_the_gateway_keeps_is_one_sample_at_the_time_it_was_read() {
     let week = |account: usize| &view["quota"][0]["accounts"][account]["windows"][0];
     close(&week(0)["spanHours5h"], 2.0);
     assert_eq!(week(0)["ratePerHour5h"], 0.0, "a dip is no reset");
+    // Only `slid`, over 2 hours, and `fast`, over 5, have a rate.
+    let service = &view["quota"][0];
+    close(&service["ratePerHour5h"], (0.0 + 10.0) / 2.0);
+    assert_eq!(
+        service["spanHours5h"], 2.0,
+        "the average covers no more than its shortest history"
+    );
     let read = |hours: i64| (now - hours * 3600) as f64;
     assert_eq!(
         [0, 2, 4].map(|account| week(account)["readAt"].clone()),
@@ -389,10 +398,12 @@ async fn each_account_has_one_history_of_its_own() {
         "the second key was read once, the others twice, and the twins add nothing to the two old samples"
     );
     let view = quota(&core).await;
-    let rates = |service: &str| -> Vec<Value> {
+    let service = |name: &str| {
         let rows = view["quota"].as_array().unwrap();
-        let service = rows.iter().find(|s| s["service"] == service).unwrap();
-        let accounts = service["accounts"].as_array().unwrap();
+        rows.iter().find(|s| s["service"] == name).unwrap()
+    };
+    let rates = |name: &str| -> Vec<Value> {
+        let accounts = service(name)["accounts"].as_array().unwrap();
         accounts
             .iter()
             .map(|a| a["windows"][0]["ratePerHour5h"].clone())
@@ -401,4 +412,9 @@ async fn each_account_has_one_history_of_its_own() {
     assert_eq!(rates("OpenAI"), [json!(0.0), json!(0.0)]);
     assert_eq!(rates("relay"), [json!(0.0), Value::Null]);
     assert_eq!(rates("kiro"), [Value::Null, Value::Null]);
+    assert_eq!(
+        service("kiro")["spanHours5h"],
+        Value::Null,
+        "no rate, no span"
+    );
 }
