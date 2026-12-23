@@ -30,7 +30,7 @@ static BLOCKS: LazyLock<Blocks> = LazyLock::new(|| {
     };
     Blocks {
         fence: regex(r"^ {0,3}(`{3,}|~{3,})(.*)$"),
-        heading: regex(r"^ {0,3}#{1,6}\s+.*$"),
+        heading: regex(r"^ {0,3}#{1,6}\s+.*\s*$"),
         rule: regex(r"^ {0,3}(?:-(?:\s*-){2,}|\*(?:\s*\*){2,}|_(?:\s*_){2,})\s*$"),
         quote: regex(r"^ {0,3}>\s?(.*)$"),
         bullet: regex(r"^\s*[-*+]\s+.*$"),

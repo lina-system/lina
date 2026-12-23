@@ -88,5 +88,10 @@
     "name": "a line separator in the title makes the line text",
     "body": "```lina:fold 부 록\n나",
     "visible": 17
+  },
+  {
+    "name": "a heading that ends in a line separator starts no table",
+    "body": "# a|b \n|-|\n```text|\n```lina:fold T\n숨음\n```\n끝",
+    "visible": 23
   }
 ]
