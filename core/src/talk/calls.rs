@@ -254,11 +254,11 @@ mod tests {
             let calls = Calls::<(), ()>::new();
             let cover = calls.cover(Box::pin(async move {
                 let _held = held;
-                future::pending().await
+                future::pending::<()>().await
             }));
             let end = async move {
                 if !stopped {
-                    future::pending().await
+                    future::pending::<()>().await;
                 }
             };
             let work = async {
