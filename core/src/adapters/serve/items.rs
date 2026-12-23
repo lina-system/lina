@@ -68,6 +68,7 @@ const REPORT_ONE: &str = concat!(
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/agents", get(agents))
+        .route("/goals/board", get(board))
         .route("/goals/items", get(list).post(add))
         .route("/goals/shell-runs", post(add_shell_run))
         .route("/goals/shell-runs/{id}", get(shell_run))
@@ -76,6 +77,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/goals/items/{id}/budget", post(budget))
         .route("/goals/items/{id}/answer", post(answer))
         .route("/goals/items/{id}/done", post(done))
+        .route("/goals/items/{id}/seen", post(seen))
         .route("/goals/items/{id}/title", post(title))
         .route("/goals/items/{id}/area", post(area))
         .route("/goals/items/{id}/reopen", post(reopen))
@@ -227,6 +229,20 @@ async fn list(State(app): AppState, uri: Uri, headers: HeaderMap) -> Res {
         .await
         .map_err(Refusal::store)?;
     Ok(tagged(&headers, &json!({"items": items})))
+}
+
+async fn board(State(app): AppState, headers: HeaderMap) -> Res {
+    let contacts = app.reports.lock().await.timestamps();
+    let desk = app.services.forge.is_some();
+    let now = crate::outgoing::now_utc();
+    let mut board = app
+        .shared(async |tx| goals::board(tx, now, app.hold, desk, Some(&contacts)).await)
+        .await?;
+    for_the_person(&app, &mut board.items).await?;
+    super::receipt::attach(&app.services.store, &mut board.items)
+        .await
+        .map_err(Refusal::store)?;
+    Ok(tagged(&headers, &board.grouped()))
 }
 
 async fn one(State(app): AppState, Path(id): Path<String>, headers: HeaderMap) -> Res {
@@ -787,6 +803,22 @@ async fn done(State(app): AppState, _device: Device, Path(id): Path<String>) -> 
                     "not_done",
                     "the goal is not open, or a task is planned or a run has no verdict",
                 )),
+            })
+        })
+        .await??;
+    for_the_person(&app, std::slice::from_mut(&mut item)).await?;
+    Ok(Json(item))
+}
+
+/// The person opened a goal (lina#384). Like `reopen` it takes no owner device: it grants nothing.
+async fn seen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+    let id = parse_uuid(&id, || unknown("goal"))?;
+    let mut item = app
+        .shared(async |tx| {
+            Ok(if goals::goal_seen(tx, GoalId(id)).await? {
+                Ok(load_item(tx, id, app.hold).await?)
+            } else {
+                Err(unknown("goal"))
             })
         })
         .await??;

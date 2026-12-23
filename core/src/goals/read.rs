@@ -336,10 +336,10 @@ static FINISHED: LazyLock<String> = LazyLock::new(|| {
         " AND i.state IN ('done', 'dropped') ORDER BY i.since DESC, i.item_id LIMIT $7"
     ))
 });
-static ITEM: LazyLock<String> = LazyLock::new(|| {
+static BY_ID: LazyLock<String> = LazyLock::new(|| {
     filled(concat!(
         item_select!("$2", "$3", "$4"),
-        " WHERE i.item_id = $1"
+        " WHERE i.item_id = ANY($1)"
     ))
 });
 const AGENT_SERVED: &str =
@@ -388,6 +388,10 @@ impl Item {
     /// A done goal's `goal.finish`, null for an open goal, a task or a to-do.
     pub(crate) fn finish(&self) -> &Value {
         &self.row["goal"]["finish"]
+    }
+
+    pub(super) fn id(&self) -> Uuid {
+        uuid_of(&self.row["id"]).expect("item UUID")
     }
 
     /// The agent whose goal, task or to-do this is.
@@ -473,19 +477,12 @@ impl Item {
         {
             let mut take = |key| run.as_object_mut().and_then(|run| run.remove(key));
             let (result, cause) = (take("result"), take("cause"));
-            let result = result.as_ref().and_then(Value::as_str);
-            // A worker's words can claim a success nothing checked; a report that says it is blocked claims none.
-            let blocked = result
-                .and_then(RunResult::parse)
-                .is_some_and(|r| r.result == Outcome::Blocked);
-            run["line"] = if run["state"] == "unverified" && !blocked {
-                cause
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .and_then(super::handoff::proof_line)
-            } else {
-                RunResult::line(run["line"].as_str(), result)
-            }
+            run["line"] = run_line(
+                run["state"].as_str().expect("run state"),
+                run["line"].as_str(),
+                cause.as_ref().and_then(Value::as_str),
+                result.as_ref().and_then(Value::as_str),
+            )
             .into();
         }
         // An approval to-do carries its words, so every client shows the same line (lina#323).
@@ -507,6 +504,24 @@ impl Item {
             .into_iter()
             .flatten()
             .filter_map(|w| w.get("node_id").and_then(uuid_of))
+    }
+}
+
+/// What a person reads of a run. A worker's words can claim a success nothing checked, so an unverified run shows them
+/// only when its report says it is blocked, which claims none. The raw cause is never shown.
+pub(super) fn run_line(
+    state: &str,
+    line: Option<&str>,
+    cause: Option<&str>,
+    result: Option<&str>,
+) -> Option<String> {
+    let blocked = result
+        .and_then(RunResult::parse)
+        .is_some_and(|r| r.result == Outcome::Blocked);
+    if state == "unverified" && !blocked {
+        cause.and_then(super::handoff::proof_line)
+    } else {
+        RunResult::line(line, result)
     }
 }
 
@@ -739,16 +754,25 @@ pub(crate) async fn item_for_board(
     desk: bool,
     contacts: Option<&Value>,
 ) -> Result<Option<Item>, StoreError> {
-    let Some(row) = query_opt_col(
+    Ok(items_by_id(tx, &[id], hold, desk, contacts).await?.pop())
+}
+
+/// The items with these ids, in no order; an id without an item gives none.
+pub(super) async fn items_by_id(
+    tx: &Transaction<'_>,
+    ids: &[Uuid],
+    hold: Duration,
+    desk: bool,
+    contacts: Option<&Value>,
+) -> Result<Vec<Item>, StoreError> {
+    let rows = query_map(
         tx,
-        ITEM.as_str(),
-        &[&id, &hold.as_secs_f64(), &desk, &contacts],
+        BY_ID.as_str(),
+        &[&ids, &hold.as_secs_f64(), &desk, &contacts],
+        |row| row.get(0),
     )
-    .await?
-    else {
-        return Ok(None);
-    };
-    Ok(read_rows(tx, vec![row]).await?.pop())
+    .await?;
+    read_rows(tx, rows).await
 }
 
 pub async fn agent_served(tx: &Transaction<'_>, agent: &AgentId) -> Result<bool, StoreError> {
