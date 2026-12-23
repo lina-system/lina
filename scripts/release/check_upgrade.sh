@@ -310,6 +310,26 @@ fi
 # A run that starts the server again removes this file.
 [[ $(migrations) == "$old_migrations" && -e $root/backups/.was-running ]] || fail "a run without the network started the new release on a store without its migrations"
 
+mkdir "$tmp/unstarted"
+cat >"$tmp/unstarted/systemctl" <<EOF
+#!/usr/bin/env bash
+if [[ \$* == "--user start lina-server" ]]; then
+    kill -KILL \$PPID
+    exit 1
+fi
+exec $(command -v systemctl) "\$@"
+EOF
+chmod 755 "$tmp/unstarted/systemctl"
+if PATH=$tmp/unstarted:$PATH install_from "$candidate" >"$tmp/unstarted.out" 2>&1; then
+    fail "the upgrade was not killed before it started the server"
+fi
+[[ $(migrations) != "$old_migrations" && $(systemctl --user is-active lina-server) != active ]] || fail "that kill did not leave a migrated store and a stopped server"
+if PATH=$tmp/offline:$PATH bash -s <"$tmp/install.sh" >"$tmp/unstarted-offline.out" 2>&1; then
+    fail "the run after that went on without the network"
+fi
+[[ $(systemctl --user is-active lina-server) == active ]] || fail "a run without the network did not start the migrated server that a killed run had stopped"
+heard || fail "the migrated server that was started again lost what was said"
+
 mkdir "$tmp/unfinished"
 cat >"$tmp/unfinished/rm" <<EOF
 #!/usr/bin/env bash
@@ -369,7 +389,7 @@ if install_from "$tmp/later" >"$tmp/later.out" 2>&1; then
 fi
 [[ -s $worked/restore.sh && -s $(printed Backup "$tmp/migrate.out")/db.dump ]] || fail "a later upgrade that did not finish removed the backup of the last release that worked"
 again "$tmp/later.out" "a later release's failing upgrade"
-grep -q "^Backups of more than 30 days ago are kept" "$tmp/later.out" || fail "the output does not say why the old backup is kept"
+grep -q "^Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished" "$tmp/later.out" || fail "the output does not say how long the old backup is kept"
 if PATH=$tmp/kill:$PATH install_from "$tmp/later" >"$tmp/later-killed.out" 2>&1; then
     fail "the later release's upgrade was not killed"
 fi
@@ -378,6 +398,12 @@ if install_from "$tmp/later" >"$tmp/later-again.out" 2>&1; then
 fi
 again "$tmp/later-again.out" "a run after a later release's upgrade that was killed"
 newer=$(sed -n 's/^That is the last release .*: bash //p' "$tmp/later-again.out" | tail -n 1)
+# Without the last release that worked there is no other way back to remember.
+mv "$worked" "$tmp/worked"
+bash "$newer" >"$tmp/restore.out" 2>&1 || fail "going back to the release that never finished failed without the older backup"
+[[ ! -e $root/backups/.unfinished ]] || fail "going back names a backup that is gone as the way back"
+mv "$tmp/worked" "$worked"
+touch -d '31 days ago' "$worked"
 bash "$newer" >"$tmp/restore.out" 2>&1 || fail "the restore command of the release that never finished failed: '$newer'"
 if install_from "$tmp/later" >"$tmp/later-restored.out" 2>&1; then
     fail "the run after that restore went on after a failed migration"
@@ -395,6 +421,7 @@ db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 old "after the restore the finished run printed"
 install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after that restore failed"
 [[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
+grep -q "^Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished" "$tmp/once-more.out" || fail "an upgrade that removes an older backup does not say so before"
 touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"

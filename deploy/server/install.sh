@@ -220,7 +220,7 @@ way_back() {
         echo "That is the last release whose set-up finished. The one after it, with what was written since: bash $restore"
     fi
     if [[ -n $(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30) ]]; then
-        echo "Backups of more than 30 days ago are kept until the upgrade has finished, because they may be the way back. The next run of this command then removes them."
+        echo "Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished. Those named above stay at least until the next run."
     fi
 }
 
@@ -594,6 +594,8 @@ step_service() {
         fresh=1
         did+=("installed the unit")
     fi
+    # From here on the programs, the store and the unit fit together, so a run after a killed one can start this release.
+    [[ ! -e $was_running ]] || core --version | awk '{print $2}' >"$was_running"
     if ! systemctl --user is-enabled --quiet lina-server; then
         systemctl --user enable --quiet lina-server
         did+=("enabled it")
@@ -605,6 +607,7 @@ step_service() {
         systemctl --user restart lina-server
         did+=("restarted it")
     fi
+    rm -f "$was_running"
     if [[ ! -e /var/lib/systemd/linger/$user ]]; then
         if loginctl enable-linger "$user" 2>/dev/null; then
             did+=("turned on linger")
@@ -665,7 +668,6 @@ setup() {
     setting_up=1
     read_unfinished
     [[ $step != swap ]] || die "an upgrade was cut short while it replaced the programs: run the install command of docs/operations/install.md again, not this copy"
-    rm -f "$was_running"
     work=$(mktemp -d)
     step_settings
     load_env
