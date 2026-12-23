@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use tokio_postgres::{Client, Statement, Transaction};
 
 use super::KeepError;
+use crate::memory::impact::LOCK_GRAPH;
 use crate::permissions::redact;
 
 /// Serializes intake and roster ops so extract marks cannot skip lower ids committed after higher ones.
@@ -38,9 +39,6 @@ const LEAVE_OUT: &str =
     "UPDATE memory.channel_rooms AS r SET left_out = true FROM memory.channel_accounts AS own
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
-/// The delete reaches lines message by message, and a claim's evidence takes its scope on the way.
-const LOCK_FORGET: &str = "SELECT memory.lock_forget('{}','{}','{}','{}','{}',
-     ARRAY(SELECT message_id FROM memory.channel_messages WHERE room_id = $1))";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,6 +185,7 @@ pub async fn leave_out(
 ) -> Result<(), KeepError> {
     let [channel, account, room] = [channel, account, room].map(redact::stored);
     let tx = client.transaction().await?;
+    tx.execute(LOCK_GRAPH, &[]).await?;
     let Some(left) = tx
         .query_opt(LEAVE_OUT, &[&channel, &account, &room])
         .await?
@@ -197,9 +196,7 @@ pub async fn leave_out(
             room,
         });
     };
-    let room_id: i64 = left.get(0);
-    tx.execute(LOCK_FORGET, &[&room_id]).await?;
-    let forgot = tx.execute(FORGET, &[&room_id]).await?;
+    let forgot = tx.execute(FORGET, &[&left.get::<_, i64>(0)]).await?;
     tx.commit().await?;
     println!("lina-core: left out room {room}, forgot {forgot} messages");
     Ok(())

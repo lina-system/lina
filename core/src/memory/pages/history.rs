@@ -55,7 +55,7 @@ pub(super) fn digest(bytes: &[u8]) -> String {
 }
 
 pub(super) struct Revision {
-    pub(super) page: i64,
+    page: i64,
     body: Option<String>,
 }
 

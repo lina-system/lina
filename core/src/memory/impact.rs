@@ -107,6 +107,10 @@ fn consumer(kind: &str, id: Uuid) -> Option<Consumer> {
     }
 }
 
+/// Keep corrections and bindings out until the transaction ends. A transaction that deletes pages, lines or what lines cite
+/// takes this before the first of them.
+pub(crate) const LOCK_GRAPH: &str = "SELECT memory.lock_graph()";
+
 /// Hold the scopes of these tasks' bindings, so no correction replaces a claim between reading it and
 /// registering its use. Scopes come before claims: a transaction that will read or bind several of
 /// them calls this once for all, before it reads the first claim.

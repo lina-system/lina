@@ -2,6 +2,7 @@
 
 use deadpool_postgres::ClientWrapper;
 
+use super::impact::LOCK_GRAPH;
 use super::keep::channels::LOCK;
 use crate::goals::cards;
 use crate::permissions::redact;
@@ -106,8 +107,9 @@ const DROP_PERSON: &str = "DELETE FROM memory.people WHERE person_id = $1";
 const LINKED: &str = "SELECT l.account_id, l.person_id FROM memory.person_links AS l
      JOIN memory.channel_accounts AS a ON a.account_id = l.account_id
      WHERE a.channel = $1 AND a.key = $2";
-/// Any conclusion that cited both the split account and another account of the same person.
-const CROSS_LINES: &str = "WITH other AS (
+/// Drops any conclusion that cited both the split account and another account of the same person,
+/// and stales the compiled truth of any page that held one.
+const DROP_CROSS_LINES: &str = "WITH other AS (
          SELECT account_id FROM memory.person_links WHERE person_id = $2 AND account_id <> $1
      ), cited AS (
          SELECT s.line_id, m.sender
@@ -118,18 +120,15 @@ const CROSS_LINES: &str = "WITH other AS (
          FROM memory.lines AS l
          JOIN memory.channel_messages AS m ON m.message_id = l.confirmed_by_channel
          WHERE l.confirmed_by_channel IS NOT NULL
-     )
-     SELECT DISTINCT c1.line_id
-     FROM cited AS c1
-     WHERE c1.sender = $1
-         AND EXISTS (SELECT 1 FROM cited AS c2 JOIN other ON other.account_id = c2.sender
-                     WHERE c2.line_id = c1.line_id)";
-/// Dropping a person also clears the link of its pages.
-const LOCK_DELETES: &str = "SELECT memory.lock_deletes($1, '{}',
-     ARRAY(SELECT page_id FROM memory.pages WHERE roster_person = $2))";
-/// Stales the compiled truth of any page that held one of the lines.
-const DROP_LINES: &str = "WITH gone AS (
-         DELETE FROM memory.lines WHERE line_id = ANY ($1) RETURNING page_slug
+     ), doomed AS (
+         SELECT c1.line_id
+         FROM cited AS c1
+         WHERE c1.sender = $1
+             AND EXISTS (SELECT 1 FROM cited AS c2 JOIN other ON other.account_id = c2.sender
+                         WHERE c2.line_id = c1.line_id)
+     ), gone AS (
+         DELETE FROM memory.lines WHERE line_id IN (SELECT line_id FROM doomed)
+         RETURNING page_slug
      )
      SELECT memory.stale_compiled(page_slug)
      FROM (SELECT DISTINCT page_slug FROM gone WHERE page_slug IS NOT NULL) AS pages";
@@ -234,10 +233,8 @@ pub async fn split(
         return Err(PeopleError::NoLink { channel, account });
     };
     let (id, person): (i64, i64) = (row.get(0), row.get(1));
-    let rows = tx.query(CROSS_LINES, &[&id, &person]).await?;
-    let lines: Vec<i64> = rows.iter().map(|row| row.get(0)).collect();
-    tx.execute(LOCK_DELETES, &[&lines, &person]).await?;
-    tx.query(DROP_LINES, &[&lines]).await?;
+    tx.execute(LOCK_GRAPH, &[]).await?;
+    tx.query(DROP_CROSS_LINES, &[&id, &person]).await?;
     tx.execute(APART, &[&id, &person]).await?;
     tx.execute(UNLINK, &[&id]).await?;
     if tx.execute(DROP_LONE, &[&person]).await? == 0 {

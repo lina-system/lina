@@ -7,10 +7,15 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::events;
 use crate::forge::Git;
-use crate::memory::pages;
+use crate::memory::{impact, pages};
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
+
+/// Every forget holds this from before its first row lock until it commits.
+pub(crate) const LOCK: &str =
+    "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))";
 
 const ORDER_CTX: &str =
     "SELECT message_id, uid, conversation_id, turn_seq, turn_state, speaker, person_ref,
@@ -408,12 +413,18 @@ async fn run_tx(
 
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
-    lock_targets(tx, refs).await?;
+    tx.execute(LOCK, &[]).await?;
+    // A binding takes the events lock and then the graph, and a saved edit its message and then the events lock.
+    let uids: Vec<&str> = refs
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Message(uid) => Some(uid.as_str()),
+            _ => None,
+        })
+        .collect();
+    records::lock_for_forget(tx, &uids).await?;
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(impact::LOCK_GRAPH, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();
@@ -545,31 +556,6 @@ async fn run_tx(
         already_forgotten,
         reason: "forgotten",
     })
-}
-
-/// Take every lock these targets need before the first delete. Removing a claim's evidence locks its
-/// scope, and a correction that waits for that scope may already hold one of the later lines.
-async fn lock_targets(tx: &Transaction<'_>, refs: &[TargetRef]) -> Result<(), StoreError> {
-    let (mut lines, mut uids, mut sources, mut spans, mut pages, mut channels) =
-        (vec![], vec![], vec![], vec![], vec![], vec![]);
-    for target in refs {
-        match target {
-            TargetRef::Line(id) => lines.push(*id),
-            TargetRef::Message(uid) => uids.push(uid.as_str()),
-            TargetRef::Source(id) => sources.push(*id),
-            TargetRef::Span(id) => spans.push(*id),
-            TargetRef::Page(slug) => pages.push(slug.as_str()),
-            TargetRef::Channel(id) => channels.push(*id),
-            TargetRef::Rule(_) | TargetRef::Style(_) => {}
-        }
-    }
-    let messages = records::lock_for_forget(tx, &uids).await?;
-    tx.execute(
-        "SELECT memory.lock_forget($1,$2,$3,$4,$5,$6)",
-        &[&lines, &messages, &sources, &spans, &pages, &channels],
-    )
-    .await?;
-    Ok(())
 }
 
 async fn load_order(tx: &Transaction<'_>, turn: Uuid) -> Result<Order, ForgetError> {
