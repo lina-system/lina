@@ -35,6 +35,13 @@ const AREA: &str = "INSERT INTO memory.corrections (correction_id, agent_id, con
     ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
     DO UPDATE SET detail = memory.corrections.detail || excluded.detail";
 
+// A second call for the same message adds what it knows of the reach and changes nothing the first one gave.
+const WORK: &str = "INSERT INTO memory.corrections AS c (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+    VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'work', jsonb_build_object('reach', $4::jsonb), $5)
+    ON CONFLICT (agent_id, message_uid) WHERE about = 'work'
+    DO UPDATE SET detail = c.detail || jsonb_build_object('reach', (excluded.detail -> 'reach') || coalesce(c.detail -> 'reach', '{}'))
+    RETURNING correction_id";
+
 const STYLE: &str = "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
     VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, $3, 'style', $4, $5)
     ON CONFLICT (agent_id, message_uid) WHERE about = 'style'
@@ -85,6 +92,33 @@ pub(crate) async fn add_area(
     tx.execute(AREA, &[&conversation, &message, &said, &Json(detail)])
         .await?;
     Ok(())
+}
+
+/// Records a correction of how the agent just worked and returns its id. `recipient` and `goal` say what the work was
+/// for, as far as that is known; `memory::habits` reads them back as `detail.reach`.
+pub(crate) async fn add_work(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    message: &str,
+    said: &str,
+    reason: &str,
+    recipient: Option<&str>,
+    goal: Option<Uuid>,
+) -> Result<Uuid, StoreError> {
+    let mut reach = serde_json::Map::new();
+    if let Some(name) = recipient {
+        reach.insert("recipient".into(), name.into());
+    }
+    if let Some(goal) = goal {
+        reach.insert("goal".into(), goal.to_string().into());
+    }
+    let row = tx
+        .query_one(
+            WORK,
+            &[&conversation, &message, &said, &Json(reach), &reason],
+        )
+        .await?;
+    Ok(row.get(0))
 }
 
 /// Records a correction of how the agent talked under `about = 'style'` and returns its id.

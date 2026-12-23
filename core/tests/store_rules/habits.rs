@@ -1,0 +1,403 @@
+//! Habits from repeated work corrections (lina#2573): what makes one, how far it reaches, what ends it, and who sees it.
+
+use std::time::Duration;
+
+use lina_core::memory::briefing::{self, Briefing};
+use lina_core::memory::habits::{self, Habit};
+use lina_core::store::{AgentId, Store};
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use crate::*;
+
+const KEEP: &str = "SELECT outcome, habit FROM memory.keep_habit($1, $2)";
+const RULES: &str = "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY rule_id), '[]') FROM memory.standing_rules AS r";
+
+struct World {
+    db: support::Database,
+    owner: Client,
+    a: Client,
+    conversation: Uuid,
+}
+
+impl World {
+    async fn new(name: &str) -> Self {
+        let (db, owner) = open_owner(name).await;
+        exec(
+            &owner,
+            "INSERT INTO world.agents (agent_id, model) VALUES ('a', 'm'), ('b', 'm')",
+        )
+        .await;
+        let conversation = Uuid::new_v4();
+        run(
+            &owner,
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'a', 'app', 'x')",
+            &[&conversation],
+        )
+        .await;
+        let a = agent(&db, "a").await;
+        Self {
+            db,
+            owner,
+            a,
+            conversation,
+        }
+    }
+
+    /// A message of the person and the agent's work correction from it. `n` orders them in time.
+    async fn correction(&self, n: i32, said: &str, reach: serde_json::Value) -> Uuid {
+        let (uid, turn, id) = (format!("a:{n}"), Uuid::new_v4(), Uuid::new_v4());
+        run(
+            &self.owner,
+            "INSERT INTO talk.turns (turn_id, conversation_id, agent_id, state, model, reasoning_effort)
+             VALUES ($1, $2, 'a', 'complete', 'm', 'low')",
+            &[&turn, &self.conversation],
+        )
+        .await;
+        let native = serde_json::json!({"input": {"parts": [{"type": "text", "text": said}]}});
+        run(
+            &self.owner,
+            "INSERT INTO talk.messages (uid, source, conversation_id, turn_id, agent_id, role, speaker, grade, scope, content, content_sha256, native, ts)
+             VALUES ($1, 'agent', $2, $3, 'a', 'user', 'owner', 'owner', 'agent', $4, 'x', $5, now())",
+            &[&uid, &self.conversation.to_string(), &turn, &said, &native],
+        )
+        .await;
+        run(
+            &self.a,
+            "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, at)
+             VALUES ($1, 'a', $2, $3, $4, 'work', jsonb_build_object('reach', $5::jsonb), '2026-12-01'::timestamptz + make_interval(days => $6))",
+            &[&id, &self.conversation, &uid, &said, &reach, &n],
+        )
+        .await;
+        id
+    }
+
+    async fn keep(&self, correction: Uuid, earlier: Uuid) -> (String, Option<Uuid>) {
+        r2(&self.a, KEEP, &[&correction, &earlier]).await
+    }
+
+    async fn kept(&self, correction: Uuid, earlier: Uuid) -> Uuid {
+        let (outcome, habit) = self.keep(correction, earlier).await;
+        assert_eq!(outcome, "kept");
+        habit.unwrap()
+    }
+
+    async fn refused(&self, correction: Uuid, earlier: Uuid, outcome: &str) {
+        assert_eq!(
+            self.keep(correction, earlier).await,
+            (outcome.to_owned(), None)
+        );
+    }
+
+    async fn store(&self) -> (Store, AgentId) {
+        let store = Store::connect(&self.db.app_dsn(), 2).await.unwrap();
+        (store, AgentId::new("a"))
+    }
+
+    async fn active(&self) -> Vec<Habit> {
+        let (store, a) = self.store().await;
+        store
+            .scoped(&a, async |tx| habits::active(tx).await)
+            .await
+            .unwrap()
+    }
+
+    async fn briefing(&self, goal: Option<Uuid>) -> String {
+        let (store, a) = self.store().await;
+        let shown: Briefing = store
+            .scoped(&a, async |tx| match goal {
+                Some(goal) => briefing::render_for_goal(tx, &a, goal).await,
+                None => briefing::render(tx, &a).await,
+            })
+            .await
+            .unwrap();
+        shown.sections().join("\n\n")
+    }
+
+    async fn rule(&self, statement: &str) {
+        run(
+            &self.owner,
+            "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+             VALUES (gen_random_uuid(), 1, 'conduct', 'agent', 'agent:a', $1, 'old', '2026-11-01', 'agent:a', 'active')",
+            &[&statement],
+        )
+        .await;
+    }
+}
+
+fn any() -> serde_json::Value {
+    serde_json::json!({})
+}
+fn to(recipient: &str) -> serde_json::Value {
+    serde_json::json!({"recipient": recipient})
+}
+fn ids(habit: &Habit) -> Vec<Uuid> {
+    habit.sources.iter().map(|s| s.id).collect()
+}
+
+#[tokio::test]
+async fn a_second_correction_keeps_one_habit_that_names_both_and_leaves_the_fixed_rules_alone() {
+    let w = World::new("habit_second").await;
+    w.rule("Keep numbers exact.").await;
+    let rules: serde_json::Value = one(&w.owner, RULES, &[]).await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    w.refused(first, first, "same_message").await;
+    assert!(w.active().await.is_empty());
+
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let habit = w.kept(second, first).await;
+    assert_eq!(w.kept(second, first).await, habit, "a call run again");
+    let active = w.active().await;
+    assert_eq!(active.len(), 1);
+    assert_eq!(
+        (active[0].id, ids(&active[0])),
+        (habit, vec![second, first])
+    );
+    assert_eq!(one::<serde_json::Value>(&w.owner, RULES, &[]).await, rules);
+}
+
+#[tokio::test]
+async fn two_corrections_stored_at_the_same_time_keep_one_habit() {
+    let w = World::new("habit_same_time").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let third = w.correction(3, "Total first, please.", any()).await;
+    let other = agent(&w.db, "a").await;
+    let pid: i32 = one(&other, "SELECT pg_backend_pid()", &[]).await;
+
+    exec(&w.a, "BEGIN").await;
+    let habit = w.kept(second, first).await;
+    // The other call must be waiting on the open one before that one ends.
+    let release = async {
+        let waits = "SELECT coalesce((SELECT wait_event_type = 'Lock' FROM pg_stat_activity WHERE pid = $1), false)";
+        while !one::<bool>(&w.owner, waits, &[&pid]).await {}
+        exec(&w.a, "COMMIT").await;
+    };
+    let (kept, ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]),
+            release
+        )
+    })
+    .await
+    .expect("the second call waits for the first and then ends");
+    assert_eq!(kept, ("kept".to_owned(), Some(habit)));
+    assert_eq!(
+        count_of(&w.owner, "SELECT count(*) FROM memory.habits", &[]).await,
+        1
+    );
+    assert_eq!(ids(&w.active().await[0]), [third, second, first]);
+}
+
+#[tokio::test]
+async fn a_habit_keeps_the_narrower_reach_of_its_corrections() {
+    let w = World::new("habit_reach").await;
+    // One correction names the recipient and the other does not say.
+    let silent = w.correction(1, "Shorter, please.", any()).await;
+    let mina = w.correction(2, "Shorter again.", to("Mina")).await;
+    w.kept(mina, silent).await;
+    let jun = w.correction(3, "This one shorter too.", to("Juno")).await;
+    w.refused(jun, silent, "other_recipient").await;
+    let same = w.correction(4, "Shorter for her.", to(" mina ")).await;
+    w.kept(same, mina).await;
+    let active = w.active().await;
+    assert_eq!(active.len(), 1);
+    assert_eq!(ids(&active[0]), [same, mina, silent]);
+    assert!(
+        active[0]
+            .recipient
+            .as_deref()
+            .unwrap()
+            .trim()
+            .eq_ignore_ascii_case("mina")
+    );
+
+    // Both were made in one goal, and nothing says the change is wanted outside it.
+    let (goal, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    let in_goal = serde_json::json!({"goal": goal});
+    let fourth = w
+        .correction(5, "Sources at the end.", in_goal.clone())
+        .await;
+    let fifth = w
+        .correction(6, "Move the sources to the end.", in_goal)
+        .await;
+    w.kept(fifth, fourth).await;
+    let words = "Move the sources to the end.";
+    assert!(w.briefing(Some(goal)).await.contains(words));
+    assert!(!w.briefing(Some(elsewhere)).await.contains(words));
+    assert!(!w.briefing(None).await.contains(words));
+    // The person asks for it outside the goal as well.
+    let sixth = w.correction(7, "Sources at the end here too.", any()).await;
+    w.kept(sixth, fifth).await;
+    assert!(
+        w.briefing(None)
+            .await
+            .contains("Sources at the end here too.")
+    );
+}
+
+#[tokio::test]
+async fn a_habit_stands_after_the_fixed_rules_and_gives_way_to_one_that_contradicts_it() {
+    let w = World::new("habit_yields").await;
+    w.rule("Keep numbers exact.").await;
+    let first = w
+        .correction(1, "Too long. Keep every draft under a page.", any())
+        .await;
+    let second = w
+        .correction(2, "Keep every draft under a page.", any())
+        .await;
+    w.kept(second, first).await;
+    let shown = w.briefing(None).await;
+    let at = |text: &str| {
+        shown
+            .find(text)
+            .unwrap_or_else(|| panic!("{text} in {shown}"))
+    };
+    assert!(at("Keep numbers exact.") < at(habits::HEADING));
+    assert!(at(habits::HEADING) < at("Keep every draft under a page."));
+
+    let (store, a) = w.store().await;
+    let fresh = async |stored: &str| {
+        store
+            .scoped(&a, async |tx| briefing::fresh(tx, &a, stored).await)
+            .await
+            .unwrap()
+    };
+    assert!(fresh(&shown).await);
+
+    w.rule("Always keep every draft at least two pages.").await;
+    let shown = w.briefing(None).await;
+    assert!(shown.contains("at least two pages") && !shown.contains(habits::HEADING));
+    let with_habit = format!(
+        "{shown}\n\n{}\n- \"Keep every draft under a page.\"",
+        habits::HEADING
+    );
+    assert!(fresh(&shown).await && !fresh(&with_habit).await);
+}
+
+#[tokio::test]
+async fn one_objection_ends_a_habit_for_good_and_keeps_its_corrections() {
+    let w = World::new("habit_objection").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let habit = w.kept(second, first).await;
+    let (store, a) = w.store().await;
+    let end = async || {
+        store
+            .scoped(&a, async |tx| habits::end(tx, habit, "a:3").await)
+            .await
+            .unwrap()
+    };
+    assert!(end().await && !end().await);
+    assert!(w.active().await.is_empty());
+    assert_eq!(
+        count_of(&w.a, "SELECT count(*) FROM memory.corrections", &[]).await,
+        2
+    );
+    // The old corrections do not carry the change again. Two new ones do.
+    let third = w.correction(4, "Total first.", any()).await;
+    w.refused(third, first, "objected").await;
+    assert!(w.active().await.is_empty());
+    let fourth = w.correction(5, "Total first, as I said.", any()).await;
+    w.kept(fourth, third).await;
+    assert_eq!(ids(&w.active().await[0]), [fourth, third]);
+}
+
+#[tokio::test]
+async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_than_two() {
+    for (at, change) in [
+        "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:1'",
+        "DELETE FROM talk.messages WHERE uid = 'a:1'",
+        "UPDATE talk.messages SET content = 'Never mind.' WHERE uid = 'a:1'",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let w = World::new(&format!("habit_forget_{at}")).await;
+        let first = w.correction(1, "Shorter for Mina.", to("Mina")).await;
+        let second = w.correction(2, "Shorter again.", any()).await;
+        let third = w.correction(3, "Still too long.", any()).await;
+        w.kept(second, first).await;
+        w.kept(third, first).await;
+        exec(&w.owner, change).await;
+        // Two are left, and the recipient that only the first one named is gone with it.
+        let active = w.active().await;
+        assert_eq!(ids(&active[0]), [third, second], "{change}");
+        assert_eq!(active[0].recipient, None, "{change}");
+        assert!(
+            !one::<bool>(
+                &w.a,
+                "SELECT detail ? 'reach' FROM memory.corrections WHERE correction_id = $1",
+                &[&first]
+            )
+            .await,
+            "{change}"
+        );
+
+        exec(
+            &w.owner,
+            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:2'",
+        )
+        .await;
+        assert!(w.active().await.is_empty(), "{change}");
+        assert!(
+            !w.briefing(None).await.contains(habits::HEADING),
+            "{change}"
+        );
+        // The source that is left still counts when the person makes the correction again.
+        let fourth = w.correction(4, "Too long.", any()).await;
+        w.refused(fourth, first, "missing").await;
+        w.kept(fourth, third).await;
+        assert_eq!(ids(&w.active().await[0]), [fourth, third], "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_habit_is_its_agents_and_its_persons_and_only_the_functions_write_it() {
+    let w = World::new("habit_rls").await;
+    let first = w.correction(1, "Put the total first.", any()).await;
+    let second = w.correction(2, "The total goes first.", any()).await;
+    let habit = w.kept(second, first).await;
+    let seen =
+        "SELECT (SELECT count(*) FROM memory.habits) + (SELECT count(*) FROM memory.habit_sources)";
+    let end = "SELECT memory.end_habit($1, 'a:2')";
+    assert_eq!(count_of(&w.a, seen, &[]).await, 3);
+
+    let b = agent(&w.db, "b").await;
+    assert_eq!(count_of(&b, seen, &[]).await, 0);
+    assert_eq!(
+        r2::<String, Option<Uuid>>(&b, KEEP, &[&second, &first]).await,
+        ("missing".into(), None)
+    );
+    assert!(!one::<bool>(&b, end, &[&habit]).await);
+
+    let person: i64 = one(
+        &w.owner,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    let other = agent(&w.db, "a").await;
+    let holder = format!("roster:{person}");
+    run(
+        &other,
+        "SELECT set_config('lina.holder', $1, false)",
+        &[&holder],
+    )
+    .await;
+    assert_eq!(count_of(&other, seen, &[]).await, 0);
+    let refused = other.query(KEEP, &[&second, &first]).await;
+    assert_eq!(err_code(refused), SqlState::INSUFFICIENT_PRIVILEGE);
+    assert!(!one::<bool>(&other, end, &[&habit]).await);
+
+    refused! {
+        &w.a, SqlState::INSUFFICIENT_PRIVILEGE =>
+            "INSERT INTO memory.habits (agent_id) VALUES ('a')";
+            "UPDATE memory.habits SET ended_at = now(), ended_by_uid = 'x'";
+            "DELETE FROM memory.habits";
+            "UPDATE memory.habit_sources SET agent_id = 'b'";
+            "DELETE FROM memory.habit_sources";
+            "SELECT memory.withdraw_correction('a', 'a:1')";
+    }
+    assert_eq!(w.active().await.len(), 1);
+}

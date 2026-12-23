@@ -182,7 +182,7 @@ core/src/adapters/tools/rule.rs call memory.record_standing_rule
 core/src/adapters/tools/rule.rs call memory.rule_reason
 core/src/adapters/tools/rule.rs read memory.corrections
 core/src/adapters/tools/rule.rs read memory.standing_rules 3
-core/src/adapters/tools/rule.rs write memory.corrections 2
+core/src/adapters/tools/rule.rs write memory.corrections
 core/src/adapters/tools/run_note.rs read goals.runs
 core/src/adapters/tools/search.rs call memory.fold
 core/src/adapters/tools/search.rs call memory.search

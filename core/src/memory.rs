@@ -7,6 +7,7 @@ pub(crate) mod channel_notice;
 pub(crate) mod corrections;
 pub mod expand;
 pub mod forget;
+pub mod habits;
 pub mod inner;
 pub mod inner_deriver;
 pub mod interpretations;

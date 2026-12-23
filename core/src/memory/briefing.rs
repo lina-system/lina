@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tokio_postgres::Row;
 use uuid::Uuid;
 
-use crate::memory::trust;
+use crate::memory::{habits, trust};
 use crate::permissions::floor::FLOOR;
 use crate::store::{AgentId, StoreError, Transaction};
 use crate::text::one_line;
@@ -123,6 +123,7 @@ pub struct RuleReceipt {
 pub struct Briefing {
     rules: String,
     rule_receipts: Vec<RuleReceipt>,
+    habits: String,
     style: String,
     person: String,
     relationship: String,
@@ -138,6 +139,7 @@ impl Briefing {
     pub fn sections(&self) -> Vec<&str> {
         let parts = [
             &self.rules,
+            &self.habits,
             &self.style,
             &self.person,
             &self.relationship,
@@ -168,6 +170,7 @@ pub async fn render_with(
 ) -> Result<Briefing, StoreError> {
     let (rules, rule_receipts) = rules_with_receipts(tx, agent).await?;
     Ok(Briefing {
+        habits: habits::section(tx, None, &rule_receipts).await?,
         rules,
         rule_receipts,
         style: String::new(),
@@ -185,6 +188,7 @@ pub async fn render_for_goal(
     let (rules, rule_receipts) = rules_with_receipts_for_goal(tx, agent, goal).await?;
     let caps = CardCaps::DEFAULT;
     Ok(Briefing {
+        habits: habits::section(tx, Some(goal), &rule_receipts).await?,
         rules,
         rule_receipts,
         style: String::new(),
@@ -523,6 +527,15 @@ async fn fresh_inner(
             }
         }
     }
+    if let Some(section) = prompt_section(stored, habits::HEADING) {
+        let (_, rules) = match goal {
+            Some(goal) => rules_with_receipts_for_goal(tx, agent, goal).await?,
+            None => rules_with_receipts(tx, agent).await?,
+        };
+        if !habits::section_is_fresh(tx, goal, &rules, section).await? {
+            return Ok(false);
+        }
+    }
     if let Some(section) = prompt_section(stored, crate::memory::style::HEADING)
         && !crate::memory::style::section_is_fresh(tx, "owner", section).await?
     {
@@ -546,7 +559,7 @@ fn prompt_section<'a>(stored: &'a str, heading: &str) -> Option<&'a str> {
         }
         if matches!(
             first,
-            RULES_HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
+            RULES_HEADING | habits::HEADING | PERSON_HEADING | RELATIONSHIP_HEADING | SELF_HEADING
         ) || first == crate::memory::style::HEADING
         {
             if start.is_some() {
@@ -1455,6 +1468,11 @@ fn contradicts_protected(broad: &str, narrow: &str) -> bool {
         && matches_protected_target(&b, &n)
 }
 
+/// Whether a fixed rule stands against `words`, which are of lower standing whatever they reach.
+pub(crate) fn rule_beats(rule: &str, words: &str) -> bool {
+    rules_contradict(rule, words) || (is_protected(rule) && contradicts_protected(rule, words))
+}
+
 /// Removes synthetic shared `person:owner` lines seeded by an offline voice check run.
 pub async fn drop_voice_person_lines(
     owner: &tokio_postgres::Client,
@@ -1720,6 +1738,7 @@ mod tests {
         let b = Briefing {
             rules: format!("{RULES_HEADING}\n- Short answers. (2026-12-01)"),
             rule_receipts: Vec::new(),
+            habits: String::new(),
             style: String::new(),
             person: format!("{PERSON_HEADING}\n\n- Prefers tea. (2026-12-01, line:1)"),
             relationship: format!(
