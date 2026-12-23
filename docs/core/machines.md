@@ -66,7 +66,7 @@ A laptop that holds the main core and the user computer roles runs the core and 
 
 ### Add-ons
 
-An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception.
+An add-on adds items to one machine without being a role. The roster refuses one without a `reason` and the `date` it was added, as it does an exception. An owner window drains a node and an extra service reserves room on one, so the roster refuses both on a user computer that is not also the main core.
 
 | Add-on | What it adds |
 | --- | --- |
@@ -262,7 +262,7 @@ Each role's baseline is a declarative list. Each item has an `id`, a `why`, a st
 
 The lists ship as data in `core/src/platform/nodes/baseline/`: `common.json`, one file per role under `roles/` and one per [add-on](#add-ons) under `add_ons/`. `core/src/platform/nodes/baseline.rs` reads them and defines the kinds of check. Each check says whether it needs a joined node (`needs_join`). A forbidden item says whether it can hold data (`holds_data`), because removing data needs approval. `scripts/ci/check_role_baselines.py` refuses an item without a reason or a check, an unknown `after` target and a circle in the start order.
 
-`baseline::merged` makes the one list of a machine from its roles and add-ons, and names the role, the add-on or the common list each item comes from. When several lists hold the same `id`, the item of the highest role stays as a whole, by the [precedence of roles](#stacking-roles-on-one-machine), and any role's item replaces the common one. The items a GPU server takes from the Linux build server count as the GPU server's. Each add-on brings its own items, so two extra services are checked one by one.
+`baseline::merged` makes the one list of a machine from its roles and add-ons, and names the role, the add-on or the common list each item comes from. When several lists hold the same `id`, the item of the highest role stays as a whole, by the [precedence of roles](#stacking-roles-on-one-machine), and any role's item replaces the common one. The items a GPU server takes from the Linux build server count as the GPU server's. Each add-on brings its own items, so two extra services are checked one by one. An exception in the roster keeps the item it names in the list and marks it excused, with the exception's reason and date.
 
 | Role | Required | Forbidden |
 | --- | --- | --- |

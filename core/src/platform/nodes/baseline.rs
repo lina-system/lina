@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::Os;
-use super::roster::{AddOn, Role};
+use super::roster::{AddOn, Exception, Role};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -225,6 +225,8 @@ pub enum Source<'a> {
 pub struct Listed<'a> {
     pub item: &'static Item,
     pub from: Source<'a>,
+    /// The machine's exception that names this item. The item stays, so that the deviation can be shown.
+    pub excused: Option<&'a Exception>,
 }
 
 /// Highest first. The roster refuses the two build roles together, so neither outranks the other.
@@ -256,14 +258,25 @@ fn of_add_on(add_on: &AddOn) -> &'static Baseline {
 }
 
 /// The one list of a machine. Of several items with the same `id` the one of the highest role stays, whole, and any
-/// role's outranks the common one. A role also answers for the items it includes. No add-on shares an `id` with a role or the
-/// common list, and each add-on brings its own items, so two extra services are checked one by one.
-pub fn merged<'a>(roles: &[Role], add_ons: &'a [AddOn]) -> Vec<Listed<'a>> {
+/// role's outranks the common one. A role also answers for the items it includes. No add-on shares an `id` with a role
+/// or the common list, and each add-on brings its own items, so two extra services are checked one by one.
+pub fn merged<'a>(
+    roles: &[Role],
+    add_ons: &'a [AddOn],
+    exceptions: &'a [Exception],
+) -> Vec<Listed<'a>> {
+    let listed = |item: &'static Item, from: Source<'a>| Listed {
+        item,
+        from,
+        excused: exceptions
+            .iter()
+            .find(|exception| exception.item == item.id),
+    };
     let mut list: Vec<Listed<'a>> = Vec::new();
     let mut add = |baseline: &'static Baseline, from: Source<'a>| {
         for item in &baseline.items {
-            if list.iter().all(|listed| listed.item.id != item.id) {
-                list.push(Listed { item, from });
+            if list.iter().all(|other| other.item.id != item.id) {
+                list.push(listed(item, from));
             }
         }
     };
@@ -281,7 +294,7 @@ pub fn merged<'a>(roles: &[Role], add_ons: &'a [AddOn]) -> Vec<Listed<'a>> {
             of_add_on(add_on)
                 .items
                 .iter()
-                .map(|item| Listed { item, from }),
+                .map(|item| listed(item, from)),
         );
     }
     list
@@ -304,7 +317,7 @@ mod tests {
 
     /// The state of the machine's item `id` and the list it comes from.
     fn find(roles: &[Role], id: &str) -> Option<(State, Source<'static>)> {
-        let list = merged(roles, &[]);
+        let list = merged(roles, &[], &[]);
         let mut found = list.iter().filter(|listed| listed.item.id == id);
         let first = found.next().map(|listed| (listed.item.state, listed.from));
         assert_eq!(found.next(), None, "{id} is listed twice for {roles:?}");
@@ -344,7 +357,7 @@ mod tests {
         ]))
         .unwrap();
         let roles = [Role::GpuServer, Role::LinuxBuildServer, Role::MainCore];
-        let list = merged(&roles, &add_ons);
+        let list = merged(&roles, &add_ons, &[]);
         let sources = |id: &str| -> Vec<Source<'_>> {
             let found = list.iter().filter(|listed| listed.item.id == id);
             found.map(|listed| listed.from).collect()
@@ -449,10 +462,27 @@ mod tests {
             assert_eq!(find(roles, id), Some((state, from)), "{roles:?} {id}");
         }
         // The winner stays whole: the database's runtime does not start after an item of the build server.
-        let list = merged(&[LinuxBuildServer, MainCore], &[]);
+        let list = merged(&[LinuxBuildServer, MainCore], &[], &[]);
         let runtime = list
             .iter()
             .find(|listed| listed.item.id == "container-runtime");
         assert_eq!(runtime.unwrap().item.after, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_exception_excuses_the_item_it_names_and_leaves_it_in_the_list() {
+        let exceptions = [Exception {
+            item: "host-toolchains".to_owned(),
+            reason: "A driver build".to_owned(),
+            date: "2026-12-01".to_owned(),
+        }];
+        let roles = [Role::LinuxBuildServer];
+        let list = merged(&roles, &[], &exceptions);
+        let excused: Vec<_> = list
+            .iter()
+            .filter_map(|listed| Some((listed.item.id.as_str(), listed.excused?)))
+            .collect();
+        assert_eq!(excused, [("host-toolchains", &exceptions[0])]);
+        assert_eq!(list.len(), merged(&roles, &[], &[]).len());
     }
 }

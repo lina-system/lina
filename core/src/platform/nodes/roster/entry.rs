@@ -371,6 +371,18 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
         | AddOn::UnsteadyLink { reason, date }) = add_on;
         faults.filled(field("reason"), reason);
         faults.date(field("date"), date);
+        let kind = match add_on {
+            AddOn::OwnerWindow { .. } => Some("owner_window"),
+            AddOn::ExtraService { .. } => Some("extra_service"),
+            AddOn::AttachableAccelerator { .. } | AddOn::UnsteadyLink { .. } => None,
+        };
+        if let Some(kind) = kind
+            && entry.has(Role::UserComputer)
+            && !entry.has(Role::MainCore)
+        {
+            let fault = "needs a node, and a user computer that is not also main_core has none";
+            faults.add(field("kind"), format!("{kind} {fault}"));
+        }
         match add_on {
             AddOn::OwnerWindow { .. } | AddOn::UnsteadyLink { .. } => {
                 let same = std::mem::discriminant(add_on);
@@ -559,6 +571,28 @@ mod tests {
                 refused.as_object_mut().unwrap().remove(field);
                 assert_eq!(paths(with("add_ons", json!([refused]))), [path.as_str()]);
             }
+        }
+    }
+
+    #[test]
+    fn a_user_computer_without_a_node_takes_no_add_on_that_drains_or_reserves_one() {
+        for add_on in [
+            json!({"kind": "owner_window", "reason": "Games", "date": "2026-12-01", "drains": "node"}),
+            json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": "bot",
+                   "reservation": {"memory_mib": 1, "cpus": 1}}),
+        ] {
+            let on = |roles: Value| json!([{"name": "desk", "roles": roles, "add_ons": [add_on]}]);
+            let faults = parse(&on(json!(["user_computer"]))).unwrap_err();
+            assert_eq!(faults.len(), 1, "{faults:?}");
+            assert_eq!(faults[0].0, "machines[0].add_ons[0].kind");
+            assert!(
+                faults[0].1.starts_with(add_on["kind"].as_str().unwrap()),
+                "{faults:?}"
+            );
+            assert!(
+                parse(&on(json!(["user_computer", "main_core"]))).is_ok(),
+                "{add_on}"
+            );
         }
     }
 

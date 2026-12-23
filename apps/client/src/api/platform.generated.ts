@@ -1297,6 +1297,7 @@ export interface components {
             reason: string;
         };
         MachineEntry: {
+            /** @description A user_computer that is not also main_core has no node, so it takes neither owner_window nor extra_service. */
             add_ons?: components["schemas"]["MachineAddOn"][];
             data?: {
                 id: string;
