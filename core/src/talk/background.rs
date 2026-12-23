@@ -866,6 +866,7 @@ impl DetachedHost {
             mcp_oauth: self.mcp_oauth.clone(),
             model: self.model.clone(),
             presend: Arc::clone(&self.presend),
+            inner_life: tokio::sync::Notify::new(),
             refine: tokio::sync::Notify::new(),
             running: Running::default(),
             secrets: self.secrets.clone(),

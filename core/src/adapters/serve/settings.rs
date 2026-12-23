@@ -139,6 +139,7 @@ async fn model_uses(State(app): AppState, device: Option<Device>) -> Res {
         "writable": device.is_some(),
         "uses": {
             "goal": revision.settings["model_uses"]["goal"],
+            "judge": revision.settings["model_uses"]["judge"],
             "subagent": revision.settings["model_uses"]["subagent"].as_object().cloned().unwrap_or_default(),
             "embedding": {"model": app.services.embed.model()},
         },
@@ -164,7 +165,7 @@ async fn patch_model_uses(
     let invalid = || {
         Refusal::bad_request(
             "invalid_model_uses",
-            "send goal or subagent sizes S, M, L with a model and reasoning_effort or null",
+            "send goal, judge or subagent sizes S, M, L with a model and reasoning_effort or null",
         )
     };
     let Json(entries) = Json::<Map<String, Value>>::from_bytes(&body).map_err(|_| invalid())?;
@@ -185,7 +186,7 @@ async fn patch_model_uses(
     }
     for (key, value) in &entries {
         match key.as_str() {
-            "goal" => collect(key.clone(), value)?,
+            "goal" | "judge" => collect(key.clone(), value)?,
             "subagent" => {
                 let sizes = value
                     .as_object()

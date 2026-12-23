@@ -1130,8 +1130,8 @@ async fn world_off_restart_keeps_work_and_reminders_identical_and_resumes_withou
         .unwrap();
     struct StaticProvider(context::Snapshot);
     impl context::Provider for StaticProvider {
-        fn snapshot(&self, _agent: &str) -> context::Snapshot {
-            self.0.clone()
+        fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> context::SnapshotFuture<'a> {
+            Box::pin(async { Ok(self.0.clone()) })
         }
     }
     let consult_on = talk::test_assemble_open_prompt(

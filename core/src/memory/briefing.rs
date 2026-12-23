@@ -294,6 +294,20 @@ async fn query_rules(
         .collect())
 }
 
+/// The active fixed rules the person gave this agent alone, in the order they were said.
+pub async fn agent_rules(tx: &Transaction<'_>, agent: &AgentId) -> Result<Vec<String>, StoreError> {
+    Ok(tx
+        .query(
+            RULES,
+            &[&agent.as_str(), &["active"].as_slice(), &None::<&str>],
+        )
+        .await?
+        .iter()
+        .filter(|row| row.get::<_, &str>(4) == "agent")
+        .map(|row| row.get(2))
+        .collect())
+}
+
 async fn query_rules_for_goal(
     tx: &Transaction<'_>,
     agent: &AgentId,

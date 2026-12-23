@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::presend::{
-    Boundary, CheckOutcome, Disabled, DraftReply, SafePath, TurnContext,
+    Boundary, CheckOutcome, Disabled, DraftReply, NeedsCheck, SafePath, TurnContext,
 };
 use lina_core::talk::{self, TestFrame, TestServices, Turn};
 use serde_json::{Value, json};
@@ -224,8 +224,8 @@ impl ScriptedBoundary {
 }
 
 impl Boundary for ScriptedBoundary {
-    fn needs_check(&self, turn: &TurnContext) -> bool {
-        turn.owner_talk && !turn.routine
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async move { turn.owner_talk && !turn.routine })
     }
 
     fn check<'a>(
@@ -1354,8 +1354,8 @@ async fn goal_turn_at_round_limit_follows_safe_path_instead_of_uncapped_retry() 
 
     struct GoalCheck;
     impl Boundary for GoalCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1501,8 +1501,8 @@ async fn notice_tool_holds_row_and_outgoing_until_check_passes() {
             seen: Mutex<Vec<Vec<String>>>,
         }
         impl Boundary for NoticeCheck {
-            fn needs_check(&self, _turn: &TurnContext) -> bool {
-                true
+            fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+                Box::pin(async { true })
             }
             fn check<'a>(
                 &'a self,
@@ -1658,8 +1658,8 @@ async fn goal_retry_preserves_opening_line_when_relay_runs_ahead_of_converse() {
         seen: Mutex<Vec<(u32, Vec<String>)>>,
     }
     impl Boundary for GoalRetryCheck {
-        fn needs_check(&self, _turn: &TurnContext) -> bool {
-            true
+        fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+            Box::pin(async { true })
         }
         fn check<'a>(
             &'a self,
@@ -1992,7 +1992,7 @@ async fn forget_during_presend_check_revalidates_held_search_result() {
     }
 
     impl Boundary for FirstCheckGate {
-        fn needs_check(&self, turn: &TurnContext) -> bool {
+        fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a> {
             self.inner.needs_check(turn)
         }
 

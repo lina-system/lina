@@ -52,6 +52,7 @@ use crate::wire::frame::{
 use crate::wire::pump::{Handle, Launch, Report};
 use crate::wire::servers::{self, Access, Granted};
 use crate::wire::session::{End, Event};
+use crate::world::context::FeelingScope;
 
 pub struct Engine {
     pub(crate) engines: std::sync::Arc<Engines>,
@@ -146,7 +147,7 @@ struct WorldRecheck {
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 }
 
 impl WorldRecheck {
@@ -164,7 +165,7 @@ impl WorldRecheck {
             self.awaiting,
             self.reset_reply,
             self.final_record,
-            self.omit_mood,
+            self.feeling,
         )
         .await
     }
@@ -385,6 +386,8 @@ struct Setup {
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
     term_slot_sent: Option<String>,
     presend_attempt: u32,
+    /// This attempt's reply is held until the pre-send check passes.
+    presend_held: bool,
     mcp: Vec<String>,
     servers: Vec<McpServer>,
     /// Detached background notifications carried by this wake turn's opening message.
@@ -392,6 +395,14 @@ struct Setup {
 }
 
 impl Setup {
+    fn feeling(&self) -> FeelingScope {
+        match (self.presend_held, self.presend_attempt) {
+            (false, _) => FeelingScope::Unchecked,
+            (true, 0) => FeelingScope::Full,
+            (true, _) => FeelingScope::WithoutMood,
+        }
+    }
+
     fn turn_context(&self, turn: &Turn) -> TurnContext {
         let eligible_social = crate::world::context::request_kind(
             self.kind == Kind::Goal,
@@ -1301,7 +1312,11 @@ async fn start(
             .await
             .map_err(Failure::store)?;
     }
-    let needs_check = services.presend.needs_check(&setup.turn_context(turn));
+    let needs_check = services
+        .presend
+        .needs_check(&setup.turn_context(turn))
+        .await;
+    setup.presend_held = needs_check;
     let held = needs_check.then(kept::Held::new);
     let held_outputs = needs_check.then(|| HeldOutputs::new(true));
     let tools = if setup.final_record || setup.reset_reply || super::transfer_show::review(turn) {
@@ -1426,7 +1441,7 @@ pub(super) async fn assemble_open_prompt(
         awaiting,
         reset_reply,
         final_record,
-        false,
+        FeelingScope::Full,
     )
     .await?;
     Ok((prompt, redacted_slot))
@@ -1434,7 +1449,7 @@ pub(super) async fn assemble_open_prompt(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and retry mood omission"
+    reason = "turn prompt assembly takes the frozen prompt, independent eligibility flags, and how much private feeling this attempt may carry"
 )]
 async fn assemble_open_prompt_with_slots(
     store: &crate::store::Store,
@@ -1446,7 +1461,7 @@ async fn assemble_open_prompt_with_slots(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 ) -> Result<(String, Option<String>, Option<String>), Failure> {
     let base = crate::permissions::redact::stored(stored_prompt);
     let slot = world_slot(
@@ -1458,7 +1473,7 @@ async fn assemble_open_prompt_with_slots(
         awaiting,
         reset_reply,
         final_record,
-        omit_mood,
+        feeling,
     )
     .await?;
     let redacted_slot = slot.as_deref().map(crate::permissions::redact::stored);
@@ -1551,14 +1566,14 @@ pub(super) async fn world_slot_changed(
         awaiting,
         reset_reply,
         final_record,
-        false,
+        FeelingScope::Full,
     )
     .await
 }
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors the independent eligibility gates evaluated per request plus retry mood omission"
+    reason = "mirrors the independent eligibility gates evaluated per request plus how much private feeling this attempt may carry"
 )]
 async fn world_slot_changed_for_attempt(
     store: &crate::store::Store,
@@ -1570,7 +1585,7 @@ async fn world_slot_changed_for_attempt(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 ) -> Result<bool, Failure> {
     let Some(sent) = sent else {
         return Ok(false);
@@ -1584,7 +1599,7 @@ async fn world_slot_changed_for_attempt(
         awaiting,
         reset_reply,
         final_record,
-        omit_mood,
+        feeling,
     )
     .await?
     .as_deref()
@@ -1605,9 +1620,12 @@ async fn world_slot(
     awaiting: bool,
     reset_reply: bool,
     final_record: bool,
-    omit_mood: bool,
+    feeling: FeelingScope,
 ) -> Result<Option<String>, Failure> {
-    let snapshot = world_state.snapshot(turn.agent.as_str());
+    let snapshot = world_state
+        .snapshot(&turn.agent)
+        .await
+        .map_err(Failure::store)?;
     if !snapshot.has_candidates() {
         return Ok(None);
     }
@@ -1632,11 +1650,11 @@ async fn world_slot(
             protected_work,
         );
         let live = super::records::live_revisions(tx, &ids).await?;
-        Ok(crate::world::context::render_slot_with_mood(
+        Ok(crate::world::context::render_slot_scoped(
             &snapshot,
             turn.agent.as_str(),
             req_kind,
-            omit_mood,
+            feeling,
             |src| {
                 live.get(&src.message_id)
                     .is_some_and(|rev| rev == &src.revision)
@@ -1771,7 +1789,7 @@ async fn launch(
         setup.awaiting,
         setup.reset_reply,
         setup.final_record,
-        setup.presend_attempt > 0,
+        setup.feeling(),
     )
     .await?;
     setup.world_slot_sent = slot_sent;
@@ -1971,6 +1989,7 @@ async fn setup(
         tool_digests: None,
         term_slot_sent: None,
         presend_attempt: 0,
+        presend_held: false,
         mcp: row.get(10),
         servers: Vec::new(),
         background_ids,
@@ -2945,7 +2964,7 @@ impl<'a> Conversing<'a, '_> {
             awaiting: self.setup.awaiting,
             reset_reply: self.setup.reset_reply,
             final_record: self.setup.final_record,
-            omit_mood: self.setup.presend_attempt > 0,
+            feeling: self.setup.feeling(),
         }
     }
 
@@ -3404,7 +3423,7 @@ impl<'a> Conversing<'a, '_> {
                 self.setup.awaiting,
                 self.setup.reset_reply,
                 self.setup.final_record,
-                self.setup.presend_attempt > 0,
+                self.setup.feeling(),
             )
             .await?
             || term_slot_changed(
@@ -3565,7 +3584,9 @@ impl<'a> Conversing<'a, '_> {
         let needs_check = self
             .services
             .presend
-            .needs_check(&self.setup.turn_context(self.turn));
+            .needs_check(&self.setup.turn_context(self.turn))
+            .await;
+        self.setup.presend_held = needs_check;
         self.stream.hold = needs_check;
         if let Some(outputs) = &self.held_outputs {
             outputs.set_active(needs_check);
@@ -3648,7 +3669,7 @@ impl<'a> Conversing<'a, '_> {
             self.setup.awaiting,
             self.setup.reset_reply,
             self.setup.final_record,
-            self.setup.presend_attempt > 0,
+            self.setup.feeling(),
         )
         .await;
         let reopen = match world_changed {

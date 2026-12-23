@@ -744,7 +744,7 @@ pub struct BondEventInput {
     pub expected_phrase: Option<String>,
     pub agent_caused: bool,
     pub indirect: bool,
-    /// Optional strength cap from an active fixed rule of this agent (#89), applied after habituation.
+    /// Strength cap applied after habituation. `None` takes the cap of the agent's own fixed rules (#89).
     pub strength_cap: Option<MoodStrength>,
 }
 
@@ -1095,7 +1095,8 @@ pub async fn apply(tx: &Transaction<'_>, input: &BondEventInput) -> Result<Apply
         .query_one(
             "SELECT outcome, entry_id, affection_step, mood_name, mood_strength, mood_acknowledged, revision
              FROM world.bond_apply_event(
-                 $1, $2, $3, $4, $5::text::date, $6::text::timestamptz, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16
+                 $1, $2, $3, $4, $5::text::date, $6::text::timestamptz, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+                 coalesce($16, (SELECT mood_strength_cap FROM world.agents WHERE agent_id = public.lina_current_agent()))
              )",
             &[
                 &input.person_id,
@@ -1217,6 +1218,56 @@ pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Resul
         .map_err(StoreError::from)?
         .get(0);
     Ok(updated)
+}
+
+/// What a display-rule reading starts from: the persona, the agent's own model and the last reading's digest.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadingSource {
+    pub persona: String,
+    pub model: String,
+    pub effort: String,
+    pub last_digest: Option<String>,
+}
+
+pub async fn reading_source(tx: &Transaction<'_>) -> Result<Option<ReadingSource>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT persona, model, reasoning_effort, display_rule_digest FROM world.agents
+             WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
+                 AND model IS NOT NULL AND btrim(persona) <> ''",
+            &[],
+        )
+        .await?
+        .map(|row| ReadingSource {
+            persona: row.get(0),
+            model: row.get(1),
+            effort: row.get(2),
+            last_digest: row.get(3),
+        }))
+}
+
+/// Replaces the agent's display rule and strength cap with one reading of its persona and its own fixed rules.
+pub async fn set_reading(
+    tx: &Transaction<'_>,
+    digest: &str,
+    rule: &DisplayRule,
+    strength_cap: Option<MoodStrength>,
+) -> Result<(), StoreError> {
+    let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
+    tx.execute(
+        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7)",
+        &[
+            &digest,
+            &rule.pace.map(MoodPace::as_str),
+            &rule.reveal.as_str(),
+            &covers,
+            &rule.slip_sentence,
+            &rule.source.as_str(),
+            &strength_cap.map(MoodStrength::as_str),
+        ],
+    )
+    .await?;
+    Ok(())
 }
 
 /// Renders bond state, display rule, leak word, and optional plain situational facts with zero

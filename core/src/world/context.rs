@@ -5,6 +5,14 @@
 //! `talk.session_lines`, or summary inputs.
 
 use std::fmt::Write as _;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use chrono::{DateTime, Utc};
+
+use crate::store::{AgentId, Store, StoreError, Transaction};
+use crate::world::{bonds, friendships};
 
 /// Server-set marker identifying fictional World records separately from trust grades.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,7 +47,7 @@ pub struct BondSlot {
 }
 
 /// Private feeling state restricted to eligible social requests of the owning agent.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PrivateFeeling {
     pub mood: Option<String>,
     pub held_lines: Vec<String>,
@@ -108,17 +116,75 @@ pub fn request_kind(
     }
 }
 
+pub type SnapshotFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<Snapshot, StoreError>> + Send + 'a>>;
+
 /// Supplies the current World snapshot for an agent on demand.
 pub trait Provider: Send + Sync {
-    fn snapshot(&self, agent: &str) -> Snapshot;
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a>;
+}
+
+/// Whether private feeling may reach a social request: World is on and a judge model can check the
+/// reply before it is sent. Without a judge the guard could only hold every reply back.
+pub async fn feeling_is_live(tx: &Transaction<'_>) -> Result<bool, StoreError> {
+    Ok(friendships::is_enabled(tx).await?
+        && crate::platform::settings::judge_model(tx).await?.is_some())
+}
+
+/// Clock hook for deterministic mood decay in tests.
+pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+
+pub fn system_clock() -> Clock {
+    Arc::new(|| DateTime::<Utc>::from(std::time::SystemTime::now()))
+}
+
+/// Reads the snapshot from the store on every request, so turning World off, a correction or a
+/// forgotten source takes effect on the next one.
+pub struct Live {
+    store: Store,
+    clock: Clock,
+}
+
+impl Live {
+    pub fn new(store: Store, clock: Clock) -> Self {
+        Self { store, clock }
+    }
+}
+
+impl Provider for Live {
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async move {
+            let now = (self.clock)();
+            self.store
+                .scoped(agent, async |tx| {
+                    let mut snapshot = friendships::load_context_snapshot(tx, agent).await?;
+                    if !feeling_is_live(tx).await? {
+                        snapshot.private_feeling = None;
+                        return Ok(snapshot);
+                    }
+                    let state = bonds::read(tx, agent, bonds::OWNER_PERSON_ID, now).await?;
+                    snapshot
+                        .private_feeling
+                        .get_or_insert_with(PrivateFeeling::default)
+                        .bond = Some(BondSlot {
+                        state,
+                        display_override: None,
+                        heavy_news: false,
+                        reluctant_reply: false,
+                    });
+                    Ok(snapshot)
+                })
+                .await
+        })
+    }
 }
 
 /// Default provider used when World simulation is off or unconfigured.
 pub struct Disabled;
 
 impl Provider for Disabled {
-    fn snapshot(&self, agent: &str) -> Snapshot {
-        Snapshot::disabled(agent)
+    fn snapshot<'a>(&'a self, agent: &'a AgentId) -> SnapshotFuture<'a> {
+        Box::pin(async move { Ok(Snapshot::disabled(agent.as_str())) })
     }
 }
 
@@ -136,6 +202,16 @@ pub fn source_message_ids(snapshot: &Snapshot) -> Vec<i64> {
     ids
 }
 
+/// How much private feeling an eligible social request carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeelingScope {
+    Full,
+    /// The one retry after the guard refused a reply.
+    WithoutMood,
+    /// The reply is not held for a check, so nothing private may shape it.
+    Unchecked,
+}
+
 /// Renders the ephemeral World slot for `reader` and `request`.
 ///
 /// `is_current` verifies that each referenced original is still live (not forgotten) and matches
@@ -147,23 +223,22 @@ pub fn render_slot(
     request: RequestKind,
     is_current: impl Fn(&SourceRef) -> bool,
 ) -> Option<String> {
-    render_slot_with_mood(snapshot, reader, request, false, is_current)
+    render_slot_scoped(snapshot, reader, request, FeelingScope::Full, is_current)
 }
 
-/// Renders the ephemeral World slot, optionally omitting held mood lines (used when `bond_reply`
-/// retries a turn once with the mood left out).
-pub fn render_slot_with_mood(
+/// Renders the ephemeral World slot with the private feeling `scope` allows.
+pub fn render_slot_scoped(
     snapshot: &Snapshot,
     reader: &str,
     request: RequestKind,
-    omit_mood: bool,
+    scope: FeelingScope,
     is_current: impl Fn(&SourceRef) -> bool,
 ) -> Option<String> {
     if !snapshot.enabled || snapshot.agent != reader {
         return None;
     }
     let include_feeling = match request {
-        RequestKind::EligibleSocial => true,
+        RequestKind::EligibleSocial => scope != FeelingScope::Unchecked,
         RequestKind::SameAgentGoal => false,
         RequestKind::ProtectedWork | RequestKind::Worker | RequestKind::OtherAgent => return None,
     };
@@ -172,7 +247,7 @@ pub fn render_slot_with_mood(
     if include_feeling
         && let Some(feeling) = &snapshot.private_feeling
         && feeling.sources.iter().all(&is_current)
-        && let Some(block) = render_feeling(feeling, omit_mood)
+        && let Some(block) = render_feeling(feeling, scope == FeelingScope::WithoutMood)
     {
         sections.push(block);
     }

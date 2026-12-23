@@ -63,10 +63,12 @@ pub enum CheckOutcome {
     Unavailable,
 }
 
+pub type NeedsCheck<'a> = Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
+
 /// Pluggable pre-send boundary implemented by consuming checks (#179, #181).
 pub trait Boundary: Send + Sync {
     /// Returns true when replies for `turn` must be buffered until [`Self::check`] passes.
-    fn needs_check(&self, turn: &TurnContext) -> bool;
+    fn needs_check<'a>(&'a self, turn: &'a TurnContext) -> NeedsCheck<'a>;
 
     /// Evaluates the buffered candidate reply before anything is persisted or emitted.
     fn check<'a>(
@@ -228,8 +230,8 @@ impl HeldOutputs {
 pub struct Disabled;
 
 impl Boundary for Disabled {
-    fn needs_check(&self, _turn: &TurnContext) -> bool {
-        false
+    fn needs_check<'a>(&'a self, _turn: &'a TurnContext) -> NeedsCheck<'a> {
+        Box::pin(async { false })
     }
 
     fn check<'a>(

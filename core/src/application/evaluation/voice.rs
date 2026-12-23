@@ -685,6 +685,7 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         model,
         presend: Arc::new(crate::talk::presend::Disabled),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
+        inner_life: Notify::new(),
         refine: Notify::new(),
         running: Running::default(),
         secrets: run.secrets.map(Arc::new),

@@ -1864,6 +1864,7 @@ impl TestServices {
             mcp_oauth: None,
             model: magpie,
             presend,
+            inner_life: tokio::sync::Notify::new(),
             refine: tokio::sync::Notify::new(),
             running: running::Running::default(),
             secrets: None,

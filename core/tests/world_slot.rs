@@ -12,7 +12,8 @@ use lina_core::memory::briefing;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk;
 use lina_core::world::context::{
-    Disabled, FictionOrigin, PrivateFeeling, Provider, Snapshot, SourceRef, WorldEventRecall,
+    Disabled, FictionOrigin, PrivateFeeling, Provider, Snapshot, SnapshotFuture, SourceRef,
+    WorldEventRecall,
 };
 use serde_json::json;
 use tokio_postgres::{Client, NoTls};
@@ -38,8 +39,9 @@ impl FakeWorld {
 }
 
 impl Provider for FakeWorld {
-    fn snapshot(&self, _agent: &str) -> Snapshot {
-        self.0.lock().unwrap().clone()
+    fn snapshot<'a>(&'a self, _agent: &'a AgentId) -> SnapshotFuture<'a> {
+        let snapshot = self.0.lock().unwrap().clone();
+        Box::pin(async move { Ok(snapshot) })
     }
 }
 

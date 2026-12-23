@@ -95,6 +95,7 @@ const SUBAGENT: Object = obj!(true, [], [
 ]);
 const MODEL_USES: Object = obj!(true, [], [
     "goal" => Shape::Fields(&CHOICE), "subagent" => Shape::Fields(&SUBAGENT),
+    "judge" => Shape::Fields(&CHOICE),
 ]);
 const CHANNEL_READER: Object = obj!(true, ["item"], [
     "item" => Shape::Filled,

@@ -616,6 +616,7 @@ async fn turn(app: &Arc<App>, (turn, frames, stops): Waiting) -> Ended {
     }
     // However the turn ended, its rows may make a summary due; the loop runs beside this task, never in it.
     app.services.refine.notify_one();
+    app.services.inner_life.notify_one();
     ended
 }
 

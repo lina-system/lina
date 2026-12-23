@@ -1,0 +1,225 @@
+//! The `self` reading of an agent's display rule (lina#179): from its own persona and its own fixed rules, asked again
+//! only when one of them changes.
+
+use std::time::SystemTime;
+
+use lina_core::application::display_rule::{self, Reading};
+use lina_core::model::Magpie as Gateway;
+use lina_core::store::{AgentId, Store};
+use lina_core::world::bonds::{
+    self, BondEventInput, BondState, CoverWay, DisplayReveal, DisplayRuleSource, EventKind,
+    MoodStrength, OWNER_PERSON_ID,
+};
+use lina_mock_magpie::{Magpie, Reply};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use crate::*;
+
+const DRY: &str = "Mina is dry. When something stings, Mina answers in one short line.";
+const WARM: &str = "Noa says what Noa feels. Noa laughs easily.";
+
+async fn seed(owner: &Client, agent: &str, persona: &str) {
+    let (conversation, turn) = (Uuid::new_v4(), Uuid::new_v4());
+    let uid = format!("{agent}:said");
+    owner
+        .execute(
+            "INSERT INTO world.agents (agent_id, display_name, persona, model, reasoning_effort, timezone)
+             VALUES ($1, $1, $2, 'agent-model', 'low', 'UTC')",
+            &[&agent, &persona],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'app', 'BASE')",
+            &[&conversation, &agent],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES ($1, $2, $3, 'complete', 'agent-model', 'low')",
+            &[&turn, &agent, &conversation],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker,
+                 grade, scope, content, content_sha256, ts)
+             VALUES ($1, 'agent', $2, $3, $4, $5, 'user', 'owner', 'owner', 'agent', 'You may show a little more.', $1, now())",
+            &[&uid, &agent, &conversation.to_string(), &conversation.to_string(), &turn],
+        )
+        .await
+        .unwrap();
+}
+
+async fn rule(store: &Store, agent: &AgentId, id: Uuid, scope: &str, words: &str, status: &str) {
+    let to = if scope == "all" {
+        "*".to_owned()
+    } else {
+        format!("agent:{}", agent.as_str())
+    };
+    let uid = format!("{}:said", agent.as_str());
+    store
+        .scoped(agent, async |tx| {
+            tx.execute(
+                "SELECT memory.record_standing_rule($1, $2, 'conduct', $3, $4, NULL, $5, $6)",
+                &[&id, &uid, &scope, &to, &words, &status],
+            )
+            .await?;
+            Ok(())
+        })
+        .await
+        .unwrap();
+}
+
+fn answer(reveal: &str, covers: &[&str], slip: Option<&str>, fixed: Value) -> Reply {
+    let said = json!({
+        "pace": "slow", "reveal": reveal, "covers": covers, "slip_sentence": slip, "fixed_rule": fixed,
+    });
+    Reply::Stream(vec![said.to_string()], None)
+}
+
+async fn state(store: &Store, agent: &AgentId) -> BondState {
+    store
+        .scoped(agent, async |tx| {
+            bonds::read(tx, agent, OWNER_PERSON_ID, SystemTime::now().into()).await
+        })
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_fixed_rule_changes_only_its_own_agent_and_gives_way_when_it_ends() {
+    let (db, owner) = open_owner("display_rule_reading").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", DRY).await;
+    seed(&owner, "noa", WARM).await;
+    let (mina, noa) = (AgentId::new("mina"), AgentId::new("noa"));
+    let slip = "When something stings, Mina answers in one short line.";
+    let more = json!({"reveal": "high", "covers": null, "strength_cap": "mild"});
+    let magpie = Magpie::start(vec![
+        answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
+        answer("high", &["show_it"], None, Value::Null),
+        answer("low", &["turn_back_to_work"], Some(slip), more),
+        answer("low", &["turn_back_to_work"], Some(slip), Value::Null),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let read = async |agent: &AgentId| display_rule::read(&store, &gateway, agent).await.unwrap();
+
+    assert_eq!(read(&mina).await, Reading::NotDue, "World is off");
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    assert_eq!(read(&mina).await, Reading::Stored);
+    assert_eq!(read(&noa).await, Reading::Stored);
+    let (dry, warm) = (state(&store, &mina).await, state(&store, &noa).await);
+    let (dry, warm) = (dry.display_rule.unwrap(), warm.display_rule.unwrap());
+    assert_eq!(
+        (dry.reveal, dry.source),
+        (DisplayReveal::Low, DisplayRuleSource::Persona)
+    );
+    assert_eq!(dry.slip_sentence.as_deref(), Some(slip));
+    assert_eq!(
+        (warm.reveal, &warm.covers[..]),
+        (DisplayReveal::High, &[CoverWay::ShowIt][..])
+    );
+
+    // Unchanged text is not asked again, and a rule for every agent is not about one agent's feelings.
+    rule(
+        &store,
+        &mina,
+        Uuid::new_v4(),
+        "all",
+        "Use tables.",
+        "active",
+    )
+    .await;
+    assert_eq!(read(&mina).await, Reading::NotDue);
+    assert_eq!(magpie.requests().len(), 2);
+
+    let id = Uuid::new_v4();
+    rule(
+        &store,
+        &mina,
+        id,
+        "agent",
+        "You may show a little more.",
+        "active",
+    )
+    .await;
+    assert_eq!(read(&mina).await, Reading::Stored);
+    let fixed = state(&store, &mina).await.display_rule.unwrap();
+    assert_eq!(
+        (fixed.reveal, fixed.source),
+        (DisplayReveal::High, DisplayRuleSource::FixedRule)
+    );
+    assert_eq!(fixed.covers, dry.covers);
+    assert_eq!(state(&store, &noa).await.display_rule.unwrap(), warm);
+
+    // The rule's cap holds for a mood that would start strong.
+    let hurt = async |agent: &AgentId, key: &str| {
+        let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
+        let event =
+            BondEventInput::deriver_reading(EventKind::RoughWords, key, now.date_naive(), now);
+        store
+            .scoped(agent, async |tx| {
+                Ok(bonds::apply(tx, &event).await.unwrap())
+            })
+            .await
+            .unwrap()
+            .mood_strength
+    };
+    assert_eq!(hurt(&mina, "capped").await, Some(MoodStrength::Mild));
+    assert_eq!(hurt(&noa, "uncapped").await, Some(MoodStrength::Strong));
+
+    rule(
+        &store,
+        &mina,
+        id,
+        "agent",
+        "You may show a little more.",
+        "ended",
+    )
+    .await;
+    assert_eq!(read(&mina).await, Reading::Stored);
+    assert_eq!(state(&store, &mina).await.display_rule.unwrap(), dry);
+    assert_eq!(magpie.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_asked_again() {
+    let (db, owner) = open_owner("display_rule_refused").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", DRY).await;
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    let mina = AgentId::new("mina");
+    let magpie = Magpie::start(vec![
+        answer("low", &[], Some("Mina gets terse when hurt."), Value::Null),
+        answer(
+            "low",
+            &[],
+            None,
+            json!({"reveal": "high", "covers": null, "strength_cap": null}),
+        ),
+        answer("low", &["deny"], None, Value::Null),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    for _ in 0..2 {
+        let read = display_rule::read(&store, &gateway, &mina).await.unwrap();
+        assert!(matches!(read, Reading::Refused(_)), "{read:?}");
+        assert_eq!(state(&store, &mina).await.display_rule, None);
+    }
+    let read = display_rule::read(&store, &gateway, &mina).await.unwrap();
+    assert_eq!(read, Reading::Stored);
+    let rule = state(&store, &mina).await.display_rule.unwrap();
+    assert_eq!(rule.covers, [CoverWay::Deny]);
+}
