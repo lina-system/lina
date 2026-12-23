@@ -87,8 +87,10 @@
   line-height: var(--lh-label);
   font-weight: var(--w-regular);
 }
-.notices > ul > li > button:hover {
-  background: var(--hover);
+@media (hover: hover) {
+  .notices > ul > li > button:hover {
+    background: var(--hover);
+  }
 }
 .notices button:focus-visible {
   outline-offset: -3px;

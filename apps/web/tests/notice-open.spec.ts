@@ -39,6 +39,11 @@ test("the notice list keeps its rows apart by read state, narrows to the unread 
   const [unread, read] = await rows.evaluateAll((all) => [all[0], all[2]].map((row) => getComputedStyle(row).backgroundColor));
   expect(unread).not.toBe(read);
   expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  // A touch leaves its pointer on the row it tapped: only a device that hovers tints that row.
+  const link = rows.first().getByRole("link"), hovers = await page.evaluate(() => matchMedia("(hover: hover)").matches);
+  await link.hover();
+  const under = await link.evaluate(async (el) => { await Promise.all(el.getAnimations().map((each) => each.finished)); return getComputedStyle(el).backgroundColor; });
+  expect(under === "rgba(0, 0, 0, 0)").toBe(!hovers);
   await expect(rows.nth(2).getByRole("link")).toHaveCount(0);
   await list.getByTestId("notice-tab-unread").click();
   await expect(rows).toHaveCount(2);

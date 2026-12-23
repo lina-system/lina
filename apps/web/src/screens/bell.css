@@ -14,7 +14,8 @@
 .notice-item:last-child { border-bottom: 0; }
 .notice-item.is-unread { background: color-mix(in srgb, var(--accent) 6%, transparent); }
 .notice-item > * { display: flex; align-items: flex-start; gap: var(--gap); padding: 14px var(--inset); transition: background-color var(--motion); }
-.notice-item > a:hover { background: var(--hover); }
+@media (hover: hover) { .notice-item > a:hover { background: var(--hover); } }
+.stack .notice-item > a:active { background: var(--fill); transition: none; }
 .notice-item > a:focus-visible { border-radius: 0; outline-offset: calc(-1 * var(--ring-width)); }
 .notice-list > .notice-item .mark { width: 36px; height: 36px; border-radius: var(--r-block); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
 .notice-lines { display: flex; flex-direction: column; flex: 1; gap: 4px; min-width: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); word-break: keep-all; overflow-wrap: anywhere; }
