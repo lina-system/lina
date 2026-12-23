@@ -130,13 +130,16 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
 
-Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`.
+Names compare without regard to case or repeated spaces. `preferences::compared` tells an address from a name in words: an address starts with `http://` or `https://`, or with a full host name such as `example.com/club`. So "Node.js" is the address `node.js`, and the answer to an exclusion says "pages at node.js". White space and invisible characters around a name are left out. Any other form, such as `//example.com/club` or `<https://example.com>`, is a name in words.
 
-An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only.
+An address is compared in the form that [replays](#replays-and-removal) use (`normal_address`), without the scheme, a leading `www.` and the ports 80 and 443, and without regard to case. The host and the path are compared separately. An excluded address covers every address below it at any port, but not its subdomains. An excluded address that names another port covers that port only, and one that names a route such as `#/club` covers that route only. `*.example.com` covers no subdomain either. An address with a doubled slash, an escaped slash or another query is another address: excluding `example.com/club?id=1` does not cover `example.com/club?id=1&page=2`.
 
-A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top`, is refused.
+A source named in words, such as a newspaper's title, keeps every word, also after a `#`. It covers only what an agent reports under that name, not the addresses of its site. A name that says nothing, such as `/#top` or punctuation alone, is refused.
 
-`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. A row from before migration `0381` gets them when the person next excludes a source. The row stays, so an undo shows it again.
+`memory.feed_owner_contributions` leaves out a contribution when an excluded address covers the page read, the page a redirect led to or the link, whichever agent proposed it. The core parses these addresses when it adds the contribution and keeps them in `feed_contributions.places`. The row stays, so an undo shows it again. There are two exceptions:
+
+- A read of several addresses in one call keeps no address after a redirect, so an exclusion of the page a redirect led to does not apply there.
+- A row from before migration `0381` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
 
 A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
 
@@ -164,6 +167,6 @@ The settings revision rises with every change to a follow and with each new or u
 The routes under `/api/lina/feed` ([memory.yaml](../../contracts/openapi/memory.yaml)) answer an [owner device](README.md#owner-client-gate) only.
 
 - `GET /feed/settings` returns the follows, the feedback in effect, the agents that can check something and `guide`, the words for a person who follows nothing yet.
-- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. It names an agent that is no longer there as one that checks nothing.
+- Each change returns an `explanation` to show: its effect, which agents check the subject and when, and which follows an exclusion stops. For a follow that no agent checks, it names each reason: the exclusions that cover it, a pause, and agents that are no longer there. A follow that is paused, or that another exclusion already covers, is not listed as stopped.
 - Each change carries a `request_id` the client makes once. A retry sends the same one and gets the change it made, also when an agent it names is gone since. Only the explanation follows the agents there are now. Another change with that id gets `409 request_reused`.
 - A change to a follow carries the `revision` read last. `409 stale` returns the follow as it is now in `current`.

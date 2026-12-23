@@ -813,6 +813,103 @@ async fn an_excluded_source_is_left_out_under_any_spelling_and_behind_a_redirect
     assert_eq!(w.ids("owner").await, [other]);
 }
 
+async fn exclude(w: &World, source: &str) {
+    use lina_core::memory::feed::preferences::{Signal, Target, signal};
+    w.store
+        .shared(async |tx| {
+            signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Source, source).await
+        })
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn an_excluded_link_leaves_its_item_out() {
+    let w = World::new("feed_excluded_link").await;
+    let turn = w.turn("alpha", "owner").await;
+    let source = w.page(turn, "https://example.org/news", PAGE).await;
+    let linked = w.added("alpha", turn, source, &festival()).await;
+    let other = w.added("alpha", turn, source, &gala()).await;
+    assert_eq!(w.ids("owner").await, [other, linked]);
+    exclude(&w, "example.com/harbor").await;
+    assert_eq!(w.ids("owner").await, [other]);
+}
+
+#[tokio::test]
+async fn an_agent_sees_and_fills_only_its_own_rows_from_before_the_migration() {
+    let w = World::new("feed_unplaced").await;
+    let (a_turn, a_page) = w.news("alpha").await;
+    let (b_turn, b_page) = w.news("beta").await;
+    let own = w.added("alpha", a_turn, a_page, &festival()).await;
+    let others = w.added("beta", b_turn, b_page, &festival()).await;
+    exec(&w.o, "UPDATE memory.feed_contributions SET places = NULL").await;
+    let alpha = agent(&w.db, "alpha").await;
+    let seen = q1::<i64>(
+        &alpha,
+        "SELECT contribution_id FROM memory.feed_unplaced()",
+        &[],
+    )
+    .await;
+    for id in [own, others] {
+        run(
+            &alpha,
+            "SELECT memory.feed_place($1, ARRAY['//none.example'])",
+            &[&id],
+        )
+        .await;
+    }
+    let filled =
+        "SELECT contribution_id FROM memory.feed_contributions WHERE places IS NOT NULL ORDER BY 1";
+    assert_eq!(
+        (seen, q1::<i64>(&w.o, filled, &[]).await),
+        (vec![own], vec![own])
+    );
+}
+
+#[tokio::test]
+async fn an_exclusion_fills_the_rows_from_before_the_migration_in_one_order() {
+    let w = World::new("feed_fill_order").await;
+    let turn = w.turn("alpha", "owner").await;
+    let mut ids = Vec::new();
+    for n in 1..=3 {
+        let source = w
+            .page(turn, &format!("https://example.org/{n}"), PAGE)
+            .await;
+        ids.push(w.added("alpha", turn, source, &gala()).await);
+    }
+    // The rows lie in the table in the other order.
+    for id in ids.iter().rev() {
+        run(
+            &w.o,
+            "UPDATE memory.feed_contributions SET places = NULL WHERE contribution_id = $1",
+            &[id],
+        )
+        .await;
+    }
+    let holder = connect(&w.db.owner_dsn()).await;
+    exec(&holder, "BEGIN").await;
+    run(
+        &holder,
+        "SELECT FROM memory.feed_contributions WHERE contribution_id = $1 FOR UPDATE",
+        &[&ids[1]],
+    )
+    .await;
+    let ((), free) = tokio::join!(exclude(&w, "example.com"), async {
+        w.waiting(1).await;
+        let free = q1::<i64>(
+            &w.o,
+            "SELECT contribution_id FROM memory.feed_contributions FOR UPDATE SKIP LOCKED",
+            &[],
+        )
+        .await;
+        exec(&holder, "COMMIT").await;
+        free
+    });
+    // As it waits for the second row it holds the first and has not reached the third.
+    assert_eq!(free, [ids[2]]);
+}
+
 #[tokio::test]
 async fn an_exclusion_the_list_cannot_apply_says_that_items_can_still_appear() {
     use lina_core::memory::feed::preferences::{Signal, Target, signal};
