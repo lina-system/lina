@@ -9,7 +9,7 @@
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
 --       talk.erase_in_text(text, text[]), talk.erase_in_json(jsonb, text[]),
 --       goals.erase_withheld_requests(uuid, text[]), memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
---       memory.release_exclusion(text, bigint, text), memory.states_excluded(text),
+--       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text),
 --       memory.excluded_values(text, text), memory.stated_values(text, text), memory.value_pattern(text);
 --   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
 --   DROP TABLE talk.withheld, memory.exclusions.
@@ -169,6 +169,14 @@ BEGIN
     END LOOP;
     RETURN body;
 END $$;
+
+-- What may be kept of a text that serves no turn, such as a to-do or an idea.
+CREATE FUNCTION memory.without_excluded(content text) RETURNS text
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT talk.erase_in_text(content, ARRAY(
+        SELECT e.value FROM memory.excluded_values(content, public.lina_current_person()) AS e
+        GROUP BY e.value ORDER BY char_length(e.value) DESC, e.value));
+$$;
 
 -- Notes what a message states of an excluded detail for as long as its turn is open. A `user` row is what a turn was
 -- given: the person's words, a quoted or forwarded text, or a goal's digest that repeats them. A tool's row counts when
@@ -422,14 +430,15 @@ BEGIN
                            remember_line.keeps, remember_line.subject_key) AS w;
 END $$;
 
--- The core calls these five. The others run only inside them, a trigger or a line writer, and check no caller.
+-- The core calls these six. The others run only inside them, a trigger or a line writer, and check no caller.
 REVOKE ALL ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
+    memory.without_excluded(text),
     memory.value_pattern(text), memory.excluded_values(text, text), memory.states_excluded(text),
     memory.erase_withheld_sources(bigint[], text[]), goals.erase_withheld_requests(uuid, text[]),
     talk.erase_in_json(jsonb, text[]),
     talk.erase_in_text(text, text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
-    memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid)
-    TO lina_app;
+    memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
+    memory.without_excluded(text) TO lina_app;

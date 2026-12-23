@@ -1,6 +1,7 @@
 //! Keeping a detail out from now on (lina#2323): only the scope is stored, the value serves the open turn and then
 //! leaves every managed copy, every agent honors it, and what was kept before stays.
 
+use lina_core::intake::{self, IntakeConfig, IntakeDecision, IntakeRequest, Route, Source};
 use lina_core::memory::exclusion::{self, Change};
 use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::store::{AgentId, Store};
@@ -383,6 +384,102 @@ async fn a_cut_request_summary_keeps_no_part_of_an_excluded_value() {
     );
     ok!(kept[0].starts_with("The kiln is blue. x"), "{kept:?}");
     ok!(kept[1].contains("Don't keep it."), "{kept:?}");
+}
+
+async fn tell(store: &Store, key: &str, text: &str) -> IntakeDecision {
+    let request = IntakeRequest {
+        request_key: key.into(),
+        agent: "a".into(),
+        source: Source::Owner,
+        sender: "owner".into(),
+        text: text.into(),
+        outside: None,
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    intake::receive(store, &request, &IntakeConfig::default())
+        .await
+        .unwrap()
+}
+
+/// Intake turns some messages into a to-do, a goal, an idea or a note, and no turn's end erases those.
+#[tokio::test]
+async fn a_message_that_intake_records_leaves_its_excluded_value_behind() {
+    let db = db_init("exclusion_intake", &["a", "operations"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number'), ('owner', '스튜디오 방 번호')"
+    );
+    for (n, (text, route)) in [
+        (
+            "Remind me to post that my studio room number is QZ4471.",
+            Route::OwnerTodo,
+        ),
+        (
+            "Idea: paint the door. My studio room number is QZ4471.",
+            Route::Idea,
+        ),
+        (
+            "아이디어: 문을 칠하자. 내 스튜디오 방 번호는 QZ4471호야.",
+            Route::Idea,
+        ),
+        (
+            "Keep checking the kiln every hour. My studio room number is QZ4471.",
+            Route::RoutineProposal,
+        ),
+        ("Aside: my studio room number is QZ4471.", Route::Aside),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let made = tell(&s, &format!("record{n}"), text).await;
+        eq!(made.route, route, "{text}");
+        eq!(holders(&c, "QZ4471").await, Vec::<String>::new(), "{text}");
+    }
+    ok!(!holders(&c, "paint the door").await.is_empty());
+
+    // A turn may use the value, and its end erases it.
+    let goal: Uuid = q1!(c, "SELECT goal_id FROM goals.goals LIMIT 1");
+    let text = format!("goal:{goal} My studio room number is QZ4471, how do I get there?");
+    eq!(tell(&s, "attached", &text).await.route, Route::AttachGoal);
+    ok!(holders(&c, "QZ4471")
+        .await
+        .contains(&"talk.messages".to_owned()));
+    for state in ["running", "complete"] {
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = $1 WHERE state IN ('queued', 'running')",
+            state
+        );
+    }
+    eq!(holders(&c, "QZ4471").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_request_about_what_is_kept_reaches_the_agent_instead_of_a_record() {
+    let db = db_init("exclusion_intake_ask", &["a", "operations"]);
+    let s = store(&db, 2).await;
+    for (key, text) in [
+        (
+            "ask",
+            "Remind me to visit. My studio room number is QZ4471, but don't keep it.",
+        ),
+        (
+            "ask-ko",
+            "아이디어: 문을 칠하자. 스튜디오 방 번호는 QZ4471호야. 기억하지 마.",
+        ),
+        (
+            "release",
+            "Remind me to visit. You can remember my studio room number again.",
+        ),
+    ] {
+        eq!(tell(&s, key, text).await.route, Route::Pass, "{text}");
+    }
 }
 
 /// A backup from before the exclusion holds the older record and no exclusion. Applying the exclusion again, which

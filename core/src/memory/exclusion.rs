@@ -23,6 +23,7 @@ const IS_ACTIVE: &str = "SELECT EXISTS (SELECT FROM memory.exclusions
     WHERE released_at IS NULL AND memory.fold(scope) = memory.fold($1))";
 const STATED: &str = "SELECT memory.stated_values($1, $2)";
 const EXCLUDE: &str = "SELECT memory.exclude($1, $2, $3)";
+const WITHOUT: &str = "SELECT memory.without_excluded($1)";
 const RELEASE: &str = "SELECT memory.release_exclusion($1, $2, $3)";
 
 const SCOPE_MAX: usize = 80;
@@ -235,6 +236,16 @@ async fn exclude(
     }
     records::withhold_named(tx, turn, detail, &values).await?;
     Ok(())
+}
+
+/// `text` without the values it states of an excluded detail, for a record no turn erases later.
+pub(crate) async fn without(tx: &Transaction<'_>, text: &str) -> Result<String, StoreError> {
+    Ok(tx.query_one(WITHOUT, &[&text]).await?.get(0))
+}
+
+/// Whether `text` adds or releases an exclusion, which only an agent's turn can do.
+pub(crate) fn changes(text: &str) -> bool {
+    asked(text).is_some() || asks_release(text)
 }
 
 /// Whether `text` holds a value the open turn withholds.
