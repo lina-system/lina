@@ -48,6 +48,10 @@
 .profile-row:disabled { opacity: 0.5; }
 .profile-row > .icon { flex: none; color: var(--label-2); }
 .profile-row > small { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
+/* A refused save gives its reason here, which may take more than a line. */
+:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] { padding-block: 6px; }
+:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] > span:not(.switch) { flex-shrink: 0; flex-basis: auto; }
+:is(.profile-menu, .profile-rows) > .profile-row[role="switch"] > small { min-width: 0; white-space: normal; text-align: right; }
 .profile-mode + .profile-row { position: relative; margin-top: 9px; }
 .profile-mode + .profile-row::before { content: ""; position: absolute; inset: -5px 0 auto; border-top: var(--line) solid var(--separator); }
 /* The menu's switch is a step smaller than the one a settings row holds. */

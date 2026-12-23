@@ -64,6 +64,22 @@ test("profile controls have equal heights and a shared trailing inset", async ({
   expect(bounds).toEqual(Array(5).fill({ height: 65, inset: 0 }));
 });
 
+test("a long reason on the notification switch wraps clear of its name and leaves the switch in its row", async ({ page }) => {
+  await gotoSynthetic(page, "#/me");
+  for (const place of ["me-quick", "profile-menu"]) {
+    if (place === "profile-menu") await page.getByTestId("person").click();
+    const fits = await page.getByTestId(place).getByTestId("notification-switch").evaluate(row => {
+      const [name, reason, knob] = [row.querySelector("span")!, row.querySelector("small")!, row.querySelector(".switch")!];
+      reason.textContent = "알림 설정을 저장할 수 없습니다. 이 설정은 소유자의 기기에서만 바꿀 수 있습니다.";
+      const text = document.createRange(), box = row.getBoundingClientRect(), word = reason.getBoundingClientRect(), at = knob.getBoundingClientRect();
+      text.selectNodeContents(name);
+      const label = text.getBoundingClientRect();
+      return { clear: label.right <= word.left || label.bottom <= word.top, beside: word.right <= at.left, inside: at.right <= box.right && word.top >= box.top && word.bottom <= box.bottom };
+    });
+    expect.soft(fits, place).toEqual({ clear: true, beside: true, inside: true });
+  }
+});
+
 test("quick add placeholder and task titles share a text start", async ({ page }) => {
   await gotoSynthetic(page, "#/todos", "&todos=prepared");
   const start = await page.locator(".quick-add-form input:not([type=date])").evaluate(el =>
