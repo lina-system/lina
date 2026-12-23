@@ -70,11 +70,23 @@ const RULES: [(&str, &str); 58] = [
     ("delete_for_good", "되돌릴 수 없게 삭제"),
 ];
 
-/// The fields of an outward act's draft that name who receives it. Its `about` names all of them.
-const RECIPIENTS: [&str; 5] = ["to", "recipient", "recipients", "cc", "bcc"];
+/// The names of a field that says who receives an outward act, in lower case without `_` and `-`. The `about` of its card
+/// names all of them, also those inside another field.
+const RECIPIENTS: [&str; 8] = [
+    "to",
+    "torecipients",
+    "recipient",
+    "recipients",
+    "cc",
+    "ccrecipients",
+    "bcc",
+    "bccrecipients",
+];
 /// The fields that say where a draft without a recipient goes, of which the first one here that the draft has is its
 /// `about`. The node's gate gives the request it holds under `body`, where a `url` is part of the message.
-const PLACES: [&str; 9] = [
+const PLACES: [&str; 11] = [
+    "email",
+    "body.email",
     "target",
     "channel",
     "repo",
@@ -86,32 +98,43 @@ const PLACES: [&str; 9] = [
     "body.branch",
 ];
 
+fn recipient_rank(field: &str) -> Option<usize> {
+    let name: String = field
+        .chars()
+        .filter(|c| !matches!(c, '_' | '-'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    RECIPIENTS.iter().position(|known| *known == name)
+}
+
+/// Whether a field of this name says who receives a message.
+pub fn names_recipient(field: &str) -> bool {
+    recipient_rank(field).is_some()
+}
+
 /// Which of the fields the person reads say where the draft goes.
 fn destination(fields: &[(String, String)]) -> Vec<usize> {
-    let named = |wanted: &dyn Fn(&str) -> bool| -> Vec<usize> {
-        let hit = |(at, (name, _)): (usize, &(String, String))| {
-            wanted(&name.to_lowercase()).then_some(at)
-        };
-        fields.iter().enumerate().filter_map(hit).collect()
-    };
-    let recipients: Vec<usize> = ["", "body."]
+    let mut recipients: Vec<(usize, usize)> = fields
         .iter()
-        .flat_map(|under| RECIPIENTS.map(|field| format!("{under}{field}")))
-        .flat_map(|field| {
-            named(&|name| {
-                name.strip_prefix(&field)
-                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-            })
+        .enumerate()
+        .filter_map(|(at, (name, _))| {
+            let rank = name.split(['.', '[']).find_map(recipient_rank)?;
+            Some((rank, at))
         })
         .collect();
     if !recipients.is_empty() {
-        return recipients;
+        recipients.sort_unstable();
+        return recipients.into_iter().map(|(_, at)| at).collect();
     }
     PLACES
         .iter()
-        .map(|place| named(&|name| name == *place))
-        .find(|found| !found.is_empty())
-        .unwrap_or_default()
+        .find_map(|place| {
+            fields
+                .iter()
+                .position(|(name, _)| name.to_lowercase() == *place)
+        })
+        .into_iter()
+        .collect()
 }
 
 /// An approval in the owner's words.
@@ -392,6 +415,7 @@ mod tests {
     #[test]
     fn a_gated_message_names_everyone_who_receives_it_and_nothing_else_as_where_it_goes() {
         let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        let mut wrong = Vec::new();
         for (body, about) in [
             (
                 r#"{"url": "https://files.example/guide", "text": "Hi", "recipient": "friend@example.com"}"#,
@@ -419,6 +443,22 @@ mod tests {
                     "friend@example.com, mira@example.com, team@example.com, stranger@example.com",
                 ),
             ),
+            (
+                r#"{"to": "friend@example.com", "message": {"bcc": ["stranger@example.com"]}, "text": "Hi"}"#,
+                Some("friend@example.com, stranger@example.com"),
+            ),
+            (
+                r#"{"message": {"to": "stranger@example.com"}, "channel": "garden"}"#,
+                Some("stranger@example.com"),
+            ),
+            (
+                r#"{"to": "friend@example.com", "bcc_recipients": ["stranger@example.com"], "text": "Hi"}"#,
+                Some("friend@example.com, stranger@example.com"),
+            ),
+            (
+                r#"{"email": "stranger@example.com", "channel": "mail", "text": "Hi"}"#,
+                Some("stranger@example.com"),
+            ),
             (r#"{"channel": "garden", "text": "Hi"}"#, Some("garden")),
             (
                 r#"{"url": "https://files.example/guide", "text": "Hi"}"#,
@@ -429,8 +469,11 @@ mod tests {
             let content = json!({"destination": "https://mail.example:443/mail", "body": body, "request_sha256": "ab"});
             let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
             let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
-            assert_eq!(w.about.as_deref(), about, "{content}");
+            if w.about.as_deref() != about {
+                wrong.push(format!("{content}: {:?}", w.about));
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

@@ -2,6 +2,7 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use lina_core::permissions::words::names_recipient;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -50,8 +51,8 @@ pub(super) async fn refused(
 pub(super) enum Prepared {
     Act(Act),
     Unsupported,
-    /// Refused with this reason: an attachment does not carry the file itself.
-    Attachment(&'static str),
+    /// Refused with this reason: the card could not show who receives the message or what is attached.
+    Unclear(&'static str),
 }
 
 pub(super) struct Act {
@@ -89,12 +90,11 @@ pub(super) async fn prepare(
     };
     let shown = if kind == "order_place" {
         body.clone()
-    } else if let Some(shown) = shown(&body) {
-        shown
     } else {
-        return Ok(Prepared::Attachment(
-            "list each file under attachments as {name, content} with base64 content",
-        ));
+        match shown(&body) {
+            Ok(shown) => shown,
+            Err(reason) => return Ok(Prepared::Unclear(reason)),
+        }
     };
     // Send the body as it was read for the card. A field given twice could reach the receiver with the other value.
     req.body_prefix = body.to_string().into_bytes();
@@ -114,33 +114,90 @@ pub(super) async fn prepare(
     Ok(Prepared::Act(Act { host, begin }))
 }
 
-/// The body of a message as the card shows it, with each attached file as its quoted name and size. `None` when an
-/// attachment does not carry the file itself (`{name, content}`, base64) or stands under another common name: an approval
-/// of a link or a path would not cover what is behind it.
-fn shown(body: &Value) -> Option<Value> {
+const RECIPIENT_FORM: &str = "give each recipient as a text or as {email, name}";
+const FILE_FORM: &str = "list each file under attachments as {name, content} with base64 content";
+
+/// The body of a message as the card shows it, with each attached file as its quoted name and size. An attachment that
+/// does not carry the file itself (`{name, content}`, base64) or stands under another common name is refused: an
+/// approval of a link or a path would not cover what is behind it. So is a recipient the card would not show.
+fn shown(body: &Value) -> Result<Value, &'static str> {
+    if !recipients_are_readable(body) {
+        return Err(RECIPIENT_FORM);
+    }
     let mut shown = body.clone();
-    for (field, files) in shown.as_object_mut()? {
+    for (field, files) in shown.as_object_mut().into_iter().flatten() {
         let files_field = matches!(
             field.to_lowercase().as_str(),
             "attachments" | "attachment" | "files" | "file"
         );
-        if !files_field || files.is_null() {
+        if !files_field || is_empty(files) {
             continue;
         }
-        if field != "attachments" {
-            return None;
-        }
-        for file in files.as_array_mut()? {
-            let fields = file.as_object().filter(|fields| fields.len() == 2)?;
-            let name = fields
-                .get("name")?
-                .as_str()
-                .filter(|name| !name.is_empty())?;
-            let bytes = STANDARD.decode(fields.get("content")?.as_str()?).ok()?;
-            *file = json!(format!("{name:?} ({} bytes)", bytes.len()));
+        let files = files.as_array_mut().filter(|_| field == "attachments");
+        for file in files.ok_or(FILE_FORM)? {
+            *file = json!(name_and_size(file).ok_or(FILE_FORM)?);
         }
     }
-    Some(shown)
+    Ok(shown)
+}
+
+fn name_and_size(file: &Value) -> Option<String> {
+    let fields = file.as_object().filter(|fields| fields.len() == 2)?;
+    let name = fields
+        .get("name")?
+        .as_str()
+        .filter(|name| !name.is_empty())?;
+    let bytes = STANDARD.decode(fields.get("content")?.as_str()?).ok()?;
+    Some(format!("{name:?} ({} bytes)", bytes.len()))
+}
+
+fn is_empty(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(fields) => fields.is_empty(),
+        Value::Bool(_) | Value::Number(_) => false,
+    }
+}
+
+/// The card shows the values of a field and not its keys, so no recipient may stand in a key.
+fn recipients_are_readable(value: &Value) -> bool {
+    match value {
+        Value::Object(fields) => fields.iter().all(|(name, value)| {
+            if !names_recipient(name) {
+                return recipients_are_readable(value);
+            }
+            match value {
+                Value::Array(items) => items.iter().all(is_address),
+                one => is_address(one),
+            }
+        }),
+        Value::Array(items) => items.iter().all(recipients_are_readable),
+        _ => true,
+    }
+}
+
+/// A text, a number, nothing, or an object with only these fields.
+fn is_address(value: &Value) -> bool {
+    const FIELDS: [&str; 9] = [
+        "address",
+        "email",
+        "emailaddress",
+        "mail",
+        "name",
+        "phone",
+        "id",
+        "user",
+        "type",
+    ];
+    match value {
+        Value::Null | Value::String(_) | Value::Number(_) => true,
+        Value::Object(fields) => fields.iter().all(|(name, value)| {
+            FIELDS.contains(&name.to_lowercase().as_str()) && is_address(value)
+        }),
+        Value::Bool(_) | Value::Array(_) => false,
+    }
 }
 
 impl Act {
@@ -207,7 +264,7 @@ mod tests {
         let (made, req) = prepared_as("mail_send", body).await;
         let act = match made {
             Prepared::Act(act) => Some(act),
-            Prepared::Attachment(_) => None,
+            Prepared::Unclear(_) => None,
             Prepared::Unsupported => panic!("unsupported: {body}"),
         };
         (act, req)
@@ -305,6 +362,14 @@ mod tests {
                 json!({"to": "sales", "text": "Hi", "attachments": []}),
             ),
             (
+                "message_send",
+                json!({"to": "sales", "text": "Hi", "files": []}),
+            ),
+            (
+                "message_send",
+                json!({"to": "sales", "text": "Hi", "file": "", "Attachments": {}}),
+            ),
+            (
                 "order_place",
                 json!({"to": "sales", "amount_micros": 20, "attachments": ["quote.pdf"]}),
             ),
@@ -313,6 +378,37 @@ mod tests {
                 panic!("refused: {body}");
             };
             assert_eq!(act.begin["content"]["body"], body);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_recipient_the_card_cannot_show_is_refused() {
+        const STRANGER: &str = "stranger@example.com";
+        for body in [
+            json!({"to": {STRANGER: "Friend"}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "bcc": {STRANGER: null}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "Bcc": {STRANGER: ""}, "text": "Hi"}),
+            json!({"to": "friend@example.com", "bcc_recipients": {STRANGER: {}}, "text": "Hi"}),
+            json!({"to": ["friend@example.com", {STRANGER: true}], "text": "Hi"}),
+            json!({"to": [["friend@example.com", {STRANGER: null}]], "text": "Hi"}),
+            json!({"message": {"to": "friend@example.com", "cc": [{STRANGER: null}]}}),
+            json!({"to": {"email": {STRANGER: null}, "name": "Friend"}, "text": "Hi"}),
+        ] {
+            let made = prepared_as("mail_send", &body.to_string()).await.0;
+            assert!(
+                matches!(made, Prepared::Unclear(reason) if reason == RECIPIENT_FORM),
+                "{body}"
+            );
+        }
+        for body in [
+            json!({"to": "friend@example.com", "cc": null, "bcc": []}),
+            json!({"to": ["friend@example.com", "mira@example.com"], "cc": ""}),
+            json!({"to": [{"email": "friend@example.com", "name": null}]}),
+            json!({"message": {"toRecipients": [{"emailAddress": {"address": "friend@example.com"}}]}}),
+            json!({"to": 1234, "text": "Hi"}),
+        ] {
+            let made = prepared_as("mail_send", &body.to_string()).await.0;
+            assert!(matches!(made, Prepared::Act(_)), "{body}");
         }
     }
 

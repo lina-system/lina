@@ -865,7 +865,7 @@ async fn forward_http<S: AsyncRead + AsyncWrite + Unpin>(
                 dispatch::Prepared::Unsupported => {
                     return dispatch::unsupported(client, state, &origin_text, size).await;
                 }
-                dispatch::Prepared::Attachment(reason) => {
+                dispatch::Prepared::Unclear(reason) => {
                     return dispatch::refused(client, state, &origin_text, size, reason).await;
                 }
             }
