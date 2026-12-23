@@ -11,7 +11,7 @@ if (!['plan', 'decide'].includes(command) || !batch) {
 }
 const root = import.meta.dirname;
 const data = readData(root);
-const change = readChange(root, batch);
+const change = readChange(root, batch, data);
 let out;
 if (command === 'plan') {
   out = { change, compare: affected(data, change) };

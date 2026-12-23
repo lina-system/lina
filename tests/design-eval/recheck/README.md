@@ -23,12 +23,15 @@ lina#166.
 | `set/set.json` | The tasks in the [grader's set format](../../../docs/core/grade.md#the-set). Its checks expect `set/` at `/set`. |
 | `set/cases.json` | For each task: version, allowed kits, needed capabilities, passes, the small trial to run first, and digests of its input and its test. Editing a case without a new version is refused. |
 | `choices.json` | What is available now, the setups (model, kit, representation), and the current, alternative and dismissed setup of each case |
-| `results/<batch>/change.json` | The change that started the recheck |
+| `results/<batch>/change.json` | The change that started the recheck. It may set `version`, `available` and `capabilities` of items in the inventory. Any other name or field is refused. |
 | `results/<batch>/<n>.grades.json` | One blind pass, in the format `lina-core goals grade` writes: checks, review, routing, tokens and seconds, each in its own field |
 | `results/<batch>/runs.json` | What the grades lack: the setup, `started_runtime` as lina#652 names it, the case version, and the hash of each delivered file |
 
 The grader takes one run of each maker per task, so the current choice sits in the `reference` place and each candidate gets a
 file of its own. The models that count are the `usage_model` of the last routing attempt of each part, with the version after `@`.
+
+To add a model or kit, first put it in `choices.json` with `"available": false`, a setup that uses it, and that setup among the
+alternatives of its cases. The change then sets `"available": true`.
 
 ## How it decides
 

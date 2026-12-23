@@ -13,7 +13,18 @@ const BATCHES = ['birch-2', 'birch-fast', 'new-inputs', 'alder-gone'];
 /** Fresh copies each time, so a test can spoil them. */
 function load(batch) {
   const data = readData(root);
-  return { data, change: readChange(root, batch), results: readResults(root, batch, data) };
+  return { data, change: readChange(root, batch, data), results: readResults(root, batch, data) };
+}
+/** A copy of this folder with one file edited. */
+function spoiled(t, file, edit) {
+  const copy = mkdtempSync(join(tmpdir(), 'recheck-'));
+  t.after(() => rmSync(copy, { recursive: true, force: true }));
+  cpSync(root, copy, { recursive: true });
+  const text = readFileSync(join(copy, file), 'utf8');
+  const edited = edit(text);
+  assert.notEqual(edited, text, `nothing edited in ${file}`);
+  writeFileSync(join(copy, file), edited);
+  return copy;
 }
 const run = ({ results }, pass, kase, setup) => results.passes[pass - 1].find((one) => one.graded_case === kase && one.side.setup === setup);
 const decided = ({ data, change, results }, kase) => decide(data, change, results).find((one) => one.case === kase);
@@ -56,6 +67,31 @@ test('a change names the cases it reaches and no others', () => {
   const cases = (items) => [...new Set(affected(data, { items }).map((one) => one.case))];
   assert.deepEqual(cases({ 'script-kit': { version: '2' } }), ['hours-trial', 'hours-final', 'step-free-route']);
   assert.deepEqual(cases({ 'synthetic/birch': { capabilities: ['text', 'speech'] } }), []);
+});
+
+test('a change that names something unknown is refused, not read as nothing to recheck', (t) => {
+  const refused = (change, why) => {
+    const copy = spoiled(t, 'results/birch-2/change.json', () => JSON.stringify(change));
+    assert.throws(() => readChange(copy, 'birch-2', readData(copy)), why);
+  };
+  refused({ items: { 'synthetic/brich': { version: '2' } } }, /synthetic\/brich, which is not in the inventory/);
+  refused({ items: { birch: { version: '2' } } }, /names birch, which is not in the inventory/);
+  refused({ items: { 'synthetic/birch': { verison: '2' } } }, /sets verison on synthetic\/birch, and only version, available, capabilities/);
+  refused({ items: { 'synthetic/birch': { available: 'false' } } }, /available on synthetic\/birch to a value of the wrong type/);
+  refused({ items: { 'synthetic/birch': {} } }, /sets nothing on synthetic\/birch/);
+  refused({ itmes: { 'synthetic/birch': { version: '2' } } }, /unknown fields: itmes/);
+  refused({ says: 'something changed' }, /names no item/);
+});
+
+test('a new model joins as unavailable, and the change that makes it available calls for its cases', () => {
+  const data = readData(root);
+  data.inventory['synthetic/dune'] = { version: '1', available: false, capabilities: ['text'] };
+  data.setups['dune-note'] = { model: 'synthetic/dune', kit: null, representation: null };
+  data.choices.find((one) => one.case === 'sign-up-note').alternatives.push('dune-note');
+  const plan = affected(data, { items: { 'synthetic/dune': { available: true } } });
+  assert.deepEqual(plan.map((one) => [one.case, one.setup, one.why, one.missing]), [
+    ['sign-up-note', 'dune-note', ['synthetic/dune became available'], []],
+  ]);
 });
 
 test('an improvement switches, and says that only the model differs', () => {
@@ -243,15 +279,9 @@ test('a proposal keeps the earlier evidence and the replaced choice, and leaves 
 });
 
 test('records that contradict themselves are refused', (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'recheck-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const refused = (file, edit, why) => {
-    const copy = join(dir, 'copy');
-    cpSync(root, copy, { recursive: true });
-    const text = readFileSync(join(copy, file), 'utf8');
-    writeFileSync(join(copy, file), edit(text));
+    const copy = spoiled(t, file, edit);
     assert.throws(() => readResults(copy, 'birch-fast', readData(copy)), why);
-    rmSync(copy, { recursive: true });
   };
   refused('results/birch-fast/1.grades.json', (text) => text.replaceAll('"product_failure"', '"pass"'), /says pass with a failed check/);
   refused('results/birch-fast/1.grades.json', (text) => text.replace('The midday break', 'synthetic/birch: the midday break'), /not blind/);

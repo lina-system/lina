@@ -37,7 +37,30 @@ export function readData(root) {
   return { cases, inventory, setups, choices };
 }
 
-export const readChange = (root, batch) => json(root, 'results', batch, 'change.json');
+/** What a change may set on an item of the inventory. */
+const FIELDS = {
+  version: (value) => typeof value === 'string',
+  available: (value) => typeof value === 'boolean',
+  capabilities: (value) => Array.isArray(value) && value.every((one) => typeof one === 'string'),
+};
+
+/** The change is written by hand, and a slip in it would read as nothing to recheck. */
+export function readChange(root, batch, { inventory }) {
+  const change = json(root, 'results', batch, 'change.json');
+  const unknown = Object.keys(change).filter((key) => !['says', 'items'].includes(key));
+  need(unknown.length === 0, `the change has unknown fields: ${unknown.join(', ')}`);
+  need(Object.keys(change.items ?? {}).length > 0, 'the change names no item');
+  for (const [name, fields] of Object.entries(change.items)) {
+    need(Object.hasOwn(inventory, name),
+      `the change names ${name}, which is not in the inventory of choices.json. Add a new model or kit there first, as unavailable`);
+    need(Object.keys(fields).length > 0, `the change sets nothing on ${name}`);
+    for (const [field, value] of Object.entries(fields)) {
+      need(Object.hasOwn(FIELDS, field), `the change sets ${field} on ${name}, and only ${Object.keys(FIELDS).join(', ')} can change`);
+      need(FIELDS[field](value), `the change sets ${field} on ${name} to a value of the wrong type`);
+    }
+  }
+  return change;
+}
 
 /** Every `<n>.grades.json` of a batch is one blind pass, as `lina-core goals grade` writes it. runs.json says how each run was made. */
 export function readResults(root, batch, { inventory, setups }) {
