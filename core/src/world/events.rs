@@ -5,6 +5,7 @@
 //! published posts through the Timeline's published-post read interface.
 
 use std::collections::BTreeMap;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -402,12 +403,19 @@ pub(crate) struct Witnessed {
     pub(crate) hour: i32,
 }
 
-/// The calling agent's oldest witnessed event outside `read`. None while World is off, so nothing of World reaches a
-/// reader then.
+/// When World was last turned on, or `None` while it is off. It holds the switch until the transaction ends, so a writer
+/// takes it before message and World rows.
+pub(crate) async fn on_since(tx: &Transaction<'_>) -> Result<Option<SystemTime>, StoreError> {
+    Ok(tx.query_one("SELECT world.on_since()", &[]).await?.get(0))
+}
+
+/// The calling agent's oldest witnessed event outside `read`, of those since World was turned on: what happened before
+/// is not made up for.
 pub(crate) async fn next_witnessed(
     tx: &Transaction<'_>,
     timezone: &str,
     read: &[Uuid],
+    since: SystemTime,
 ) -> Result<Option<Witnessed>, StoreError> {
     let row = tx
         .query_opt(
@@ -415,10 +423,10 @@ pub(crate) async fn next_witnessed(
                     to_char(observed_at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
                     extract(hour FROM observed_at AT TIME ZONE $1::text)::integer
              FROM world.observations
-             WHERE world.is_enabled() AND agent_id = public.lina_current_agent()
+             WHERE agent_id = public.lina_current_agent() AND observed_at >= $3
                  AND state = 'active' AND how = 'witnessed' AND observation_id <> ALL($2)
              ORDER BY observed_at, observation_id LIMIT 1",
-            &[&timezone, &read],
+            &[&timezone, &read, &since],
         )
         .await?;
     Ok(row.map(|r| Witnessed {
@@ -431,14 +439,16 @@ pub(crate) async fn next_witnessed(
     }))
 }
 
-/// Whether the calling agent's observation still stands and World is still on.
+/// Whether the calling agent's observation still stands and World has been on since it.
 pub(crate) async fn still_witnessed(
     tx: &Transaction<'_>,
     observation: Uuid,
+    since: SystemTime,
 ) -> Result<bool, StoreError> {
-    let sql = "SELECT world.is_enabled() AND EXISTS (SELECT FROM world.observations
-        WHERE observation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'active')";
-    Ok(tx.query_one(sql, &[&observation]).await?.get(0))
+    let sql = "SELECT EXISTS (SELECT FROM world.observations
+        WHERE observation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'active'
+            AND observed_at >= $2)";
+    Ok(tx.query_one(sql, &[&observation, &since]).await?.get(0))
 }
 
 pub async fn read_published_post(

@@ -490,8 +490,13 @@ impl Refiner for Episodes<'_> {
             .iter()
             .filter_map(|id| id.parse().ok())
             .collect();
-        let event = events::next_witnessed(tx, &model.timezone, &seen).await?;
-        let talk = episodes::next(tx, Self::NAME, &model.timezone).await?;
+        // While World is off only conversations are read. A finished goal waits until it is on.
+        let since = events::on_since(tx).await?;
+        let event = match since {
+            Some(since) => events::next_witnessed(tx, &model.timezone, &seen, since).await?,
+            None => None,
+        };
+        let talk = episodes::next(tx, Self::NAME, &model.timezone, since.is_some()).await?;
         // The older day first: the gate tells later evidence from earlier by the order it is recorded in.
         let read = match (talk, event) {
             (Some(talk), Some(event)) if event.day < talk.day => Read::World(event),
@@ -555,17 +560,23 @@ impl Refiner for Episodes<'_> {
         batch: Batch,
         outcome: Outcome,
     ) -> Result<(), StoreError> {
+        // Held first and to the end, so World cannot be turned off between this check and the rows it allows.
+        let since = events::on_since(tx).await?;
         // Switched off, forgotten or changed since it was read: nothing is kept, and a later night reads what stands.
         let stands = agent::self_refining(tx).await?
-            && match &batch.read {
-                Read::Talk(episode) => episode.stands(tx).await?,
-                Read::World(event) => events::still_witnessed(tx, event.observation).await?,
+            && match (&batch.read, since) {
+                (Read::Talk(episode), None) if episode.goal.is_some() => false,
+                (Read::Talk(episode), _) => episode.stands(tx).await?,
+                (Read::World(event), Some(since)) => {
+                    events::still_witnessed(tx, event.observation, since).await?
+                }
+                (Read::World(_), None) => false,
             };
         if !stands {
             return Ok(());
         }
         match outcome {
-            Outcome::Read(findings) => record(tx, &batch, findings).await?,
+            Outcome::Read(findings) => record(tx, &batch, findings, since.is_some()).await?,
             Outcome::Passed(reason) => {
                 refine::note(tx, Self::NAME, &batch.read.subject(), reason).await?;
             }
@@ -616,6 +627,7 @@ async fn record(
     tx: &Transaction<'_>,
     batch: &Batch,
     findings: Vec<(Finding, Verdict)>,
+    world_on: bool,
 ) -> Result<(), StoreError> {
     let live: HashSet<i64> = tastes::evidenced(tx).await?.iter().map(|t| t.id).collect();
     let mut acts = HashSet::new();
@@ -624,7 +636,10 @@ async fn record(
         let stated = verdict.source == Source::Stated;
         match &finding.what {
             What::Liking { .. } | What::Place { .. } => {
-                tastes::record_evidence(tx, &evidence(batch, &finding, verdict, at)).await?;
+                let row = evidence(batch, &finding, verdict, at);
+                if world_on || !rests_on_world(&row, &batch.known) {
+                    tastes::record_evidence(tx, &row).await?;
+                }
             }
             What::Stated { label, time, days } => {
                 if let (true, Some(message_id)) = (stated, at.message) {
@@ -667,6 +682,15 @@ async fn record(
         }
     }
     Ok(())
+}
+
+/// Whether a conversation's row is of the agent's world, or repeats a taste that came from there.
+fn rests_on_world(row: &EpisodeEvidenceInput, known: &[TasteRecord]) -> bool {
+    row.origin_kind == OriginKind::World
+        || known.iter().any(|t| {
+            t.origin_kind == OriginKind::World
+                && row.made_from_keys.contains(&format!("taste:{}", t.id))
+        })
 }
 
 fn evidence(batch: &Batch, finding: &Finding, verdict: Verdict, at: Ref) -> EpisodeEvidenceInput {

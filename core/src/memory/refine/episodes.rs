@@ -58,13 +58,19 @@ impl Episode {
     }
 }
 
-/// The oldest episode of the calling agent with a turn `refiner` has not read.
+/// The oldest episode of the calling agent with a turn `refiner` has not read. Without `goals` a finished goal is passed
+/// over and stays unread.
 pub(crate) async fn next(
     tx: &Transaction<'_>,
     refiner: &str,
     timezone: &str,
+    goals: bool,
 ) -> Result<Option<Episode>, StoreError> {
-    let finished = records::finished_goals(tx, timezone).await?;
+    let finished = if goals {
+        records::finished_goals(tx, timezone).await?
+    } else {
+        Vec::new()
+    };
     let sessions: Vec<Uuid> = finished.iter().map(|g| g.conversation).collect();
     let unread = format!(
         "SELECT e.conversation_id, e.system_prompt

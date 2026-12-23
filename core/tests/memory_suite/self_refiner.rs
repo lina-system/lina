@@ -39,6 +39,7 @@ struct Rule {
     source: &'static str,
     independent: bool,
     protected: bool,
+    world: bool,
 }
 
 fn rule(says: &'static str, list: &'static str, finding: Value, source: &'static str) -> Rule {
@@ -49,6 +50,7 @@ fn rule(says: &'static str, list: &'static str, finding: Value, source: &'static
         source,
         independent: false,
         protected: false,
+        world: false,
     }
 }
 
@@ -106,7 +108,8 @@ fn extracted(rules: &[Rule], input: &Value) -> Value {
 fn checked(rules: &[Rule], input: &Value) -> Value {
     let found = input["findings"].as_array().unwrap().iter().map(|f| {
         let rule = rules.iter().find(|r| f["quote"] == r.says).unwrap();
-        json!({"n": f["n"], "source": rule.source, "independent": rule.independent, "protected": rule.protected})
+        json!({"n": f["n"], "source": rule.source, "independent": rule.independent, "protected": rule.protected,
+            "world": rule.world})
     });
     json!({"findings": found.collect::<Vec<_>>()})
 }
@@ -315,6 +318,44 @@ impl Life {
                 .is_some_and(|s| s.starts_with(prompt))
         });
         requests
+    }
+
+    /// Turns World on or off as of `at`, the way the core's own setting does.
+    async fn world(&self, on: bool, at: &str) {
+        ex!(
+            self.owner,
+            "SELECT world.set_enabled($1, $2::text::timestamptz)",
+            on,
+            at
+        );
+    }
+
+    /// An open goal of alpha whose session holds one turn on each of two days.
+    async fn open_goal(&self, said: &str) -> Uuid {
+        let session = open_conv(&self.owner, "alpha", "goal").await;
+        for day in ["2026-12-01", "2026-12-02"] {
+            let at = format!("{day}T09:00:00Z");
+            self.turn_in(session, "alpha", &at, "Go on.", &format!("{said} at work."))
+                .await;
+        }
+        let goal = Uuid::new_v4();
+        ex!(
+            self.owner,
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+             VALUES ($1, 'alpha', $2, 'Sort the maps', 'Sort them by year', 'open')",
+            goal,
+            session
+        );
+        goal
+    }
+
+    async fn finish_goal(&self, goal: Uuid) {
+        ex!(
+            self.owner,
+            "UPDATE goals.goals SET state = 'done', state_why = 'done', end_reason = 'completed',
+                 state_at = '2026-12-03T09:00:00Z' WHERE goal_id = $1",
+            goal
+        );
     }
 
     async fn forget(&self, agent: &str, uid: &str) {
@@ -799,33 +840,11 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     life.switch("alpha", "on");
 
     // An open goal is no episode yet. Finished, its whole session is one, on the day it finished.
-    let session = open_conv(&life.owner, "alpha", "goal").await;
-    for day in ["2026-12-01", "2026-12-02"] {
-        life.turn_in(
-            session,
-            "alpha",
-            &format!("{day}T09:00:00Z"),
-            "Go on.",
-            &format!("{JAZZ} at work."),
-        )
-        .await;
-    }
-    let goal = Uuid::new_v4();
-    ex!(
-        life.owner,
-        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
-         VALUES ($1, 'alpha', $2, 'Sort the maps', 'Sort them by year', 'open')",
-        goal,
-        session
-    );
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    let goal = life.open_goal(JAZZ).await;
     life.night().await;
     ok!(life.taste("alpha", "quiet jazz").await.is_none());
-    ex!(
-        life.owner,
-        "UPDATE goals.goals SET state = 'done', state_why = 'done', end_reason = 'completed',
-             state_at = '2026-12-03T09:00:00Z' WHERE goal_id = $1",
-        goal
-    );
+    life.finish_goal(goal).await;
     life.night().await;
     eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
     let evidence = life.taste("alpha", "quiet jazz").await.unwrap().evidence;
@@ -833,7 +852,7 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
         .iter()
         .all(|e| e.goal_id == Some(goal) && e.observed_on == "2026-12-03"));
 
-    // With World off nothing of it is read, not even what happened before.
+    // With World off no event is read, and turning it on again does not make up for what it missed.
     let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
         .await
         .unwrap();
@@ -843,15 +862,25 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
         world_day(&tx, day, &format!("{kites}.")).await;
     }
     tx.commit().await.unwrap();
+    life.world(false, "2026-12-06T12:00:00Z").await;
     life.night().await;
-    ok!(life.taste("alpha", "kites").await.is_none());
+    life.world(true, "2026-12-07T00:00:00Z").await;
+    life.night().await;
+    ok!(
+        life.taste("alpha", "kites").await.is_none(),
+        "an event from before World was turned on made a taste"
+    );
     ok!(!life
         .asked("You ")
         .iter()
         .any(|r| r.body.to_string().contains(kites)));
 
     // On, its events are episodes of the agent, and the taste they make keeps their origin.
-    batch!(life.owner, "SELECT world.set_enabled(true, now())");
+    let tx = client.transaction().await.unwrap();
+    for day in ["2026-12-07", "2026-12-08", "2026-12-09"] {
+        world_day(&tx, day, &format!("{kites}.")).await;
+    }
+    tx.commit().await.unwrap();
     life.night().await;
     let detail = life.taste("alpha", "kites").await.unwrap();
     eq!(
@@ -865,6 +894,175 @@ async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_mark
     let ties = sc!(&life.store, "alpha", |tx| tastes::work_tie_break_tastes(tx)
         .await);
     ok!(ties.is_empty());
+}
+
+const CHARTS: &str = "Old sea charts are a delight to me";
+const LIGHTHOUSE: &str = "I adored the glass lighthouse in my town";
+
+fn in_world(says: &'static str, label: &str) -> Rule {
+    let mut rule = likes(says, "topic", label, "own");
+    rule.world = true;
+    rule
+}
+
+#[tokio::test]
+async fn a_finished_goal_waits_while_world_is_off_and_a_conversation_does_not() {
+    let life = Life::start(
+        "self_refiner_off_goal",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes(CHARTS, "topic", "old sea charts", "own"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    let goal = life.open_goal(CHARTS).await;
+    life.finish_goal(goal).await;
+    let said = format!("Fine. {JAZZ}.");
+    life.turn("alpha", "2026-12-04T20:00:00Z", "How was the day?", &said)
+        .await;
+    life.night().await;
+    ok!(
+        life.taste("alpha", "old sea charts").await.is_none(),
+        "a goal formed a taste while World was off"
+    );
+    ok!(!life
+        .asked("You ")
+        .iter()
+        .any(|r| r.body.to_string().contains(CHARTS)));
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+
+    // It was not marked as read, so it is read once World is on.
+    life.world(true, "2026-12-05T00:00:00Z").await;
+    life.night().await;
+    let charts = life.taste("alpha", "old sea charts").await.unwrap();
+    ok!(charts.evidence.iter().all(|e| e.goal_id == Some(goal)));
+}
+
+#[tokio::test]
+async fn a_finding_that_rests_on_world_is_left_out_while_world_is_off() {
+    let kites = "The kites over my pier made my day";
+    let again = "I still love those kites";
+    let life = Life::start(
+        "self_refiner_off_finding",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            in_world(kites, "kites"),
+            likes(again, "topic", "kites", "own"),
+            in_world(LIGHTHOUSE, "glass lighthouse"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
+        let at = format!("{day}T20:00:00Z");
+        life.turn("alpha", &at, "How was it?", &format!("{kites}."))
+            .await;
+    }
+    life.night().await;
+    let before = life.taste("alpha", "kites").await.unwrap();
+    eq!(
+        (before.record.status, before.record.origin_kind),
+        (TasteStatus::Adopted, OriginKind::World)
+    );
+
+    // One line is of its world, one repeats a taste that came from there, and one is an ordinary liking.
+    life.world(false, "2026-12-04T00:00:00Z").await;
+    let said = format!("{LIGHTHOUSE}. {again}. {JAZZ}.");
+    life.turn("alpha", "2026-12-04T20:00:00Z", "And today?", &said)
+        .await;
+    life.night().await;
+    ok!(
+        life.taste("alpha", "glass lighthouse").await.is_none(),
+        "a World finding formed a taste while World was off"
+    );
+    eq!(
+        life.taste("alpha", "kites").await.unwrap().evidence.len(),
+        before.evidence.len()
+    );
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+
+    // The conversation is read, so no later night asks about it again, with World on or off.
+    let asked = life.asked(EXTRACT).len();
+    life.world(true, "2026-12-05T00:00:00Z").await;
+    life.night().await;
+    eq!(life.asked(EXTRACT).len(), asked);
+}
+
+/// Starts a life whose model waits in its first reading, runs a night, and turns World off during that wait.
+async fn off_while_reading(name: &str, rules: Vec<Rule>, live: impl AsyncFnOnce(&Life)) -> Life {
+    let (asked, was_asked) = mpsc::channel();
+    let (go, may_go) = mpsc::channel::<()>();
+    let mut first = true;
+    let magpie = Magpie::answering(move |request| {
+        let system = system(request);
+        if system.starts_with(EXTRACT) {
+            if std::mem::take(&mut first) {
+                asked.send(()).unwrap();
+                may_go.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
+            says(&extracted(&rules, &input(request)))
+        } else if system.starts_with(CHECK) {
+            says(&checked(&rules, &input(request)))
+        } else {
+            says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
+        }
+    });
+    let life = Life::on(name, &["alpha"], magpie).await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    live(&life).await;
+    let off = async {
+        let heard =
+            tokio::task::spawn_blocking(move || was_asked.recv_timeout(Duration::from_secs(60)));
+        heard.await.unwrap().unwrap();
+        life.world(false, "2026-12-10T00:00:00Z").await;
+        go.send(()).unwrap();
+    };
+    tokio::join!(life.night(), off);
+    life
+}
+
+#[tokio::test]
+async fn world_turned_off_while_a_conversation_is_read_leaves_out_what_rests_on_it() {
+    let rules = vec![
+        likes(JAZZ, "media", "quiet jazz", "own"),
+        in_world(LIGHTHOUSE, "glass lighthouse"),
+    ];
+    let life = off_while_reading("self_refiner_off_midway", rules, async |life| {
+        let said = format!("{LIGHTHOUSE}. {JAZZ}.");
+        life.turn("alpha", "2026-12-04T20:00:00Z", "How was it?", &said)
+            .await;
+    })
+    .await;
+    ok!(
+        life.taste("alpha", "glass lighthouse").await.is_none(),
+        "a World finding was kept after World was turned off"
+    );
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+    let asked = life.asked(EXTRACT).len();
+    life.night().await;
+    eq!(life.asked(EXTRACT).len(), asked);
+}
+
+#[tokio::test]
+async fn world_turned_off_while_a_goal_is_read_leaves_the_goal_for_later() {
+    let rules = vec![likes(CHARTS, "topic", "old sea charts", "own")];
+    let life = off_while_reading("self_refiner_off_goal_midway", rules, async |life| {
+        let goal = life.open_goal(CHARTS).await;
+        life.finish_goal(goal).await;
+    })
+    .await;
+    ok!(
+        life.taste("alpha", "old sea charts").await.is_none(),
+        "a goal was kept after World was turned off"
+    );
+    life.world(true, "2026-12-11T00:00:00Z").await;
+    life.night().await;
+    eq!(life.evidence("alpha", "old sea charts").await.1, 1);
 }
 
 #[tokio::test]
