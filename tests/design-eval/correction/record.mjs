@@ -1,6 +1,6 @@
 // The correction record: one JSON file that a fresh process can continue from.
 import { randomUUID } from 'node:crypto';
-import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, openSync, readFileSync, realpathSync, renameSync, rmSync, truncateSync, writeFileSync } from 'node:fs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge, MEASURES } from './judge.mjs';
 
@@ -121,6 +121,8 @@ export function replace(file, make, undo = () => {}) {
     return record;
   } catch (error) {
     try {
+      // On a full disk `undo` needs the room that the unfinished record takes.
+      if (existsSync(next)) truncateSync(next);
       undo(error);
     } finally {
       rmSync(next, { force: true });

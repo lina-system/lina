@@ -42,8 +42,8 @@ or could not run.
 | `speech` | `{id, speaker, from, to, text}`. An `inaudible` segment has no text. A segment may lack both times, but not one. |
 
 Times are milliseconds. A drag runs from a `down` event to an `up` event. The visible state needs `held` (what is being
-dragged) and `over` (what the pointer is on). The project keeps only the permitted part, and `version` identifies the
-recording as it was supplied.
+dragged) and `over` (what the pointer is on). The project keeps only the permitted part, and `version` identifies that
+part.
 
 ## Moment
 
@@ -89,8 +89,11 @@ message names, then restrict or remove again. A `resume` whose record was delete
 - States are compared exactly, so an artifact that computes fractions may need the same Node build to reproduce.
 - A frame after a withheld part can still show the result of what happened in it. Withhold those frames too.
 - Withholding only the frames of an action keeps a reading of a comment about it, which can describe them.
-- `version` is a digest of the permitted part. After a later `restrict`, somebody who knows all the rest of that part can use
-  it to confirm an exact guess of the words that were withheld.
+- `version` is a digest of the permitted part. After a later `restrict` or `remove`, somebody who knows all the rest of that
+  part can use it to confirm an exact guess of the words.
+- The names of people, the speaker, the artifact and who gave permission are not checked for quotes. A name written without
+  breaks, such as `itJumpedHere`, is not noticed as one either.
+- If the disk refuses to take a deleted case back after a failed save, that case is lost, and the message names it.
 - A copy somebody made of the recording, the output or the correction record is out of reach of `restrict` and `remove`.
 - A decision in a person's own words can still paraphrase the recording, and that echo stays after `remove`. A quote in
   another spelling or language, from another recording, or from a part already withheld is not noticed either. Nor are one

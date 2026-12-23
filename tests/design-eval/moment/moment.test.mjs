@@ -529,6 +529,41 @@ test('what a failed save undoes is undone before another command can write the f
   assert.deepEqual([held, existsSync(`${file}.next`)], [true, false]);
 });
 
+test('what a failed save undoes has the room that the unfinished file took', () => {
+  const taken = join(mkdtempSync(join(temp, 'taken-')), 'folder');
+  mkdirSync(taken);
+  let size;
+  assert.throws(() => replace(taken, () => ({ long: 'x'.repeat(9000) }), () => { ({ size } = statSync(`${taken}.next`)); }), /EISDIR|EEXIST|ENOTEMPTY/);
+  assert.equal(size, 0);
+});
+
+test('a case that a failed hand-over cannot delete is named beside the first error', () => {
+  const file = decided();
+  const real = JSON.stringify;
+  JSON.stringify = (...args) => {
+    if (args[0]?.recordings) {
+      JSON.stringify = real;
+      const made = `${file}.reed-jumped.correction.json`;
+      rmSync(made);
+      mkdirSync(made);
+      throw new Error('the disk is full');
+    }
+    return real(...args);
+  };
+  try {
+    assert.throws(() => handOver(file, nell, 'reed-jumped', shelf, request), /^Error: the disk is full; .*reed-jumped.correction.json is left: /);
+  } finally {
+    JSON.stringify = real;
+  }
+});
+
+test('an inaudible comment may carry an empty text', () => {
+  for (const text of [null, '', undefined]) {
+    const file = decided(inventRecording(shelf, { speech: [...SPEECH, { id: 'noise', speaker: 'Oren Pike', from: 6900, to: 6950, inaudible: true, text }] }));
+    assert.equal(find(file, nell, 'reed-jumped').decision.says, DECISION.says);
+  }
+});
+
 test('a case that cannot be put back is named, and the others are still put back', () => {
   const file = decided();
   note(file, nell, { ...jumped, id: 'again' });
@@ -592,6 +627,7 @@ test('a quote is refused wherever the recording holds the words, and a name from
 test('a quote in a script without spaces is refused when the sentence goes on, and a short name is not', () => {
   const file = decided(inventRecording(shelf, { speech: speechWith('jumped', { text: 'シダ、ここで鉢が急に跳ねました。' }) }));
   assert.throws(() => decide(file, nell, 'reed-jumped', { ...DECISION, says: 'ここで鉢が急に跳ねましたので直す' }), /quotes the recording/);
+  assert.throws(() => decide(file, nell, 'reed-jumped', { ...DECISION, says: 'ここで鉢が急に跳ねましたので直す'.normalize('NFD') }), /quotes the recording/);
   decide(file, nell, 'reed-jumped', { ...DECISION, says: 'シダの鉢は置いた場所に残す' });
 });
 

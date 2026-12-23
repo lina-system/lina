@@ -122,8 +122,8 @@ const textsIn = (value) => (typeof value === 'string' ? [value]
 function quotes(says, { start, frames, speech }) {
   const said = ` ${wordsOf(says).join(' ')} `;
   const holds = (words, size) => words.some((_, i) => i + size <= words.length && said.includes(` ${words.slice(i, i + size).join(' ')} `));
-  return speech.some(({ text = '' }) => { const words = wordsOf(text); return holds(words, Math.min(3, words.length)); })
-    || speech.some(({ text = '' }) => (text.normalize('NFKC').match(UNSPACED) ?? []).some((run) => says.normalize('NFKC').includes(run)))
+  return speech.some(({ text }) => { const words = wordsOf(text ?? ''); return holds(words, Math.min(3, words.length)); })
+    || speech.some(({ text }) => ((text ?? '').normalize('NFKC').match(UNSPACED) ?? []).some((run) => says.normalize('NFKC').includes(run)))
     || textsIn([start, frames]).some((text) => holds(wordsOf(text), 3));
 }
 
@@ -150,8 +150,13 @@ export function decide(file, session, id, { action: name, says }) {
  */
 export function handOver(file, session, id, dir, request) {
   let result;
-  update(file, session, enter, (project) => { result = buildCase(file, project, id, dir, request); }, () => {
-    if (result?.correction) rmSync(result.correction, { force: true });
+  update(file, session, enter, (project) => { result = buildCase(file, project, id, dir, request); }, (error) => {
+    if (!result?.correction) return;
+    try {
+      rmSync(result.correction, { force: true });
+    } catch (failure) {
+      error.message += `; ${result.correction} is left: ${failure.message}`;
+    }
   });
   return result;
 }
