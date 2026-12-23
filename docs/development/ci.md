@@ -38,12 +38,13 @@ A script picks a starting place for the issue it opens, not the topic the work b
 | A test or check that is flaky twice in a week | `flaky_checks.py` | `Upkeep (rolling)` |
 | The merge queue is over its time budget | `queue_trend.py` | `Upkeep (rolling)`, with the `Upkeep` label |
 | A nightly run is red | `nightly_issue.py` | `Upkeep (rolling)` |
+| A push to the default branch failed CI | `revert_run.py` | `Upkeep (rolling)` |
 | The ledger of checks that failed and then passed | `flaky_checks.py` | none |
 | A dependency advisory | `cargo-deny.yml` | none |
 
-The first three find `Upkeep (rolling)` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None of them knows the topic list, and none sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there. The ledger, for example, was opened without a milestone and now sits in the operations topic.
+The first four find `Upkeep (rolling)` by its exact title among the open milestones, and open the issue without a milestone when it is not there. None of them knows the topic list, and none sets a milestone again later. They find their issue again by its title, so a person can move it to a [topic](delivery.md#issues-without-a-target-version) and the comments still arrive there. The ledger, for example, was opened without a milestone and now sits in the operations topic.
 
-Renaming one of those three, or taking the `ci` label off the nightly one, makes the script open a second issue. Closing one does not stop the check: a new queue, nightly or advisory issue opens while the failure is still there, but a flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
+Renaming one of those four, or taking the `ci` label off the nightly or the push one, hides it from its script, which then opens a second issue the next time it reports the same failure. The push issue names one commit, so a failed push of another commit always opens its own. Closing one does not stop the check: a new queue, nightly or advisory issue opens while the failure is still there, but a flaky test whose issue was closed gets only new ledger comments, so close it on its `## Done when` alone.
 
 ## Required checks on `main`
 
