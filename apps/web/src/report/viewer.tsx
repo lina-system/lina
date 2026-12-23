@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { reportKey, type CoreReportSummary } from "../../../client/src/api/client";
 import { readStorage, writeStorage } from "../../../client/src/data/storage";
 import { href, plainClick } from "../router";
@@ -59,6 +59,61 @@ const savedWidth = (): number => { const n = Number(readStorage(WIDTH_KEY)); ret
 export const useEscape = (close: (() => void) | undefined) =>
   useDismiss(Boolean(close), () => close?.(), { preventDefault: true, skip: () => Boolean(document.querySelector(".popover, [data-testid=report-lightbox]")) });
 
+const BLOCKS = ".report-lead, .report-body :is(p, h2, h3, h4, li, tr, pre, summary, .report-figure, .chart, .report-diagram)";
+/** The block at the reading edge by its order in the report, how far its top is from the edge, and its height then. */
+interface Place { readonly at: number; readonly gap: number; readonly height: number }
+// Crossing 900 px draws the report anew in the other shell, in the same pass that removes this one.
+let left: { readonly key: string; readonly place: Place | null } | null = null;
+
+function useReadingPlace(report: { current: HTMLElement | null }, key: string, drawn: boolean): void {
+  const place = useRef<Place | null>(null), put = useRef(-1), size = useRef("");
+  const sizeNow = () => `${report.current!.offsetWidth}x${report.current!.offsetHeight}`;
+  const read = () => {
+    const el = report.current!;
+    let scroller = el.parentElement!;
+    while (scroller.parentElement && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
+    return { scroller, blocks: [...el.querySelectorAll(BLOCKS)], edge: el.querySelector(".report-tools")!.getBoundingClientRect().bottom };
+  };
+  const note = () => {
+    const { scroller, blocks, edge } = read();
+    const own = scroller.scrollTop === put.current;
+    put.current = -1;
+    if (own) return;
+    size.current = sizeNow();
+    const at = blocks.findIndex((block) => block.getBoundingClientRect().bottom > edge + 1), box = blocks[at]?.getBoundingClientRect();
+    place.current = box ? { at, gap: box.top - edge, height: box.height } : null;
+  };
+  const hold = () => {
+    if (!place.current) return note();
+    const { scroller, blocks, edge } = read(), { at, gap, height } = place.current, box = blocks[at]?.getBoundingClientRect();
+    if (!box) return note();
+    scroller.scrollTop += box.top - edge - (gap < 0 ? (gap * box.height) / height : gap);
+    put.current = scroller.scrollTop;
+    size.current = sizeNow();
+  };
+  useLayoutEffect(() => {
+    if (!drawn) return;
+    place.current = left?.key === key ? left.place : null;
+    put.current = -1;
+    // The shell puts back its own scroll after this effect, so the place is taken again once it has.
+    if (place.current) queueMicrotask(() => { if (report.current) hold(); });
+    const scrolled = (event: Event) => {
+      if (!(event.target as Node).contains(report.current)) return;
+      const { scroller } = read();
+      // A report that got shorter pulls the page up to its new end, which `hold` is about to correct. Any other scroll is the person's.
+      if (sizeNow() !== size.current && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) return;
+      note();
+    };
+    document.addEventListener("scroll", scrolled, true);
+    return () => {
+      document.removeEventListener("scroll", scrolled, true);
+      left = { key, place: place.current };
+      queueMicrotask(() => { left = null; });
+    };
+  }, [key, drawn]);
+  useResize(() => (drawn ? report.current : null), hold, [key, drawn]);
+}
+
 /**
  * A report, read. `head` is its own bar with the title and the close button; a frame that names the report in a bar of
  * its own (the chat's side panel, the phone sheet) turns it off.
@@ -67,7 +122,9 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const { model, store, now } = useApp(), open = useOpen(), linkClick = useLinkClick();
   const key = reportKey(id, version), report = store.get("report", key), status = store.status("report", key);
   const [size, setSize] = useState<TextSize>(savedSize), [seen, setSeen] = useState<number | null>(null);
+  const article = useRef<HTMLElement>(null);
   useEscape(onEscape ?? onClose);
+  useReadingPlace(article, key, Boolean(report));
   useEffect(() => { if (report && seen === null && version === undefined) setSeen(report.version); }, [report?.version]);
   const choose = (next: TextSize) => { setSize(next); writeStorage(SIZE_KEY, next); };
   const close = onClose ? <CloseButton onClose={onClose} testid="report-close" /> : null;
@@ -80,7 +137,7 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   const item = report.item_id ? (store.get("item", report.item_id)?.title ?? model.items.get(report.item_id)?.title ?? null) : null;
   const versions = [...report.versions].sort((a, b) => a.version - b.version);
   return (
-    <article class="report" data-size={size} data-testid="report" data-version={report.shownVersion}>
+    <article ref={article} class="report" data-size={size} data-testid="report" data-version={report.shownVersion}>
       {head ? <header class="report-bar"><h1 class="report-title">{report.title}</h1>{close}</header> : null}
       <div class="report-tools">
         <div class="report-sizes" role="radiogroup" aria-label={REPORT_WORD.textSize}>
@@ -109,9 +166,11 @@ export function ReportView({ id, version, onClose, onEscape, head = true }: { id
   );
 }
 
-export function useInspectorWidth(panes: { current: HTMLElement | null }): { width: number; fits: boolean; handle: ComponentChildren } {
-  const [width, setWidth] = useState(savedWidth), [room, setRoom] = useState(0), dragging = useRef(false);
-  useResize(() => panes.current?.parentElement, () => { const box = panes.current?.parentElement; if (box) setRoom(box.getBoundingClientRect().width); });
+export function useInspectorWidth(panes: { current: HTMLElement | null }, open: boolean): { width: number; fits: boolean; handle: ComponentChildren } {
+  const [width, setWidth] = useState(savedWidth), [measured, setMeasured] = useState({ open, room: 0 }), dragging = useRef(false);
+  useResize(() => panes.current?.parentElement, () => { const room = panes.current?.parentElement?.getBoundingClientRect().width; if (room !== undefined && (room !== measured.room || open !== measured.open)) setMeasured({ open, room }); }, [open]);
+  // Opening a panel can fold the goal list, so the room measured before it says nothing about the room beside it.
+  const room = measured.open === open ? measured.room : 0;
   const widest = () => {
     const chat = panes.current?.firstElementChild;
     if (!room || !chat) return Infinity;

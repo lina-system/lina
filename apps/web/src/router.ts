@@ -323,6 +323,10 @@ function narrow() {
   // Settings links already follow the same parent hierarchy at both widths.
   if (path.length < 3 || route.name === "setting" || path.some(entry => pageOf(entry))) return;
   const stack = [path[0]];
+  // A detail keeps the details under it and the screen they opened over.
+  let from = path.length - 1;
+  while (from > 0 && isFrame(parse(path[from]))) from -= 1;
+  stack.push(...path.slice(Math.max(from, 1), -1));
   if (route.name === "talk" && route.side) stack.push(href({ name: "talk", id: route.id }));
   if (route.name === "scenario") stack.push("#/scenarios");
   stack.push(hash);

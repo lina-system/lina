@@ -28,7 +28,7 @@ import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
 import { NodesScreen } from "./screens/nodes";
 import { SettingPage, settingParent, SettingsScreen, settingTitle } from "./screens/settings";
-import { SidePanel } from "./screens/side-panel";
+import { SidePanel, useReturnFocus } from "./screens/side-panel";
 import { AgentTalk, clearPreviews, TalkHead, TalkPanelButton } from "./screens/talk";
 import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-list";
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
@@ -261,11 +261,81 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
   }, [keys.list, keys.detail, keys.main]);
 }
 
+// The control of the new drawing that `el` was in the last one: by its test id, address or name, else by its words.
+function twinOf(el: Element): () => HTMLElement | undefined {
+  const name = ["data-testid", "href", "aria-label"].find((each) => el.hasAttribute(each)), words = el.textContent;
+  const all = () => [...document.querySelectorAll<HTMLElement>(name ? `${el.localName}[${name}=${JSON.stringify(el.getAttribute(name))}]` : el.localName)].filter((each) => name || each.textContent === words);
+  const at = all().indexOf(el as HTMLElement);
+  return () => all()[at];
+}
+
+const READ = ["article", ".agent-talk-turns"];
+/** The words selected in a report, a detail or a chat, by their place in its text. */
+function selectedWords(): (() => void) | null {
+  const selection = getSelection();
+  if (!selection || selection.isCollapsed) return null;
+  const range = selection.getRangeAt(0), at = range.commonAncestorContainer, within = at instanceof Element ? at : at.parentElement;
+  const root = READ.find((each) => within?.closest(each));
+  if (!root) return null;
+  const lead = document.createRange();
+  lead.setStart(within!.closest(root)!, 0); lead.setEnd(range.startContainer, range.startOffset);
+  const words = range.toString(), start = lead.toString().length;
+  return () => {
+    const next = document.querySelector(root);
+    if (!next || next.textContent!.slice(start, start + words.length) !== words) return;
+    const walker = document.createTreeWalker(next, NodeFilter.SHOW_TEXT), ends: [Node, number][] = [];
+    let passed = 0;
+    for (let node = walker.nextNode() as Text | null; node && ends.length < 2; node = walker.nextNode() as Text | null) {
+      if (!ends.length && start < passed + node.length) ends.push([node, start - passed]);
+      if (ends.length === 1 && start + words.length <= passed + node.length) ends.push([node, start + words.length - passed]);
+      passed += node.length;
+    }
+    if (ends.length < 2) return;
+    // The composer takes the focus as it is drawn, and a focused field holds the only selection.
+    if (document.activeElement instanceof HTMLTextAreaElement) document.activeElement.blur();
+    getSelection()!.setBaseAndExtent(...ends[0], ...ends[1]);
+  };
+}
+
+/**
+ * Each shell is its own tree, so going from one to another draws every control anew. A resize keeps the focus and the
+ * selected words; a new destination keeps the focus on the control that opened it unless its screen has taken it.
+ */
+function useKeptAcrossShells(shell: "talk" | "wide" | "phone"): void {
+  const drawn = useRef(shell), restore = useRef<(() => void) | null>(null);
+  if (drawn.current !== shell) {
+    const resized = (drawn.current === "phone") !== (shell === "phone"), held = document.activeElement;
+    drawn.current = shell;
+    const twin = held && held !== document.body ? twinOf(held) : null, words = resized ? selectedWords() : null;
+    const caret = held instanceof HTMLTextAreaElement ? ([held.selectionStart, held.selectionEnd] as const) : null;
+    restore.current = () => {
+      if (twin && (resized || document.activeElement === document.body)) {
+        const next = twin() ?? (resized ? document.querySelector<HTMLElement>("[data-testid=side-head] button, .chat-back") : null);
+        next?.focus({ preventScroll: true });
+        if (caret && next instanceof HTMLTextAreaElement) next.setSelectionRange(...caret);
+      }
+      words?.();
+    };
+  }
+  // After the effects of the new shell, whose composer takes the focus when it is free.
+  useEffect(() => { restore.current?.(); restore.current = null; }, [shell]);
+}
+
+const agentOf = (link: Element | null | undefined) => { const to = parse(link?.getAttribute("href") ?? ""); return to.name === "talk" ? to.id : to.name === "thread" ? to.agent : null; };
+/** The goal list and its strip stand in for each other: the same to-dos, the same agent, else the button that folds. */
+function inOtherList(el: Element): HTMLElement | null {
+  const same = el.matches("[data-testid=home-todos]") ? document.querySelector<HTMLElement>("[data-testid=home-todos]") : null;
+  const agent = agentOf(el.closest("a") ?? el.closest(".goal-group")?.querySelector("a"));
+  const face = agent === null ? undefined : [...document.querySelectorAll<HTMLElement>(".goal-list a")].find((link) => parse(link.getAttribute("href")!).name === "talk" && agentOf(link) === agent);
+  return same ?? face ?? document.querySelector<HTMLElement>("[data-testid=toggle-goals]");
+}
+
 function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; beside?: boolean; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
   const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043);
   const atHome = !WORK_ONLY && activeTab() === "home", squeezed = beside && narrow;
   useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
-  const List = goals.open && (!squeezed || goals.held) ? GoalList : GoalStrip;
+  const List = goals.open && (!squeezed || goals.held) ? GoalList : GoalStrip, held = document.activeElement;
+  useLayoutEffect(() => { if (held?.closest(".goal-list") && !held.isConnected && document.activeElement === document.body) inOtherList(held)?.focus(); }, [List]);
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-beside={beside || undefined} data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
       <aside class="sidebar"><Sidebar current={route} /></aside>
@@ -284,12 +354,13 @@ function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false,
 }
 
 function TalkShell({ route, drawn, stack }: { route: Route; drawn: boolean; stack: readonly string[] }) {
-  const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), inspector = useInspectorWidth(panes);
+  const { model, store } = useApp(), side = useSideNav(), agent = route.name === "talk" ? route.id : null, panes = useRef<HTMLDivElement>(null), open = agent !== null && side.stackOf(agent).length > 0, inspector = useInspectorWidth(panes, open);
+  useReturnFocus(open, "[data-testid=talk-panel]");
   const previous = useRef(route), target = route.name === "talk" ? route.message : undefined;
   const held = target && !drawn && previous.current.name === "talk" && previous.current.id !== agent ? previous.current : null;
   useLayoutEffect(() => { if (!target || drawn) previous.current = route; }, [route, target, drawn]);
   const beside = inspector.fits;
-  const open = agent !== null && side.stackOf(agent).length > 0, title = titleOf(route, model, store);
+  const title = titleOf(route, model, store);
   return (
     <WideFrame route={route} tab="talk" stack={stack} beside={open} titleNode={agent ? <TalkHead agent={agent} /> : <ToolbarName title={title} />} tools={agent ? <TalkPanelButton agent={agent} /> : null} panesRef={panes} panesClass="talk-panes" panesStyle={open && beside ? { "--inspector": `${inspector.width}px` } : undefined}>
       <section class="pane talk-pane" inert={open && !beside} aria-label={title}>
@@ -341,6 +412,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
   const panel = route.name === "todos" && route.panel?.kind === "chat" ? route.panel : null;
   const conversation = !!talkAgent || !!panel || route.name === "thread";
   useScrollKeeping({ main: mainRef }, { list: "", detail: "", main: href(talkAgent ? { name: "talk", id: talkAgent } : route) }, scroll);
+  useReturnFocus(sideOpen, "[data-testid=talk-panel]");
   const rail = useMedia("(min-width: 600px)", window.innerWidth >= 600) && !WORK_ONLY;
 
   return (
@@ -419,10 +491,12 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
+  const talking = wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads")));
+  useKeptAcrossShells(talking ? "talk" : wide ? "wide" : "phone");
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
-      {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
+      {talking ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
     </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }
