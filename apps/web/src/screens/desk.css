@@ -94,8 +94,8 @@
 .split .desk-filter-toggle.settings-save { display: inline-flex; align-items: center; min-height: 32px; padding: 0 14px; border: var(--line) solid var(--edge); border-radius: var(--r-pill); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .split .desk-filter-toggle.settings-save:not([data-active]) { background: var(--raised); color: var(--label); }
 .split .desk-filter-toggle.settings-save:not([data-active]):is(:hover, [aria-expanded=true]) { background: var(--hover); }
-.desk-filter-toggle > .icon:last-child:not(:only-child) { margin-left: 6px; transform: rotate(90deg); transition: transform var(--motion); }
-.desk-filter-toggle[aria-expanded=true] > .icon:last-child:not(:only-child) { transform: rotate(-90deg); }
+.desk-filter-toggle.settings-save > .icon { margin-left: 6px; transform: rotate(90deg); transition: transform var(--motion); }
+.desk-filter-toggle.settings-save[aria-expanded=true] > .icon { transform: rotate(-90deg); }
 .desk-upload { position: relative; display: inline-flex; align-items: center; min-height: var(--control); margin-left: auto; padding: 0 16px; border: var(--line) solid var(--edge); border-radius: var(--r-block); background: var(--raised); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-strong); }
 .desk-upload:hover { background: var(--hover); }
 .desk-upload[aria-busy=true] { color: var(--label-2); }
@@ -142,20 +142,21 @@
 .split .desk-entry > :not(.desk-name) { color: var(--label-2); }
 .split .desk-table .desk-row[aria-current] * { color: inherit; }
 .split .desk .desk-tree button.desk-row .icon { color: var(--accent); }
-.desk-row .desk-name { display: flex; align-items: center; gap: 8px; }
+.desk-row .desk-name { display: flex; align-items: center; gap: 6px; }
+.split .desk-row .desk-name { gap: 8px; }
 .desk-pin { font-size: var(--t-title); }
 .desk-pin:hover { color: var(--accent); }
 @container (width > 660px) {
   /* A folder's count starts on the second column, where a file names who changed it. */
   .split .desk .desk-table .desk-tree button.desk-row { display: grid; grid-template-columns: var(--desk-columns); gap: 0; padding: 0 var(--pin-width) 0 var(--inset); }
   .split .desk .desk-table .desk-tree button.desk-row > .desk-name { padding-left: calc(min(var(--depth), 5) * 20px); }
-  .split .desk-entry .desk-name { padding-left: calc(min(var(--depth), 5) * 20px); gap: 8px; }
+  .split .desk-entry .desk-name { padding-left: calc(min(var(--depth), 5) * 20px); }
   .split .desk-holds { display: block; grid-column: 2 / -1; padding-inline: var(--gap); color: var(--label-2); font-weight: var(--w-regular); }
 }
 .split .desk .desk-scroll + .list-section .section-head { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
-.split .desk .view-list .desk-row { min-height: 36px; }
+.split .desk .view-list .desk-row { gap: 8px; min-height: 36px; }
 .split .desk .desk-scroll + .list-section .view-list { border-top: 0; }
-.split .desk .view-list .desk-row > .icon { width: 17px; color: var(--accent); }
+.split .desk .view-list .desk-row > .icon { width: 18px; color: var(--accent); }
 
 /* An open file or tool: the Desk is one column under its own title, and the rest of the window is the file's. */
 .content:has(> .panes:not(.is-folded) > .list-pane > .desk) { grid-template: var(--toolbar) minmax(0, 1fr) / var(--list) minmax(0, 1fr); }
@@ -167,7 +168,9 @@
 .toolbar .desk-filter-toggle.tool { background: none; }
 .toolbar .tool:is(:hover, [aria-expanded=true]) { background: var(--hover); }
 .toolbar .desk-filter-toggle.tool[data-active] { background: var(--flat-select); color: var(--flat-ink); }
-.desk-files { margin: var(--control-gap) var(--inset) 0; padding: 0 8px 8px; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); }
+.desk-search:has(> .desk-search-form[hidden]) + .desk-filter { margin-top: 0; }
+:is(.desk-search:has(> .desk-search-form:not([hidden])), .desk-filter) + .desk-files { margin-top: var(--control-gap); }
+.desk-files { margin-inline: var(--inset); padding: 0 8px 8px; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); }
 .desk-files > h2 { margin-bottom: 6px; padding: 14px 8px; border-bottom: var(--line) solid var(--separator); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .desk-files .desk-row { min-height: 36px; padding: 6px 8px 6px calc(8px + min(var(--depth), 8) * 16px); gap: 6px; border-radius: var(--r-ctl); }
 .desk-files a.desk-row { padding-left: calc(28px + min(var(--depth), 8) * 16px); }
@@ -215,7 +218,7 @@
 .desk-segments { display: inline-flex; padding: 2px; border-radius: var(--r-block); background: var(--tab-track); }
 .desk-segments > button { min-width: 44px; min-height: 28px; padding: 0 12px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk-segments > button[aria-pressed=true] { background: var(--tab-current); font-weight: var(--w-strong); box-shadow: var(--shadow-raise); }
-.desk-sheet { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 800px; min-height: 320px; margin-inline: auto; align-content: start; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
+.desk-sheet { display: grid; grid-template-columns: minmax(0, 1fr); max-width: 800px; min-height: 560px; margin-inline: auto; align-content: start; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
 .desk-sheet > .desk-segments { justify-self: end; margin: 12px 16px; }
-.desk-sheet > .report-body { padding: 20px 28px 32px; border-top: var(--line) solid var(--separator); }
+.desk-file .desk-sheet > .report-body { padding: 20px 28px 32px; border-top: var(--line) solid var(--separator); }
 .desk-sheet > .code-block { max-width: none; border-width: var(--line) 0 0; border-radius: 0; border-bottom-left-radius: var(--r-item); border-bottom-right-radius: var(--r-item); }

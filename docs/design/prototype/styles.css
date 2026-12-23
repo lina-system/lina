@@ -2787,7 +2787,7 @@ aside h4 {
   padding: 0;
   color: var(--label-2);
 }
-:is(.deskRow, .deskLeaf, .deskHistory > div).isOpen {
+:is(.deskRow, .deskLeaf).isOpen {
   background: var(--flat-select);
   color: var(--flat-ink);
 }
@@ -3019,6 +3019,11 @@ main:has(> .fileDetail > .deskSide) {
 }
 .deskHistory > .isOpen {
   border-radius: var(--r-box);
+  background: var(--bg-2);
+  color: var(--label);
+}
+.deskHistory > .isOpen > strong {
+  color: var(--accent);
 }
 .deskHistory > div > b {
   min-width: 44px;

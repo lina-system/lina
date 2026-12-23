@@ -40,7 +40,8 @@
 .version-row > button:focus-visible { outline-offset: calc(-1 * var(--ring-width)); }
 .is-framed :is(.version-line, .file-actions, .version-diff) { margin: 0; }
 .is-framed .version-line { font-size: var(--t-sub); line-height: var(--lh-sub); }
-.version-line > b { color: var(--label); }
+.version-line > b { font-weight: inherit; }
+.is-framed .version-line > b { color: var(--label); font-weight: var(--w-strong); }
 .version-editing { padding: 3px 8px; border-radius: var(--r-row); background: var(--soft); color: var(--accent); font-weight: var(--w-strong); }
 .version-sides { max-width: 920px; overflow: hidden; border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--raised); box-shadow: var(--card-shadow); }
 .version-sides table { width: 100%; table-layout: fixed; border-collapse: collapse; }
@@ -58,12 +59,15 @@
 .is-framed .version-editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--inset) 24px; }
 .is-framed .version-editor > .version-conflict { flex-basis: 100%; margin: 0; }
 .is-framed .version-editor > label { flex: 0 1 520px; min-width: min(100%, 360px); }
-.is-framed .version-editor > label + .file-actions { padding-top: 24px; }
+/* Beside the field the buttons start level with it; under it they need no more than the gap. */
+@media (min-width: 1144px) { .is-framed .version-editor > label + .file-actions { padding-top: 24px; } }
 .is-framed .version-editor textarea { min-height: 260px; border-color: var(--field-line); border-radius: var(--r-box); }
+.desk-file-body > .version-history { margin-top: 8px; }
+.version-history > .desk-body-head { margin-bottom: 8px; }
 .version-history ol { margin: 0; padding: 0; list-style: none; }
 .version-history li { display: flex; align-items: center; gap: 14px; min-height: 56px; padding: 8px 12px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .version-history li + li { border-top: var(--line) solid var(--separator); }
-.version-history li[data-current] { border-radius: var(--r-box); background: var(--soft); }
+.version-history li[data-current] { border-radius: var(--r-box); background: var(--bg-2); }
 .version-history li[data-current] + li { border-top-color: transparent; }
 .version-history li > b { flex: none; min-width: 44px; padding: 4px 8px; border-radius: var(--r-row); background: var(--fill); text-align: center; }
 .version-history li[data-current] > b { background: var(--accent-fill); color: var(--on-accent); }
@@ -71,7 +75,7 @@
 .version-history li strong { display: block; overflow-wrap: anywhere; font-size: var(--t-label); line-height: var(--lh-label); }
 .version-history li > div > span { display: flex; flex-wrap: wrap; align-items: center; color: var(--label-2); white-space: pre; }
 .version-history .mark { width: 20px; height: 20px; }
-.version-history li[data-current] :is(div > span, > span) { color: var(--flat-ink); }
+.version-history li[data-current] > span { color: var(--accent); }
 .version-history li > :last-child { flex: none; font-weight: var(--w-strong); }
 .version-history li > button { min-height: 28px; padding: 0 8px; margin-right: -8px; border-radius: var(--r-ctl); color: var(--accent); font-size: var(--t-sub); }
 .version-history li > button:hover:enabled { background: var(--hover); }
