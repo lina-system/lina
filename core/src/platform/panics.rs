@@ -140,7 +140,8 @@ mod tests {
     const SAID: &str = "LINA_TEST_PANIC_SAID";
 
     /// Runs the test below again in a process of its own, which panics in a named task and records it in `home`.
-    fn panic_apart(home: &Path, said: &str) -> Panicked {
+    /// Its standard error has to hold `shown`.
+    fn panic_apart(home: &Path, said: &str, shown: &str) -> Panicked {
         let child = Command::new(env::current_exe().unwrap())
             .args([
                 "--exact",
@@ -152,6 +153,8 @@ mod tests {
             .output()
             .unwrap();
         assert_eq!(child.status.signal(), Some(Signal::ABORT.as_raw()));
+        let errors = String::from_utf8_lossy(&child.stderr);
+        assert!(errors.contains(shown), "{errors}");
         last(home).unwrap().expect("the panic was recorded")
     }
 
@@ -169,7 +172,7 @@ mod tests {
             return;
         }
         let home = env::temp_dir().join(format!("lina-core-panic-{}", std::process::id()));
-        let literal = panic_apart(&home, "");
+        let literal = panic_apart(&home, "", "no goal is left");
         assert_eq!(literal.task.as_deref(), Some("goal driver"));
         assert!(
             literal.place.starts_with("core/src/platform/panics.rs:"),
@@ -178,7 +181,11 @@ mod tests {
         assert_eq!(literal.message.as_deref(), Some("no goal is left"));
 
         // A message made at run time can hold what a person wrote.
-        let formatted = panic_apart(&home, "a private sentence");
+        let formatted = panic_apart(
+            &home,
+            "a private sentence",
+            "no goal answers a private sentence",
+        );
         assert_eq!((formatted.task, formatted.message), (literal.task, None));
 
         clear(&home).unwrap();
