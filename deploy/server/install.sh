@@ -59,7 +59,7 @@ while (($#)); do
 done
 
 # Present from the moment an upgrade stops a running server until a release starts it again, so that the run after a
-# killed one knows that it was not the person who stopped it.
+# killed one knows that it was not the person who stopped it. Holds the version of the release that was running.
 was_running=$root/backups/.was-running
 
 work='' stage='' stopped=0 setting_up=0
@@ -219,8 +219,8 @@ way_back() {
     if [[ $folder != "$worked" ]]; then
         echo "That is the last release whose set-up finished. The one after it, with what was written since: bash $restore"
     fi
-    if [[ -n $(find "$worked" -maxdepth 0 -mtime +30) ]]; then
-        echo "It is more than 30 days old and kept because it is the way back. Once the upgrade has finished, the next run of this command removes it."
+    if [[ -n $(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' -mtime +30) ]]; then
+        echo "Backups of more than 30 days ago are kept until the upgrade has finished, because they may be the way back. The next run of this command then removes them."
     fi
 }
 
@@ -279,7 +279,13 @@ if [[ -e $folder/release/lina-engine && -d $engine_state/lina-agent-runtime && !
 fi
 install -m 644 $root/lina-server.service $unit_dir/lina-server.service
 systemctl --user daemon-reload
-rm $unfinished
+if [[ $folder != $worked && -e $worked/restore.sh ]]; then
+    # The set-up of lina-server $installed never finished, so the way back stays the last release that worked.
+    echo "set-up $worked $worked" >$unfinished.new
+    mv $unfinished.new $unfinished
+else
+    rm $unfinished
+fi
 systemctl --user start lina-server
 rm -f $was_running
 echo "restored: lina-server $installed with the store of $backup"
@@ -322,7 +328,7 @@ upgrade() {
     state=$(systemctl --user is-active lina-server || true)
     if [[ $state != inactive && $state != failed ]]; then
         mkdir -p "$root/backups"
-        touch "$was_running"
+        echo "$installed" >"$was_running"
         stopped=1
         systemctl --user stop lina-server
     fi
@@ -368,8 +374,11 @@ bootstrap() {
         way_back
         ;;
     esac
-    # The programs are whole and fit the store, so a run that ends from here on can start them.
-    [[ $step == set-up || ! -e $was_running ]] || stopped=1
+    # The release that was running is whole in $root again, so a run that ends from here on can start it. After a kill
+    # between the new programs and their migrations $root holds another one, which does not fit the store yet.
+    if [[ -e $was_running && $(<"$was_running") == "$("$root/lina-core" --version | awk '{print $2}')" ]]; then
+        stopped=1
+    fi
 
     if [[ -n $from ]]; then
         shopt -s nullglob

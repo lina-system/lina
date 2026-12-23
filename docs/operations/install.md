@@ -111,7 +111,8 @@ downloads and checks the new release while the server still runs, then:
 If a run is cut short or fails after the backup, run the command again. A run that finds the programs half replaced first
 puts the old ones back from the backup, then upgrades with a backup of its own. A run that finds only the set-up
 unfinished goes on, and prints the same backup and restore command again. If a newer release goes in over one whose set-up
-never finished, the command keeps naming the backup of the last release that did finish, and names the newer one after it.
+never finished, the command keeps naming the backup of the last release that did finish, also after you went back to the
+newer one, and names the newer one after it.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. One cut short later,
 before its server ever started, is first finished with its own release, then upgraded. A backup leaves out large files
