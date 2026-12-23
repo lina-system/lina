@@ -22,6 +22,8 @@ mod support;
 mod activity;
 #[path = "node_suite/acts.rs"]
 mod acts;
+#[path = "node_suite/area_repository.rs"]
+mod area_repository;
 #[path = "node_suite/built_in_store.rs"]
 mod built_in_store;
 #[path = "node_suite/button.rs"]

@@ -786,7 +786,9 @@ async fn merged(
 
 async fn merge(store: &Store, forge: &Git, ready: &MergeReady) -> Result<(), Unsettled> {
     if green_on(&ready.checks).is_none()
-        || forge.repo_named(&ready.task_repo).as_ref() != Some(&ready.repo)
+        || forge
+            .area_named(&ready.task_repo, std::slice::from_ref(&ready.repo))
+            .is_none()
     {
         return Ok(());
     }
@@ -858,7 +860,7 @@ pub async fn drive(store: &Store, forge: &Git, failed: &mut HashMap<RunId, Strin
     failed
         .retain(|run, _| runs.iter().any(|r| r.run == *run) || ready.iter().any(|m| m.run == *run));
     for run in &runs {
-        let Some(repo) = forge.repo_named(&run.repo).filter(|r| areas.contains(r)) else {
+        let Some(repo) = forge.area_named(&run.repo, &areas) else {
             continue;
         };
         let settled = settle(store, forge, run, &repo).await;

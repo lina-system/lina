@@ -23,7 +23,7 @@ use crate::answers::Answers;
 use crate::disk;
 use crate::drive::Group;
 use crate::fetch;
-use crate::protocol::{Given, Handed, Leak};
+use crate::protocol::{Given, Handed, Leak, ServedRepository};
 use crate::seal::{self, Seal};
 use crate::secrets;
 use crate::skills;
@@ -194,9 +194,48 @@ pub struct Folder {
 pub struct Checkout {
     work: PathBuf,
     branch: String,
-    /// Core-supplied URL; work/.git/config is tool-writable and untrusted.
-    repo: String,
+    /// Core-supplied; work/.git/config is tool-writable and untrusted.
+    origin: Origin,
     excludes: Vec<u8>,
+}
+
+/// Where git reaches the task's repository: at an address the node's own git signs in to, or on the core.
+enum Origin {
+    Outside(String),
+    Core(ServedRepository),
+}
+
+impl Origin {
+    fn url(&self) -> &str {
+        match self {
+            Self::Outside(url) => url,
+            Self::Core(served) => &served.url,
+        }
+    }
+
+    /// [`command`] for the git commands that talk to the origin. The core's headers go to git in its environment, so
+    /// that they are in no argument list, file or log. They are bound to the repository's address: git sends them to no
+    /// other, wherever its configuration or an answer would lead it.
+    fn command(&self, dir: &Path) -> Command {
+        const HEADERS: [&str; 2] = ["LINA_GIT_HEADER_NODE", "LINA_GIT_HEADER_CLAIM"];
+        let mut cmd = command(dir);
+        if let Self::Core(served) = self {
+            let http = format!("http.{}", served.url);
+            cmd.args(["-c", &format!("{http}.followRedirects=false")])
+                .args(["-c", "credential.helper="])
+                .env_remove("GIT_CURL_VERBOSE")
+                .env_remove("GIT_TRACE_CURL");
+            for (name, header) in HEADERS.iter().zip(&served.headers) {
+                cmd.arg(format!("--config-env={http}.extraHeader={name}"))
+                    .env(name, header);
+            }
+        }
+        cmd
+    }
+
+    async fn git(&self, dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+        logged(self.command(dir), log, name, args).await
+    }
 }
 
 pub struct Prepared {
@@ -248,7 +287,11 @@ async fn wait_git_logged(
 }
 
 async fn git(dir: &Path, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
-    let spawned = command(dir)
+    logged(command(dir), log, name, args).await
+}
+
+async fn logged(mut cmd: Command, log: &File, name: &str, args: &[&str]) -> Result<(), SetUp> {
+    let spawned = cmd
         .arg(name)
         .args(args)
         .stdout(log.try_clone()?)
@@ -289,8 +332,9 @@ async fn ahead_of_origin(dir: &Path, rev: &str) -> Option<bool> {
     .map(|count| count != "0")
 }
 
-async fn origin_tips(dir: &Path, log: &File) -> io::Result<String> {
-    let spawned = command(dir)
+async fn origin_tips(dir: &Path, origin: &Origin, log: &File) -> io::Result<String> {
+    let spawned = origin
+        .command(dir)
         .args(["ls-remote", "origin"])
         .stdout(Stdio::piped())
         .stderr(log.try_clone()?)
@@ -520,7 +564,12 @@ impl Folder {
         ]
     }
 
-    pub async fn checkout(&self, given: &Given) -> Result<(bool, Option<Checkout>), SetUp> {
+    /// `served` is the repository when the core serves it.
+    pub async fn checkout(
+        &self,
+        given: &Given,
+        served: Option<ServedRepository>,
+    ) -> Result<(bool, Option<Checkout>), SetUp> {
         let mut continued = self.work.exists();
         let checkout = match &given.repo {
             None => {
@@ -535,7 +584,7 @@ impl Folder {
                         .branch
                         .clone()
                         .unwrap_or_else(|| format!("lina/{}", given.task)),
-                    repo: repo.clone(),
+                    origin: served.map_or_else(|| Origin::Outside(repo.clone()), Origin::Core),
                 };
                 if continued && given.branch_at.is_some() {
                     note(
@@ -665,13 +714,13 @@ impl Checkout {
 
     async fn make(&self, into: &Path, given: &Given, log: &File) -> Result<(), SetUp> {
         fs::create_dir(into)?;
-        git(
-            into,
-            log,
-            "clone",
-            &["--origin", "origin", "--", &self.repo, "."],
-        )
-        .await?;
+        let mut clone = vec!["--origin", "origin"];
+        // The files come with the checkout below, whose git holds no credential a configured filter could read.
+        if matches!(self.origin, Origin::Core(_)) {
+            clone.push("--no-checkout");
+        }
+        clone.extend(["--", self.origin.url(), "."]);
+        self.origin.git(into, log, "clone", &clone).await?;
         let pushed = format!("refs/remotes/origin/{}", self.branch);
         let has_pushed = read_git(into, &["rev-parse", "--verify", "--quiet", &pushed]).await;
         if let Some(at) = &given.branch_at
@@ -706,8 +755,10 @@ impl Checkout {
     }
 
     async fn follows(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.work, &self.repo, log).await?;
-        git(seal.dir(), log, "fetch", &["origin"]).await?;
+        let seal = sealed(&self.work, self.origin.url(), log).await?;
+        self.origin
+            .git(seal.dir(), log, "fetch", &["origin"])
+            .await?;
         let remote = format!("refs/remotes/origin/{}", self.branch);
         seal.land_fetch(&self.work)
             .map_err(|e| step("landing the fetch", e))?;
@@ -732,7 +783,7 @@ impl Checkout {
         secrets: &[Handed],
         may: impl AsyncFnOnce(&str) -> bool,
     ) -> Option<Leak> {
-        let seal = sealed(&self.work, &self.repo, log)
+        let seal = sealed(&self.work, self.origin.url(), log)
             .await
             .map_err(|e| note(log, e))
             .ok()?;
@@ -750,7 +801,7 @@ impl Checkout {
             };
             (commit, None)
         } else {
-            match check_secrets(seal.dir(), &local, secrets, log).await {
+            match check_secrets(seal.dir(), &self.origin, &local, secrets, log).await {
                 Ok((_, Some(leak))) => return Some(leak),
                 // Push only the scanned commit and skip tags, which are not scanned.
                 Ok((commit, None)) => (commit, Some("--no-follow-tags")),
@@ -767,8 +818,10 @@ impl Checkout {
             return None;
         }
         let pushed = format!("{commit}:{local}");
+        // The core takes the run's branch and nothing beside it.
+        let tags = tags.or(matches!(self.origin, Origin::Core(_)).then_some("--no-follow-tags"));
         let args: Vec<&str> = tags.into_iter().chain(["origin", &pushed]).collect();
-        if let Err(e) = git(seal.dir(), log, "push", &args).await {
+        if let Err(e) = self.origin.git(seal.dir(), log, "push", &args).await {
             note(log, e);
             return None;
         }
@@ -779,7 +832,7 @@ impl Checkout {
     }
 
     pub async fn clean_at_push(&self, log: &File) -> Result<bool, SetUp> {
-        let seal = sealed(&self.work, &self.repo, log).await?;
+        let seal = sealed(&self.work, self.origin.url(), log).await?;
         let git_dir = seal.git_dir();
         let Some(head) = seal::sha(&git_dir, "HEAD") else {
             return Ok(false);
@@ -823,6 +876,7 @@ impl Checkout {
 
 async fn check_secrets(
     dir: &Path,
+    origin: &Origin,
     local: &str,
     secrets: &[Handed],
     log: &File,
@@ -831,7 +885,7 @@ async fn check_secrets(
     let commit = read_git(dir, &["rev-parse", "--verify", "--quiet", &ref_arg])
         .await
         .ok_or_else(|| io::Error::other("git rev-parse failed"))?;
-    let tips = origin_tips(dir, log).await?;
+    let tips = origin_tips(dir, origin, log).await?;
     Ok((
         commit.clone(),
         scan_secrets(dir, &commit, &tips, secrets).await?,

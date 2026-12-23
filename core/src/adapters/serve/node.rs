@@ -8,6 +8,7 @@ pub(super) mod live;
 mod model;
 mod named;
 mod probe;
+mod repository;
 mod usage;
 mod wait;
 
@@ -523,7 +524,10 @@ async fn give(
     {
         (script.to_owned(), Vec::new(), Vec::new(), false)
     } else {
-        let handoff = Handoff::of(tx, claimed.task).await?;
+        let mut handoff = Handoff::of(tx, claimed.task).await?;
+        if let Some(area) = claimed.repo.as_deref().filter(|_| claimed.repo_from_core) {
+            handoff.on_area(area);
+        }
         let agent_id = AgentId::new(agent.clone());
         tx.query_one("SELECT set_config('lina.agent_id', $1, true)", &[&agent])
             .await?;
@@ -1227,6 +1231,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/wait", post(wait::wait))
         .route("/forge/check", post(forge_check))
         .merge(kept::routes())
+        .merge(repository::routes())
         .route("/snapshots/next", post(next_snapshot))
         .route("/snapshots/retention", post(snapshot_retention))
         .route("/runs/{run}/activity", post(append_activity))
@@ -1429,9 +1434,25 @@ async fn poll(
     State(app): AppState,
     Machine(machine): Machine,
     headers: HeaderMap,
-    Json(request): Json<RequestPoll>,
+    Json(mut request): Json<RequestPoll>,
 ) -> JsonRes<Answer> {
     let token = bearer(&headers)?;
+    // A node knows a repository the core serves by its area alone. A task may name it by its address, and placement
+    // looks for the task's own words among the builds a node keeps warm.
+    if let (Some(forge), RequestPoll::Regular(poll)) = (&app.services.forge, &mut request)
+        && let Some(live) = &mut poll.live
+    {
+        for warm in live.warm.clone() {
+            if goals::valid_area(&warm.repo) {
+                live.warm.extend(forge.addresses(&warm.repo).map(|repo| {
+                    goals::sizing::capacity::Warm {
+                        repo,
+                        ..warm.clone()
+                    }
+                }));
+            }
+        }
+    }
     if let RequestPoll::Regular(poll) = &request {
         if poll.reclaims.iter().any(|r| r.claim_generation < 0) {
             return Err(Refusal::unprocessable(
@@ -1544,7 +1565,9 @@ async fn poll(
                     } else {
                         None
                     };
-                    let claimed = goals::runtime::accept(tx, machine.0, start).await?;
+                    let claimed =
+                        goals::runtime::accept(tx, machine.0, start, app.services.forge.as_deref())
+                            .await?;
                     let run = match claimed {
                         Some(c) => {
                             give(
@@ -1717,7 +1740,13 @@ async fn poll(
                 )
                 .await?;
                 None
-            } else if let Some(c) = claimed {
+            } else if let Some(mut c) = claimed {
+                let forge = app.services.forge.as_deref();
+                if let Some(served) =
+                    goals::runtime::served(tx, forge, c.repo.as_deref(), build).await?
+                {
+                    c.serve(served);
+                }
                 let engine = c.tool.as_deref() == Some(goals::node_tools::ENGINE);
                 // Reserve the pinned private snapshot hash so the node's delivery check matches the worker kit.
                 let private_kit = if engine {

@@ -1873,7 +1873,8 @@ pub async fn drive(
         let (kind, binary, _) = tool
             .as_ref()
             .ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
-        let workspace = folder.checkout(&given).await?;
+        let served = given.repo_from_core.then(|| core.repository(held));
+        let workspace = folder.checkout(&given, served).await?;
         let runtime = observed(
             &given,
             &folder,
@@ -2494,7 +2495,7 @@ esac
         )
         .unwrap();
         let first = Folder::open(root, task).unwrap();
-        first.checkout(&given).await.unwrap();
+        first.checkout(&given, None).await.unwrap();
         let commit = first.revision().await.unwrap();
         assert_eq!(commit, git(&["rev-parse", "HEAD"]));
         given.pinned = Some(lina_core::goals::contract::runtime::Runtime {
@@ -2510,14 +2511,14 @@ esac
         update(&b, "after");
         let empty = TempDir::new("runtime652_empty");
         let resumed = Folder::open(empty.path(), task).unwrap();
-        resumed.checkout(&given).await.unwrap();
+        resumed.checkout(&given, None).await.unwrap();
         assert_eq!(resumed.revision().await.unwrap(), commit);
         assert_eq!(
             fs::read_to_string(resumed.work.join("input")).unwrap(),
             "before"
         );
         given.workspace_head = Some(git(&["rev-parse", "HEAD"]));
-        assert!(resumed.checkout(&given).await.is_err());
+        assert!(resumed.checkout(&given, None).await.is_err());
         let mut next = config();
         pin_image(&mut next, None).await.unwrap();
         assert_eq!(next.image, b);

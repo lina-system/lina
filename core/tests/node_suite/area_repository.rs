@@ -1,0 +1,513 @@
+//! A code task on a Forge area repository run by a node that has only its own credentials (lina#2084): the node reaches
+//! the repository through the core, and the core lets it read that repository and write the run's own branch, no more.
+
+use futures_util::StreamExt as _;
+use reqwest::Method;
+
+use super::lina_node::{git, tip};
+use super::*;
+
+const AREA: &str = "album";
+const SCRIPT: &str = "echo hello > hello.txt; git add hello.txt; git commit -qm 'Add hello'; printf 'result: done\\nstands: Added.\\nnext: Review.\\n' > RESULT.md";
+
+/// Git on the node's path, which notes what it was given before it runs the real one.
+const NOTING: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$0.args"
+[ -z "$LINA_GIT_HEADER_CLAIM" ] || printf '%s\n' "$LINA_GIT_HEADER_CLAIM" >> "$0.claims"
+exec /usr/bin/git "$@"
+"#;
+
+/// A core whose Forge is a folder of its own machine, with the area repository [`AREA`], one that is no area's, and one
+/// outside the Forge's folder.
+struct Area {
+    h: Harness,
+    forge: Scratch,
+}
+
+impl Area {
+    async fn new(name: &str) -> Self {
+        let forge = Scratch::new(&format!("{name}-forge"));
+        let seed = lina_node::origin(&forge.0);
+        let held = forge.0.join("held");
+        fs::create_dir_all(held.join("x")).unwrap();
+        fs::rename(&seed, held.join("album.git")).unwrap();
+        git(
+            &forge.0,
+            &["clone", "-q", "--bare", "seed", "held/unlisted.git"],
+        );
+        git(&forge.0, &["clone", "-q", "--bare", "seed", "private.git"]);
+        let home = forge.0.join("core");
+        fs::create_dir_all(&home).unwrap();
+        let url = format!("file://{}/held/{{repo}}.git", forge.0.display());
+        let vars = [("LINA_HOME", home.to_str().unwrap())];
+        let args = ["--forge", url.as_str(), "--lease", "30"];
+        let h = Harness::start(name, |db, magpie| Core::launch(db, magpie, &vars, &args)).await;
+        let area = Self { h, forge };
+        area.remember(AREA).await;
+        area
+    }
+
+    async fn remember(&self, area: &str) {
+        let sql = "INSERT INTO goals.area_repos (area) VALUES ($1)";
+        self.h
+            .shared(async |tx| Ok(tx.execute(sql, &[&area]).await?))
+            .await;
+    }
+
+    fn bare(&self) -> PathBuf {
+        self.forge.0.join("held/album.git")
+    }
+
+    async fn queue(&self, repo: &str, brief: &str) -> (TaskId, RunId) {
+        let kind = TaskKind::Code {
+            repo: repo.to_owned(),
+            base: Some("main".to_owned()),
+        };
+        let (_, task, run) = self
+            .h
+            .queue_one(
+                "album",
+                TaskOpts {
+                    kind,
+                    brief,
+                    ..Default::default()
+                },
+            )
+            .await;
+        (task, run)
+    }
+}
+
+/// Every file under `folder` that holds `needle`.
+fn holding(folder: &Path, needle: &str) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        let meta = fs::symlink_metadata(&path).unwrap();
+        if meta.is_dir() {
+            found.extend(holding(&path, needle));
+        } else if meta.is_file()
+            && fs::read(&path)
+                .unwrap()
+                .windows(needle.len())
+                .any(|at| at == needle.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[tokio::test]
+async fn a_node_with_only_its_own_credentials_clones_pushes_and_its_branch_is_merged() {
+    let area = Area::new("area_repository").await;
+    let h = &area.h;
+    let (_, token) = h.join("box").await;
+    h.install("git", NOTING);
+    let node = h.runner("box", &token, 1, &[]);
+
+    // An attempt that fails after a commit, which its node pushes; the next one goes on in the same folder.
+    let stops = "echo first > first.txt; git add first.txt; git commit -qm first; exit 3";
+    let (task, first) = area.queue(AREA, stops).await;
+    let (cause, _, _, pushed) = h.reaches(first, "rejected").await;
+    assert_eq!(cause, "exit: the run exited with code 3");
+    let next = h
+        .queue_run(task, &format!("test -f first.txt; {SCRIPT}"), None)
+        .await;
+    let (cause, exit_code, _, head) = h.reaches(next, "unverified").await;
+    assert_eq!(exit_code, Some(0), "{cause}");
+    let parent = git(&area.bare(), &["rev-parse", &format!("{}^", head.unwrap())]);
+    assert_eq!(Some(parent), pushed);
+
+    let address = format!("file://{}", area.bare().display());
+    for (name, repo) in [("named", AREA), ("addressed", address.as_str())] {
+        let before = tip(&area.bare(), "main").unwrap();
+        let script = format!("echo {name} > {name}.txt; git add {name}.txt; {SCRIPT}");
+        let (task, run) = area.queue(repo, &script).await;
+        let (cause, exit_code, _, head) = h.reaches(run, "unverified").await;
+        assert_eq!(exit_code, Some(0), "{cause}");
+        let head = head.unwrap();
+        let branch = format!("lina/{}", task.0);
+        assert_eq!(tip(&area.bare(), &branch).as_ref(), Some(&head));
+
+        let checks: Vec<(String, bool)> = h
+            .shared(async |tx| {
+                let sql = "SELECT name, passed FROM goals.pull_request_checks
+                    WHERE run_id = $1 AND head = $2 ORDER BY name";
+                let rows = tx.query(sql, &[&run.0, &head]).await?;
+                Ok(rows.iter().map(|r| (r.get(0), r.get(1))).collect())
+            })
+            .await;
+        let green = ["changes", "merges", "pushed"].map(|name| (name.to_owned(), true));
+        assert_eq!(checks, green);
+
+        h.shared(async |tx| {
+            let by = AgentId::new("alpha");
+            goals::run_verdict(tx, run, &by, goals::Verdict::Accepted, "it is there").await
+        })
+        .await;
+        eventually("the core never merged the branch", async || {
+            let merged = tip(&area.bare(), "main").unwrap();
+            (merged != before).then(|| {
+                let parents = git(&area.bare(), &["rev-list", "--parents", "-n1", &merged]);
+                assert_eq!(parents, format!("{merged} {before} {head}"));
+            })
+        })
+        .await;
+    }
+
+    // Stopped, so that no file is written or removed while they are read.
+    drop(node);
+    let folder = h.dir("box");
+    let at_core = area.forge.0.to_str().unwrap();
+    assert_eq!(holding(&folder, at_core), [] as [PathBuf; 0]);
+    assert_eq!(holding(&folder, &token), [folder.join("state.json")]);
+    let args = fs::read_to_string(h.bin.join("git.args")).unwrap();
+    assert!(
+        args.contains("clone") && args.contains("/repository"),
+        "{args}"
+    );
+    assert!(!args.contains(&token) && !args.contains(at_core), "{args}");
+    let claims = fs::read_to_string(h.bin.join("git.claims")).unwrap();
+    for claim in claims.lines() {
+        let claim = claim.strip_prefix("x-lina-claim: ").unwrap();
+        assert!(!args.contains(claim), "{args}");
+        assert_eq!(holding(&folder.join("tasks"), claim), [] as [PathBuf; 0]);
+    }
+}
+
+/// One node's hold of one run, as it asks the core for the run's repository.
+#[derive(Clone)]
+struct Hold {
+    url: String,
+    token: String,
+    claim: String,
+}
+
+impl Hold {
+    /// Git as a node runs it. [`lina_node::git`] fails the test when git fails, and here that is what is looked for.
+    fn git(&self, dir: &Path, args: &[&str]) -> (bool, String) {
+        let header = format!("http.{}.extraHeader", self.url);
+        let out = Command::new("git")
+            .arg(format!("--config-env={header}=NODE"))
+            .arg(format!("--config-env={header}=CLAIM"))
+            .args(args)
+            .current_dir(dir)
+            .env("NODE", format!("Authorization: Bearer {}", self.token))
+            .env("CLAIM", format!("x-lina-claim: {}", self.claim))
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        (out.status.success(), said)
+    }
+
+    fn ask(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        reqwest::Client::new()
+            .request(method, format!("{}{path}", self.url))
+            .bearer_auth(&self.token)
+            .header("x-lina-claim", &self.claim)
+    }
+
+    /// The status of each request a node can make for a repository: to read it, then to write it.
+    async fn statuses(&self) -> [StatusCode; 4] {
+        let refs = |service| self.ask(Method::GET, &format!("/info/refs?service={service}"));
+        let post = |service| self.ask(Method::POST, &format!("/{service}")).body("0000");
+        let mut statuses = [StatusCode::OK; 4];
+        for (status, request) in statuses.iter_mut().zip([
+            refs("git-upload-pack"),
+            post("git-upload-pack"),
+            refs("git-receive-pack"),
+            post("git-receive-pack"),
+        ]) {
+            *status = request.send().await.unwrap().status();
+        }
+        statuses
+    }
+}
+
+/// A node that took one run and does not start it by itself.
+struct Taken {
+    node: ScriptedRunner,
+    prepare: Value,
+    hold: Hold,
+}
+
+impl Taken {
+    async fn of(area: &Area, token: &str) -> Self {
+        let node = area.h.scripted(token);
+        let poll = json!({"build": lina_core::VERSION, "room": 1, "tools": ["claude"], "claims": [], "facts": facts()});
+        let prepare = Self::post(&node, &poll).await["prepare"].take();
+        let field = |name: &str| prepare[name].as_str().unwrap().to_owned();
+        let hold = Hold {
+            url: format!("{}/runs/{}/repository", node.base, field("run")),
+            token: token.to_owned(),
+            claim: field("claim"),
+        };
+        Self {
+            node,
+            prepare,
+            hold,
+        }
+    }
+
+    async fn post(node: &ScriptedRunner, body: &Value) -> Value {
+        let poll = node.client.post(format!("{}/poll", node.base));
+        let answer = poll.bearer_auth(&node.token).json(body).send();
+        let answer = answer.await.unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
+        answer.json().await.unwrap()
+    }
+
+    async fn start(&self) -> Value {
+        let p = &self.prepare;
+        let observed = json!({"engine": null, "protocol": null, "node": lina_core::VERSION,
+            "setup": p["setup"], "kit": p["kit"], "checkout": "a".repeat(40)});
+        let start = json!({"start": {"run": p["run"], "claim": p["claim"], "observed": observed}});
+        let run = Self::post(&self.node, &start).await["run"].take();
+        assert!(run.is_object(), "the run did not start");
+        run
+    }
+}
+
+fn refs(repo: &Path) -> String {
+    git(repo, &["for-each-ref"])
+}
+
+const STALE: [StatusCode; 4] = [StatusCode::CONFLICT; 4];
+
+#[tokio::test]
+async fn a_node_reads_the_repository_of_the_run_it_holds_and_moves_only_the_run_s_branch_forward() {
+    let area = Area::new("area_push").await;
+    let (_, token) = area.h.join("box").await;
+    let (task, _) = area.queue(AREA, SCRIPT).await;
+    let taken = Taken::of(&area, &token).await;
+    let hold = &taken.hold;
+    assert_eq!(taken.prepare["repo"], AREA);
+    assert_eq!(taken.prepare["repo_from_core"], true);
+    let branch = format!("lina/{}", task.0);
+
+    // Both versions of the protocol, before the run is started: that is when a node clones.
+    let dir = area.h.dir("client");
+    fs::create_dir_all(&dir).unwrap();
+    for version in ["0", "2"] {
+        let protocol = format!("protocol.version={version}");
+        let (cloned, said) = hold.git(&dir, &["-c", &protocol, "clone", "-q", &hold.url, version]);
+        assert!(cloned, "{said}");
+        let head = git(&dir.join(version), &["rev-parse", "origin/main"]);
+        assert_eq!(Some(head), tip(&area.bare(), "main"));
+    }
+    let clone = dir.join("2");
+    let commit = |name: &str, bytes: &[u8]| {
+        fs::write(clone.join(name), bytes).unwrap();
+        git(&clone, &["add", name]);
+        git(&clone, &["commit", "-qm", name]);
+        git(&clone, &["rev-parse", "HEAD"])
+    };
+    commit("one.txt", b"one\n");
+    let own = format!("HEAD:refs/heads/{branch}");
+    let before = refs(&area.bare());
+    let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+    assert!(!pushed && said.contains("409"), "not started: {said}");
+    assert_eq!(refs(&area.bare()), before);
+
+    let given = taken.start().await;
+    let brief = given["brief"].as_str().unwrap();
+    assert!(brief.contains("Repository: album\n"), "{brief}");
+    let next = format!("HEAD:refs/heads/{branch}-2");
+    let root = git(&clone, &["commit-tree", "HEAD^{tree}", "-m", "Root"]);
+    let rewritten = format!("+{root}:refs/heads/main");
+    for refused in [
+        &["HEAD:refs/heads/main"][..],
+        &[&rewritten],
+        &["HEAD:refs/heads/lina/53db65d3-e140-4bf9-94f3-98746a4e216b"],
+        &[&next],
+        &["HEAD:refs/tags/one"],
+        &[&own, "HEAD:refs/heads/second"],
+        &[":refs/heads/feature"],
+    ] {
+        let (pushed, said) = hold.git(&clone, &[&["push", "origin"], refused].concat());
+        assert!(!pushed && said.contains("403"), "{refused:?}: {said}");
+        assert_eq!(refs(&area.bare()), before, "{refused:?}");
+    }
+
+    // Over a mebibyte git sends the push in chunks, after an empty push that asks whether it may.
+    let big: Vec<u8> = (0..3_u32 << 18)
+        .flat_map(|n| n.wrapping_mul(2_654_435_761).to_le_bytes())
+        .collect();
+    let first = commit("big.bin", &big);
+    let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
+
+    let (deleted, said) = hold.git(
+        &clone,
+        &["push", "origin", &format!(":refs/heads/{branch}")],
+    );
+    assert!(!deleted && said.contains("403"), "{said}");
+    git(&clone, &["commit", "-q", "--amend", "-m", "Another"]);
+    let (forced, said) = hold.git(&clone, &["push", "origin", &format!("+{own}")]);
+    assert!(!forced && said.contains("non-fast-forward"), "{said}");
+    assert_eq!(tip(&area.bare(), &branch), Some(first.clone()));
+
+    // A fetch that names many commits it has comes compressed.
+    git(&clone, &["reset", "-q", "--hard", &first]);
+    for n in 0..64 {
+        git(
+            &clone,
+            &["commit", "-q", "--allow-empty", "-m", &n.to_string()],
+        );
+    }
+    let work = area.forge.0.join("seed");
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "Later"]);
+    git(
+        &work,
+        &["push", "-q", area.bare().to_str().unwrap(), "main"],
+    );
+    let (fetched, said) = hold.git(&clone, &["fetch", "origin"]);
+    assert!(fetched, "{said}");
+    let main = git(&clone, &["rev-parse", "origin/main"]);
+    assert_eq!(Some(main), tip(&area.bare(), "main"));
+    let last = git(&clone, &["rev-parse", "HEAD"]);
+    let (pushed, said) = hold.git(&clone, &["push", "origin", &own]);
+    assert!(pushed, "{said}");
+    assert_eq!(tip(&area.bare(), &branch), Some(last));
+}
+
+#[tokio::test]
+async fn a_claim_that_does_not_hold_the_run_reaches_nothing_and_a_push_it_began_moves_nothing() {
+    let area = Area::new("area_stale").await;
+    let h = &area.h;
+    let (_, token) = h.join("box").await;
+    let (_, other_token) = h.join("other").await;
+    let (task, run) = area.queue(AREA, SCRIPT).await;
+    let taken = Taken::of(&area, &token).await;
+    taken.start().await;
+    let hold = &taken.hold;
+    assert_eq!(hold.statuses().await[0], StatusCode::OK);
+    let (_, _) = area.queue(AREA, SCRIPT).await;
+    let other = Taken::of(&area, &other_token).await;
+    other.start().await;
+
+    let with = |token: &str, claim: &str| Hold {
+        token: token.to_owned(),
+        claim: claim.to_owned(),
+        ..hold.clone()
+    };
+    for (who, hold) in [
+        ("another node", with(&other_token, &hold.claim)),
+        ("another run's claim", with(&other_token, &other.hold.claim)),
+        (
+            "an unknown claim",
+            with(&token, &Uuid::new_v4().to_string()),
+        ),
+        ("no claim", with(&token, "")),
+    ] {
+        assert_eq!(hold.statuses().await, STALE, "{who}");
+    }
+    let unknown = with("no-such-token", &hold.claim).statuses().await;
+    assert_eq!(unknown, [StatusCode::UNAUTHORIZED; 4]);
+
+    let lease = async |sql: &str| {
+        let sql = format!("UPDATE goals.runs SET lease_until = now() {sql} WHERE run_id = $1");
+        h.shared(async |tx| Ok(tx.execute(&sql, &[&run.0]).await?))
+            .await;
+    };
+    lease("- interval '1 second'").await;
+    assert_eq!(hold.statuses().await, STALE, "an expired lease");
+    lease("+ interval '1 hour'").await;
+
+    // A push that began under the claim and whose last bytes come after the run ended.
+    let dir = h.dir("client");
+    fs::create_dir_all(&dir).unwrap();
+    git(
+        &dir,
+        &["clone", "-q", area.bare().to_str().unwrap(), "clone"],
+    );
+    let clone = dir.join("clone");
+    git(&clone, &["commit", "-q", "--allow-empty", "-m", "Late"]);
+    let head = git(&clone, &["rev-parse", "HEAD"]);
+    let pack = Command::new("sh")
+        .args(["-c", "echo HEAD | git pack-objects -q --stdout --revs"])
+        .current_dir(&clone)
+        .output()
+        .unwrap()
+        .stdout;
+    let branch = format!("lina/{}", task.0);
+    let line = format!(
+        "{} {head} refs/heads/{branch}\0 report-status\n",
+        "0".repeat(40)
+    );
+    let command = format!("{:04x}{line}0000", line.len() + 4).into_bytes();
+    let (release, released) = tokio::sync::oneshot::channel::<()>();
+    let rest = futures_util::stream::once(async move {
+        released.await.unwrap();
+        Ok(pack)
+    });
+    let body = futures_util::stream::iter([Ok::<_, std::io::Error>(command)]).chain(rest);
+    let push = hold
+        .ask(Method::POST, "/git-receive-pack")
+        .body(reqwest::Body::wrap_stream(body))
+        .send();
+    let push = tokio::spawn(push);
+    let staging = area.forge.0.join("core/forge");
+    eventually("the push never began", async || {
+        fs::read_dir(&staging)
+            .ok()?
+            .filter_map(Result::ok)
+            .any(|entry| entry.path().join("push").is_file())
+            .then_some(())
+    })
+    .await;
+    let before = refs(&area.bare());
+    assert!(h.shared(async |tx| goals::run_cancel(tx, run).await).await);
+    release.send(()).unwrap();
+    assert_eq!(push.await.unwrap().unwrap().status(), StatusCode::CONFLICT);
+    assert_eq!(refs(&area.bare()), before);
+    assert_eq!(hold.statuses().await, STALE, "an ended run");
+}
+
+#[tokio::test]
+async fn a_task_s_repository_that_is_no_area_s_or_leads_out_of_the_forge_is_not_served() {
+    let area = Area::new("area_names").await;
+    let (_, token) = area.h.join("box").await;
+    let outside = format!("file://{}/private.git", area.forge.0.display());
+    for (repo, remembered) in [
+        ("../private", true),
+        ("x%2F..%2F..%2Fprivate", true),
+        ("unlisted", false),
+        (outside.as_str(), false),
+    ] {
+        if remembered {
+            area.remember(repo).await;
+        }
+        let (_, run) = area.queue(repo, SCRIPT).await;
+        let taken = Taken::of(&area, &token).await;
+        assert_eq!(taken.prepare["repo"], repo);
+        assert_eq!(taken.prepare["repo_from_core"], false, "{repo}");
+        taken.start().await;
+        let [read, fetch, write, push] = taken.hold.statuses().await;
+        assert_eq!(
+            [read, fetch, write, push],
+            [StatusCode::NOT_FOUND; 4],
+            "{repo}"
+        );
+        area.h
+            .shared(async |tx| goals::run_cancel(tx, run).await)
+            .await;
+    }
+
+    let (_, _) = area.queue(AREA, SCRIPT).await;
+    let taken = Taken::of(&area, &token).await;
+    for path in [
+        "/%2e%2e%2funlisted/info/refs?service=git-upload-pack",
+        "/..%2f..%2fprivate/info/refs?service=git-upload-pack",
+        "/HEAD",
+        "/objects/info/packs",
+    ] {
+        let answer = taken.hold.ask(Method::GET, path).send().await.unwrap();
+        assert_eq!(answer.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}

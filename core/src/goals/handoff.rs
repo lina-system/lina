@@ -316,6 +316,13 @@ pub struct Handoff {
 }
 
 impl Handoff {
+    /// Names the repository by its area, so that the brief tells a node nothing of where the core keeps it (lina#2084).
+    pub(crate) fn on_area(&mut self, area: &str) {
+        if let TaskKind::Code { repo, .. } = &mut self.kind {
+            area.clone_into(repo);
+        }
+    }
+
     pub async fn of(tx: &Transaction<'_>, task: TaskId) -> Result<Handoff, StoreError> {
         let row = tx.query_one(TASK, &[&task.0]).await?;
         let kind = if row.get::<_, &str>(0) == "code" {

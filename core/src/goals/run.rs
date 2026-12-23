@@ -480,6 +480,8 @@ pub struct Claimed {
     pub answers: Vec<RunAnswer>,
     pub tool: Option<String>,
     pub repo: Option<String>,
+    /// `repo` is an area's name, and the node reads and pushes its repository through the core (lina#2084).
+    pub repo_from_core: bool,
     pub base: Option<String>,
     pub skills: Vec<String>,
     pub secrets: Vec<secrets::Entry>,
@@ -1283,6 +1285,7 @@ pub(super) fn delivery(row: Row, write: Option<String>, answers: Vec<RunAnswer>)
         answers,
         tool: row.get(4),
         repo: row.get(6),
+        repo_from_core: false,
         base: row.get(7),
         skills: row.get(8),
         secrets: row.get::<_, Json<Vec<secrets::Entry>>>(9).0,

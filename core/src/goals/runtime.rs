@@ -1,5 +1,6 @@
 //! A lease reserves a slot. Only a matching observation of that slot authorizes a start.
-use super::{Claimed, RunId, TaskId, answers, lock, resume, run};
+use super::{Claim, Claimed, RunId, TaskId, answers, lock, resume, run};
+use crate::forge::{Git, Served};
 use crate::permissions::write_grant;
 use crate::store::{StoreError, Transaction};
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,51 @@ pub fn setup(
             .to_string()
             .as_bytes(),
     )
+}
+
+/// The task's repository when the core serves it to the claiming node (lina#2084). A run started on another build
+/// resumes only on a node of that build, which may not know such a repository, and keeps the address it started with.
+pub(crate) async fn served(
+    tx: &Transaction<'_>,
+    forge: Option<&Git>,
+    repo: Option<&str>,
+    build: &str,
+) -> Result<Option<Served>, StoreError> {
+    let (Some(forge), Some(repo)) = (forge, repo) else {
+        return Ok(None);
+    };
+    if build != crate::VERSION {
+        return Ok(None);
+    }
+    Ok(forge.served(repo, &super::area_repos(tx).await?))
+}
+
+/// What a node may reach of a code task over git, as its run's claim holds it.
+pub(crate) struct Code {
+    pub repo: String,
+    pub branch: String,
+}
+
+/// The repository and the branch of the running run `claim` holds for `machine`, from the claim on: its node clones
+/// before it starts the run.
+pub(crate) async fn code(
+    tx: &Transaction<'_>,
+    machine: Uuid,
+    run: Uuid,
+    claim: Claim,
+) -> Result<Option<Code>, StoreError> {
+    Ok(tx
+        .query_opt(
+            "SELECT t.repo, t.task_id, r.branch_n FROM goals.runs r JOIN goals.tasks t USING (task_id)
+            WHERE r.run_id=$1 AND r.node_id=$2 AND r.claim=$3 AND r.state='running'
+              AND r.lease_until>clock_timestamp() AND t.repo IS NOT NULL",
+            &[&run, &machine, &claim.0],
+        )
+        .await?
+        .map(|row| Code {
+            repo: row.get(0),
+            branch: super::branch::name(row.get(1), row.get(2)),
+        }))
 }
 
 pub(crate) async fn protected(tx: &Transaction<'_>) -> Result<ProtectedVersions, StoreError> {
@@ -127,7 +173,7 @@ pub(crate) async fn reserve(
         release(tx, claim.run.0, claim.claim.0, machine).await?;
         return Ok(None);
     }
-    let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"claim_generation":claim.claim_generation,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
+    let mut prepare = json!({"run":claim.run.0,"claim":claim.claim.0,"claim_generation":claim.claim_generation,"task":claim.task.0,"goal":claim.goal.0,"tool":claim.tool,"branch":claim.branch,"branch_pushed":claim.branch_pushed,"branch_at":claim.branch_at,"repo":claim.repo,"repo_from_core":claim.repo_from_core,"base":claim.base,"gpu":claim.gpu,"setup":setup,"kit":kit,"pinned":first,"workspace_head":row.get::<_,Option<String>>("workspace_head")});
     if let Some(size) = row.get::<_, Option<Value>>("reservation") {
         prepare["reservation"] = size;
     }
@@ -257,6 +303,7 @@ pub(crate) async fn accept(
     tx: &Transaction<'_>,
     machine: Uuid,
     start: &Start,
+    forge: Option<&Git>,
 ) -> Result<Option<Claimed>, StoreError> {
     lock(tx).await?;
     let Some(row)=tx.query_opt("SELECT r.run_id,r.claim,r.task_id,r.brief,r.tool,t.goal_id,t.repo,t.base,t.skills,t.secrets,r.gpu,r.branch_n,
@@ -276,9 +323,10 @@ pub(crate) async fn accept(
     let branch = row
         .get::<_, Option<&str>>(6)
         .map(|_| super::branch::name(row.get(2), row.get(11)));
+    let served = served(tx, forge, row.get(6), &start.observed.node).await?;
     let current = setup(
         row.get(4),
-        row.get(6),
+        served.as_ref().map(|s| s.area.as_str()).or(row.get(6)),
         row.get(7),
         branch.as_deref(),
         start.observed.kit.as_deref(),
@@ -315,7 +363,11 @@ pub(crate) async fn accept(
         }
         None => None,
     };
-    Ok(Some(run::delivery(row, write, answers)))
+    let mut claimed = run::delivery(row, write, answers);
+    if let Some(served) = served {
+        claimed.serve(served);
+    }
+    Ok(Some(claimed))
 }
 
 /// Keep rule text in scoped memory receipts. Only the winning assignment's keys
@@ -406,6 +458,13 @@ pub(crate) async fn authorized(
         )
         .await?
         .is_some())
+}
+
+impl Claimed {
+    pub(crate) fn serve(&mut self, served: Served) {
+        self.repo = Some(served.area);
+        self.repo_from_core = true;
+    }
 }
 
 #[cfg(test)]

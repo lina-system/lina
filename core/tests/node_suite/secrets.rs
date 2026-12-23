@@ -11,6 +11,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::header::{AUTHORIZATION, CONTENT_TYPE};
 use axum::http::{HeaderMap, StatusCode, Uri};
+use lina_core::forge::Git;
 use lina_core::goals::{self, GoalId, RunId, TaskId, TaskKind};
 use lina_core::permissions::secrets::{self, Field, Secret, Secrets as _, StandIn, Vault};
 use lina_core::store::Store;
@@ -26,7 +27,7 @@ const PASSWORD: &str = "mail-pass-7f3k9q";
 const KEY: &str =
     "-----BEGIN STAND-IN KEY-----\nc3RhbmQtaW4ta2V5LWJvZHk=\n-----END STAND-IN KEY-----";
 
-async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
+async fn vault_core(name: &str, db: &Database, magpie: &Magpie, forge: Option<Git>) -> String {
     let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
     let model = lina_core::model::Magpie::new(&magpie.base_url(), "synthetic-magpie-key").unwrap();
     let home = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
@@ -48,7 +49,7 @@ async fn vault_core(name: &str, db: &Database, magpie: &Magpie) -> String {
         app: None,
         cors: None,
         engine: env!("CARGO_BIN_EXE_engine-stand-in").into(),
-        forge: None,
+        forge,
         forge_sync: None,
         goal_driver: false,
         hold: Duration::from_secs(1800),
@@ -78,6 +79,7 @@ struct SecretCtx {
     store: Store,
     scratch: Scratch,
     origin: Option<PathBuf>,
+    forge: Option<Git>,
     folder: PathBuf,
     _runner: Option<Runner>,
     core: Option<(String, String)>,
@@ -96,6 +98,7 @@ impl SecretCtx {
             store,
             scratch,
             origin,
+            forge: None,
             folder,
             _runner: None,
             core: None,
@@ -139,7 +142,7 @@ impl SecretCtx {
     }
     async fn start(&mut self) {
         let (_, token) = join_machine(&self.store, "box").await;
-        let core = vault_core(self.name, &self.db, &self.magpie).await;
+        let core = vault_core(self.name, &self.db, &self.magpie, self.forge.take()).await;
         self.core = Some((core, token));
         self.run_node(None);
     }
@@ -560,6 +563,34 @@ async fn a_value_in_what_a_run_sends_ends_it_unverified_and_nothing_of_it_leaves
     })
     .await;
     assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn a_push_through_the_core_carries_no_value_and_no_tag() {
+    let mut c = SecretCtx::new("run_secrets_area", true).await;
+    let url = format!("file://{}/{{repo}}.git", c.scratch.0.display());
+    c.forge = Some(Git::new(&url, &c.core_home()));
+    shared(&c.store, async |tx| {
+        let sql = "INSERT INTO goals.area_repos (area) VALUES ('origin')";
+        Ok(tx.execute(sql, &[]).await?)
+    })
+    .await;
+    let code = || TaskKind::Code {
+        repo: "origin".into(),
+        base: None,
+    };
+    let leaks = "echo \"$MAIL_PASSWORD\" > mail.txt; git add mail.txt; git commit -qm mail";
+    let (leaking, leaked) = c.queue(code(), leaks).await;
+    let tags = "git config push.followTags true; echo work > work.txt; git add work.txt; git commit -qm work; git tag -a -m work v1";
+    let (tagging, tagged) = c.queue(code(), tags).await;
+    c.start().await;
+    let (cause, ..) = c.reaches(leaked, "unverified").await;
+    assert_eq!(cause, "secrets: the value of \"mail\" was in mail.txt");
+    let tip = |task: TaskId| lina_node::tip(c.origin(), &format!("lina/{}", task.0));
+    assert_eq!(tip(leaking), None);
+    let (.., head) = c.reaches(tagged, "unverified").await;
+    assert!(head.is_some() && tip(tagging) == head, "{head:?}");
+    assert_eq!(lina_node::git(c.origin(), &["tag", "--list"]), "");
 }
 
 #[tokio::test]
