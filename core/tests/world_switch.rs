@@ -19,10 +19,12 @@ use chrono::{DateTime, TimeDelta, Utc};
 use lina_core::application::inner_deriver::{
     self, AppraisalConfig, DeriverError, ScanOutcome, StepOutcome,
 };
+use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::inner::{InnerSource, OWNER_PERSON_ID};
 use lina_core::memory::inner_deriver::{
     self as jobs, DeriverEventKind, NewDeriverJob, NewTimer, TimerKind,
 };
+use lina_core::memory::interpretations::{self, NewInterpretation};
 use lina_core::model::Magpie as Gateway;
 use lina_core::model::world::{WorldCallError, WorldClient, WorldRequest};
 use lina_core::outgoing::{self, Kind, NewOutgoing, OutgoingError, Purpose};
@@ -31,9 +33,10 @@ use lina_core::talk::presend::{self, Boundary, CheckOutcome, DraftReply, TurnCon
 use lina_core::talk::{self, TestServices, Turn};
 use lina_core::world::bonds::{BondEventInput, EventKind};
 use lina_core::world::context::{
-    FictionOrigin, PrivateFeeling, Provider, Snapshot, WorldEventRecall,
+    self, FictionOrigin, PrivateFeeling, Provider, Snapshot, WorldEventRecall,
 };
 use lina_core::world::events::{self, NewEvent, TrustGrade};
+use lina_core::world::friendships;
 use lina_core::world::models::{WorldModels, WorldStep};
 use lina_core::world::runner::{
     CycleOutcome, CyclePlan, DaySpec, ExchangeOutcome, ExchangeSpec, WorldRunner,
@@ -117,6 +120,34 @@ async fn switch(own: &Client, enabled: bool) {
 
 async fn count(own: &Client, sql: &str) -> i64 {
     own.query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// Resolves once `n` sessions of this store wait for an advisory lock, as the events lock is.
+async fn advisory_waiters(own: &Client, n: i64) {
+    let sql = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let waiting = async {
+        while count(own, sql).await < n {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the sessions wait for the events lock");
+}
+
+/// Resolves once `n` sessions of this store wait for a lock of any kind.
+async fn blocked(own: &Client, n: i64) {
+    let sql = "SELECT count(*) FROM pg_stat_activity
+        WHERE datname = current_database() AND cardinality(pg_blocking_pids(pid)) > 0";
+    let waiting = async {
+        while count(own, sql).await < n {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(WAIT, waiting)
+        .await
+        .expect("the sessions wait for each other");
 }
 
 fn say(words: &str) -> Value {
@@ -292,7 +323,7 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
 }
 
 /// Naming a request as work takes World state out of the turn, which starts the model over. A person who stops the turn
-/// at that moment keeps what it had read, with its source, as at any other moment.
+/// at that moment keeps what it had read, with its source, and a call whose result came only then is settled.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_what_it_read() {
     let db = support::database("world_switch_stop_reopening");
@@ -305,7 +336,7 @@ async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_w
     let (meeting, port) = Meeting::open().await;
     let steps = [
         json!({"do": "meet", "once": true}),
-        json!({"do": "call", "tool": "kind", "arguments": {"how": "investigate", "what": "topic"}}),
+        json!({"do": "call", "tool": "kind", "arguments": {"how": "investigate", "what": "topic"}, "late": true}),
         json!({"do": "read", "source": "https://shop.example.com/hours", "text": "Open daily until 18:00."}),
         json!({"do": "meet", "early": true}),
     ];
@@ -343,6 +374,9 @@ async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_w
         1,
         "the read is kept without its source"
     );
+    let call = "SELECT state FROM talk.tool_calls WHERE tool_name = 'kind'";
+    let state: String = own.query_one(call, &[]).await.unwrap().get(0);
+    assert_eq!(state, "done", "the call has its result");
 }
 
 /// World's own parts over one store, with a gateway that reports each request and answers when told to.
@@ -612,7 +646,8 @@ async fn world_off_makes_no_job_call_event_post_or_chance_and_keeps_what_is_ther
     world.person_writes().await;
     let mut client = world.owner_store.client().await.unwrap();
     let tx = client.transaction().await.unwrap();
-    let event = events::commit_event(&tx, &walk()).await.unwrap().event_id;
+    let walked = events::commit_event(&tx, &walk()).await.unwrap();
+    let event = walked.event_id;
     events::publish_post(&tx, None, event, 1, "alpha", "The harbor today.", None)
         .await
         .unwrap();
@@ -676,6 +711,11 @@ async fn world_off_makes_no_job_call_event_post_or_chance_and_keeps_what_is_ther
             .is_err()
     );
     tx.rollback().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let seen = walked.observation_ids[0];
+    let told = events::record_heard_from_observation(&tx, None, "beta", seen, "A walk.", None);
+    assert!(told.await.is_err());
+    tx.rollback().await.unwrap();
 
     let plan = CyclePlan {
         exchanges: vec![tea(now())],
@@ -697,7 +737,11 @@ async fn world_off_makes_no_job_call_event_post_or_chance_and_keeps_what_is_ther
             system: "s",
             input: "i",
         };
-        let answer = world.client().send(request).await;
+        // The gateway answers nothing here, so a request that did go out would wait for ever.
+        let client = world.client();
+        let answer = tokio::time::timeout(WAIT, client.send(request))
+            .await
+            .unwrap_or_else(|_| panic!("{} was sent while World is off", step.name()));
         assert!(
             matches!(answer.result, Err(WorldCallError::Off)),
             "{}",
@@ -720,7 +764,6 @@ async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_
     let tx = client.transaction().await.unwrap();
     let before = events::commit_event(&tx, &walk()).await.unwrap();
     tx.commit().await.unwrap();
-    switch(&world.own, false).await;
     world.person_writes().await;
 
     let today = now().date_naive().to_string();
@@ -773,36 +816,62 @@ async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_
         (RecordKind::Taste, TasteKind::Place),
         (RecordKind::Whereabouts, TasteKind::Whereabouts),
     ];
+    let from_walk = EpisodeEvidenceInput {
+        label: "misty pier".to_owned(),
+        ..lived(talked(RecordKind::Taste, TasteKind::Place), &before)
+    };
+    let world_taste = record(from_walk).await.unwrap();
+    assert_eq!(world_taste.origin_kind, OriginKind::World);
+    let world_keys = [
+        events::event_source_ref(before.event_id, before.revision),
+        format!("world:obs:{}", before.observation_ids[0]),
+        format!("obs:{}", before.observation_ids[0]),
+        format!("post:{}", Uuid::new_v4()),
+        format!("taste:{}", world_taste.taste_id),
+        format!("whereabouts:{}", world_taste.taste_id),
+    ];
+    let held = count(&world.own, HELD).await;
+    switch(&world.own, false).await;
     for (record_kind, target_kind) in kinds {
         let talked = || talked(record_kind, target_kind);
         // A World event, and a conversation that carries one in any of its fields.
-        for from_world in [
+        let mut from_world = vec![
             lived(talked(), &before),
             EpisodeEvidenceInput {
                 origin_kind: OriginKind::World,
                 ..talked()
             },
             EpisodeEvidenceInput {
-                made_from_keys: vec![events::event_source_ref(before.event_id, before.revision)],
-                ..talked()
-            },
-            EpisodeEvidenceInput {
-                source_ref: format!("world:obs:{}", before.observation_ids[0]),
-                ..talked()
-            },
-            EpisodeEvidenceInput {
                 source_kind: SourceKind::InnerNote,
                 ..talked()
             },
-        ] {
-            assert!(record(from_world.clone()).await.is_err(), "{from_world:?}");
+        ];
+        for key in &world_keys {
+            from_world.push(EpisodeEvidenceInput {
+                made_from_keys: vec![key.clone()],
+                ..talked()
+            });
+            from_world.push(EpisodeEvidenceInput {
+                source_ref: key.clone(),
+                ..talked()
+            });
+        }
+        for input in from_world {
+            assert!(record(input.clone()).await.is_err(), "{input:?}");
         }
     }
-    assert_eq!(count(&world.own, HELD).await, 0);
+    assert_eq!(count(&world.own, HELD).await, held);
 
     for (record_kind, target_kind) in kinds {
         let formed = record(talked(record_kind, target_kind)).await.unwrap();
         assert_eq!((formed.eligible, formed.support_episodes), (true, 1));
+        // A taste that rests on real conversations may be cited.
+        let citing = EpisodeEvidenceInput {
+            label: "corner bench".to_owned(),
+            made_from_keys: vec![format!("taste:{}", formed.taste_id)],
+            ..talked(record_kind, target_kind)
+        };
+        assert!(record(citing).await.unwrap().eligible);
     }
     let said = world
         .own
@@ -840,6 +909,307 @@ async fn while_world_is_off_tastes_and_whereabouts_form_from_real_conversations_
     assert!(record(lived(place(), &before)).await.is_err());
     let formed = record(lived(place(), &after)).await.unwrap();
     assert_eq!(formed.support_episodes, 2);
+    // A post is as old as its event, however new the post itself is.
+    for (event, posted) in [(&before, false), (&after, true)] {
+        let tx = client.transaction().await.unwrap();
+        let post = events::publish_post(&tx, None, event.event_id, 1, "alpha", "The harbor.", None);
+        assert_eq!(post.await.is_ok(), posted);
+        tx.rollback().await.unwrap();
+    }
+}
+
+/// Three walks on three days make a place the agent likes in its World. World is on since long ago.
+async fn like_a_place_in_world(world: &World) {
+    world
+        .own
+        .execute(
+            "SELECT world.set_enabled(true, '2000-01-01T00:00:00Z')",
+            &[],
+        )
+        .await
+        .unwrap();
+    let mut client = world.owner_store.client().await.unwrap();
+    for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
+        let tx = client.transaction().await.unwrap();
+        let event = NewEvent {
+            occurred_at_rfc3339: format!("{day}T09:00:00Z"),
+            ..walk()
+        };
+        let event = events::commit_event(&tx, &event).await.unwrap();
+        tx.commit().await.unwrap();
+        let sql = "SELECT status FROM world.record_taste_evidence('taste', 'place', 'misty pier', 'like', 1::smallint,
+            'world:event:' || $1::uuid, 'world_event', $3::text::date, 'agent_reaction', 'world:obs:' || $2::uuid, 'rev:1',
+            NULL, NULL, $1, $2, 'world', false, '{}', NULL, '{}', NULL, NULL)";
+        world
+            .store
+            .scoped(&world.alpha, async |tx| {
+                tx.query_one(sql, &[&event.event_id, &event.observation_ids[0], &day])
+                    .await?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+    }
+    let adopted =
+        "SELECT count(*) FROM world.tastes WHERE status = 'adopted' AND origin_kind = 'world'";
+    assert_eq!(count(&world.own, adopted).await, 1);
+}
+
+const LIKED: &str = "- Likes place: misty pier (from your world).";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_world_is_off_no_request_names_a_taste_from_the_agents_world() {
+    let world = World::new("world_switch_taste_prompt").await;
+    like_a_place_in_world(&world).await;
+    let services = TestServices::with_world_state(
+        world.store.clone(),
+        Engine::home("taste-prompt"),
+        Arc::new(presend::Disabled),
+        Arc::new(context::Disabled),
+    );
+    let names = async |label: &str| {
+        let words = "How was your afternoon?";
+        let turn = seed_turn(&world.own, "alpha", Some(world.conversation), words, None).await;
+        let steps = [say("Fine, thanks.")];
+        let played = play(&services, label, &turn, &steps, End::Completed).await;
+        (turn, played.everything().contains(LIKED))
+    };
+    let compact = async |turn: &Turn| {
+        let stale = "UPDATE talk.conversations SET stale = true";
+        world.own.execute(stale, &[]).await.unwrap();
+        world
+            .store
+            .scoped(&world.alpha, async |tx| {
+                talk::test_compact_place(tx, &turn.agent, turn.conversation, turn.id).await
+            })
+            .await
+            .unwrap()
+            .expect("the conversation is compacted");
+    };
+
+    let (turn, _) = names("taste-first").await;
+    compact(&turn).await;
+    assert!(names("taste-on").await.1);
+    switch(&world.own, false).await;
+    let (turn, named) = names("taste-warm").await;
+    assert!(!named, "a prompt frozen while World was on");
+    compact(&turn).await;
+    assert!(
+        !names("taste-compacted").await.1,
+        "a prompt frozen while off"
+    );
+    switch(&world.own, true).await;
+    assert!(names("taste-on-again").await.1);
+
+    // World goes off while the model works: its next request goes out without the taste.
+    let sum = json!({"do": "call", "tool": "calculate", "arguments": {"expression": "2 + 2"}});
+    let (meeting, port) = Meeting::open().await;
+    let steps = [json!({"do": "meet"}), sum, say("It is 4.")];
+    let engine = Engine::new("taste-mid", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("taste-mid-engine"));
+    let words = "What is 2 + 2?";
+    let turn = seed_turn(&world.own, "alpha", Some(world.conversation), words, None).await;
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let person = async {
+        let here = meeting.arrived().await;
+        switch(&world.own, false).await;
+        here.go().await;
+        meeting.arrived().await.go().await;
+    };
+    let whole = async {
+        tokio::join!(
+            talk::test_run_turn(&services, &runs, turn, frames, std::future::pending()),
+            person
+        )
+    };
+    tokio::time::timeout(WAIT, whole)
+        .await
+        .expect("the turn ends in time");
+    let played = engine.played();
+    let named: Vec<bool> = played.prompts().iter().map(|p| p.contains(LIKED)).collect();
+    assert_eq!(named, [true, false]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_world_is_off_no_interpretation_of_its_events_is_written() {
+    let world = World::new("world_switch_interpretation").await;
+    switch(&world.own, true).await;
+    let mut client = world.owner_store.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    let walked = events::commit_event(&tx, &walk()).await.unwrap();
+    tx.commit().await.unwrap();
+    let reading = NewInterpretation {
+        interpretation_id: None,
+        subject_key: "harbor".to_owned(),
+        observation_ids: walked.observation_ids,
+        text: "The harbor calms me.".to_owned(),
+        trust_grade: "external".to_owned(),
+        at_rfc3339: None,
+    };
+    let record = async || {
+        world
+            .store
+            .scoped(&world.alpha, async |tx| {
+                interpretations::record(tx, &reading).await
+            })
+            .await
+    };
+    const HELD: &str = "SELECT count(*) FROM memory.world_interpretations";
+    record().await.unwrap();
+    switch(&world.own, false).await;
+    assert!(record().await.is_err());
+    assert_eq!(count(&world.own, HELD).await, 1);
+    switch(&world.own, true).await;
+    record().await.unwrap();
+}
+
+/// Turns World off as the owner's `PUT` does, in its own transaction.
+async fn put_off(world: &World) -> Result<(), lina_core::store::StoreError> {
+    let mut client = world.owner_store.client().await?;
+    let tx = client.transaction().await?;
+    let generation = friendships::engine_state(&tx).await?.generation;
+    friendships::switch(&tx, generation, false).await?;
+    Ok(tx.commit().await?)
+}
+
+/// Runs `first` and `second` until both wait for the events lock, in this order, and then lets them have it.
+async fn at_the_events_lock<A, B>(
+    world: &World,
+    first: impl Future<Output = A>,
+    second: impl Future<Output = B>,
+) -> (A, B) {
+    let holder = owner(&world._db).await;
+    let lock = "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    holder.batch_execute(lock).await.unwrap();
+    let (go, start) = oneshot::channel();
+    let second = async {
+        start.await.unwrap();
+        second.await
+    };
+    let order = async {
+        advisory_waiters(&holder, 1).await;
+        go.send(()).unwrap();
+        advisory_waiters(&holder, 2).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+    };
+    let whole = async { tokio::join!(first, second, order) };
+    let (a, b, ()) = tokio::time::timeout(WAIT, whole).await.expect("both end");
+    (a, b)
+}
+
+const FORGET: &str =
+    "SELECT outcome FROM talk.forget_message($1, (SELECT message_id FROM talk.messages
+    JOIN talk.turns USING (turn_id) WHERE state = 'running'), 'owner')";
+
+/// `0380_world_switch.sql` names the order. Each of these also changes rows that turning World off changes, so one that
+/// takes them before the events lock deadlocks with it, and the owner's switch stays on.
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_world_off_and_what_shares_its_rows_take_the_events_lock_first() {
+    let mut world = World::new("world_switch_lock_order").await;
+
+    switch(&world.own, true).await;
+    assert!(world.reach_out("settings").await.unwrap());
+    let mut client = world.owner_store.client().await.unwrap();
+    let by = json!({"kind": "person"});
+    let mut notifications = async |on: bool| {
+        let tx = client.transaction().await.unwrap();
+        outgoing::write_notifications_enabled(&tx, on, &by, now()).await?;
+        tx.commit()
+            .await
+            .map_err(|e| OutgoingError::Store(e.into()))
+    };
+    notifications(false).await.unwrap();
+    let (set, off) = at_the_events_lock(&world, notifications(true), put_off(&world)).await;
+    set.expect("notifications are on");
+    off.expect("World is off while notifications are turned on");
+
+    switch(&world.own, true).await;
+    assert!(world.reach_out("dispatch").await.unwrap());
+    let sweep = world
+        .store
+        .shared(async |tx| outgoing::dispatch_due(tx, now(), "UTC", None).await);
+    let (off, sweep) = at_the_events_lock(&world, put_off(&world), sweep).await;
+    off.expect("World is off while the dispatcher runs");
+    assert!(sweep.expect("the dispatcher runs").released.is_empty());
+
+    // m-1 has no job, m-2 and m-3 have one, and m-4 is the person's order to forget.
+    world.person_writes().await;
+    switch(&world.own, true).await;
+    for _ in 0..3 {
+        world.person_writes().await;
+    }
+    let order = "UPDATE talk.turns SET state = 'running'
+        WHERE turn_id = (SELECT turn_id FROM talk.messages WHERE uid = 'm-4')";
+    world.own.execute(order, &[]).await.unwrap();
+    assert_eq!(world.scan().await.enqueued, 2);
+    let forget = world.store.scoped(&world.alpha, async |tx| {
+        Ok(tx.query_one(FORGET, &[&"m-3"]).await?.get::<_, String>(0))
+    });
+    let (off, forgot) = at_the_events_lock(&world, put_off(&world), forget).await;
+    off.expect("World is off while a message is forgotten");
+    assert_eq!(forgot.expect("the message is forgotten"), "forgotten");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_world_off_waits_for_a_batch_forget_and_for_a_world_writer_without_a_deadlock() {
+    let mut world = World::new("world_switch_batch").await;
+    world.person_writes().await;
+    switch(&world.own, true).await;
+    for _ in 0..3 {
+        world.person_writes().await;
+    }
+    let order = "UPDATE talk.turns SET state = 'running'
+        WHERE turn_id = (SELECT turn_id FROM talk.messages WHERE uid = 'm-4')";
+    world.own.execute(order, &[]).await.unwrap();
+    assert_eq!(world.scan().await.enqueued, 2);
+
+    // The first message of the batch takes the events lock, and the job of the second goes after it.
+    let (go, start) = oneshot::channel();
+    let go = std::sync::Mutex::new(Some(go));
+    let forget = world.store.scoped(&world.alpha, async |tx| {
+        tx.query_one(FORGET, &[&"m-1"]).await?;
+        go.lock().unwrap().take().unwrap().send(()).unwrap();
+        advisory_waiters(&world.own, 1).await;
+        Ok(tx.query_one(FORGET, &[&"m-2"]).await?.get::<_, String>(0))
+    });
+    let off = async {
+        start.await.unwrap();
+        put_off(&world).await
+    };
+    let both = async { tokio::join!(forget, off) };
+    let (forgot, off) = tokio::time::timeout(WAIT, both).await.expect("both end");
+    assert_eq!(forgot.expect("the batch is forgotten"), "forgotten");
+    off.expect("World is off after a batch forget");
+
+    // A World writer holds the switch and needs a message, whose forget needs the events lock. The switch must not
+    // have that lock while it waits for the writer.
+    switch(&world.own, true).await;
+    let holder = owner(&world._db).await;
+    let lock = "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+    holder.batch_execute(lock).await.unwrap();
+    let (go, start) = oneshot::channel();
+    let go = std::sync::Mutex::new(Some(go));
+    let writer = world.store.scoped(&world.alpha, async |tx| {
+        friendships::active_since(tx).await?;
+        go.lock().unwrap().take().unwrap().send(()).unwrap();
+        blocked(&world.own, 2).await;
+        holder.batch_execute("COMMIT").await.unwrap();
+        tx.query("SELECT FROM talk.messages WHERE uid = 'm-3' FOR SHARE", &[])
+            .await?;
+        Ok(())
+    });
+    let forget = world.store.scoped(&world.alpha, async |tx| {
+        Ok(tx.query_one(FORGET, &[&"m-3"]).await?.get::<_, String>(0))
+    });
+    let others = async {
+        start.await.unwrap();
+        tokio::join!(forget, put_off(&world))
+    };
+    let all = async { tokio::join!(writer, others) };
+    let (wrote, (forgot, off)) = tokio::time::timeout(WAIT, all).await.expect("all end");
+    wrote.expect("the World writer ends");
+    assert_eq!(forgot.expect("the message is forgotten"), "forgotten");
+    off.expect("World is off after its writer");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -850,7 +1220,7 @@ async fn turning_world_off_before_dispatch_withdraws_waiting_work_and_on_again_r
     assert_eq!(world.scan().await.enqueued, 1);
     world.schedule(now()).await.unwrap();
     assert!(world.reach_out("waiting").await.unwrap());
-    // Written before the pause, and not read yet when World goes off.
+    // Written while World was on, and not read yet when World goes off.
     world.person_writes().await;
 
     switch(&world.own, false).await;
@@ -954,4 +1324,58 @@ async fn a_message_that_was_ready_to_deliver_is_dropped_and_a_sent_one_keeps_its
         .map(|r| r.get(0))
         .collect();
     assert_eq!(states, ["ready dropped", "sent sent"]);
+}
+
+/// A taste that rests on one message of a batch gets evidence from another, as an agent's own reading of its
+/// conversations writes it: the switch, then the message, then the taste.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_forget_and_a_writer_that_cites_its_messages_do_not_deadlock() {
+    let mut world = World::new("world_switch_batch_cited").await;
+    switch(&world.own, true).await;
+    world.person_writes().await;
+    world.person_writes().await;
+    const CITE: &str = "SELECT r.taste_id FROM talk.messages AS m, LATERAL world.record_taste_evidence('taste', 'place',
+        'quiet harbor', 'like', 1::smallint, 'conv:' || m.uid, 'conversation', current_date, 'agent_reaction',
+        'msg:' || m.uid, m.message_id || ':' || m.xmin::text, m.message_id, NULL, NULL, NULL, 'real', false, '{}',
+        NULL, '{}', NULL, NULL) AS r WHERE m.uid = $1";
+    let cite = world.store.scoped(&world.alpha, async |tx| {
+        friendships::active_since(tx).await?;
+        tx.query_one(CITE, &[&"m-1"]).await?;
+        Ok(())
+    });
+    cite.await.unwrap();
+
+    let words = "Forget msg:m-1 and msg:m-2";
+    let order = seed_turn(&world.own, "alpha", Some(world.conversation), words, None).await;
+    let running = "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1";
+    world.own.execute(running, &[&order.id]).await.unwrap();
+    let both = ["m-1", "m-2"].map(|uid| TargetRef::Message(uid.to_owned()));
+    let (go, start) = oneshot::channel();
+    let go = std::sync::Mutex::new(Some(go));
+    let writer = world.store.scoped(&world.alpha, async |tx| {
+        friendships::active_since(tx).await?;
+        tx.query("SELECT FROM talk.messages WHERE uid = 'm-2' FOR SHARE", &[])
+            .await?;
+        go.lock().unwrap().take().unwrap().send(()).unwrap();
+        blocked(&world.own, 1).await;
+        tx.query_one(CITE, &[&"m-2"]).await?;
+        Ok(())
+    });
+    let batch = async {
+        start.await.unwrap();
+        forget::run(
+            &world.store,
+            None,
+            &world.alpha,
+            order.id,
+            &both,
+            Scope::Item,
+        )
+        .await
+    };
+    let ends = async { tokio::join!(writer, batch) };
+    let (wrote, forgot) = tokio::time::timeout(WAIT, ends).await.expect("both end");
+    wrote.expect("the evidence is written");
+    let forgot = forgot.expect("the batch is forgotten").forgotten;
+    assert_eq!(forgot, ["msg:m-1", "msg:m-2"]);
 }

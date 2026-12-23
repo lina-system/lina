@@ -119,11 +119,15 @@ def called(n, step, frame, answer, result):
     kept, words, failed = result(reply)
     results.write(json.dumps({"n": n, "tool": step["tool"], **kept}) + "\n")
     results.flush()
-    line(f"result-{n}", {"role": "toolResult", "toolCallId": call, "toolName": step["tool"],
-                         "content": text(words), "isError": failed})
+    if not step.get("late"):
+        returned(n, step, call, words, failed)
     if held:
         send({"type": "held"})
         drain()
+
+def returned(n, step, call, words, failed):
+    line(f"result-{n}", {"role": "toolResult", "toolCallId": call, "toolName": step["tool"],
+                         "content": text(words), "isError": failed})
 
 def stamp(n):
     return plan["stamp"] + attempt * 100 + n
@@ -133,6 +137,10 @@ for n, step in enumerate(plan["steps"]):
     if name in done:
         continue
     call = f"{name}_{attempt}"
+    # The result of a late call comes from the engine that starts over, for the call the first one made.
+    if step.get("late") and attempt:
+        returned(n, step, f"{name}_0", "Done.", False)
+        continue
     if step["do"] == "call":
         called(n, step, {"type": "tool_call", "id": f"c{n}", "call": call, "tool": step["tool"],
                          "arguments": step["arguments"]}, "tool_result",
