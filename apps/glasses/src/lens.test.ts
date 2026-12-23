@@ -764,8 +764,8 @@ describe("the agent the settings name", () => {
     expect(first.asked).toEqual(["ag-1"]);
   });
 
-  test("a connection that failed for one agent is not told over another agent's words", async () => {
-    let agent = "ag-1", answered = false;
+  test.each(["before", "after"])("a connection that failed for one agent %s another is selected is not told over the other's words", async (when) => {
+    let agent = "ag-1", answered = false, reply: () => void = () => {};
     const streams: ChangeHandlers[] = [];
     const source = {
       read: async (name: string, id?: string) => {
@@ -777,7 +777,7 @@ describe("the agent the settings name", () => {
         agent: id, session_id: "s",
         messages: [{ id: "m1", role: "assistant", content: `Words of ${id}.`, timestamp: 1 }, ...(id === "ag-1" ? [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] : [])],
       }),
-      answer: async () => ((answered = true), { ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." }),
+      answer: () => ((answered = true), new Promise((resolve) => (reply = () => resolve({ ok: false, status: 409, code: "connection_not_saved", detail: "The connection could not be saved." })))),
       changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close() {} }),
     } as unknown as Source;
     const { lens, drawn, touch } = glasses(source);
@@ -785,10 +785,19 @@ describe("the agent the settings name", () => {
     await settle();
     touch({ listEvent: { currentSelectItemIndex: 0 } });
     await settle();
-    expect(drawn.at(-1)).toBe("The connection could not be saved.\n\nWords of ag-1.");
+    if (when === "before") {
+      reply();
+      await settle();
+      expect(drawn.at(-1)).toBe("The connection could not be saved.\n\nWords of ag-1.");
+    }
     agent = "ag-2";
     streams[0].message(batch("c1"));
     await settle();
+    expect(drawn.at(-1)).toBe("Words of ag-2.");
+    if (when === "after") {
+      reply();
+      await settle();
+    }
     expect(drawn.at(-1)).toBe("Words of ag-2.");
   });
 
