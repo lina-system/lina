@@ -3,6 +3,7 @@ test recorded twice within a week gets one Upkeep issue."""
 
 from __future__ import annotations
 
+import re
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
@@ -349,8 +350,16 @@ def test_a_part_that_hit_its_time_limit_is_recorded_and_one_cancelled_with_its_r
     assert _record(repo, 4) == ["ledger: Linux workspace (hash:1/3) (job 23, tests [])"]
 
 
-def test_every_ci_job_that_only_reads_the_result_of_others_is_a_gate():
+def _only_reads_results(job):
+    return all("uses" not in step and re.search(r"needs\.\w+\.result", str(step.get("env"))) for step in job["steps"])
+
+
+def test_of_all_failed_ci_jobs_only_those_that_just_read_the_result_of_others_are_not_recorded():
     workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
     jobs = YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values()
-    # Such a job uses no action, not even a checkout: it has nothing of its own that could fail.
-    assert flaky_checks.GATES == {job["name"] for job in jobs if not any("uses" in step for step in job["steps"])}
+    repo = Repo()
+    repo.run(2, "tree-b", "failure", [[(200 + i, job["name"], "failure") for i, job in enumerate(jobs)]])
+    repo.run(4, "tree-b", "success", [[(400 + i, job["name"], "success") for i, job in enumerate(jobs)]])
+    record(repo, lambda job: "", "o/r", 4, NOW)
+    recorded = {entry["check"] for entry in flaky_checks.records(sum(repo.comments.values(), []))}
+    assert {job["name"] for job in jobs} - recorded == {job["name"] for job in jobs if _only_reads_results(job)}
