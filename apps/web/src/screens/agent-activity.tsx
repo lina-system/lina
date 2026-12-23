@@ -1,4 +1,5 @@
-import { useState } from "preact/hooks";
+import type { RefObject } from "preact";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Item } from "../../../client/src/api/client";
 import { itemLine, itemWords, localDay } from "../../../client/src/model";
 import { ownTodo, workState } from "../../../client/src/model/items";
@@ -25,18 +26,32 @@ const isRecord = (item: Item, agent: string) =>
 
 const MARK = { done: "done", in_progress: "active", planned: "pending", waiting: "pending", stopped: "pending" } as const;
 
-function Records({ rows, scope }: { rows: readonly Item[]; scope: "week" | "all" }) {
+function Records({ rows, scope, period }: { rows: readonly Item[]; scope: "week" | "all"; period: RefObject<HTMLElement | null> }) {
   const { model, store } = useApp(), cardFor = useCards(), open = useOpen();
   const [reading, setReading] = useState(false), [failed, setFailed] = useState(false);
   const from = scope === "week" ? weekStart(model.now) : 0, shown = rows.filter((item) => item.since >= from);
   // The finished list is read a page at a time, newest first, so a week is whole once a read row is older than it.
   const more = model.todoList.finished.more && (store.final()?.items ?? []).every((item) => item.since >= from);
-  const readMore = async () => { setReading(true); setFailed(false); const read = await store.readMoreFinal(); setReading(false); setFailed(!read); };
+  const list = useRef<HTMLOListElement>(null), button = useRef<HTMLButtonElement>(null), before = useRef<readonly string[]>([]);
+  const held = button.current !== null && button.current === document.activeElement;
+  const readMore = async () => {
+    if (reading) return;
+    before.current = shown.map((item) => item.id);
+    setReading(true); setFailed(false);
+    const read = await store.readMoreFinal();
+    setReading(false); setFailed(!read);
+  };
+  // The last page takes the button away. Its focus goes to the first record that page added, or to the chosen period.
+  useLayoutEffect(() => {
+    if (more || !held) return;
+    const added = shown.findIndex((item) => !before.current.includes(item.id));
+    (list.current?.querySelectorAll<HTMLElement>(".activity-record")[added] ?? period.current?.querySelector<HTMLElement>("[aria-pressed=true]"))?.focus();
+  }, [more]);
   return (
     <section class="activity-records" data-testid="side-records">
       <h4>{scope === "week" ? W.weekRecords : W.allRecords}</h4>
       {shown.length ? (
-        <ol>
+        <ol ref={list}>
           {shown.map((item) => {
             const card = cardFor(item), mark = MARK[workState(item.state)];
             return (
@@ -52,7 +67,7 @@ function Records({ rows, scope }: { rows: readonly Item[]; scope: "week" | "all"
           })}
         </ol>
       ) : more ? null : <p>{W.empty}</p>}
-      {more ? <button type="button" class="text-button" disabled={reading} onClick={() => void readMore()}>{reading ? W.loading : W.readMore}</button> : null}
+      {more ? <button ref={button} type="button" class="text-button" aria-busy={reading} onClick={() => void readMore()}>{reading ? W.loading : W.readMore}</button> : null}
       {failed ? <ErrorLine line={W.readFailed(W.record)} /> : null}
     </section>
   );
@@ -64,7 +79,10 @@ export function Activity({ agent }: { agent: string }) {
   const goals = model.agentGoals.find((entry) => entry.agent.id === agent)?.goals ?? [];
   const read = Boolean(store.get("items") && store.final());
   const rows = [...model.items.values()].filter((item) => isRecord(item, agent)).sort((a, b) => b.since - a.since);
-  const dated = read && (rows.length > 0 || model.todoList.finished.more);
+  // Once shown for an agent the period stays, also when the last page turns out to hold nothing of that agent.
+  const period = useRef<HTMLDivElement>(null), datedAgent = useRef<string | null>(null);
+  if (read && (rows.length > 0 || model.todoList.finished.more)) datedAgent.current = agent;
+  const dated = read && datedAgent.current === agent;
   return (
     <section class="side-activity" data-testid="side-activity">
       {name ? (
@@ -72,7 +90,7 @@ export function Activity({ agent }: { agent: string }) {
           <AgentMark id={agent} />
           <h3>{W.activityOf(name)}</h3>
           {dated ? (
-            <div class="activity-scope" role="group" aria-label={W.period}>
+            <div ref={period} class="activity-scope" role="group" aria-label={W.period}>
               {(["week", "all"] as const).map((kind) => <button key={kind} type="button" aria-pressed={scope === kind} onClick={() => setScope(kind)}>{kind === "week" ? W.dueWeek : THREAD_WORD.all}</button>)}
             </div>
           ) : null}
@@ -98,7 +116,7 @@ export function Activity({ agent }: { agent: string }) {
           })}
         </ul>
       ) : null}
-      {dated ? <Records rows={rows} scope={scope} /> : null}
+      {dated ? <Records rows={rows} scope={scope} period={period} /> : null}
       {read ? (goals.length || dated ? null : <p class="activity-state">{W.empty}</p>)
         : store.unread("items") ? <p class="activity-state" role="alert">{store.offline ? W.offline : W.readFailed()} <button type="button" class="text-button" onClick={() => void store.readFailed()}>{W.retry}</button></p>
           : <p class="activity-state">{W.loading}</p>}

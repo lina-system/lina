@@ -28,6 +28,7 @@
 .activity-records h4 { margin: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
 .activity-records > p { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); }
 .activity-records > .text-button { justify-self: start; }
+.activity-records > .text-button[aria-busy="true"] { color: var(--label-2); cursor: default; }
 .activity-records ol { margin: 0; padding: 0; list-style: none; }
 .activity-records li { position: relative; display: grid; grid-template-columns: 52px 20px minmax(0, 1fr); gap: var(--gap); padding-bottom: 20px; }
 .activity-records li:last-child { padding-bottom: 0; }

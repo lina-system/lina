@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { agentTalkPath, routePath, type RouteName } from "../../client/src/api/client";
+import { agentTalkPath, FINAL_LIMIT, ITEMS_PATH, routePath, type RouteName } from "../../client/src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
 import { APP, escapeUntilGone, expectCounts, expectTexts, expectVisible, findClippedText, gotoSynthetic, phoneViewport, serveCore, settledAnimations, visibleLines } from "./helpers";
 import { LONG_TALK_TURNS, longTalk } from "./long-talk";
@@ -494,6 +494,78 @@ test("screen text: the list, the search, the chat's head and the sidebar's agent
   }
   console.log(`screen text at ${phone ? 390 : 1280}: ${JSON.stringify(seen)}`);
   await info.attach("screen-text.json", { body: JSON.stringify(seen, null, 2), contentType: "application/json" });
+});
+
+test.describe("reading more of the activity by keyboard", () => {
+  test.use({ serviceWorkers: "block" });
+
+  /** The activity over all time, focus on its button for more. The agent has a question on record unless `asked` is false. The finished list holds `others` goals of another agent, then `mine`. Each further page waits for `answer`. */
+  async function readingMore(page: Page, { others, mine = true, asked = true }: { others: number; mine?: boolean; asked?: boolean }) {
+    const pages: number[] = [];
+    let answer = (_ok: boolean) => {};
+    const prepare = ({ scene }: SyntheticSource) => { if (!asked) scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((row) => row.agent !== "ag-1" || row.kind === "goal")); };
+    await serveCore(page, { prepare, onApi: async (route, url, source) => {
+      if (url.pathname !== ITEMS_PATH || url.searchParams.get("final") !== "true" || url.searchParams.has("agent")) return false;
+      const limit = Number(url.searchParams.get("limit")), goal = source.scene.rows.find((row) => row.id === "G4")!;
+      const items = [...Array.from({ length: others }, (_, n) => ({ ...goal, id: `other-${n}`, agent: "ag-2", since: goal.since + 1 })), ...(mine ? [goal] : [])];
+      const ok = limit === FINAL_LIMIT || await new Promise<boolean>((done) => { answer = done; pages.push(limit); });
+      await route.fulfill(ok ? { json: { items: items.slice(0, limit) } } : { status: 500, json: { detail: "" } });
+      return true;
+    } });
+    await page.goto("/app/#/talk/ag-1/activity");
+    const activity = byId(page, "side-activity"), button = (name: string) => activity.getByRole("button", { name, exact: true });
+    await button("전체").click();
+    await expect(activity.locator("[data-id=G4]")).toHaveCount(0);
+    await button("더 보기").focus();
+    const press = async () => { const before = pages.length; await page.keyboard.press("Enter"); await expect.poll(() => pages.length).toBe(before + 1); };
+    return { activity, button, pages, press, answer: (ok = true) => answer(ok) };
+  }
+
+  test("a page with more to come leaves focus on the button", async ({ page }) => {
+    const { button, press, answer } = await readingMore(page, { others: 2 * FINAL_LIMIT + 1 });
+    await press();
+    await expect(button("불러오는 중")).toBeFocused();
+    await expect.soft(button("불러오는 중")).toHaveAttribute("aria-busy", "true");
+    answer();
+    await expect(button("더 보기")).toBeFocused();
+  });
+
+  test("the last page moves focus to the first record it added", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    answer();
+    await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+    await expect(button("더 보기")).toHaveCount(0);
+  });
+
+  for (const asked of [true, false]) test(`the last page that adds nothing moves focus to the chosen period, with ${asked ? "a record" : "no record"} above it`, async ({ page }) => {
+    const { button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1, mine: false, asked });
+    await press();
+    answer();
+    await expect(button("전체")).toBeFocused();
+    await expect(button("더 보기")).toHaveCount(0);
+  });
+
+  test("a failed read leaves focus on the button", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    answer(false);
+    await expect(activity.getByText(/읽기 실패/)).toBeVisible();
+    await expect(button("더 보기")).toBeFocused();
+  });
+
+  test("a second press during a read asks for no second page", async ({ page }) => {
+    const { activity, button, pages, press, answer } = await readingMore(page, { others: 2 * FINAL_LIMIT + 1 });
+    await press();
+    await expect(button("불러오는 중")).toBeFocused();
+    await page.keyboard.press("Enter");
+    answer();
+    await expect(button("더 보기")).toBeFocused();
+    await press();
+    answer();
+    await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+    expect(pages).toEqual([2 * FINAL_LIMIT, 3 * FINAL_LIMIT]);
+  });
 });
 
 test.describe("talk tab and sidebar rows", () => {
