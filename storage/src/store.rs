@@ -29,6 +29,8 @@ pub enum StoreError {
     NotAppDsn,
     #[error("goal {0} has no reading")]
     MissingGoalReading(uuid::Uuid),
+    #[error("run {0} was claimed without the browser profile its task needs")]
+    ProfileNotHeld(uuid::Uuid),
     #[error("another core holds this store")]
     Locked,
     #[error("the connection that holds the core lock ended")]

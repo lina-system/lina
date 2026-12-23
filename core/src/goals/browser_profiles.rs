@@ -10,31 +10,25 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{Kind, RunId, TaskId, emit};
-use crate::nodes::MachineId;
+use crate::nodes::{BROWSER_HOSTS, MachineId, REMOVED};
 use crate::store::{StoreError, Transaction};
 
 /// The longest a run keeps a profile, a node's default wall time. The browser host refuses every call after it.
 const LEASE_SECS: f64 = 12.0 * 60.0 * 60.0;
 
-const FIND: &str = "SELECT p.profile_id, p.node_id, n.removed_at IS NOT NULL
-    FROM goals.browser_profiles p JOIN public.nodes n USING (node_id)
-    WHERE p.owner = public.lina_current_person() AND p.site = $1 AND p.item = $2 AND p.retired_at IS NULL";
 const RETIRE: &str =
     "UPDATE goals.browser_profiles SET retired_at = now(), run_id = NULL, claim_generation = NULL,
     expires_at = NULL WHERE profile_id = $1";
-/// The node with the fewest profiles, so one account's saved state does not decide where every other goes.
-const PLACE: &str = "SELECT n.node_id FROM public.nodes n
-    WHERE n.removed_at IS NULL AND n.token_sha256 IS NOT NULL AND (n.facts->>'browser')::boolean
-    ORDER BY n.seen_at > now() - interval '5 minutes' DESC NULLS LAST,
-        (SELECT count(*) FROM goals.browser_profiles p WHERE p.node_id = n.node_id AND p.retired_at IS NULL), n.name
-    LIMIT 1";
 const MAKE: &str = "INSERT INTO goals.browser_profiles (profile_id, node_id, name, site, item)
     VALUES ($1, $2, $3, $4, $5)";
-const HOLD: &str = "UPDATE goals.browser_profiles p
-    SET generation = p.generation + 1, run_id = $2, claim_generation = $3,
-        expires_at = now() + make_interval(secs => $4), last_used_at = now()
-    FROM goals.tasks t
-    WHERE t.task_id = $1 AND p.profile_id = (t.needs #>> '{browser,profile}')::uuid AND p.run_id IS NULL";
+/// Says whether the run now has all it needs: the profile, or none because its task names none.
+const HOLD: &str = "WITH held AS (UPDATE goals.browser_profiles p
+        SET generation = p.generation + 1, run_id = $2, claim_generation = $3,
+            expires_at = now() + make_interval(secs => $4), last_used_at = now()
+        FROM goals.tasks t
+        WHERE t.task_id = $1 AND p.profile_id = (t.needs #>> '{browser,profile}')::uuid AND p.run_id IS NULL
+        RETURNING p.profile_id)
+    SELECT t.needs->'browser' IS NULL OR EXISTS (SELECT FROM held) FROM goals.tasks t WHERE t.task_id = $1";
 const LEASE: &str = "SELECT p.profile_id, p.generation, p.name, p.site,
         floor(extract(epoch FROM p.expires_at))::bigint,
         coalesce((t.needs #>> '{browser,headed}')::boolean, false)
@@ -139,7 +133,12 @@ pub async fn find(
     site: &str,
     item: &str,
 ) -> Result<Option<Need>, StoreError> {
-    let Some(row) = tx.query_opt(FIND, &[&site, &item]).await? else {
+    let sql = format!(
+        "SELECT p.profile_id, p.node_id, EXISTS (SELECT FROM {REMOVED} n WHERE n.node_id = p.node_id)
+        FROM goals.browser_profiles p
+        WHERE p.owner = public.lina_current_person() AND p.site = $1 AND p.item = $2 AND p.retired_at IS NULL"
+    );
+    let Some(row) = tx.query_opt(&sql, &[&site, &item]).await? else {
         return Ok(None);
     };
     let profile: Uuid = row.get(0);
@@ -154,8 +153,16 @@ pub async fn find(
     }))
 }
 
+/// Where a new profile goes: the node with the fewest profiles, so one account's saved state does not decide where every
+/// other goes.
 pub async fn place(tx: &Transaction<'_>) -> Result<Option<Uuid>, StoreError> {
-    Ok(tx.query_opt(PLACE, &[]).await?.map(|row| row.get(0)))
+    let sql = format!(
+        "SELECT n.node_id FROM {BROWSER_HOSTS} n
+        ORDER BY n.seen_at > now() - interval '5 minutes' DESC NULLS LAST,
+            (SELECT count(*) FROM goals.browser_profiles p WHERE p.node_id = n.node_id AND p.retired_at IS NULL), n.name
+        LIMIT 1"
+    );
+    Ok(tx.query_opt(&sql, &[]).await?.map(|row| row.get(0)))
 }
 
 pub async fn make(
@@ -171,16 +178,22 @@ pub async fn make(
 }
 
 /// Gives the claimed run the profile its task names, under the next generation. Called in the claim's transaction, whose
-/// statement already saw the profile free.
+/// statement already saw the profile free, so a run left without one is an error that undoes the claim.
 pub(super) async fn hold(
     tx: &Transaction<'_>,
     task: TaskId,
     run: RunId,
     claim_generation: i64,
 ) -> Result<(), StoreError> {
-    tx.execute(HOLD, &[&task.0, &run.0, &claim_generation, &LEASE_SECS])
-        .await?;
-    Ok(())
+    let held = tx
+        .query_one(HOLD, &[&task.0, &run.0, &claim_generation, &LEASE_SECS])
+        .await?
+        .get(0);
+    if held {
+        Ok(())
+    } else {
+        Err(StoreError::ProfileNotHeld(run.0))
+    }
 }
 
 pub async fn lease(

@@ -319,6 +319,7 @@ fn goal_progress() -> String {
 fn filled(sql: &str) -> String {
     sql.replace("NO_NODE_PREDICATE", no_node())
         .replace("RUN_LINE", super::activity::RUN_LINE)
+        .replace("REMOVED_NODES", crate::nodes::REMOVED)
         .replace("MID_STATE", super::stall::MID_STATE)
         .replace("GOAL_PROGRESS", &goal_progress())
         .replace("NODE_CONTACTS", crate::nodes::NODE_CONTACTS)

@@ -14,7 +14,8 @@ use crate::{db_init, facts, new_task, open_goal, plan, queue, store};
 
 const HOUR: Duration = Duration::from_secs(3600);
 const SITE: &str = "https://shop.example";
-const BUSY: &str = "Waiting for another run to finish with the same browser profile.";
+const BUSY: &str = "Waiting for its browser profile to be free.";
+const GONE: &str = "The machine that kept its browser profile was removed. Plan the task again with a new profile.";
 const SCREEN: &str = "Waiting for the screen of its machine to be free.";
 
 struct Rec {
@@ -248,6 +249,33 @@ async fn one_run_at_a_time_on_a_node_has_a_window_or_does_computer_work() {
     assert!(r.claim(r.node).await.is_none());
     r.end(waits).await;
     assert!(r.claim(r.node).await.is_some());
+}
+
+#[tokio::test]
+async fn a_run_whose_profile_went_with_its_node_says_so_and_a_new_profile_takes_its_place() {
+    let r = Rec::new("browser_profile_node_gone").await;
+    let work = r.profile("work").await;
+    let run = r.run("read the orders", work).await;
+    let next = r.run("read them again", work).await;
+    r.claim(r.node).await.expect("the first run");
+    // The node goes while its run holds the profile, so nobody will ever confirm the close.
+    r.end(run).await;
+    assert_eq!(r.shown(next).await["line"], BUSY);
+    ex!(
+        &r.s,
+        "UPDATE public.nodes SET removed_at = now() WHERE node_id = $1",
+        r.node.0
+    );
+    assert_eq!(r.shown(next).await["line"], GONE);
+
+    let other = join(&r.s, "other", true).await;
+    assert!(r.claim(other).await.is_none());
+    let found = sc! { &r.s, "alpha", |tx| browser_profiles::find(tx, SITE, "work").await };
+    assert_eq!(found, None);
+    assert_eq!(r.shown(next).await["line"], GONE, "also once it is retired");
+    r.end(next).await;
+    let replaced = r.run("read them there", r.profile("work").await).await;
+    assert_eq!(r.claim(other).await.expect("the new profile").run, replaced);
 }
 
 #[tokio::test]
