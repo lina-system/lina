@@ -322,6 +322,51 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     expect(drawn.at(-1)).toContain("언제가 좋아요?");
     expect(core.answer).toBeNull();
   });
+
+  test("an old item list that arrives late is not the read that follows the lost reply", async () => {
+    const item = (answer: string | null) => makeTodo({ id: "q1", title: "언제가 좋아요?", state: answer ? "done" : "waiting", on_person: !answer, todo: { options: ["화요일", "목요일"], answer } });
+    const reply = (json: unknown, status = 200, tag?: string) => new Response(status === 304 ? null : JSON.stringify(json), { status, headers: tag ? { ETag: tag } : {} });
+    const writes: string[] = [], held: { tag: string | null; settle: (response: Response) => void }[] = [];
+    let hold = false, historyFails = false, lose: () => void = () => {};
+    const hub = (async (input: URL, init?: RequestInit) => {
+      const { pathname } = input;
+      if (init?.method === "POST") return writes.push(JSON.parse(String(init.body)).option), new Promise((_, reject) => (lose = () => reject(new Error("lost"))));
+      if (pathname.endsWith("/agents")) return reply(AGENTS);
+      if (pathname.endsWith("/settings")) return reply({});
+      if (pathname.endsWith("/goals/items/q1")) return reply(item("화요일"));
+      if (!pathname.endsWith("/goals/items")) return historyFails ? reply({}, 500) : reply({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] });
+      if (hold) return new Promise((settle) => held.push({ tag: new Headers(init?.headers).get("If-None-Match"), settle }));
+      return writes.length ? reply({ items: [] }, 200, '"2"') : reply({ items: [item(null)] });
+    }) as unknown as typeof fetch;
+    const streams: ChangeHandlers[] = [];
+    const source = Object.assign(coreSource("https://core.test", hub), { changes: (_since: string | null, handlers: ChangeHandlers) => (streams.push(handlers), { close: () => {} }) });
+    const { lens, drawn, touch } = glasses(source);
+    const press = async () => {
+      touch({ listEvent: { currentSelectItemIndex: 0 } });
+      await settle();
+    };
+    lens.start();
+    await settle();
+    await press();
+    hold = true;
+    streams[0].message(batch("c1"));
+    await settle();
+    hold = false;
+    historyFails = true;
+    lose();
+    await settle();
+    hold = true;
+    historyFails = false;
+    await press();
+    expect(held.map((request) => request.tag)).toEqual([null, '"2"']);
+    held[0].settle(reply({ items: [item(null)] }, 200, '"1"'));
+    await settle();
+    held[1].settle(reply(null, 304));
+    await settle();
+    await press();
+    expect(writes).toEqual(["화요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+  });
 });
 
 describe("the glasses client's source", () => {

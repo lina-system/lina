@@ -99,10 +99,11 @@ export class Lens {
   }
 
   private async read<K extends keyof Kept>(pending: Promise<ReadResult<NonNullable<Kept[K]>>>, key: K, newest: () => boolean, failed: string = W.offline, keepOld = false): Promise<Kept[K]> {
-    const result = await pending;
+    // "Unchanged" speaks of what was kept when the read was sent: an older read can end in between and keep its own (lina#1683).
+    const held = this.kept[key], result = await pending;
     if (result.kind === "data") return (this.kept[key] = result.data);
+    if (result.kind === "unchanged" && held) return held;
     if (keepOld) return this.kept[key];
-    if (result.kind === "unchanged" && this.kept[key]) return this.kept[key];
     if (newest()) this.set({ status: result.kind === "failed" && result.denied ? W.lensTokenRefused : failed });
     return null;
   }
