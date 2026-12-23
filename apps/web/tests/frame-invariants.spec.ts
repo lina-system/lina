@@ -37,7 +37,7 @@ test("Home groups stay flat and settings family sections are raised", async ({ p
   }
 });
 
-test("the desktop frame keeps its geometry, two shadows and quieter dividers", async ({ page }) => {
+test("the desktop frame keeps its geometry, two shadows and one divider colour", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
@@ -57,14 +57,14 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
         shadow: getComputedStyle(el.parentElement!, "::before").boxShadow,
         edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
         frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
-        divider: alpha(getComputedStyle(el).borderRightColor),
-        guide: alpha(getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor),
+        divider: getComputedStyle(el).borderRightColor,
+        guide: getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor,
       };
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
     expect(surface.frameEdge).toBeCloseTo(colorScheme === "dark" ? 0.22 : 0.10, 2);
-    expect(surface.divider).toBeCloseTo(0.08, 2);
-    expect(surface.guide).toBeCloseTo(0.08, 2);
+    const separator = colorScheme === "dark" ? "rgb(54, 62, 67)" : "rgb(213, 223, 218)";
+    expect([surface.divider, surface.guide]).toEqual([separator, separator]);
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {

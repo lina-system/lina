@@ -123,7 +123,7 @@ test("closed memos have no box and expanded memos clear the next paragraph and p
   }
 });
 
-test("Home branches start past the parent's face edge, and counts and states each end on one line", async ({ page }) => {
+test("Home branches start past the parent's face edge, and counts and states end on one line", async ({ page }) => {
   for (const width of [390, 768, 1024, 1440]) {
     // Load fresh at each width: a hash-only goto keeps the page laid out for the previous width.
     await page.setViewportSize({ width, height: 900 });
@@ -139,8 +139,8 @@ test("Home branches start past the parent's face edge, and counts and states eac
     for (const group of await pane.locator(".goal-group:has(.goal-row)").all()) {
       const face = (await group.locator(".goal-agent .mark").boundingBox())!;
       expect.soft((await group.locator(".goal-row .wrap-line").first().boundingBox())!.x).toBeGreaterThanOrEqual(face.x);
-      const ends = await group.locator(".goal-agent small, .goal-row small").evaluateAll(nodes => nodes.map(n => ({ count: !!n.closest(".goal-agent"), x: n.getBoundingClientRect().right })));
-      expect.soft(ends.filter(({ count, x }) => Math.abs(x - (count ? edge : edge + (width < 900 ? 0 : 4))) > 1)).toEqual([]);
+      const ends = await group.locator(".goal-agent small, .goal-row small").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
+      expect.soft(ends.filter(x => Math.abs(x - edge) > 1)).toEqual([]);
       expect.soft(await group.locator(".goal-row a").evaluateAll(links => links.every(link => {
         const title = link.querySelector("span")!.getBoundingClientRect(), status = link.querySelector("small")!.getBoundingClientRect();
         return status.left - title.right >= 12 && status.top < title.top + 8;
@@ -166,9 +166,7 @@ test("Search aligns all results and highlights only the open search on the rail"
     const button = (await search.boundingBox())!;
     expect.soft(button.y - desk.y - desk.height).toBeCloseTo(6, 0);
     await expect.soft(home).toHaveCSS("background-color", "rgba(0, 0, 0, 0)", { timeout: 500 });
-    const badge = (await home.locator("small").boundingBox())!;
-    const tile = (await home.boundingBox())!;
-    expect(badge.x + badge.width).toBeLessThan(tile.x + tile.width);
+    await expect(home.locator("small")).toHaveCount(0);
   }
 });
 
