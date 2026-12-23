@@ -194,17 +194,16 @@ function changeWords(change: SettingsChange, settings: Settings): string[] {
   }
   if (change.path === "worker.routing") return ruleWords(change.from, to, settings);
   if (change.path === "worker.default_runner") return [`${W.defaultRunner} ${typeof to === "string" ? runnerName(to, settings) : W.defaultValue}`];
-  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "aliases" && parts[3]) return [W.alias(parts[3])];
   const runnerMap: Record<string, (n: string) => string> = {
     on: (n) => `${n} ${onOff(to)}`,
-    access: (n) => `${n} ${W.access} ${typeof to === "string" && Object.hasOwn(W.accessWord, to) ? W.accessWord[to] : W.defaultValue}`, argv: (n) => `${n} ${W.command}`,
+    access: (n) => `${n} ${W.access} ${typeof to === "string" && Object.hasOwn(W.accessWord, to) ? W.accessWord[to] : W.defaultValue}`, type: (n) => `${n} type`,
   };
   const deviceMap: Record<string, (n: string) => string> = {
     off: (n) => `${n} ${onOff(to !== true)}`, cap: (n) => `${n} ${W.concurrency} ${num(to)}`, named_cap: (n) => `${n} ${W.concurrency} ${num(to)}`,
     no_repo: (n) => `${n} ${W.repoWork} ${onOff(to !== true)}`, fast: (n) => `${n} ${W.fastMachine} ${onOff(to === true)}`,
   };
-  if (parts[0] === "worker" && parts[1] === "runners" && parts[2] && !(parts.length === 4 && MODEL_FIELDS.includes(parts[3]))) return [runnerMap[parts[3]]?.(runnerName(parts[2], settings)) ?? `${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`];
-  if (parts[0] === "devices" && parts[1] === "nodes" && parts[2]) return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
+  if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4 && runnerMap[parts[3]]) return [runnerMap[parts[3]](runnerName(parts[2], settings))];
+  if (parts[0] === "devices" && parts[1] === "nodes" && parts[2] && parts.at(-1) !== "model_check") return [deviceMap[parts[3]]?.(parts[2]) ?? `${parts[2]} ${parts.slice(3).join(".")}`];
   const { label, to: after } = changeValue(change, settings);
   return [[label, after].filter(Boolean).join(" ")];
 }
@@ -213,13 +212,14 @@ export interface ChangedValue { readonly label: string; readonly from: string; r
 
 // Only old history lines still name these, so their words stay here.
 const QUIET = { title: "방해 금지", start: "시작", end: "종료" };
-const MODEL_FIELDS = ["model", "fallback_model"];
+const COMMANDS = ["argv", "follow_up_argv", "model_args"];
 const MODEL_USES = { subagent: "하위 에이전트", agentDefault: "담당 기본값", parent: "상위 작업 따름" };
 
 function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
   const parts = change.path.split("."), field = parts.at(-1) ?? change.path;
   const both = (label: string, word: (value: unknown) => string): ChangedValue => ({ label, from: word(change.from), to: word(change.to) });
-  const modelChanged = (what: string): ChangedValue => ({ label: `${what} ${S.changed}`, from: "", to: "" });
+  // For a value that names a model, its address or a command: only that it changed.
+  const changed = (what: string): ChangedValue => ({ label: `${what} ${S.changed}`, from: "", to: "" });
   const effort = (none: string) => (v: unknown) => (typeof v === "string" ? effortWord(v) : none);
   const flag = (onWhenAbsent: boolean, reversed = false) => (v: unknown) => ((typeof v === "boolean" ? v !== reversed : onWhenAbsent) ? W.switchOn : W.switchOff);
   const plainWord = (none: string) => (v: unknown) => (typeof v === "string" || typeof v === "number" ? String(v) : none);
@@ -229,29 +229,40 @@ function changeValue(change: SettingsChange, settings: Settings): ChangedValue {
     return { label: change.to === null ? W.remove(thing) : change.from === null ? W.added(thing) : thing, from: "", to: "" };
   }
   if (change.path === "worker.default_runner") return both(W.defaultRunner, (v) => runnerName(typeof v === "string" ? v : BUILTIN_RUNNER, settings));
-  if (change.path === "worker.models.fallback") return modelChanged(W.fallbackModel);
-  if (parts[0] === "worker" && parts[1] === "models" && parts[2] === "defaults") return modelChanged(`${W.modeDefault(field)} ${W.model}`);
-  if (parts[0] === "worker" && parts[1] === "runners" && parts.length === 4) {
-    const name = runnerName(parts[2], settings);
+  const level = (v: string | null) => (v === null ? W.defaultValue : isEffort(v) ? W.effortWord[v] : null);
+  const levels = (what: string, from: string | null, to: string | null): ChangedValue | null => { const [was, is] = [level(from), level(to)]; return was && is ? { label: `${what} ${W.effort}`, from: was, to: is } : null; };
+  // A name may hold a dot, so it is all that stands before the field.
+  if (parts[0] === "worker" && parts[1] === "models") {
+    if (parts[2] === "defaults" && parts[3]) return changed(`${W.modeDefault(parts.slice(3).join("."))} ${W.model}`);
+    if (parts[2] !== "aliases" || parts.length < 5) return changed(parts[2] === "fallback" ? W.fallbackModel : W.model);
+    const name = W.alias(parts.slice(3, -1).join(".")), [was, is] = [change.from, change.to].map((v) => canonical(typeof v === "string" ? v : undefined));
+    return (field === "thinking" && levels(name, was, is)) || changed(name);
+  }
+  if (parts[0] === "worker" && parts[1] === "runners" && parts.length >= 4) {
+    const name = runnerName(parts.slice(2, -1).join("."), settings);
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
     const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
-    if (field === "model" && was && is && was.provider === is.provider && was.id === is.id) return { label: `${name} ${W.effort}`, from: was.effort ? effortWord(was.effort) : W.defaultValue, to: is.effort ? effortWord(is.effort) : W.defaultValue };
-    if (field === "model") return modelChanged(`${name} ${W.model}`);
-    if (field === "fallback_model") return modelChanged(`${name} ${W.fallbackModel}`);
+    if (field === "model") return (was && is && was.provider === is.provider && was.id === is.id && levels(name, was.effort, is.effort)) || changed(`${name} ${W.model}`);
+    if (field === "fallback_model") return changed(`${name} ${W.fallbackModel}`);
     if (field === "access") return both(`${name} ${W.access}`, access);
+    if (COMMANDS.includes(field)) return changed(`${name} ${W.command}`);
+    // The core takes fields of a runner that the contract does not list, and any of them may hold a command.
+    if (parts.length > 4 || field !== "type") return changed(`${runnerName(parts[2], settings)} ${parts.slice(3).join(".")}`);
   }
-  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length === 4) {
-    const name = parts[2];
+  if (parts[0] === "devices" && parts[1] === "nodes" && parts.length >= 4) {
+    const name = parts.slice(2, -1).join(".");
     if (field === "off") return both(`${name} ${W.takesWork}`, flag(true, true));
     if (field === "cap" || field === "named_cap") return both(`${name} ${W.concurrency}`, plainWord(String(CAP_MIN)));
     if (field === "no_repo") return both(`${name} ${W.repoWork}`, flag(true, true));
     if (field === "fast") return both(`${name} ${W.fastMachine}`, flag(false));
+    if (field === "model_check") return changed(`${name} ${S.modelCheck}`);
   }
   if (parts[0] === "model_uses") {
     const goal = parts[1] === "goal", name = goal ? W.goal : [MODEL_USES.subagent, parts[2]].filter(Boolean).join(" "), none = goal ? MODEL_USES.agentDefault : MODEL_USES.parent;
-    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : modelChanged(`${name} ${W.model}`);
+    return field === "reasoning_effort" ? both(`${name} ${W.effort}`, effort(none)) : changed(`${name} ${W.model}`);
   }
+  if (change.path === "intake.model") return changed(S.intakeModel);
   if (change.path === "notifications.enabled") return both(W.bell, flag(true));
   if (parts[0] === "dnd") {
     const { title, start, end } = QUIET;
@@ -271,10 +282,11 @@ export function undoValues(changes: readonly SettingsChange[], settings: Setting
   return valuesOf(entriesOf(changes, settings).map(({ path, from, to }) => ({ path, from: to, to: from })), settings);
 }
 
+/** Several fields of one alias or command read as one line, because none of them shows a value. */
 const valuesOf = (changes: readonly SettingsChange[], settings: Settings) =>
   changes.flatMap((change) => change.path === "worker.routing"
     ? ruleWords(change.from, change.to, settings).map((label) => ({ label, from: "", to: "" }))
-    : [changeValue(change, settings)]);
+    : [changeValue(change, settings)]).filter(({ label, from, to }, at, all) => from || to || all.findIndex((each) => each.label === label) === at);
 
 const entryOf = (path: string) => {
   const parts = path.split("."), size = [3, 4].find((n) => isEntry(parts.slice(0, n)));
@@ -305,7 +317,7 @@ function entriesOf(changes: readonly SettingsChange[], settings: Settings): Sett
 }
 
 export function changesLine(line: SettingsAuditLine, settings: Settings): string {
-  const words = entriesOf(line.changes, settings).flatMap((c) => changeWords(c, settings));
+  const words = [...new Set(entriesOf(line.changes, settings).flatMap((c) => changeWords(c, settings)))];
   return !words.length ? W.noChange : words.length > 1 ? `${words[0]} ${W.more(words.length - 1)}` : words[0];
 }
 

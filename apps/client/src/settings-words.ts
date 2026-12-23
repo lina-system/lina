@@ -48,6 +48,8 @@ export const SETTINGS_WORD = {
   goals: (count: number) => `진행 중인 목표 ${count}개`,
   confirming: "확인 중",
   changed: "바뀜",
+  modelCheck: "모델 확인 주소",
+  intakeModel: "요청 분류 모델",
   health: "노드 상태",
   signIn: (tool: string) => `${tool} 로그인`,
   copyDetail: "세부 정보 복사",

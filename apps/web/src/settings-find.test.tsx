@@ -649,6 +649,66 @@ describe("change lines as the core records them, one per field and without an em
     const mine = diffFields(start, mergePatch(start, { devices: { nodes: { "새노드": { off: true } } } }));
     expect(changedValues(mine, start)).toEqual([{ label: `새노드 ${W.takesWork}`, from: W.switchOn, to: W.switchOff }]);
   });
+
+  describe("a changed model or command says that it changed, without a value", () => {
+    const alias = { provider: "openai", id: "zz-old", thinking: "low" }, codex = (fields: object) => ({ worker: { runners: { codex: fields } } }), aliases = (fields: object) => ({ worker: { models: { aliases: fields } } });
+    const before = mergePatch(start, {
+      worker: { models: { aliases: { quick: alias, "quick.2": alias } }, runners: { codex: { follow_up_argv: ["codex", "zz-old"], model_args: ["--model", "zz-old"] }, "night.2": { type: "command", argv: ["zz-old"], model: "openai/zz-old" } } },
+      devices: { nodes: { "모래톱": { model_check: "http://zz-old.invalid/v1/models" } } }, intake: { model: "openai/zz-old" },
+    });
+    const line = (changes: SettingsChange[], settings: Settings) => changesLine({ rev: "r9", base: "r8", at: 0, by: { kind: "cli", principal: "", device: "" }, changes }, settings);
+
+    test.each([
+      ["an alias's model", aliases({ quick: { id: "zz-new" } }), "quick 별칭 바뀜"],
+      ["an alias's service and model", aliases({ quick: { provider: "zz-new", id: "zz-new" } }), "quick 별칭 바뀜"],
+      ["an alias with a dot in its name", aliases({ "quick.2": { id: "zz-new" } }), "quick.2 별칭 바뀜"],
+      ["a command", codex({ argv: ["codex", "--model", "zz-new"] }), "Codex 명령 바뀜"],
+      ["a follow-up command", codex({ follow_up_argv: ["codex", "zz-new"] }), "Codex 명령 바뀜"],
+      ["a command's model arguments", codex({ model_args: ["--model", "zz-new"] }), "Codex 명령 바뀜"],
+      ["every part of a command", codex({ argv: ["codex", "zz-new"], follow_up_argv: null, model_args: ["zz-new"] }), "Codex 명령 바뀜"],
+      ["a field of a tool the contract does not list", codex({ engine: { name: "zz-new" } }), "Codex engine.name 바뀜"],
+      ["the model of a tool with a dot in its name", { worker: { runners: { "night.2": { model: "openai/zz-new:high" } } } }, "night.2 모델 바뀜"],
+      ["the command of a tool with a dot in its name", { worker: { runners: { "night.2": { argv: ["zz-new"] } } } }, "night.2 명령 바뀜"],
+      ["a device's model address", { devices: { nodes: { "모래톱": { model_check: "http://zz-new.invalid/v1/models" } } } }, "모래톱 모델 확인 주소 바뀜"],
+      ["the model that sorts requests", { intake: { model: "openai/zz-new" } }, "요청 분류 모델 바뀜"],
+    ])("%s", (_, patch, words) => {
+      const after = mergePatch(before, patch), changes = recorded(before, after);
+      expect(line(changes, after)).toBe(words);
+      for (const values of [changedValues(changes, after), undoValues(changes, after)]) expect(values).toEqual([{ label: words, from: "", to: "" }]);
+    });
+
+    test("an alias's thinking level alone still says the level", () => {
+      const after = mergePatch(before, aliases({ quick: { thinking: "high" } })), changes = recorded(before, after), label = `quick 별칭 ${W.effort}`;
+      expect(line(changes, after)).toBe(`${label} 높음`);
+      expect([changedValues(changes, after), undoValues(changes, after)]).toEqual([[{ label, from: "낮음", to: "높음" }], [{ label, from: "높음", to: "낮음" }]]);
+    });
+
+    const elsewhere = { worker: { models: { aliases: { quick: { id: "zz-new" } } }, runners: { codex: { argv: ["codex", "--model", "zz-new"] } } } };
+    const quick = () => { const source = makeSrc(); expect(source.settingsPatchedElsewhere(aliases({ quick: alias }))).toMatchObject({ ok: true }); return source; };
+    const named = () => document.body.innerHTML.match(/[^<>]*(?:zz-|model-[a-d]\b)[^<>]*/g);
+
+    test.each([true, false])("on the history and in the question before an undo (wide %s)", async (wide) => {
+      const source = quick();
+      expect(source.settingsPatchedElsewhere(elsewhere)).toMatchObject({ ok: true });
+      const view = await openApp("#/settings/history", { source, wide });
+      await waitFor(() => expect((view.getByTestId("rollback") as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(view.getByTestId("rollback"));
+      const question = await view.findByTestId("rollback-question");
+      expect(view.getAllByTestId("history-row")[0].textContent).toContain("quick 별칭 바뀜 외 1개");
+      for (const place of [question, view.getByTestId("latest-values")]) expect([...place.querySelectorAll(".settings-changes li")].map((each) => each.textContent)).toEqual(["quick 별칭 바뀜", "Codex 명령 바뀜"]);
+      expect(named()).toBeNull();
+    });
+
+    test.each([true, false])("beside a kept change (wide %s)", async (wide) => {
+      const source = quick(), real = source.patchSettings.bind(source);
+      vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => { source.settingsPatchedElsewhere(elsewhere); return real(...args); });
+      const view = await openApp("#/settings/runner/codex/effort", { source, wide });
+      fireEvent.click(await view.findByRole("radio", { name: "낮음" }));
+      const banner = await view.findByTestId("settings-conflict");
+      expect([...banner.querySelectorAll(".settings-changes li")].map((each) => each.textContent)).toEqual(["quick 별칭 바뀜", "Codex 명령 바뀜", `${S.changed}Codex ${W.effort}보통→낮음`]);
+      expect(named()).toBeNull();
+    });
+  });
 });
 
 test("adding a node stays open while the settings cannot be read", async () => {
