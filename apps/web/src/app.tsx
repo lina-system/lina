@@ -384,8 +384,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const model = useMemo(() => buildModel({ ...store.input(), pending: actions.pending(), seen: shown && shownAt !== null ? new Map(seen).set(shown, shownAt) : seen }, now), [version, minute, actions.version, seen, shown, shownAt]);
   const latest = useRef(model);
   latest.current = model;
-  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
-  useEffect(() => push.tell(notices), [notices]);
+  const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true }));
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
     if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }

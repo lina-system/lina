@@ -69,7 +69,7 @@ class LateItem extends Unloaded {
 
 function host(): PushHost & { open(request: OpenRequest): void } {
   let listener: (request: OpenRequest) => void = () => {};
-  return { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, show() {}, onOpen: (l) => ((listener = l), () => {}), open: (request) => act(() => listener(request)) as unknown as void };
+  return { ios: false, standalone: () => false, permission: () => null, requestPermission: async () => "denied", manager: async () => null, close() {}, onOpen: (l) => ((listener = l), () => {}), open: (request) => act(() => listener(request)) as unknown as void };
 }
 
 async function openAt(address: string, source: SyntheticSource, wide: boolean, pushHost = host()) {

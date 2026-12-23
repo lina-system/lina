@@ -10,7 +10,7 @@ import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
-import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
+import { base64UrlBytes, browserPushHost, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike } from "./push";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
@@ -20,6 +20,7 @@ import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
 afterEach(async () => {
   await act(async () => cleanup());
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -29,7 +30,6 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
   const manager = options.manager === undefined ? new SyntheticPushManager() : options.manager;
   const asked: NotificationPermission[] = [];
   const closed: CloseMatch[] = [];
-  const shown: Shown[] = [];
   const listeners = new Set<(open: OpenRequest) => void>();
   const host: PushHost = {
     ios: options.ios ?? false,
@@ -38,18 +38,17 @@ function browser(options: { ios?: boolean; standalone?: boolean; permission?: No
     async requestPermission() { permission = options.answer ?? "granted"; asked.push(permission); return permission; },
     manager: async () => manager,
     close: (m) => closed.push(m),
-    show: (e) => shown.push(e),
     onOpen(l) { listeners.add(l); return () => listeners.delete(l); },
   };
-  return { host, manager, asked, closed, shown, open: (req: OpenRequest) => listeners.forEach((l) => l(req)) };
+  return { host, manager, asked, closed, open: (req: OpenRequest) => listeners.forEach((l) => l(req)) };
 }
 
 async function open(source: SyntheticSource, host: PushHost, hash = "#/todos") {
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: true, media: q, addEventListener() {}, removeEventListener() {} }));
   window.history.replaceState(null, "", `/app/${hash}`);
-  const view = render(<App store={new Store(source)} pushHost={host} />);
+  const store = new Store(source), view = render(<App store={store} pushHost={host} />);
   await waitFor(() => expect(view.getByTestId("freshness-line").textContent).toBe(""));
-  return view;
+  return Object.assign(view, { store });
 }
 
 const ALERTS = "#/settings/alerts";
@@ -183,7 +182,27 @@ describe("push notifications and bell notices", () => {
     }
   });
 
-  test("bell notices list, live arrival, pagination, retry, mark-read, sentence update and push forwarding", async () => {
+  test("a new unread notice in an open page with push on raises no notification from the page (lina#177)", async () => {
+    vi.stubEnv("PROD", true);
+    const showNotification = vi.fn(async () => {});
+    const manager = new SyntheticPushManager();
+    await manager.subscribe({ userVisibleOnly: true, applicationServerKey: base64UrlBytes(SYNTHETIC_PUSH_KEY) });
+    const container = { ready: Promise.resolve({ scope: "https://hub.example/app/", showNotification, active: null }), addEventListener() {}, removeEventListener() {} };
+    const raised = vi.fn();
+    const device = { matchMedia: () => ({ matches: false }), navigator: { userAgent: "", platform: "", maxTouchPoints: 0, serviceWorker: container }, Notification: Object.assign(raised, { permission: "granted" }), PushManager: class {} };
+    const source = new SyntheticSource();
+    const { view, row } = await openPush(source, browserPushHost(device as never, manager));
+    await waitFor(() => expect(row().dataset.state).toBe("on"));
+    const id = "6f1d2c3a-0000-4000-8000-0000000000c1";
+    source.noticeArrives({ id, agent: "a-1", kind: "word", sentence: "회의록 요약을 목표에 붙였어요.", data: null, item_id: "G1", at: Math.floor(Date.now() / 1000) });
+    await act(async () => { await view.store.refresh(); });
+    await act(async () => { await container.ready; });
+    expect(view.store.get("notices")?.notices[0]).toMatchObject({ id, read: false });
+    expect(showNotification).not.toHaveBeenCalled();
+    expect(raised).not.toHaveBeenCalled();
+  });
+
+  test("bell notices list, live arrival, pagination, retry, mark-read and sentence update", async () => {
     const word = (id: string, sentence: string, at: number) => ({ id, agent: "a-1", kind: "word" as const, sentence, data: null, item_id: "G1", at });
     const many = (n: number, now: number) => Array.from({ length: n }, (_, i) => ({ ...word(`6f1d2c3a-0000-4000-8000-${String(n - i).padStart(12, "0")}`, `기록 ${n - i}`, now - i), read: false }));
     const atEnd = (el: HTMLElement) => {
@@ -275,13 +294,9 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(within(pushRow(vMany)).getByRole("switch", { name: "알림 받기" }));
     await waitFor(() => expect(pushRow(vMany).dataset.state).toBe("on"));
     act(() => sMany.noticeArrives({ id: "6f1d2c3a-0000-4000-8000-00000000000b", agent: "a-2", kind: "secret_write", sentence: "", data: { action: "change", title: "배포 토큰", vault: "작업" }, item_id: "G2", at: Math.floor(Date.now() / 1000) }));
-    await waitFor(() => expect(devPush.shown).toHaveLength(1));
     fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
-    const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
-    await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
-    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
   });
 });
 
@@ -462,11 +477,6 @@ describe("service worker & PWA manifest", () => {
     expect(sw.shown().map((n) => [n.navigate, n.data.navigate])).toEqual(want.map((w) => [w, w]));
     for (const note of sw.shown()) await sw.click(note);
     expect(sw.opened).toEqual(want);
-
-    // A notification the page showed itself (a notice) carries the same kind of address.
-    const page = worker([{ url: `${SCOPE}#/talk/ag-1`, focused: true }]);
-    await page.click({ title: "LINA", tag: "notice:G2:n1", body: "", navigate: `${SCOPE}#/talk?card=G2`, data: { kind: "notice", target: "G2", navigate: `${SCOPE}#/talk?card=G2` }, close() {} });
-    expect(page.posted).toEqual([{ type: "lina-open", kind: "notice", target: "G2", hash: "#/talk?card=G2", tag: "notice:G2:n1" }]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

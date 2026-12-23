@@ -1,20 +1,16 @@
-import type { Notice, PushSubscriptionRequest } from "../../client/src/api/client";
+import type { PushSubscriptionRequest } from "../../client/src/api/client";
 import type { Source } from "../../client/src/data/source";
-import { noticeLine } from "../../client/src/model/notice";
-import { href } from "./router";
 import { isStandalone } from "./standalone";
 import { W } from "../../client/src/words";
 
 export interface PushSubscriptionLike { readonly endpoint: string; toJSON(): PushSubscriptionJSON; unsubscribe(): Promise<boolean>; }
 export interface PushManagerLike { getSubscription(): Promise<PushSubscriptionLike | null>; subscribe(options: { userVisibleOnly: true; applicationServerKey: Uint8Array<ArrayBuffer> }): Promise<PushSubscriptionLike>; }
 export interface CloseMatch { readonly tags?: readonly string[]; readonly prefixes?: readonly string[]; }
-export const noticeTag = (notice: Notice) => `notice:${notice.item_id ?? ""}:${notice.id}`;
-export interface Shown { readonly tag: string; readonly body: string; readonly kind: string; readonly target: string; readonly navigate: string; }
 export interface OpenRequest { readonly kind: string; readonly target: string; readonly hash: string; readonly tag: string; }
 
 export interface PushHost {
   readonly ios: boolean; standalone(): boolean; permission(): NotificationPermission | null; requestPermission(): Promise<NotificationPermission>;
-  manager(): Promise<PushManagerLike | null>; close(match: CloseMatch): void; show(shown: Shown): void; onOpen(listener: (open: OpenRequest) => void): () => void;
+  manager(): Promise<PushManagerLike | null>; close(match: CloseMatch): void; onOpen(listener: (open: OpenRequest) => void): () => void;
 }
 
 type Host = Pick<Window, "matchMedia"> & { navigator: Navigator & { standalone?: boolean }; Notification?: typeof Notification; PushManager?: unknown };
@@ -28,10 +24,6 @@ export function browserPushHost(host: Host = window as unknown as Host, manager?
     requestPermission: () => (host.Notification ? host.Notification.requestPermission() : Promise.resolve("denied")),
     manager: async () => (!worker || !("PushManager" in host) ? null : manager ?? (production ? (await worker.ready).pushManager : null)),
     close: (match) => { if (worker && production) void worker.ready.then((r) => r.active?.postMessage({ type: "lina-close", tags: [...(match.tags ?? [])], prefixes: [...(match.prefixes ?? [])] })); },
-    // `navigate` (Declarative Web Push's notification option) opens the address where the browser does it itself.
-    show: ({ tag, body, kind, target, navigate }) => {
-      if (worker && production) void worker.ready.then((r) => { const address = new URL(navigate, r.scope).href; return r.showNotification("LINA", { tag, body, lang: "ko", icon: new URL("icons/icon-192.png", r.scope).href, navigate: address, data: { kind, target, navigate: address } } as NotificationOptions); });
-    },
     onOpen: (listener) => {
       if (!worker) return () => {};
       const receive = (e: MessageEvent) => { const d = e.data as { type?: unknown } & Partial<OpenRequest>; if (d?.type === "lina-open" && typeof d.hash === "string") listener({ kind: String(d.kind ?? ""), target: String(d.target ?? ""), hash: d.hash, tag: String(d.tag ?? "") }); };
@@ -53,7 +45,7 @@ export type PushState = "loading" | "unknown" | "off" | "home" | "unsupported" |
 
 export class Push {
   state: PushState = "loading"; busy = false; error: string | null = null;
-  private key: string | null = null; private subscription: PushSubscriptionLike | null = null; private told: Set<string> | null = null;
+  private key: string | null = null; private subscription: PushSubscriptionLike | null = null;
   constructor(private readonly source: Source, private readonly host: PushHost, private readonly onChange: () => void) {}
   private set(state: PushState, error: string | null = null): void { this.state = state; this.error = error; this.busy = false; this.onChange(); }
 
@@ -90,14 +82,6 @@ export class Push {
     const body = subscriptionBody(subscription), saved = body ? await this.source.savePushSubscription(body) : null;
     if (!saved?.ok) { await subscription.unsubscribe(); return saved?.status === 503 ? this.set("off") : this.set("ready", W.pushOnFailed); }
     this.subscription = subscription; this.set("on");
-  }
-
-  tell(notices: readonly Notice[] | undefined): void {
-    if (!notices) return;
-    const told = this.told;
-    this.told = new Set(notices.map((n) => n.id));
-    if (!told || this.state !== "on") return;
-    for (const n of notices) if (!n.read && !told.has(n.id)) this.host.show({ tag: noticeTag(n), body: noticeLine(n), kind: "notice", target: n.item_id ?? "", navigate: href(n.item_id ? { name: "talks", card: n.item_id } : { name: "todos", first: true }) });
   }
 
   async turnOff(): Promise<void> {
