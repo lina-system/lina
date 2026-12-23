@@ -2471,6 +2471,7 @@ impl<'a> Conversing<'a, '_> {
         let (mut again, mut length, mut held_waiting_for_answers) =
             (None::<Instant>, init_length, false);
         loop {
+            answers.asked_by(self.handle.pid());
             tokio::select! {
                 () = &mut stop, if course == Course::Running => {
                     if again.is_some() || matches!(length, Length::Refused { .. }) { return Ended::Stopped; }
@@ -2518,7 +2519,7 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                (answer, waited) = answers.next() => {
+                (answer, waited, replaced) = answers.next() => {
                     let answer = if waited {
                         check_again(self.services, self.turn, self.world_recheck(), answer).await
                     } else {
@@ -2529,6 +2530,13 @@ impl<'a> Conversing<'a, '_> {
                     // that waited, so no DB await occurs between the final freshness validation
                     // and `deliver`.
                     let (mut answer, heard, digests, stale_world, validated) = answer;
+                    if replaced {
+                        // The new engine counts its ids from the start, so under this one it could wait for another
+                        // call. Only the hold of the answer still counts.
+                        match &mut answer {
+                            Answer::Result { id, .. } | Answer::Verdict { id, .. } => id.clear(),
+                        }
+                    }
                     let stale_tools = match digests {
                         Ok(Some((current, mark))) => {
                             self.check_tool_digests(current) || self.held_marks_stale(mark)

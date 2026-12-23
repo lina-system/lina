@@ -14,14 +14,18 @@ use futures_util::stream::FuturesUnordered;
 pub(super) struct Calls<'a, T>(Mutex<State<'a, T>>);
 
 struct State<'a, T> {
-    running: FuturesUnordered<BoxFuture<'a, T>>,
+    /// The process id of the engine that asks now.
+    engine: Option<u32>,
+    /// Each call gives its answer and the engine that asked.
+    running: FuturesUnordered<BoxFuture<'a, (T, Option<u32>)>>,
     /// The answers not taken yet, in the order their calls ended, and whether the loop let each wait.
-    ended: VecDeque<(T, bool)>,
+    ended: VecDeque<((T, Option<u32>), bool)>,
 }
 
-impl<'a, T> Calls<'a, T> {
+impl<'a, T: 'a> Calls<'a, T> {
     pub(super) fn new() -> Self {
         Self(Mutex::new(State {
+            engine: None,
             running: FuturesUnordered::new(),
             ended: VecDeque::new(),
         }))
@@ -31,8 +35,17 @@ impl<'a, T> Calls<'a, T> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Names the engine that asks from now on.
+    pub(super) fn asked_by(&self, engine: Option<u32>) {
+        self.state().engine = engine;
+    }
+
     pub(super) fn push(&self, call: BoxFuture<'a, T>) {
-        self.state().running.push(call);
+        let state = self.state();
+        let engine = state.engine;
+        state
+            .running
+            .push(Box::pin(async move { (call.await, engine) }));
     }
 
     /// Whether every answer was taken: one that ended and was not taken yet still counts as in flight.
@@ -41,12 +54,17 @@ impl<'a, T> Calls<'a, T> {
         state.running.is_empty() && state.ended.is_empty()
     }
 
-    /// The next answer, and whether it had to wait for the loop since its call ended. It comes only inside
-    /// [`Calls::during`], which polls the calls and then its work again.
-    pub(super) async fn next(&self) -> (T, bool) {
-        poll_fn(|_| match self.state().ended.pop_front() {
-            Some(answer) => Poll::Ready(answer),
-            None => Poll::Pending,
+    /// The next answer, whether it had to wait for the loop since its call ended, and whether the engine that asked was
+    /// replaced. It comes only inside [`Calls::during`], which polls the calls and then its work again.
+    pub(super) async fn next(&self) -> (T, bool, bool) {
+        poll_fn(|_| {
+            let mut state = self.state();
+            match state.ended.pop_front() {
+                Some(((answer, engine), waited)) => {
+                    Poll::Ready((answer, waited, engine != state.engine))
+                }
+                None => Poll::Pending,
+            }
         })
         .await
     }
@@ -116,11 +134,12 @@ mod tests {
             freed.await.unwrap();
             assert!(!calls.is_empty());
             // The first ended while the work still waited, the second freed the work.
-            assert_eq!(calls.next().await, ("ended first", true));
-            assert_eq!(calls.next().await, ("pushed first", false));
+            assert_eq!(calls.next().await, ("ended first", true, false));
+            assert_eq!(calls.next().await, ("pushed first", false, false));
             assert!(calls.is_empty());
             calls.push(Box::pin(future::ready("no wait")));
-            assert_eq!(calls.next().await, ("no wait", false));
+            calls.asked_by(Some(2));
+            assert_eq!(calls.next().await, ("no wait", false, true));
         };
         timeout(BOUND, calls.during(future::pending(), work))
             .await
