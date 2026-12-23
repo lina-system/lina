@@ -574,9 +574,6 @@ aside {
   font-size: var(--text-small);
   font-weight: 600;
 }
-.set-group h3 > span {
-  font-weight: 400;
-}
 .set-group .set-facts h3 {
   padding-inline: 0;
 }
@@ -652,9 +649,6 @@ button:is(.set-row, .node-row):hover {
   align-items: end;
   gap: 14px 12px;
   padding-block: 12px !important;
-}
-.set-form.lines {
-  grid-template-columns: minmax(0, 1.65fr) minmax(112px, 1fr);
 }
 :is(.set-form, .set-card) label {
   display: grid;

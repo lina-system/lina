@@ -16,7 +16,7 @@ const modelNames = ['모델 가', '모델 나', '모델 다']
 const depths = ['낮음', '보통', '높음']
 const accessWords = ['읽기만', '작업 폴더 쓰기', '전체']
 const settingChanges = [
-  ['리나 기본 모델 모델 나', '12월 17일 09:12 · 앱'],
+  ['조판실 동시 작업 1', '12월 17일 09:12 · 앱'],
   ['대체 모델 모델 다', '12월 16일 21:40 · 앱'],
   ['편집실 동시 작업 2', '12월 15일 18:05 · CLI'],
 ]
@@ -24,7 +24,6 @@ let undoing = false
 let settingQuery = ''
 Object.assign(paths, {
   agents: 'M12 4v4M5 8h14v11H5zM2 13v3M22 13v3M9 12.5v2M15 12.5v2',
-  models: 'M6 6h12v12H6zM10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4',
   usage: 'M4 4v16h16M9 16v-5M13 16V8M17 16v-3',
   connections: 'M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5',
   devices: 'M5 5h14v10H5zM2 19h20',
@@ -87,27 +86,8 @@ const settingPages = {
     () =>
       setGroup(
         '',
-        names.map((name, i) => setLink('talk/' + i, name, modelNames[i % 3] + ' · 생각 깊이 ' + depths[i % 3], portrait(i))),
-      ) +
-      setGroup(
-        '적용되는 모델',
-        names.map((name, i) =>
-          setRow(name, `대화 ${modelNames[i % 3]} · 에이전트 설정 · ${name}만<br>목표 모델 나 · 용도별 모델 · 모든 에이전트`),
-        ),
+        names.map((name, i) => setLink('talk/' + i, name, '생각 깊이 ' + depths[i % 3], portrait(i))),
       ),
-  ],
-  models: [
-    '모델',
-    () => modelNames[0] + ' · 대체 모델 ' + modelNames[1],
-    () =>
-      setColumns(
-        setGroup('기본값', [
-          setLink('settings/default-runner', '기본 모델', modelNames[0]),
-          setRow('대체 모델', '', setValue(modelNames[1])),
-        ]) + setGroup('임베딩', [setRow('임베딩 모델', '', setValue('임베딩 가'))]),
-        setGroup('남은 양', [setQuota(modelNames[0], 72), setQuota(modelNames[1], 40), setQuota(modelNames[2], 0)]),
-      ) +
-      `<section class="set-group"><h3>용도별 모델<span>모델 게이트웨이 ${setPill('연결됨', 'done')}</span></h3><div class="set-form lines">${['목표', '하위 에이전트 S', '하위 에이전트 M', '하위 에이전트 L'].map((use, i) => setPick(use, modelNames, modelNames[i % 3]) + setPick('생각 깊이', depths, depths[2 - (i % 3)])).join('')}<button type="button" class="set-save" disabled>저장</button></div></section>`,
   ],
   'default-runner': [
     '기본 모델',
@@ -137,7 +117,9 @@ const settingPages = {
     () => '연결된 서비스 없음',
     () => {
       const login = `<section class="set-group"><div class="set-card"><h3>외부 서비스 로그인</h3>${setPick('에이전트', names, names[0])}<label>서버 이름<input placeholder="예: 사내 문서함"></label><label>계정<input placeholder="기본 계정"></label><button type="button" class="set-save" disabled>로그인</button></div></section>`
-      const services = `<section class="set-group"><h3>연결된 서비스</h3><div class="set-empty"><span>${icon('connections')}</span><strong>연결된 서비스 없음</strong></div></section>`
+      const services =
+        `<section class="set-group"><h3>연결된 서비스</h3><div class="set-empty"><span>${icon('connections')}</span><strong>연결된 서비스 없음</strong></div></section>` +
+        setGroup('', [setRow('모델 게이트웨이', '', setValue('연결됨'))])
       return mobile.matches ? services + login : setColumns(login, services)
     },
   ],
@@ -176,14 +158,19 @@ const settingPages = {
           setRow('1. 문서 → 모델 나', '', btn('rule:', '삭제')),
           setRow('2. 급함 · S → 모델 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
           setRow('그 외 → 모델 가'),
-        ]),
-        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
+        ]) +
+          setGroup('기본값', [
+            setLink('settings/default-runner', '기본 모델', modelNames[0]),
+            setRow('대체 모델', '', setValue(modelNames[1])),
+          ]),
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>` +
+          setGroup('남은 양', [setQuota(modelNames[0], 72), setQuota(modelNames[1], 40), setQuota(modelNames[2], 0)]),
       ),
   ],
 }
 const settingGroups = [
   ['사용 환경', ['alerts', 'agents']],
-  ['모델과 데이터', ['models', 'usage', 'connections']],
+  ['사용량과 연결', ['usage', 'connections']],
   ['기기와 관리', ['devices', 'nodes', 'history', 'advanced']],
 ]
 const settingTitles = { nodes: '노드' }
@@ -202,7 +189,6 @@ const settingPlaces = () => [
 const settingWords = {
   alerts: '소식 푸시',
   agents: '담당 비서',
-  models: 'ai 두뇌',
   usage: '토큰 비용',
   connections: '커넥터 mcp 계정 로그인',
   devices: '컴퓨터 노드',
@@ -231,7 +217,7 @@ function settingNav(device) {
         (device == null &&
           (current?.id === key ||
             (key === 'nodes' && page === 'nodes') ||
-            (key === 'models' && current?.id === 'default-runner')))
+            (key === 'advanced' && current?.id === 'default-runner')))
           ? ' active'
           : ''),
     )
@@ -263,7 +249,7 @@ function settingsView(id) {
   if (id)
     return setPage(settingPages[id][0], settingPages[id][2](), {
       narrow: ['alerts', 'agents'].includes(id),
-      nested: id === 'default-runner' ? 'models' : undefined,
+      nested: id === 'default-runner' ? 'advanced' : undefined,
     })
   const index = settingGroups
     .map(([title, keys]) =>
