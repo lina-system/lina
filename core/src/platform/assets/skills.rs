@@ -19,7 +19,7 @@ const LIBRARY_NOTE: &str = "[LINA skills]\n\nThe library skills a worker is give
                             and no run is made. This list stands in for skills_list, \
                             which this session does not have.\n";
 const NOTE_DESCRIPTION: usize = 100;
-/// Scalar-character cap on the skills index note (all 107 bundled skills fit with headroom).
+/// Scalar-character cap on the skills index note (the bundled skills a conversation can see fit with headroom).
 pub const SKILLS_NOTE_CAP: usize = 10_000;
 const KEPT: &[&str] = &[
     "PATH", "HOME", "USER", "LANG", "LC_ALL", "TMPDIR", "BASH_ENV", "ENV", "IFS", "SHELL", "PWD",
