@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out. */
+        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or is excluded, is left out. */
         get: operations["listFeedContributions"];
         put?: never;
         post?: never;

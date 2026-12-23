@@ -5,7 +5,7 @@ paths:
   /feed/contributions:
     get:
       operationId: listFeedContributions
-      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out.
+      description: What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten or is excluded, is left out.
       parameters:
         - {name: before, in: query, required: false, description: 'The next of the page before this one.', schema: {type: integer, format: int64}}
         - {name: limit, in: query, required: false, schema: {type: integer, minimum: 1, maximum: 200, default: 50}}

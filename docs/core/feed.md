@@ -100,7 +100,7 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
 
-Topics compare without regard to case or repeated spaces. Sources compare without the scheme, a leading `www.`, the fragment and trailing slashes. An excluded source covers every address below it, but not its subdomains.
+Topics compare without regard to case or repeated spaces. Sources compare without the scheme, a leading `www.`, the fragment and trailing slashes. An excluded source covers every address below it at any port, but not its subdomains. A source named in words, such as a newspaper's title, covers only what an agent reports under that name, not the addresses of its site.
 
 `memory.feed_owner_contributions` leaves out a contribution whose page or link an excluded source covers, whichever agent proposed it. The row stays, so an undo shows it again. A contribution names no topic and no item id yet, so an excluded topic acts on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts on what `feed_item_states` answers, until [#818](https://github.com/lina-system/lina/issues/818) defines cards.
 

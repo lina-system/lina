@@ -110,7 +110,8 @@ CREATE FUNCTION memory.feed_standing(p_holder text) RETURNS SETOF memory.feed_fe
 $$;
 
 -- Whether the current person excluded any of these topics or sources, for whichever agent asks. It answers yes or no
--- and never says which name matched. An excluded source covers every address below it.
+-- and never says which name matched. An excluded source covers every address below it, at any
+-- port.
 CREATE FUNCTION memory.feed_excluded(p_topics text[], p_sources text[]) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     SELECT EXISTS (
@@ -123,7 +124,8 @@ CREATE FUNCTION memory.feed_excluded(p_topics text[], p_sources text[]) RETURNS 
         WHERE f.signal = 'exclude'
             AND (asked.key = f.target_key
                 OR (f.target_kind = 'source'
-                    AND left(asked.key, char_length(f.target_key) + 1) IN (f.target_key || '/', f.target_key || '?')))
+                    AND left(asked.key, char_length(f.target_key) + 1)
+                        IN (f.target_key || '/', f.target_key || '?', f.target_key || ':')))
     );
 $$;
 

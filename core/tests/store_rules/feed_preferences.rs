@@ -11,6 +11,7 @@ use lina_core::memory::feed::preferences::{
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
+use tokio_postgres::types::ToSql;
 use uuid::Uuid;
 
 use crate::*;
@@ -347,6 +348,7 @@ async fn an_exclusion_holds_for_every_agent_and_names_no_source_to_one_that_does
     .await;
     for name in ["alpha", "beta"] {
         assert!(excluded(&s, name, &["Chess"], &["https://members.example/club/42"]).await);
+        assert!(excluded(&s, name, &[], &["https://members.example:8443/club"]).await);
         assert!(!excluded(&s, name, &["Chess"], &["https://members.example.org/"]).await);
     }
     assert_eq!(due(&s, "beta").await, ["Chess"]);
@@ -490,7 +492,8 @@ async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
                 // The change is made but not committed as the check publishes: the check waits, then sees it.
                 exec(&person, "BEGIN").await;
                 assert_eq!(one::<String>(&person, &change, &[&id, &site]).await, "done");
-                let (told, ()) = tokio::join!(r2::<String, i64>(&checker, PUBLISH, &[&id, &page]), async {
+                let asked: [&(dyn ToSql + Sync); 2] = [&id, &page];
+ let (told, ()) = tokio::join!(r2::<String, i64>(&checker, PUBLISH, &asked), async {
                     until_blocked(&o, checker_pid).await;
                     exec(&person, "COMMIT").await;
                 });
@@ -502,7 +505,8 @@ async fn a_change_made_while_a_check_is_in_flight_stops_its_publication() {
                     r2::<String, i64>(&checker, PUBLISH, &[&id, &page]).await,
                     ("allowed".to_owned(), started)
                 );
-                let (done, ()) = tokio::join!(one::<String>(&person, &change, &[&id, &site]), async {
+                let asked: [&(dyn ToSql + Sync); 2] = [&id, &site];
+ let (done, ()) = tokio::join!(one::<String>(&person, &change, &asked), async {
                     until_blocked(&o, person_pid).await;
                     exec(&checker, "COMMIT").await;
                 });
