@@ -36,6 +36,21 @@ test("a refused save returns to the confirmed setting, and a change made elsewhe
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
 });
 
+test("a saved choice whose new setting cannot be read says so instead of showing the old one, and a press reads it again", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source), write = vi.spyOn(source, "patchSettings");
+  const { toggle } = await openSwitch(source);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let down = true;
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.textContent).toContain(W.readFailed()));
+  down = false;
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.textContent).toContain(W.switchOff));
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
+  expect(write).toHaveBeenCalledTimes(1);
+});
+
 test("the switch stands only in the profile menu, and the scheme chosen there shows on Me", async () => {
   const view = await openApp("#/talk");
   expect(view.queryByRole("switch", { name: W.notifyAll })).toBeNull();

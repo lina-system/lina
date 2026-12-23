@@ -195,7 +195,7 @@ aside {
 .brand svg {
   color: var(--accent);
 }
-/* The profile menu, opened from the owner's button: do-not-disturb and the scheme are set here and nowhere else.
+/* The profile menu, opened from the owner's button: the notification switch and the scheme are set here and nowhere else.
    A phone opens the same rows as a pushed page. */
 #profile-menu {
   position: fixed;

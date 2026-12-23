@@ -7,7 +7,7 @@ import { useSettingsEdits } from "../ui/settings-edits";
 /** The person's one notification setting, shared by every client. The core sends alerts until it is turned off. */
 export function NotificationSwitch() {
   const { store } = useApp(), edits = useSettingsEdits();
-  const status = store.status("settings"), failed = !edits.view && (status === "failed" || status === "missing");
+  const status = store.status("settings"), failed = status === "failed" || status === "missing";
   const on = edits.settings().notifications?.enabled ?? true, error = edits.error("notifications");
   const line = error ?? (failed ? W.readFailed() : !edits.view ? W.loading : on ? W.switchOn : W.switchOff), wrong = Boolean(error) || failed;
   return <button type="button" role="switch" class="profile-row" data-testid="notification-switch" aria-label={W.notifyAll} aria-checked={Boolean(edits.view) && on}
