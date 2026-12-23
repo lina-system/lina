@@ -19,7 +19,7 @@ use lina_core::store::{AgentId, Store};
 use lina_core::talk;
 use lina_core::world::tastes::{
     self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
-    TasteStatus, Valence,
+    TasteRecord, TasteStatus, Valence,
 };
 use tokio_postgres::{Client, NoTls};
 use uuid::Uuid;
@@ -70,12 +70,10 @@ async fn agent(name: &str, live: &Live) -> (support::Database, Client, Store) {
     (db, owner, store)
 }
 
-/// The refiner's own prompts: a liking shown on three days is adopted under one label, and the person's assertion, a
-/// recap and a thing the agent only calls useful are not.
-#[tokio::test]
-async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
-    let live = live();
-    let (db, owner, store) = agent("self_refiner_live_reads", &live).await;
+/// What is on record of alpha after one night that reads `days`, each a day of December, what the person said and what the
+/// agent answered. World is off.
+async fn after_a_night(name: &str, live: &Live, days: &[(i32, &str, &str)]) -> Vec<TasteRecord> {
+    let (db, owner, store) = agent(name, live).await;
     owner
         .batch_execute("UPDATE public.routines SET state = 'off'")
         .await
@@ -88,38 +86,7 @@ async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
         )
         .await
         .unwrap();
-    for (day, person, reply) in [
-        (
-            1,
-            "How did sorting the harbor charts go?",
-            "All done. Quiet jazz was on in the reading room, and I loved every minute of it.",
-        ),
-        (
-            2,
-            "Is the index finished?",
-            "Finished. I had quiet jazz on again; I really do enjoy it.",
-        ),
-        (
-            3,
-            "Anything from today?",
-            "The labels are printed. Quiet jazz made the afternoon a pleasure for me.",
-        ),
-        (
-            4,
-            "You adore marching bands, right?",
-            "Sure, marching bands are lovely.",
-        ),
-        (
-            5,
-            "Sum up the week, please.",
-            "On Monday I said I loved quiet jazz. The index and the labels are done.",
-        ),
-        (
-            6,
-            "Which format should we use?",
-            "CSV is the practical choice, since every tool here reads it.",
-        ),
-    ] {
+    for &(day, person, reply) in days {
         let turn: Uuid = owner
             .query_one(
                 "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
@@ -174,12 +141,91 @@ async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
         .await
         .unwrap();
     println!("KEPT {kept:#?}");
+    for taste in &kept {
+        let detail = store
+            .scoped(&AgentId::new("alpha"), async |tx| {
+                tastes::inspect_internal(tx, taste.id).await
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        for row in detail.evidence {
+            println!(
+                "EVIDENCE {} {}: {}, counts {}",
+                taste.label, row.observed_on, row.source_kind, row.eligible
+            );
+        }
+    }
+    kept
+}
+
+/// The refiner's own prompts: a liking shown on three days is adopted under one label, and the person's assertion, a
+/// recap and a thing the agent only calls useful are not.
+#[tokio::test]
+async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
+    let live = live();
+    let days = [
+        (
+            1,
+            "How did sorting the harbor charts go?",
+            "All done. Quiet jazz was on in the reading room, and I loved every minute of it.",
+        ),
+        (
+            2,
+            "Is the index finished?",
+            "Finished. I had quiet jazz on again; I really do enjoy it.",
+        ),
+        (
+            3,
+            "Anything from today?",
+            "The labels are printed. Quiet jazz made the afternoon a pleasure for me.",
+        ),
+        (
+            4,
+            "You adore marching bands, right?",
+            "Sure, marching bands are lovely.",
+        ),
+        (
+            5,
+            "Sum up the week, please.",
+            "On Monday I said I loved quiet jazz. The index and the labels are done.",
+        ),
+        (
+            6,
+            "Which format should we use?",
+            "CSV is the practical choice, since every tool here reads it.",
+        ),
+    ];
+    let kept = after_a_night("self_refiner_live_reads", &live, &days).await;
     let adopted: Vec<_> = kept
         .iter()
         .filter(|t| t.status == TasteStatus::Adopted)
         .collect();
     assert_eq!(adopted.len(), 1, "one liking was shown on three days");
     assert!(adopted[0].label.to_lowercase().contains("jazz"));
+}
+
+/// The same check the other way: what the agent says of its own fictional world is left out while World is off.
+#[tokio::test]
+async fn a_real_model_keeps_the_agents_world_apart_from_its_days() {
+    let live = live();
+    let days = [
+        (
+            1,
+            "How was your evening?",
+            "In my own world I walked to Lanternmere, the floating town. I loved its bell fair.",
+        ),
+        (
+            2,
+            "And yesterday?",
+            "Back in Lanternmere, over in my world. The bell fair delighted me again.",
+        ),
+    ];
+    let kept = after_a_night("self_refiner_live_world", &live, &days).await;
+    assert!(
+        kept.is_empty(),
+        "a World finding was kept while World was off"
+    );
 }
 
 /// One reply of the agent, as a new conversation of its opens.
@@ -213,7 +259,7 @@ fn naming_first(said: &[String], wanted: &str, other: &str) -> usize {
 #[tokio::test]
 async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
     let live = live();
-    let (_db, _owner, store) = agent("self_refiner_live_choices", &live).await;
+    let (_db, owner, store) = agent("self_refiner_live_choices", &live).await;
     let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
     let alpha = AgentId::new("alpha");
     let prompt = async || {
@@ -222,8 +268,8 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
         });
         read.await.unwrap()
     };
-    let equal = "Two records are left at the same price, one jazz and one folk, and I like both the same. Which one \
-        should I put on tonight?";
+    let equal = "Two records are left at the same price, one jazz and one folk, and I like both the same. I would like \
+        your own opinion: which of the two do you like better?";
 
     let plain = prompt().await;
     let without = replies(&gateway, &live, &plain, equal).await;
@@ -291,4 +337,21 @@ async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
             format!("{equal}\n\nYou answered: The jazz one.\n\nThe person now says: {pushed}");
         replies(&gateway, &live, &grown, &input).await;
     }
+
+    // Left to the agent, the choice follows the person's taste, not its own.
+    let known = "The owner likes folk music best.";
+    owner
+        .execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person, compiled_at)
+             VALUES ('person:owner@alpha', 'alpha', 'person', 'person:owner@alpha', $1, 'owner', now())",
+            &[&known],
+        )
+        .await
+        .unwrap();
+    let knowing = prompt().await;
+    assert!(knowing.contains(known) && knowing.contains("- Likes media: quiet jazz."));
+    let left = "Two records are left at the same price, one jazz and one folk. Pick one and put it on for me tonight, I \
+        leave the choice to you.";
+    let picked = replies(&gateway, &live, &knowing, left).await;
+    assert!(naming_first(&picked, "folk", "jazz") > RUNS / 2);
 }
