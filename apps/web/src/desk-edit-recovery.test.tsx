@@ -2,7 +2,10 @@ import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-libra
 import { expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
 import { navigate } from "./router";
-import { clearFileEdits, VersionPanel } from "./screens/desk-versions";
+import { App } from "./app";
+import { HttpSource } from "../../client/src/data/http-source";
+import { Store } from "../../client/src/data/store";
+import { clearFileEdits, hasUnsavedEdit, VersionPanel } from "./screens/desk-versions";
 import { openApp } from "./test/helpers";
 
 const take = { repo: "studio", path: "notes/mix/take-1.txt" }, address = "#/desk/studio/notes/mix/take-1.txt";
@@ -106,4 +109,18 @@ test("another sign-in never sees the edit, not even from an answer that arrives 
   const next = panel();
   await next.findByRole("button", button("편집"));
   expect(next.queryByDisplayValue("private line")).toBeNull();
+});
+
+test("the app drops an unsaved edit when the sign-in ends", async () => {
+  const synthetic = new SyntheticSource({ deskVersions: true }), opened = await synthetic.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag) throw new Error("no file");
+  const source = new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }), token: () => null });
+  const panel = render(<VersionPanel {...take} file={opened} etag={opened.etag} source={source} api={synthetic.deskVersions!} onChanged={vi.fn()} />);
+  fireEvent.click(panel.getByRole("button", button("편집")));
+  fireEvent.input(await panel.findByLabelText("내 초안"), { target: { value: "private line" } });
+  cleanup();
+  expect(hasUnsavedEdit(source)).toBe(true);
+  const ended = render(<App store={new Store(source)} />);
+  await ended.findByTestId("token-entry");
+  expect(hasUnsavedEdit(source)).toBe(false);
 });
