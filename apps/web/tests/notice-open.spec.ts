@@ -28,3 +28,21 @@ test("a push with no item of its own opens the list of what waits at its first r
   await expect(first).toBeFocused();
   await expect(first).toBeInViewport();
 });
+
+test("the notice list keeps its rows apart by read state, narrows to the unread and opens a notice at its card", async ({ page }) => {
+  await gotoSynthetic(page, "#/me");
+  await page.getByTestId("person").click();
+  await page.getByTestId("bell").click();
+  const list = page.getByTestId("notices"), rows = list.getByTestId("notice");
+  await expect(rows).toHaveCount(3);
+  await expect(list.getByRole("img", { name: "안 읽음" })).toHaveCount(2);
+  const [unread, read] = await rows.evaluateAll((all) => [all[0], all[2]].map((row) => getComputedStyle(row).backgroundColor));
+  expect(unread).not.toBe(read);
+  expect(await list.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(rows.nth(2).getByRole("link")).toHaveCount(0);
+  await list.getByTestId("notice-tab-unread").click();
+  await expect(rows).toHaveCount(2);
+  await rows.first().getByRole("link").click();
+  await expect(page).toHaveURL(/#\/talk\/ag-1\?card=G1$/);
+  await expect(list).toHaveCount(0);
+});

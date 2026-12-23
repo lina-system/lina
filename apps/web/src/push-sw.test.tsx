@@ -11,11 +11,11 @@ import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./dat
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
 import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
-import { openProfile } from "./test/helpers";
+import { openApp, openGate, openProfile, setWide } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
 import { approvalOf } from "./fixtures/approvals";
-import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
+import { PUSH_LINE, PUSH_RECOMMEND, SEP, W } from "../../client/src/words";
 
 afterEach(async () => {
   await act(async () => cleanup());
@@ -59,6 +59,10 @@ async function openPush(source: SyntheticSource, host: PushHost) {
   await waitFor(() => expect(pushRow(view)).toBeTruthy());
   return { view, row: () => pushRow(view), toggle: () => within(pushRow(view)).getByRole<HTMLButtonElement>("switch", { name: "알림 받기" }) };
 }
+
+/** Each row of the open notice list as one line: what happened, then the thing it happened to. */
+const noticeLines = (view: { getByTestId(id: string): HTMLElement }) => within(view.getByTestId("notices")).queryAllByTestId("notice")
+  .map((row) => ["notice-line", "notice-object"].flatMap((id) => within(row).queryByTestId(id)?.textContent ?? []).join(" · "));
 
 describe("push notifications and bell notices", () => {
   test("push row states across platform/permission/core and toggle lifecycle + validation", async () => {
@@ -203,13 +207,13 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
     fireEvent.click(v1.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(v1)).getByTestId("bell"));
-    const lines1 = () => within(v1.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
+    const lines1 = () => noticeLines(v1);
     await waitFor(() => expect(lines1()).toEqual(["릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키", "솔방울에서 탐색 툴이 실패하기 시작했어요."]));
     await waitFor(() => expect(v1.queryByTestId("bell-dot")).toBeNull());
     const at = Math.floor(Date.now() / 1000);
     act(() => s1.noticeArrives(word("6f1d2c3a-0000-4000-8000-000000000009", "회의록 요약을 목표에 붙였어요.", at)));
     await waitFor(() => expect(lines1()[0]).toBe("회의록 요약을 목표에 붙였어요."));
-    expect(v1.getAllByTestId("notice")[0].textContent).toBe(`회의록 요약을 목표에 붙였어요.${clock(at)}`);
+    expect(v1.getAllByTestId("notice")[0].textContent).toBe(`회의록 요약을 목표에 붙였어요.${s1.scene.rows.find((r) => r.id === "G1")!.title} · ${clock(at)}`);
     expect(v1.getAllByTestId("notice")[0].querySelector(".notice-dot")?.classList.contains("is-unread")).toBe(true);
     const laterRead = vi.spyOn(s1, "markNoticesRead");
     await waitFor(() => expect(v1.getByTestId("bell-dot")).toBeTruthy());
@@ -248,7 +252,7 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     expect(within(vMany.getByTestId("notices")).queryByTestId("push-row")).toBeNull();
-    const linesM = () => within(vMany.getByTestId("notices")).queryAllByTestId("notice-line").map((l) => l.textContent);
+    const linesM = () => noticeLines(vMany);
     await waitFor(() => expect(linesM()).toHaveLength(100));
     expect(linesM()[0]).toBe("기록 150");
     expect(linesM()).not.toContain("기록 1");
@@ -279,9 +283,80 @@ describe("push notifications and bell notices", () => {
     fireEvent.click(vMany.getByTestId("nav-settings"));
     fireEvent.click(within(openProfile(vMany)).getByTestId("bell"));
     await waitFor(() => expect(linesM()[0]).toBe("비밀 정보 변경 · 배포 토큰"));
-    const firstLine = within(vMany.getByTestId("notices")).getAllByTestId("notice-line")[0];
-    await waitFor(() => expect(firstLine.textContent).toBe("비밀 정보 변경 · 배포 토큰"));
-    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: firstLine.textContent, kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
+    expect(devPush.shown[0]).toEqual({ tag: "notice:G2:6f1d2c3a-0000-4000-8000-00000000000b", body: linesM()[0], kind: "notice", target: "G2", navigate: "#/talk?card=G2" });
+  });
+
+  const openList = async (source: SyntheticSource) => {
+    const view = await openApp("#/me", { source });
+    fireEvent.click(await within(openProfile(view)).findByTestId("bell"));
+    return view;
+  };
+  const arrival = (id: string) => ({ id: `6f1d2c3a-0000-4000-8000-0000000000${id}`, agent: "ag-1", kind: "word" as const, sentence: `새 소식 ${id}`, data: null, item_id: null, at: Math.floor(Date.now() / 1000) + 1 });
+
+  test("a list whose read has not ended or failed never reads as empty, and marks the notices once they are read", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), gate = openGate();
+    let answer: "hold" | "fail" | "pass" = "hold";
+    source.read = (async (name, id) => {
+      if (name !== "notices" || answer === "pass") return read(name, id);
+      if (answer === "hold") await gate.promise;
+      return { kind: "failed", offline: false, at: 0 };
+    }) as typeof source.read;
+    const marked = vi.spyOn(source, "markNoticesRead");
+    setWide();
+    window.history.replaceState(null, "", "/app/#/me");
+    const view = render(<App store={new Store(source)} pushHost={browser().host} />);
+    fireEvent.click(await view.findByTestId("person"));
+    fireEvent.click(view.getByTestId("bell"));
+    expect(view.getByTestId("notices-wait").textContent).toBe(W.loading);
+    answer = "fail";
+    gate.open();
+    expect((await view.findByTestId("notices-failed")).textContent).toContain(W.readFailed());
+    expect(view.queryByTestId("notice-none")).toBeNull();
+    expect(marked).not.toHaveBeenCalled();
+    answer = "pass";
+    fireEvent.click(view.getByTestId("notices-retry"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(3));
+    expect(view.queryByTestId("notices-failed")).toBeNull();
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+  });
+
+  test("the unread tab holds what was unread at opening and what came since; mark all is offered only while a notice is left to mark", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openList(source);
+    const tab = (which: "all" | "unread") => view.getByTestId(`notice-tab-${which}`);
+    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+    expect([tab("all").textContent, tab("unread").textContent]).toEqual([`${W.noticesAll}3`, `${W.noticesUnread}2`]);
+    expect(view.queryByTestId("notices-mark-all")).toBeNull();
+    act(() => source.noticeArrives(arrival("c1")));
+    await waitFor(() => expect(tab("unread").textContent).toBe(`${W.noticesUnread}3`));
+    fireEvent.click(tab("unread"));
+    expect(noticeLines(view)).toEqual(["새 소식 c1", "릴리스 노트 초안을 문서 폴더에 올렸어요.", "비밀 정보 추가 · 결제 테스트 키"]);
+    const refused = vi.spyOn(source, "markNoticesRead").mockResolvedValueOnce({ ok: false, status: 500, detail: "" } as Awaited<ReturnType<typeof source.markNoticesRead>>);
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    expect((await view.findByTestId("write-error")).textContent).toBe(W.saveFailed);
+    expect(noticeLines(view)).toHaveLength(3);
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await waitFor(() => expect(view.queryByTestId("notices-mark-all")).toBeNull());
+    expect(refused).toHaveBeenCalledTimes(2);
+    expect(source.scene.notices.every((n) => n.read)).toBe(true);
+    expect(view.queryByTestId("write-error")).toBeNull();
+    expect([tab("unread").textContent, view.getByTestId("notice-none").textContent]).toEqual([`${W.noticesUnread}0`, W.empty]);
+  });
+
+  test("a paged list shows no total until its end is read, and an older page that failed can be read again", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), now = Math.floor(Date.now() / 1000);
+    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length: 120 }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(200 - i).padStart(12, "0")}`, at: now - i, read: true })));
+    let failing = true;
+    source.read = ((name, id) => (failing && name === "notices" && id ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
+    const view = await openList(source), all = () => view.getByTestId("notice-tab-all").textContent;
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(100));
+    expect(all()).toBe(W.noticesAll);
+    fireEvent.scroll(view.getByTestId("notices"));
+    const again = await view.findByTestId("notices-older-retry");
+    failing = false;
+    fireEvent.click(again);
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(120));
+    expect(all()).toBe(`${W.noticesAll}120`);
+    expect(view.queryByTestId("notices-older-retry")).toBeNull();
   });
 });
 

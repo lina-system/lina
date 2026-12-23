@@ -1,5 +1,5 @@
 import type { Notice } from "../api/client";
-import { SECRET_WRITE, W } from "../words";
+import { SECRET_WRITE, SEP, W } from "../words";
 
 export function compareNotices(a: Notice, b: Notice): number {
   return b.at - a.at || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
@@ -16,13 +16,19 @@ export function mergeNotices(shown: readonly Notice[], page: readonly Notice[]):
   return [...byId.values()].sort(compareNotices);
 }
 
-export function noticeLine(notice: Notice): string {
-  if (notice.sentence) return notice.sentence;
+/** What happened and, when the core sent no sentence, the thing it happened to. */
+export function noticeParts(notice: Notice): { what: string; object: string } {
+  if (notice.sentence) return { what: notice.sentence, object: "" };
   const data = notice.data ?? {};
-  if (notice.kind === "secret_write") return [SECRET_WRITE[String(data.action)] ?? SECRET_WRITE.change, data.title].filter(Boolean).join(" · ");
+  if (notice.kind === "secret_write") return { what: SECRET_WRITE[String(data.action)] ?? SECRET_WRITE.change, object: String(data.title ?? "") };
   if (notice.kind === "tool_failing") {
     const tools = Array.isArray(data.tools) ? data.tools.map((each: { tool?: unknown }) => String(each.tool)) : [];
-    return [data.machine, W.toolFailing(tools.join(", "))].filter(Boolean).join(" · ");
+    return { what: W.toolFailing(tools.join(", ")), object: String(data.machine ?? "") };
   }
-  return "";
+  return { what: "", object: "" };
+}
+
+export function noticeLine(notice: Notice): string {
+  const { what, object } = noticeParts(notice);
+  return (notice.kind === "tool_failing" ? [object, what] : [what, object]).filter(Boolean).join(SEP);
 }

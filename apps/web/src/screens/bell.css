@@ -1,0 +1,31 @@
+/* The profile menu, the phone page and the work-only bell each frame this list; the row classes stay apart from .row, whose
+   settings and phone rules would redraw them. */
+.notice-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--gap); padding: 0 8px 0 20px; border-bottom: var(--line) solid var(--separator); }
+.notice-bar > .notice-tabs.underline-tabs { --tab-pad: 0px; gap: 20px; }
+.notice-bar > .notice-tabs.underline-tabs button { gap: 6px; min-height: 38px; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+.stack .notice-bar > .notice-tabs.underline-tabs button { min-height: var(--touch-min); }
+.notice-bar > .notice-tabs.underline-tabs button[aria-pressed=true] { color: var(--label); font-weight: var(--w-strong); }
+.notice-count { min-width: 20px; padding: 1px 6px; border-radius: var(--r-pill); background: var(--bg-2); color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-strong); text-align: center; }
+[aria-pressed=true] > .notice-count { background: var(--soft); color: var(--flat-ink); }
+.notice-bar > .text-button { font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+
+.notice-item { border-bottom: var(--line) solid var(--separator); }
+.notice-item:last-child { border-bottom: 0; }
+.notice-item.is-unread { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+.notice-item > * { display: flex; align-items: flex-start; gap: var(--gap); padding: 14px var(--inset); transition: background-color var(--motion); }
+.notice-item > a:hover { background: var(--hover); }
+.notice-item > a:focus-visible { border-radius: 0; outline-offset: calc(-1 * var(--ring-width)); }
+.notice-list > .notice-item .mark { width: 36px; height: 36px; border-radius: var(--r-block); font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.notice-lines { display: flex; flex-direction: column; flex: 1; gap: 4px; min-width: 0; font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); word-break: keep-all; overflow-wrap: anywhere; }
+.notice-object { color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.notice-meta { display: flex; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
+/* A long title gives way to the time. */
+.notice-meta > :last-child { flex: none; white-space: pre; }
+.notice-item .notice-dot { margin-top: 6px; }
+.notice-note { padding: 24px 20px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
+.notice-note:has(+ .notice-list) { padding-block: 8px; border-bottom: var(--line) solid var(--separator); }
+.notice-bar + .write-error { padding: 8px 20px; }
+
+.popover.notice-popover { width: min(480px, calc(100vw - 24px)); padding: 0; border-radius: var(--r-menu); }
+.notice-head { display: flex; align-items: center; justify-content: space-between; padding: 16px 8px 10px 20px; }
+.notice-head > h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }

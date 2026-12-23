@@ -115,7 +115,7 @@ export const W = {
   } as Readonly<Record<string, string>>,
   talkLimitUntil: (at: string) => `사용 한도 도달${SEP}${at}에 풀림`,
   talkUnknownAgent: "없는 에이전트", historyFailed: "지난 대화를 읽지 못함",
-  home: "홈", feed: FEED_WORD.title, scenarios: SCENARIO_WORD.title, tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
+  home: "홈", feed: FEED_WORD.title, scenarios: SCENARIO_WORD.title, tabWork: "작업", me: "나", desk: "데스크", deskInbox: "인박스", deskAreas: "영역", today: "오늘", bell: "알림", noticesAll: "전체", noticesUnread: "안 읽음", noticesMarkAll: "모두 읽음", noticeGone: "삭제됐거나 볼 수 없는 항목", close: "닫기",
   recentScreens: "최근 항목", pinned: "핀 고정", filterFiles: "필터", groupBy: "묶기", todoDate: "날짜", noGoal: "목표 없음", agentWork: "에이전트가 하는 것",
   todoLater: "나중", kept: (name: string) => `${name} 챙김`,
   prepared: "준비", preparer: (name: string) => `${name} 맡음`, needs: (what: string) => `남은 일${SEP}${what}`,
