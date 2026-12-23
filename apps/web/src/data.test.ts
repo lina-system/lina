@@ -612,6 +612,25 @@ describe("stored copy", () => {
     return { store, drawn, stop };
   }
 
+  test("an answer that arrives after the device was forgotten saves nothing until a new token is kept", async () => {
+    const storage = memory(), source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const { store, stop } = await openStored(source, copyIn(storage));
+    expect(storage.items.has(KEY)).toBe(true);
+    let answer = () => {};
+    const late = new Promise<void>((resolve) => { answer = resolve; }), read = source.read.bind(source);
+    vi.spyOn(source, "read").mockImplementation((async (...route: Parameters<typeof read>) => { await late; return read(...route); }) as typeof source.read);
+    const reading = store.refresh();
+    store.deviceForgotten();
+    expect(storage.items.has(KEY)).toBe(false);
+    answer();
+    await reading;
+    expect(storage.items.has(KEY)).toBe(false);
+    store.replaceToken();
+    await store.refresh();
+    expect(storage.items.has(KEY)).toBe(true);
+    stop();
+  });
+
   function askedWithStream(source: Source) {
     const names = askedRoutes(source);
     const atStream: number[] = [];

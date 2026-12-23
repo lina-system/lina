@@ -19,6 +19,7 @@ import "./desk.css";
 
 const pinsKey = "lina-app:desk-pins";
 const readPins = (): string[] => { const saved = readJson<unknown>("local", pinsKey, []); return Array.isArray(saved) ? saved.filter((key) => typeof key === "string") : []; };
+export const forgetPins = () => writeJson("local", pinsKey, null);
 /** One step of the way to a folder; the group a folder stands in has no key. */
 type Step = { readonly key?: string; readonly name: string };
 type Toggle = (key: string, trail: readonly Step[]) => void;
