@@ -21,8 +21,9 @@ const RETRY: Duration = Duration::from_secs(300);
 /// How many refs one push names, so its command line stays within the system's limit.
 const BATCH: usize = 500;
 /// How many pushes one [`push`] lets end without an answer before it leaves the rest for the next pass. Of a full
-/// batch, the halves down to the push of one ref alone are ten pushes, so every pass settles at least one ref.
-const UNANSWERED: usize = 12;
+/// batch, the halves down to the push of one ref alone are ten pushes, so every pass settles at least one ref. All
+/// pushes of one [`push`] together take no longer than this many that run into its limit, answered or not.
+const UNANSWERED: u32 = 12;
 /// Why a ref is left as it is outside: somebody else's commits are on it, and no push is forced over them.
 const THEIRS: &str = "the outside host holds other commits under this name";
 /// Why a branch the Forge deleted stays outside, though the host might take the deletion.
@@ -173,13 +174,13 @@ pub(super) async fn push(
     changes: &[Change],
     limit: Duration,
 ) -> (HashMap<String, Took>, Result<(), CommitError>) {
-    let (mut took, mut unanswered) = (HashMap::new(), 0);
+    let (mut took, mut unanswered, mut spent) = (HashMap::new(), 0, Duration::ZERO);
     let mut batches: Vec<Vec<&Change>> = changes
         .chunks(BATCH)
         .map(|batch| batch.iter().collect())
         .collect();
     while let Some(batch) = batches.pop() {
-        if unanswered == UNANSWERED {
+        if unanswered == UNANSWERED || spent > limit * (UNANSWERED - 1) {
             break;
         }
         let mut args = vec!["push".to_owned(), "--porcelain".to_owned()];
@@ -196,7 +197,9 @@ pub(super) async fn push(
             args.push(format!("{object}:{}", change.name));
         }
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let began = Instant::now();
         let pushed = tokio::time::timeout(limit, git_out(dir, &args, None, &[])).await;
+        spent += began.elapsed();
         let pushed = pushed.unwrap_or_else(|_| Err(ForgeError::Timeout("push".to_owned())));
         let (said, error) = match pushed {
             Ok(output) => (
