@@ -508,7 +508,7 @@ export interface components {
             route: string;
         };
         McpDisconnected: {
-            /** @description One for each agent whose sign-in was ended. */
+            /** @description One for each agent whose sign-in to the account is ended. Those that an earlier act ended are included, each with its own `at`. */
             ended: components["schemas"]["McpEnded"][];
         };
         McpEnded: {
@@ -528,14 +528,14 @@ export interface components {
                  */
                 outcome: "refused" | "accepted" | "unchecked";
                 /**
-                 * @description For unchecked. entry_changed: refused, but the server's entry had changed, so the request lacked its headers. blocked: the core may not ask this address. unclear: the answer says nothing about the token.
+                 * @description For unchecked. entry_changed: refused, but the core could not use the headers of the server's entry, so the request lacked them. blocked: the core may not ask this address. unclear: the answer says nothing about the token.
                  * @enum {string|null}
                  */
                 why: "entry_changed" | "unreachable" | "blocked" | "unclear" | null;
             } | null;
             /**
              * Format: uuid
-             * @description The same for all sign-ins that one act ended.
+             * @description The same for all sign-ins that one act ended. An act that comes while the core still holds old access of the account joins the ending before it.
              */
             id: string;
             /** @description What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent. */
@@ -571,6 +571,7 @@ export interface components {
             route: string;
         };
         McpRemoved: {
+            /** @description The agent's ended sign-ins to the server. Those that an earlier act ended are included, each with its own `at`. */
             ended: components["schemas"]["McpEnded"][];
             /** @description False when the server was not on the agent's list any more. */
             removed: boolean;

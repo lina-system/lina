@@ -233,7 +233,7 @@ components:
       additionalProperties: false
       required: [id, agent, route, account, registration_id, at, access_expires_at, check, remaining, only_provider]
       properties:
-        id: {type: string, format: uuid, description: 'The same for all sign-ins that one act ended.'}
+        id: {type: string, format: uuid, description: 'The same for all sign-ins that one act ended. An act that comes while the core still holds old access of the account joins the ending before it.'}
         agent: {type: string}
         route: {type: string}
         account: {type: string}
@@ -249,7 +249,7 @@ components:
           properties:
             at: {type: integer}
             outcome: {type: string, enum: [refused, accepted, unchecked], description: 'refused: the server no longer takes the token. accepted: it still does, or it answers without looking at the token. unchecked: nothing was found out.'}
-            why: {type: string, nullable: true, enum: [entry_changed, unreachable, blocked, unclear, null], description: 'For unchecked. entry_changed: refused, but the server''s entry had changed, so the request lacked its headers. blocked: the core may not ask this address. unclear: the answer says nothing about the token.'}
+            why: {type: string, nullable: true, enum: [entry_changed, unreachable, blocked, unclear, null], description: 'For unchecked. entry_changed: refused, but the core could not use the headers of the server''s entry, so the request lacked them. blocked: the core may not ask this address. unclear: the answer says nothing about the token.'}
             expired: {type: boolean, nullable: true, description: 'For refused: whether the token had expired by then anyway. Null when the provider gave no lifetime.'}
         remaining: {type: array, description: 'What is left to do. check: try the old access again. at_provider: end the consent on the provider''s own page.', items: {type: string, enum: [check, at_provider]}}
         only_provider: {type: array, description: 'What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent.', items: {type: string, enum: [consent, other_grants, sessions, exported]}}
@@ -274,9 +274,9 @@ components:
       properties:
         removed: {type: boolean, description: 'False when the server was not on the agent''s list any more.'}
         until_turn_ends: {type: boolean, description: 'The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends.'}
-        ended: {type: array, items: {$ref: '#/components/schemas/McpEnded'}}
+        ended: {type: array, description: 'The agent''s ended sign-ins to the server. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}
     McpDisconnect: {type: object, additionalProperties: false, required: [route, account], properties: {route: {type: string}, account: {type: string}}}
-    McpDisconnected: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'One for each agent whose sign-in was ended.', items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpDisconnected: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'One for each agent whose sign-in to the account is ended. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}}}
     McpConnection:
       type: object
       additionalProperties: false
