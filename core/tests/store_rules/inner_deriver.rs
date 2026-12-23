@@ -10,9 +10,7 @@ use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, Utc};
 use chrono_tz::Tz;
-use lina_core::application::inner_deriver::{
-    self, AppraisalConfig, CorrectionOutcome, CorrectionTarget, StepOutcome,
-};
+use lina_core::application::inner_deriver::{self, AppraisalConfig, StepOutcome};
 use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNER_PERSON_ID};
 use lina_core::memory::inner_deriver::{
     self as deriver_store, DeriverEventKind, JobState, NewDeriverJob, NewTimer, TimerKind,
@@ -250,17 +248,6 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
         .unwrap();
     assert!(beta_jobs.is_empty());
 
-    let beta_corr = inner_deriver::withdraw_for_correction(
-        &store,
-        &beta,
-        OWNER_PERSON_ID,
-        Some(CorrectionTarget::Message { message_id: msg_a }),
-        at,
-    )
-    .await
-    .unwrap();
-    assert_eq!(beta_corr, CorrectionOutcome::NotVisible);
-
     let roster_client = agent(&db, "alpha").await;
     roster_client
         .execute(
@@ -287,24 +274,18 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
         .unwrap_err();
     assert_eq!(cross_enq.code(), Some(&SqlState::CHECK_VIOLATION));
 
-    let cross_corr = roster_client
-        .query_one(
-            "SELECT visible FROM memory.withdraw_inner_for_correction($1, $2, now())",
-            &[&roster_holder, &msg_a],
-        )
-        .await
-        .unwrap();
-    assert!(!cross_corr.get::<_, bool>(0));
-
-    let cross_bond = roster_client
-        .execute(
-            "SELECT world.bond_withdraw_for_correction('owner', $1, now())",
-            &[&msg_a],
-        )
-        .await
-        .unwrap_err();
-    // No holder takes a bond event back, the message's own included.
-    assert_eq!(cross_bond.code(), Some(&SqlState::UNDEFINED_FUNCTION));
+    // No holder takes a note, a job or a bond event back, the message's own included.
+    for call in [
+        "SELECT memory.withdraw_inner_for_correction('owner', $1, now())",
+        "SELECT world.bond_withdraw_for_correction('owner', $1, now())",
+    ] {
+        let refused = roster_client.execute(call, &[&msg_a]).await.unwrap_err();
+        assert_eq!(
+            refused.code(),
+            Some(&SqlState::UNDEFINED_FUNCTION),
+            "{call}"
+        );
+    }
 
     // Roster holder can enqueue its own message without leaking to owner.
     roster_client
@@ -1201,7 +1182,7 @@ async fn inner_deriver_timers_respect_active_hours_and_cancel_without_polling() 
 }
 
 #[tokio::test]
-async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdrawal() {
+async fn an_edit_keeps_note_and_bond_and_a_forget_or_delete_removes_only_jobs_and_timers() {
     let (db, owner) = open_owner("inner_deriver_withdrawal").await;
     seed_agent(&owner, "alpha", "Even-keeled helper.").await;
     seed_agent(&owner, "baseline", "Even-keeled helper.").await;
@@ -1316,45 +1297,24 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         StepOutcome::Committed { .. }
     ));
 
-    // Bare wish ("stop being upset") with no event named withdraws nothing.
-    let no_op = inner_deriver::withdraw_for_correction(
-        &store,
-        &alpha,
-        OWNER_PERSON_ID,
-        None,
-        t0 + TimeDelta::hours(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(no_op, CorrectionOutcome::NoEventNamed);
-    let before_corr = store
+    let before_edit = store
         .scoped(&alpha, async |tx| {
             bonds::read(tx, &alpha, OWNER_PERSON_ID, t0 + TimeDelta::hours(2)).await
         })
         .await
         .unwrap();
-    assert_eq!(before_corr.mood.as_ref().unwrap().name, MoodName::Hurt);
+    assert_eq!(before_edit.mood.as_ref().unwrap().name, MoodName::Hurt);
 
-    // Explicit correction ("I was joking" on m1) makes NO second appraisal call and leaves the bond as it was,
-    // unlike a baseline agent that only ever observed m2 (`thanks`).
+    // The person rewrites m1 as a joke. That alone makes no appraisal call and takes nothing back: note and bond stay,
+    // unlike in a baseline agent that only ever observed m2 (`thanks`).
     let reqs_before = magpie.requests().len();
-    let corr = inner_deriver::withdraw_for_correction(
-        &store,
-        &alpha,
-        OWNER_PERSON_ID,
-        Some(CorrectionTarget::Message { message_id: m1 }),
-        t0 + TimeDelta::hours(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        corr,
-        CorrectionOutcome::Withdrawn {
-            notes: 1,
-            jobs: 1,
-            timers: 0,
-        }
-    );
+    owner
+        .execute(
+            "UPDATE talk.messages SET content = 'I was joking about that.' WHERE message_id = $1",
+            &[&m1],
+        )
+        .await
+        .unwrap();
     assert_eq!(magpie.requests().len(), reqs_before);
 
     store
@@ -1392,13 +1352,14 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             .await
             .unwrap(),
     );
-    assert_eq!(alpha_after, before_corr);
+    assert_eq!(alpha_after, before_edit);
+    assert_eq!(alpha_notes.len(), 2);
     assert_eq!(base_after.mood.unwrap().name, MoodName::Glad);
     assert_eq!(alpha_after.mood_pace, MoodPace::Steady);
     let rendered = inner::render_block(&alpha_notes)
-        .expect("m2 note remains")
+        .expect("both notes remain")
         .text;
-    assert!(!rendered.contains("sharp remark"));
+    assert!(rendered.contains("still stung by the sharp remark"));
     assert!(rendered.contains("quietly glad"));
 
     // True same-transaction content correction (where xmin stays identical) withdraws the claimed job.
@@ -1481,7 +1442,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
     assert_eq!(job3_state, "withdrawn");
     same_tx_owner.batch_execute("COMMIT").await.unwrap();
 
-    // Forget removes dependent jobs, timers and notes.
+    // Forget removes dependent jobs and timers.
     let (m4, rev4, _) = seed_turn_and_msg(
         &owner,
         "alpha",
@@ -1557,7 +1518,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         0
     );
 
-    // Hard DELETE removes job, timer and note, and keeps the bond event.
+    // Hard DELETE removes job and timer, and keeps the note and the bond event.
     store
         .scoped(&alpha, async |tx| {
             deriver_store::schedule_timer(
@@ -1600,11 +1561,11 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
     assert_eq!(
         count_of(
             &owner,
-            "SELECT count(*) FROM memory.inner_notes WHERE source_message_id = $1",
+            "SELECT count(*) FROM memory.inner_notes WHERE source_message_id = $1 AND felt = 'quietly glad'",
             &[&m2]
         )
         .await,
-        0
+        1
     );
     assert_eq!(
         count_of(
@@ -1662,21 +1623,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert_eq!(scan1.enqueued, 1);
     assert!(scan1.cursor < m_old);
 
-    // Explicit correction while cursor is held back must not be re-enqueued by rescanning the
-    // unchanged revision, while a genuine content edit unlocks re-enqueueing.
-    let corr_new = inner_deriver::withdraw_for_correction(
-        &store,
-        &alpha,
-        OWNER_PERSON_ID,
-        Some(CorrectionTarget::Message { message_id: m_new }),
-        t0 + TimeDelta::seconds(6),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(
-        corr_new,
-        CorrectionOutcome::Withdrawn { jobs: 1, .. }
-    ));
+    // While the cursor is held back, scanning the unchanged revision again enqueues nothing; an edit does.
     let rescan_unchanged =
         inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", t0, cfg)
             .await
@@ -1815,10 +1762,10 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert!(got_after_commit);
     c2.batch_execute("COMMIT").await.unwrap();
 
-    // 4. Explicit correction takes FOR UPDATE on talk.messages (conflicting with appraisal FOR SHARE).
+    // 4. An edit locks the talk.messages row, so an appraisal of the old text cannot be stored beside it.
     c1.batch_execute("BEGIN").await.unwrap();
     c1.execute(
-        "SELECT * FROM memory.withdraw_inner_for_correction('owner', $1, now())",
+        "UPDATE talk.messages SET content = content WHERE message_id = $1",
         &[&m_old],
     )
     .await
@@ -1836,7 +1783,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         .unwrap_err();
     assert_eq!(err.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
     c2.batch_execute("ROLLBACK").await.unwrap();
-    c1.batch_execute("COMMIT").await.unwrap();
+    c1.batch_execute("ROLLBACK").await.unwrap();
 
     // 5. fire_due_timers locks talk.messages BEFORE locking/updating timer rows (no AB-BA deadlock).
     store
@@ -2098,7 +2045,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     assert_eq!(mood.name, MoodName::Hurt);
     assert_eq!(mood.strength, MoodStrength::Moderate);
 
-    // 9. Explicit correction of a prior null-kind held note (leaving bond revision unchanged)
+    // 9. Letting go of a prior null-kind held note (leaving bond revision unchanged)
     // forces an in-flight appraisal that read that held note to abort and retry.
     let held_t = t0 + TimeDelta::hours(6);
     let held_alpha = AgentId::new("held_alpha");
@@ -2227,30 +2174,21 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
             .to_string()
             .contains("wondering about the abrupt pause")
     );
-    let corrected = inner_deriver::withdraw_for_correction(
-        &store,
-        &held_alpha,
-        OWNER_PERSON_ID,
-        Some(CorrectionTarget::Message { message_id: h1_msg }),
-        held_run_t,
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        corrected,
-        CorrectionOutcome::Withdrawn {
-            notes: 1,
-            jobs: 1,
-            timers: 0,
-        }
-    );
-    let bond_after_corr = store
+    let let_go = store
+        .scoped(&held_alpha, async |tx| {
+            let notes = inner::list_for_person(tx, OWNER_PERSON_ID).await?;
+            inner::let_go(tx, notes[0].note_id, None).await
+        })
+        .await
+        .unwrap();
+    assert!(let_go);
+    let bond_after_let_go = store
         .scoped(&held_alpha, async |tx| {
             bonds::read(tx, &held_alpha, OWNER_PERSON_ID, held_run_t).await
         })
         .await
         .unwrap();
-    assert_eq!(bond_after_corr.revision, bond_before_held_race.revision);
+    assert_eq!(bond_after_let_go.revision, bond_before_held_race.revision);
     h_release.send(()).unwrap();
     let held_race_res = held_task.await.unwrap().unwrap();
     assert!(matches!(
@@ -2271,8 +2209,8 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == h2_msg)
     ));
 
-    // 10. Content edit behind an already-advanced cursor (no pending turns) is rescanned once,
-    // while an explicit correction before rescan suppresses re-enqueue until another genuine edit.
+    // 10. Content edit behind an already-advanced cursor (no pending turns) is rescanned once
+    // for each edit.
     let rescan_t = t0 + TimeDelta::hours(7);
     let rescan_alpha = AgentId::new("rescan_alpha");
     seed_agent(&owner, "rescan_alpha", "Calm helper.").await;
@@ -2378,7 +2316,7 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     .unwrap();
     assert_eq!(r_scan3.enqueued, 0);
 
-    // Edit followed by explicit correction before rescan clears needs_rescan; a later edit unlocks it.
+    // A second and a third edit are each read once more.
     owner
         .execute(
             "UPDATE talk.messages SET content = 'Edited again.' WHERE message_id = $1",
@@ -2386,16 +2324,6 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         )
         .await
         .unwrap();
-    let corr_r = inner_deriver::withdraw_for_correction(
-        &store,
-        &rescan_alpha,
-        OWNER_PERSON_ID,
-        Some(CorrectionTarget::Message { message_id: r_msg }),
-        rescan_t + TimeDelta::seconds(3),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(corr_r, CorrectionOutcome::Withdrawn { .. }));
     let r_scan4 = inner_deriver::enqueue_new_owner_messages(
         &store,
         &rescan_alpha,
@@ -2406,11 +2334,11 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     )
     .await
     .unwrap();
-    assert_eq!(r_scan4.enqueued, 0);
+    assert_eq!(r_scan4.enqueued, 1);
 
     owner
         .execute(
-            "UPDATE talk.messages SET content = 'Edited after correction.' WHERE message_id = $1",
+            "UPDATE talk.messages SET content = 'Edited a third time.' WHERE message_id = $1",
             &[&r_msg],
         )
         .await

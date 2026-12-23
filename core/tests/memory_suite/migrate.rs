@@ -1772,6 +1772,34 @@ async fn the_kept_bonds_migration_keeps_every_row_and_lets_an_old_event_outlive_
 }
 
 #[tokio::test]
+async fn the_kept_notes_migration_keeps_every_row_and_lets_an_old_note_outlive_its_message() {
+    let (store, c) = store_below(&number_of("_memory_inner_notes_outlive_their_source.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.messages (uid, source, agent_id, session_id, role, speaker, grade, scope, content, content_sha256, ts)
+        VALUES ('m85', 'agent', 'alpha', 's', 'user', 'owner', 'owner', 'agent', 'You ruined the whole plan.', 'x85', now());
+    INSERT INTO memory.inner_notes (agent_id, person_id, holder, source_kind, source_message_id, source_revision, felt, plain_unsaid, held, state, withdrawn_at)
+        SELECT 'alpha', 'owner', 'owner', 'message', m.message_id, 'r', k.felt, k.unsaid, k.held, k.state, k.at
+        FROM talk.messages AS m, (VALUES
+            ('', '', '', 'withdrawn', now()),
+            ('ruined the whole plan', 'I tried my best', 'you ruined the whole plan by accident', 'held', NULL)
+        ) AS k (felt, unsaid, held, state, at);" };
+    let notes = "SELECT jsonb_agg(to_jsonb(n) ORDER BY state) FROM memory.inner_notes AS n";
+    let before: Value = q1! { c, notes };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, notes };
+    eq! { after, before };
+    batch! { c, "DELETE FROM talk.messages WHERE uid = 'm85'" };
+    let mut expected = before;
+    expected[0]["felt"] = "".into();
+    expected[0]["held"] = "by accident".into();
+    expected[0]["revision"] = 2.into();
+    let gone: Value = q1! { c, notes };
+    eq! { gone, expected };
+}
+
+#[tokio::test]
 async fn the_memory_holder_isolation_migration_preserves_existing_rows_and_isolates_holders() {
     let (store, c) = store_below(&number_of("_memory_holder_isolation.sql")).await;
     batch! { c, &format!("

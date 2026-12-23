@@ -3,8 +3,8 @@
 //!
 //! Each row lives in `memory.inner_notes` under strict per-agent and holder RLS with zero numeric
 //! score or strength columns (strength lives on `world.bonds`). Only `SECURITY DEFINER` routines
-//! in schema `memory` mutate rows. Correcting, forgetting or deleting a cited message withdraws or
-//! removes its notes in the same transaction, so a stored note never needs its source checked again.
+//! in schema `memory` mutate rows. A note outlives its message: forgetting or deleting one takes only
+//! the words quoted from it out of the notes, in the same transaction, so a stored note never needs its source checked again.
 
 use std::sync::LazyLock;
 use std::time::SystemTime;
