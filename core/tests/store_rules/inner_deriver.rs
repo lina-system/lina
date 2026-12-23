@@ -2507,6 +2507,89 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
     ));
 }
 
+/// The message an appraisal reads may go or change while the model answers. That answer is then dropped whole.
+#[tokio::test]
+async fn an_answer_about_a_message_that_went_or_changed_meanwhile_is_dropped() {
+    let (db, owner) = open_owner("inner_deriver_source_gone").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-22T09:00:00Z");
+    for (name, change) in [
+        (
+            "forgotten",
+            "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
+        ),
+        ("deleted", "DELETE FROM talk.messages WHERE message_id = $1"),
+        (
+            "edited",
+            "UPDATE talk.messages SET content = 'You help a lot.' WHERE message_id = $1",
+        ),
+    ] {
+        seed_agent(&owner, name, "Calm helper.").await;
+        let agent = AgentId::new(name);
+        let conv = seed_conv(&owner, name, "owner", "app").await;
+        let (message, _, _) = seed_turn_and_msg(
+            &owner,
+            name,
+            "owner",
+            conv,
+            &format!("{name}-1"),
+            "complete",
+            "owner",
+            "You ruin everything.",
+            json!({}),
+            t0,
+        )
+        .await;
+        let scan = inner_deriver::enqueue_new_owner_messages(
+            &store,
+            &agent,
+            OWNER_PERSON_ID,
+            "app",
+            t0,
+            AppraisalConfig::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(scan.enqueued, 1, "{name}");
+
+        let (release, gate) = std::sync::mpsc::channel();
+        let answer = json!({"kind": "rough_words", "felt": "stung", "plain_unsaid": "That hurt."});
+        let magpie = Magpie::start(vec![Reply::Gated(vec![answer.to_string()], gate)]);
+        let client = mock_world_client(&magpie, store.clone());
+        let changed = async {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while magpie.requests().is_empty() {
+                assert!(std::time::Instant::now() < deadline, "{name}: no call");
+                tokio::task::yield_now().await;
+            }
+            assert_eq!(owner.execute(change, &[&message]).await.unwrap(), 1);
+            release.send(()).unwrap();
+        };
+        let run = inner_deriver::run_once(
+            &store,
+            Some(&client),
+            &agent,
+            OWNER_PERSON_ID,
+            t0,
+            AppraisalConfig::default(),
+        );
+        let (outcome, ()) = tokio::join!(run, changed);
+        assert!(
+            matches!(outcome.unwrap(), StepOutcome::Withdrawn { .. }),
+            "{name}: the answer was not dropped"
+        );
+        for table in ["memory.inner_notes", "world.bond_events"] {
+            let rows: i64 = one(
+                &owner,
+                &format!("SELECT count(*) FROM {table} WHERE agent_id = $1"),
+                &[&name],
+            )
+            .await;
+            assert_eq!(rows, 0, "{name}: {table}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_edited_message_is_read_anew_keeps_what_was_read_and_moves_the_bond_once() {
     let (db, owner) = open_owner("inner_deriver_edits").await;
