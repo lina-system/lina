@@ -28,12 +28,12 @@ run result, and an unknown field is refused.
 
 | Input type | Constraints |
 | --- | --- |
-| `text` | `max_length` in characters |
+| `text` | `max_length` in characters, from 1 |
 | `number` | `unit` (`krw`, `pieces`), `min`, `max` |
 | `date`, `time_window` | none |
 | `document` | `accepts` (`pasted_text`, `text_file`): a conversation reads no other file's content |
 
-Any input may name another of its type in `differs_from`.
+Any input may name another of its type in `differs_from`. No list names one value twice.
 
 To remove a scenario, delete its file and add its ID to `retired.txt`. To bring one back, give it a new ID.
 `scripts/ci/check_scenarios.py` compares IDs and versions with the base commit.

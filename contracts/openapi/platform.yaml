@@ -1296,7 +1296,7 @@ components:
         type: {type: string, enum: [text, number, date, time_window, document]}
         label: {$ref: '#/components/schemas/ScenarioWords'}
         required: {type: boolean}
-        max_length: {type: integer, description: In characters.}
+        max_length: {type: integer, minimum: 1, description: In characters.}
         unit: {type: string, enum: [krw, pieces]}
         min: {type: integer, description: Included.}
         max: {type: integer, description: Included.}

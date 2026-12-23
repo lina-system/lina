@@ -139,7 +139,7 @@ pub struct Input {
     pub required: bool,
     /// Of a text, in characters.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub max_length: Option<u32>,
+    pub max_length: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<Unit>,
     /// Of a number, in its unit, both ends included.
@@ -345,6 +345,8 @@ pub enum Fault {
     Constraints(String),
     #[error("the input {0} differs_from no other input of its type")]
     DiffersFrom(String),
+    #[error("{0} names one value twice")]
+    Repeated(&'static str),
     #[error("modes, steps and the search words of each language each name at least one")]
     Empty,
     #[error("an example_only definition gives a reason, and a runnable one gives none")]
@@ -411,6 +413,10 @@ fn screen_strings(value: &Value) -> Result<(), Fault> {
     }
 }
 
+fn repeats<T: PartialEq>(values: &[T]) -> bool {
+    (1..values.len()).any(|at| values[..at].contains(&values[at]))
+}
+
 impl Scenario {
     fn parse(text: &str) -> Result<Self, Fault> {
         // The file as written covers its comments; each value alone covers what YAML quotes and escapes hide.
@@ -433,6 +439,19 @@ impl Scenario {
             || self.search_words.en.is_empty()
         {
             return Err(Fault::Empty);
+        }
+        for (field, repeated) in [
+            ("search_words.ko", repeats(&self.search_words.ko)),
+            ("search_words.en", repeats(&self.search_words.en)),
+            ("kits", repeats(&self.kits)),
+            ("connections", repeats(&self.connections)),
+            ("effects.reads", repeats(&self.effects.reads)),
+            ("effects.writes", repeats(&self.effects.writes)),
+            ("modes", repeats(&self.modes)),
+        ] {
+            if repeated {
+                return Err(Fault::Repeated(field));
+            }
         }
         if (self.availability.status == Status::ExampleOnly) != self.availability.reason.is_some() {
             return Err(Fault::Reason);
@@ -464,6 +483,9 @@ impl Scenario {
                 || input.min > input.max
             {
                 return Err(Fault::Constraints(key()));
+            }
+            if repeats(&input.accepts) {
+                return Err(Fault::Repeated("accepts"));
             }
             if let Some(other) = &input.differs_from
                 && !self
@@ -669,6 +691,11 @@ mod tests {
                 "charges",
             ),
             (
+                "[image]",
+                &all.replace("[upload", "[upload, upload"),
+                "effects.writes names",
+            ),
+            (
                 "[research]",
                 "changes_source: true, writes: [], delivers: false, charges: false",
                 "no kit writes",
@@ -697,7 +724,27 @@ mod tests {
             ),
             ("type: document", "type: date", "wrong constraints"),
             ("    max_length: 200\n", "", "wrong constraints"),
+            ("max_length: 200", "max_length: 0", "nonzero"),
             ("key: revised", "key: previous", "declared twice"),
+            (
+                "[pasted_text, text_file]",
+                "[text_file, text_file]",
+                "accepts names",
+            ),
+            ("\"조항\"", "\"계약서\"", "search_words.ko names"),
+            ("\"clause\"", "\"contract\"", "search_words.en names"),
+            ("kits: []", "kits: [research, research]", "kits names"),
+            (
+                "connections: []",
+                "connections: [mail, mail]",
+                "connections names",
+            ),
+            (
+                "[given_documents]",
+                "[given_documents, given_documents]",
+                "effects.reads names",
+            ),
+            ("modes: [once]", "modes: [once, once]", "modes names"),
             (
                 "differs_from: previous",
                 "differs_from: scope",
@@ -817,7 +864,8 @@ mod tests {
         let next = Catalog::parse(&[(korail, shipped(korail)), (ID, &changed)], goods).unwrap();
         let limit = |catalog: &Catalog| {
             let scenario = catalog.find(ID).unwrap();
-            (scenario.version.get(), scenario.inputs[2].max_length)
+            let max_length = scenario.inputs[2].max_length.map(NonZeroU32::get);
+            (scenario.version.get(), max_length)
         };
 
         let before = first();
