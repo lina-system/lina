@@ -69,12 +69,19 @@ test("a result card names its version and a newer one, and opens the version its
 
 test.each([[false, "읽기 실패"], [true, "연결 끊김"]])("a history that could not be read (offline: %s) is read again from an earlier version's page", async (offline, word) => {
   const source = new SyntheticSource({ deskVersions: true }), [, , first] = await commits(source);
-  vi.spyOn(source.deskVersions!, "history").mockResolvedValueOnce({ kind: "failed", offline } as never);
+  const api = source.deskVersions!, read = api.history.bind(api);
+  let answer = () => {};
+  vi.spyOn(api, "history").mockResolvedValueOnce({ kind: "failed", offline } as never)
+    .mockImplementationOnce((file) => new Promise((resolve) => { answer = () => resolve(read(file)); }));
   const app = await openApp(address(first), { source });
   const file = within(await app.findByTestId("screen-file"));
   const retry = await file.findByRole("button", button("다시 시도"));
   expect(retry.parentElement!.textContent).toContain(word);
+  retry.focus();
   fireEvent.click(retry);
+  await waitFor(() => expect(retry.parentElement!.textContent).toContain("불러오는 중"));
+  expect(document.activeElement).toBe(retry);
+  answer();
   expect((await file.findByTestId("version-line")).textContent).toMatch(/^v1 · /);
   expect(file.queryByRole("button", button("다시 시도"))).toBeNull();
 });

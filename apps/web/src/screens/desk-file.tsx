@@ -11,10 +11,10 @@ import { useApp } from "../ui/parts";
 import { href, linkClick } from "../router";
 import { CODE_WORD, FILE_VERSION_WORD, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
 import { CopyIcon, DownloadIcon, EyeIcon, FileCodeIcon, OpenOutIcon, SourceIcon } from "./desk-icons";
-import { AudioPreview, download, fetchContent, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
+import { AudioPreview, download, fetchContent, mediaFailure, PreviewStatus, readFailure, RetryPreview, useAddress, VideoPreview, type Content } from "./desk-media";
 import { OfficePreview } from "./desk-office";
 import { PdfPages } from "./desk-pdf";
-import { DeskVersions, fileState } from "./desk-versions";
+import { DeskVersions, FailedLine, failureOf, fileState } from "./desk-versions";
 import { FrameClose, Header } from "./details";
 import { isOlder, RevisionPanel, useHistory } from "./desk-revision";
 import { FileContext, useResultSource } from "./file-context";
@@ -35,11 +35,11 @@ export function DeskFileScreen(props: FileProps) {
 
 function FileView({ repo, run, path, commit, read, head = true, reload, notice }: FileProps & { reload: (notice?: string) => void; notice: string }) {
   const { store, wide } = useApp(), [file, setFile] = useState<DeskFile | null>(null);
-  const lookup = useFileLookup(repo, path, file), origin = useResultSource(run, path);
+  const { lookup, again, retry } = useFileLookup(repo, path, file), origin = useResultSource(run, path);
   const data = lookup?.kind === "data" ? lookup.data : undefined;
   // A file at a commit and a run's result are both one version; the file as it is now has them all.
   const named = useMemo(() => repo !== undefined && commit !== undefined ? { repo, path, commit } : null, [repo, path, commit]);
-  const saved = named ?? origin?.saved ?? null, [history, readAgain] = useHistory(file?.ok ? saved : null), older = saved !== null && isOlder(history, saved);
+  const saved = named ?? origin?.saved ?? null, [history, readAgain, reading] = useHistory(file?.ok ? saved : null), older = saved !== null && isOlder(history, saved);
   useEffect(() => {
     let live = true;
     void read(store.source).then((result) => {
@@ -62,13 +62,13 @@ function FileView({ repo, run, path, commit, read, head = true, reload, notice }
   const versions = repo && !named ? { repo, path, file, lookup: data, onChanged: reload, download } : null;
   const links = <>
     {data && file?.ok && <FileContext lookup={data} />}
-    {lookup?.kind === "failed" && !lookup.denied && <p class="sub" role="status">{W.readFailed(W.cards)}</p>}
+    {lookup?.kind === "failed" && !lookup.denied && <FailedLine failure={failureOf(lookup)} what={W.cards} busy={again} retry={retry} />}
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
   </>;
   const source = origin && file?.ok && !older && <footer class="file-actions file-foot">
     <a href={href({ name: "file", repo: origin.lookup.repo, path: origin.lookup.path })} title={`${origin.lookup.repo}/${origin.lookup.path}`} onClick={linkClick} data-testid="file-open-desk">{FILE_WORDS.openInDesk}</a>
   </footer>;
-  const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, readAgain, download, preview, toCurrent: Boolean(named) || older };
+  const revision = { saved: file?.ok && (named || history) ? saved : null, versions: history, readAgain, reading, download, preview, toCurrent: Boolean(named) || older };
   if (framed) {
     const bar = (actions: ComponentChildren) => <header class="desk-file-bar">
       {above}<h1 class="detail-title">{name}</h1>{line && <p class="head-line" data-testid="head-line">{line}</p>}{actions}<FrameClose />
@@ -205,6 +205,6 @@ function TextSheet({ text, name, kind, about, content }: Sheet & { text: string;
 }
 
 function ImagePreview({ name, content }: { name: string; content: Content }) {
-  const url = useAddress(content), [failed, setFailed] = useState(false);
-  return failed ? <PreviewStatus state="failed" /> : url ? <img class="desk-image" alt={name} src={url} onError={() => setFailed(true)} /> : null;
+  const url = useAddress(content), [failure, setFailure] = useState<ReturnType<typeof mediaFailure> | null>(null);
+  return failure ? <PreviewStatus state={failure} /> : url ? <img class="desk-image" alt={name} src={url} onError={() => setFailure(mediaFailure(content))} /> : null;
 }
