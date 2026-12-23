@@ -1930,6 +1930,14 @@ pub async fn test_run_turn(
     run::run(&services.0, engine, turn, frames, stop, || {}).await;
 }
 
+/// Withdraws the stored tool result `uid`, as a turn does when memory changed while the tool read.
+#[cfg(feature = "test-tools")]
+pub async fn test_scrub_tool_result(store: &Store, turn: &Turn, uid: &str) -> Result<(), String> {
+    run::scrub_racy_tool_result(store, turn, uid, "", "", false)
+        .await
+        .map_err(|failure| format!("{failure:?}"))
+}
+
 #[cfg(feature = "test-tools")]
 pub async fn test_begin(tx: &Transaction<'_>, turn: &Turn) -> Result<bool, StoreError> {
     begin(tx, turn).await

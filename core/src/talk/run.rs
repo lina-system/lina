@@ -2184,7 +2184,7 @@ async fn scrub_racy_tool_result_in_tx(
     Ok(())
 }
 
-async fn scrub_racy_tool_result(
+pub(super) async fn scrub_racy_tool_result(
     store: &crate::store::Store,
     turn: &Turn,
     uid: &str,
@@ -2193,6 +2193,9 @@ async fn scrub_racy_tool_result(
     scrub_session_lines: bool,
 ) -> Result<(), Failure> {
     turn.scoped(store, async |tx| {
+        // A forget holds the events lock when it reaches the results that quote its target. This update takes them the
+        // other way round.
+        tx.execute(crate::memory::forget::LOCK, &[]).await?;
         scrub_racy_tool_result_in_tx(
             tx,
             turn.agent.as_str(),
