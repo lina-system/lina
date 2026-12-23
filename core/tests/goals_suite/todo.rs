@@ -440,6 +440,7 @@ async fn a_core_without_owner_flags_takes_no_answer_to_an_approval() {
     sc!(&s, "alpha", |tx| cg::todo_approval(
         tx,
         todo,
+        Code::listed("delete_for_good"),
         &json!({"target": "two pages"})
     )
     .await);
@@ -652,7 +653,7 @@ async fn only_an_owner_device_holds_and_only_a_question_that_goes_ahead_by_itsel
     }
     // A core with no owner set has no owner device, so nobody sets or lifts a hold there.
     drop(core);
-    let core = Core::start(&db, &magpie);
+    let core = Core::start_with_args(&db, &magpie, NO_OWNER);
     for (todo, hold) in [(ask, false), (free, true)] {
         let (st, body) = post_hold(&core, todo.0, owner, json!({"hold": hold})).await;
         eq! { (st, &body["error"]["code"]), (403, &json!("not_owner_device")), "{body}" };
