@@ -477,7 +477,7 @@ components:
       required: [name, roles]
       properties:
         name: {type: string, minLength: 1, maxLength: 64}
-        roles: {type: array, minItems: 1, description: 'One machine at most holds main_core. user_computer combines only with main_core.', items: {$ref: '#/components/schemas/MachineRole'}}
+        roles: {type: array, minItems: 1, description: 'One machine at most holds main_core. user_computer combines only with main_core. mac_build_machine combines with neither linux_build_server nor gpu_server.', items: {$ref: '#/components/schemas/MachineRole'}}
         roles_assumed: {type: boolean, description: Nobody chose the roles yet. The first report of the machine's node settles them.}
         lifecycle: {type: string, enum: [preparing, conformed, joined, draining, retired], default: preparing}
         add_ons: {type: array, items: {$ref: '#/components/schemas/MachineAddOn'}}
@@ -498,10 +498,10 @@ components:
         read_by: {type: string, description: The machine whose node reports a read-only check of this one.}
     MachineAddOn:
       oneOf:
-        - {type: object, additionalProperties: false, required: [kind, drains], properties: {kind: {type: string, enum: [owner_window]}, drains: {type: string, enum: [gpus, node]}}}
-        - {type: object, additionalProperties: false, required: [kind, name], properties: {kind: {type: string, enum: [attachable_accelerator]}, name: {type: string}}}
-        - {type: object, additionalProperties: false, required: [kind, name, why, reservation], properties: {kind: {type: string, enum: [extra_service]}, name: {type: string}, why: {type: string}, reservation: {type: object, additionalProperties: false, required: [memory_mib, cpus], properties: {memory_mib: {type: integer, minimum: 0}, cpus: {type: integer, minimum: 0}}}, key_name: {type: string, description: 'The name of the scoped key, never the key.'}}}
-        - {type: object, additionalProperties: false, required: [kind], properties: {kind: {type: string, enum: [unsteady_link]}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, drains], properties: {kind: {type: string, enum: [owner_window]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, drains: {type: string, enum: [gpus, node]}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name], properties: {kind: {type: string, enum: [attachable_accelerator]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date, name, reservation], properties: {kind: {type: string, enum: [extra_service]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}, name: {type: string}, reservation: {type: object, additionalProperties: false, required: [memory_mib, cpus], properties: {memory_mib: {type: integer, minimum: 0}, cpus: {type: integer, minimum: 0}}}, key_name: {type: string, description: 'The name of the scoped key, never the key.'}}}
+        - {type: object, additionalProperties: false, required: [kind, reason, date], properties: {kind: {type: string, enum: [unsteady_link]}, reason: {type: string, description: Why the machine has it.}, date: {type: string, format: date, description: Since when.}}}
     RosterRevision:
       type: object
       additionalProperties: false
