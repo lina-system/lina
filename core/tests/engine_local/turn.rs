@@ -1831,3 +1831,35 @@ async fn approval_ref_must_match_the_current_registered_answer() {
         1
     );
 }
+
+#[tokio::test]
+async fn forget_tool_obeys_a_korean_command_and_refuses_what_is_not_one() {
+    let c = TurnCtx::new("ko-forget").await;
+    let line: i64 = c
+        .scalar(
+            "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+             VALUES ('*',current_date,'owner','파란 난초를 키운다.','person:owner') RETURNING line_id",
+            &[],
+        )
+        .await;
+    let line_ref = format!("line:{line}");
+    for (id, words, left) in [
+        ("negated", format!("{line_ref} 잊지 마"), 1_i64),
+        ("quoted", format!("\"{line_ref} 잊어줘\""), 1),
+        ("asked", format!("{line_ref} 언제 지웠어?"), 1),
+        ("command", format!("{line_ref} 잊어줘"), 0),
+    ] {
+        c.stand_in.next(&[
+            tool_call(id, "forget", json!({"refs": [line_ref]})),
+            answer_frame(id, None, "ok"),
+        ]);
+        c.post(&words).await;
+        let kept: i64 = c
+            .scalar(
+                "SELECT count(*) FROM memory.lines WHERE line_id = $1",
+                &[&line],
+            )
+            .await;
+        assert_eq!(kept, left, "{words}: {}", c.answer(id));
+    }
+}
