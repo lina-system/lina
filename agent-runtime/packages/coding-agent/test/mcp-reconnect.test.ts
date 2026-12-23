@@ -486,6 +486,8 @@ interface RemoteServerOptions {
 	refuse?: (message: { id: string | number; method: string }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined;
+	/** The client sends credentials it can renew: a command that prints another value each time it runs. */
+	renewable?: boolean;
 }
 
 /**
@@ -610,7 +612,11 @@ describe("a remote tool call that fails", () => {
 			await removeWithRetries(workDir);
 		};
 		const type = kind === "sse" ? "sse" : "http";
-		const open = async (headers?: Record<string, string>) => {
+		const minted = path.join(workDir, "minted");
+		const credentials = options?.renewable
+			? { Authorization: `!echo >> "${minted}"; wc -l < "${minted}"` }
+			: undefined;
+		const open = async (headers: Record<string, string> | undefined = credentials) => {
 			await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy, headers } }, {});
 			expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
 		};
@@ -656,15 +662,17 @@ describe("a remote tool call that fails", () => {
 		}, 20_000);
 	}
 
+	const textOf = (result: Awaited<ReturnType<MCPTool["execute"]>>): string =>
+		result.content[0]?.type === "text" ? result.content[0].text : "";
+
 	/** The first call failed without proof that it did not run: it ran once, the agent is told, and the next call works. */
 	async function expectNotRepeated({ remote, call }: Awaited<ReturnType<typeof connect>>): Promise<void> {
 		const failed = await call();
 
 		expect(remote.seen.toolCalls).toBe(1);
 		expect(failed.isError).toBe(true);
-		const text = failed.content[0]?.type === "text" ? failed.content[0].text : "";
-		expect(text).toContain("retryable: no");
-		expect(text).toContain("may already have run; check its effect before retrying");
+		expect(textOf(failed)).toContain("retryable: no");
+		expect(textOf(failed)).toContain("may already have run; check its effect before retrying");
 
 		// The next call is a new one, on a working connection.
 		expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
@@ -722,6 +730,33 @@ describe("a remote tool call that fails", () => {
 			await expectNotRepeated(
 				await connect(kind, { answer: n => (n === 1 ? redirectNowhere(status) : undefined) }, headerPolicy),
 			);
+		},
+		20_000,
+	);
+
+	it.each([502, 503, 404])(
+		"sends a call that was refused with HTTP 401 again although the probe before that got HTTP %i",
+		async status => {
+			let refused = 0;
+			let probed = 0;
+			const { remote, call } = await connect("http", {
+				renewable: true,
+				refuse: ({ method }) => {
+					if (method === "tools/call" && refused++ === 0) return new Response("expired", { status: 401 });
+					// A 404 to the probe has the handshake tried next.
+					const probe = method === "server/discover" || (status === 404 && method === "initialize");
+					if (!probe || refused === 0 || probed > (status === 404 ? 1 : 0)) return undefined;
+					probed++;
+					return new Response("restarting", { status });
+				},
+			});
+			// The server's era was learned too long ago to be taken for granted.
+			const now = Date.now;
+			vi.spyOn(Date, "now").mockImplementation(() => now() + 8 * 24 * 60 * 60 * 1_000);
+
+			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(probed).toBeGreaterThan(0);
+			expect(remote.seen.toolCalls).toBe(1);
 		},
 		20_000,
 	);

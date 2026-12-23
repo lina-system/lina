@@ -1078,7 +1078,7 @@ export const mcpUpstreams: McpUpstreams = {
 				});
 			}
 			if (stdio) throw startError(error, stdio);
-			throw normalizeMCPTransportError(error, { transport: kind, stage: "connect" });
+			throw unsentError(normalizeMCPTransportError(error, { transport: kind, stage: "connect" }));
 		} finally {
 			await stdio?.close();
 		}
