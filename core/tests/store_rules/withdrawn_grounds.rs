@@ -2,6 +2,8 @@
 //! request, whichever kind of item it names, and when a channel room is left out. A line that goes or changes in any
 //! other way leaves no note, and neither does one that another source keeps.
 
+use std::time::Duration;
+
 use serde_json::json;
 use tokio_postgres::Client;
 
@@ -291,6 +293,69 @@ async fn a_line_that_another_source_keeps_is_still_a_ground() {
         ["run 1"],
         "a passage that was read and went was not noted"
     );
+}
+
+#[tokio::test]
+async fn a_stopped_goal_is_noted_and_a_done_one_is_not() {
+    let (db, o) = open_owner("grounds_stopped").await;
+    exec(&o, WORK).await;
+    let a = agent(&db, "a").await;
+    let (told, order) = (message(&o, "told").await, message(&o, "order").await);
+    let mut seen = 0;
+    let end = "UPDATE goals.goals SET state = $1, state_at = now()";
+    let forget = "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)";
+    for (state, text, who) in [
+        ("stopped", "Blue chairs", vec!["session"]),
+        ("done", "Oak tables", vec![]),
+    ] {
+        let line = line(&a, "person:orchard", text, &[told], &[]).await;
+        read(&a, SESSION, "open", "line_id", line).await;
+        run(&o, end, &[&state]).await;
+        let outcome: String = one(&a, forget, &[&line, &order]).await;
+        assert_eq!(outcome, "forgotten");
+        assert_eq!(
+            noted(&o, &mut seen).await,
+            who,
+            "who is noted of a goal that is {state}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn leaving_a_room_out_locks_its_messages_before_its_lines() {
+    let (db, o) = open_owner("grounds_order").await;
+    exec(&o, WORK).await;
+    exec(&o, include_str!("../fixtures/channels/confirmation.sql")).await;
+    let a = agent(&db, "a").await;
+    let ferry = channel_line(&o, &a, "1", "Ferry at nine").await;
+
+    // Another message of the room is held, as the extraction holds the one it reads before it locks a line.
+    exec(&o, "BEGIN").await;
+    exec(
+        &o,
+        "SELECT FROM memory.channel_messages WHERE key = '2' FOR SHARE",
+    )
+    .await;
+    let left = tokio::task::spawn_blocking(move || {
+        db.lina_core(&["keep", "channels", "leave-out", "sample", "self", "a"]);
+        db
+    });
+    let waits = "SELECT EXISTS (SELECT FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid)))";
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while !one::<bool>(&o, waits, &[]).await {}
+    })
+    .await
+    .expect("leaving the room out waits for the message");
+    let free = "SELECT line_id FROM memory.lines WHERE line_id = $1 FOR UPDATE NOWAIT";
+    let free = o.query_one(free, &[&ferry]).await;
+    assert!(
+        free.is_ok(),
+        "leaving a room out holds a line while it waits for a message: {free:?}"
+    );
+    exec(&o, "COMMIT").await;
+    let _db = left.await.unwrap();
+    let kept = "SELECT count(*) FROM memory.lines WHERE line_id = $1";
+    assert_eq!(count_of(&o, kept, &[&ferry]).await, 0);
 }
 
 #[tokio::test]

@@ -1,8 +1,8 @@
 -- Forgetting a source holds the outgoing act that rests on it (lina#2560).
--- What a goal read is known from its receipts in memory.reads, and those go together with the source. So the open goals
--- and runs that hold a receipt are noted before that, at the two places where the owner takes a source back: the ledger
--- row that every request to forget writes ahead of its deletes, and the mark of a channel room that is left out. A
--- request also takes the summaries that quote what is forgotten; those are noted as they go.
+-- What a goal read is known from its receipts in memory.reads, and those go together with the source. So the goals that
+-- are not done, and their runs, are noted before that when they hold a receipt, at the two places where the owner takes a
+-- source back: the ledger row that every request to forget writes ahead of its deletes, and the mark of a channel room
+-- that is left out. A request also takes the summaries that quote what is forgotten; those are noted as they go.
 -- A line or a finding that another source supports may stay, and is a ground still. Which ones stay is for the rules
 -- that delete them, so the note waits for the end of the transaction: it stands when something that was read is gone by
 -- then, and is dropped otherwise. It commits or rolls back with the request. A line that goes or changes in any other
@@ -20,8 +20,9 @@
 --       memory.note_withdrawn(bigint[], bigint[]), goals.settle_withdrawn_ground(),
 --       goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]), memory.any_gone(bigint[], uuid[]);
 --   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at;
+--   DROP INDEX memory.forgotten_time;
 
--- Something an open goal had read was withdrawn. It names neither the source nor its text.
+-- Something a goal had read was withdrawn. It names neither the source nor its text.
 CREATE TABLE goals.withdrawn_grounds (
     ground_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     goal_id uuid NOT NULL REFERENCES goals.goals (goal_id) ON DELETE CASCADE,
@@ -39,6 +40,9 @@ GRANT SELECT ON goals.withdrawn_grounds TO lina_app;
 -- When the core recorded on the goal that a ground was withdrawn after this attempt had started.
 ALTER TABLE goals.act_attempts ADD COLUMN withdrawn_at timestamptz;
 
+-- memory.note_forgotten_summary asks for each deleted summary whether its transaction wrote to the ledger.
+CREATE INDEX forgotten_time ON memory.forgotten (forgotten_at);
+
 -- Whether one of these lines is gone, or one of these findings no longer stands.
 CREATE FUNCTION memory.any_gone(lines bigint[], findings uuid[]) RETURNS boolean
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -49,14 +53,14 @@ CREATE FUNCTION memory.any_gone(lines bigint[], findings uuid[]) RETURNS boolean
 $$;
 REVOKE ALL ON FUNCTION memory.any_gone(bigint[], uuid[]) FROM PUBLIC, lina_app;
 
--- Notes the open goal of a turn or a run. As the owner, like the rest here: the one who forgets may not read every
--- agent's turns, and the app role writes no note.
+-- Notes the goal of a turn or a run, unless it is done: a stopped goal can be opened again. As the owner, like the rest
+-- here: the one who forgets may not read every agent's turns, and the app role writes no note.
 CREATE FUNCTION goals.note_withdrawn_ground(turn uuid, run uuid, lines bigint[], findings uuid[]) RETURNS void
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     INSERT INTO goals.withdrawn_grounds (goal_id, run_id, lines, findings)
     SELECT g.goal_id, run, lines, findings
     FROM goals.goals g
-    WHERE g.state = 'open' AND g.goal_id = coalesce(
+    WHERE g.state IN ('open', 'stopped') AND g.goal_id = coalesce(
         (SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = run),
         (SELECT s.goal_id FROM talk.turns u JOIN goals.goals s USING (conversation_id) WHERE u.turn_id = turn));
 $$;
@@ -83,8 +87,11 @@ CREATE CONSTRAINT TRIGGER settle_withdrawn_ground AFTER INSERT ON goals.withdraw
 CREATE FUNCTION memory.note_withdrawn(gone_lines bigint[], gone_spans bigint[]) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    -- The caller deletes these rows next. Locking them now waits for a receipt that is still being written, which the
-    -- read below would otherwise miss, and keeps out later ones.
+    -- The caller deletes these rows next. Locking them now waits for a receipt of a line or a passage that is still being
+    -- written, which the read below would otherwise miss, and keeps out later ones. A receipt of a finding refers to the
+    -- finding alone, so one written at this moment can be missed when a source or a passage is forgotten. The findings are
+    -- not locked for it: the writer of a receipt locks the finding and then its messages, and a request to forget a message
+    -- holds that message already, so the two could wait for each other.
     PERFORM FROM memory.spans WHERE span_id = ANY(gone_spans) ORDER BY span_id FOR UPDATE;
     PERFORM FROM memory.lines WHERE line_id = ANY(gone_lines) ORDER BY line_id FOR UPDATE;
     PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id,
@@ -160,10 +167,12 @@ REVOKE ALL ON FUNCTION memory.note_forgotten_summary() FROM PUBLIC;
 CREATE TRIGGER note_forgotten_summary BEFORE DELETE ON memory.summaries
     FOR EACH ROW EXECUTE FUNCTION memory.note_forgotten_summary();
 
--- Leaving a room out writes no ledger row. It marks the room and then deletes its messages.
+-- Leaving a room out writes no ledger row. It marks the room and then deletes its messages. They are locked before the
+-- lines, as in memory.forget_channel and in the extraction, which hold a message when they lock a line drawn from it.
 CREATE FUNCTION memory.note_left_out_room() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
+    PERFORM FROM memory.channel_messages WHERE room_id = NEW.room_id ORDER BY message_id FOR UPDATE;
     PERFORM memory.note_withdrawn(
         ARRAY(SELECT s.line_id FROM memory.line_channel_sources s
               JOIN memory.channel_messages m USING (message_id) WHERE m.room_id = NEW.room_id),
