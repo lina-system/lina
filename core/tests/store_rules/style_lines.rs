@@ -433,7 +433,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         .await
         .unwrap();
 
-    // Source withdrawal drops surviving distinct episodes below 3 -> demotes to candidate.
+    // Forgetting source messages keeps the adopted line while another message still says it (lina#2572).
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = '2026-12-02T12:00:00Z'::timestamptz WHERE message_id = $1",
@@ -441,7 +441,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         )
         .await
         .unwrap();
-    // Wait: m1b stays live in the same episode; also forgetting m1b, m2, m2b drops below 3.
+    // m2b and m3 remain: 2 episodes, below the adoption gate.
     owner
         .execute(
             "UPDATE talk.messages SET forgotten_at = '2026-12-02T12:05:00Z'::timestamptz
@@ -457,7 +457,7 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
             &[&style_id],
         )
         .await,
-        "candidate"
+        "adopted"
     );
 
     // Forget permanently via memory.forget_style -> refuses future re-proposal and spares world.tastes.
@@ -567,6 +567,216 @@ async fn style_gate_adopts_across_idle_episodes_in_one_app_chat_and_spares_taste
         )
         .await,
         1
+    );
+}
+
+const BEHAVIOR: (&str, Option<&str>, Option<&str>) = ("behavior", None, Some("brief_replies"));
+const SAID: (&str, Option<&str>, Option<&str>) = ("said", Some("Keep it short."), None);
+
+/// The person says "Keep it short." to agent `a` in a conversation of its own.
+async fn say(owner: &Client, uid: &str, ts: &str) -> Uuid {
+    let conv = Uuid::new_v4();
+    let parts = serde_json::json!([{"type": "text", "text": "Too long. Keep it short."}]);
+    seed_msg(owner, "a", conv, ("goal", "complete"), uid, parts, ts).await;
+    conv
+}
+
+/// Records message `uid` for or against a line, with the correction the `rule` tool keeps beside a spoken one.
+async fn record(
+    a: &Client,
+    (kind, statement, code): (&str, Option<&str>, Option<&str>),
+    (conv, uid): (Uuid, &str),
+    sign: i16,
+) -> (String, i32) {
+    let correction = statement.map(|_| Uuid::new_v4());
+    if let Some(id) = correction {
+        run(
+            a,
+            "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+             VALUES ($1, public.lina_current_agent(), $2, $3, 'Too long. Keep it short.', 'style',
+                     jsonb_build_object('statement', $4::text), 'Too long.')",
+            &[&id, &conv, &uid, &statement],
+        )
+        .await;
+    }
+    r2(
+        a,
+        "SELECT status, support_episodes FROM memory.record_style_evidence(
+             'owner', $1, $2, $3, 'any', 'any', 'any', $4, $5, $6, $7, NULL, NULL
+         )",
+        &[&kind, &statement, &code, &conv, &uid, &correction, &sign],
+    )
+    .await
+}
+
+/// Writes the person's request that `forget_message` needs, and returns its id.
+async fn forget_order(owner: &Client) -> i64 {
+    let parts = serde_json::json!([{"type": "text", "text": "Forget those messages."}]);
+    let place = ("goal", "running");
+    let conv = Uuid::new_v4();
+    seed_msg(
+        owner,
+        "a",
+        conv,
+        place,
+        "a:order",
+        parts,
+        "2026-12-20T09:00:00Z",
+    )
+    .await
+}
+
+async fn forget_messages(a: &Client, order: i64, uids: &[&str]) {
+    for uid in uids {
+        let outcome: String = one(
+            a,
+            "SELECT outcome FROM talk.forget_message($1, $2, 'owner')",
+            &[uid, &order],
+        )
+        .await;
+        assert_eq!(outcome, "forgotten", "{uid}");
+    }
+}
+
+async fn line_status(a: &Client) -> Option<String> {
+    q1(a, "SELECT status FROM memory.style_lines", &[])
+        .await
+        .pop()
+}
+
+#[tokio::test]
+async fn forgetting_every_source_keeps_an_adopted_behavior_until_two_later_contrary_episodes() {
+    let (db, owner) = open_owner("style_lines_kept_behavior").await;
+    let a = agent(&db, "a").await;
+    let order = forget_order(&owner).await;
+    let days = [
+        ("a:1", 1),
+        ("a:2", 2),
+        ("a:3", 3),
+        ("a:4", 4),
+        ("a:5", 5),
+        ("a:6", 6),
+    ];
+    let mut conv = Vec::new();
+    for (uid, day) in days {
+        conv.push((
+            say(&owner, uid, &format!("2026-12-0{day}T09:00:00Z")).await,
+            uid,
+        ));
+    }
+    for source in &conv[..3] {
+        record(&a, BEHAVIOR, *source, 1).await;
+    }
+    assert_eq!(line_status(&a).await.as_deref(), Some("adopted"));
+
+    forget_messages(&a, order, &["a:1", "a:2", "a:3"]).await;
+    assert_eq!(line_status(&a).await.as_deref(), Some("adopted"));
+    assert_eq!(
+        count_of(&a, "SELECT count(*) FROM memory.style_evidence", &[]).await,
+        0
+    );
+
+    // Later evidence recounts the line. One episode is below the adoption gate, and only contrary ones lower it.
+    for (source, sign, status) in [(3, 1, "adopted"), (4, -1, "adopted"), (5, -1, "candidate")] {
+        assert_eq!(record(&a, BEHAVIOR, conv[source], sign).await.0, status);
+    }
+}
+
+#[tokio::test]
+async fn a_spoken_line_goes_with_its_last_source_and_can_be_learned_again() {
+    let (db, owner) = open_owner("style_lines_last_source").await;
+    let a = agent(&db, "a").await;
+    let order = forget_order(&owner).await;
+    let store = lina_core::store::Store::connect(&db.app_dsn(), 2)
+        .await
+        .unwrap();
+    let alpha = lina_core::store::AgentId::new("a");
+    let first = say(&owner, "a:1", "2026-12-01T09:00:00Z").await;
+    let second = say(&owner, "a:2", "2026-12-02T09:00:00Z").await;
+    let third = say(&owner, "a:3", "2026-12-03T09:00:00Z").await;
+    let contrary = say(&owner, "a:4", "2026-12-04T09:00:00Z").await;
+    let again = say(&owner, "a:5", "2026-12-05T09:00:00Z").await;
+    record(&a, SAID, (first, "a:1"), 1).await;
+    record(&a, SAID, (second, "a:2"), 1).await;
+    record(&a, SAID, (third, "a:3"), 1).await;
+    record(&a, SAID, (contrary, "a:4"), -1).await;
+    let block = store
+        .scoped(&alpha, async |tx| {
+            lina_core::memory::style::frozen_block(tx, "owner").await
+        })
+        .await
+        .unwrap()
+        .expect("an adopted line renders");
+
+    forget_messages(&a, order, &["a:1", "a:2"]).await;
+    assert_eq!(line_status(&a).await.as_deref(), Some("adopted"));
+    assert_eq!(
+        q1::<String>(
+            &a,
+            "SELECT message_uid FROM memory.corrections ORDER BY message_uid",
+            &[]
+        )
+        .await,
+        ["a:3", "a:4"],
+        "the words of a forgotten message leave the corrections too"
+    );
+
+    // The message against the line is still there, but it does not hold the line up.
+    forget_messages(&a, order, &["a:3"]).await;
+    assert_eq!(line_status(&a).await, None);
+    for rows in [
+        "style_evidence",
+        "style_events",
+        "forgotten WHERE kind = 'style'",
+    ] {
+        let sql = format!("SELECT count(*) FROM memory.{rows}");
+        assert_eq!(count_of(&owner, &sql, &[]).await, 0, "{rows}");
+    }
+    let fresh = store
+        .scoped(&alpha, async |tx| {
+            lina_core::memory::style::section_is_fresh(tx, "owner", &block).await
+        })
+        .await
+        .unwrap();
+    assert!(!fresh, "a stored prompt with the line is rendered again");
+
+    let learned = record(&a, SAID, (again, "a:5"), 1).await;
+    assert_eq!(learned, ("candidate".to_owned(), 1));
+}
+
+#[tokio::test]
+async fn forgetting_a_contrary_message_does_not_adopt_a_candidate() {
+    let (db, owner) = open_owner("style_lines_contrary").await;
+    let a = agent(&db, "a").await;
+    let order = forget_order(&owner).await;
+    for (uid, day, sign) in [("a:1", 1, 1), ("a:2", 2, -1), ("a:3", 3, 1), ("a:4", 4, 1)] {
+        let conv = say(&owner, uid, &format!("2026-12-0{day}T09:00:00Z")).await;
+        record(&a, BEHAVIOR, (conv, uid), sign).await;
+    }
+    forget_messages(&a, order, &["a:2"]).await;
+    assert_eq!(line_status(&a).await.as_deref(), Some("candidate"));
+}
+
+#[tokio::test]
+async fn editing_a_source_message_withdraws_nothing() {
+    let (db, owner) = open_owner("style_lines_edited").await;
+    let a = agent(&db, "a").await;
+    for (uid, day) in [("a:1", 1), ("a:2", 2), ("a:3", 3)] {
+        let conv = say(&owner, uid, &format!("2026-12-0{day}T09:00:00Z")).await;
+        record(&a, SAID, (conv, uid), 1).await;
+    }
+    run(
+        &owner,
+        "UPDATE talk.messages SET content = 'Take your time.',
+             native = '{\"input\": {\"parts\": [{\"type\": \"text\", \"text\": \"Take your time.\"}]}}'
+         WHERE uid = 'a:1'",
+        &[],
+    )
+    .await;
+    assert_eq!(line_status(&a).await.as_deref(), Some("adopted"));
+    assert_eq!(
+        count_of(&a, "SELECT count(*) FROM memory.style_evidence", &[]).await,
+        3
     );
 }
 
