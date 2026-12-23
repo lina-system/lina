@@ -22,6 +22,11 @@ its folders is covered by default: it gets the line `SPDX-License-Identifier: Li
 an exclusion with a reason. Moving or renaming a covered file does not change its terms, so the list changes in the same
 pull request. Outside code is not accepted in covered files ([CONTRIBUTING.md](../CONTRIBUTING.md)).
 
+The list also covers two files outside those folders: `core/src/application/inner_deriver.rs` (Moirai) and
+`core/src/talk/bond_guard.rs` (Cradle). It leaves out the SQL functions of the two engines in
+`storage/postgres/migrations/`, among them those for world events, bonds, friendships, tastes, inner notes, findings
+and learning reviews. They stay under `LICENSE`.
+
 Versions published before these terms keep the terms they were published with. Part of the covered code is in them.
 
 ## Slices
