@@ -71,6 +71,7 @@ A task goes to its run by one handoff contract (lina#167, `core/src/goals/handof
 | `outward` | The outward steps the task allows: `push`, `pull_request`, `comment`. | Optional, none when left out. Refused on a part handed to an agent. |
 | `repo`, `base` | The repository and the branch a code task starts from. | `repo` required for `code`. |
 | `paths` | The files and folders, from the repository root, a code task's branch may change. | Optional, any file when left out. Only on `code`; each is relative, with no `.` or `..` part. Kept in the task's `needs`. |
+| `profile` | The account the run is signed in as: `site`, `item` (its vault item) and `headed`. | Optional. Only for the worker engine. Refused when the account has no [browser profile](#a-task-on-a-signed-in-site). |
 
 For a direct worker, a `test` proof requires a `command` condition. A `branch` proof requires a `code` task on a [Forge area repository](storage.md#current-storage-layout), where the core records the push. An incompatible proof refuses the whole batch before any task is written. A linked agent makes its own worker plan. The goal session sends independent tasks together within the live limit and orders dependencies and overlapping writes with `after`. The worker chooses the procedure. The person needs no setup.
 
@@ -89,6 +90,17 @@ The worker answers each numbered proof except a `branch` with one `proof <number
 | `branch` | None. The node pushes after the worker writes `RESULT.md`, so a line for it is ignored. | The [Forge record](#run-verification-resultmd) links the run to a pull request that is still at the run's head, and `pushed`, `changes` and `merges` passed for that run and head. |
 
 `verify` refuses `accept` if a proof is missing, repeated, numbered outside the task's list or unsupported by the evidence. A worker's test counts alone cannot prove a task or allow acceptance, even when all required files were uploaded. A run with a pull request needs the same Forge record as a `branch` proof, whether or not its task names one. The goal digest and `plan`'s `read` show that record under the run: the head, the pull request, its newer head if it moved, and the checks. Tasks that predate the proof list keep their previous review path.
+
+### A task on a signed-in site
+
+A browser profile keeps the sign-in of one account of one site (`goals.browser_profiles`, `core/src/goals/browser_profiles.rs`, lina#168). The row holds its name, the site, the vault item of the account, the node that keeps it and when it was last used, and no path. Two accounts of one site are two profiles. Only the person it belongs to sees it.
+
+- **Made with `plan`.** The first time a task needs an account signed in, the goal session names it in `profiles`: a name, the site as an `https` address without a path, and the vault item, which must be in the vault. An account that has a profile keeps it. The call is refused when no joined node has a browser host. The person sets nothing up.
+- **Named by a task.** `profile` in a task names the site and the vault item, never the profile's name. `plan` refuses an account without a profile, there or in `profiles` of the same call. The task keeps the profile and its node in `needs.browser`, and the core places the run only on [that node](nodes.md#browser-profiles).
+- **Taken with the claim.** The claim takes the profile under the next generation. While the run runs the profile is `held`. From its end until the node confirms that the browser is closed and saved, it is `flushing`. This state is read from the run and not stored, so no way a run can end leaves it wrong.
+- **What a waiting run says.** `Waiting for its browser profile to be free.`, also when the run was queued again and waits for its own earlier browser. `Waiting for the screen of its machine to be free.` when a window or computer work holds the node's screen. When the node was removed, the line says that the task must be planned again: drop it, and plan a new one with `profiles`.
+
+The run's brief says to open the site only with its browser tool and never to start another browser for it.
 
 ### Typed checks
 
