@@ -177,6 +177,7 @@ def test_channel_for_something_else_fails(tmp_path: Path, path: str, text: str, 
     proc = _check(tmp_path, {path: text})
     assert proc.returncode == 1, proc.stderr
     assert f"{path}:{line}: misused word {words!r}" in proc.stderr
+    assert proc.stderr.count(": misused word ") == 1, proc.stderr
 
 
 def test_channel_for_an_outside_messenger_passes(tmp_path: Path):

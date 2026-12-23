@@ -195,7 +195,7 @@ In docs, OpenAPI descriptions and comments, `channel` names only an outside mess
 
 Name the thing itself ("messenger bridges", "the stop sender"), or say `outside channel`. Add a form only when it always means a messenger. Names in code, code spans, code fences and string literals are not read, so `mpsc::channel()` passes but a comment about `the event channel` written without code marks fails.
 
-It misses a misuse worded like a listed form, a bare `channel` about something else in the domain's own files, file types without a comment pattern in `COMMENTS`, and other languages, including Korean docs.
+It misses prose between an unpaired backtick and the next one in the same paragraph, prose after a fence that is never closed, a misuse worded like a listed form, a bare `channel` about something else in the domain's own files, file types without a comment pattern in `COMMENTS`, and other languages, including Korean docs.
 
 ## Anti-slop lint rules
 
