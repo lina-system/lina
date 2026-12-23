@@ -366,6 +366,33 @@ Only `proven` shows as working. A change to anything the capability depends on d
 - It keeps past points in time for the retention the person sets, and a restore test passes within the interval the person sets.
 - A rebuildable area needs no backup. The identity bundle of a build machine is original.
 
+## A standby without the local models
+
+A machine that stands in for the main core may have another CPU architecture and no accelerator for the local models. The core starts there in a degraded mode ([#1072](https://github.com/lina-system/lina/issues/1072)). Conversations, the Forge, worker runs and the models the gateway reaches outside stay available.
+
+Every model call of the core goes through the one [model gateway](README.md). What a missing local model means depends on whether the capability is pinned to it:
+
+| Capability | In the core today | While its model does not answer |
+| --- | --- | --- |
+| Embedding | Pinned: the served index belongs to one model ([Vector index](pages.md#vector-index)) | Degraded. Nothing is embedded, and a memory search matches words alone and says so. |
+| Judge | `lina-core serve` calls no judge | A decision point keeps its default and records why. No other model is asked. |
+| Reranker, speech to text, text to speech | The core has no client for them | Nothing to degrade. |
+
+`GET /api/lina/status/checks` lists each degraded capability in `degraded` with its model, the reason and the start time:
+
+| `reason` | The gateway |
+| --- | --- |
+| `unreachable` | gave no usable answer: no connection, a timeout or an error |
+| `unknown_model` | answers, but does not know the model |
+| `other_model` | answered with a different model, whose vectors are refused |
+| `wrong_width` | answered vectors of a width the index does not take, which are refused |
+
+The core checks the model at start and learns from every later request, so an outage that begins while the core is idle shows after the next search or index batch. While degraded, it checks again every minute. The entry goes with the first good answer, and the rows left without a vector are then embedded. No restart is needed.
+
+The release archives and the containers of [the store](../../storage/postgres/compose.yaml), the build slot and the browser host cover `linux/amd64` and `linux/arm64`. The core has no container image: it runs as a service from the archive.
+
+Choosing or promoting a standby, replicating the store and the Forge, and moving back are not designed yet. Exactly one core is active. Until a design settles how the active writer is established, the degraded mode is only what a core does once a person has started it.
+
 ## Corrections become checks
 
 - When the person corrects an agent about a machine, the agent writes a roster edit with the reason in the same turn.

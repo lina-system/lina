@@ -84,6 +84,8 @@ pub use receipt::goal_receipt;
 pub const DEFAULT_ENGINE_LIMIT: std::num::NonZeroU16 = std::num::NonZeroU16::new(4).unwrap();
 
 const VERSION: u32 = 1;
+/// How long after a failed check of the embedding model the next one is sent.
+const EMBEDDING_RECHECK: Duration = Duration::from_secs(60);
 pub(crate) type AppState = State<Arc<App>>;
 pub(crate) type Res<T = Response> = Result<T, Refusal>;
 pub(crate) type JsonRes<T = Value> = Result<Json<T>, Refusal>;
@@ -455,6 +457,14 @@ pub async fn serve_with_routine_clock(
     tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let restoring = Arc::clone(&app);
+    tokio::spawn(async move {
+        let s = &restoring.services;
+        let recheck = || tokio::time::sleep(EMBEDDING_RECHECK);
+        s.model
+            .restore_embedding(&s.store, &s.refine, recheck)
+            .await;
+    });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);

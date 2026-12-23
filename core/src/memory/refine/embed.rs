@@ -260,7 +260,7 @@ impl Vectors<'_> {
 
 fn handle_error(embedding: &Embedding, rows: usize, error: ModelError) {
     if unknown_model(&error) {
-        report_unknown(embedding, error);
+        report_unknown(embedding.model(), error);
     } else {
         eprintln!(
             "lina-core: the embed refiner leaves {rows} rows for a later pass: {}",
@@ -279,11 +279,9 @@ pub(crate) fn unknown_model(error: &ModelError) -> bool {
     )
 }
 
-pub(crate) fn report_unknown(embedding: &Embedding, error: ModelError) {
-    embedding.stop();
+pub(crate) fn report_unknown(model: &str, error: ModelError) {
     eprintln!(
-        "lina-core: the gateway does not know the embedding model {}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name and the width key every stored vector",
-        embedding.model(),
+        "lina-core: the gateway does not know the embedding model {model}: {}. Set LINA_EMBEDDING_MODEL to a name it lists. The name and the width key every stored vector",
         error.into_message()
     );
 }

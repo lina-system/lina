@@ -568,7 +568,13 @@ components:
       additionalProperties: false
       required: [name, ok, line, at, staleAfter, stale, state, file]
       properties: {name: {type: string}, ok: {type: boolean}, line: {type: string}, at: {type: number}, staleAfter: {type: number, minimum: 0, nullable: true}, stale: {type: boolean}, state: {type: string, enum: [ok, failing, stale, error]}, file: {type: string}}
-    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
+    DegradedCapability:
+      type: object
+      additionalProperties: false
+      description: A capability pinned to a local model that does not answer now. Its requests fail or do without it, never with another model, and the entry goes when the model answers again.
+      required: [capability, model, reason, since]
+      properties: {capability: {type: string, enum: [embedding]}, model: {type: string}, reason: {type: string, enum: [unreachable, unknown_model, other_model, wrong_width]}, since: {type: number, description: 'When its first failed request ended, Unix seconds.'}}
+    StatusChecks: {type: object, additionalProperties: false, required: [version, at, core_version, engines, degraded, checks], properties: {version: {type: integer, enum: [1]}, at: {type: number}, core_version: {type: string}, engines: {type: object, additionalProperties: false, required: [running, waiting], properties: {running: {type: integer, minimum: 0}, waiting: {type: integer, minimum: 0}}}, degraded: {type: array, items: {$ref: '#/components/schemas/DegradedCapability'}}, checks: {type: array, items: {$ref: '#/components/schemas/StatusCheck'}}}}
     CacheBreaksView:
       type: object
       additionalProperties: false

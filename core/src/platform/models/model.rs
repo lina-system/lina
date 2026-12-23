@@ -1,5 +1,6 @@
 pub mod cache;
 mod magpie;
+mod outage;
 mod parts;
 mod stream;
 pub mod world;
@@ -9,6 +10,7 @@ use std::time::Duration;
 pub use magpie::usage_object;
 pub(crate) use magpie::{Attempt, Course, Recorded, TOO_LONG, record, record_worker};
 pub use magpie::{Embedding, Gateway, Magpie, Refused, run_models};
+pub use outage::{Degraded, Reason};
 pub use parts::{Image, Part, summary, text, with_images};
 
 use serde::{Deserialize, Serialize};
@@ -375,6 +377,10 @@ pub enum ModelError {
         answered: usize,
         asked: usize,
     },
+    /// The gateway answered vectors of a model other than the one asked for, which no index may hold or be searched with.
+    OtherModel {
+        message: String,
+    },
 }
 
 impl ModelError {
@@ -386,6 +392,7 @@ impl ModelError {
         let (cause, text) = match self {
             Self::Retry { cause, message, .. } | Self::Final { cause, message } => (cause, message),
             Self::TooLong { message } => (Cause::Refused, message),
+            Self::OtherModel { message } => (Cause::Unreachable, message),
             Self::Width { answered, asked } => (
                 Cause::Unreachable,
                 format!("magpie answered a vector of {answered} values, not the {asked} asked for"),
