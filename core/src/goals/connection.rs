@@ -62,7 +62,7 @@ pub async fn wait(
         goal: Some(goal),
         task: None,
         what: &what,
-        why: "A step of this goal waits until I have read through this connection. Sign in if it needs one, then ask me to read from it.",
+        why: "A step of this goal waits until I have read through this connection. Sign in if it needs one, then ask me to read from it. If the connection is gone, or its name or account label changed, ask me to drop the step.",
         recommend: "",
         material: "",
         once_key: Some(&key),

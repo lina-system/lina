@@ -90,7 +90,7 @@ After a provider refuses a refresh, `sign_in` is `needed`. The refusal is not sa
 
 ### Goal steps that wait for a connection
 
-A goal step can wait until a connection works (lina#856). The agent names the server, and optionally its account label, in `waits_for_connection` of a task in `plan`. The plan refuses a server that is not on the agent's list, one that is not usable and a wrong account label. If the agent has already read through the connection since its current sign-in, the step starts at once.
+A goal step can wait until a connection works (lina#856). The agent names the server, and optionally its account label, in `waits_for_connection` of a task in `plan`. The plan refuses a server that is not on the agent's list, one that is not usable and a wrong account label. If the agent has already read through the connection since its current sign-in, the step does not wait for it.
 
 The core opens one to-do for each goal and connection and keeps the step from starting while it is open. To end the wait:
 
@@ -100,11 +100,13 @@ The core opens one to-do for each goal and connection and keeps the step from st
 A read that works ends the to-do and starts the step. Nothing else does:
 
 - A sign-in, a list of tools and a read that fails leave the step waiting. The next read that works starts it without another sign-in.
-- The read must come from the agent that has the goal. Each agent signs in for itself, so another agent's read does not count, even with the same account. Neither does a read through another account on the same server.
+- The read must come from the agent that has the goal. Each agent signs in for itself, so another agent's read does not count, even with the same account. Neither does a read through another account on the same server, or a read by a subagent the agent started.
 - An answer is refused with `409 waits_for_read`, and the agent's `todo_close` is refused too.
 - A read that ends after the goal stopped, after a newer sign-in, or after the server was removed or its entry changed starts nothing. The step goes on waiting for a new read.
 
-The core checks these facts in the transaction that ends the to-do, so a step starts once. The read gives no right to send: a tool that is not marked read-only still needs approval in a conversation and is refused in a goal session. If every step that waits for the connection is dropped, the core ends the to-do and starts nothing. While a goal is stopped, its to-do stays on your list.
+The core checks these facts in the transaction that ends the to-do, so a step starts once. The read gives no right to send: a tool that is not marked read-only still needs approval in a conversation and is refused in a goal session. If every step that waits for the connection is dropped, the core ends the to-do and starts nothing.
+
+A read counts only for the same server name and account label. If the connection is gone, or its name or label changed, no read can end the wait: ask the agent to drop the step. The same holds after the goal changes hands, if its new agent has no connection with that name and label. While a goal is stopped, its to-do stays on your list. To clear it, resume the goal and have the step dropped. Dropping a part that was handed to an agent stops that agent's goal, so a wait in it stays on your list in the same way.
 
 The task shows the connection in `task.waits_for_connection` and the to-do in `todo.connection` ([goals API](../../contracts/openapi/goals.yaml)).
 
