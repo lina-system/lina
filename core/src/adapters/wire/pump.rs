@@ -6,7 +6,9 @@ use std::ffi::OsString;
 use std::fs::OpenOptions;
 use std::future;
 use std::io::{self, Read as _};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::net::UnixStream as StdUnixStream;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError};
@@ -16,7 +18,8 @@ use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, wa
 use tokio::io::{
     AsyncBufRead, AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWriteExt as _, BufReader,
 };
-use tokio::process::{Child, ChildStdin, ChildStdout, Command};
+use tokio::net::UnixStream;
+use tokio::process::{Child, Command};
 use tokio::signal::unix::{Signal as UnixSignal, SignalKind, signal};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -327,6 +330,14 @@ impl Ender {
     }
 }
 
+/// One direction of the engine's channel: the core's end and the engine's. Sockets, because Linux opens a pipe of another
+/// process again through `/proc`, so any program the engine starts could send frames to the core.
+fn channel() -> io::Result<(UnixStream, Stdio)> {
+    let (core, engine) = StdUnixStream::pair()?;
+    core.set_nonblocking(true)?;
+    Ok((UnixStream::from_std(core)?, OwnedFd::from(engine).into()))
+}
+
 /// Start the engine and its session, sending reopened `lines` before `open`. Must run inside a tokio runtime.
 pub fn start(
     open: Open,
@@ -339,10 +350,12 @@ pub fn start(
         .map(|path| granted(path, &launch))
         .transpose()?;
     let mut cmd = command(&launch, grant.as_deref())?;
+    let (stdin, engine_stdin) = channel()?;
+    let (stdout, engine_stdout) = channel()?;
     cmd.args(&launch.args)
         .current_dir(&launch.dir)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
+        .stdin(engine_stdin)
+        .stdout(engine_stdout)
         .stderr(Stdio::piped())
         .process_group(0)
         .kill_on_drop(true);
@@ -414,10 +427,10 @@ pub fn start(
         reason = "ruleset holds an OwnedFd on Linux and must stay alive across spawn"
     )]
     drop(ruleset);
-    let (Some(stdin), Some(stdout), Some(stderr)) =
-        (child.stdin.take(), child.stdout.take(), child.stderr.take())
-    else {
-        return Err(io::Error::other("the pipes of the engine are missing"));
+    // It holds the engine's ends, and the core sees the end of the channel only once every copy is closed.
+    drop(cmd);
+    let Some(stderr) = child.stderr.take() else {
+        return Err(io::Error::other("the engine's stderr is missing"));
     };
     let pid = child.id();
     let tail = Arc::new(Mutex::new(Vec::new()));
@@ -594,7 +607,7 @@ async fn keep_tail(
 }
 
 /// Separate writer task prevents stdin backpressure from deadlocking stdout reads; drops stdin when pump drops `writes`.
-async fn write(mut stdin: ChildStdin, mut lines: mpsc::UnboundedReceiver<Vec<u8>>) {
+async fn write(mut stdin: UnixStream, mut lines: mpsc::UnboundedReceiver<Vec<u8>>) {
     while let Some(line) = lines.recv().await {
         if stdin.write_all(&line).await.is_err() {
             break;
@@ -640,7 +653,7 @@ impl<R: AsyncBufRead + Unpin> Lines<R> {
 )]
 #[rustfmt::skip]
 async fn run_pump(
-    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, expected_build:Option<String>, stdout: ChildStdout, errors: JoinHandle<()>,
+    child: Child, listed: Option<Listed>, place: Option<super::engines::Place>, expected_build:Option<String>, stdout: UnixStream, errors: JoinHandle<()>,
     writes: mpsc::UnboundedSender<Vec<u8>>, mut commands: mpsc::UnboundedReceiver<Order>,
     reports: mpsc::UnboundedSender<Report>, open: Open, lines: Vec<String>, (start_time, stop_time): (Duration, Duration),
 ) {
@@ -986,6 +999,39 @@ mod tests {
         }).await.expect("line timeout");
         let (work, home, tmp) = (work.canonicalize().unwrap(), home.display(), tmp.display());
         assert_eq!(line, format!("{}|lina|{home}|{home}|/usr/bin:/bin|{tmp}", work.display()));
+    }
+
+    /// A pipe could be opened again through /proc, by the engine's shell or by any program below it.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn no_program_opens_the_channel_of_an_engine_through_proc() {
+        let dir = std::env::temp_dir().join(format!("lina-core-pump-channel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("home")).unwrap();
+        let mut cleanup = Cleanup { dir: dir.clone(), pids: Vec::new() };
+        let mut launch = Launch::new(PathBuf::from("/bin/sh"), dir.clone(), dir.join("home"));
+        launch.args = vec!["-c".into(), concat!(
+            "printf '{\"type\":\"hello\",\"version\":1}\\n'\n",
+            "opened=\n",
+            "for fd in 0 1; do\n",
+            "  (: > /proc/$$/fd/$fd) 2>/dev/null && opened=\"$opened own$fd\"\n",
+            "  /bin/sh -c ': > /proc/$1/fd/$2' sh $$ $fd 2>/dev/null && opened=\"$opened below$fd\"\n",
+            "done\n",
+            "printf '{\"type\":\"line\",\"line\":\"opened:%s\"}\\n' \"$opened\"\n",
+            "IFS= read -r _\n",
+        ).into()];
+        let open = Open {
+            system_prompt: String::new(), tools: vec![], models: vec![], model: String::new(),
+            effort: frame::Effort::None, session: "channel-test".into(), mcp_servers: vec![],
+            tool_limit: 60, result_max: 1_000, env: frame::CommandEnv::default(), round_limit: None,
+            subagents: frame::Subagents { models: Default::default(), depth: 1, at_once: 4, answers: 30, turn_requests: 120, turn_requests_used: None }, agents: vec![], edit: Default::default(), write: None, compaction: false, worker_activity: false, worker_commands: false, browser: None, request_ids: false, async_jobs: false,
+        };
+        let (handle, mut reports) = start(open, Vec::new(), launch).unwrap();
+        cleanup.pids.push(i32::try_from(handle.pid().expect("engine pid")).unwrap());
+        let line = time::timeout(Duration::from_secs(5), async {
+            loop { if let Report::Event(Event::Line(l)) = reports.recv().await.expect("line") { return l; } }
+        }).await.expect("line timeout");
+        assert_eq!(line, "opened:");
     }
 
     #[tokio::test]
