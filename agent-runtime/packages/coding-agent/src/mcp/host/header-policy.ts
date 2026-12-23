@@ -88,6 +88,35 @@ const ORIGIN_BOUND_HEADERS = ["Authorization", "Proxy-Authorization", "Cookie", 
 /** Headers dropped with the body. */
 const BODY_HEADERS = ["Content-Type", "Content-Length", "Content-Encoding", "Content-Language", "Content-Location"];
 
+/** `Headers` hands out the bytes of a value as Latin-1; a `Location` is UTF-8. */
+const LOCATION_DECODER = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+/**
+ * The address a redirect of a POST names, read as the runtime reads it, so
+ * that the request never reaches one the runtime would not have contacted.
+ *
+ * @throws when the runtime would refuse the address or several headers may name one.
+ */
+function redirectTarget(status: number, location: string, current: URL): URL {
+	// `Headers` joins several values like this; a valid URL holds no space.
+	if (/, |,$/.test(location)) throw new Error(`HTTP ${status}: server redirected to an ambiguous address`);
+	let next: URL;
+	let protocol: string;
+	try {
+		const decoded = LOCATION_DECODER.decode(Buffer.from(location, "latin1"));
+		next = new URL(decoded, current);
+		// The runtime takes all that precedes the first `://` for the scheme, in a query too.
+		protocol = /^(.*?:)\/\//s.exec(decoded)?.[1].toLowerCase() ?? next.protocol;
+	} catch {
+		throw new Error(`HTTP ${status}: server redirected to an invalid address`);
+	}
+	// `fetch` would read a `file:` URL from this machine.
+	if (protocol !== "http:" && protocol !== "https:") {
+		throw new Error(`HTTP ${status}: server redirected to an unsupported ${protocol} URL`);
+	}
+	return next;
+}
+
 /** The request shapes an MCP upstream issues; everything else about a fetch is fixed by {@link mcpFetch}. */
 export interface MCPFetchInit {
 	method: "GET" | "POST" | "DELETE";
@@ -153,15 +182,12 @@ export async function mcpFetch(
 				return response;
 			}
 
-			await response.body?.cancel();
+			// The body says nothing, so it may be unreadable.
+			await response.body?.cancel().catch(() => {});
 			if (originLocked && init.method !== "GET" && !keepsMethod) {
 				throw new Error(`HTTP ${response.status}: server redirected a ${init.method} request; refusing to follow`);
 			}
-			const next = new URL(location, current);
-			// `fetch` would read a `file:` URL from this machine.
-			if (next.protocol !== "http:" && next.protocol !== "https:") {
-				throw new Error(`HTTP ${response.status}: server redirected to an unsupported ${next.protocol} URL`);
-			}
+			const next = redirectTarget(response.status, location, current);
 			if (originLocked) {
 				headers = new Headers(
 					mergeMCPHeaders(next.origin === configuredOrigin ? sources : { generated: sources.generated }),
