@@ -250,3 +250,14 @@ test("a Desk search with no match offers one button that empties the query and r
   expect(document.activeElement).toBe(field);
   expect(search.queryByText("결과 없음")).toBeNull();
 });
+
+test("a file's linked work that cannot be read names a lost connection and is read again on request", async () => {
+  const source = new SyntheticSource(), read = source.deskLookup.bind(source);
+  source.deskLookup = async () => ({ kind: "failed", denied: false, offline: true, at: 1 });
+  const app = await openApp("#/desk/inbox/G3/contract.pdf", { source }), file = within(await app.findByTestId("screen-file"));
+  const line = await file.findByText(/연결 끊김/);
+  source.deskLookup = read;
+  fireEvent.click(within(line).getByRole("button", { name: "다시 시도" }));
+  await file.findByTestId("file-context");
+  expect(file.queryByText(/연결 끊김/)).toBeNull();
+});
