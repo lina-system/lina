@@ -62,7 +62,7 @@ describe("work-only mode", () => {
     const sStart = spySource(srcStart);
     const { view: vStart } = await openWork("", srcStart);
     expect([vStart.getByTestId("screen-todos") !== null, vStart.queryByTestId("screen-running"), window.location.hash]).toEqual([true, null, ""]);
-    expect(sStart.reads).toEqual(["items", "items:final:50", "agents", "notices", "items", "items:final:50", "agents", "notices"]);
+    expect(sStart.reads).toEqual(["items", "items:final:50", "agents", "notices", "status", "items", "items:final:50", "agents", "notices"]);
     expect(sStart.talks).toEqual([]);
     vStart.unmount();
 
@@ -147,6 +147,11 @@ test("a typed answer still waiting for its undo never goes out once someone else
   expect(answer).not.toHaveBeenCalled();
   expect(restart).toHaveBeenCalledTimes(1);
   expect(view.container.textContent).not.toContain("비밀 답");
+});
+
+test("the work-only build names the side to update too (lina#2047)", async () => {
+  const { view } = await openWork("#/todos", new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }));
+  await waitFor(() => expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요"));
 });
 
 describe("the work-only bell", () => {
