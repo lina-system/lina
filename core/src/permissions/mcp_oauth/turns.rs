@@ -204,7 +204,8 @@ async fn a_sign_in_waits_for_a_running_refresh_and_replaces_its_grant() {
     assert_eq!(a.provider.asked(), ["refresh"]);
     drop(answering);
     assert_eq!(soon(signing_in).await.unwrap().unwrap().generation, 3);
-    soon(asking).await.unwrap();
+    // The sign-in may end this request at any point, so its answer is left open.
+    let _ = soon(asking).await;
     let stored = a.stored();
     assert_eq!(stored.generation, 3);
     assert_eq!(stored.tokens.access_token, "sign-in-access");

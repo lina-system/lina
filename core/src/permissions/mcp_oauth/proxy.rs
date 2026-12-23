@@ -58,11 +58,16 @@ struct GrantLiveState {
 }
 
 impl GrantLiveState {
+    /// Hides the secrets of `record` from every open session.
+    fn mask(&self, record: &GrantRecord) {
+        for masks in self.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
+            mask_grant(&masks, record);
+        }
+    }
+
     /// Replaces the copy in memory with a stored grant that differs from it.
     fn adopt(&mut self, stored: GrantRecord) {
-        for masks in self.bearers.iter().filter_map(|(weak, _)| weak.upgrade()) {
-            mask_grant(&masks, &stored);
-        }
+        self.mask(&stored);
         if stored.generation != self.record.generation {
             self.signed_in = stored.generation;
         }
@@ -92,7 +97,7 @@ impl GrantLiveState {
 enum RefreshFailure {
     /// The grant is unusable until its owner signs in again.
     SignIn(String),
-    /// The provider was not asked, so the stored refresh token is still good and the next request tries again.
+    /// The provider was not asked, or the refresh task stopped. The grant stays, and the next request tries again.
     Retry(String),
 }
 
@@ -577,6 +582,8 @@ impl McpOAuthProxy {
                 .into());
         }
 
+        // Also a session that opened after the answer came.
+        state.mask(&updated);
         state.issued_at = Some(issued_at);
         state.record = updated;
         Ok(state.record.generation)
