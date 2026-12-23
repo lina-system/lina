@@ -1160,8 +1160,15 @@ async fn forget_obeys_korean_requests_that_leave_no_doubt() {
             ("김철은 생일 잊어줘", &["김철은 생일을 챙긴다."]),
             ("line:{} 지워", &["민들레를 심었다."]),
             ("line:{} 삭제하세요", &["수선화를 심었다."]),
-            ("국화 기억하지 마", &["국화를 심었다."]),
         ],
+    )
+    .await;
+    eq!(wrong, Vec::<String>::new());
+    // "Do not remember it" may mean the past or the future, so the core asks (lina#2323).
+    let wrong = korean_outcomes(
+        "ko_not_kept",
+        false,
+        &[("국화 기억하지 마", &["국화를 심었다."])],
     )
     .await;
     eq!(wrong, Vec::<String>::new());

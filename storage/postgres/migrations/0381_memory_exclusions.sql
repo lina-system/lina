@@ -8,7 +8,7 @@
 --   DROP FUNCTION talk.erase_withheld_on_settle(), talk.withhold_on_message(), talk.erase_withheld(uuid),
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
 --       talk.erase_in_text(text, text[]), talk.erase_in_json(jsonb, text[]),
---       memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
+--       goals.erase_withheld_requests(uuid, text[]), memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
 --       memory.release_exclusion(text, bigint, text), memory.states_excluded(text),
 --       memory.excluded_values(text, text), memory.stated_values(text, text), memory.value_pattern(text);
 --   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
@@ -235,6 +235,22 @@ CREATE FUNCTION memory.erase_withheld_sources(messages bigint[], withheld text[]
     INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
 $$;
 
+-- The owner request ledger copies the request and the answer. A summary cut at 240 characters may end inside a value, so
+-- its tail goes too: a written value is at most twice as long as the value itself.
+CREATE FUNCTION goals.erase_withheld_requests(turn uuid, withheld text[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    UPDATE goals.request_ledger AS l
+    SET summary = CASE WHEN char_length(l.summary) < 240 THEN talk.erase_in_text(l.summary, withheld)
+            ELSE coalesce(nullif(btrim(left(talk.erase_in_text(l.summary, withheld),
+                (SELECT -2 * max(char_length(w)) FROM unnest(withheld) AS w))), ''), '[not kept]') END,
+        answer_text = talk.erase_in_text(l.answer_text, withheld), result = talk.erase_in_text(l.result, withheld),
+        next_action = talk.erase_in_text(l.next_action, withheld),
+        blocker_reason = talk.erase_in_text(l.blocker_reason, withheld),
+        last_failure_sig = talk.erase_in_text(l.last_failure_sig, withheld),
+        end_note = talk.erase_in_text(l.end_note, withheld)
+    WHERE erase_withheld_requests.turn IN (l.turn_id, l.answer_turn_id);
+$$;
+
 -- Takes the withheld values out of everything the turn wrote. The session's lines go whole, since an engine's stored
 -- reasoning cannot be edited: the next turn opens from the message rows.
 CREATE FUNCTION talk.erase_withheld(turn uuid) RETURNS void
@@ -284,6 +300,7 @@ BEGIN
     UPDATE talk.notices AS n
     SET data = talk.erase_in_json(n.data, gone), sentence = talk.erase_in_text(n.sentence, gone)
     WHERE n.agent = ended.agent_id AND n.at >= ended.created_at;
+    PERFORM goals.erase_withheld_requests(ended.turn_id, gone);
     -- A detached job started with the value may still answer with it, and nothing is left to know the value by.
     UPDATE talk.background_jobs AS j
     SET state = CASE WHEN j.state IN ('running', 'observed', 'queued') THEN 'stale' ELSE j.state END,
@@ -409,7 +426,8 @@ END $$;
 REVOKE ALL ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
     memory.value_pattern(text), memory.excluded_values(text, text), memory.states_excluded(text),
-    memory.erase_withheld_sources(bigint[], text[]), talk.erase_in_json(jsonb, text[]),
+    memory.erase_withheld_sources(bigint[], text[]), goals.erase_withheld_requests(uuid, text[]),
+    talk.erase_in_json(jsonb, text[]),
     talk.erase_in_text(text, text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),

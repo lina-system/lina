@@ -332,6 +332,7 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
     for call in [
         "SELECT talk.erase_withheld(gen_random_uuid())",
         "SELECT memory.erase_withheld_sources('{1}', '{room}')",
+        "SELECT goals.erase_withheld_requests(gen_random_uuid(), '{room}')",
         "SELECT talk.keep_from(1, 'room')",
         "SELECT talk.withhold_open_turns()",
         "SELECT * FROM memory.excluded_values('My room is 12.', 'person:other')",
@@ -343,6 +344,45 @@ async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_t
             "{call}"
         );
     }
+}
+
+/// The request ledger cuts a summary at 240 characters, which may leave half of a value at its end.
+#[tokio::test]
+async fn a_cut_request_summary_keeps_no_part_of_an_excluded_value() {
+    let db = db_init("exclusion_ledger", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let mut t = Turns {
+        c: &c,
+        store: &s,
+        said: 0,
+    };
+    let asks = "My studio room number is QZ4471. Don't keep it.";
+    let (turn, _) = t.say("a", conv, asks).await;
+    t.change("a", turn, Change::Exclude, "studio room number")
+        .await
+        .unwrap();
+    let cut = format!("The kiln is blue. {}QZ44", "x ".repeat(109));
+    eq!(cut.chars().count(), 240);
+    for (key, summary) in [("cut", cut.as_str()), ("whole", asks)] {
+        ex!(
+            c,
+            "INSERT INTO goals.request_ledger (request_key, agent, turn_id, summary, next_action)
+             VALUES ($1, 'a', $2, $3, 'go to QZ4471')",
+            key,
+            turn,
+            summary
+        );
+    }
+    t.end(turn, "complete").await;
+    eq!(holders(&c, "QZ44").await, Vec::<String>::new());
+    let kept: Vec<String> = rows!(
+        c,
+        "SELECT summary FROM goals.request_ledger ORDER BY request_key"
+    );
+    ok!(kept[0].starts_with("The kiln is blue. x"), "{kept:?}");
+    ok!(kept[1].contains("Don't keep it."), "{kept:?}");
 }
 
 /// A backup from before the exclusion holds the older record and no exclusion. Applying the exclusion again, which

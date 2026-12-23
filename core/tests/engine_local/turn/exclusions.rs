@@ -99,6 +99,10 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
     ));
     c.stand_in.next(&frames);
     fs::write(&saved, format!("Room {VALUE} is upstairs")).unwrap();
+    // As if this turn had saved it: a file older than the turn is not its copy.
+    let during = std::time::SystemTime::now() + Duration::from_secs(60);
+    let file = fs::File::options().write(true).open(&saved).unwrap();
+    file.set_modified(during).unwrap();
     let stream = c
         .post("The kiln is blue. My studio room number is QZ4471. Use it for directions but don't keep it.")
         .await;
