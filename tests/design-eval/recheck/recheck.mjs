@@ -54,9 +54,15 @@ export function affected({ choices, setups, cases, inventory }, change) {
   });
 }
 
-/** What a run really used. The model is the one the gateway named for the last attempt, not the one asked for. */
+/** Each model the gateway named for the last attempt of a part, not the one asked for. Null when no routing was recorded. */
+function answered({ routing = [] }) {
+  const last = new Map(routing.map((attempt) => [attempt.part, attempt.usage_model]));
+  return [...new Set(last.values())].join(' and ') || null;
+}
+
+/** What a run really used. */
 export const used = ({ graded, side }) => ({
-  model: graded.routing.at(-1).usage_model,
+  model: answered(graded),
   kit: side.started_runtime.kit,
   representation: side.representation,
   input: side.case.input,
@@ -72,7 +78,7 @@ function refusal(run, setup, kase, inventory) {
   if (is.input !== kase.input) return 'the input changed';
   if (is.test !== kase.test) return 'the test changed';
   const model = pinned(setup.model, inventory);
-  if (is.model !== model) return `${is.model} answered, not ${model}`;
+  if (is.model !== model) return `${is.model ?? 'no recorded model'} answered, not ${model}`;
   const kit = pinned(setup.kit, inventory);
   if (is.kit !== kit) return `it used ${is.kit}, not ${kit}`;
   if (is.representation !== setup.representation) return `it worked from ${is.representation}, not ${setup.representation}`;

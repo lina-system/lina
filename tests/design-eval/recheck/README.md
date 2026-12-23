@@ -28,14 +28,14 @@ lina#166.
 | `results/<batch>/runs.json` | What the grades lack: the setup, `started_runtime` as lina#652 names it, the case version, and the hash of each delivered file |
 
 The grader takes one run of each maker per task, so the current choice sits in the `reference` place and each candidate gets a
-file of its own. The model that counts is `usage_model` of the last routing attempt, with its version after `@`.
+file of its own. The models that count are the `usage_model` of the last routing attempt of each part, with the version after `@`.
 
 ## How it decides
 
 1. **Affected.** A setup is affected when its model or kit changes version or availability, or gains or loses a capability the
    case needs. If the current choice is affected, every candidate of that case is compared again.
-2. **What counts.** A run counts only with the present versions, input and test. An answer from a fallback model does not count
-   for the model that was asked.
+2. **What counts.** A run counts only with the present versions, input and test. A run counts for the model that was asked only
+   if that model made the last attempt of every part. A run without recorded routing counts for no model.
 3. **Dismissed approaches** pass the case's small trial first, then the full comparison.
 4. **Outcome.** A failed run is worth nothing, and a passed one is worth its blind grade. Tokens and seconds are never read.
 

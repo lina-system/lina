@@ -142,6 +142,29 @@ test('a result from a fallback model is no evidence for the model that was asked
   assert.equal(decided(recheck, 'hours-final').outcome, 'switch');
 });
 
+test('a run counts for a model only if that model made the last attempt of every part', () => {
+  const recheck = load('birch-2');
+  const candidate = (pass) => run(recheck, pass, 'hours-final', 'birch-script').graded;
+  const [asked] = candidate(1).routing;
+  const fallback = { ...asked, model: 'synthetic/cedar@1', usage_model: 'synthetic/cedar@1', move: 'substitute', reason: 'unavailable' };
+  for (const pass of [1, 2]) candidate(pass).routing = [asked, fallback, { ...asked, part: 'p2' }];
+  const { outcome, choice, candidates } = decided(recheck, 'hours-final');
+  assert.deepEqual([outcome, choice], ['unverified', 'alder-script']);
+  assert.equal(candidates[0].ignored[0].why, 'synthetic/cedar@1 and synthetic/birch@2 answered, not synthetic/birch@2');
+
+  // A part that the asked model finished itself counts, whoever tried it before.
+  for (const pass of [1, 2]) candidate(pass).routing = [fallback, { ...asked, move: 'lead', reason: 'failed_check' }, { ...asked, part: 'p2' }];
+  assert.equal(decided(recheck, 'hours-final').outcome, 'switch');
+});
+
+test('a run without recorded routing is no evidence for any model', () => {
+  const recheck = load('birch-2');
+  delete run(recheck, 1, 'hours-final', 'alder-script').graded.routing;
+  const { outcome, candidates } = decided(recheck, 'hours-final');
+  assert.equal(outcome, 'unverified');
+  assert.deepEqual(candidates[0].ignored.map((one) => one.why), ['no recorded model answered, not synthetic/alder@1']);
+});
+
 test('a dismissed approach gets its small trial again, and the trial decides if the full review counts', () => {
   const { data, change } = load('birch-2');
   assert.equal(affected(data, change).find((one) => one.case === 'hours-final').trial, 'hours-trial');
