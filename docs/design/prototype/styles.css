@@ -1095,6 +1095,12 @@ main,
   color: var(--toast-action);
   font-weight: 600;
 }
+@media (max-width: 900px) {
+  /* The offer stays until it is pressed, so a list ends above it. A message box keeps its place. */
+  :has(> #update:not(:empty)) main:not(:has(~ .dock)) {
+    padding-bottom: calc(90px + var(--offer-height, 0px) + var(--control-gap));
+  }
+}
 .searchbox {
   display: flex;
   align-items: center;
