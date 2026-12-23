@@ -1,5 +1,5 @@
 //! What `lina-core serve` serves under `/api/lina`: token check, shared state, views, events socket, and `Error`
-//! refusals. Talk and channels bring their own routes; the rest are files under `serve/`.
+//! refusals. `talk` and `channels` bring their own routes; the rest are files under `serve/`.
 
 mod access;
 mod agent_skills;
