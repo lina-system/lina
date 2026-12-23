@@ -12,11 +12,12 @@
 #     second run of the command during the backup is refused, and that the new release answers a message;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
 #     with what was said before the upgrade and without the later write, with its engine's state where it had it;
-#   - kills an upgrade halfway through replacing the programs, runs the command again, and asserts that the restore
-#     command each of the two runs printed gives back the whole previous release with its data;
-#   - upgrades with a migration that fails, and asserts that a second failing run prints that same backup and restore
-#     command again, that a later release's failing upgrade keeps that backup however old it is, and that the run which
-#     then finishes prints the later one's again and removes the old one;
+#   - kills an upgrade halfway through replacing the programs, and asserts that a restore during it is refused; runs the
+#     command again, and asserts that the restore command each of the two runs printed gives back the whole previous
+#     release with its data;
+#   - upgrades with a migration that fails, and asserts that a second failing run, a later release's failing upgrade and
+#     the run which then finishes all print that same backup and restore command, however old the backup is, that the
+#     command gives back the previous release, and that the next upgrade which finishes removes the old backup;
 #   - runs the command on the upgraded server, and asserts that it removes a backup of more than 30 days ago.
 set -euo pipefail
 
@@ -203,7 +204,26 @@ systemctl --user stop lina-server
 rm -r "$root/repos"
 mv "$tmp/repos" "$root/repos"
 systemctl --user start lina-server
-expect "a failed backup after a killed run starts the server that the killed run had stopped"
+# A killed run again, and then the documented command, which first asks GitHub, with no network.
+if PATH=$tmp/early:$PATH install_from "$candidate" >"$tmp/early.out" 2>&1; then
+    fail "the second upgrade was not killed before its backup"
+fi
+mkdir "$tmp/offline"
+cat >"$tmp/offline/curl" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *api.github.com* ]]; then
+    echo "curl: (6) Could not resolve host: api.github.com" >&2
+    exit 6
+fi
+exec $(command -v curl) "\$@"
+EOF
+chmod 755 "$tmp/offline/curl"
+if PATH=$tmp/offline:$PATH bash -s <"$tmp/install.sh" >"$tmp/offline.out" 2>&1; then
+    fail "the upgrade went on without the network"
+fi
+grep -q "Could not resolve host" "$tmp/offline.out" || fail "the run did not stop at the network"
+old "after a killed run and a run without the network"
+expect "a failed backup or no network after a killed run starts the server that the killed run had stopped"
 
 # --- the upgrade -----------------------------------------------------------------------------------------------
 
@@ -243,6 +263,8 @@ mkdir "$tmp/kill"
 cat >"$tmp/kill/mv" <<EOF
 #!/usr/bin/env bash
 if [[ \$1 == */lina-node ]]; then
+    $restore >$tmp/second-restore.out 2>&1 9>&-
+    echo "exit \$?" >>$tmp/second-restore.out
     kill -KILL \$PPID
     exit 1
 fi
@@ -252,6 +274,7 @@ chmod 755 "$tmp/kill/mv"
 if PATH=$tmp/kill:$PATH install_from "$candidate" >"$tmp/killed.out" 2>&1; then
     fail "the upgrade was not killed"
 fi
+[[ $(cat "$tmp/second-restore.out") == *"nothing was changed"*"exit 1" ]] || fail "a restore during the upgrade was not refused"
 [[ $("$root/lina-core" --version) == "$old_version" && -e $root/lina-agent-runtime ]] || fail "the kill did not leave parts of both releases"
 install_from "$candidate" >"$tmp/recovered.out" 2>&1 || fail "the run after the killed one failed"
 [[ $("$root/lina-core" --version) == "$new_version" ]] || fail "the run after the killed one did not install $new_version"
@@ -294,15 +317,23 @@ if install_from "$tmp/later" >"$tmp/later.out" 2>&1; then
     fail "the later release's upgrade went on after a failed migration"
 fi
 [[ -s $worked/restore.sh && -s $(printed Backup "$tmp/migrate.out")/db.dump ]] || fail "a later upgrade that did not finish removed the backup of the last release that worked"
-way_back=$(printed Backup "$tmp/later.out")$'\n'$(printed "Restore it" "$tmp/later.out")
+again "$tmp/later.out" "a later release's failing upgrade"
+grep -q "^It is more than 30 days old and kept" "$tmp/later.out" || fail "the output does not say why the old backup is kept"
 db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
 install_from "$candidate" >"$tmp/finished.out" 2>&1 || fail "the run after the failed migration was fixed failed"
 again "$tmp/finished.out" "the run that finishes"
 heard || fail "the finished upgrade lost what was said"
-[[ ! -e $worked ]] || fail "the finished upgrade kept a backup of more than 30 days ago"
+bash -c "$(printed "Restore it" "$tmp/finished.out")" >"$tmp/restore.out" 2>&1 || fail "the restore command of the run that finishes failed"
+diff "$tmp/programs" <(programs) || fail "the run that finishes names a way back that is not the last release that worked"
+heard || fail "the last release that worked does not answer with its data"
+# This backup was taken with the later migration in the store.
+db "DELETE FROM public.schema_migrations WHERE version = '9999'" >/dev/null
+old "after the restore the finished run printed"
+install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after that restore failed"
+[[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
 touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"
-[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 3 ]] || fail "the backups left are not those of the last 30 days"
+[[ -s $backup/db.dump && $(find "$root/backups" -name db.dump | wc -l) == 4 ]] || fail "the backups left are not those of the last 30 days"
 expect "runs after a failed migration print its backup and restore command until the upgrade finishes"
 echo "check_upgrade: passed from $old_version to $new_version"

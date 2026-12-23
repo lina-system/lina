@@ -188,22 +188,23 @@ in_order() {
     printf '%s\n' "$@" | tr - '~' | sort -V -C
 }
 
-# What an upgrade or a way back has begun and not finished, as "<step> <folder of the backup>":
+# What an upgrade or a way back has begun and not finished, as "<step> <folder of the backup> <folder of the last release
+# that worked>". The two differ when a release goes in over one whose set-up never finished:
 #   swap      the programs are being replaced, so $root may hold parts of two releases
 #   set-up    the new release is whole in $root, and its set-up has not finished
 #   restore   restore.sh is putting the store and the programs back
 unfinished=$root/backups/.unfinished
-step='' folder='' backup='' restore=''
+step='' folder='' worked='' backup='' restore=''
 read_unfinished() {
     [[ -e $unfinished ]] || return 0
-    read -r step folder <"$unfinished"
+    read -r step folder worked <"$unfinished"
     name_backup
     [[ $step != restore ]] || die "going back to an earlier release did not finish. Run it again: bash $restore"
 }
 
 mark() {
     step=$1
-    echo "$step $folder" >"$unfinished.new"
+    echo "$step $folder $worked" >"$unfinished.new"
     mv "$unfinished.new" "$unfinished"
 }
 
@@ -213,8 +214,14 @@ name_backup() {
 }
 
 way_back() {
-    echo "Backup:        $backup"
-    echo "Restore it:    bash $restore"
+    echo "Backup:        $(echo "$worked"/????-??-??)"
+    echo "Restore it:    bash $worked/restore.sh"
+    if [[ $folder != "$worked" ]]; then
+        echo "That is the last release whose set-up finished. The one after it, with what was written since: bash $restore"
+    fi
+    if [[ -n $(find "$worked" -maxdepth 0 -mtime +30) ]]; then
+        echo "It is more than 30 days old and kept because it is the way back. Once the upgrade has finished, the next run of this command removes it."
+    fi
 }
 
 copy_release() {
@@ -239,6 +246,7 @@ back_up() {
         die "the backup failed, so nothing was upgraded: lina-server $installed and its store are as they were"
     fi
     name_backup
+    [[ $step == set-up ]] || worked=$folder
     cat >"$restore" <<EOF
 #!/usr/bin/env bash
 # Goes back to lina-server $installed: its store as it was in this backup, its programs, its engine's folder and its service.
@@ -256,12 +264,11 @@ programs() {
 }
 if [[ \${1:-} == programs ]]; then
     programs
-    rm $unfinished
     exit
 fi
 docker exec -i $container pg_restore --list <$backup/db.dump >/dev/null
 systemctl --user stop lina-server
-echo "restore $folder" >$unfinished.new
+echo "restore $folder $folder" >$unfinished.new
 mv $unfinished.new $unfinished
 docker exec $container dropdb -U lina --if-exists --force lina
 docker exec -i $container pg_restore -U lina --create --dbname postgres <$backup/db.dump
@@ -277,7 +284,7 @@ systemctl --user start lina-server
 rm -f $was_running
 echo "restored: lina-server $installed with the store of $backup"
 EOF
-    echo "backup: taken before the upgrade from $installed"
+    echo "backup: taken before the upgrade from $installed, in $backup"
     way_back
     mark swap
     # All of it is on the disk before the first program is replaced.
@@ -341,6 +348,29 @@ upgrade() {
 bootstrap() {
     local file version releases tag installed='' found part checksum_line
 
+    read_unfinished
+    case $step in
+    swap)
+        bash "$restore" programs || die "the programs of the backup could not be put back"
+        echo "unpack: the last upgrade was cut short while it replaced the programs, so those of its backup are back"
+        way_back
+        if [[ $folder == "$worked" ]]; then
+            rm "$unfinished"
+            step=
+        else
+            folder=$worked
+            name_backup
+            mark set-up
+        fi
+        ;;
+    set-up)
+        echo "backup: the last upgrade has not finished since this one"
+        way_back
+        ;;
+    esac
+    # The programs are whole and fit the store, so a run that ends from here on can start them.
+    [[ $step == set-up || ! -e $was_running ]] || stopped=1
+
     if [[ -n $from ]]; then
         shopt -s nullglob
         found=("$from"/lina-server-*-linux-"$arch".tar.gz)
@@ -358,26 +388,12 @@ bootstrap() {
         file=lina-server-$version-linux-$arch.tar.gz
     fi
 
-    read_unfinished
-    case $step in
-    swap)
-        bash "$restore" programs || die "the programs of the backup could not be put back"
-        echo "unpack: the last upgrade was cut short while it replaced the programs, so those of its backup are back"
-        way_back
-        ;;
-    set-up)
-        echo "backup: the last upgrade has not finished since this one"
-        way_back
-        ;;
-    esac
-
     if [[ -e $root/lina-core ]]; then
         installed=$("$root/lina-core" --version | awk '{print $2}')
         if [[ $installed == "$version" ]]; then
             echo "unpack: lina-server $version is already in $root"
             return 0
         fi
-        [[ ! -e $was_running ]] || stopped=1
         [[ -e $root/install.sh ]] ||
             die "$root holds lina-server $installed, an install this command did not make: upgrading it is described in docs/operations/install.md, nothing was changed"
         in_order "$installed" "$version" ||
@@ -629,7 +645,7 @@ step_answer() {
 step_old_backups() {
     local old
     [[ -d $root/backups ]] || return 0
-    old=$(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' ! -path "$folder" -mtime +30)
+    old=$(find "$root/backups" -mindepth 1 -maxdepth 1 -name '*-from-*' ! -path "$folder" ! -path "$worked" -mtime +30)
     [[ -n $old ]] || return 0
     xargs -d '\n' rm -rf <<<"$old"
     acted "old backups" "removed those of upgrades more than 30 days ago"

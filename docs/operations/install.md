@@ -110,17 +110,20 @@ downloads and checks the new release while the server still runs, then:
 
 If a run is cut short or fails after the backup, run the command again. A run that finds the programs half replaced first
 puts the old ones back from the backup, then upgrades with a backup of its own. A run that finds only the set-up
-unfinished goes on, and prints the same backup and restore command again.
+unfinished goes on, and prints the same backup and restore command again. If a newer release goes in over one whose set-up
+never finished, the command keeps naming the backup of the last release that did finish, and names the newer one after it.
 
 An install cut short before it had a store has nothing to back up; the command says so and goes on. One cut short later,
 before its server ever started, is first finished with its own release, then upgraded. A backup leaves out large files
 ([docs/core/storage.md](../core/storage.md#recovery-and-forgetting-design)); an upgrade does not touch them. Upgrade
 `lina-node` on each node afterwards.
 
-A run of the command that gets to its end removes the backups of upgrades more than 30 days ago, whether or not it
-upgraded, as `storage backup` does with its own. An upgrade that has not finished keeps them all, because an older one may
-hold the last release that worked. Nothing removes them between runs (#587): to have what you made LINA forget leave them
-by its 30-day deadline, run the command again or delete the folder.
+**These backups can hold what you made LINA forget for longer than 30 days.** Only a run of the command that gets to its
+end removes the backups of upgrades more than 30 days ago, whether or not it upgraded, and it keeps the one it names as the
+way back. An upgrade that has not finished keeps them all, and the command says so, because an older one may hold the last
+release that worked; once the upgrade has finished, or you have gone back, the next run that gets to its end removes them.
+The scheduled backup of #587 will clean this folder too. Until then, run the command again or delete the folder to meet the
+30-day deadline.
 
 If the upgrade fails after the backup, or the new release misbehaves, run the printed command:
 
