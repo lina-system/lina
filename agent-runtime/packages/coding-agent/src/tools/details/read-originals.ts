@@ -1,11 +1,39 @@
+import type { ReaderFeed } from "@lina-agent-runtime/natives";
+
 /** The text a read held of each file or page. A symbol key, so no session line and no model request carries it. */
 export const kReadOriginals = Symbol("read.originals");
+
+/** Why a web read gave no page. */
+export type ReadFailureCode =
+	| "timeout"
+	| "rate_limited"
+	| "refused"
+	| "blocked"
+	| "not_found"
+	| "server_error"
+	| "http_error"
+	| "unreadable_feed"
+	| "private_address"
+	| "unreachable";
+
+export interface ReadFailure {
+	code: ReadFailureCode;
+	/** The HTTP status; absent when no response came. */
+	status?: number;
+	/** The wait the response asked for, in whole seconds. */
+	retryAfterS?: number;
+}
 
 export interface ReadOriginal {
 	kind: "file" | "web_page";
 	/** The absolute path or the address. */
 	source: string;
 	text: string;
+	/** Where the page was after redirects. */
+	finalUrl?: string;
+	feed?: ReaderFeed;
+	/** Set when the address gave no page; `text` is empty then. */
+	failure?: ReadFailure;
 }
 
 export interface WithReadOriginals {

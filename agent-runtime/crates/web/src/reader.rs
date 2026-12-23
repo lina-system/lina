@@ -247,7 +247,7 @@ pub enum Output {
 		status:  u16,
 		/// Final URL.
 		url:     String,
-		/// `wall` or `failed`.
+		/// `wall`, `unreadable-feed` or `failed`.
 		verdict: String,
 		/// Bot protection that answered instead of the page.
 		wall:    Option<String>,
@@ -281,6 +281,8 @@ pub struct Page {
 	pub notes:        Vec<String>,
 	/// True when the source body was cut.
 	pub truncated:    bool,
+	/// The entries `content` shows when it is a feed.
+	pub feed:         Option<feed::Feed>,
 }
 
 /// A fetched page response kept for the verdict once the ladder is exhausted.
@@ -478,6 +480,7 @@ impl Reader {
 				wall:         None,
 				notes:        finished.notes,
 				truncated:    finished.truncated,
+				feed:         None,
 			}),
 			sites::Action::Fetch(fetch, next) => {
 				let mut headers = fetch.headers;
@@ -764,6 +767,7 @@ impl Reader {
 				wall: None,
 				notes: vec!["HTTP 204 No Content".to_owned()],
 				truncated: false,
+				feed: None,
 			});
 		}
 
@@ -813,6 +817,7 @@ impl Reader {
 				wall: None,
 				notes: self.notes.clone(),
 				truncated: response.truncated,
+				feed: None,
 			});
 		}
 		if kind == Kind::Html {
@@ -839,6 +844,7 @@ impl Reader {
 				wall: None,
 				notes,
 				truncated: response.truncated,
+				feed: None,
 			};
 		let notes = self.notes.clone();
 		let page = match kind {
@@ -846,9 +852,26 @@ impl Reader {
 				Some(pretty) => passthrough(pretty, "text", "json", notes),
 				None => passthrough(strategy::finalize(&text), "text", "text", notes),
 			},
-			Kind::Feed => match feed::to_markdown(&text, strategy::FEED_ITEMS) {
-				Some(markdown) => passthrough(strategy::finalize(&markdown), "markdown", "feed", notes),
-				None => passthrough(strategy::finalize(&text), "text", "text", notes),
+			Kind::Feed => {
+				let Some(rendered) = feed::render(&text, &page_url, strategy::FEED_ITEMS) else {
+					let mut notes = notes;
+					notes.push(
+						"The address answered with a feed that is not readable RSS or Atom; add :raw to \
+						 see its source"
+							.to_owned(),
+					);
+					return Step::Done(Output::Failed {
+						status,
+						url,
+						verdict: "unreadable-feed".to_owned(),
+						wall: None,
+						notes,
+					});
+				};
+				Page {
+					feed: Some(rendered.feed),
+					..passthrough(rendered.markdown, "markdown", "feed", notes)
+				}
 			},
 			Kind::Markdown => passthrough(
 				strategy::finalize(&strategy::markdown_body(&text)),
@@ -986,6 +1009,7 @@ impl Reader {
 		{
 			return self.next_probe(html, queue);
 		}
+		let mut feed = None;
 		let found = match &probe {
 			Probe::Alternate(href) if strategy::usable_markdown(&text) => Some((
 				strategy::finalize(&strategy::markdown_body(&text)),
@@ -1007,9 +1031,11 @@ impl Reader {
 				))
 			},
 			Probe::Feed(href) if strategy::usable_feed(&text) => {
-				feed::to_markdown(&text, strategy::FEED_ITEMS).map(|markdown| {
+				let base = Url::parse(&url).unwrap_or_else(|_| href.clone());
+				feed::render(&text, &base, strategy::FEED_ITEMS).map(|rendered| {
+					feed = Some(rendered.feed);
 					(
-						strategy::finalize(&markdown),
+						rendered.markdown,
 						"application/feed".to_owned(),
 						"alternate-feed",
 						format!("Used feed alternate: {href}"),
@@ -1041,6 +1067,7 @@ impl Reader {
 			wall: None,
 			notes,
 			truncated: response.truncated,
+			feed,
 		})
 	}
 
@@ -1122,6 +1149,7 @@ impl Reader {
 			wall,
 			notes,
 			truncated: html.truncated,
+			feed: None,
 		})
 	}
 
@@ -1246,6 +1274,7 @@ impl Reader {
 				wall: Some(wall),
 				notes,
 				truncated: snapshot.truncated,
+				feed: None,
 			});
 		}
 		self.failed(snapshot.status, snapshot.url, Some(wall), None)
@@ -1384,6 +1413,7 @@ fn remote_page(content: String, url: Url, kind: remote::Kind, notes: Vec<String>
 		wall: None,
 		notes,
 		truncated: false,
+		feed: None,
 	}
 }
 
@@ -2086,11 +2116,34 @@ mod tests {
 				.contains(&"Used feed alternate: https://x.test/app/index.xml".to_owned())
 		);
 		assert!(page.content.contains("APP_FEED"));
+		assert_eq!(
+			page
+				.feed
+				.as_ref()
+				.map(|feed| (feed.total, feed.entries.len())),
+			Some((1, 1))
+		);
 
 		let post = ARTICLE.replace("<title>", &format!("{feed_link}<title>"));
 		let run2 = pump(Options::default(), "https://x.test/app", serve(post), no_browser);
 		assert!(run2.page().content.contains("Revenue grew"));
 		assert!(!run2.purposes().contains(&Purpose::Feed));
+	}
+
+	#[test]
+	fn an_unreadable_feed_is_a_failed_read_and_an_empty_one_is_a_page() {
+		let read = |body: &'static str| {
+			let serve = move |_: &Request| response(200, "application/rss+xml", body);
+			pump(Options::default(), "https://x.test/feed", serve, no_browser).output
+		};
+		let Output::Failed { status, verdict, .. } = read("<rss><channel><item>") else {
+			panic!("a feed that breaks off");
+		};
+		assert_eq!((status, verdict.as_str()), (200, "unreadable-feed"));
+		let Output::Page(page) = read("<rss><channel><title>Quiet</title></channel></rss>") else {
+			panic!("an empty feed");
+		};
+		assert_eq!(page.feed, Some(feed::Feed::default()));
 	}
 
 	#[test]

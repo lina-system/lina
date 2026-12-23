@@ -286,6 +286,83 @@ describe("a turn crosses the wire", () => {
 		expect(query!.text).not.toContain("CANARY-OTHER");
 	}, 90_000);
 
+	test("a feed's entries are ranges of the text sent, with the address the feed was at after a redirect", async () => {
+		const atom = `<feed xmlns="http://www.w3.org/2005/Atom"><title>\u{1f4f0} News</title>
+<entry><id>urn:1</id><title>Dated</title><link href="/1"/><published>2026-06-01T08:00:00Z</published><summary>Same words.</summary></entry>
+<entry><id>urn:2</id><title>Edited</title><updated>2026-06-15T12:00:00Z</updated><summary>Same words.</summary></entry></feed>`;
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const { pathname } = new URL(req.url);
+				if (pathname === "/old") return new Response(null, { status: 301, headers: { location: "/feed" } });
+				const body = pathname === "/feed" ? atom : "<rss><channel><title>Quiet</title></channel></rss>";
+				return new Response(body, { headers: { "content-type": "application/xml" } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		h.recorder.script(readCall(`${at}/old`), readCall(`${at}/empty`), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const [moved, empty, ...more] = engine.framesOf("read");
+		expect(more).toEqual([]);
+		expect(moved).toMatchObject({ source: `${at}/old`, final_url: `${at}/feed` });
+		const { entries, total } = moved!.feed as { entries: Record<string, unknown>[]; total: number };
+		expect(total).toBe(2);
+		expect(entries).toMatchObject([
+			{ key: "urn:1", title: "Dated", link: `${at}/1`, published: "2026-06-01T08:00:00Z" },
+			{ key: "urn:2", title: "Edited", updated: "2026-06-15T12:00:00Z" },
+		]);
+		expect(entries[1]).not.toHaveProperty("published");
+		const shown = entries.map(e => [...(moved!.text as string)].slice(e.start as number, e.end as number).join(""));
+		expect(shown[0]).toStartWith("## Dated\n");
+		expect(shown[1]).toStartWith("## Edited\n");
+		expect(shown[1]).toEndWith("> Same words.");
+		expect(empty!.feed).toEqual({ entries: [], total: 0 });
+	}, 90_000);
+
+	test("a failed web read is reported with its status", async () => {
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				switch (new URL(req.url).pathname) {
+					case "/moved":
+						return new Response(null, { status: 302, headers: { location: "/down" } });
+					case "/down":
+						return new Response("Down", { status: 503, headers: { "retry-after": "120" } });
+					case "/wall":
+						return new Response("Checking", { status: 403, headers: { "content-type": "text/html", "cf-mitigated": "challenge" } });
+					case "/inward":
+						return new Response(null, { status: 302, headers: { location: "http://10.0.0.1/" } });
+					case "/broken":
+						return new Response("<rss><channel><item>", { headers: { "content-type": "application/rss+xml" } });
+					case "/blank":
+						return new Response(null, { status: 204 });
+					default:
+						return new Response("No", { status: 404 });
+				}
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		const paths = ["/moved", "/wall", "/inward", "/broken", "/gone", "/blank"];
+		h.recorder.script(...paths.map(p => readCall(at + p)), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const failed = engine.framesOf("read_failed").map(({ type: _, tool: __, call: ___, ...facts }) => facts);
+		expect(failed).toEqual([
+			{ source: `${at}/moved`, final_url: `${at}/down`, code: "server_error", status: 503, retry_after_s: 120 },
+			{ source: `${at}/wall`, final_url: `${at}/wall`, code: "blocked", status: 403 },
+			{ source: `${at}/inward`, final_url: "http://10.0.0.1/", code: "private_address" },
+			{ source: `${at}/broken`, final_url: `${at}/broken`, code: "unreadable_feed", status: 200 },
+			{ source: `${at}/gone`, final_url: `${at}/gone`, code: "not_found", status: 404 },
+		]);
+		// A page with no text was read all the same.
+		expect(engine.framesOf("read")).toMatchObject([{ source: `${at}/blank`, text: "" }]);
+	}, 90_000);
+
 	test("an ask names the tier and the resolved files the tool reports, however its arguments spell them", async () => {
 		const layout = await makeLayout();
 		const [vault, env, src, notes, agents] = [

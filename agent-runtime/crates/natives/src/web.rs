@@ -5,7 +5,7 @@ use std::{
 	time::{SystemTime, UNIX_EPOCH},
 };
 
-use lina_agent_runtime_web::{Hidden, reader, remote, render};
+use lina_agent_runtime_web::{Hidden, feed, reader, remote, render};
 use napi::{JsString, bindgen_prelude::*};
 use napi_derive::napi;
 use parking_lot::Mutex;
@@ -245,6 +245,56 @@ pub struct ReaderResponse {
 	pub error:     Option<String>,
 }
 
+/// One entry of a feed, as the feed states it.
+#[napi(object)]
+pub struct ReaderFeedEntry {
+	/// The feed's own identifier of the entry.
+	pub key:       Option<String>,
+	/// Title on one line.
+	pub title:     String,
+	/// Absolute HTTP(S) address.
+	pub link:      Option<String>,
+	/// Publication time as written; absent when the feed gives none.
+	pub published: Option<String>,
+	/// Update time as written; never a publication time.
+	pub updated:   Option<String>,
+	/// First character (Unicode scalar value) of the entry in `content`.
+	pub start:     u32,
+	/// End of the entry in characters, exclusive.
+	pub end:       u32,
+}
+
+/// The entries of a feed.
+#[napi(object)]
+pub struct ReaderFeed {
+	/// The entries `content` shows, in the feed's order.
+	pub entries: Vec<ReaderFeedEntry>,
+	/// How many entries the feed holds, shown or not.
+	pub total:   u32,
+}
+
+impl From<feed::Feed> for ReaderFeed {
+	fn from(feed: feed::Feed) -> Self {
+		let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+		Self {
+			total:   count(feed.total),
+			entries: feed
+				.entries
+				.into_iter()
+				.map(|entry| ReaderFeedEntry {
+					key:       entry.key,
+					title:     entry.title,
+					link:      entry.link,
+					published: entry.published,
+					updated:   entry.updated,
+					start:     count(entry.start),
+					end:       count(entry.end),
+				})
+				.collect(),
+		}
+	}
+}
+
 /// Final result of reading a URL.
 #[napi(object)]
 #[derive(Default)]
@@ -278,6 +328,8 @@ pub struct ReaderOutput {
 	pub extension:    Option<String>,
 	/// HTTP status of the failed response or the one a page came from.
 	pub status:       Option<u16>,
+	/// The entries of a page that is a feed.
+	pub feed:         Option<ReaderFeed>,
 }
 
 impl From<reader::Output> for ReaderOutput {
@@ -298,6 +350,7 @@ impl From<reader::Output> for ReaderOutput {
 				mime:         None,
 				extension:    None,
 				status:       (page.status != 0).then_some(page.status),
+				feed:         page.feed.map(ReaderFeed::from),
 			},
 			reader::Output::Blob { mime, url, extension } => Self {
 				kind: "blob".into(),
