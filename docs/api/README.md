@@ -10,6 +10,7 @@ Use the OpenAPI schema for paths, parameters, and response fields. The core refe
 | Find a goal or follow a run | [goals.yaml](../../contracts/openapi/goals.yaml) | [Goals and verification](../core/goals.md) |
 | Look up an agent or load an avatar | [world.yaml](../../contracts/openapi/world.yaml) | [Agent world](../core/world.md) |
 | Undo a decision or list connections | [permissions.yaml](../../contracts/openapi/permissions.yaml) | [Permissions](../core/permissions.md) |
+| Hand in outside messages or read their sync progress | [channels.yaml](../../contracts/openapi/channels.yaml) | [Outside channels](../core/channels.md) |
 | Read settings or list automations | [platform.yaml](../../contracts/openapi/platform.yaml) | [Shared core platform](../core/README.md#shared-core-platform) |
 | Join a node or poll for work | [platform-node.yaml](../../contracts/openapi/platform-node.yaml) | [Joining and polling](../core/nodes.md#joining-and-polling) |
 

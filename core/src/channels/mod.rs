@@ -6,6 +6,7 @@ pub(crate) mod notice;
 pub mod passes;
 pub mod readers;
 pub(crate) mod records;
+pub(crate) mod routes;
 
 #[derive(Debug, thiserror::Error)]
 pub enum IntakeError {

@@ -1,4 +1,166 @@
 openapi: 3.0.3
 info: {title: LINA channels API, version: 0.1.0, description: "Outside messenger accounts, rooms, messages, and delivery."}
 servers: [{url: /api/lina}]
-paths: {}
+paths:
+  /channels/coverage:
+    get:
+      operationId: getChannelCoverage
+      description: An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages.
+      responses:
+        '200':
+          description: Current reader status and any verified progress.
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ChannelCoverage'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/intake:
+    post:
+      operationId: ingestChannelPass
+      description: Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ChannelIntakeRequest'}
+      responses:
+        '200': {content: {application/json: {schema: {$ref: '#/components/schemas/ChannelIntakeResult'}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '409': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
+components:
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    ChannelCoverage:
+      type: object
+      additionalProperties: false
+      required: [channels]
+      properties:
+        channels:
+          type: object
+          additionalProperties: false
+          properties:
+            mail:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/MailCoverage'}
+            calendar:
+              oneOf:
+                - {$ref: '#/components/schemas/UnverifiedChannel'}
+                - {$ref: '#/components/schemas/CalendarCoverage'}
+    UnverifiedChannel:
+      description: No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds.
+      type: object
+      additionalProperties: false
+      required: [status]
+      properties:
+        status: {type: string, enum: [uncollected, unknown, failed]}
+    MailCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read]}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Upper bound of the last completed mailbox scan in Unix seconds.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before, count]
+          properties:
+            kind: {type: string, enum: [unavailable]}
+            after: {type: integer, nullable: true}
+            before: {type: integer}
+            count: {type: integer, minimum: 1}
+    CalendarCoverage:
+      type: object
+      additionalProperties: false
+      required: [status, last_success, last_pass_items, completed_through, in_progress, last_gap]
+      properties:
+        status: {type: string, enum: [read, failed], description: A failed read can retain the previous verified progress for the same calendar.}
+        last_success: {type: string, format: date-time}
+        last_pass_items: {type: integer, minimum: 0, description: Items passed to intake on the last successful pass.}
+        completed_through: {type: integer, nullable: true, description: Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval.}
+        in_progress: {type: boolean}
+        last_gap:
+          type: object
+          nullable: true
+          additionalProperties: false
+          required: [kind, after, before]
+          properties:
+            kind: {type: string, enum: [unknown_history]}
+            after: {type: integer}
+            before: {type: integer}
+    ChannelAttachment:
+      type: object
+      additionalProperties: false
+      required: [name, kind]
+      properties: {name: {type: string}, kind: {type: string}}
+    ChannelMessageInput:
+      type: object
+      additionalProperties: false
+      required: [channel, account, room, id, sender, ts, text]
+      properties:
+        channel: {type: string}
+        account: {type: string}
+        room: {type: string}
+        room_name: {type: string, nullable: true}
+        id: {type: string}
+        sender: {type: string}
+        sender_name: {type: string, nullable: true}
+        sender_phone: {type: string, nullable: true}
+        sender_mail: {type: string, nullable: true}
+        ts: {type: string}
+        text: {type: string}
+        attachments: {type: array, nullable: true, items: {$ref: '#/components/schemas/ChannelAttachment'}}
+    ChannelIntakeOk:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at]
+      properties:
+        status: {type: string, enum: [ok]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        messages: {type: array, items: {$ref: '#/components/schemas/ChannelMessageInput'}}
+    ChannelIntakeFailed:
+      type: object
+      additionalProperties: false
+      required: [status, channel, machine, at, code]
+      properties:
+        status: {type: string, enum: [failed]}
+        channel: {type: string}
+        machine: {type: string}
+        at: {type: string}
+        code: {type: string}
+    ChannelIntakeRequest: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOk'}, {$ref: '#/components/schemas/ChannelIntakeFailed'}]}
+    ChannelIntakeOkResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, read, wrote]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [ok]}
+        read: {type: integer}
+        wrote: {type: integer}
+    ChannelIntakeFailedResult:
+      type: object
+      additionalProperties: false
+      required: [channel, machine, status, code]
+      properties:
+        channel: {type: string}
+        machine: {type: string}
+        status: {type: string, enum: [failed]}
+        code: {type: string}
+    ChannelIntakeResult: {oneOf: [{$ref: '#/components/schemas/ChannelIntakeOkResult'}, {$ref: '#/components/schemas/ChannelIntakeFailedResult'}]}
+    Error: {type: object, required: [error], properties: {error: {type: object, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}

@@ -102,40 +102,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/channels/coverage": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** @description An authenticated owner device can read sync progress for enabled, configured mail and calendar readers. Excluded calendars are omitted. An empty pass alone cannot establish that a period contained no events or messages. */
-        get: operations["getChannelCoverage"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/channels/intake": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** @description Owner-device intake for LINA Helper channel passes. Stores new messages idempotently and records good (including 0-message) or failed passes in channels.passes. */
-        post: operations["ingestChannelPass"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/intake": {
         parameters: {
             query?: never;
@@ -816,26 +782,6 @@ export interface components {
             version: number;
             zone: string;
         };
-        CalendarCoverage: {
-            /** @description Start of the last completed change scan in Unix seconds. Event dates can fall outside this interval. */
-            completed_through: number | null;
-            in_progress: boolean;
-            last_gap: {
-                after: number;
-                before: number;
-                /** @enum {string} */
-                kind: "unknown_history";
-            } | null;
-            /** @description Items passed to intake on the last successful pass. */
-            last_pass_items: number;
-            /** Format: date-time */
-            last_success: string;
-            /**
-             * @description A failed read can retain the previous verified progress for the same calendar.
-             * @enum {string}
-             */
-            status: "read" | "failed";
-        };
         CalendarReader: {
             /** @description Explicit calendar ID. The primary alias can change after sign-in. */
             account: string;
@@ -867,63 +813,6 @@ export interface components {
             cursor: string;
             /** @enum {boolean} */
             resync: true;
-        };
-        ChannelAttachment: {
-            kind: string;
-            name: string;
-        };
-        ChannelCoverage: {
-            channels: {
-                calendar?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["CalendarCoverage"];
-                mail?: components["schemas"]["UnverifiedChannel"] | components["schemas"]["MailCoverage"];
-            };
-        };
-        ChannelIntakeFailed: {
-            at: string;
-            channel: string;
-            code: string;
-            machine: string;
-            /** @enum {string} */
-            status: "failed";
-        };
-        ChannelIntakeFailedResult: {
-            channel: string;
-            code: string;
-            machine: string;
-            /** @enum {string} */
-            status: "failed";
-        };
-        ChannelIntakeOk: {
-            at: string;
-            channel: string;
-            machine: string;
-            messages?: components["schemas"]["ChannelMessageInput"][];
-            /** @enum {string} */
-            status: "ok";
-        };
-        ChannelIntakeOkResult: {
-            channel: string;
-            machine: string;
-            read: number;
-            /** @enum {string} */
-            status: "ok";
-            wrote: number;
-        };
-        ChannelIntakeRequest: components["schemas"]["ChannelIntakeOk"] | components["schemas"]["ChannelIntakeFailed"];
-        ChannelIntakeResult: components["schemas"]["ChannelIntakeOkResult"] | components["schemas"]["ChannelIntakeFailedResult"];
-        ChannelMessageInput: {
-            account: string;
-            attachments?: components["schemas"]["ChannelAttachment"][] | null;
-            channel: string;
-            id: string;
-            room: string;
-            room_name?: string | null;
-            sender: string;
-            sender_mail?: string | null;
-            sender_name?: string | null;
-            sender_phone?: string | null;
-            text: string;
-            ts: string;
         };
         ChannelReader: {
             field?: string;
@@ -1165,24 +1054,6 @@ export interface components {
             account: string;
             /** Format: int64 */
             revision: number;
-        };
-        MailCoverage: {
-            /** @description Upper bound of the last completed mailbox scan in Unix seconds. */
-            completed_through: number | null;
-            in_progress: boolean;
-            last_gap: {
-                after: number | null;
-                before: number;
-                count: number;
-                /** @enum {string} */
-                kind: "unavailable";
-            } | null;
-            /** @description Items passed to intake on the last successful pass. */
-            last_pass_items: number;
-            /** Format: date-time */
-            last_success: string;
-            /** @enum {string} */
-            status: "read";
         };
         MailReader: {
             field?: string;
@@ -1708,11 +1579,6 @@ export interface components {
             /** @enum {boolean} */
             ok: true;
         };
-        /** @description No successful pass is recorded, the connection cannot be verified, or a read failed without verified bounds. */
-        UnverifiedChannel: {
-            /** @enum {string} */
-            status: "uncollected" | "unknown" | "failed";
-        };
         UsageCounts: {
             month: number;
             today: number;
@@ -2050,58 +1916,6 @@ export interface operations {
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
             404: components["responses"]["ErrorResponse"];
-        };
-    };
-    getChannelCoverage: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Current reader status and any verified progress. */
-            200: {
-                headers: {
-                    "Cache-Control"?: "no-store";
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ChannelCoverage"];
-                };
-            };
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
-        };
-    };
-    ingestChannelPass: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ChannelIntakeRequest"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ChannelIntakeResult"];
-                };
-            };
-            400: components["responses"]["ErrorResponse"];
-            401: components["responses"]["ErrorResponse"];
-            403: components["responses"]["ErrorResponse"];
-            409: components["responses"]["ErrorResponse"];
-            500: components["responses"]["ErrorResponse"];
         };
     };
     submitIntake: {

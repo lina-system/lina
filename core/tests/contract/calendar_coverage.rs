@@ -2,13 +2,13 @@ use crate::{contract, declared};
 use serde_json::{Value, json};
 
 fn validator(mut schema: Value) -> jsonschema::Validator {
-    schema["components"] = contract("platform")["components"].clone();
+    schema["components"] = contract("channels")["components"].clone();
     jsonschema::draft7::new(&schema).unwrap()
 }
 
 #[test]
 fn coverage_separates_missing_proof_from_a_verified_empty_pass() {
-    let response = declared("platform", "GET /channels/coverage", 200).unwrap();
+    let response = declared("channels", "GET /channels/coverage", 200).unwrap();
     let schema = validator(response["content"]["application/json"]["schema"].clone());
     let valid = |channels: Value| schema.is_valid(&json!({"channels": channels}));
     let mut read = json!({

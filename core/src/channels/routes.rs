@@ -1,4 +1,4 @@
-//! Owner read progress and helper channel intake.
+//! HTTP routes owned by `channels` (`contracts/openapi/channels.yaml`): owner read progress and helper intake.
 
 use std::sync::Arc;
 
@@ -12,23 +12,23 @@ use chrono::DateTime;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal};
-use crate::channels::{
+use super::{
     IntakeError,
     intake::{ExportLine, keep_batch},
     passes,
     readers::ReaderState,
 };
 use crate::memory::people::{self, PeopleError};
+use crate::serve::gate::Device;
+use crate::serve::{App, AppState, JsonRes, Refusal, Res};
 
-pub(super) fn routes() -> Router<Arc<App>> {
+pub(crate) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/channels/intake", post(intake))
         .route("/channels/coverage", get(coverage))
 }
 
-async fn coverage(State(app): AppState, _device: Device) -> super::Res {
+async fn coverage(State(app): AppState, _device: Device) -> Res {
     let client = app.owner_store.client().await.map_err(Refusal::store)?;
     let state = ReaderState::load(&app.services.home.join("channel-readers-state.json"));
     let channels = state
