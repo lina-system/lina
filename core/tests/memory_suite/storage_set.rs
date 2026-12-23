@@ -188,3 +188,44 @@ async fn a_set_is_taken_again_when_a_file_it_names_goes_away_meanwhile() {
     ok! { once.exists() && said.is_empty(), "{said}" };
     eq! { read_json(&r.set().join("manifest.json"))["lost_before"], serde_json::json!([]) };
 }
+
+#[tokio::test]
+async fn a_worse_backup_of_the_same_day_leaves_the_better_one() {
+    let r = Rig::new("set_worse").await;
+    let live = film(&r.dir.join("home"));
+    let kept = |n: u32| r.backups().join(format!("{}.{n}", today()));
+    let shown = || -> Vec<String> {
+        list(&r)
+            .lines()
+            .map(|l| l.split(':').next().unwrap().to_owned())
+            .collect()
+    };
+    cli_ok(&r.backup());
+    fs::remove_file(&live).unwrap();
+    let out = r.backup();
+    cli_ok(&out);
+    let said = String::from_utf8_lossy(&out.stderr);
+    ok! { said.contains(&format!("it stays: restore it as {}.1", today())), "{said}" };
+    eq! { fs::read(film(&kept(1).join("files"))).unwrap(), FILM };
+
+    // The same loss again is no new one, and a set without LINA_HOME cannot be restored by the command.
+    cli_ok(&r.backup());
+    cli_ok(&r.backup_command().env_remove("LINA_HOME").output().unwrap());
+    let day = today();
+    eq! { shown(), [format!("{day}.1\twhole"), format!("{day}.2\twhole but for 1 files that were already lost"), format!("{day}\tdatabase and repositories only")] };
+    cli_ok(&r.restore_set(&format!("{day}.1")));
+    eq! { fs::read(film(&r.new_home())).unwrap(), FILM };
+
+    // A stop between the two names left the good set under the one it has while it is replaced.
+    fs::remove_dir_all(kept(2)).unwrap();
+    fs::remove_dir_all(r.set()).unwrap();
+    fs::rename(kept(1), r.backups().join(format!("{day}.replaced"))).unwrap();
+    cli_ok(&r.backup());
+    eq! { fs::read(film(&kept(1).join("files"))).unwrap(), FILM };
+
+    // Once a set has it all again, the others are not needed.
+    fs::write(&live, FILM).unwrap();
+    fs::set_permissions(&live, fs::Permissions::from_mode(0o600)).unwrap();
+    cli_ok(&r.backup());
+    eq! { shown(), [format!("{day}\twhole")] };
+}

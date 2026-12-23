@@ -3,12 +3,17 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc;
+use std::time::Instant;
 
 use chrono::{DateTime, Duration, Utc};
-use lina_core::backup::{self, Launch};
+use lina_core::backup::{self, Disk, Launch};
 use lina_core::settings;
 use lina_core::store::{OwnerStore, Store};
 
+use crate::magpie::Magpie;
+use crate::server::{Core, TOKEN};
 use crate::{cli_err, cli_ok, db_init, lina_cli, owner, store, support, tmp_dir};
 
 fn schedule(db: &support::Database, args: &[&str]) -> std::process::Output {
@@ -77,13 +82,17 @@ async fn backups_are_off_until_a_target_is_set_and_then_daily_for_30_days() {
     eq! { cli_ok(&schedule(&t.db, &[])), "backups are off\n" };
     let launch = program(&t.dir, "exit 0");
     let year: DateTime<Utc> = "2030-01-01T00:00:00Z".parse().unwrap();
-    backup::pass(&t.s, &launch, year).await.unwrap();
+    backup::pass(&t.s, &launch, &mut Disk::default(), year)
+        .await
+        .unwrap();
     eq! { (calls(&t.dir), notices(&t.s).await.len()), (0, 0) };
 
     eq! { cli_ok(&schedule(&t.db, &[target])), format!("backups go to {target} every day and are kept for 30 days\n") };
     let plan = t.s.shared(settings::backup).await.unwrap().unwrap();
     eq! { (plan.every, plan.keep_days), (Duration::days(1), 30) };
-    backup::pass(&t.s, &launch, plan.since).await.unwrap();
+    backup::pass(&t.s, &launch, &mut Disk::default(), plan.since)
+        .await
+        .unwrap();
     eq! { fs::read_to_string(t.dir.join("calls")).unwrap(), format!("storage backup {target} --forge file:///forge/{{repo}}.git --keep 30\n") };
 
     eq! { cli_ok(&schedule(&t.db, &[target, "--every", "weekly", "--keep", "60"])), format!("backups go to {target} every 7 days and are kept for 60 days: the last 30 can be restored, older ones hold the Desk repositories only\n") };
@@ -111,7 +120,9 @@ async fn a_failing_backup_opens_one_notice_that_a_good_one_closes() {
     );
     // Tried at once, not again within the hour, then once an hour.
     for (minutes, tries) in [(0, 1), (59, 1), (60, 2), (120, 3)] {
-        backup::pass(&t.s, &fails, at(minutes)).await.unwrap();
+        backup::pass(&t.s, &fails, &mut Disk::default(), at(minutes))
+            .await
+            .unwrap();
         eq! { calls(&t.dir), tries, "after {minutes} minutes" };
     }
     let said = notices(&t.s).await;
@@ -119,13 +130,20 @@ async fn a_failing_backup_opens_one_notice_that_a_good_one_closes() {
     ok! { said[0].0.contains(t.target.to_str().unwrap()) && said[0].1.contains("There is no good backup yet.") && said[0].1.contains("no space left on device") && said[0].2 == "open", "{said:?}" };
 
     let works = program(&t.dir, WORKS);
-    backup::pass(&t.s, &works, at(180)).await.unwrap();
+    backup::pass(&t.s, &works, &mut Disk::default(), at(180))
+        .await
+        .unwrap();
     eq! { notices(&t.s).await[0].2, "done" };
     // A new outage is a new notice, and it names the last good backup.
     let fails = program(&t.dir, "exit 1");
-    backup::pass(&t.s, &fails, at(180) + Duration::days(1))
-        .await
-        .unwrap();
+    backup::pass(
+        &t.s,
+        &fails,
+        &mut Disk::default(),
+        at(180) + Duration::days(1),
+    )
+    .await
+    .unwrap();
     let said = notices(&t.s).await;
     ok! { said.len() == 2 && said[1].1.contains(&format!("The last good backup is from {}", at(180).format("%F %H:%M UTC"))), "{said:?}" };
 }
@@ -136,7 +154,9 @@ async fn a_backup_that_never_ended_is_overdue_after_two_intervals_and_opens_one_
     cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
     let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
     let works = program(&t.dir, WORKS);
-    backup::pass(&t.s, &works, start).await.unwrap();
+    backup::pass(&t.s, &works, &mut Disk::default(), start)
+        .await
+        .unwrap();
     // A core that stopped during each later backup left rows with no end, the last one just now.
     let c = owner(&t.db).await;
     let late = start + Duration::days(2);
@@ -147,7 +167,9 @@ async fn a_backup_that_never_ended_is_overdue_after_two_intervals_and_opens_one_
     ] {
         let now = late + shift;
         ex! { c, "INSERT INTO public.backup_runs (target, started_at) VALUES ($1, $2)", t.target.to_str().unwrap(), std::time::SystemTime::from(now) };
-        backup::pass(&t.s, &works, now).await.unwrap();
+        backup::pass(&t.s, &works, &mut Disk::default(), now)
+            .await
+            .unwrap();
         eq! { notices(&t.s).await.len(), open, "{now}" };
     }
     eq! { calls(&t.dir), 1 };
@@ -168,6 +190,7 @@ async fn a_target_that_fails_after_another_one_opens_its_own_notice() {
         backup::pass(
             &t.s,
             &fails,
+            &mut Disk::default(),
             since + Duration::hours(2 * i64::try_from(n).unwrap()),
         )
         .await
@@ -185,20 +208,37 @@ async fn a_good_backup_that_lacks_a_file_opens_one_notice_until_nothing_is_lost(
     let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
     let film = "printf 'lost\\tpointer\\ttalk\\tf11m\\n'";
     let both = format!("{film}; printf 'lost\\tpointer\\ttalk\\t50n9\\n'");
-    for (day, prints, states) in [
-        (0, film, &["open"][..]),
-        (1, film, &["open"]),
-        (2, &both, &["done", "open"]),
-        (3, "true", &["done", "done"]),
+    let ten = "for n in 0 1 2 3 4 5 6 7 8 9; do printf 'lost\\tpointer\\ttalk\\tn%s\\n' $n; done";
+    let many = format!("{both}; {ten}");
+    for (day, prints, states, lost) in [
+        (0, film, &["open"][..], 1),
+        (1, film, &["open"], 1),
+        (2, &both, &["done", "open"], 2),
+        (3, &many, &["done", "done", "open"], 12),
+        (4, "true", &["done", "done", "done"], 12),
     ] {
         let launch = program(&t.dir, &format!("{WORKS}; {prints}"));
-        backup::pass(&t.s, &launch, start + Duration::days(day))
-            .await
-            .unwrap();
+        backup::pass(
+            &t.s,
+            &launch,
+            &mut Disk::default(),
+            start + Duration::days(day),
+        )
+        .await
+        .unwrap();
         let said = raised(&t.s, "backup-lost:").await;
         let is: Vec<_> = said.iter().map(|(.., state)| state.as_str()).collect();
         eq! { is, states, "day {day}: {said:?}" };
-        ok! { said[0].1.contains("pointer talk f11m") && (day < 2 || !said[1].1.contains("f11m")), "{said:?}" };
+        // The one open notice names every file that is still lost, also those an earlier notice told of.
+        let (what, why, _) = said.last().unwrap();
+        let names = ["f11m", "50n9"]
+            .map(str::to_owned)
+            .into_iter()
+            .chain((0..10).map(|n| format!("n{n}")));
+        for name in names.take(lost) {
+            ok! { why.contains(&format!("pointer talk {name}")), "day {day}: {name}: {why}" };
+        }
+        ok! { what.ends_with(&format!(": {lost}")), "day {day}: {what}" };
     }
     eq! { notices(&t.s).await.len(), 0 };
 }
@@ -209,26 +249,100 @@ async fn an_empty_folder_where_the_backups_were_is_not_written_to() {
     cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
     let start = t.s.shared(settings::backup).await.unwrap().unwrap().since;
     let works = program(&t.dir, WORKS);
-    backup::pass(&t.s, &works, start).await.unwrap();
+    backup::pass(&t.s, &works, &mut Disk::default(), start)
+        .await
+        .unwrap();
     // The folder the disk was mounted on stays when the disk goes.
     let kept = t.target.join("withdrawals.json");
     fs::remove_file(&kept).unwrap();
     let owner = OwnerStore::connect(t.db.owner_dsn().parse().unwrap(), 1)
         .await
         .unwrap();
-    backup::keep_withdrawals(&t.s, &owner, &mut None)
+    backup::keep_withdrawals(&t.s, &owner, &mut Disk::default(), &mut None)
         .await
         .unwrap();
-    backup::pass(&t.s, &works, start + Duration::days(1))
-        .await
-        .unwrap();
+    backup::pass(
+        &t.s,
+        &works,
+        &mut Disk::default(),
+        start + Duration::days(1),
+    )
+    .await
+    .unwrap();
     eq! { (calls(&t.dir), kept.exists()), (1, false) };
     let said = notices(&t.s).await;
     ok! { said.len() == 1 && said[0].1.contains("is its disk mounted?"), "{said:?}" };
 
     fs::write(&kept, "").unwrap();
-    backup::pass(&t.s, &works, start + Duration::days(2))
+    backup::pass(
+        &t.s,
+        &works,
+        &mut Disk::default(),
+        start + Duration::days(2),
+    )
+    .await
+    .unwrap();
+    eq! { (calls(&t.dir), notices(&t.s).await[0].2.as_str()), (2, "done") };
+}
+
+#[tokio::test]
+async fn a_folder_that_never_answers_fails_the_backup_and_holds_up_neither_the_server_nor_its_stop()
+{
+    let t = set("schedule_hung").await;
+    cli_ok(&schedule(&t.db, &[t.target.to_str().unwrap()]));
+    // Nobody writes into the pipe, so opening it never returns, as on a disk that hangs.
+    let pipe = t.target.join("withdrawals.json");
+    ok! { Command::new("mkfifo").arg(&pipe).status().unwrap().success() };
+    let magpie = Magpie::start(vec![]);
+    let mut core = Core::start(&t.db, &magpie);
+    let end = Instant::now() + std::time::Duration::from_secs(90);
+    let said = loop {
+        let said = notices(&t.s).await;
+        if !said.is_empty() {
+            break said;
+        }
+        ok! { Instant::now() < end, "no notice: {:?}", core.stderr() };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    };
+    ok! { said.len() == 1 && said[0].2 == "open" && said[0].1.contains("The folder does not answer"), "{said:?}" };
+    let settings = core.agents.replace("/agents", "/settings");
+    let answer = reqwest::Client::new()
+        .get(settings)
+        .header("x-lina-token", TOKEN)
+        .timeout(std::time::Duration::from_secs(30))
+        .send()
         .await
         .unwrap();
-    eq! { (calls(&t.dir), notices(&t.s).await[0].2.as_str()), (2, "done") };
+    eq! { answer.status().as_u16(), 200 };
+    core.terminate();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_folder_that_hangs_is_not_asked_again_until_it_answers() {
+    let (mut disk, folder) = (Disk::default(), Path::new("/hangs"));
+    let (go, held) = mpsc::channel::<()>();
+    ok! { disk.ask(folder, move || held.recv()).await.is_none() };
+    // The work is dropped and not left to wait beside the first: its sender is gone without a word.
+    for _ in 0..3 {
+        let (ran, runs) = mpsc::channel();
+        ok! { disk.ask(folder, move || ran.send(())).await.is_none() };
+        ok! { runs.recv().is_err() };
+    }
+
+    tokio::time::resume();
+    go.send(()).unwrap();
+    let answers = async {
+        while disk.ask(folder, || ()).await.is_none() {
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(60), answers)
+        .await
+        .unwrap();
+    // One folder that hangs does not close another.
+    let (_go, held) = mpsc::channel::<()>();
+    tokio::time::pause();
+    ok! { disk.ask(folder, move || held.recv()).await.is_none() };
+    tokio::time::resume();
+    eq! { disk.ask(Path::new("/works"), || 1).await, Some(1) };
 }

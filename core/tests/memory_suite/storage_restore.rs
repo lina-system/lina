@@ -9,12 +9,13 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use lina_core::artifacts;
-use lina_core::backup;
+use lina_core::backup::{self, Disk};
 use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
 use lina_core::memory::forget::{self, Scope, TargetRef};
 use lina_core::memory::keep::channels::{self, ChannelMessage};
 use lina_core::memory::pages;
-use lina_core::store::{AgentId, Store};
+use lina_core::nodes::{self, INVITE_LIFE, NodeChange};
+use lina_core::store::{AgentId, OwnerStore, Store};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
@@ -148,18 +149,25 @@ impl Rig {
         format!("file://{}/new-home/repos/{{repo}}.git", self.dir.display())
     }
     /// Runs `storage` with `args` as the new server does.
-    fn new_server(&self, args: &[&str]) -> Output {
-        lina_cli(
-            &[
-                ("LINA_STORE_OWNER_DSN", &self.target.owner_dsn("lina")),
-                ("LINA_STORE_DSN", &self.target.app_dsn("lina")),
-                ("LINA_HOME", self.new_home().to_str().unwrap()),
-            ],
-            &[&["storage"], args, &["--forge", &self.new_forge()]].concat(),
-        )
+    fn new_server(&self, args: &[&str]) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_lina-core"));
+        command
+            .arg("storage")
+            .args(args)
+            .args(["--forge", &self.new_forge()])
+            .env("LINA_STORE_OWNER_DSN", self.target.owner_dsn("lina"))
+            .env("LINA_STORE_DSN", self.target.app_dsn("lina"))
+            .env("LINA_HOME", self.new_home());
+        command
+    }
+    fn restore_command(&self, day: &str) -> Command {
+        self.new_server(&["restore", self.backups().to_str().unwrap(), day])
+    }
+    pub fn restore_set(&self, day: &str) -> Output {
+        self.restore_command(day).output().unwrap()
     }
     pub fn restore(&self) -> Output {
-        self.new_server(&["restore", self.backups().to_str().unwrap(), &today()])
+        self.restore_set(&today())
     }
     pub async fn restored(&self) -> Client {
         connect_pg(&self.target.owner_dsn("lina")).await
@@ -233,7 +241,8 @@ async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     let said = cli_err(&r.storage(&args));
     ok! { said.contains("choose another folder"), "{said}" };
     fs::remove_dir_all(&inside).unwrap();
-    batch! { r.c, "CREATE ROLE r2225_group; CREATE ROLE r2225_report LOGIN; GRANT r2225_group TO r2225_report;
+    batch! { r.c, "CREATE ROLE r2225_audit; CREATE POLICY r2225_audit ON talk.messages FOR SELECT TO r2225_audit USING (false);
+        CREATE ROLE r2225_group; CREATE ROLE r2225_report LOGIN; GRANT r2225_group TO r2225_report;
         GRANT SELECT ON world.agents TO r2225_report; ALTER ROLE r2225_report SET search_path = talk, \"$user\";
         ALTER ROLE r2225_report SET role = r2225_group;
         DO $$ BEGIN
@@ -441,19 +450,31 @@ async fn a_restored_server_leaves_the_backups_of_the_original_alone() {
     );
     let launch = program(&r.dir, "exit 0");
     let now = DateTime::<Utc>::from(SystemTime::now());
-    backup::pass(&copy, &launch, now).await.unwrap();
+    backup::pass(&copy, &launch, &mut Disk::default(), now)
+        .await
+        .unwrap();
     let said = raised(&copy, "backup:").await;
     ok! { said.len() == 1 && said[0].1.contains("another copy of this server"), "{said:?}" };
+    // The general advice, a backup by hand, would replace the original's set.
+    let advice = "SELECT recommend FROM goals.todos WHERE starts_with(once_key, 'backup:')";
+    let advice: Vec<String> = srows! { &copy, "alpha", advice };
+    ok! { advice.len() == 1 && advice[0].starts_with("Choose another folder"), "{advice:?}" };
     eq! { calls(&r.dir), 0 };
-    backup::pass(&original, &launch, now).await.unwrap();
+    backup::pass(&original, &launch, &mut Disk::default(), now)
+        .await
+        .unwrap();
     eq! { calls(&r.dir), 1 };
 
     // A backup the person runs gives the folder to the new server.
-    cli_ok(&r.new_server(&["backup", folder]));
+    cli_ok(&r.new_server(&["backup", folder]).output().unwrap());
     let later = now + chrono::Duration::days(1);
-    backup::pass(&original, &launch, later).await.unwrap();
+    backup::pass(&original, &launch, &mut Disk::default(), later)
+        .await
+        .unwrap();
     eq! { calls(&r.dir), 1 };
-    backup::pass(&copy, &launch, later).await.unwrap();
+    backup::pass(&copy, &launch, &mut Disk::default(), later)
+        .await
+        .unwrap();
     eq! { calls(&r.dir), 2 };
 }
 
@@ -534,7 +555,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .await
         .unwrap();
     ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
-    ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) SELECT 'alpha', $1, 'act:' || act, act FROM unnest(ARRAY['pay', 'post']) AS act", r.conversation };
+    ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) SELECT 'alpha', $1, 'act:' || act, act FROM unnest(ARRAY['mail', 'pay', 'post']) AS act", r.conversation };
     ex! { r.c, "INSERT INTO permissions.desk_grants (agent_id, repo, path, born, can, granted_by) SELECT 'alpha', 'films', path, 'x', 'read', '{}' FROM unnest(ARRAY['cast.md', 'plot.md']) AS path" };
     ex! { r.c, "WITH asked AS (INSERT INTO goals.todos (todo_id, keeper, what, why, opened_by, shown_at)
             SELECT gen_random_uuid(), 'alpha', what, '', 'agent', now() FROM unnest(ARRAY['mail', 'notes']) AS what RETURNING todo_id, what)
@@ -573,6 +594,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
         .unwrap();
     ex! { r.c, "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'phone'" };
     ex! { r.c, "UPDATE permissions.call_grants SET revoked_at = clock_timestamp() WHERE summary = 'pay'" };
+    ex! { r.c, "UPDATE permissions.call_grants SET used_at = clock_timestamp() WHERE summary = 'mail'" };
     ex! { r.c, "UPDATE permissions.desk_grants SET revoked_at = now(), revoked_by = '{}' WHERE path = 'cast.md'" };
     ex! { r.c, "UPDATE permissions.mcp_registrations SET revoked_at = now() WHERE route = 'mail'" };
     let folder = r.backups();
@@ -588,7 +610,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     fs::rename(&aside, &list).unwrap();
 
     let said = cli_ok(&r.restore());
-    ok! { said.contains(" 1 rooms left out, 4 access revoked"), "{said}" };
+    ok! { said.contains(" 1 rooms left out, 5 access revoked"), "{said}" };
     let c = r.restored().await;
     let messages: Vec<String> =
         rows! { c, "SELECT content FROM talk.messages WHERE forgotten_at IS NULL ORDER BY 1" };
@@ -601,8 +623,7 @@ async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_ope
     eq! { texts, ["Hello from kept."] };
     let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
     eq! { paired, ["tablet"] };
-    let approved: Vec<String> =
-        rows! { c, "SELECT summary FROM permissions.call_grants WHERE revoked_at IS NULL" };
+    let approved: Vec<String> = rows! { c, "SELECT summary FROM permissions.call_grants WHERE revoked_at IS NULL AND used_at IS NULL" };
     let shared: Vec<String> =
         rows! { c, "SELECT path FROM permissions.desk_grants WHERE revoked_at IS NULL" };
     eq! { (approved, shared), (vec!["post".to_owned()], vec!["plot.md".to_owned()]) };
@@ -644,4 +665,160 @@ async fn a_restore_over_a_store_at_work_is_refused_and_changes_nothing() {
     let said = cli_err(&r.restore());
     ok! { said.contains("lina-core running"), "{said}" };
     eq! { (cnt!(c, "talk.turns"), r.new_home().exists()), (2, false) };
+}
+
+#[tokio::test]
+async fn a_node_shut_out_after_the_backup_is_shut_out_of_the_restored_store() {
+    let r = Rig::new("restore_nodes").await;
+    let (s, alpha) = (store(&r.db, 2).await, AgentId::new("alpha"));
+    let join = async |s: &Store, name: &str, token: &str| {
+        sh! { s, |tx| {
+            nodes::machine_invite(tx, name, &alpha, name, INVITE_LIFE).await?.unwrap();
+            Ok(nodes::machine_join(tx, name, token).await?.unwrap())
+        } }
+    };
+    let by_token =
+        async |s: &Store, token: &str| sh! { s, |tx| nodes::machine_by_token(tx, token).await };
+    // Joins the node again with a new token after its old one was taken back.
+    let renew = async |s: &Store, name: &str, token: &str| {
+        sh! { s, |tx| {
+            let Some(NodeChange::Renewed { invite, .. }) = nodes::machine_remove(tx, name, true).await? else {
+                panic!("{name} is not there");
+            };
+            Ok(nodes::machine_join(tx, &invite.code, token).await?.unwrap())
+        } }
+    };
+    let mut ids = Vec::new();
+    for name in ["gone", "renewed", "same"] {
+        ids.push(join(&s, name, &format!("{name}-token")).await);
+    }
+    // Only its node could end this run.
+    ex! { r.c, "UPDATE goals.runs SET state = 'running', node_id = (SELECT node_id FROM public.nodes WHERE name = 'gone'), claim = gen_random_uuid(), lease_until = now()" };
+    ex! { r.c, "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary) VALUES ('alpha', $1, 'act:mail', 'mail')", r.conversation };
+    let folder = r.backups();
+    fs::create_dir(&folder).unwrap();
+    cli_ok(&r.storage(&["storage", "schedule", folder.to_str().unwrap()]));
+    cli_ok(&r.backup());
+
+    // The running core notices each of them and writes it down.
+    let owner = OwnerStore::connect(r.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let (mut disk, mut kept) = (Disk::default(), None);
+    let mut listed = async || {
+        backup::keep_withdrawals(&s, &owner, &mut disk, &mut kept)
+            .await
+            .unwrap();
+        fs::read_to_string(folder.join("withdrawals.json")).unwrap()
+    };
+    let gone: Uuid = q1!(r.c, "SELECT node_id FROM public.nodes WHERE name = 'gone'");
+    ok! { !listed().await.contains(&gone.to_string()) };
+    sh! { &s, |tx| nodes::machine_remove(tx, "gone", false).await };
+    ok! { listed().await.contains(&gone.to_string()) };
+    eq! { renew(&s, "renewed", "second-token").await, ids[1] };
+    let list = listed().await;
+    ok! { list.contains(&sha(b"renewed-token")) && !list.contains(&sha(b"second-token")) && !list.contains("-token"), "{list}" };
+    ex! { r.c, "UPDATE permissions.call_grants SET used_at = clock_timestamp()" };
+    ok! { listed().await.contains(&sha(b"act:mail")) };
+    let again = join(&s, "gone", "third-token").await;
+    ok! { again != ids[0] };
+    listed().await;
+    // In the running store all that joined again stays.
+    for (token, node) in [
+        ("second-token", ids[1]),
+        ("same-token", ids[2]),
+        ("third-token", again),
+    ] {
+        eq! { by_token(&s, token).await, Some(node), "{token}" };
+    }
+
+    cli_ok(&r.restore());
+    let copy = Store::connect(&r.target.app_dsn("lina"), 1).await.unwrap();
+    for token in ["gone-token", "renewed-token", "second-token", "third-token"] {
+        eq! { by_token(&copy, token).await, None, "{token}" };
+    }
+    eq! { by_token(&copy, "same-token").await, Some(ids[2]) };
+    let c = r.restored().await;
+    let runs: Vec<String> = rows! { c, "SELECT state FROM goals.runs ORDER BY state" };
+    eq! { runs, ["cancelled", "queued"] };
+    // The node that lost its token is still known and joins again as itself.
+    eq! { renew(&copy, "renewed", "fourth-token").await, ids[1] };
+    eq! { by_token(&copy, "fourth-token").await, Some(ids[1]) };
+}
+
+#[tokio::test]
+async fn a_restore_that_starts_over_removes_only_what_a_restore_made() {
+    let r = Rig::new("restore_over").await;
+    let mode =
+        |path: &Path, mode| fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    let (old, home) = (r.dir.join("home/skills"), r.new_home());
+    mode(&old, 0o555);
+    cli_ok(&r.backup());
+    mode(&old, 0o755);
+    let stored = r
+        .set()
+        .join(format!("files/large-files/files/{}", sha(FILM)));
+    fs::write(&stored, vec![b'x'; FILM.len()]).unwrap();
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is damaged"), "{said}" };
+    fs::write(&stored, FILM).unwrap();
+
+    // Meanwhile a new server was set up in the same place.
+    let live = ["env", "skills/mine/SKILL.md", "repos/mine.git/HEAD"].map(|p| home.join(p));
+    for path in &live {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "live").unwrap();
+    }
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is not empty"), "{said}" };
+    let left = |p: &str| home.join(p).exists();
+    ok! { live.iter().all(|path| fs::read_to_string(path).unwrap() == "live") };
+    ok! { !left(".restoring") && !left("repos/inbox.git.restoring") };
+    fs::remove_dir_all(&home).unwrap();
+
+    // A store that comes to be meanwhile stops the restore after its last rename.
+    let (bin, path) = (r.dir.join("bin"), std::env::var("PATH").unwrap());
+    fs::create_dir(&bin).unwrap();
+    let script = format!(
+        "#!/bin/sh\nPATH='{path}'\npsql '{}' -qc 'CREATE DATABASE lina' >&2 && psql '{}' -qc 'CREATE TABLE theirs ()' >&2 || exit 1\nexec pg_restore \"$@\"\n",
+        r.target.owner_dsn("postgres"),
+        r.target.owner_dsn("lina")
+    );
+    fs::write(bin.join("pg_restore"), script).unwrap();
+    mode(&bin.join("pg_restore"), 0o755);
+    let server = connect_pg(&r.target.owner_dsn("postgres")).await;
+    let stopped = async || {
+        let mut command = r.restore_command(&today());
+        command.env("PATH", format!("{}:{path}", bin.display()));
+        let said = cli_err(&command.output().unwrap());
+        ok! { said.contains("already holds data"), "{said}" };
+        ok! { left("env") && left("skills/standup") && left("repos/inbox.git") };
+        batch! { server, "DROP DATABASE lina" };
+    };
+    stopped().await;
+    // All of it is the restore's, a read-only folder too, so it starts over.
+    stopped().await;
+
+    // As if it was killed before it moved the skills and the environment, whose places somebody took since.
+    let stage = home.join(".restoring/home");
+    mode(&home.join("skills"), 0o755);
+    for name in ["skills", "env"] {
+        fs::rename(home.join(name), stage.join(name)).unwrap();
+    }
+    fs::create_dir(home.join("skills")).unwrap();
+    for path in &live[..2] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "live").unwrap();
+    }
+    let said = cli_err(&r.restore());
+    ok! { said.contains("is not empty"), "{said}" };
+    ok! { live[..2].iter().all(|path| fs::read_to_string(path).unwrap() == "live") };
+    ok! { !left(".restoring") && !left("repos") && !left("large-files") };
+
+    fs::remove_dir_all(&home).unwrap();
+    cli_ok(&r.restore());
+    let skills = home.join("skills");
+    eq! { fs::metadata(&skills).unwrap().permissions().mode() & 0o777, 0o555 };
+    ok! { skills.join("standup/SKILL.md").exists() };
+    mode(&skills, 0o755);
 }

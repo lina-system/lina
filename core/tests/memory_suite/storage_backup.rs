@@ -77,18 +77,20 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
     let (album, inbox) = (repo(&forge, "album"), repo(&forge, "inbox"));
     let ago = |d| (today() - Days::new(d)).to_string();
     let (too_old, month_old, stray) = (ago(61), ago(31), format!("{}.partial", ago(1)));
+    // Earlier sets of those days that were kept for what the later ones lack end with them.
+    let (too_old_kept, month_old_kept) = (format!("{too_old}.1"), format!("{month_old}.1"));
+    let whole = [
+        "db.dump",
+        "brain.bundle",
+        "manifest.json",
+        "files/env",
+        "album.bundle",
+    ];
     for (day, files) in [
         (&too_old, &["album.bundle"][..]),
-        (
-            &month_old,
-            &[
-                "db.dump",
-                "brain.bundle",
-                "manifest.json",
-                "files/env",
-                "album.bundle",
-            ][..],
-        ),
+        (&too_old_kept, &whole),
+        (&month_old, &whole),
+        (&month_old_kept, &whole),
         (&stray, &["db.dump"][..]),
     ] {
         fs::create_dir_all(backups.join(day).join("files")).unwrap();
@@ -98,8 +100,9 @@ async fn a_backup_holds_the_dump_and_the_bundles_and_removes_what_is_past_its_ti
     }
     cli_ok(&backup(&db, &backups, &forge, &["--keep", "60"]));
     let day = today().to_string();
-    eq! { names(&backups), [".backup.lock".to_owned(), month_old.clone(), day.clone()] };
+    eq! { names(&backups), [".backup.lock".to_owned(), month_old.clone(), month_old_kept.clone(), day.clone()] };
     eq! { names(&backups.join(&month_old)), ["album.bundle"] };
+    eq! { names(&backups.join(&month_old_kept)), ["album.bundle"] };
     let day = backups.join(day);
     eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
     let listed = Command::new("pg_restore")
