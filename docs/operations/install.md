@@ -110,9 +110,28 @@ needs no app and no account:
    lina-core storage check --forge "file://$LINA_HOME/repos/{repo}.git"
    ```
 
-   Add `--store-container <name>` when the machine has no PostgreSQL tools.
+   Add `--store-container <name>` when the machine has no PostgreSQL tools, and always when the backup was taken with it.
+   `pg_restore` reads no dump of a newer `pg_dump`, so a set taken with this machine's tools needs tools of that version
+   or a newer one.
 3. Keep `restore.log` as the evidence. It names the tables, rows, grants, repositories and files that were compared, each
-   repository's head, the withdrawals applied and the time they are known through. Both commands must exit `0`.
+   repository's head, the withdrawals applied and the time they are known through. Both commands must exit `0`. It reads
+   like this:
+
+   ```text
+   database: 186 tables and 342 rows, each table as in the set
+   rights: 2 roles and 3681 grants and rules, as in the set
+   repository inbox: 1 refs, as in the set
+   repository brain: 1 refs, as in the set
+   files: 11 of 612751058 bytes, each as the backup read it
+   withdrawals since the backup: 0 forgotten, 1 rooms left out, 0 access revoked, known through 2026-12-23 16:49:22 UTC
+   head inbox 328f20173aab88f5869d3820b04a40a079868402
+   head brain 4649008536ea8c40cc078b76f77f185fa5de99b2
+   references: every other one has its commit or file
+   restored: /mnt/backup/lina/2026-12-23 of 2026-12-23T16:49:11.317670Z into the store lina and /home/you/lina-server
+   ```
+
+   A damaged or missing file ends the restore with exit `1` and a line that names it, and the store stays closed. Choose
+   another day of `storage list`, or put the file back and run the same command again.
 4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Then start
    `lina-server` and open a conversation.
 

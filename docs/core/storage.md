@@ -219,6 +219,9 @@ repository that is already there, and a set with a missing or damaged payload. T
 5. checks every reference as `storage check` does;
 6. gives the files and repositories their names and renames the database last.
 
+`pg_restore` reads no dump of a newer `pg_dump`, so restore with the tools that took the dump, or newer ones: pass
+`--store-container` when the backup had it.
+
 A restore that stops half way has opened nothing. Run the same command again: it removes what it made and starts over.
 References that had nothing behind them at backup time are printed and do not stop it. A new one does.
 
