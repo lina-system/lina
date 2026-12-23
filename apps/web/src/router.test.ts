@@ -43,6 +43,7 @@ describe("router parsing, work-only remapping, motion, base/chatSide and side st
       "#/talk/ag-1/me": { kind: "agent" },
       "#/talk/ag-1/activity": { kind: "activity" },
       "#/talk/ag-1/items/G%201": { kind: "item", id: "G 1" },
+      "#/talk/ag-1/sources/a%2Fb": { kind: "source", id: "a/b" },
       "#/talk/ag-1/reports/R1": { kind: "report", id: "R1" },
       "#/talk/ag-1/reports/R1?v=2": { kind: "report", id: "R1", version: 2 },
       "#/talk/ag-1/runs/run-1/out/a%20b.txt": { kind: "result", run: "run-1", path: "out/a b.txt" },

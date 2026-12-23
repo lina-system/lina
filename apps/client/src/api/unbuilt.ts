@@ -3,6 +3,7 @@ export const UNBUILT = {
   timeline: "lina#338",
   scenarios: "lina#852",
   scenarioAuthoring: "lina#897",
+  sourceLink: "lina#153",
 } as const;
 
 export interface FeedArticle {
@@ -61,8 +62,24 @@ export interface Scenario extends ScenarioSummary {
   reason: string;
 }
 
+/** The one outside document an answer rests on. Any other answer has no link. */
+export interface SourceLink {
+  name: string;
+  /** The day it was published, YYYY-MM-DD. Absent when unknown, never the day it was read. */
+  published?: string;
+  /** Names the cited passage to open. */
+  span: string;
+}
+
+export interface CitedPassage {
+  name: string;
+  published?: string;
+  text: string;
+}
+
+export type Unbuilt = { kind: "unbuilt"; issue: typeof UNBUILT[keyof typeof UNBUILT] };
 export type ServiceResult<T> =
-  | { kind: "unbuilt"; issue: typeof UNBUILT[keyof typeof UNBUILT] }
+  | Unbuilt
   | { kind: "data"; data: T };
 
 export const readFeed = async (): Promise<ServiceResult<readonly FeedArticle[]>> =>
@@ -73,3 +90,6 @@ export const readScenarios = async (): Promise<ServiceResult<readonly ScenarioSu
   ({ kind: "unbuilt", issue: UNBUILT.scenarios });
 export const readScenario = async (_id: string): Promise<ServiceResult<Scenario>> =>
   ({ kind: "unbuilt", issue: UNBUILT.scenarios });
+export const sourceLink = (_agent: string, _message: string): SourceLink | undefined => undefined;
+export const readCitedPassage = async (_agent: string, _span: string): Promise<Unbuilt> =>
+  ({ kind: "unbuilt", issue: UNBUILT.sourceLink });

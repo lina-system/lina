@@ -23,6 +23,7 @@ import { GoalSourcePicker } from "./goal-sources";
 import { setTalkTarget, talkTarget, type TalkTarget, useTalkTarget } from "../ui/talk-target";
 import { SEP, STATE_WORD, STEP_WORD, W } from "../../../client/src/words";
 import { DoingLine } from "./doing-line";
+import { SourceLine } from "./source-link";
 import { type Attached, hasAttached, NO_ATTACHED, partsOf, SentAttachments, type Shown, shownOfHistory, shownOfSent } from "./talk-attach";
 import { TalkField, TalkSvg } from "./talk-field";
 import { afterRefusal, type Draft, EMPTY_DRAFT, type Quoted, type QuoteControl, type ReplyTo, restore, withQuote } from "./talk-quote";
@@ -418,6 +419,7 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
                   <div key={line.key} class={`talk-turn is-agent${fresh(line) ? " is-arrived" : ""}`} data-testid="talk-reply" data-search-hit={message && line.id === message.id ? "" : undefined} aria-busy={line.state === "streaming" ? "true" : undefined}>
                     {line.label ? <KindLabel text={line.label} /> : null}
                     <AgentLine text={line.text} streaming={line.state === "streaming"} steps={line.steps} />
+                    <SourceLine agent={part.agent ?? agent} message={line.id} />
                     {index > 0 && replyButton(line)}
                   </div>
                 ))}

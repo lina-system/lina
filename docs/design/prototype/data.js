@@ -7,6 +7,14 @@ const agents = [
   ['유리', '사진 사용권', '표지 사용 범위를 확인했어요.', '온라인'],
 ]
 const names = agents.map((a) => a[0])
+// The one outside document an agent's answer rests on. The date is the day it was published.
+const sources = {
+  2: {
+    name: '겨울철 여객선 운항표',
+    date: '2026-12-01',
+    text: '평일 첫 배는 07:30에 떠난다.\n풍랑주의보가 내리면 첫 배부터 쉬고, 운항을 다시 시작하는 시각은 두 시간 전에 알린다.',
+  },
+}
 const tasks = [
   ['todo', 0, '교정본 읽기', '겨울호', '첫 문단과 마지막 배편 시간 확인', '오늘', '오늘'],
   ['ask', 1, '표지 제목 위치', '표지', '세로 화면 기준 두 가지 배치', null, null, ['위쪽', '아래쪽']],

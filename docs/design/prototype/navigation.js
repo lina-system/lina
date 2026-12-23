@@ -36,7 +36,7 @@ function parse(route) {
     id == null ||
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
-      (p === 'talk' && (['assign', 'attach'].includes(sub) || isRun))
+      (p === 'talk' && (['assign', 'attach'].includes(sub) || (sub === 'source' && sources[id]) || isRun))
     )
   )
     sub = undefined

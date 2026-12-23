@@ -186,6 +186,14 @@ for (const phone of [false, true]) {
   // Reply is a small word directly after the time.
   assert.match(run(`current=parse('talk/0');screen(current)`), /<small>16:20<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
   assert.match(run(`current=parse('goal/1');screen(current)`), /<\/small><button type="button" data-do="replyTo" class="reply-mark" >답장<\/button>/)
+  // Only the answer that rests on a document carries a line. It opens the passage beside the chat, or as a phone page.
+  for (const a of run('names.map((_,i)=>i)'))
+    assert.equal((run(`current=parse('talk/${a}');screen(current)`).match(/class="source-line"/g) || []).length, Number(a === 2), 'talk/' + a)
+  const cited = run(`current=parse('talk/2/source');screen(current)`)
+  check('talk/2/source', cited)
+  assert.equal(cited.includes('<div class="page chat">'), !phone, 'chat beside the passage')
+  assert.match(cited, /<article class="passage"><h2>[^]*?<time datetime="2026-12-01">2026\.12\.01<\/time><blockquote>/)
+  assert.equal(run(`parse('talk/0/source').route`), 'talk/0')
   for (const id of run('goals.map(g=>g.id)')) {
     const html = run(`current=parse('goal/${id}');screen(current)`)
     check('goal/' + id, html)

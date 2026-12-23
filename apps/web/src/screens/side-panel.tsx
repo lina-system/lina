@@ -13,6 +13,7 @@ import { Notebook } from "./notebook";
 import { AgentWork, AutomationDetail, Automations } from "./agent-work";
 import { ResultScreen } from "./results";
 import { ItemScreen } from "./details";
+import { CitedPassage } from "./source-link";
 import { useTurnWord } from "./talk";
 
 const KIND_WORD: Readonly<Record<string, string>> = { goal: W.goals, todo: W.todo, task: W.cards };
@@ -25,6 +26,7 @@ function useTitle(top: SideItem): string {
     case "notebook": return W.notebook;
     case "agent-settings": return W.agentSettings;
     case "activity": return W.activity;
+    case "source": return W.source;
     case "automations":
     case "automation": return AUTOMATION.title;
     case "item": return KIND_WORD[store.get("item", top.id)?.kind ?? ""] ?? "";
@@ -34,7 +36,7 @@ function useTitle(top: SideItem): string {
 }
 
 const screenOf = (top: SideItem) =>
-  top.kind === "item" || top.kind === "report" || top.kind === "entry" || top.kind === "automation" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
+  top.kind === "item" || top.kind === "report" || top.kind === "entry" || top.kind === "automation" || top.kind === "source" ? `${top.kind}:${top.id}` : top.kind === "result" ? `result:${top.run}:${top.path}` : top.kind;
 
 function Activity({ agent }: { agent: string }) {
   const { model } = useApp(), cardFor = useCards(), open = useOpen(), turn = useTurnWord(agent), goals = model.agentGoals.find((e) => e.agent.id === agent)?.goals ?? [];
@@ -67,6 +69,7 @@ function Body({ agent, top }: { agent: string; top: SideItem }) {
     case "automation": return <AutomationDetail agent={agent} id={top.id} />;
     case "agent-settings": return <AgentSettingsScreen key={agent} agent={agent} />;
     case "activity": return <Activity agent={agent} />;
+    case "source": return <CitedPassage key={agent} agent={agent} span={top.id} />;
     case "item": return <ItemScreen id={top.id} />;
     case "report": return <ReportView id={top.id} version={top.version} head={false} />;
     case "result": return <ResultScreen run={top.run} path={top.path} head={false} />;
