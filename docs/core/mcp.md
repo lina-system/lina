@@ -52,7 +52,9 @@ Add an entry under `mcpServers` and allow its name on the agent. Two entries can
 
 The authorization endpoint must use HTTPS. To discover endpoints, set `oauth.metadata_url` to the authorization server metadata URL. Without a client ID the core registers a public client at `registration_endpoint`. Public servers require HTTPS for metadata, registration and token exchange. The core checks every resolved address and connects only to the checked addresses. It follows no redirects.
 
-A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
+A 401 from the server triggers one refresh and one retry. Requests for the same grant generation share the refresh. A refresh that has started also finishes when the engine's request ends. If authorization still fails, the engine gets a JSON-RPC error. Sign in again for that account. Set `disabled` to true or remove the entry to stop requests. To remove stored access, use the [grant revocation API](../../contracts/openapi/permissions.yaml).
+
+Sign-in and refresh of one account run one at a time. Each reads the stored grant again when its turn comes. A sign-in replaces a grant that was refreshed since the sign-in started. It fails if the account was signed out or signed in again since then. Before each refresh the core writes and removes a trial file next to the grant. If that fails, the core sends nothing to the provider and the engine gets a JSON-RPC error. The grant stays valid, and the next request tries again. Sign-out never waits for a sign-in or a refresh, and tokens that arrive after it are discarded.
 
 ## Remote sign-in
 
