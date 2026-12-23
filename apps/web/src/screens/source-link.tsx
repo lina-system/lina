@@ -38,7 +38,7 @@ function problemOf(read: Exclude<Read, { kind: "data" }>): string {
 
 /** Read again on every open and whenever the chat changes, and kept nowhere else: a source taken back leaves no copy. */
 export function CitedPassage({ agent, span }: { agent: string; span: string }) {
-  const { store } = useApp(), changes = store.talkChanges(agent);
+  const { store } = useApp(), changes = store.talkWindowChanges(agent);
   const [read, setRead] = useState<Read | null>(null), [attempt, setAttempt] = useState(0);
   useEffect(() => {
     const abort = new AbortController();
