@@ -555,12 +555,13 @@ fn build_upstream_tls(extra_root: Option<&[u8]>) -> io::Result<TlsConnector> {
             .add(CertificateDer::from(der.to_vec()))
             .map_err(|e| io::Error::other(format!("invalid root cert: {e}")))?;
     }
-    let cfg =
-        ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+    let cfg = ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(cfg)))
 }
 
@@ -700,12 +701,13 @@ where
     stream.flush().await?;
 
     let leaf = state.ca.leaf_for(strip_ipv6_brackets(&origin.host));
-    let server_cfg =
-        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-            .with_safe_default_protocol_versions()
-            .map_err(io::Error::other)?
-            .with_no_client_auth()
-            .with_cert_resolver(Arc::new(LeafResolver(leaf)));
+    let server_cfg = ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(io::Error::other)?
+    .with_no_client_auth()
+    .with_cert_resolver(Arc::new(LeafResolver(leaf)));
     let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
     let mut tls = acceptor.accept(stream).await?;
 
@@ -1323,11 +1325,13 @@ mod tests {
         let h = Arc::clone(&hits);
         let leaf = ca.leaf_for(host);
         let server_cfg = Arc::new(
-            ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_no_client_auth()
-                .with_cert_resolver(Arc::new(LeafResolver(leaf))),
+            ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(LeafResolver(leaf))),
         );
         let acceptor = TlsAcceptor::from(server_cfg);
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();

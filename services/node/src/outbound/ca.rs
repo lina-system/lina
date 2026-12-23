@@ -116,7 +116,7 @@ impl OutboundCa {
                 extension(OID_AUTHORITY_KEY_ID, false, &aki),
             ],
         );
-        let signing_key = rustls::crypto::ring::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(
+        let signing_key = rustls::crypto::aws_lc_rs::sign::any_ecdsa_type(&PrivateKeyDer::Pkcs8(
             PrivatePkcs8KeyDer::from(self.leaf_key_der.clone()),
         ))
         .expect("generated P-256 PKCS#8 key is valid");
@@ -327,18 +327,20 @@ mod tests {
             .add(CertificateDer::from(ca.ca_der().to_vec()))
             .unwrap();
         let client_cfg = Arc::new(
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .unwrap()
-                .with_root_certificates(roots)
-                .with_no_client_auth(),
+            ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth(),
         );
 
         for host in ["api.example.com", "127.0.0.1"] {
             let leaf = ca.leaf_for(host);
             let server_cfg = Arc::new(
                 ServerConfig::builder_with_provider(Arc::new(
-                    rustls::crypto::ring::default_provider(),
+                    rustls::crypto::aws_lc_rs::default_provider(),
                 ))
                 .with_safe_default_protocol_versions()
                 .unwrap()
