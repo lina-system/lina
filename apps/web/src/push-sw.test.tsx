@@ -556,6 +556,27 @@ describe("push notifications and bell notices", () => {
     expect(view.queryByTestId("notice-none")).toBeNull();
   });
 
+  for (const [name, readFirst, reopened] of [["all read", 150, false], ["unread", 0, false], ["unread, the list opened again meanwhile", 0, true]] as const) {
+    test(`a retry pressed while a scroll's read is going reads once more when that read fails: ${name}`, async () => {
+      const source = longList(readFirst), older = olderPages(source);
+      older.failing = true;
+      const view = await openList(source);
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(100));
+      fireEvent.scroll(view.getByTestId("notices"));
+      await view.findByTestId("notices-older-retry");
+      const before = older.reads, gate = older.gate = openGate();
+      fireEvent.scroll(view.getByTestId("notices"));
+      await waitFor(() => expect(older.reads).toBe(before + 1));
+      if (reopened) reopen(view);
+      older.failing = false;
+      fireEvent.click(view.getByTestId("notices-older-retry"));
+      gate.open();
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
+      expect(view.queryByTestId("notices-older-retry")).toBeNull();
+      expect(older.reads).toBe(before + 2);
+    });
+  }
+
   for (const [name, laterId, earlierId] of [["lower", "50", "99"], ["higher", "99", "50"]] as const) {
     test(`mark all covers two notices of one second, the later one with the ${name} id`, async () => {
       const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), later = arrival(laterId), earlier = { ...arrival(earlierId), at: later.at };

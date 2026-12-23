@@ -47,8 +47,11 @@ export function useNotices() {
   // A page that failed also stopped the marking, so a retry and a scroll to the end go on with both.
   const readOn = () => {
     if (!run.noted) { setRefused(false); setRun(store.openNotices(run)); }
-    if (!whole) readOlder();
+    if (whole) return;
+    if (run.failed) setOlderFailed(true);
+    readOlder();
   };
+  const retryOlder = () => { store.retryOlderNotices(); readOn(); };
   const onScroll = (e: Event) => {
     const el = e.currentTarget as HTMLElement;
     if (el.scrollHeight - el.scrollTop - el.clientHeight <= NOTICE_END_PX) readOn();
@@ -67,7 +70,7 @@ export function useNotices() {
     setRun(NONE_UNREAD);
     return true;
   };
-  return { shown, unread, isUnread, whole: whole && !gap.current, unreadNoted: run.noted, unreadWhole, olderFailed: olderFailed || run.failed, readOn, onScroll, markAll: markable ? markAll : null, markRefused: refused };
+  return { shown, unread, isUnread, whole: whole && !gap.current, unreadNoted: run.noted, unreadWhole, olderFailed: olderFailed || run.failed, retryOlder, onScroll, markAll: markable ? markAll : null, markRefused: refused };
 }
 
 function NoticeRow({ notice, unread, onOpen }: { notice: Notice; unread: boolean; onOpen?: () => void }) {
@@ -95,14 +98,28 @@ function NoticeRow({ notice, unread, onOpen }: { notice: Notice; unread: boolean
 export function NoticeList({ notices, onOpen }: { notices: ReturnType<typeof useNotices>; onOpen?: () => void }) {
   const { store } = useApp(), [unreadOnly, setUnreadOnly] = useState(false), status = store.status("notices"), tabs = useRef<HTMLDivElement>(null);
   const { unread } = notices, rows = unreadOnly ? unread : notices.shown, known = !unreadOnly || notices.unreadNoted;
+  const items = useRef<HTMLUListElement>(null), drawn = useRef<readonly Notice[]>([]), retryList = useRef<HTMLButtonElement>(null), retryOlder = useRef<HTMLButtonElement>(null);
+  const toTab = () => tabs.current?.querySelector<HTMLElement>("[aria-pressed=true]")?.focus();
+  // A retry goes once its read succeeds. The focus it held goes on to the first older row that came, or to the chosen tab.
+  const focused = document.activeElement, onList = focused !== null && focused === retryList.current, onOlder = focused !== null && focused === retryOlder.current;
+  useLayoutEffect(() => {
+    const before = drawn.current, end = before[before.length - 1];
+    drawn.current = rows;
+    if (onList && !retryList.current) toTab();
+    if (!onOlder || retryOlder.current) return;
+    const row = items.current?.children[rows.findIndex((n) => !before.some((b) => b.id === n.id) && (!end || n.at <= end.at))]?.firstElementChild;
+    if (!(row instanceof HTMLElement)) return toTab();
+    if (!(row instanceof HTMLAnchorElement)) row.tabIndex = -1;
+    row.focus();
+  });
   const failed = status !== "failed" ? null : (
-    <p class="notice-note" role="alert" data-testid="notices-failed">{store.offline ? W.offline : W.readFailed()} <button type="button" class="text-button" onClick={() => void store.invalidate([["notices"]])} data-testid="notices-retry">{W.retry}</button></p>
+    <p class="notice-note" role="alert" data-testid="notices-failed">{store.offline ? W.offline : W.readFailed()} <button type="button" class="text-button" onClick={() => void store.invalidate([["notices"]])} ref={retryList} data-testid="notices-retry">{W.retry}</button></p>
   );
   if (!store.get("notices")) return failed ?? <p class="notice-note" role="status" data-testid="notices-wait">{status === "missing" ? W.notFound : W.loading}</p>;
   // The button goes once nothing is left to mark, so its focus moves to the chosen tab.
   const markAll = notices.markAll && (async (e: Event) => {
     const button = e.currentTarget;
-    if (await notices.markAll?.() && [button, document.body].includes(document.activeElement)) tabs.current?.querySelector<HTMLElement>("[aria-pressed=true]")?.focus();
+    if (await notices.markAll?.() && [button, document.body].includes(document.activeElement)) toTab();
   });
   const tab = (only: boolean, label: string, count: number | null) => (
     <button type="button" aria-pressed={unreadOnly === only} onClick={() => setUnreadOnly(only)} data-testid={only ? "notice-tab-unread" : "notice-tab-all"}>{label}{count === null ? null : <span class="notice-count">{count}</span>}</button>
@@ -114,9 +131,9 @@ export function NoticeList({ notices, onOpen }: { notices: ReturnType<typeof use
     </div>
     <ErrorLine line={notices.markRefused ? W.saveFailed : undefined} />
     {failed}
-    {rows.length ? <ul class="notice-list" aria-label={W.bell}>{rows.map((n) => <NoticeRow key={n.id} notice={n} unread={notices.isUnread(n)} onOpen={onOpen} />)}</ul> : known && !failed && !notices.olderFailed ? <p class="notice-note" data-testid="notice-none">{W.empty}</p> : null}
+    {rows.length ? <ul class="notice-list" ref={items} aria-label={W.bell}>{rows.map((n) => <NoticeRow key={n.id} notice={n} unread={notices.isUnread(n)} onOpen={onOpen} />)}</ul> : known && !failed && !notices.olderFailed ? <p class="notice-note" data-testid="notice-none">{W.empty}</p> : null}
     {!known && !notices.olderFailed ? <p class="notice-note" role="status">{W.loading}</p> : null}
-    {notices.olderFailed ? <p class="notice-note" role="alert">{W.readFailed()} <button type="button" class="text-button" onClick={notices.readOn} data-testid="notices-older-retry">{W.retry}</button></p> : null}
+    {notices.olderFailed ? <p class="notice-note" role="alert">{W.readFailed()} <button type="button" class="text-button" onClick={notices.retryOlder} ref={retryOlder} data-testid="notices-older-retry">{W.retry}</button></p> : null}
   </>;
 }
 

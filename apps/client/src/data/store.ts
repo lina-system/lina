@@ -71,7 +71,7 @@ export class Store {
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
   private noticeRun: NoticeRun | null = null; private readonly noticeMarks: NoticeMark[] = [];
-  private readonly olderNotices = new Map<string, Promise<Routes["notices"] | undefined>>();
+  private readonly olderNotices = new Map<string, { readonly page: Promise<Routes["notices"] | undefined>; again: boolean }>();
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
@@ -251,11 +251,20 @@ export class Store {
   }
   readOlderNotices(before: string): Promise<Routes["notices"] | undefined> {
     const id = noticesBefore(before), going = this.olderNotices.get(id);
-    if (going) return going;
-    const read = this.queue(() => this.load("notices", id).then(() => undefined)).then(() => (this.status("notices", id) === "ok" ? this.get("notices", id) : undefined)).finally(() => this.olderNotices.delete(id));
+    if (going) return going.page;
+    const load = async (): Promise<Routes["notices"] | undefined> => {
+      await this.queue(() => this.load("notices", id).then(() => undefined));
+      if (this.status("notices", id) === "ok") return this.get("notices", id);
+      if (!read.again) return undefined;
+      read.again = false;
+      return load();
+    };
+    const read = { page: load().finally(() => this.olderNotices.delete(id)), again: false };
     this.olderNotices.set(id, read);
-    return read;
+    return read.page;
   }
+  /** A retry pressed while an older page is being read joins that read, so if it fails the page is read once more. */
+  retryOlderNotices(): void { for (const read of this.olderNotices.values()) read.again = true; }
 
   /** Marks every notice up to this one read. What the app holds follows as soon as the core confirms it, without waiting for the change stream. */
   async markNoticesRead(through: Notice): Promise<WriteResult<NoticeUnread>> {
