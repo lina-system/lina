@@ -1344,6 +1344,15 @@ const drivers = {
       await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
       return "notice switch, totals, connections and the gateway visible";
     });
+    await step("read one line per service for what is left, without a model name", async () => {
+      await openApp(page, "#/settings/advanced");
+      const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
+      await lines.first().waitFor();
+      const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      check(read.length === 2 && read[0].startsWith("Claude 가장 적은 한도 · 남은 양 40% · ") && read[1].startsWith("ChatGPT 다 씀 · "), "the services read " + JSON.stringify(read));
+      check(!read.join().includes("model-"), "a line names a model: " + JSON.stringify(read));
+      return read.join(" / ");
+    });
     await step("open Settings from the removed model pages' addresses and find nothing under their names", async () => {
       for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model"]) {
         await openApp(page, former);
