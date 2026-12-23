@@ -25,7 +25,8 @@ const CANDIDATE_LINES: &str = "SELECT l.line_id, l.text
     WHERE l.agent_id IN ('*', public.lina_current_agent()) AND l.state IN ('current', 'contested')";
 
 const LINE_SOURCES: &str = "SELECT DISTINCT message_id FROM memory.line_sources WHERE line_id = $1";
-const PAGE_EXISTS: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)";
+const PAGE_NAMED: &str = "SELECT EXISTS (SELECT FROM memory.pages WHERE slug = $1)
+    OR EXISTS (SELECT FROM memory.forgotten WHERE kind LIKE 'page%' AND target_key = $1)";
 const FORGET_LINE: &str = "SELECT outcome, page_slug, page_path, in_file, page_id, line_text FROM memory.forget_line($1, $2, $3, $4)";
 const FORGET_SOURCE: &str = "SELECT outcome, affected_pages FROM memory.forget_source($1, $2, $3)";
 const FORGET_SPAN: &str = "SELECT outcome, affected_pages FROM memory.forget_span($1, $2, $3)";
@@ -700,6 +701,22 @@ async fn authorize_target(
     }
 
     if !explicit.is_empty() {
+        // `page:나는` names the page `나는` when there is or was one, and otherwise `나` with a particle.
+        for whole in order.content.split_whitespace().filter_map(as_written) {
+            if let (TargetRef::Page(name), TargetRef::Page(slug)) = (&whole, target)
+                && name.starts_with(slug.as_str())
+                && !explicit.contains(&whole)
+                && tx.query_one(PAGE_NAMED, &[name]).await?.get(0)
+            {
+                if name == slug {
+                    return Ok(None);
+                }
+                return Err(ForgetError::refuse(
+                    "Ask which item the person wants to forget.",
+                    true,
+                ));
+            }
+        }
         if !explicit.contains(target) {
             return Err(ForgetError::refuse(
                 format!(
@@ -708,20 +725,6 @@ async fn authorize_target(
                 ),
                 false,
             ));
-        }
-        // `page:나는` names the page `나는` when there is one, and otherwise `나` with a particle.
-        for whole in order.content.split_whitespace().filter_map(as_written) {
-            if let (TargetRef::Page(whole), TargetRef::Page(slug)) = (whole, target)
-                && whole != *slug
-                && whole.starts_with(slug.as_str())
-                && !explicit.contains(&TargetRef::Page(whole.clone()))
-                && tx.query_one(PAGE_EXISTS, &[&whole]).await?.get(0)
-            {
-                return Err(ForgetError::refuse(
-                    "Ask which item the person wants to forget.",
-                    true,
-                ));
-            }
         }
         return Ok(None);
     }
@@ -741,7 +744,9 @@ async fn authorize_target(
         Some(command) => (
             korean::terms(command.object),
             korean::is_previous_message(command.object),
-            korean::asks_source_or_page(command.object) || korean::may_state(&lower),
+            korean::asks_source_or_page(command.object)
+                || korean::may_state(&lower)
+                || korean::may_have_subject(command.object),
         ),
         None => (
             significant_terms(&lower),

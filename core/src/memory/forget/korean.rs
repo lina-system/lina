@@ -1,7 +1,8 @@
 //! Korean wording of a forget request. The verb closes a Korean sentence, so a command counts only when a
 //! known imperative ends the message. A negated, reported or asked form ends differently and is no request.
 //! Some endings also close a plain statement (`비서는 매일 일정을 삭제해 줘요`, the secretary deletes the schedule for me).
-//! Next to words that describe a memory those never delete: the person is asked.
+//! Next to words that describe a memory those never delete, nor does any ending next to a word that may be the subject:
+//! the person is asked.
 
 use std::sync::LazyLock;
 
@@ -82,6 +83,18 @@ pub(super) fn may_state(text: &str) -> bool {
     MAY_STATE.is_match(text)
 }
 
+/// Whether a word may carry a particle other than that of an object, or a condition. Such a word can be the subject of a
+/// statement (`할머니가 얼룩을 지워 주세요`, grandmother removes the stains for me), and its form alone does not tell it from a
+/// noun like `고양이` or `포도`. `고양이를` names the object without doubt.
+pub(super) fn may_have_subject(object: &str) -> bool {
+    object.split_whitespace().any(|word| {
+        word.chars().nth(1).is_some()
+            && word.ends_with([
+                '이', '가', '서', '은', '는', '도', '만', '와', '과', '랑', '고', '의', '면',
+            ])
+    })
+}
+
 /// Whether the command names what it means without room for another reading.
 pub(super) fn is_clear(text: &str, explicit: bool) -> bool {
     let Some(found) = COMMAND.captures(text) else {
@@ -95,7 +108,18 @@ pub(super) fn is_clear(text: &str, explicit: bool) -> bool {
                 .trim_start_matches(['"', '\'', '`', '(', '[', '{']);
             matches!(
                 word,
-                "기억에서" | "메모리에서" | "및" | "그리고" | "모두" | "전부" | "다"
+                "기억"
+                    | "기억을"
+                    | "내용"
+                    | "내용을"
+                    | "이제"
+                    | "기억에서"
+                    | "메모리에서"
+                    | "및"
+                    | "그리고"
+                    | "모두"
+                    | "전부"
+                    | "다"
             ) || TargetRef::parse(designated(word)).is_ok()
         });
     }
@@ -104,12 +128,13 @@ pub(super) fn is_clear(text: &str, explicit: bool) -> bool {
     }
     !object.contains([
         ':', ',', '.', '!', '"', '\'', '`', '“', '”', '‘', '’', '「', '」',
-    ]) && !object.split_whitespace().any(|word| {
-        matches!(
-            word,
-            "말고" | "빼고" | "제외하고" | "대신" | "또는" | "혹은" | "그리고" | "안" | "못"
-        ) || word.ends_with("거나")
-    })
+    ]) && !object.ends_with([" 안", " 못"])
+        && !object.split_whitespace().any(|word| {
+            matches!(
+                word,
+                "말고" | "빼고" | "제외하고" | "대신" | "또는" | "혹은" | "그리고"
+            ) || word.ends_with("거나")
+        })
 }
 
 pub(super) fn asks_history(object: &str) -> bool {
@@ -186,9 +211,10 @@ fn same_word(word: &str, term: &str) -> bool {
 }
 
 /// Whether `word` of a remembered line could be the requested `term`. Any ending counts, since a second line that may
-/// be meant only makes the core ask.
+/// be meant only makes the core ask. A compound counts too (`흰국화` for `국화`), except for a single syllable.
 pub(super) fn may_mean(word: &str, term: &str) -> bool {
-    word.starts_with(bare_term(term))
+    let term = bare_term(term);
+    word.starts_with(term) || term.chars().nth(1).is_some() && word.contains(term)
 }
 
 /// Whether `word` can only be the requested `term`. `이`, `가`, `은` and `과` also end nouns, so `고양` (a city) does
@@ -297,6 +323,21 @@ mod tests {
             "난초를 저장하지 말아 줘",
         ] {
             assert!(command(text).is_some() && !may_state(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_may_be_the_subject_is_told_from_an_object() {
+        for object in [
+            "할머니가 얼룩을",
+            "어머니께서 벌레를",
+            "튤립도",
+            "이사하면 주소를",
+        ] {
+            assert!(may_have_subject(object), "{object}");
+        }
+        for object in ["파란 난초를", "고양이를", "휴가 계획을", "튤립"] {
+            assert!(!may_have_subject(object), "{object}");
         }
     }
 
