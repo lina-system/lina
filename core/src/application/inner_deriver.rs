@@ -233,11 +233,7 @@ pub enum CorrectionTarget {
 pub enum CorrectionOutcome {
     NoEventNamed,
     NotVisible,
-    Withdrawn {
-        notes: i32,
-        jobs: i32,
-        timers: i32,
-    },
+    Withdrawn { notes: i32, jobs: i32, timers: i32 },
 }
 
 /// Result of firing due event-scheduled timers.
