@@ -164,16 +164,22 @@ describe("the models are fixed on the service side", () => {
     runners: Object.entries(settings.worker?.runners ?? {}).filter(([, { model, fallback_model }]) => model || fallback_model).map(([name, { model, fallback_model }]) => [name, parseModel(model, settings)?.provider, parseModel(model, settings)?.id, fallback_model]),
   });
 
-  test.each([true, false])("no control of any settings page chooses a model (wide %s)", async (wide) => {
-    const change = vi.spyOn(SettingsEdits.prototype, "change"), pages = ["#/settings"], ids = scene.settings.models.flatMap(({ provider, id }) => [id, `${provider}/${id}`]);
+  // What a control is called: its own words, its label, its accessible name, title, placeholder and field name.
+  const called = (each: HTMLElement) => [each.textContent, each.closest("label")?.textContent, ...["aria-label", "title", "placeholder", "name"].map((name) => each.getAttribute(name))].filter(Boolean).join(" ");
+  const addsModel = () => [...document.querySelectorAll<HTMLElement>("a, button, input, select, textarea, [role=button], [role=link], [role=radio], [role=switch]")]
+    .filter((each) => (each as HTMLInputElement).type === "url" || /모델|주소|엔드포인트|model|address|endpoint|\burl\b/i.test(called(each))).map(called);
+
+  test.each([true, false])("no control of any settings page chooses or adds a model or takes its address (wide %s)", async (wide) => {
+    const change = vi.spyOn(SettingsEdits.prototype, "change"), pages = ["#/settings", "#/nodes"], ids = scene.settings.models.flatMap(({ provider, id }) => [id, `${provider}/${id}`]);
     for (const hash of pages) {
       const source = makeSrc(), view = await openApp(hash, { source, wide }), start = currentSettings(source.scene.settings), before = modelsOf(start);
       await waitFor(() => expect(["settings", "settingsModels", "agents", "devices"].map((name) => view.store.status(name as "agents"))).toEqual(["ok", "ok", "ok", "ok"]));
       if (hash.includes("/agent/")) await view.findByLabelText(W.effort);
       for (const link of view.container.querySelectorAll("a")) { const to = link.getAttribute("href")!; if (/^#\/(settings|nodes)/.test(to) && !pages.includes(to)) pages.push(to); }
+      expect(addsModel(), hash).toEqual([]);
       // Only the page's own controls: one of the frame around it would lead away before the rest are used. Its choices go before its plain buttons for the same reason.
-      const own = view.container.querySelector(wide ? ".settings-body" : ".phone-main")!, choices = [...own.querySelectorAll<HTMLElement>("input, select, textarea, [role=radio], [role=switch]")];
-      const controls = [...choices, ...[...own.querySelectorAll<HTMLElement>("button")].filter((each) => !choices.includes(each))];
+      const own = view.container.querySelector(wide ? ".settings-body" : ".phone-main")!, places = [own, ...view.container.querySelectorAll(".settings-header-end")], all = (selector: string) => places.flatMap((each) => [...each.querySelectorAll<HTMLElement>(selector)]), choices = all("input, select, textarea, [role=radio], [role=switch]");
+      const controls = [...choices, ...all("button").filter((each) => !choices.includes(each))];
       expect(controls.filter((each) => (each as HTMLInputElement).name === "model" || /^(모델|대체 모델)$/.test(each.closest("label")?.firstChild?.textContent ?? each.getAttribute("aria-label") ?? "")), hash).toEqual([]);
       expect(own.outerHTML.match(/[^<>]*model-[a-d]\b[^<>]*/g), `${hash} names a model`).toBeNull();
       expect([...own.querySelectorAll("option")].map(({ value }) => value).filter((value) => ids.includes(value)), hash).toEqual([]);
@@ -181,6 +187,7 @@ describe("the models are fixed on the service side", () => {
         if (!control.isConnected) continue;
         if (control instanceof HTMLSelectElement) for (const { value } of [...control.options]) fireEvent.change(control, { target: { value } });
         else if (control.matches("button:not([type=submit])")) fireEvent.click(control);
+        expect(addsModel(), `${hash}, after ${called(control)}`).toEqual([]);
       }
       for (const [, patch] of change.mock.calls) expect(modelsOf(mergePatch(start, typeof patch === "function" ? patch(start) : patch)), hash).toEqual(before);
       change.mockClear();
@@ -188,6 +195,17 @@ describe("the models are fixed on the service side", () => {
     }
     expect(pages).toEqual(expect.arrayContaining(["agents", "agent/ag-1", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/claude", "runner/claude/effort", "runner/codex/effort"].map((page) => `#/settings/${page}`)));
   }, 30_000);
+
+  test.each([true, false])("the settings search offers no way to add a model or enter its address (wide %s)", async (wide) => {
+    const view = await open("#/settings", makeSrc(), wide);
+    for (const query of ["모델 추가", "모델 주소", "내 모델", "로컬 모델", "엔드포인트", "주소", "add model", "model url", "endpoint", "ollama", "localhost"]) {
+      search(view, "커넥터");
+      await waitFor(() => expect(links(view).length).toBeGreaterThan(0));
+      search(view, query);
+      await waitFor(() => expect(view.getByTestId("settings-none").textContent).toBe(W.searchNone));
+      expect(links(view)).toEqual([]);
+    }
+  });
 
   describe("a runner is named by its tool", () => {
     const runners = (table: NonNullable<Settings["worker"]>["runners"]): Settings => ({ worker: { runners: table } });
