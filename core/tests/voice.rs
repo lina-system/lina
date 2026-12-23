@@ -695,7 +695,17 @@ fn a_run_reads_relative_days_from_its_own_day_and_refuses_a_malformed_one() {
     let run_day = lands - Days::new(1);
     assert!(before <= run_day && run_day <= after);
 
-    for bad in ["{day+soon}", "{day3}", "{day+1|%Q}"] {
+    let malformed = [
+        "{day+soon}",
+        "{day3}",
+        "{day+1|%Q}",
+        "{day+1|%A",
+        "{Day+1}",
+        "{ day+1}",
+        "{day+1|}",
+        "{day+1|A}",
+    ];
+    for bad in malformed {
         write(bad);
         let ran = e.run_at(&[], &e.out, &[]);
         let err = String::from_utf8_lossy(&ran.stderr);

@@ -282,29 +282,33 @@ impl TryFrom<String> for Slug {
 }
 
 /// The text of a `set.json` with each day it gives relative to `day` written out: `{day-3}` as YYYY-MM-DD, and
-/// `{day+5|%-d %B %Y}` in the `strftime` form after the bar.
+/// `{day+5|%-d %B %Y}` in the `strftime` form after the bar. A text that only starts like one is refused, since the
+/// agent would read it as it stands.
 pub fn on_day(set: &str, day: NaiveDate) -> Result<String, VoiceError> {
     static RELATIVE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\{day([^{}]*)\}").expect("a fixed pattern"));
+        LazyLock::new(|| Regex::new(r#"(?i)\{\s*day[^{}"]*\}?"#).expect("a fixed pattern"));
     let mut out = String::with_capacity(set.len());
     let mut rest = 0;
-    for found in RELATIVE.captures_iter(set) {
-        let whole = found.get(0).expect("the whole match");
-        out.push_str(&set[rest..whole.start()]);
-        out.push_str(&written_day(&found[1], day).ok_or_else(|| {
+    for found in RELATIVE.find_iter(set) {
+        out.push_str(&set[rest..found.start()]);
+        out.push_str(&written_day(found.as_str(), day).ok_or_else(|| {
             VoiceError::Invalid(format!(
                 "{} is not a day such as {{day-3}} or {{day+5|%A}}",
-                whole.as_str()
+                found.as_str()
             ))
         })?);
-        rest = whole.end();
+        rest = found.end();
     }
     out.push_str(&set[rest..]);
     Ok(out)
 }
 
-fn written_day(rule: &str, day: NaiveDate) -> Option<String> {
+fn written_day(relative: &str, day: NaiveDate) -> Option<String> {
+    let rule = relative.strip_prefix("{day")?.strip_suffix('}')?;
     let (offset, form) = rule.split_once('|').unwrap_or((rule, "%F"));
+    if !form.contains('%') {
+        return None;
+    }
     let days = match offset {
         "" => 0,
         signed if signed.starts_with(['+', '-']) => signed.parse().ok()?,
