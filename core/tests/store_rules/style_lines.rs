@@ -588,17 +588,22 @@ async fn record(
     (conv, uid): (Uuid, &str),
     sign: i16,
 ) -> (String, i32) {
-    let correction = statement.map(|_| Uuid::new_v4());
-    if let Some(id) = correction {
-        run(
-            a,
-            "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
-             VALUES ($1, public.lina_current_agent(), $2, $3, 'Too long. Keep it short.', 'style',
-                     jsonb_build_object('statement', $4::text), 'Too long.')",
-            &[&id, &conv, &uid, &statement],
-        )
-        .await;
-    }
+    let correction: Option<Uuid> = match statement {
+        Some(statement) => Some(
+            one(
+                a,
+                "INSERT INTO memory.corrections (correction_id, agent_id, conversation_id, message_uid, said, about, detail, reason)
+                 VALUES (gen_random_uuid(), public.lina_current_agent(), $1, $2, 'Too long. Keep it short.', 'style',
+                         jsonb_build_object('statement', $3::text), 'Too long.')
+                 ON CONFLICT (agent_id, message_uid) WHERE about = 'style'
+                 DO UPDATE SET detail = memory.corrections.detail || excluded.detail
+                 RETURNING correction_id",
+                &[&conv, &uid, &statement],
+            )
+            .await,
+        ),
+        None => None,
+    };
     r2(
         a,
         "SELECT status, support_episodes FROM memory.record_style_evidence(
@@ -742,6 +747,48 @@ async fn a_spoken_line_goes_with_its_last_source_and_can_be_learned_again() {
 
     let learned = record(&a, SAID, (again, "a:5"), 1).await;
     assert_eq!(learned, ("candidate".to_owned(), 1));
+}
+
+#[tokio::test]
+async fn a_kept_spoken_line_takes_the_spelling_and_the_day_of_its_kept_sources() {
+    const LINES: &str = "SELECT concat_ws(' | ', statement, status, last_evidenced_at::date)
+         FROM memory.style_lines ORDER BY created_at";
+    let (db, owner) = open_owner("style_lines_spelling").await;
+    let a = agent(&db, "a").await;
+    let order = forget_order(&owner).await;
+    // The correction of a:2 holds its second sentence, the last one recorded, so it has no text for the first line.
+    for (uid, day, sentences) in [
+        ("a:1", 1, &["KEEP IT SHORT."][..]),
+        ("a:2", 2, &["keep it short.", "Skip the greeting."]),
+        ("a:3", 3, &["Keep it short."]),
+        ("a:4", 4, &["Keep it SHORT."]),
+    ] {
+        let conv = Uuid::new_v4();
+        let parts = serde_json::json!([{"type": "text", "text": sentences.join(" ")}]);
+        let ts = format!("2026-12-0{day}T09:00:00Z");
+        seed_msg(&owner, "a", conv, ("goal", "complete"), uid, parts, &ts).await;
+        for sentence in sentences {
+            record(&a, ("said", Some(sentence), None), (conv, uid), 1).await;
+        }
+    }
+    let other = "Skip the greeting. | candidate | 2026-12-02";
+    assert_eq!(
+        q1::<String>(&a, LINES, &[]).await,
+        ["KEEP IT SHORT. | adopted | 2026-12-04", other]
+    );
+
+    forget_messages(&a, order, &["a:1", "a:4"]).await;
+    assert_eq!(
+        q1::<String>(&a, LINES, &[]).await,
+        ["Keep it short. | adopted | 2026-12-03", other]
+    );
+
+    // Only a:2 is left. It says the sentence, but no record has its spelling, so the line keeps the text it has.
+    forget_messages(&a, order, &["a:3"]).await;
+    assert_eq!(
+        q1::<String>(&a, LINES, &[]).await,
+        ["Keep it short. | adopted | 2026-12-02", other]
+    );
 }
 
 #[tokio::test]

@@ -3,8 +3,13 @@
 -- lowers an adopted line, and an edited message withdraws nothing.
 -- Rollback: recreate memory.recompute_style_state, talk.style_on_message_forget, talk.style_on_message_correction,
 --     memory.withdraw_style_message_sources, memory.withdraw_stale_style_message_revision and the trigger
---     style_withdraw_on_message_correction as in 0359_style_lines.sql;
---     DROP FUNCTION memory.forget_style_message(text, bigint, text).
+--     style_withdraw_on_message_correction as in 0359_style_lines.sql, the first two with CREATE OR REPLACE and the
+--     other three with their REVOKE lines, which a new function needs again:
+--     REVOKE ALL ON FUNCTION memory.withdraw_style_message_sources(bigint[], timestamptz) FROM PUBLIC, lina_app;
+--     REVOKE ALL ON FUNCTION memory.withdraw_stale_style_message_revision(bigint, text, timestamptz)
+--         FROM PUBLIC, lina_app;
+--     REVOKE ALL ON FUNCTION talk.style_on_message_correction() FROM PUBLIC, lina_app;
+--     then DROP FUNCTION memory.forget_style_message(text, bigint, text).
 
 DROP TRIGGER style_withdraw_on_message_correction ON talk.messages;
 DROP FUNCTION talk.style_on_message_correction();
@@ -159,6 +164,26 @@ BEGIN
     DELETE FROM memory.style_evidence WHERE style_id = ANY (v_gone);
     DELETE FROM memory.style_events WHERE style_id = ANY (v_gone);
     DELETE FROM memory.style_lines WHERE style_id = ANY (v_gone);
+
+    -- The text may be the forgotten message's own spelling, so take the earliest kept one. A message has one correction,
+    -- which holds the last sentence recorded from it: the hash tells whether that is this line's. If none is, the text
+    -- stays, since it differs from what a kept source says in capitals, spacing and Unicode form only.
+    UPDATE memory.style_lines AS s
+    SET last_evidenced_at = (
+            SELECT max(e.observed_on::timestamptz) FROM memory.style_evidence AS e WHERE e.style_id = s.style_id
+        ),
+        statement = coalesce((
+            SELECT c.detail->>'statement'
+            FROM memory.style_evidence AS e
+            JOIN memory.corrections AS c USING (correction_id)
+            WHERE e.style_id = s.style_id AND e.sign = 1
+                AND memory.style_statement_hash(
+                    s.kind, s.context_goal, s.context_time, s.context_state, c.detail->>'statement'
+                ) = s.statement_hash
+            ORDER BY e.evidence_seq
+            LIMIT 1
+        ), s.statement)
+    WHERE s.style_id = ANY (v_ids) AND s.status <> 'forgotten';
 
     INSERT INTO memory.style_events (agent_id, holder, style_id, reason, note)
     SELECT s.agent_id, 'owner', s.style_id, 'source_withdrawn', 'source message forgotten'
