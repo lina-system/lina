@@ -143,7 +143,7 @@ enum Error {
     NodeUnproven(String),
     #[error("{0} must be set")]
     Unset(&'static str),
-    #[error("--large-files-threshold: {0}")]
+    #[error("--large-files-threshold")]
     Threshold(#[from] NotThreshold),
     #[error("{0}")]
     Model(String),

@@ -944,7 +944,8 @@ mod tests {
         for bytes in [Threshold::MIN, 2_000_000, Threshold::MAX] {
             let threshold: Threshold = bytes.to_string().parse().unwrap();
             let sent = async |part: Sent| take_at(threshold, vec![part]).await.err();
-            let whole = |size: u64| inline("f", "x/y", &vec![0; size as usize]);
+            // Not text, which the context window limits before the threshold does.
+            let whole = |size: u64| inline("f", "x/y", &vec![0xff; size as usize]);
             let stored = |size: u64| Sent::File {
                 name: "f".into(),
                 media_type: "x/y".into(),
