@@ -686,18 +686,19 @@ pub(crate) fn private_host(host: &Host<&str>) -> bool {
     }
 }
 
-/// The IPv4 address an IPv6 one leads to: mapped, NAT64 (RFC 6052) or 6to4 (RFC 3056).
+/// The IPv4 address an IPv6 address carries: mapped, translated, NAT64 (RFC 6052) or 6to4 (RFC 3056).
+#[rustfmt::skip]
 pub(crate) fn carried_ipv4(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     match ip.segments() {
-        [0x64, 0xff9b, 0, 0, 0, 0, high, low] | [0x2002, high, low, ..] => {
-            Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
+        [0, 0, 0, 0, 0, 0xffff, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
+            Some(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)))
         }
-        _ => ip.to_ipv4_mapped(),
+        _ => None,
     }
 }
 
 /// Whether an address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
-/// IPv4 one is judged by that one (matches engine `isPrivateIp`).
+/// IPv4 address (mapped, translated, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
 #[rustfmt::skip]
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
@@ -709,14 +710,11 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
         IpAddr::V4(ip) => v4(ip),
         IpAddr::V6(ip) => {
             let f = ip.segments()[0];
-            // `::`, `::1` and the deprecated IPv4-compatible addresses.
-            let compatible = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..]);
-            // The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
-            let local_nat64 = matches!(ip.segments(), [0x64, 0xff9b, 1, ..]);
-            // IPv4-translated (RFC 2765) and Teredo (RFC 4380) addresses lead to an IPv4 host by way of a translator or a tunnel.
-            let translated = matches!(ip.segments(), [0, 0, 0, 0, 0xffff, 0, ..] | [0x2001, 0, ..]);
+            // `::`, `::1` and the deprecated IPv4-compatible addresses, the NAT64 prefix for use inside one network (RFC 8215),
+            // and Teredo, which tunnels to an IPv4 host (RFC 4380).
+            let refused = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..] | [0x64, 0xff9b, 1, ..] | [0x2001, 0, ..]);
             // fe80::/9 is link-local and the deprecated site-local fec0::/10.
-            compatible || f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || local_nat64 || translated || carried_ipv4(ip).is_some_and(v4)
+            f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || refused || carried_ipv4(ip).is_some_and(v4)
         }
     }
 }
@@ -1026,11 +1024,13 @@ mod tests {
             "http://127.1/x", "http://2130706433/x", "https://10.1.2.3/x", "http://172.16.0.1/x",
             "http://172.31.255.255/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data",
             "http://0.0.0.0/x", "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
-            "http://[::ffff:127.0.0.1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
+            "http://[::ffff:127.0.0.1]/x", "http://[::127.0.0.1]/x", "http://[::ffff:0:10.0.0.1]/x", "http://0.1.2.3/x", "http://[64:ff9b::a00:1]/x", "http://[64:ff9b:1::808:808]/x",
+            "http://[2002:c0a8:101::1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
             "http://224.0.0.1/x", "http://255.255.255.255/x", "http://nas.local/", "http://printer.home.arpa/", "http://router/",
         ] { assert!(card(rd(addr)).contains("private network"), "{addr}"); }
         for addr in [
             "https://example.com/a", "http://172.32.0.1/x", "http://8.8.8.8/x", "http://[2001:db8::1]/x",
+            "http://[64:ff9b::808:808]/x", "http://[2002:808:808::1]/x",
             "http://localhost.example.com/x", "http://100.63.0.1/x", "http://100.128.0.1/x",
         ] { assert!(matches!(rd(addr), Rule::Allow(_)), "{addr}"); }
         assert!(!card(rd("http://user:pw@127.0.0.1/x")).contains("pw"));

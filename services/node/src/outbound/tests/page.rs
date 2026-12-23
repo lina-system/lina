@@ -175,9 +175,11 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
         ("2002:a00:1::1", Err(2)),
         ("::ffff:0:7f00:1", Err(2)),
         ("2001::80ff:fffe", Err(2)),
-        // The node's own public IPv4 address, carried by NAT64 and by 6to4.
+        // The node's own public IPv4 address, in each form that carries one.
         ("64:ff9b::cb00:7109", Err(2)),
         ("2002:cb00:7109::1", Err(2)),
+        ("::cb00:7109", Err(2)),
+        ("::ffff:0:cb00:7109", Err(2)),
         ("2001:db8:1:3::99", Ok(())),
         ("203.0.113.17", Ok(())),
     ];

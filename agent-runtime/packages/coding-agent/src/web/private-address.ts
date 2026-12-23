@@ -27,17 +27,9 @@ export function bareHost(hostname: string): string {
 		.replace(/\.+$/, "");
 }
 
-/** The eight groups of an IPv6 address as the URL parser writes it. */
-function ipv6Groups(canonical: string): number[] {
-	const [head = "", tail] = canonical.split("::");
-	const groups = (part: string) => (part === "" ? [] : part.split(":").map(group => Number.parseInt(group, 16)));
-	const [before, after] = [groups(head), groups(tail ?? "")];
-	return [...before, ...Array<number>(8 - before.length - after.length).fill(0), ...after];
-}
-
 /**
- * Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. A NAT64 or 6to4 address
- * leads to the IPv4 address it carries and is judged by it, like in the core's `private_ip`.
+ * Whether an IP address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
+ * IPv4 address (NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
  */
 export function isPrivateIp(ip: string): boolean {
 	const v4 = /^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/.exec(ip);
@@ -46,22 +38,26 @@ export function isPrivateIp(ip: string): boolean {
 		const b = Number(v4[2]);
 		return a >= 224 || PRIVATE_IPV4.some(([first, low, high]) => a === first && b >= low && b <= high);
 	}
-	// The URL parser writes an IPv6 address in its one compressed form, so the first group is read off its text.
+	// The URL parser writes an IPv6 address in its one compressed form.
 	const canonical = bareHost(new URL(`http://[${ip}]`).hostname);
-	const groups = ipv6Groups(canonical);
-	const zero = (from: number, to: number) => groups.slice(from, to).every(group => group === 0);
-	// `::`, `::1`, the deprecated IPv4-compatible addresses, the mapped ones and the IPv4-translated ones.
-	if (zero(0, 6) || canonical.startsWith("::ffff:")) return true;
-	const [first = 0, second = 0, third = 0] = groups;
-	const carried = (high = 0, low = 0) => isPrivateIp(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+	if (canonical.startsWith("::ffff:")) return true;
+	const [head = [], tail = []] = canonical
+		.split("::")
+		.map(part => part.split(":").flatMap(group => (group ? [Number.parseInt(group, 16)] : [])));
+	const groups = [...head, ...Array.from({ length: 8 - head.length - tail.length }, () => 0), ...tail];
+	const carries = (at: number): boolean =>
+		isPrivateIp([groups[at]!, groups[at + 1]!].flatMap(group => [group >> 8, group & 0xff]).join("."));
+	const first = groups[0]!;
 	// A Teredo address leads to an IPv4 host by way of a tunnel.
-	if (first === 0x2001 && second === 0) return true;
-	if (first === 0x2002) return carried(second, third);
-	if (first === 0x64 && second === 0xff9b) {
-		// The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
-		if (third === 1) return true;
-		if (zero(2, 6)) return carried(groups[6], groups[7]);
+	if (first === 0x2001 && groups[1] === 0) return true;
+	if (first === 0x2002) return carries(1);
+	if (first === 0x64 && groups[1] === 0xff9b) {
+		// The NAT64 prefix for use inside one network (RFC 8215).
+		if (groups[2] === 1) return true;
+		if (groups.slice(2, 6).every(group => group === 0)) return carries(6);
 	}
+	// `::`, `::1` and the deprecated IPv4-compatible addresses.
+	if (groups.slice(0, 6).every(group => group === 0)) return true;
 	// fe80::/9 is link-local and the deprecated site-local fec0::/10.
 	return (first & 0xfe00) === 0xfc00 || (first & 0xff80) === 0xfe80;
 }
