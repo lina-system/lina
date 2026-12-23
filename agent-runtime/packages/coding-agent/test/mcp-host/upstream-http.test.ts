@@ -1060,8 +1060,67 @@ describe("handshake-era Streamable HTTP failures", () => {
 		expect(error.message).not.toContain("s3cret");
 	});
 
-	it("masks a very long answer without holding up the engine", async () => {
-		const { url } = serve(() => new Response(`"token"${" ".repeat(1_000_000)}`, { status: 500 }));
+	it.each([
+		["a scheme after a quoted name", `Invalid header "Authorization": Bearer s3cret-b, retry later`],
+		[
+			"a scheme in a JSON message",
+			`{"message":"Invalid header 'Authorization': Bearer s3cret-b","hint":"retry later"}`,
+		],
+		[
+			"single quotes after a backslash",
+			String.raw`{'password': 'abc\\', 'token': 's3cret-b', 'hint': 'retry later'}`,
+		],
+		["single quotes in plain text", `password='my s3cret-b' retry later`],
+		["a value that starts with a bracket", `password="]s3cret-b" retry later`],
+		["a prefixed text", `{'token': b'my s3cret-b', 'hint': 'retry later'}`],
+		["an object after a plain name", `credentials: {"pin":"s3cret-b"} retry later`],
+		["a list of objects", `{"errors":[{"token":"s3cret-b"}],"hint":"retry later"}`],
+		[
+			"an answer longer than the patterns read",
+			`{"token":"s3cret-b","pad":"${"x".repeat(100)}","hint":"retry later","rest":"${"y".repeat(9_000)}"}`,
+		],
+		[
+			"a credential beside a sign-in address",
+			`{"authorization":{"value":"s3cret-b","url":"https://auth.example.com"},"hint":"retry later"}`,
+		],
+		["a quoted scheme", `Rejected Authorization: "Bearer s3cret-b" because: retry later`],
+	])("masks only the secret: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["JSON without a secret", `{ "request_id": 12345678901234567890, "token": null, "token_expired": true }`],
+		["cut JSON without a secret", `{"token":null,"token_expired":true,"hint":"retry later`],
+	])("quotes an answer as it is: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(error.message).toBe(`HTTP 500: ${body}`);
+	});
+
+	it.each([
+		["an issuer with a placeholder", { issuer: "https://auth.example.com/{tenantid}/v2.0" }],
+		["a map of scopes", { scopes: { read: "Read" } }],
+	])("finds the sign-in addresses after %s", async (_label, before) => {
+		const authorization = {
+			...before,
+			authorization_url: "https://auth.example.com/authorize",
+			token_url: "https://auth.example.com/token",
+		};
+		const { url } = serve(() => Response.json({ authorization }, { status: 401 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+		expect(extractOAuthEndpoints(error)).toMatchObject({ tokenUrl: "https://auth.example.com/token" });
+	});
+
+	it.each([
+		["text", `"token"${" ".repeat(1_000_000)}`],
+		["JSON", JSON.stringify({ pad: " ".repeat(99_000) })],
+	])("quotes very long %s without holding up the engine", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
 		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
 		expect(error.message).toContain("HTTP 500");
 	});
@@ -1070,6 +1129,9 @@ describe("handshake-era Streamable HTTP failures", () => {
 		["a list under a secret's name", `{"error":"insufficient_scope","token_scopes":["cabinet:read"]}`, ""],
 		["a long secret", `token=${"a".repeat(4_000)}`, ""],
 		["a description that ends in a secret's name", "", `error_description="missing token:", `],
+		["a description that quotes a secret's name", "", `error_description="Invalid 'token': expired", `],
+		["an answer that ends in a quoted secret's name", "Missing scope for 'Authorization':", ""],
+		["an answer that fills the message", "x".repeat(990), ""],
 	])("keeps the sign-in challenge after %s", async (_label, body, description) => {
 		const challenge = `Bearer error="insufficient_scope", ${description}scope="mcp:read"`;
 		const { url } = serve(() => new Response(body, { status: 403, headers: { "WWW-Authenticate": challenge } }));

@@ -592,7 +592,7 @@ export class HttpUpstream implements MCPTransport {
 			transport: "http",
 			stage: "receive",
 			failure: "http_status",
-			message: `HTTP ${status}: ${quotedAnswer(text)}${suffix}`,
+			message: `HTTP ${status}: ${quotedAnswer(text, `HTTP ${status}: ${suffix}`.length)}${suffix}`,
 			retryable: status === 404 || status === 502 || status === 503,
 			code: status,
 			traceId,

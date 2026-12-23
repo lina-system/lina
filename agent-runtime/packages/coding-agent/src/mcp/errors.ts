@@ -111,86 +111,108 @@ function errorCode(error: unknown): string | number | undefined {
 	return error.cause === undefined ? undefined : errorCode(error.cause);
 }
 
-// A server chooses the text and its length, and the patterns are not linear. Cutting the text to this many times its
-// limit before them is safe: a secret follows its name, so a cut one is still masked.
+// A server chooses the text and its length. The patterns read at most this many times the limit: a secret follows its
+// name, so a cut one is still masked. JSON longer than this is not parsed.
 const PATTERN_CHARS_FACTOR = 4;
+const MAX_JSON_CHARS = 100_000;
 
-// Names that hold an address or an option of a sign-in, not a secret. Sign-in reads them from this text.
-const SIGN_IN_OPTION = String.raw`(?:ur[il]|endpoint|type|servers|supported)`;
+const MASKED = "[redacted]";
+// Fields that sign-in reads from this text (`extractOAuthEndpoints`).
 const SIGN_IN_ADDRESS = /(?:url|uri|endpoint)$/i;
-const NOT_SECRET = new RegExp(`${SIGN_IN_OPTION}$`, "i");
+const SIGN_IN_FIELD = /(?:url|uri|endpoint|issuer|scopes?|supported|client_?id|resource)$/i;
 
-function namesSecret(key: string, value: unknown): boolean {
-	if (value === null || typeof value === "boolean" || !SECRET_KEY.test(key) || NOT_SECRET.test(key)) return false;
+/** `item`, the parsed JSON under `key`, with every secret in it masked. */
+function maskField(key: string, item: unknown): unknown {
+	const named = SECRET_KEY.test(key) && !SIGN_IN_ADDRESS.test(key);
+	if (!named || item === null || typeof item === "boolean") return maskJson(item);
 	// A server may list its sign-in addresses under `authorization`.
-	return !(
-		/^authorization$/i.test(key) &&
-		isRecord(value) &&
-		Object.keys(value).some(name => SIGN_IN_ADDRESS.test(name))
-	);
+	if (
+		key.toLowerCase() === "authorization" &&
+		isRecord(item) &&
+		Object.keys(item).some(k => SIGN_IN_ADDRESS.test(k))
+	) {
+		return Object.fromEntries(
+			Object.entries(item).map(([name, field]) => [name, SIGN_IN_FIELD.test(name) ? maskJson(field) : MASKED]),
+		);
+	}
+	return MASKED;
 }
 
-/** `value`, from parsed JSON, with every secret masked: under its name, in quoted text and in JSON inside a text. */
 function maskJson(value: unknown): unknown {
-	if (typeof value === "string")
-		return maskText(maskJsonText(value).slice(0, MAX_MESSAGE_CHARS * PATTERN_CHARS_FACTOR));
+	if (typeof value === "string") return maskSecrets(value, MAX_MESSAGE_CHARS);
 	if (Array.isArray(value)) return value.map(maskJson);
 	if (!isRecord(value)) return value;
-	return Object.fromEntries(
-		Object.entries(value).map(([key, item]) => [key, namesSecret(key, item) ? "[redacted]" : maskJson(item)]),
-	);
+	return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, maskField(key, item)]));
 }
 
-/** `text` with the secrets of the JSON object it quotes masked; unchanged when it quotes none, or not a whole one. */
-function maskJsonText(text: string): string {
+/** `text` with its secrets masked: a JSON object it quotes by its names, everything else by patterns. */
+function maskSecrets(text: string, maxChars: number): string {
+	const patternChars = maxChars * PATTERN_CHARS_FACTOR;
 	const start = text.indexOf("{");
 	const end = text.lastIndexOf("}") + 1;
-	if (start < 0 || end <= start) return text;
+	if (start < 0 || end <= start || text.length > MAX_JSON_CHARS) return maskText(text.slice(0, patternChars));
+	const json = text.slice(start, end);
+	let masked: string;
 	try {
-		const quoted: unknown = JSON.parse(text.slice(start, end));
-		const masked = JSON.stringify(maskJson(quoted));
-		return masked === JSON.stringify(quoted) ? text : text.slice(0, start) + masked + text.slice(end);
+		const quoted: unknown = JSON.parse(json);
+		// The object itself may be the value of a name in the text.
+		const name = text.slice(Math.max(0, start - 128), start).match(/([\w-]+)\\*["']?\s*[:=]\s*$/)?.[1] ?? "";
+		masked = JSON.stringify(maskField(name, quoted));
+		// Unchanged, it is quoted as it was: writing it anew rounds large numbers.
+		if (masked === JSON.stringify(quoted)) masked = json;
 	} catch {
-		// Not JSON, cut off, or nested too deep: the patterns of `maskText` have to do.
-		return text;
+		// Not JSON, or nested too deep.
+		return maskText(text.slice(0, patternChars));
 	}
+	return (
+		maskText(text.slice(0, Math.min(start, patternChars))) + masked + maskText(text.slice(end, end + patternChars))
+	);
 }
 
 // A quoted name and its value in text that is no whole JSON, also inside a JSON text (`\"token\":\"…\"`). A list, an
-// object or a cut value has no end that a pattern can find, so it is masked to the end of the text.
+// object or a cut value has no end that a pattern can find, so it is masked to the end of the text; the challenge that
+// the transport adds to an answer starts like a list.
 const QUOTE = String.raw`\\{0,8}(?:["']|u0022|u0027)`;
 const QUOTED_SECRET = new RegExp(
-	String.raw`((${QUOTE})(?![\w-]*${SIGN_IN_OPTION}\2|authorization\2\s*:\s*\{[^}]*(?:url|uri|endpoint)\2)` +
-		String.raw`[^"'\\]{0,64}${SECRET_KEY.source}[^"'\\]{0,64}\2\s*:\s*)` +
-		String.raw`(?:"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|(${QUOTE})[\s\S]*?(?:(?<!\\)\3|$)|[[{][\s\S]*|(?!(?:null|true|false)\b)[^\s,}\]]+)`,
+	String.raw`((${QUOTE})[^"'\\]{0,64}${SECRET_KEY.source}[^"'\\]{0,64}\2\s*:\s*)` +
+		String.raw`(?:[bru]{0,2}"(?:\\[\s\S]|[^"\\])*(?:"|\\?$)|[bru]{0,2}'(?:\\[\s\S]|[^'\\])*(?:'|\\?$)` +
+		String.raw`|(${QUOTE})[\s\S]*?(?:(?<!\\)\3|$)|(?!\[(?:WWW-Authenticate|Mcp-Auth-Server):)[[{][\s\S]*` +
+		String.raw`|(?!(?:null|true|false)\b)(?:(?:Bearer|Basic)\s+)?[^\s,}\]"'[{][^\s,}\]"']*)`,
+	"gi",
+);
+// A name and its value in plain text. A quote right before a separator ends the text around the name; it starts no value.
+const CLOSING = String.raw`(?:[\s,;}]|\](?:[\s,;}\]]|$)|$)`;
+const PLAIN_SECRET = new RegExp(
+	String.raw`((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)` +
+		String.raw`(?!["']${CLOSING})(?:"(?:\\.|[^"\\])*"?|'(?:\\.|[^'\\])*'?|[^\s,;}])[^\s,;}]*`,
 	"gi",
 );
 
 function maskText(text: string): string {
 	return (
 		text
-			.replace(QUOTED_SECRET, "$1$2[redacted]$2")
-			// A credential is token68 and never contains `"`; `Bearer name="…"` is a
+			.replace(QUOTED_SECRET, `$1$2${MASKED}$2`)
+			// A credential is token68 and never contains a quote; `Bearer name="…"` is a
 			// WWW-Authenticate challenge whose params (resource_metadata, scope, error)
 			// drive OAuth discovery, so leave it intact.
-			.replace(/\b(Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi, "$1 [redacted]")
-			.replace(/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi, "$1[redacted]")
-			// A quote right before a separator ends the text around the name; it does not start a value.
-			.replace(
-				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)(?:"(?![\s,;}\]]|$)(?:\\.|[^"\\])*"?|'(?![\s,;}\]]|$)(?:\\.|[^'\\])*'?|(?!["'](?:[\s,;}\]]|$))[^\s,;}])[^\s,;}]*/gi,
-				"$1[redacted]",
-			)
+			.replace(/\b(Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")[^\s,;"']+/gi, `$1 ${MASKED}`)
+			.replace(/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi, `$1${MASKED}`)
+			.replace(PLAIN_SECRET, `$1${MASKED}`)
 	);
 }
 
-/** A server's answer as an error quotes it: masked and cut before anything is added that must survive both. */
-export function quotedAnswer(text: string): string {
-	return sanitizeDiagnosticText(text, MAX_MESSAGE_CHARS);
+/** A server's answer as an error quotes it, masked and short enough that `added` characters still fit after it. */
+export function quotedAnswer(text: string, added: number): string {
+	return sanitizeDiagnosticText(text, Math.max(0, MAX_MESSAGE_CHARS - added));
 }
 
 function sanitizeDiagnosticText(value: string, maxChars: number): string {
-	const text = maskJsonText(value).slice(0, maxChars * PATTERN_CHARS_FACTOR);
-	return maskText(text.replace(FETCH_VERBOSE_ADVICE, "")).slice(0, maxChars).trim();
+	// Cut before the advice is looked for: that pattern takes minutes on a long run of spaces.
+	return maskSecrets(value, MAX_MESSAGE_CHARS)
+		.slice(0, maxChars * PATTERN_CHARS_FACTOR)
+		.replace(FETCH_VERBOSE_ADVICE, "")
+		.slice(0, maxChars)
+		.trim();
 }
 
 function sanitizeData(value: unknown, depth: number, seen: WeakSet<object>): unknown {
