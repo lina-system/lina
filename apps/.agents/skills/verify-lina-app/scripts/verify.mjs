@@ -1344,14 +1344,18 @@ const drivers = {
       await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
       return "notice switch, totals, connections and the gateway visible";
     });
-    await step("open Settings from the removed models page's address and find nothing under its name", async () => {
-      await openApp(page, "#/settings/models");
-      await page.getByTestId("screen-settings").waitFor();
-      check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
-      check(!await page.locator("[data-testid=index-models], [data-testid=menu-models]").count(), "the models page is still listed");
-      await page.getByTestId("settings-search").fill("용도별 모델");
-      await page.getByTestId("settings-none").waitFor();
-      return "#/settings, no result";
+    await step("open Settings from the removed model pages' addresses and find nothing under their names", async () => {
+      for (const former of ["#/settings/models", "#/settings/fallback", "#/settings/runner/codex/model"]) {
+        await openApp(page, former);
+        await page.getByTestId("screen-settings").waitFor();
+        check(new URL(page.url()).hash === "#/settings", "the address stays " + page.url());
+        check(!await page.locator("[data-testid=index-models], [data-testid=menu-models]").count(), "the models page is still listed");
+      }
+      for (const name of ["용도별 모델", "대체 모델"]) {
+        await page.getByTestId("settings-search").fill(name);
+        await page.getByTestId("settings-none").waitFor();
+      }
+      return "#/settings three times, no result";
     });
     await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
       await openApp(page, "#/settings");
