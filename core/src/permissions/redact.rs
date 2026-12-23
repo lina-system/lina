@@ -722,6 +722,9 @@ pub(crate) fn stored_json(content: &Value) -> Value {
 
 /// [`captured`] for a JSON value. A number written as a JSON number is masked too.
 pub(crate) fn captured_json(content: &Value) -> Value {
+    fn hides(name: &str, text: &str) -> bool {
+        conceal(name, text, false) || numbers::named(name, text)
+    }
     fn digits(content: Value) -> Value {
         match content {
             Value::Number(n) if captured(&n.to_string()) != n.to_string() => {
@@ -731,7 +734,7 @@ pub(crate) fn captured_json(content: &Value) -> Value {
             Value::Object(map) => Value::Object(
                 map.into_iter()
                     .map(|(name, value)| match value {
-                        Value::Number(n) if numbers::named(&name, &n.to_string()) => {
+                        Value::Number(n) if hides(&name, &n.to_string()) => {
                             (name, Value::String(SECRET.into()))
                         }
                         value => (name, digits(value)),
@@ -741,9 +744,7 @@ pub(crate) fn captured_json(content: &Value) -> Value {
             other => other,
         }
     }
-    digits(json(content, captured, |name, text| {
-        conceal(name, text, false) || numbers::named(name, text)
-    }))
+    digits(json(content, captured, hides))
 }
 
 fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &str) -> bool) -> Value {

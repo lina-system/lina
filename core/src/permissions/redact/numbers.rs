@@ -224,12 +224,12 @@ mod tests {
     fn a_field_name_or_a_json_number_is_enough() {
         let fields = json!({"account_number": "110234567890", "cardNumber": 4_111_111_111_111_111_u64,
             "계좌번호": 110_234_567_890_u64, "phone": "010-1234-5678", "name": "Sora Vale", "width": 1440,
-            "class_number": 123_456_789, "kibana": "123456789"});
+            "class_number": 123_456_789, "kibana": "123456789", "password": 48_291_734, "login": {"pin": 4829}});
         assert_eq!(
             captured_json(&fields),
             json!({"account_number": SECRET, "cardNumber": SECRET, "계좌번호": SECRET,
                 "phone": "010-1234-5678", "name": "Sora Vale", "width": 1440,
-                "class_number": 123_456_789, "kibana": "123456789"})
+                "class_number": 123_456_789, "kibana": "123456789", "password": SECRET, "login": {"pin": SECRET}})
         );
     }
 
