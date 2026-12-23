@@ -6,7 +6,8 @@ import { readStorage, writeStorage } from "./storage";
 
 export interface StoredRoute { readonly data: unknown; readonly receivedAt?: number; }
 export interface StoredSnapshot { readonly cursor: string; readonly owner: string | null; readonly routes: Readonly<Record<string, StoredRoute>>; }
-export interface StoredCopy { load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void; clear(): void; }
+/** `clear(true)` spares the copy of a sign-in that took this one's place. */
+export interface StoredCopy { load(): StoredSnapshot | null; save(snapshot: StoredSnapshot): void; clear(ownOnly?: boolean): void; }
 export const STORED_FORMAT = 1;
 export const STORED_MAX_CHARS = 2_000_000;
 export type StoredMode = "work" | "full";
@@ -37,6 +38,6 @@ export function storedCopy(source: Source, options: StoredOptions = {}): StoredC
       const text = JSON.stringify({ format: STORED_FORMAT, app, mode, ...snapshot } satisfies Kept);
       if (text.length > STORED_MAX_CHARS || !writeStorage(key, text, store())) clear();
     },
-    clear,
+    clear(ownOnly = false) { if (!ownOnly || !source.replaced()) clear(); },
   };
 }

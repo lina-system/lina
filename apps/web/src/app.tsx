@@ -201,6 +201,15 @@ function openFirstRow(): boolean {
   return true;
 }
 
+/** For a screen that came back without the button that had the focus. A field that takes the focus by itself keeps it. */
+function focusHeading(): void {
+  if (document.activeElement !== document.body) return;
+  const free = (tag: string) => [...document.querySelectorAll<HTMLElement>(tag)].find((each) => !each.closest("[inert]")), heading = free("h1") ?? free("h2");
+  if (!heading) return;
+  heading.tabIndex = -1;
+  heading.focus({ preventScroll: true });
+}
+
 export function Toast() {
   const actions = useActions(), toast = actions.toast;
   return (
@@ -409,11 +418,12 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
     claimKeptWords();
     return token;
   }), entry = store.source instanceof HttpSource && (kept === null || store.denied);
-  const [pairCode, dropPairCode] = usePairCode();
+  const [pairCode, dropPairCode] = usePairCode(), pairing = useRef(false);
+  useEffect(() => { if (pairing.current && pairCode === null) focusHeading(); pairing.current = pairCode !== null; }, [pairCode]);
   const clearDrafts = () => { clearTalkDrafts(store); clearGoalDrafts(store); actions.forget(); settingsEdits.forget(); };
   /** False when the app starts again for this token. */
   const signIn = (token: string): boolean => {
-    if (!samePerson(token, kept)) clearDrafts();
+    if (!samePerson(token, kept)) { clearDrafts(); store.dropCopy(); }
     // Someone else starts on a new page: nothing this one still runs, holds or typed goes on under their token.
     if (store.source instanceof HttpSource && !store.source.signInAs(token)) {
       setKept(null);
@@ -463,7 +473,9 @@ export function App({ store, pushHost, label = null, restart = reload }: { store
   const page = pageOf(nav.hash);
   const context: AppContext = { model, store, now, wide, selected, label, forgetDevice,
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
-  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={kept !== null && !store.denied} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
+  // Another window may have signed in since this one asked for a token. A refusal of its former token says nothing about that.
+  const connected = store.source instanceof HttpSource && readToken() !== null && (!store.denied || store.source.replaced());
+  if (pairCode !== null) return <PairEntry key={pairCode} store={store} code={pairCode} connected={connected} onKept={(token) => { if (signIn(token)) dropPairCode(); }} onLeave={dropPairCode} />;
   if (entry) return <TokenEntry store={store} onKept={signIn} />;
   return (
     <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>

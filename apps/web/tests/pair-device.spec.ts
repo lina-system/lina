@@ -205,6 +205,7 @@ test("a signed-in device keeps its place and draft when it declines a QR, and st
   await page.getByTestId("pair-leave").click();
   await expect(field).toHaveValue("보내기 전 글");
   expect(new URL(page.url()).hash).toBe(thread);
+  await expect(phoneViewport(page) ? page.locator("h1") : field).toBeFocused();
   await openQr();
   const tokens = new Set<string | undefined>();
   await page.getByTestId("pair-replace").click();

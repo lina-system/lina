@@ -7,7 +7,7 @@ import { routesFor } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
-import { TOKEN_KEY } from "../../client/src/data/token";
+import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { PAIR_WORD as P, W } from "../../client/src/words";
 import { App } from "./app";
@@ -342,7 +342,7 @@ describe("a QR that takes the place of a sign-in", () => {
   const COPY = storedKey(window.location.origin), FORMER = "goal of the first account";
 
   /** The app on a page of its own, with the token and the saved copy that the browser holds. */
-  async function page(hash: string, core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) })) {
+  async function page(hash: string, core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), wide = true) {
     const token = localStorage.getItem(TOKEN_KEY), sent: Sent[] = [], restart = vi.fn();
     const source = signedIn(core, ["pair", "answer", "agentTalk"], async (input, init) => {
       const url = String(input);
@@ -350,7 +350,7 @@ describe("a QR that takes the place of a sign-in", () => {
       return url === PAIR ? Response.json({ token: TOKEN, id: "00000000-0000-4000-8000-000000000001", name: NAME }) : new Response(null, { status: 429 });
     });
     if (token === null) localStorage.removeItem(TOKEN_KEY); else localStorage.setItem(TOKEN_KEY, token);
-    setWide(true);
+    setWide(wide);
     window.history.replaceState(null, "", `/app/${hash}`);
     unbind();
     unbind = bindPairLink();
@@ -437,5 +437,85 @@ describe("a QR that takes the place of a sign-in", () => {
     expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
     expect(store.restored).toBeNull();
     expect(JSON.stringify(store.listed())).not.toContain(FORMER);
+  });
+
+  test("a copy that someone saved and left while this window stood signed out ends when it pairs", async () => {
+    localStorage.removeItem(TOKEN_KEY);
+    const core = new SyntheticSource();
+    // Nothing is read, so no copy of the new sign-in takes the place of the former one.
+    vi.spyOn(core, "read").mockReturnValue(new Promise(() => {}));
+    await page("#/todos", core);
+    localStorage.setItem(TOKEN_KEY, "token-a");
+    keepCopy(new HttpSource("web"));
+    localStorage.removeItem(TOKEN_KEY);
+    expect(localStorage.getItem(COPY)).toContain(FORMER);
+    await scanQr();
+    await act(settle);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(localStorage.getItem(COPY)).toBeNull();
+  });
+
+  test("a refused read of the former sign-in leaves the copy that the new one saved, and one of its own ends it", async () => {
+    const gate = openGate(), source = new HttpSource("web", { fetch: (async () => { await gate.promise; return Response.json({}); }) as typeof fetch });
+    const store = new Store(source, { stored: storedCopy(source) });
+    source.signInAs("token-a");
+    const late = store.refresh();
+    writeToken(TOKEN);
+    keepCopy(new HttpSource("web"));
+    gate.open();
+    await late;
+    expect(store.denied).toBe(true);
+    expect(localStorage.getItem(COPY)).not.toBeNull();
+
+    const own = new HttpSource("web", { fetch: (async () => new Response(null, { status: 401 })) as typeof fetch });
+    own.signInAs(TOKEN);
+    await new Store(own, { stored: storedCopy(own) }).refresh();
+    expect(localStorage.getItem(COPY)).toBeNull();
+  });
+
+  test("a window on the token screen asks before it replaces the sign-in another window stored, but not one the core refused", async () => {
+    const { store, sent } = await page("#/todos");
+    await act(async () => { writeToken("token-b"); window.dispatchEvent(new StorageEvent("storage", { key: TOKEN_KEY })); });
+    // What this window still read as the former one is refused, which says nothing about the token stored now.
+    await act(async () => store.credentialRefused());
+    expect(screen.getByTestId("token-entry")).toBeTruthy();
+    await scanQr();
+    expect(screen.getByTestId("pair-replace")).toBeTruthy();
+    expect(sent).toEqual([]);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("token-b");
+    await act(async () => cleanup());
+
+    const next = await page("#/todos");
+    await act(async () => next.store.credentialRefused());
+    await scanQr();
+    await act(settle);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+  });
+
+  test("a token that cannot be stored leaves the words this window kept for the former sign-in", async () => {
+    localStorage.removeItem(TOKEN_KEY);
+    writeToken("token-a");
+    await page("#/todos");
+    // Of an agent whose chat stays closed: an open one settles its own against the history.
+    const steers = "lina-app:steers:ag-2", set = Storage.prototype.setItem;
+    sessionStorage.setItem(steers, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+    const full = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (key === TOKEN_KEY) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-replace"));
+    await act(settle);
+    expect(screen.getByRole("alert").textContent).toBe(W.appTokenUnkept);
+    full.mockRestore();
+    await act(async () => cleanup());
+    await page("#/todos");
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("token-a");
+    expect(sessionStorage.getItem(steers)).not.toBeNull();
+  });
+
+  test("declining on a phone moves the focus to the screen's heading", async () => {
+    await page("#/settings/devices", undefined, false);
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-leave"));
+    await act(settle);
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("screen-title")));
   });
 });

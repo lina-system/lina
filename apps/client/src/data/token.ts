@@ -14,8 +14,11 @@ export function headerToken(token: string): boolean {
 
 export const readToken = (storage: StoreLike | null = storageOf("local")) => readStorage(TOKEN_KEY, storage) || null;
 export function writeToken(token: string, storage: StoreLike | null = storageOf("local")): boolean {
-  const another = readToken(storage) !== token;
+  const another = readToken(storage) !== token, former = readStorage(SIGN_IN_KEY, storage);
   if (another && !writeStorage(SIGN_IN_KEY, `${Date.now().toString(36)}${Math.random().toString(36).slice(2)}`, storage)) return false;
-  return writeStorage(TOKEN_KEY, token, storage);
+  if (writeStorage(TOKEN_KEY, token, storage)) return true;
+  // The former sign-in stays, and what a window kept belongs to it under its own name.
+  if (another) writeStorage(SIGN_IN_KEY, former, storage);
+  return false;
 }
 export const forgetToken = (storage: StoreLike | null = storageOf("local")) => { writeStorage(TOKEN_KEY, null, storage); };
