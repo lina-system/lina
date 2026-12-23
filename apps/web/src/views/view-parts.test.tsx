@@ -132,8 +132,10 @@ describe("audio takes", () => {
     fireEvent.click(within(rows[1]).getByRole("button"));
     expect(within(part("listen")).getByRole("tab", { name: "mix-b.wav" }).getAttribute("aria-selected")).toBe("true");
     cleanup();
-    await open(COMPARE, host(new SyntheticViews().put(COMPARE, VIEW_EXAMPLE_DATA), { about }));
+    await open(COMPARE, host(new SyntheticViews().put(COMPARE, VIEW_EXAMPLE_DATA), { about, file: async () => ({ ok: true, kind: "large", size: 1, url: "https://core.example/take.wav" }) }));
     fireEvent.click(within(part("listen")).getByRole("tab", { name: "1" }));
+    await screen.findByTestId("view-player");
+    expect(within(part("listen")).queryByRole("list")).toBeNull();
     expect(document.body.textContent).not.toContain("Alpha");
   });
 
