@@ -1281,7 +1281,6 @@ dependencies = [
  "serde_norway",
  "serde_path_to_error",
  "sha2",
- "shlex",
  "subtle",
  "thiserror",
  "tokio",

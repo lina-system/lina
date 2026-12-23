@@ -154,6 +154,28 @@ async fn no_edit_or_undo_leaves_a_joined_node_without_its_entry() {
 }
 
 #[tokio::test]
+async fn the_persons_own_machines_are_those_in_use_daily_devices_included() {
+    let db = db_init("machines_own", &["alpha"]);
+    let s = store(&db, 2).await;
+    let mut device = laptop();
+    device["identity"] = json!({"network_name": "laptop.example", "address": "192.0.2.9"});
+    let mut old = laptop();
+    old["name"] = json!("old");
+    old["lifecycle"] = json!("retired");
+    let mut coming = laptop();
+    coming["name"] = json!("coming");
+    coming["lifecycle"] = json!("preparing");
+    replace(&s, 0, json!([device, old, coming]), "My devices").await;
+    invite(&s, "waiting").await;
+    let node = join(&s, "box").await;
+    let mut seen = facts(Os::Linux, vec![], 1, 16, 65_536);
+    seen.hostname = "box-host".into();
+    sh! { &s, |tx| nodes::machine_seen(tx, node, &[], &seen).await };
+    let own = sh! { &s, |tx| nodes::own_hosts(tx).await };
+    eq! { own, ["laptop", "laptop.example", "192.0.2.9", "box", "box-host"] };
+}
+
+#[tokio::test]
 async fn an_invite_whose_roles_do_not_stack_writes_nothing() {
     let db = db_init("machines_roles", &["alpha"]);
     let s = store(&db, 2).await;

@@ -14,6 +14,7 @@ mod fetch;
 mod folder;
 mod forge_check;
 pub mod mac_slot;
+mod machine_checks;
 mod measure;
 mod outbound;
 mod outbox;
@@ -187,6 +188,7 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         fast_link,
         hostname: hostname(),
         os_only,
+        beside_server: false,
     }
 }
 
@@ -1023,6 +1025,7 @@ impl PollDriver for Runner {
                 }
             })
             .into();
+            self.facts.beside_server = self.pressure.beside_server();
             if has_blocking_reclaim_hold(&self.reclaiming_holds) {
                 if let Some(live) = &mut self.live {
                     live.pressure = Pressure::Backpressure;
@@ -1767,8 +1770,10 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         folder.to_owned(),
         std::time::Instant::now,
     ));
+    let machine_checks = tokio::spawn(machine_checks::run(Arc::clone(&runner.core)));
     runner.serve(reports, noted).await;
     snapshots.abort();
+    machine_checks.abort();
     Ok(())
 }
 

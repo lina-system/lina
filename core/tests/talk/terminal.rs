@@ -1,5 +1,7 @@
 use std::process::{Child, Command, Stdio};
 
+use lina_core::nodes::roster;
+
 use crate::server::KEY;
 
 use super::*;
@@ -180,6 +182,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
     {
         const HOST: &str = "build.invalid";
         const OTHER: &str = "other.invalid";
+        /// A daily device of the roster: one of the person's own machines, and no node (lina#1020).
+        const DAILY: &str = "laptop.invalid";
+        const SCREEN: &str = "lina-helperctl screenshot --arg display=main";
         let ssh = |h: &str, r: &str| format!("ssh -o BatchMode=yes -o ConnectTimeout=2 {h} '{r}'");
         let first = ssh(HOST, "rm -rf ~/work/tmp/a");
         let cs = rcalls! {
@@ -191,6 +196,9 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
             "call_copy" => bash {"command": format!("scp -o BatchMode=yes -o ConnectTimeout=2 notes.md {HOST}:/srv/notes/")};
             "call_copy_out" => bash {"command": format!("scp -o BatchMode=yes notes.md {OTHER}:/srv/notes/")};
             "call_mirror" => bash {"command": format!("rsync -a --delete site/ {HOST}:/srv/www/")};
+            "call_daily" => bash {"command": ssh(DAILY, "rm -rf ~/work/tmp/a")};
+            "call_daily_list" => bash {"command": ssh(DAILY, "ls ~/work")};
+            "call_screen" => bash {"command": SCREEN};
         };
         let r = rs! { bash("call_first", &first), says("I asked."), cs, says("Done.") };
         let (db, m, core) = start_agents("talk_ssh_own", &["alpha"], r);
@@ -201,7 +209,18 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
                 let code = "join-build";
                 lina_core::nodes::machine_invite(tx, HOST, &keeper, code, Duration::from_secs(600))
                     .await?;
-                lina_core::nodes::machine_join(tx, code, "synthetic-token-build").await
+                let joined =
+                    lina_core::nodes::machine_join(tx, code, "synthetic-token-build").await?;
+                let now = roster::current(tx).await?;
+                let mut machines = json!(now.machines);
+                let daily = json!({"name": "laptop", "roles": ["user_computer"], "lifecycle": "joined",
+                    "identity": {"network_name": DAILY}});
+                machines.as_array_mut().unwrap().push(daily);
+                let by = json!({"kind": "cli"});
+                let edit = roster::Edit::Replace(&machines);
+                let written = roster::edit(tx, now.rev, edit, &by, "My laptop").await?;
+                assert!(matches!(written, roster::Written::Written(_)), "{written:?}");
+                Ok(joined)
             })
             .await
             .unwrap()
@@ -236,7 +255,18 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
                 && !is_carded("call_copy")
                 && is_carded("call_copy_out")
                 && is_carded("call_mirror")
+                && is_carded("call_daily")
+                && !is_carded("call_daily_list")
         );
+        // A request for the screen is a command the rules judged and recorded before it could reach the helper.
+        let judged: i64 = q1(
+            &db,
+            "SELECT count(*) FROM permissions.decisions
+            WHERE kind = 'allowed' AND what = $1 AND evidence->>'call' = 'call_screen'",
+            &[&SCREEN],
+        )
+        .await;
+        assert_eq!(judged, 1);
         let mut codes: Vec<String> = on_person(&core)
             .await
             .iter()
@@ -250,6 +280,7 @@ async fn terminal_approvals_credentials_process_lifecycle_and_ssh_grants() {
                 "recursive_delete",
                 "remote_copy",
                 "system_service",
+                "unkept",
                 "unkept",
                 "unkept"
             ]

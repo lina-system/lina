@@ -40,22 +40,32 @@ do {
         )
     }()
     defer { channels?.stop() }
+    let machine: MachineReportScheduler? = {
+        guard let coreURL = configuration.channelIntakeURL,
+              let token = configuration.channelIntakeToken else { return nil }
+        return MachineReportScheduler(
+            transport: HTTPMachineReportClient(baseURL: coreURL, machine: configuration.machineName, token: token),
+            policyProvider: { Policy.load(path: configuration.policyPath) }
+        )
+    }()
+    defer { machine?.stop() }
     let dispatcher = ActionDispatcher(actions: SystemActions.registry(home: configuration.home, outbox: outbox, cua: cua, channels: channels))
     let server = HelperServer(configuration: configuration, dispatcher: dispatcher, audit: audit, outbox: outbox, cua: cua)
     try server.start()
-    let delegate = LifecycleDelegate { server.stop(); channels?.stop(); cua.shutdown() }
+    let delegate = LifecycleDelegate { server.stop(); channels?.stop(); machine?.stop(); cua.shutdown() }
     app.delegate = delegate
     signal(SIGTERM, SIG_IGN)
     signal(SIGINT, SIG_IGN)
     let signals = [SIGTERM, SIGINT].map { number in
         let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
-        source.setEventHandler { server.stop(); channels?.stop(); cua.shutdown(); app.terminate(nil) }
+        source.setEventHandler { server.stop(); channels?.stop(); machine?.stop(); cua.shutdown(); app.terminate(nil) }
         source.resume()
         return source
     }
     cua.startMonitoring()
     channels?.start()
-    withExtendedLifetime((server, signals, cua, channels, delegate)) { app.run() }
+    machine?.start()
+    withExtendedLifetime((server, signals, cua, channels, machine, delegate)) { app.run() }
     server.stop()
 } catch {
     Logger(subsystem: "app.lina-os.helper", category: "startup").error("helper startup failed")

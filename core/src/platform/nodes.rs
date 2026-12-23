@@ -60,8 +60,31 @@ const SEEN: &str = "UPDATE public.nodes m SET seen_at = CASE WHEN $3 THEN now() 
           FROM unnest($2::text[]) AS tool) AS report
     WHERE m.node_id = $1 AND ($3 OR m.tools IS DISTINCT FROM report.tools)";
 const NAME: &str = "SELECT name FROM public.nodes WHERE node_id = $1";
-const FACTS: &str = "UPDATE public.nodes SET facts = $2
-    WHERE node_id = $1 AND facts IS DISTINCT FROM $2";
+/// Whether the newest roster has an entry for the node `$node` that meets the condition.
+macro_rules! in_roster {
+    ($node:literal, $($holds:literal),+) => {
+        concat!(
+            "EXISTS (SELECT FROM (SELECT machines FROM public.machine_roster ORDER BY rev DESC LIMIT 1) newest,
+                jsonb_array_elements(newest.machines) entry
+            WHERE entry->>'name' = ",
+            $node,
+            ".name AND ",
+            $($holds),+,
+            ")"
+        )
+    };
+}
+
+/// Only the helper controls the screen of a user computer (docs/ARCHITECTURE.md, Services), so the node beside the
+/// server there offers no screen rights to runs, whatever the OS granted it.
+const FACTS: &str = concat!(
+    "UPDATE public.nodes n SET facts = told.facts
+    FROM (SELECT $2::jsonb || CASE WHEN ",
+    in_roster!("n", "entry->'roles' ? 'user_computer'"),
+    " THEN '{\"permissions\": []}'::jsonb ELSE '{}'::jsonb END AS facts
+        FROM public.nodes n WHERE n.node_id = $1) told
+    WHERE n.node_id = $1 AND n.facts IS DISTINCT FROM told.facts"
+);
 /// Preserves existing `since`; call before `machine_seen` so `tools` still reflects previously working tools.
 const FAILING: &str = "WITH next AS (
         SELECT m.node_id, m.failing AS was, m.tools AS working, (
@@ -87,7 +110,7 @@ const REMOVE: &str = "UPDATE public.nodes
 const JOINED: &str = "SELECT node_id FROM public.nodes
     WHERE name = $1 AND token_sha256 IS NOT NULL AND removed_at IS NULL";
 const OWN: &str = "SELECT name, coalesce(facts->>'hostname', ''), node_id FROM public.nodes
-    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL";
+    WHERE token_sha256 IS NOT NULL AND removed_at IS NULL ORDER BY name";
 const BY_TOKEN: &str = "SELECT node_id FROM public.nodes
     WHERE token_sha256 = sha256(convert_to($1, 'UTF8')) AND removed_at IS NULL";
 
@@ -117,6 +140,9 @@ pub struct Facts {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub os_only: bool,
+    /// When true, the node runs on the machine that hosts the LINA server and watches the person's activity there.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub beside_server: bool,
 }
 
 fn one_slot() -> u32 {
@@ -339,27 +365,62 @@ pub async fn joined(tx: &Transaction<'_>, name: &str) -> Result<Option<MachineId
     Ok(row.map(|r| MachineId(r.get(0))))
 }
 
-/// The names an `ssh` target may give one of the person's own machines (lina#614): each joined node's name and the
-/// hostname it reported.
-pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
-    let rows = tx.query(OWN, &[]).await?;
-    Ok(rows
+/// One of the person's own machines: the names an `ssh` target may give it, and its node when it has one.
+struct Own {
+    names: Vec<String>,
+    node: Option<MachineId>,
+}
+
+async fn own(tx: &Transaction<'_>) -> Result<Vec<Own>, StoreError> {
+    let joined: std::collections::HashMap<String, (String, Uuid)> = tx
+        .query(OWN, &[])
+        .await?
         .iter()
-        .flat_map(|r| [r.get::<_, String>(0), r.get::<_, String>(1)])
-        .filter(|n| !n.is_empty())
+        .map(|r| (r.get(0), (r.get(1), r.get(2))))
+        .collect();
+    let machines = roster::current(tx).await?.machines;
+    Ok(machines
+        .into_iter()
+        .filter(|entry| entry.lifecycle.active())
+        .map(|entry| {
+            let node = joined.get(&entry.name);
+            let names = [
+                Some(entry.name),
+                node.map(|(hostname, _)| hostname.clone()),
+                entry.identity.network_name,
+                entry.identity.address,
+            ];
+            Own {
+                names: names
+                    .into_iter()
+                    .flatten()
+                    .filter(|n| !n.is_empty())
+                    .collect(),
+                node: node.map(|(_, id)| MachineId(*id)),
+            }
+        })
         .collect())
+}
+
+/// The names an `ssh` target may give one of the person's own machines (lina#614): of each machine in use in the
+/// roster, its name, the hostname its node reported, and its network name and address. This says whose the machine is
+/// and never what may run on it.
+pub async fn own_hosts(tx: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    Ok(own(tx).await?.into_iter().flat_map(|m| m.names).collect())
 }
 
 pub(crate) async fn ssh_machine(
     tx: &Transaction<'_>,
     host: &str,
 ) -> Result<Option<MachineId>, StoreError> {
-    let mut ids = tx.query(OWN, &[]).await?.into_iter().filter_map(|row| {
-        let names = [row.get(0), row.get(1)];
-        crate::permissions::policy::command::own_host(host, &names).then(|| MachineId(row.get(2)))
-    });
-    let first = ids.next();
-    Ok(first.filter(|_| ids.next().is_none()))
+    let mut named = own(tx)
+        .await?
+        .into_iter()
+        .filter(|m| crate::permissions::policy::command::own_host(host, &m.names));
+    let first = named.next();
+    Ok(first
+        .filter(|_| named.next().is_none())
+        .and_then(|m| m.node))
 }
 
 pub(crate) async fn lock_snapshot_registration(
@@ -1140,12 +1201,49 @@ pub(crate) async fn machines_with_contacts(
         .collect())
 }
 
+/// Whether the roster lets the node `$node` take runs: a build or GPU machine does. A machine that holds only the main
+/// core, or a user computer, only reports. When the person works on the computer that hosts the server, the node beside
+/// the server takes runs from the server's share, and its pressure closes admission while the person is there.
+macro_rules! takes_runs {
+    ($node:literal) => {
+        in_roster!(
+            $node,
+            "entry->>'lifecycle' NOT IN ('draining', 'retired')
+              AND (entry->'roles' ?| ARRAY['linux_build_server', 'mac_build_machine', 'gpu_server']
+                OR (entry->'roles' ?& ARRAY['main_core', 'user_computer']
+                    AND coalesce((",
+            $node,
+            ".facts->>'beside_server')::boolean, false)))"
+        )
+    };
+}
+
+/// `takes_runs` for a query of another module that names the node table `m`.
+pub(crate) const M_TAKES_RUNS: &str = takes_runs!("m");
+
 /// Registry projection for matching authenticated offers with eligible tasks.
-pub(crate) const ACTIVE_OFFERS: &str = "(SELECT node_id, facts, tools, os_only
-    FROM public.nodes WHERE removed_at IS NULL AND token_sha256 IS NOT NULL)";
+pub(crate) const ACTIVE_OFFERS: &str = concat!(
+    "(SELECT node_id, facts, tools, os_only
+    FROM public.nodes n WHERE removed_at IS NULL AND token_sha256 IS NOT NULL AND ",
+    takes_runs!("n"),
+    ")"
+);
 
 /// Registry projection for claiming or taking over a run for a specific node id (including unjoined test nodes).
-pub(crate) const REGISTRY_FACTS: &str = "(SELECT node_id, facts, os_only FROM public.nodes)";
+pub(crate) const REGISTRY_FACTS: &str = concat!(
+    "(SELECT node_id, facts, os_only FROM public.nodes n WHERE ",
+    takes_runs!("n"),
+    ")"
+);
+
+/// Whether the roster lets this node take work, a run or a check of the Forge.
+pub(crate) async fn takes_runs(
+    tx: &Transaction<'_>,
+    machine: MachineId,
+) -> Result<bool, StoreError> {
+    let sql = format!("SELECT EXISTS (SELECT FROM {REGISTRY_FACTS} able WHERE node_id = $1)");
+    Ok(tx.query_one(&sql, &[&machine.0]).await?.get(0))
+}
 
 /// Registry projection for naming any node, including removed ones.
 pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
@@ -1202,7 +1300,9 @@ pub(crate) fn active_node_exists_sql(node_id_expr: &str, predicate: &str) -> Str
             WHERE pinned.node_id = {node_id_expr}
               AND pinned.removed_at IS NULL
               AND pinned.token_sha256 IS NOT NULL
+              AND {}
               AND {predicate}
-        )"
+        )",
+        takes_runs!("pinned")
     )
 }

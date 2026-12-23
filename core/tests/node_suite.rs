@@ -59,6 +59,8 @@ mod preview;
 mod progress;
 #[path = "node_suite/reclaim.rs"]
 mod reclaim_tests;
+#[path = "node_suite/roster.rs"]
+mod roster;
 #[path = "node_suite/routing.rs"]
 mod routing;
 #[path = "node_suite/run_checks.rs"]

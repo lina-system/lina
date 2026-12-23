@@ -620,6 +620,16 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "revision": "wrong-revision",
         "consume": false
     });
+    let roster = store
+        .shared(async |tx| nodes::roster::current(tx).await)
+        .await
+        .unwrap();
+    let roster_base = format!("r{}", roster.rev);
+    let mut machines = json!(roster.machines);
+    machines
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "phone", "roles": ["user_computer"]}));
     let rows = ops! {
         "permissions" "POST /oauth/flows" => start(), start().other_device();
         "permissions" "GET /oauth/flows/{flow_id}" => to(&path), to(&path).other_device();
@@ -636,6 +646,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /usage/world" => to("/usage/world"), to("/usage/world?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "platform" "GET /machines" => to("/machines");
+        "platform" "PUT /machines" => with("/machines", json!({"base": roster_base, "reason": "Synthetic", "machines": machines})), with("/machines", json!({"base": roster_base, "reason": " ", "machines": []}));
+        "platform" "GET /machines/history" => to("/machines/history?limit=5"), to("/machines/history?limit=0");
+        "platform" "GET /machines/history/{rev}" => to("/machines/history/r1"), to("/machines/history/r999");
+        "platform" "PUT /machines/reports/{name}" => with("/machines/reports/phone", json!({"ok": true, "line": "Ready"})), with("/machines/reports/nowhere", json!({"ok": true, "line": "Ready"}));
+        "platform" "POST /machines/undo" => with("/machines/undo", json!({"base": format!("r{}", roster.rev + 1), "reason": "Synthetic"})), with("/machines/undo", json!({"base": "r999", "reason": "Synthetic"}));
         "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
