@@ -389,7 +389,7 @@ impl OAuthRelay {
                     if redirect_mode == RedirectMode::Server {
                         "The provider refused this core's sign-in address. Sign in again to use another address."
                     } else {
-                        "The provider refused this sign-in address."
+                        "The provider refused this sign-in address. Check the OAuth server settings."
                     },
                 ));
             }
