@@ -40,6 +40,8 @@ function touchOf(event: EvenHubEvent): { type: OsEventTypeList; index: number } 
 }
 
 interface Kept { agents: AgentList | null; items: Items | null; history: AgentTalkHistory | null; settings: SettingsView | null; }
+/** The last answer pressed: `out` while its reply is awaited, `read` once the core was read after it. */
+interface Sent { readonly id: string; status: string | null; out: boolean; read: boolean; }
 export interface LensHost { setTimeout(handler: () => void, ms: number): unknown; readonly random: () => number; }
 
 export class Lens {
@@ -47,9 +49,9 @@ export class Lens {
   private kept: Kept = { agents: null, items: null, history: null, settings: null };
   /** The cards the item list leaves out, since it holds no ended item: each is read by its id, and again only when the stream names it. */
   private ended = new Map<string, { readonly item: Item | null; stale: boolean }>();
-  private me = W.me; private loads = 0; private answering = false;
-  /** An answer whose reply was lost, until the core is read again: it may be recorded, so nothing is written before that (lina#1683). */
-  private unsure: { readonly id: string; readonly status: string } | null = null;
+  private me = W.me; private loads = 0;
+  /** Whatever became of its reply, the answer may be recorded: nothing is written before the core is read again (lina#1683). */
+  private sent: Sent | null = null;
   private drawn: string | null = null;
   private drawing: Promise<unknown> = Promise.resolve(); private started = false; private cursor: string | null = null; private attempt = 0;
   constructor(private readonly bridge: LensBridge, private readonly source: Source, private readonly host: LensHost = { setTimeout: (h, ms) => setTimeout(h, ms), random: Math.random }) {}
@@ -78,10 +80,11 @@ export class Lens {
     const listed = new Set(items.items.map((item) => item.id));
     const cards = await Promise.all(cardIds(history).filter((card) => !listed.has(card)).map((card) => this.card(card, newest)));
     if (cards.includes(undefined) || !newest()) return;
-    const conversation = conversationOf(history, [...items.items, ...cards.filter((item) => item?.kind === "todo")]), unsure = this.unsure;
-    this.unsure = null;
+    const conversation = conversationOf(history, [...items.items, ...cards.filter((item) => item?.kind === "todo")]), sent = this.sent;
+    if (sent && !sent.out) sent.read = true;
+    if (sent && sent.id !== conversation.question?.id) sent.status = null;
     const asked = conversation.question?.id !== this.view.conversation?.question?.id;
-    this.set({ conversation, status: unsure && conversation.question?.id === unsure.id ? unsure.status : null, ...(asked ? { options: true } : {}) });
+    this.set({ conversation, status: sent?.status ?? null, ...(asked ? { options: true } : {}) });
   }
 
   /** One item by its id, null when the core has none, undefined when it could not be read. */
@@ -126,7 +129,7 @@ export class Lens {
     if (!touch || !conversation) return;
     const { question, lines } = conversation, last = lines.length - 1;
     if (question && this.view.options) {
-      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent && !this.answering) void this.answer(question.id, question.options[touch.index]);
+      if (touch.type === OsEventTypeList.CLICK_EVENT && event.listEvent) void this.answer(question.id, question.options[touch.index]);
       else if (touch.type === OsEventTypeList.DOUBLE_CLICK_EVENT) this.set({ options: false });
       return;
     }
@@ -138,15 +141,19 @@ export class Lens {
 
   private async answer(id: string, option: string | undefined): Promise<void> {
     if (option === undefined) return;
-    if (this.unsure) return this.load();
-    this.answering = true;
-    const result = await this.source.answer(id, { option }).finally(() => { this.answering = false; });
-    const status = result.ok ? null : (result.detail ?? W.writeFailed);
-    if (!result.ok && result.status !== 0 && result.status !== 409 && result.status < 500) {
-      if (this.view.conversation?.question?.id === id) this.set({ status });
-      return;
+    if (this.sent && !this.sent.read) {
+      // A reply may never come: the press stops waiting for it and reads what became of the answer.
+      this.sent.out = false;
+      return this.load();
     }
-    if (status !== null) this.unsure = { id, status };
-    await this.load();
+    const sent: Sent = (this.sent = { id, status: null, out: true, read: false });
+    const result = await this.source.answer(id, { option });
+    sent.out = false;
+    sent.status = result.ok ? null : (result.detail ?? W.writeFailed);
+    const refused = !result.ok && result.status !== 0 && result.status !== 409 && result.status < 500;
+    // A reply can come after a press gave it up and the core was read: what it says is newer than that read.
+    sent.read = refused;
+    if ((result.ok || refused) && this.sent === sent && this.view.conversation?.question?.id === id) this.set({ status: sent.status });
+    if (!refused) await this.load();
   }
 }

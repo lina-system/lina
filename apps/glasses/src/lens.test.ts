@@ -178,6 +178,23 @@ describe("a press on an option", () => {
     await settle();
     expect(log.slice(before)).toEqual(["read", "write q2"]);
   });
+
+  test("a reply that never arrives does not block a later press, which reads before it writes", async () => {
+    const { lens, log, streams, press } = asked();
+    lens.start();
+    await settle();
+    press();
+    // The change stream reads while the answer is still out: that read says nothing about it.
+    streams[0].message(batch("c1"));
+    await settle();
+    const before = log.length;
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read"]);
+    press();
+    await settle();
+    expect(log.slice(before)).toEqual(["read", "write q1"]);
+  });
 });
 
 describe("a card whose item the core no longer lists (lina#1683)", () => {
@@ -321,6 +338,39 @@ describe("an answer whose acknowledgement is lost (lina#1683)", () => {
     expect(drawn.at(-1)).toContain("소유자 기기에서만 답할 수 있어요.");
     expect(drawn.at(-1)).toContain("언제가 좋아요?");
     expect(core.answer).toBeNull();
+  });
+
+  test("an accepted answer takes away the last one's failure at once, and a press before the read after it writes nothing", async () => {
+    let lost = true;
+    const { core, sent, drawn, press } = lossy((held, option) => {
+      if (lost) return (lost = false), LOST;
+      held.answer = option;
+      held.held = new Promise(() => {});
+      return { ok: true };
+    });
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("보내지 못함\n\n언제가 좋아요?");
+    await press(1);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?");
+    await press(0);
+    expect(sent).toEqual(["화요일", "목요일"]);
+    expect(core.answer).toBe("목요일");
+  });
+
+  test("a refusal outlives a read that was already running", async () => {
+    let refuse: (result: unknown) => void = () => {}, release: () => void = () => {};
+    const { core, drawn, press, streams } = lossy(() => new Promise((resolve) => (refuse = resolve)));
+    await settle();
+    await press(0);
+    core.held = new Promise((resolve) => (release = resolve));
+    streams[0].message(batch("c1"));
+    await settle();
+    refuse({ ok: false, status: 403, detail: "소유자 기기에서만 답할 수 있어요." });
+    await settle();
+    release();
+    await settle();
+    expect(drawn.at(-1)).toBe("소유자 기기에서만 답할 수 있어요.\n\n언제가 좋아요?");
   });
 
   test("an old item list that arrives late is not the read that follows the lost reply", async () => {
