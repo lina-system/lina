@@ -81,15 +81,15 @@ impl History {
     }
 }
 
-/// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`]. The `uncertain` accounts
-/// lose their whole history: whose samples come next is not known, and a step from the old ones would look like use.
+/// Stores the readings that are not stored yet and removes the samples older than [`KEPT_FOR`]. The `twins`, ids that
+/// two cards share, lose their whole history: a step from the samples of one to those of the other would look like use.
 pub async fn record(
     tx: &Transaction<'_>,
     now: f64,
-    uncertain: &[&str],
+    twins: &[&str],
     readings: &[Reading<'_>],
 ) -> Result<(), StoreError> {
-    tx.execute(FORGET, &[&uncertain]).await?;
+    tx.execute(FORGET, &[&twins]).await?;
     let accounts: Vec<&str> = readings.iter().map(|r| r.account).collect();
     let windows: Vec<&str> = readings.iter().map(|r| r.window).collect();
     let times: Vec<f64> = readings.iter().map(|r| r.at).collect();

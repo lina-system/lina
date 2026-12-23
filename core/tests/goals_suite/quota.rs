@@ -403,6 +403,8 @@ async fn each_account_has_one_history_of_its_own() {
         [1, 2, 2, 2, 2],
         "the second key was read once, the others twice, and the twins have no history"
     );
+    // The second twin may appear after the core's last read, while the samples of the first are still stored.
+    seed(&o, &twin, "weekly", &old).await;
     let view = quota(&core).await;
     let service = |name: &str| {
         let rows = view["quota"].as_array().unwrap();
@@ -417,7 +419,16 @@ async fn each_account_has_one_history_of_its_own() {
     };
     assert_eq!(rates("OpenAI"), [json!(0.0), json!(0.0)]);
     assert_eq!(rates("relay"), [json!(0.0), Value::Null]);
-    assert_eq!(rates("office/relay"), [Value::Null, Value::Null]);
+    assert_eq!(samples(&o, &twin).await, 2);
+    assert_eq!(
+        rates("office/relay"),
+        [Value::Null, Value::Null],
+        "no rate from the stored samples"
+    );
+    let twin_week = &service("office/relay")["accounts"][0]["windows"][0];
+    for field in ["ratePerHour7d", "spanHours5h", "runsOut5h", "runsOut7d"] {
+        assert_eq!(twin_week[field], Value::Null, "{field}");
+    }
     assert_eq!(
         service("office/relay")["spanHours5h"],
         Value::Null,
@@ -426,66 +437,45 @@ async fn each_account_has_one_history_of_its_own() {
 }
 
 #[tokio::test]
-async fn a_card_that_may_be_either_of_two_accounts_has_no_history() {
-    let db = db_init("quota_either", &[]);
+async fn a_login_keeps_its_history_while_its_card_has_no_pin() {
+    let db = db_init("quota_pinless", &[]);
     let o = owner(&db).await;
     let now = DateTime::<Utc>::from(SystemTime::now());
     let time = |hours: i64| (now + TimeDelta::hours(hours)).to_rfc3339();
-    // The gateway serves one card for the login `c`, with a pin only while it knows whose it is. Neither account is in use:
-    // one stays at 20 percent, the other at 80.
-    let answer = |pin: Option<&str>, read: i64, used: i64, reset: i64| {
+    // The gateway gives the card no pin while it cannot use the sign-in. A key's card beside it always has one.
+    let answer = |pinned: bool, read: i64| {
         let mut card = json!({"provider": "kiro", "name": "Product", "kind": "subscription", "user": "c",
-            "readAt": time(read), "windows": [{"name": "7 days", "used": used, "resetsAt": time(reset)}]});
-        if let Some(pin) = pin {
-            card["pin"] = json!(pin);
+            "readAt": time(read), "windows": [{"name": "7 days", "used": 20, "resetsAt": time(100)}]});
+        if pinned {
+            card["pin"] = json!("kiro/1");
         }
         json!({"data": [card, {"provider": "relay", "name": "Product", "kind": "plan", "pin": "relay/1",
             "readAt": time(read), "windows": [{"name": "7 days", "used": 30}]}]})
     };
-    let (either, other) = (
+    let (login, key) = (
         account_id("kiro", "login:c"),
         account_id("relay", "pin:relay/1"),
     );
-    let window = |view: &Value| {
-        let rows = view["quota"].as_array().unwrap();
-        let service = rows.iter().find(|s| s["service"] == "kiro").unwrap();
-        service["accounts"][0]["windows"][0].clone()
-    };
-    let paces = |window: &Value| {
-        [
-            "ratePerHour5h",
-            "ratePerHour7d",
-            "spanHours5h",
-            "runsOut5h",
-            "runsOut7d",
-        ]
-        .map(|field| window[field].clone())
-    };
-    let unknown = [const { Value::Null }; 5];
 
     let magpie = Magpie::start(vec![]);
     // Each answer is an hour newer than the last. The newest sample is that old too, so a core that starts reads at once.
-    for (round, pin, read, used, reset, stored, why) in [
-        (1, Some("kiro/1"), -4, 20, 100, 1, "one account"),
-        (2, None, -3, 20, 100, 0, "it may be either account's"),
-        (3, None, -2, 80, 50, 0, "it may still be either's"),
-        (4, Some("kiro/2"), -1, 80, 50, 1, "the other account alone"),
+    for (round, pinned, read, rate) in [
+        (1, true, -3, Value::Null),
+        (2, false, -2, json!(0.0)),
+        (3, true, -1, json!(0.0)),
     ] {
-        magpie.quotas(answer(pin, read, used, reset));
+        magpie.quotas(answer(pinned, read));
         let core = Core::start(&db, &magpie);
-        sampled(&o, &other, round).await;
-        assert_eq!(samples(&o, &either).await, stored, "{why}");
-        let week = window(&quota(&core).await);
-        assert_eq!(week["percent"], used as f64);
-        assert_eq!(paces(&week), unknown, "{why}");
+        sampled(&o, &key, round).await;
+        assert_eq!(
+            samples(&o, &login).await,
+            round,
+            "every reading of the login is kept"
+        );
+        let view = quota(&core).await;
+        let services = view["quota"].as_array().unwrap();
+        let service = services.iter().find(|s| s["service"] == "kiro").unwrap();
+        let week = &service["accounts"][0]["windows"][0];
+        assert_eq!(week["ratePerHour5h"], rate, "round {round}");
     }
-
-    // The gateway is unsure again, and the core has not read it since: the samples are still there.
-    let kept = [(2.0, 20.0, Some(100.0)), (1.0 / 60.0, 80.0, Some(50.0))];
-    seed(&o, &either, "weekly", &kept).await;
-    magpie.quotas(answer(None, 0, 80, 50));
-    let core = Core::start(&db, &magpie);
-    let week = window(&quota(&core).await);
-    assert_eq!(samples(&o, &either).await, 3);
-    assert_eq!(paces(&week), unknown, "no rate from the old samples");
 }

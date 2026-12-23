@@ -1366,7 +1366,7 @@ export interface components {
         PushMessage: components["schemas"]["ShowMessage"] | components["schemas"]["CloseMessage"];
         QuotaAccount: {
             active: boolean;
-            /** @description A hash that names the account. When the gateway does not know whose card it serves, or two cards in one answer have the same id, the core keeps no samples and the rates are null. Two accounts the gateway shows as one, with no sign of it, share one id and one history. */
+            /** @description A hash that names the account. When two cards in one answer have the same id, the core cannot tell them apart: it keeps no samples of them and their rates are null. Two accounts the gateway shows as one card share one id and one history. */
             id: string;
             mainWindow: string | null;
             number: number;
