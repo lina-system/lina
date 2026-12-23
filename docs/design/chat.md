@@ -199,8 +199,9 @@ opens its facts, its controls and its run history.
 - A section with no data is not drawn: no heading, no placeholder, no error. A read that fails, is refused on this device or
   is still going counts as no data. One that failed is made again with the next change that arrives. The goals and the
   records keep their own empty and failed lines.
-- No number, gauge, step or name of a mood is shown, and a hidden mood is never hinted at. A time or a count that belongs to
-  the work, such as a schedule, may be shown.
+- No screen, button or line here opens the agent's feelings, in words or as a number, gauge, step or name of a mood, and a
+  hidden mood is never hinted at. Feelings show in what the agent does. `요즘 우리` is about the relationship and the work done
+  together, not a view of the feelings. A time or a count that belongs to the work, such as a schedule, may be shown.
 - A schedule is said in plain words (`평일 09:00`). One that has no plain words shows only its next run in the list; its own
   page keeps the schedule as written. A monitor says its measure, threshold and unit with `이상`, `이하`, `초과` or `미만`, and a
   follow-up its date and time.
@@ -226,9 +227,9 @@ opens its facts, its controls and its run history.
 | Who created a routine or watch | None. `volunteered` says that the agent offered a check, not who created it. | Missing: the creator, such as `created_by` on `Automation` |
 
 - The app leaves out what is missing. It never fills a missing field with a guess or a fixed sentence.
-- No payload the panel reads carries an agent-state number, step or mood name, under any field name. The core turns inner
-  state into words before it answers, or leaves it out. A number in these payloads is about the work: a time, a count, a cost, an order or a
-  value a monitor reads.
+- No payload the panel reads carries an agent-state number, step or mood name, under any field name, and none
+  puts a feeling into words: the core leaves inner state out. A number in these payloads is about the work: a time, a count,
+  a cost, an order or a value a monitor reads.
 - A free sentence cannot be checked by its type. A new one is shown only when the core code that writes it keeps this rule.
 
 ## Goal thread
