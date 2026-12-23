@@ -748,9 +748,9 @@ read -r _close || exit 0
     }
 }
 
-#[cfg(target_os = "linux")]
 /// The code kernel (lina#2002) is held by the run's container, so a run without one gets no kernel. An engine script
 /// keeps the `open` frame it was sent.
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn only_a_run_in_a_container_slot_opens_with_a_code_kernel_of_half_the_slots_memory() {
     let h = Harness::with_args("slot_kernel", &["--lease", LEASE]).await;
@@ -807,6 +807,7 @@ read -r _close || exit 0
     }
 }
 
+#[cfg(target_os = "linux")]
 #[tokio::test]
 async fn container_slot_passes_amd_rocm_devices_and_env_while_preserving_nvidia() {
     use lina_core::goals::Needs;

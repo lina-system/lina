@@ -46,10 +46,10 @@ fn verdict(server: Option<&str>) -> Verdict {
     }
 }
 
-/// The limits of a run's code kernels, for a slot of this much memory. A kernel gets half of it, so a cell that asks for
-/// too much fails on its own before the slot's limit ends the whole run. Processor time bounds a program that keeps
-/// running unseen; a cell's own time limit ends the usual long one (docs/core/engine.md#code-kernel). Bun does not start
-/// under a limit much below 512 MiB.
+/// The limits of a run's code kernels, for a slot of this much memory. A kernel gets half of it, so one kernel that
+/// asks for too much fails on its own before the slot's limit ends the whole run; two full ones can still reach that
+/// limit. Processor time bounds a program that keeps running unseen; a cell's own time limit ends the usual long one
+/// (docs/core/engine.md#code-kernel). Bun does not start under a limit much below 512 MiB.
 fn code_kernel(slot_mib: u64) -> CodeKernel {
     CodeKernel {
         memory_mib: (slot_mib / 2).max(512),
