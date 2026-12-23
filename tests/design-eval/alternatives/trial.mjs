@@ -15,10 +15,12 @@ export function keep(dir, values, into) {
     for (const [name, value] of Object.entries(values)) tuned.set(name, value);
     for (const [name, value] of Object.entries(tuned.values)) controls[name].value = value;
   }
+  // Made absolute once, before the folder is made: the system and resolve() read a link followed by `..` differently.
+  into = resolve(into);
   mkdirSync(into);
   try {
     // Both absolute: otherwise cpSync does not notice a folder inside the artifact and copies it into itself without end.
-    cpSync(realpathSync(dir), resolve(into), { recursive: true });
+    cpSync(realpathSync(dir), into, { recursive: true });
     // A copied link would write through to the original, and the `dereference` of cpSync leaves nested links alone.
     for (const entry of readdirSync(into, { recursive: true, withFileTypes: true })) {
       if (!entry.isSymbolicLink()) continue;
@@ -65,7 +67,7 @@ function answersTheHand(dir, action, evidence, { watch, turn, instead, becomes }
   const after = (path) => path.slice(turnStep + 1, turnStep + 1 + instead.length);
   if (same(after(paths.asPlayed), after(paths.instead))) return unmet('same-either-way');
   const [was, is] = [paths.instead[turnStep], paths.instead[turnStep + instead.length]];
-  return was !== is && (becomes === 'higher') === (is > was) ? { verdict: 'met', paths } : unmet('does-not-follow');
+  return !same(was, is) && (becomes === 'higher') === (is > was) ? { verdict: 'met', paths } : unmet('does-not-follow');
 }
 
 /** One trial of one version against the record's conditions and the interaction check. */

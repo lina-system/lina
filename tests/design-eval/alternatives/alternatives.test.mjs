@@ -113,6 +113,15 @@ test('two different pictures can end a request for inspiration, and each has to 
   cpSync(artifact('follow'), join(copied.dir, 'artifacts/copy'), { recursive: true });
   writeFileSync(join(copied.dir, 'artifacts/copy/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
   assert.equal((await checkStudy(copied.file)).alternatives[1].sameAs, shipped.alternatives[0].id);
+
+  // Two pictures beside artifacts that stand still are two pictures.
+  const mockups = studyWith(comparing([picture('left'), picture('right')]));
+  for (const id of ['left', 'right']) {
+    mkdirSync(join(mockups.dir, 'artifacts', id));
+    writeFileSync(join(mockups.dir, 'artifacts', id, 'artifact.mjs'), 'export const create = () => ({ send() {}, observe: () => ({ open: 0 }) });');
+    writeFileSync(join(mockups.dir, 'artifacts', id, 'drawer.svg'), `<svg xmlns="http://www.w3.org/2000/svg" id="${id}"/>`);
+  }
+  assert.deepEqual((await checkStudy(mockups.file)).missing, []);
   await assert.rejects(check(comparing([{ ...picture('still'), picture: undefined }])), /"still" has no artifact.mjs, and names no picture/);
 });
 
@@ -188,7 +197,8 @@ export function create({ labels }) {
 
 test('a recording that stands still or jumps back on another input does not answer the hand', () => {
   const { asPlayed } = attempt('follow').answers.paths;
-  for (const otherwise of ['', 'else state.open = 0;']) {
+  // The last one drifts by a rounding error, which is no movement.
+  for (const otherwise of ['', 'else state.open = 0;', 'else state.open += 1e-10;']) {
     const dir = mkdtempSync(join(temp, 'click-through-'));
     writeFileSync(join(dir, 'artifact.mjs'), `const HAND = ${JSON.stringify(shipped.action.events.map(({ dy }) => dy ?? 0))};
 const OPEN = ${JSON.stringify(asPlayed.slice(1))};
@@ -372,6 +382,16 @@ test('a refused or failed keep leaves no folder behind', () => {
   assert.equal(inside.status, 2, inside.stderr);
   assert.equal(existsSync(join(dir, 'inside')), false);
   keep(dir, { notch: 80 }, kept);
+
+  // A link followed by `..`: the new folder has to be the one that is written to.
+  const root = join(dir, '..');
+  mkdirSync(join(root, 'shelf/deep'), { recursive: true });
+  symlinkSync('shelf/deep', join(root, 'link'));
+  mkdirSync(join(root, 'mine'));
+  writeFileSync(join(root, 'mine/artifact.mjs'), '// my own work');
+  assert.throws(() => keep(dir, {}, `${root}/link/../mine`), /EEXIST/);
+  assert.deepEqual(readdirSync(join(root, 'mine')), ['artifact.mjs']);
+  assert.equal(readFileSync(join(root, 'mine/artifact.mjs'), 'utf8'), '// my own work');
 });
 
 test('trials leave the original byte-identical, even when the artifact saves its own setting', () => {

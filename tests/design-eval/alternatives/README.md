@@ -15,7 +15,7 @@ python3 -m http.server --bind 127.0.0.1                        # then open http:
 depends on `ask`:
 
 - `inspiration` ends with labelled studies. A picture or a recording is allowed and labelled as not answering the hand.
-  Two pictures are the same if their files are. One that also moves is compared by its movement too.
+  Two pictures are the same if their files are. One that also answers the hand is compared by its movement too.
 - `result` ends with a usable artifact. It needs the person's choice and a finished artifact. Both have to pass every
   condition and the interaction check, and the finished one has to move like the chosen one.
 
