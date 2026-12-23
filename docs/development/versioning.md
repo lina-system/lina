@@ -39,6 +39,8 @@ N is the last alpha released (`alpha.0` before the first), `<next>` the next rel
   milestone `0.1.0` as its epics; the first alpha comes after that.
 - M0 and M1 shipped as `0.0.1-alpha.1`, followed by the fix `0.0.1-alpha.1.1`. Those two tags stay as the record of
   the first alpha; every new version sorts above them.
+- `Upkeep (rolling)` holds maintenance that never finishes as a whole. It is neither a version's milestone nor a
+  topic. [Delivery](delivery.md#issues-without-a-target-version) says how to review it and the `(later)` topics.
 
 Semantic Versioning orders them:
 
