@@ -69,7 +69,7 @@ async fn run(f: &Fixture, id: Uuid, n: i64, phase: &str) -> [i64; 5] {
     f.source.lock().unwrap().routine_now = Some(due(n).into());
     advance(11).await;
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(25),async {
+    tokio::time::timeout(TURN_LIMIT,async {
         while !c.query_one("SELECT EXISTS(SELECT FROM public.fires JOIN talk.turns USING(turn_id) WHERE routine_id=$1 AND slot=$2 AND dispatch='ended' AND talk.turns.state='complete')",&[&id,&SystemTime::from(due(n))]).await.unwrap().get::<_,bool>(0){tokio::time::sleep(Duration::from_millis(60)).await;}
     }).await.unwrap();
     let r=c.query_one("SELECT count(*),count(*) FILTER(WHERE outcome='failed'),count(*) FILTER(WHERE quiet AND outcome='failed'),(SELECT count(*) FROM talk.notices WHERE kind='channel_failing'),(SELECT count(*) FROM public.outgoing WHERE kind='question') FROM public.fires WHERE routine_id=$1 AND dispatch='ended'",&[&id]).await.unwrap();

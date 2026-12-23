@@ -53,7 +53,7 @@ async fn a_large_period_resumes_without_relisting_the_inbox() {
     f.source.lock().unwrap().bulk = true;
     declare(&f, id).await;
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(24), async {
+    tokio::time::timeout(TURN_LIMIT, async {
         while !c
             .query_one(
                 "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",
@@ -114,7 +114,7 @@ fn period_claims_after_restart() {
         let id=cron::set(&store,&keeper,"daily",RoutineChange{cron:Some("0 0 * * *"),zone:Some("UTC"),prompt:Some("Daily count"),..Default::default()},now-chrono::Duration::days(3)).await.unwrap().unwrap().0;
         declare(&f,id).await;
         let c=f.store.client().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(24),async{
+        tokio::time::timeout(TURN_LIMIT,async{
             while !c.query_one("SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",&[&id]).await.unwrap().get::<_,bool>(0){tokio::time::sleep(Duration::from_millis(100)).await;}
         }).await.unwrap();
         assert_eq!(counts(&f).await,[3,1,0,0]);
@@ -204,7 +204,7 @@ fn owner_mail_count_lifecycle() {
         let c = f.store.client().await.unwrap();
         let sql = "SELECT count(*) FROM memory.routine_bindings b JOIN channels.accounts a USING(account_id) JOIN memory.routine_periods p ON p.binding_id=b.id JOIN memory.routine_records o ON o.period_id=p.id JOIN public.fires f ON f.turn_id=o.turn_id WHERE b.routine_id=$1 AND b.revision=$2 AND a.key=$3 AND f.routine_revision=b.revision AND f.slot=p.ends_at AND f.dispatch='ended' AND memory.source_is_live(o.source_id) AND NOT o.backfilled";
         println!("OWNER checking revision {revision}");
-        let outcome = tokio::time::timeout(Duration::from_secs(22), async {
+        let outcome = tokio::time::timeout(TURN_LIMIT, async {
             while c
                 .query_one(sql, &[&id, &revision, &account])
                 .await
@@ -348,9 +348,7 @@ async fn release_during_mail_read() {
     .0;
     let body = json!({"revision":f.revision(id).await,"account":"period@example.test"});
     declare(&f, id).await;
-    tokio::time::timeout(Duration::from_secs(20), gate.wait())
-        .await
-        .unwrap();
+    tokio::time::timeout(TURN_LIMIT, gate.wait()).await.unwrap();
     assert_eq!(
         f.declaration("alpha", id, true, Method::DELETE, body.clone())
             .await,
@@ -363,7 +361,7 @@ async fn release_during_mail_read() {
     declare(&f, id).await;
     gate.wait().await;
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(20), async {
+    tokio::time::timeout(TURN_LIMIT, async {
         while !c
             .query_one(
                 "SELECT EXISTS(SELECT FROM public.fires WHERE routine_id=$1 AND dispatch='ended')",

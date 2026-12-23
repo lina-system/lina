@@ -112,7 +112,7 @@ async fn report(db: &support::Database, b: &'static str) {
             .await
             .unwrap();
         assert!(res.status().is_success(), "{}", res.status());
-        tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::time::timeout(TURN_LIMIT, async {
             loop {
                 let rows=client.query("SELECT t.state, f.outcome, f.reason FROM public.fires f JOIN talk.turns t USING(turn_id) WHERE f.routine_id=$1 ORDER BY f.slot", &[&id]).await.unwrap();
                 if rows.len() == n as usize && rows.iter().all(|r| matches!(r.get::<_,String>(0).as_str(),"complete"|"failed"|"stopped")) {

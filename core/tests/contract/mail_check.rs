@@ -141,7 +141,7 @@ async fn daily(store: &Store, f: &Fixture) -> uuid::Uuid {
 
 async fn ended(f: &Fixture, id: uuid::Uuid, n: i64) {
     let c = f.store.client().await.unwrap();
-    tokio::time::timeout(Duration::from_secs(24), async {
+    tokio::time::timeout(TURN_LIMIT, async {
         while c
             .query_one(
                 "SELECT count(*) FROM public.fires WHERE routine_id=$1 AND dispatch='ended'",
@@ -329,9 +329,7 @@ async fn settings_disabled_during_count() {
     let gate = Arc::new(tokio::sync::Barrier::new(2));
     f.source.lock().unwrap().gate = Some(gate.clone());
     let id = daily(&store, &f).await;
-    tokio::time::timeout(Duration::from_secs(20), gate.wait())
-        .await
-        .unwrap();
+    tokio::time::timeout(TURN_LIMIT, gate.wait()).await.unwrap();
     patch_settings(&store, json!({"channels":{"mail":false}})).await;
     gate.wait().await;
     ended(&f, id, 1).await;

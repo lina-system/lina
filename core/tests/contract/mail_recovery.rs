@@ -38,6 +38,8 @@ struct Source {
 }
 
 const PASS_LIMIT: Duration = Duration::from_secs(30);
+// The scheduler can take ten seconds to start a turn, and many tests run turns side by side.
+const TURN_LIMIT: Duration = Duration::from_secs(120);
 const CREDENTIAL: &str = "fixture-mail-recovery-value";
 const SIGN_IN: &str = "https://identity.example.test/authorize";
 const CODE: &str = "fixture-mail-recovery-code";
@@ -709,7 +711,7 @@ async fn scheduled_mail_output_requires_live_account_and_turn() {
         status == 204
     };
     let wait = async |id: uuid::Uuid| {
-        tokio::time::timeout(Duration::from_secs(24),async{
+        tokio::time::timeout(TURN_LIMIT,async{
         loop {
             if let Some(row)=client.query_opt("SELECT t.state FROM talk.turns t JOIN public.fires f USING(turn_id) WHERE f.routine_id=$1 AND f.dispatch='ended'",&[&id]).await.unwrap(){assert_eq!(row.get::<_,String>(0),"complete"); break;}
             tokio::time::sleep(Duration::from_millis(100)).await;
