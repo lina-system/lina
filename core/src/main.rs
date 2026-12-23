@@ -132,8 +132,13 @@ enum Error {
     NoAgent(String),
     #[error("no goal has the id {0}")]
     NoGoal(Uuid),
-    #[error("no outside check was sent for the run {0}, or its last request is still to be sent")]
+    #[error("no outside check was asked for the run {0}")]
     NoOutsideCheck(Uuid),
+    #[error(
+        "attempt {} of the outside check for the run {} is still to be sent, so no other is recorded ({}). A core that serves with --forge-ci for {} sends it by itself, about five minutes at most after nothing holds it back. Until its result is in, no earlier attempt passes a check that still waits. A merge candidate on a newer tip of {} does not wait for it",
+        .0.attempt, .0.run.0, .0.detail.as_deref().unwrap_or("no core has tried to send it yet"), .0.repo, .0.base
+    )]
+    UnsentOutsideCheck(Box<lina_core::forge::ci::Requested>),
     #[error("no failed turn has the id {0}")]
     NoFailedTurn(String),
     #[error("a node named {0} has already joined")]
@@ -2061,10 +2066,17 @@ async fn run(args: &[&str]) -> Result<(), Error> {
             let id = Uuid::parse_str(id).map_err(|_| Error::Usage)?;
             let store = Store::connect(&required("LINA_STORE_DSN")?, 1).await?;
             let run = lina_core::goals::RunId(id);
-            let asked = store
-                .shared(async |tx| lina_core::forge::ci::rerun(tx, run).await)
+            let unsent = store
+                .shared(async |tx| {
+                    let asked = lina_core::forge::ci::rerun(tx, run).await?;
+                    let last = lina_core::forge::ci::newest(tx, run).await?;
+                    Ok(if asked { Ok(()) } else { Err(last) })
+                })
                 .await?;
-            asked.then_some(()).ok_or(Error::NoOutsideCheck(id))
+            unsent.map_err(|last| match last {
+                Some(last) => Error::UnsentOutsideCheck(Box::new(last)),
+                None => Error::NoOutsideCheck(id),
+            })
         }
         ["turn", "failure", id] => turn_failure(&owner_client().await?, id).await,
         ["review", "validate", args @ ..] => review_validate(args).await,

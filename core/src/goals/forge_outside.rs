@@ -229,19 +229,21 @@ const RECORD: &str = "INSERT INTO goals.forge_ci_requests
         'lina-checks-' || $8 || CASE WHEN n = 0 THEN '' ELSE '-' || n + 1 END
      FROM (SELECT count(*) AS n FROM goals.forge_ci_requests WHERE api = $3 AND tree = $8) taken";
 
-/// Asks again for the newest candidate of `run` that was sent, as a new attempt with a run of its own. False when
-/// nothing was sent for the run, or its newest request has yet to be sent.
-pub async fn rerun(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+/// The newest request for any candidate of `run`.
+pub async fn newest(tx: &Transaction<'_>, run: RunId) -> Result<Option<Requested>, StoreError> {
     let q = format!(
         "SELECT {COLUMNS} FROM goals.forge_ci_requests q WHERE q.run_id = $1
          ORDER BY q.requested_at DESC, q.attempt DESC LIMIT 1"
     );
     let last = tx.query_opt(&q, &[&run.0]).await?;
-    let Some(last) = last
-        .as_ref()
-        .map(Requested::read)
-        .filter(|last| last.state != State::Recorded)
-    else {
+    Ok(last.as_ref().map(Requested::read))
+}
+
+/// Asks again for the newest candidate of `run` that was sent, as a new attempt with a run of its own. False when
+/// nothing was sent for the run, or its [`newest`] request has yet to be sent.
+pub async fn rerun(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
+    let last = newest(tx, run).await?;
+    let Some(last) = last.filter(|last| last.state != State::Recorded) else {
         return Ok(false);
     };
     tx.execute(

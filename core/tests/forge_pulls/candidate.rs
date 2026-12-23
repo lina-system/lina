@@ -381,6 +381,20 @@ async fn an_earlier_pass_does_not_count_once_somebody_asked_again() {
     r.c.drive().await;
     assert_eq!(r.attempts().await[1].0, "recorded");
     assert_eq!(r.c.main_tip(), r.tip);
+    // Asking once more says what the attempt that was never sent waits for and what sends it.
+    let held = "the provider answered 422";
+    let q = "UPDATE goals.forge_ci_requests SET detail = $1 WHERE state = 'recorded'";
+    r.c.shared(async |tx| Ok(tx.execute(q, &[&held]).await?))
+        .await;
+    let again = Command::new(env!("CARGO_BIN_EXE_lina-core"))
+        .args(["forge", "recheck", &r.run.0.to_string()])
+        .env("LINA_STORE_DSN", r.c.database.app_dsn())
+        .output()
+        .unwrap();
+    assert!(!again.status.success());
+    let said = String::from_utf8(again.stderr).unwrap();
+    assert!(said.contains(held) && said.contains("--forge-ci"), "{said}");
+    assert_eq!(r.attempts().await.len(), 2);
     // The provider does not name the new run yet.
     *r.provider.reply.lock().unwrap() = Reply::Bare;
     r.pass().await;

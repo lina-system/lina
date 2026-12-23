@@ -16,7 +16,9 @@ use super::{
     CommitError, ForgeError, GIT_LIMIT, Git, ScratchDir, cause, git, git_in, line, trim_lossy,
 };
 use crate::goals::forge_outside as kept;
-pub use crate::goals::forge_outside::{EVENT, Requested, State, attempts, requested, rerun};
+pub use crate::goals::forge_outside::{
+    EVENT, Requested, State, attempts, newest, requested, rerun,
+};
 use crate::store::{Store, StoreError};
 
 const API_VERSION: &str = "2026-03-10";
