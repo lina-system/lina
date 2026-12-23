@@ -61,6 +61,29 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")]).toEqual([null, null]);
   });
 
+  test("a version answer that arrives after a newer one is left out, whichever read asked for it", async () => {
+    for (const older of ["reopen", "settings"] as const) {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source), store = new Store(source);
+      await store.refresh();
+      const answers: (() => void)[] = [];
+      source.read = (async (name, id) => {
+        const answer = await read(name, id);
+        if (name === "status") await new Promise<void>((resolve) => answers.push(resolve));
+        return answer;
+      }) as SyntheticSource["read"];
+      const first = older === "reopen" ? store.readCore(false) : store.invalidate([["status"]]);
+      await waitFor(() => expect(answers).toHaveLength(1));
+      source.core = APP_VERSION;
+      const second = store.readCore(false);
+      await waitFor(() => expect(answers).toHaveLength(2));
+      answers[1]();
+      await second;
+      answers[0]();
+      await first;
+      expect([older, store.get("status")?.core_version]).toEqual([older, APP_VERSION]);
+    }
+  });
+
   test("the kept copy holds no core version, also when a screen shows it", async () => {
     let saved: StoredSnapshot | null = null;
     const store = new Store(new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), { stored: { load: () => null, save: (snapshot) => { saved = snapshot; }, clear: () => {} } });

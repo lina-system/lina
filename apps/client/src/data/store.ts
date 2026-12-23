@@ -6,7 +6,8 @@ import { nowSeconds, type Source, type WriteResult } from "./source";
 import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
 
 type Status = "pending" | "ok" | "missing" | "failed";
-interface Entry { data?: unknown; receivedAt?: number; status: Status; }
+/** `asked` is the place in the order of reads of the one that gave this answer. */
+interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: number; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
@@ -51,6 +52,7 @@ export class Store {
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
+  private asked = 0;
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
@@ -97,15 +99,17 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), asked = ++this.asked, result = await this.source.read(name, id), before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
+    // `readCore` runs beside the queue, so an answer to an older read can arrive last.
+    if ((before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
-      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" }); return true;
+      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok", asked }); return true;
       case "unchanged":
         if (before?.status === "ok") return false;
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
@@ -168,8 +172,9 @@ export class Store {
   async readCore(refreshing: boolean): Promise<void> {
     if (refreshing && hasRoute(this.wanted, ["status"])) return;
     await this.painted;
-    const result = await this.source.read("status"), before = this.entries.get("status");
-    if (result.kind === "data") this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok" });
+    const asked = ++this.asked, result = await this.source.read("status"), before = this.entries.get("status");
+    if ((before?.asked ?? 0) > asked) return;
+    if (result.kind === "data") this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok", asked });
     else if (result.kind === "unchanged" && before?.status === "failed" && before.data !== undefined) this.entries.set("status", { ...before, status: "ok" });
     else return;
     this.changed();
