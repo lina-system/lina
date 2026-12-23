@@ -235,8 +235,9 @@ export class Store {
   want(routes: Want): void {
     const previous = this.wanted;
     this.wanted = distinct(allowed(routes));
+    // An item opened again is read again: the read is what drops its waiting notifications in the core (lina#177).
     const entering = this.wanted.filter((route) =>
-      (agentList(route) || (route[0] === "agentUsage" && this.entries.has("agentUsage"))) && !hasRoute(previous, route));
+      (agentList(route) || ((route[0] === "agentUsage" || route[0] === "item") && this.entries.has(this.key(...route)))) && !hasRoute(previous, route));
     this.loadMissing(this.wanted.filter((route) => !agentList(route)), false);
     if (entering.length) void this.queue(async () => { await this.fetchRoutes(entering); });
   }
