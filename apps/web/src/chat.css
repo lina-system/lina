@@ -60,6 +60,7 @@
 .stack .agent-talk :is(.item-card-title, .prepared-file, .doing-title, .talk-target-name, .talk-waiting strong) { font-weight: var(--w-regular); }
 /* The whole row opens the item. Reserve the bottom of its touch target for the status line. */
 .stack .agent-talk .item-card.is-row button.item-card-title:has(+ .item-card-status) { padding-bottom: calc(var(--lh-meta) + var(--chat-inside)); margin-bottom: calc(-1 * var(--lh-meta)); }
+.stack .agent-talk button.item-card-title:has(+ .item-card-reason) { padding-bottom: calc(var(--lh-sub) + var(--chat-inside)); margin-bottom: calc(-1 * (var(--lh-sub) + var(--chat-inside))); }
 .stack .agent-talk .item-card.is-row > .item-card-prepared:has(.prepared-file) { padding-bottom: 0; }
 .stack .agent-talk .prepared-file { display: block; width: fit-content; max-width: 100%; }
 /* Muted by color, not opacity, so the word keeps text contrast at rest; the pointer or focus brings it to full ink. */
