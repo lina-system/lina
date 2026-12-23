@@ -131,6 +131,30 @@ impl Goal {
         assert_eq!(self.owner.execute(sql, &[&uid]).await.unwrap(), 1);
     }
 
+    /// The running app turn in which the person says `words`.
+    async fn order(&self, words: &str) -> Uuid {
+        let app = Uuid::new_v4();
+        let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+            VALUES ($1, 'alpha', 'app', 'sys')";
+        self.owner.execute(sql, &[&app]).await.unwrap();
+        let turn = insert_turn(&self.owner, app, "running").await;
+        insert_msg(
+            &self.owner,
+            "order",
+            app,
+            Some(turn),
+            "user",
+            "owner",
+            words,
+            json!({}),
+            None,
+            None,
+            NOW,
+        )
+        .await;
+        turn
+    }
+
     /// Wakes the goal through the driver: the turn, its digest as the engine was given it, and the sizes in the ledger.
     async fn wake(&self) -> (Uuid, String, Value) {
         let magpie = Magpie::answering(|_| Reply::Stream(vec!["Noted.".into()], None));
@@ -378,27 +402,9 @@ async fn a_wake_starting_during_a_forget_goes_out_without_what_it_withdraws() {
         .queue_wake(&[(gone, "Named a private address."), (kept, "Asked.")])
         .await;
     let turn = queued.id;
-    let app = Uuid::new_v4();
-    let sql = "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
-        VALUES ($1, 'alpha', 'app', 'sys')";
-    g.owner.execute(sql, &[&app]).await.unwrap();
-    let order = insert_turn(&g.owner, app, "running").await;
-    insert_msg(
-        &g.owner,
-        "order",
-        app,
-        Some(order),
-        "user",
-        "owner",
-        "Forget msg:u40.",
-        json!({}),
-        None,
-        None,
-        NOW,
-    )
-    .await;
+    let order = g.order("Forget msg:u40.").await;
 
-    // The forget has withdrawn the summary and waits to record its event; only then does the wake start.
+    // The forget waits for the events lock, and only then does the wake start.
     let events = owner_client(&g.database).await;
     events
         .batch_execute("BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))")
@@ -422,4 +428,65 @@ async fn a_wake_starting_during_a_forget_goes_out_without_what_it_withdraws() {
     let state = "SELECT state FROM talk.turns WHERE turn_id = $1";
     let state: String = scalar(&g.owner, state, &[&turn]).await;
     assert_eq!(state, "complete");
+}
+
+#[tokio::test]
+async fn a_forget_crossing_a_wake_leaves_no_withdrawn_text_in_the_stored_digest() {
+    let (agent, target) = (AgentId::new("alpha"), [TargetRef::Message("u40".into())]);
+    for wake_first in [true, false] {
+        let g = goal(&format!("forget_wake_{wake_first}"), 40).await;
+        g.summary(0, 0, 9, "Named a private address.").await;
+        g.summary(0, 10, 19, "Asked for prices.").await;
+        let order = g.order("Forget msg:u40.").await;
+        let forgetting = forget::run(&g.store, None, &agent, order, &target, Scope::Item);
+        let (forgotten, before) = if wake_first {
+            // The goal driver holds the events lock and has not read the summaries when the forget starts.
+            let held = tokio::sync::Notify::new();
+            let waking = g.store.scoped(&agent, async |tx| {
+                let lock = "SELECT pg_advisory_xact_lock(hashtextextended('public.events', 0))";
+                tx.execute(lock, &[]).await?;
+                held.notify_one();
+                g.blocked(1).await;
+                goals::test_admit_wake(tx, &agent, g.conv).await
+            });
+            let forgetting = async {
+                held.notified().await;
+                forgetting.await
+            };
+            let (forgotten, woken) = tokio::join!(forgetting, waking);
+            (forgotten, woken.unwrap())
+        } else {
+            // The forget has withdrawn the summary and waits for a part of the message when the wake starts.
+            let part = "INSERT INTO talk.message_parts (message_id, ordinal, agent_id, kind, content)
+                SELECT message_id, 0, 'alpha', 'reply_quote', 'ask 40' FROM talk.messages WHERE uid = 'u40'";
+            g.owner.execute(part, &[]).await.unwrap();
+            let parts = owner_client(&g.database).await;
+            parts
+                .batch_execute("BEGIN; SELECT FROM talk.message_parts FOR UPDATE")
+                .await
+                .unwrap();
+            let waking = async {
+                g.blocked(1).await;
+                g.store
+                    .scoped(&agent, async |tx| {
+                        goals::test_admit_wake(tx, &agent, g.conv).await
+                    })
+                    .await
+            };
+            let release = async {
+                g.blocked(2).await;
+                parts.batch_execute("COMMIT").await.unwrap();
+            };
+            let (forgotten, woken, ()) = tokio::join!(forgetting, waking, release);
+            (forgotten, woken.unwrap())
+        };
+        assert_eq!(forgotten.unwrap().forgotten, ["msg:u40"]);
+        assert!(before.contains("Asked for prices."), "{before}");
+        assert_eq!(before.contains("private address"), wake_first, "{before}");
+        let stored = "SELECT content FROM talk.messages m JOIN talk.turns t USING (turn_id)
+            WHERE t.conversation_id = $1 AND t.state = 'queued' AND m.native ? 'digest'";
+        let stored: String = scalar(&g.owner, stored, &[&g.conv]).await;
+        assert!(!stored.contains("private address"), "{stored}");
+        assert!(stored.contains("Asked for prices."), "{stored}");
+    }
 }

@@ -78,6 +78,15 @@ pub async fn test_read_task(
 ) -> Result<Option<String>, StoreError> {
     session::read_task(tx, goal, n).await
 }
+/// Queues a wake of the goal of `conversation` and returns its digest.
+#[cfg(feature = "test-tools")]
+pub async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    session::test_admit_wake(tx, agent, conversation).await
+}
 #[cfg(feature = "test-tools")]
 pub async fn test_transfer_finish(
     tx: &Transaction<'_>,

@@ -7,6 +7,7 @@ use std::collections::BTreeSet;
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::events;
 use crate::forge::Git;
 use crate::memory::pages;
 use crate::store::{AgentId, Store, StoreError, Transaction};
@@ -307,8 +308,8 @@ struct RepoWork {
     sync_refinements: bool,
 }
 
-/// Keeps forgets out until `tx` ends, for a writer that puts summary text in a goal digest or receipts it: a forget takes
-/// that text out of the same rows, some of them while it holds `events::LOCK`. Call it before locking any row.
+/// Keeps forgets out until `tx` ends, for a writer that puts summary text in a goal digest or receipts it before it holds
+/// `events::LOCK`. Call it before locking any row.
 pub(crate) async fn hold_off(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute(LOCK_SHARED, &[]).await?;
     Ok(())
@@ -422,6 +423,17 @@ async fn run_tx(
     // Serialize mutations before any target row or page lock so concurrent batch
     // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
     tx.execute(LOCK, &[]).await?;
+    // The events lock keeps out a wake that would store a summary this forget is about to withdraw. A saved edit takes its
+    // message before that lock.
+    let uids: Vec<&str> = refs
+        .iter()
+        .filter_map(|target| match target {
+            TargetRef::Message(uid) => Some(uid.as_str()),
+            _ => None,
+        })
+        .collect();
+    records::lock_for_forget(tx, &uids).await?;
+    tx.execute(events::LOCK, &[]).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();

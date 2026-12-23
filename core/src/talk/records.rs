@@ -459,6 +459,16 @@ pub(crate) async fn summary_original_by_id(
     }))
 }
 
+/// Lock the messages a forget will withdraw.
+pub(crate) async fn lock_for_forget(tx: &Transaction<'_>, uids: &[&str]) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT FROM talk.messages WHERE uid = ANY($1) ORDER BY message_id FOR UPDATE",
+        &[&uids],
+    )
+    .await?;
+    Ok(())
+}
+
 pub(crate) async fn forget(
     tx: &Transaction<'_>,
     uid: &str,

@@ -819,6 +819,8 @@ async fn wake_turn(
     digest_uid: Option<String>,
     why: &str,
 ) -> Result<(Turn, String), StoreError> {
+    // A forget holds this lock from before it withdraws a summary, so the digest stored here never quotes one it missed.
+    tx.execute(crate::events::LOCK, &[]).await?;
     let choice = crate::settings::goal_model(tx).await?;
     let mut turn =
         talk::queue_turn_with_model(tx, &goal.agent, row, goal.conversation, id, choice).await?;
@@ -870,6 +872,18 @@ pub async fn admit_wake(
     let (mut turn, content) = wake_turn(tx, goal, row, Uuid::new_v4(), None, why).await?;
     turn.content = content;
     Ok(turn)
+}
+
+#[cfg(feature = "test-tools")]
+pub(super) async fn test_admit_wake(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+) -> Result<String, StoreError> {
+    let goal = of_conversation(tx, conversation).await?.expect("a goal");
+    let row = talk::agent(tx, agent).await?.expect("an agent");
+    let turn = admit_wake(tx, &goal, &row, "The person sent a message.").await?;
+    Ok(turn.content)
 }
 
 pub async fn admit_words(
