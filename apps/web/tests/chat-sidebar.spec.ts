@@ -503,6 +503,8 @@ test.describe("reading more of the activity by keyboard", () => {
   async function readingMore(page: Page, { others, mine = true, asked = true, old = false }: { others: number; mine?: boolean; asked?: boolean; old?: boolean }) {
     const pages: number[] = [], now = Math.floor(Date.now() / 1000);
     let answer = (_ok: boolean) => {};
+    // The page counts its week from the same moment as the rows, also when a week begins while the test runs.
+    await page.clock.setFixedTime(now * 1000);
     const prepare = ({ scene }: SyntheticSource) => {
       if (!asked) scene.rows.splice(0, scene.rows.length, ...scene.rows.filter((row) => row.agent !== "ag-1" || row.kind === "goal"));
       if (old) for (const row of scene.rows) if (row.agent === "ag-1") Object.assign(row, { since: now - (row.id === "G4" ? 30 : 20) * 86_400 });
@@ -570,6 +572,16 @@ test.describe("reading more of the activity by keyboard", () => {
     await button("불러오는 중").focus();
     answer();
     await expect(activity.locator("[data-id=G4]").getByRole("button")).toBeFocused();
+  });
+
+  test("the last page moves focus to its own record after the agent changed during the read", async ({ page }) => {
+    const { activity, button, press, answer } = await readingMore(page, { others: FINAL_LIMIT + 1 });
+    await press();
+    await page.evaluate(() => { location.hash = "#/talk/ag-2/activity"; });
+    await expect(activity.locator("[data-id=other-0]")).toBeVisible();
+    await button("불러오는 중").focus();
+    answer();
+    await expect(activity.locator(`[data-id=other-${FINAL_LIMIT}]`).getByRole("button")).toBeFocused();
   });
 
   test("a failed read leaves focus on the button", async ({ page }) => {

@@ -36,12 +36,12 @@ function Records({ rows, scope, period }: { rows: readonly Item[]; scope: "week"
   const held = button.current !== null && button.current === document.activeElement;
   const readMore = async () => {
     if (reading) return;
-    before.current = rows.map((item) => item.id);
+    before.current = [...model.items.values()].map((item) => item.id);
     setReading(true); setFailed(false);
     const read = await store.readMoreFinal();
     setReading(false); setFailed(!read);
   };
-  // The last page takes the button away. Its focus goes to the first record that page added, or to the chosen period.
+  // The last page takes the button away. Its focus goes to the first record that is new since the press, or to the chosen period.
   useLayoutEffect(() => {
     if (more || !held) return;
     const added = shown.findIndex((item) => !before.current.includes(item.id));
