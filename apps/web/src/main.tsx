@@ -5,7 +5,7 @@ import { LANGUAGE } from "../../client/src/language";
 import { chooseSource } from "./data/select";
 import { readKeptDrafts } from "./kept-drafts";
 import { bindKeyboardInset } from "./keyboard-inset";
-import { registerServiceWorker } from "./pwa";
+import { nameApp, registerServiceWorker } from "./pwa";
 import { bindTheme } from "./theme";
 import "./design/tokens.css";
 import "./app.css";
@@ -14,6 +14,7 @@ import "./ui/canon/canon.css";
 import "./views/view.css";
 
 document.documentElement.lang = LANGUAGE;
+nameApp();
 bindTheme();
 bindKeyboardInset();
 registerServiceWorker();

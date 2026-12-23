@@ -9,7 +9,7 @@ import type { WriteResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./data/synthetic-source";
 import { foldReason } from "../../client/src/model/fold";
-import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
+import { stampManifest, WORK_ONLY } from "./mode";
 import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
@@ -483,6 +483,19 @@ describe("service worker & PWA manifest", () => {
     } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); localStorage.removeItem("lina-app:language"); }
   });
 
+  test.each([
+    ["ko", true, "LINA 작업"], ["en", true, "LINA Work"], ["ko", undefined, "LINA"], ["en", undefined, "LINA"],
+  ])("in %s, with work-only %s, the running page is named %s", async (language, workOnly, name) => {
+    const built = new DOMParser().parseFromString(readFileSync("web/index.html", "utf8"), "text/html").querySelector("meta[name=apple-mobile-web-app-title]")!;
+    document.head.append(built);
+    localStorage.setItem("lina-app:language", language);
+    vi.resetModules();
+    try {
+      (await import("./pwa")).nameApp(workOnly);
+      expect([document.title, built.getAttribute("content")]).toEqual([name, name]);
+    } finally { built.remove(); document.title = ""; localStorage.removeItem("lina-app:language"); vi.resetModules(); }
+  });
+
   test("an English notification shows English words and still folds a path", async () => {
     const sw = worker([], SCOPE, "en");
     await sw.push(show({ tag: "a", title: "Pick a release day", body: "Ship it this evening?" }));
@@ -550,7 +563,7 @@ describe("service worker & PWA manifest", () => {
     expect(pngSize(readFileSync("web/public/icons/icon-512.png"))).toEqual({ width: 512, height: 512 });
     expect(pngSize(readFileSync("web/public/icons/icon-maskable-512.png"))).toEqual({ width: 512, height: 512 });
     expect(pngSize(readFileSync("web/public/icons/apple-touch-icon.png"))).toEqual({ width: 180, height: 180 });
-    expect([WORK_ONLY, APP_NAME]).toEqual([false, "LINA"]);
+    expect(WORK_ONLY).toBe(false);
     const stamped = JSON.parse(stampManifest(readFileSync("web/public/manifest.webmanifest", "utf8"), "LINA 작업")) as { name: string; short_name: string; description: string };
     expect([stamped.name, stamped.short_name]).toEqual(["LINA 작업", "LINA 작업"]);
     expect(stamped.description).toContain("LINA 작업");

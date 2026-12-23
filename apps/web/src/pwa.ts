@@ -1,4 +1,13 @@
 import { LANGUAGE } from "../../client/src/language";
+import { W } from "../../client/src/words";
+import { WORK_ONLY } from "./mode";
+
+/** The build names the page before any language is known, so the work-only name is in Korean until this runs. */
+export function nameApp(workOnly: boolean = WORK_ONLY): void {
+  const name = workOnly ? W.workOnlyName : "LINA";
+  document.title = name;
+  document.querySelector("meta[name=apple-mobile-web-app-title]")!.setAttribute("content", name);
+}
 
 /** The worker cannot read the choice, and a push may wake it with no page open, so the language is kept in a cache for it.
  *  Its address never names the language: a new address replaces the worker, and a reload that meets that may never be answered. */

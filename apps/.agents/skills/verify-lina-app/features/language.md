@@ -49,4 +49,4 @@ Preconditions: `verify.mjs doctor` reports `"healthy": true` for this run. The i
 
 - The choice does not follow the person to another device: the core's settings have no language field.
 - Another open tab takes the choice at its next load.
-- The name of the work-only install is fixed when it is built.
+- The work-only build's manifest names the install in Korean, since it is written before any language is known. Only the page's title follows the language.

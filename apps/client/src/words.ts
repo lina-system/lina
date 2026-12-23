@@ -1,5 +1,6 @@
 import type { Effort, Run, ToolStep, WorkState } from "./api/client";
 import { say } from "./language";
+import { WORK_ONLY_NAME } from "./work-name";
 
 export const STATE_WORD: Record<WorkState, string> = say("STATE_WORD", { planned: "예정", in_progress: "진행 중", waiting: "대기", stopped: "중단됨", done: "완료" });
 
@@ -62,7 +63,7 @@ export const W = say("W", {
   appToken: "앱 토큰", appTokenUnkept: "이 브라우저에는 보관할 수 없음", appTokenRefused: "거절된 토큰",
   lensNoToken: "앱 토큰 없음", lensTokenRefused: "앱 토큰 거절됨", lensNoAgent: "에이전트 없음", enter: "들어가기",
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
-  due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
+  due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA", workOnlyName: WORK_ONLY_NAME,
   activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
   dueOverdue: "지남", dueToday: "오늘", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",

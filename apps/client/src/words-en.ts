@@ -48,7 +48,7 @@ export const en: WordFile = {
     appToken: "App token", appTokenUnkept: "This browser cannot keep it", appTokenRefused: "Token refused",
     lensNoToken: "No app token", lensTokenRefused: "App token refused", lensNoAgent: "No agent", enter: "Enter",
     thisDevice: "This device", versionGroup: "Version", appVersion: "App", coreVersion: "Core", forgetDevice: "Forget on this device",
-    due: "Due date", done: "Done", notDone: "Not done", agents: "Agents", goals: "Goals", sidebar: "Menu", wordmark: "LINA",
+    due: "Due date", done: "Done", notDone: "Not done", agents: "Agents", goals: "Goals", sidebar: "Menu", wordmark: "LINA", workOnlyName: "LINA Work",
     activity: "Activity", search: "Search", searchNone: "No results", searchClear: "Clear search", panel: "Panel", resize: "Resize", sheetTaller: "Full height", sheetShorter: "Half height", back: "Back", ask: "Question",
     dueOverdue: "Overdue", dueToday: "Today", dueWeek: "This week", agentGoals: "Goals", why: "Why", follows: "Follows", decided: "Decision",
     results: "Results",

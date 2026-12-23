@@ -3,7 +3,6 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 vi.mock("./mode", () => ({
   WORK_ONLY: true,
-  APP_NAME: "LINA 작업",
   stampManifest: (json: string, name: string) => {
     const manifest = JSON.parse(json) as { name: string; short_name: string; description: string };
     manifest.name = name;
