@@ -8,7 +8,7 @@ use axum::{
 };
 use chrono::{DateTime, Utc};
 use lina_core::memory::{
-    keep::channels::ingest,
+    keep::channels::{ingest, leave_out},
     readers::{
         ReaderState,
         calendar::{self, Coverage, Gap},
@@ -22,6 +22,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+use tokio::sync::oneshot;
 use tokio_postgres::{Client, NoTls};
 
 const CAL: &str = "team@example.test";
@@ -94,9 +95,14 @@ fn complete(items: Value, token: &str) -> Response {
     list(items, "nextSyncToken", token)
 }
 
+/// Tells that a call came in, and waits for the word to answer it.
+type Hold = (oneshot::Sender<()>, oneshot::Receiver<()>);
+
 struct Provider {
     base: String,
     calls: Arc<Mutex<Vec<(Method, Uri, bool)>>>,
+    /// Holds the answer of the next call.
+    hold: Arc<Mutex<Option<Hold>>>,
 }
 
 impl Provider {
@@ -104,20 +110,29 @@ impl Provider {
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();
         let replies = Arc::new(Mutex::new(VecDeque::from(responses)));
+        let hold: Arc<Mutex<Option<Hold>>> = Arc::default();
+        let held = hold.clone();
         let app = Router::new().fallback(move |method: Method, uri: Uri, headers: HeaderMap| {
             let auth = headers
                 .get("authorization")
                 .is_some_and(|v| v.as_bytes() == format!("Bearer {TOKEN}").as_bytes());
             recorded.lock().unwrap().push((method, uri, auth));
             let reply = replies.lock().unwrap().pop_front();
-            async move { reply.unwrap_or_else(|| StatusCode::NOT_FOUND.into_response()) }
+            let held = held.lock().unwrap().take();
+            async move {
+                if let Some((came, answer)) = held {
+                    came.send(()).unwrap();
+                    answer.await.unwrap();
+                }
+                reply.unwrap_or_else(|| StatusCode::NOT_FOUND.into_response())
+            }
         });
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        Self { base, calls }
+        Self { base, calls, hold }
     }
 
     fn check(&self, expected: &[&str]) {
@@ -357,6 +372,44 @@ async fn a_different_calendar_never_inherits_a_cursor_or_overwrites_a_matching_i
             format!("/calendar/v3/calendars/{id}/events?maxResults=100&showDeleted=true")
         );
     }
+}
+
+#[tokio::test]
+async fn a_calendar_left_out_during_a_pass_is_not_read_again() {
+    let db = support::database("calendar_left_out_during");
+    let (mut c, mut other) = (owner(&db).await, owner(&db).await);
+    let provider = Provider::start(vec![
+        complete(json!([event("event1", "Known")]), "first"),
+        list(json!([event("event2", "Page 1")]), "nextPageToken", "two"),
+        complete(json!([event("event3", "Page 2")]), "second"),
+    ])
+    .await;
+    let mut state = ReaderState::default();
+    assert_eq!(collect(&provider, &mut c, &mut state, 50, 0).await, Ok(1));
+
+    let (came, asked) = oneshot::channel();
+    let (answer, answered) = oneshot::channel();
+    *provider.hold.lock().unwrap() = Some((came, answered));
+    let leave = async {
+        asked.await.unwrap();
+        leave_out(&mut other, "calendar", CAL, CAL).await.unwrap();
+        answer.send(()).unwrap();
+    };
+    let pass = collect(&provider, &mut c, &mut state, 50, 1);
+    let (pass, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(pass, leave)
+    })
+    .await
+    .expect("the pass never asked for its first page");
+
+    // Page 2 is not asked for.
+    provider.check(&[
+        "maxResults=100&showDeleted=true",
+        "maxResults=100&showDeleted=true&syncToken=first",
+    ]);
+    assert_eq!(pass, Err("left_out"));
+    let kept = "SELECT count(*) FROM memory.channel_messages";
+    assert_eq!(c.query_one(kept, &[]).await.unwrap().get::<_, i64>(0), 0);
 }
 
 #[cfg(feature = "engine")]

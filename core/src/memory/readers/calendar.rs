@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
-use super::{REQUEST_TIMEOUT, ReadError};
+use super::{REQUEST_TIMEOUT, ReadError, left_out};
 use crate::memory::keep::channels::ChannelMessage;
 use crate::permissions::secrets::Secret;
 use event::Event;
@@ -199,6 +199,13 @@ fn store_error(_: tokio_postgres::Error) -> ReadError {
     }
 }
 
+fn excluded() -> ReadError {
+    ReadError::Failed {
+        code: "left_out",
+        detail: "calendar excluded".to_owned(),
+    }
+}
+
 async fn existing(owner: &Client, room: Option<i64>) -> Result<BTreeSet<String>, ReadError> {
     let rows = owner
         .query(
@@ -230,10 +237,7 @@ pub async fn read_pass(
         .await
         .map_err(store_error)?;
     if room.as_ref().is_some_and(|r| r.get::<_, bool>(1)) {
-        return Err(ReadError::Failed {
-            code: "left_out",
-            detail: "calendar excluded".to_owned(),
-        });
+        return Err(excluded());
     }
     let room = room.map(|r| r.get(0));
     let key = calendar_key(calendar);
@@ -253,6 +257,10 @@ pub async fn read_pass(
     let mut checkpoint = None;
     let mut gap = previous.and_then(|s| s.last_gap.clone());
     for _ in 0..max_calls {
+        // The owner may have left it out while the page before was read.
+        if left_out(owner, "calendar", None, calendar).await? {
+            return Err(excluded());
+        }
         let sync = completed
             .filter(|_| missing.is_none())
             .map(|c| c.sync.as_str());
