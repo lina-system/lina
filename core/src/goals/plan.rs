@@ -178,6 +178,9 @@ pub struct TaskNeeds {
     /// Latest persisted delivery-time recheck outcome for an `at_delivery` URL task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivery_check: Option<super::recheck::DeliveryCheck>,
+    /// The signed-in browser profile the task's run gets (lina#168).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser: Option<super::browser_profiles::Need>,
 }
 
 impl TaskNeeds {
@@ -195,6 +198,7 @@ impl TaskNeeds {
             paths: Vec::new(),
             at_delivery: false,
             delivery_check: None,
+            browser: None,
         }
     }
 
@@ -212,6 +216,7 @@ impl TaskNeeds {
             paths: Vec::new(),
             at_delivery: false,
             delivery_check: None,
+            browser: None,
         })
     }
 
@@ -231,6 +236,7 @@ impl TaskNeeds {
         self.paths = previous.paths.clone();
         self.at_delivery = previous.at_delivery;
         self.delivery_check = previous.delivery_check.clone();
+        self.browser = previous.browser;
         self
     }
 }

@@ -187,6 +187,7 @@ fn read_facts(slots: u32, gpu_slots: u32, steady: bool, fast_link: bool, os_only
         fast_link,
         hostname: hostname(),
         os_only,
+        browser: false,
     }
 }
 

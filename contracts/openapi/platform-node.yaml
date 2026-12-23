@@ -542,6 +542,29 @@ components:
             properties:
               run: {type: string, format: uuid}
               claim_hash: {type: string, pattern: '^[0-9a-f]{64}$', description: Lowercase SHA-256 of the 16 claim UUID bytes in network order.}
+        closed_profiles:
+          type: array
+          description: 'Profile generations whose browser exited with its storage saved (lina#168). The core makes a profile available only on the word for its current generation, from the node that holds it, once its run is over. Any other entry changes nothing.'
+          items: {$ref: '#/components/schemas/ProfileGeneration'}
+    ProfileGeneration:
+      type: object
+      required: [profile, profile_generation]
+      properties:
+        profile: {type: string, format: uuid}
+        profile_generation: {type: integer, format: int64, minimum: 1}
+    BrowserLease:
+      type: object
+      description: 'The signed-in browser profile one claim holds (lina#168). It names no path and no address: the node that holds the profile finds both. The host refuses a call after expires_at, and tabs, element refs and requests of an earlier generation.'
+      required: [run, claim_generation, profile, profile_generation, name, sites, expires_at, headed]
+      properties:
+        run: {type: string, format: uuid}
+        claim_generation: {type: integer, format: int64, minimum: 1}
+        profile: {type: string, format: uuid}
+        profile_generation: {type: integer, format: int64, minimum: 1}
+        name: {type: string}
+        sites: {type: array, minItems: 1, items: {type: string}, description: 'The origins the profile is for. The first is the site the account signs in to.'}
+        expires_at: {type: integer, format: int64, description: Seconds since the epoch.}
+        headed: {type: boolean, description: The run asked for a browser window.}
     Live:
       type: object
       description: The core keeps the latest authenticated report in memory and grants at most one matching reservation per poll. Report zero available memory and CPUs under backpressure or drain.
@@ -584,6 +607,7 @@ components:
         fast_link: {type: boolean}
         hostname: {type: string, description: "The name the machine gives itself; an ssh target naming it or the node's name is one of the person's own machines."}
         os_only: {type: boolean, description: 'When true, the node accepts only tasks whose joined needs explicitly require its OS.'}
+        browser: {type: boolean, description: 'The node has a browser host and can hold signed-in browser profiles (lina#168).'}
     CleanupReport:
       type: object
       additionalProperties: false
@@ -651,6 +675,10 @@ components:
           properties:
             reclaim_check: {type: boolean, description: Release the running Forge check and report capacity again for queued agent work.}
             queue_epoch: {type: string, format: uuid, description: Optional wait token for this node and this empty poll only.}
+            close_profiles:
+              type: array
+              description: 'Profile generations of this node whose run is over (lina#168). Make sure no browser is left on each and that its storage is saved, then name it in closed_profiles. Repeated on every poll until then.'
+              items: {$ref: '#/components/schemas/ProfileGeneration'}
       required: [run, stop, notes, lease]
       properties: {prepare: {oneOf: [{$ref: '#/components/schemas/Preparation'}, {enum: [null]}]}, protected: {$ref: '#/components/schemas/ProtectedVersions'}, active_sign_ins: {type: array, items: {type: string, format: uuid}, description: 'Dispatched requests still active on this node. When present, stop other login commands and use checked outcomes.'}, sign_in: {$ref: '#/components/schemas/SignIn'}, run: {nullable: true, allOf: [{$ref: '#/components/schemas/Given'}]}, stop: {type: array, items: {type: string, format: uuid}}, notes: {type: array, items: {type: object, required: [run, words], properties: {run: {type: string, format: uuid}, words: {type: string}, note_id: {type: string, format: uuid, description: 'Goal note receipt. Post a text activity with message run_note:<note_id> and text taken or queued on engine acknowledgement, or refused if the worker ended before delivery. The core records not_known on claim loss without a receipt.'}, answer: {type: string, format: uuid, description: "The receipt of the version of the person's answer the note carries (lina#1058). Give it back in the end report's read once the note is in the tool's input. A later answer on the same to-do comes with another receipt."}, answered: {allOf: [{$ref: '#/components/schemas/RunAnswer'}], description: "The answer the note hands (lina#573). Write it to the run's answers file, in place of an earlier answer on the same to-do, before the note reaches the tool; a note whose answer the file did not take is not handed. The words never hold the answer."}}}}, lease: {type: number}, probe: {$ref: '#/components/schemas/Probe'}}
     RunAnswer:
@@ -714,6 +742,7 @@ components:
         after: {type: array, items: {type: object, required: [task, name, content], properties: {task: {type: integer}, name: {type: string}, content: {type: string, format: byte}}}}
         write: {type: string, description: "The one absolute path outside its folders that the person allowed this run, and only this run, to write on this node. Left out when nothing was allowed; a node that does not read it holds the run to its folders."}
         outbound: {$ref: '#/components/schemas/Outbound'}
+        browser: {$ref: '#/components/schemas/BrowserLease'}
     Outbound:
       type: object
       description: 'Destinations a run may send to besides the core (lina#619).'

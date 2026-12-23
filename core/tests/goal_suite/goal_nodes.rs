@@ -247,3 +247,51 @@ async fn a_digest_says_which_proven_tool_reads_the_web_on_which_machine() {
     ];
     assert_eq!(tools, exp, "{body}");
 }
+
+#[tokio::test]
+async fn plan_refuses_an_account_without_a_browser_profile_and_makes_one_where_a_browser_host_is() {
+    let (db, s) = store("goal_browser_profile").await;
+    join_machine(&s, "box", &["claude"], &[]).await;
+    let (host, _) = join_machine(&s, "host", &["claude"], &[]).await;
+    let sql = "UPDATE public.nodes SET facts = facts || '{\"browser\": true}' WHERE node_id = $1";
+    exec(&s, sql, &[&host.0]).await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Read the orders", "do it well", &[]).await;
+
+    let mut task = add("claude");
+    task["profile"] = json!({"site": "https://shop.example", "item": "shop login"});
+    let profile = json!({"name": "Shop", "site": "https://Shop.example/", "item": "shop login"});
+    let m = keyed(vec![
+        ("goal", call("plan", json!({"add": [task.clone()]}))),
+        (
+            "goal",
+            call("plan", json!({"profiles": [profile], "add": [task]})),
+        ),
+        ("goal", text("The orders are being read.")),
+    ]);
+    let vault = temp_dir("goal_browser_profile").join("vault.json");
+    std::fs::write(
+        &vault,
+        r#"{"shop login": {"password": "synthetic-password"}}"#,
+    )
+    .unwrap();
+    let args = [GOAL_DRIVER_ON, &["--secrets", "test-vault"]].concat();
+    let env = [("LINA_CORE_STAND_IN", vault.to_str().unwrap())];
+    let _core = Core::launch(&db, &m, &env, &args);
+    wait_asked(&m, "goal", 3).await;
+
+    let results = tool_results(&asked(&m, "goal")[2]);
+    let refused = results[0]["error"].as_str().unwrap_or_default();
+    assert!(refused.contains("shop login"), "{results:?}");
+    assert!(results[1].get("error").is_none(), "{results:?}");
+    let profiles: Vec<Uuid> = col1(
+        &s,
+        "SELECT profile_id FROM goals.browser_profiles WHERE node_id = $1
+            AND site = 'https://shop.example' AND item = 'shop login' AND run_id IS NULL",
+        &[&host.0],
+    )
+    .await;
+    assert_eq!(profiles.len(), 1);
+    let sql = "SELECT needs->'browser' FROM goals.tasks WHERE goal_id = $1";
+    let needs: Vec<Value> = col1(&s, sql, &[&goal.0]).await;
+    assert_eq!(needs, [json!({"profile": profiles[0], "node": host.0})]);
+}

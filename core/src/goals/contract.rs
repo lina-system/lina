@@ -10,6 +10,10 @@ pub mod activity {
     pub use crate::goals::activity::{Activity, Line, Number, Phase, SubagentState, privacy};
 }
 
+pub mod browser {
+    pub use crate::goals::browser_profiles::{Closing, Lease};
+}
+
 pub mod check {
     pub use crate::goals::check::{
         Condition, Observation, Reading, Request, Submission, fingerprint, parse_condition,

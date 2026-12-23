@@ -31,6 +31,7 @@ use super::large_files::{FileBody, header_claim, pointer_as_file, stored};
 use super::{App, AppState, JsonRes, Refusal, Res, hex, mint};
 use crate::artifacts::{self, KeepError};
 use crate::goals::activity::{self, Append, Line};
+use crate::goals::browser_profiles;
 use crate::goals::recovery::ReportCause as Cause;
 use crate::goals::run_after::{self, AfterFile};
 use crate::goals::run_result::RunResult;
@@ -127,6 +128,9 @@ struct Poll {
     #[serde(default)]
     reclaims: Vec<live::CleanupReport>,
     exited: Option<Vec<Exited>>,
+    /// Profile generations whose browser exited with its storage saved (lina#168).
+    #[serde(default)]
+    closed_profiles: Vec<browser_profiles::Closing>,
     facts: nodes::Facts,
     #[serde(default)]
     failing: Vec<nodes::FailingTool>,
@@ -164,6 +168,9 @@ struct Answer {
     stop: Vec<Uuid>,
     notes: Vec<Note>,
     lease: f64,
+    /// Profile generations whose run is over: the node closes each and says so in `closed_profiles`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    close_profiles: Vec<browser_profiles::Closing>,
     /// Left out when the owner asked no probe, so the answer to every other poll stays as it was.
     #[serde(skip_serializing_if = "Option::is_none")]
     probe: Option<nodes::GivenProbe>,
@@ -236,6 +243,9 @@ struct Given {
     write: Option<String>,
     /// The outbound destination list the node's gate holds this run to (lina#619).
     outbound: outbound::Outbound,
+    /// The signed-in browser profile this claim holds (lina#168).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    browser: Option<browser_profiles::Lease>,
 }
 
 #[derive(Deserialize)]
@@ -837,7 +847,9 @@ async fn give(
                 None,
             )
         };
+    let browser = browser_profiles::lease(tx, claimed.run, claimed.claim_generation).await?;
     let given = Given {
+        browser,
         original_input: goals::resume::hash(claimed.brief.as_bytes()),
         checkpoint: None,
         run: claimed.run.0,
@@ -1477,6 +1489,7 @@ async fn poll(
     let mut selection = None;
     let mut idle = None;
     let mut reclaim_check = None;
+    let mut close_profiles = Vec::new();
     let mut reports = app.reports.lock().await;
     let received = SystemTime::now();
     let offer = match &request {
@@ -1563,6 +1576,9 @@ async fn poll(
             };
             for exit in poll.exited.iter().flatten() {
                 goals::confirm_exit(tx, machine, RunId(exit.run), &exit.claim_hash).await?;
+            }
+            for closed in &poll.closed_profiles {
+                browser_profiles::confirm(tx, machine, *closed).await?;
             }
             let probe = nodes::probe_give(tx, machine).await?;
             // machine_tools reads tools as the set that was working, before this poll replaces it.
@@ -1738,6 +1754,7 @@ async fn poll(
             } else {
                 None
             };
+            close_profiles = browser_profiles::flushing(tx, machine).await?;
             let sign_in = nodes::sign_in_give(tx, machine, poll.accepts_sign_in).await?;
             let mut active = nodes::active_sign_ins(tx, machine).await?;
             if sign_in.is_none() {
@@ -1905,6 +1922,7 @@ async fn poll(
     Ok(Json(Answer {
         queue_epoch,
         reclaim_check,
+        close_profiles,
         prepare,
         protected,
         run,

@@ -68,6 +68,7 @@ pub(crate) async fn reclaim(
         let pin = crate::goals::pin_allows_claim("q", "t", "f.node_id");
         let write =
             crate::permissions::write_grant::allows_claim_sql("t.task_id", "f.node_id", "q");
+        let browser = crate::goals::browser_profiles::allows_claim_sql("t", "f.node_id", "f.facts");
         let nodes = crate::nodes::ACTIVE_OFFERS;
         format!(
             "SELECT t.task_id FROM goals.runs q JOIN goals.tasks t USING(task_id)
@@ -76,7 +77,7 @@ pub(crate) async fn reclaim(
                AND f.node_id=$1 AND q.state='queued' AND q.not_before<=now()
                AND ($2 OR cardinality(t.skills)=0)
                AND (q.started_runtime->>'node'=$3 OR (q.started_runtime IS NULL AND $4))
-               AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write}"
+               AND t.doer IS NULL AND g.limit_reason IS NULL AND {fit} AND {pin} AND {write} AND {browser}"
         )
     });
     for row in tx

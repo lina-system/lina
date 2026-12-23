@@ -114,6 +114,9 @@ pub struct Facts {
     /// When true, the node accepts only tasks whose joined needs explicitly require its OS (lina#1059).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub os_only: bool,
+    /// The node has a browser host and can hold signed-in browser profiles (lina#168).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub browser: bool,
 }
 
 fn one_slot() -> u32 {

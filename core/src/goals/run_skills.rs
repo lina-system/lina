@@ -260,6 +260,7 @@ pub fn join(own: &Needs, tool: Option<&str>, skills: &Skills) -> Result<TaskNeed
         paths: Vec::new(),
         at_delivery: false,
         delivery_check: None,
+        browser: None,
     })
 }
 

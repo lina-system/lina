@@ -774,6 +774,7 @@ fn facts() -> Facts {
         fast_link: true,
         hostname: String::new(),
         os_only: false,
+        browser: false,
     }
 }
 
