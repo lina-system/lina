@@ -339,7 +339,9 @@ export function FeedTool() {
   // Real posts need storage and agent access rules from #2173.
   if (!store.source.personalPosts) return null;
   if (wide && page === "compose") return <span id="feed-publish" />;
-  return <button class="text-button" type="button" onClick={() => openPage("compose")}>{F.compose}</button>;
+  return <button class={wide ? "feed-write" : "text-button"} type="button" onClick={() => openPage("compose")}>
+    {wide && <Glyph path="M12 4H4v16h16v-8M9 15l.7-3.2L18.5 3 21 5.5l-8.8 8.8z" />}{F.compose}
+  </button>;
 }
 
 function Compose({ posts }: { posts: PersonalPost[] }) {
@@ -360,7 +362,7 @@ function Compose({ posts }: { posts: PersonalPost[] }) {
     state.lastTimeline = undefined;
     navigate({ name: "feed", view: "timeline" }, { direction: "pop" });
   }
-  const send = <button class="settings-save" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
+  const send = <button class="settings-save feed-send" form="feed-compose" type="submit" disabled={empty}>{F.publish}</button>;
   const form = <form id="feed-compose" class="feed-compose" onSubmit={event => { event.preventDefault(); publish(); }}>
     <div class="feed-author"><PersonMark /><strong>{personName(store)}</strong><span class="sub">{F.destination}</span></div>
     <textarea ref={field} aria-label={F.compose} placeholder={F.placeholder} rows={4} value={text} onInput={event => setText(event.currentTarget.value)} />

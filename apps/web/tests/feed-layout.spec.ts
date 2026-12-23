@@ -184,8 +184,22 @@ test("Feed titles, reply spacing and scroll extent follow the reading column", a
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoSynthetic(page, "#/feed", fixture);
   const title = (await page.getByTestId("screen-title").boundingBox())!;
-  const post = (await page.locator(".feed-post").first().boundingBox())!;
-  expect.soft(title.x).toBeCloseTo(post.x, 0);
+  const pane = (await page.locator(".list-pane").boundingBox())!, post = (await page.locator(".feed-post").first().boundingBox())!;
+  expect.soft(title.x).toBeCloseTo(pane.x + 16, 0);
+  expect.soft([post.x - pane.x, post.width]).toEqual([(pane.width - 658) / 2, 658]);
+  const write = page.locator(".toolbar").getByRole("button", { name: "글쓰기" });
+  const action = (await write.boundingBox())!;
+  expect.soft(action.x + action.width).toBeCloseTo(pane.x + pane.width - 16, 0);
+  expect.soft(action.height).toBe(32);
+  expect.soft(await write.evaluate(el => {
+    const sample = document.createElement("span");
+    sample.style.cssText = "background: var(--soft); color: var(--flat-ink)";
+    el.after(sample);
+    const want = getComputedStyle(sample), got = getComputedStyle(el);
+    const same = [got.backgroundColor === want.backgroundColor, got.color === want.color, got.borderRadius, el.querySelectorAll("svg").length];
+    sample.remove();
+    return same;
+  })).toEqual([true, true, "10px", 1]);
   const share = page.locator(".feed-post:has(.feed-source) + .feed-post > .feed-strand").first();
   expect.soft(await share.evaluate(el => el.getBoundingClientRect().top - el.parentElement!.previousElementSibling!.lastElementChild!.getBoundingClientRect().bottom)).toBeGreaterThanOrEqual(20);
   const scroll = (await page.locator(".feed-scroll").boundingBox())!;
