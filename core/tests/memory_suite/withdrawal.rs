@@ -151,6 +151,12 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
     for n in 0..10 {
         said(&c, done, &format!("a:later-{n}"), "owner", "Noted.").await;
     }
+    // A rule and an understanding that rest on a later message only.
+    ex!(
+        c,
+        "INSERT INTO memory.standing_rules (rule_id, version, kind, scope, agent_id, statement, source_uid, said_at, recorded_by, status)
+         VALUES (gen_random_uuid(), 1, 'conduct', 'agent', 'agent:a', 'Label every crate.', 'a:later-0', now(), 'a', 'active')"
+    );
 
     // A summary job that has read the original, and has not stored its text yet.
     let job = Summary::compressing(conv, 1);
@@ -207,6 +213,14 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
         );
         lines.push(line);
     }
+    ex!(
+        c,
+        "WITH l AS (
+             INSERT INTO memory.lines (page_slug, agent_id, holder, at, grade, text)
+             VALUES ('crates', '*', 'owner', current_date, 'owner', 'Likes labelled crates.') RETURNING line_id)
+         INSERT INTO memory.line_sources (line_id, message_id, agent_id)
+         SELECT line_id, (SELECT message_id FROM talk.messages WHERE uid = 'a:later-0'), 'a' FROM l"
+    );
     ex!(
         c,
         "INSERT INTO memory.reads (agent_id, holder, turn_id, via, summary_id) VALUES ('a', 'owner', $1, 'summary', $2)",
@@ -282,6 +296,12 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
     // The job stores what it read before the withdrawal, and the second page of the expansion is asked for.
     sc!(&s, "a", |tx| job.store(tx, pending, late).await);
     eq!(holding(&c, GONE).await, BTreeSet::new());
+    // The stored digest loses the quote and stays.
+    let marked = format!("[sum:{summary}] This item was forgotten.");
+    eq!(
+        cnt!(c, "talk.messages WHERE strpos(content, $1) > 0", marked),
+        1
+    );
     let shown = expanded(&s, next).await;
     eq!(shown["blocks"], json!([]));
     eq!(shown["status"], json!(expand::PARTLY_OMITTED));
@@ -333,6 +353,11 @@ async fn a_withdrawn_original_leaves_every_store_and_reader_and_does_not_return_
     for place in places {
         assert!(held.contains(place), "{place} lost {KEPT}: {held:?}");
     }
+    // What was settled later on its own support is untouched.
+    let rule = "memory.standing_rules WHERE status = 'active' AND statement = 'Label every crate.'";
+    eq!(cnt!(c, rule), 1);
+    let understood = "memory.lines WHERE state = 'current' AND text = 'Likes labelled crates.'";
+    eq!(cnt!(c, understood), 1);
     eq!(found(&s, GONE).await, BTreeSet::new());
     eq!(
         found(&s, KEPT).await.len(),
