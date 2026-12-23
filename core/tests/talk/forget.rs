@@ -4857,8 +4857,8 @@ async fn summarize_turn_of(db: &Database, quoted: &str, summary: &str) -> String
     format!("sum:{id}")
 }
 
-/// How many tool results and how many saved session lines still hold text.
-async fn copies_left(db: &Database, text: &str) -> (i64, i64) {
+/// What still holds text: tool results, saved session lines, and the model request sent next.
+async fn copies_left(db: &Database, text: &str, next: &Request) -> (i64, i64, bool) {
     let row = qrow(
         db,
         "SELECT (SELECT count(*) FROM talk.messages WHERE role = 'tool' AND strpos(content, $1) > 0),
@@ -4866,7 +4866,8 @@ async fn copies_left(db: &Database, text: &str) -> (i64, i64) {
         &[&text],
     )
     .await;
-    (row.get(0), row.get(1))
+    let sent = next.body.to_string().contains(text);
+    (row.get(0), row.get(1), sent)
 }
 
 #[tokio::test]
@@ -4907,9 +4908,8 @@ async fn forget_line_reaches_an_earlier_ask_result() {
     has! { unrelated; KEPT, &kept_ref };
 
     say_ok(&core, &format!("Forget {gone_ref}.")).await;
-    assert_eq!(copies_left(&db, GONE).await, (0, 0));
     let next = m.requests().last().unwrap().clone();
-    lacks! { &next.body.to_string(); GONE };
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
     assert_eq!(
         vs(paired_tool_result(&next, "call_ask_gone"), "content"),
         "This item was forgotten."
@@ -4958,9 +4958,8 @@ async fn forget_line_reaches_an_earlier_expand_result() {
     has! { unrelated; KEPT };
 
     say_ok(&core, &format!("Forget {gone_ref}.")).await;
-    assert_eq!(copies_left(&db, GONE).await, (0, 0));
     let next = m.requests().last().unwrap().clone();
-    lacks! { &next.body.to_string(); GONE };
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
     assert_eq!(
         vs(paired_tool_result(&next, "call_expand_gone"), "content"),
         "This item was forgotten."
@@ -5031,10 +5030,9 @@ async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
     }
 
     say_ok(&core, &format!("Forget {gone_msg}.")).await;
-    assert_eq!(copies_left(&db, GONE).await, (0, 0));
-    assert_eq!(db_cnt(&db, "memory.shared_forget_marks").await, 1);
     let next = m.requests().last().unwrap().clone();
-    lacks! { &next.body.to_string(); GONE };
+    assert_eq!(copies_left(&db, GONE, &next).await, (0, 0, false));
+    assert_eq!(db_cnt(&db, "memory.shared_forget_marks").await, 1);
     for (call, _) in resting {
         assert_eq!(
             vs(paired_tool_result(&next, call), "content"),
@@ -5150,7 +5148,7 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     let sent = m.requests();
     has! { &sent[2].body.to_string(); GONE };
     let last = sent.last().unwrap();
-    lacks! { &last.body.to_string(); GONE };
+    assert_eq!(copies_left(&db, GONE, last).await, (0, 0, false));
     assert_eq!(
         vs(paired_tool_result(last, "call_ask_live"), "content"),
         "This item was forgotten."
