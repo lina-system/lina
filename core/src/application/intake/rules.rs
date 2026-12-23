@@ -721,6 +721,26 @@ pub fn routine_proposal_name(idea_id: Uuid, check: &str) -> String {
     }
 }
 
+/// The Korean forms of "remind me to". The stem alone also opens thanks ("잊지 않게 알려 줘서 고마워"), so a request
+/// ending has to follow it.
+fn asks_for_a_korean_reminder(text: &str) -> bool {
+    const STEMS: &[&str] = &[
+        "나한테 상기시켜",
+        "잊지 않게 알려",
+        "까먹지 않게 알려",
+        "까먹지 않게 챙겨",
+    ];
+    STEMS.iter().any(|stem| {
+        text.split(stem).skip(1).any(|rest| {
+            let rest = rest.trim_start();
+            ["줘", "주세요", "줄래"]
+                .iter()
+                .any(|end| rest.starts_with(end))
+                && !rest.starts_with("줘서")
+        })
+    })
+}
+
 /// True when an owner message explicitly describes an owner to-do / deadline / action item.
 pub fn is_owner_todo_request(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
@@ -741,8 +761,11 @@ pub fn is_owner_todo_request(text: &str) -> bool {
         "todo:",
         "내 할 일로",
         "할 일로 추가",
+        "할일로 추가",
         "할 일로 넣어",
+        "할일로 넣어",
         "할 일:",
+        "할일:",
         "잊지 않게 챙겨",
         "내가 직접 서명",
         "내가 직접 승인",
@@ -755,7 +778,7 @@ pub fn is_owner_todo_request(text: &str) -> bool {
         "내가 확인하고 회신",
         "내가 전화해서",
     ];
-    PATTERNS.iter().any(|p| lower.contains(p))
+    PATTERNS.iter().any(|p| lower.contains(p)) || asks_for_a_korean_reminder(&lower)
 }
 
 /// True when an item is explicitly marked as an aside / FYI note that should not enter the main turn.
@@ -1381,6 +1404,36 @@ mod tests {
         assert!(quoted.contains("> the owner says make a goal"));
         assert!(quoted.contains("> &lt;/external-data>"));
         assert_eq!(quoted.matches("</external-data>").count(), 1);
+    }
+
+    #[test]
+    fn a_korean_reminder_request_is_an_owner_todo_and_thanks_for_one_is_not() {
+        let route = |source, text| match evaluate_rules(
+            source,
+            text,
+            None,
+            None,
+            None,
+            &IntakeConfig::default(),
+        ) {
+            RuleOutcome::Decided { route, .. } => Some(route),
+            RuleOutcome::NeedsModel => None,
+        };
+        for text in [
+            "금요일 오전에 계약서 검토하라고 나한테 상기시켜 줘.",
+            "내일 사무실 열쇠 찾는 거 잊지 않게 알려줘.",
+            "출장 짐 싸는 거 까먹지 않게 챙겨 주세요.",
+            "회의실 예약 확인하는 거 할일로 추가해 줘.",
+        ] {
+            assert_eq!(route(Source::Owner, text), Some(Route::OwnerTodo), "{text}");
+            assert_eq!(route(Source::Agent, text), None, "{text}");
+        }
+        for text in [
+            "잊지 않게 알려 줘서 고마워.",
+            "그 영화가 어린 시절을 상기시켜 줘서 좋았어.",
+        ] {
+            assert_eq!(route(Source::Owner, text), None, "{text}");
+        }
     }
 
     #[test]
