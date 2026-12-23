@@ -798,10 +798,7 @@ async fn telegram_sends_a_file_above_8_mib_to_the_large_file_store_once() {
     let dir = scratch("telegram_large");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (
-        film(),
-        base16ct::lower::encode_string(&Sha256::digest(film())),
-    );
+    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
     let key = ("files".to_owned(), sha.clone());
 
     deliver_film(&bot, 1, &bytes);
@@ -844,10 +841,7 @@ async fn telegram_sends_a_file_above_8_mib_to_the_built_in_store_of_a_core_with_
     let dir = scratch("telegram_built_in");
     let (url, bot) = start_bot().await;
     let cl = start_tg(&url, &core, &dir);
-    let (bytes, sha) = (
-        film(),
-        base16ct::lower::encode_string(&Sha256::digest(film())),
-    );
+    let (bytes, sha) = (film(), base16ct::lower::encode_string(&Sha256::digest(film())));
     deliver_film(&bot, 1, &bytes);
     let heard = heard_answers(&bot, 1).await;
     assert!(heard == ["Seen."]);
