@@ -594,6 +594,42 @@ describe("moving through the lens (lina#82)", () => {
     expect(sent).toEqual([options[0]]);
   });
 
+  test("while other options are on their way, a press on the ones still drawn sends neither", async () => {
+    const { sent, after, ask, glasses } = await open(["화요일", "목요일"]);
+    const held: ((drawn: boolean) => void)[] = [];
+    glasses.accept = () => new Promise((settled) => held.push(settled));
+    await ask(["오전", "오후"]);
+    await after(LIST);
+    await ask(["서울", "부산"]);
+    // The glasses drew the second list; the third is still on its way.
+    held[0](true);
+    await settle();
+    expect((await after(LIST)).options).toEqual(["오전", "오후"]);
+    expect(sent).toEqual([]);
+    held[1](true);
+    await settle();
+    await after(LIST);
+    expect(sent).toEqual(["서울"]);
+  });
+
+  test("a startup page the glasses refuse is created again at the next gesture", async () => {
+    const calls: string[] = [];
+    let touch: (event: unknown) => void = () => {};
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async () => (calls.push("create"), calls.length === 1 ? 1 : 0),
+      rebuildPageContainer: async () => (calls.push("rebuild"), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    const source = { read: () => new Promise(() => {}), changes: () => ({ close() {} }) } as unknown as Source;
+    new Lens(bridge, source).start();
+    await settle();
+    touch(PRESS);
+    await settle();
+    touch(PRESS);
+    await settle();
+    expect(calls).toEqual(["create", "create"]);
+  });
+
   test("a gesture the SDK does not know answers nothing, and a press sent without a type answers", async () => {
     const { sent, after } = await open(["화요일", "목요일"]);
     await after(evenHubEventFromJson({ type: "listEvent", jsonData: { containerID: 2, eventType: 42 } }));

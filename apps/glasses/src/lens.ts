@@ -75,9 +75,9 @@ export class Lens {
     if (key === this.drawn) return;
     this.drawn = key;
     this.shown = false;
-    const run = ++this.draws, first = !this.started;
-    this.started = true;
-    const send = async () => (first ? (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page)))) === 0 : this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page))));
+    const run = ++this.draws;
+    // The SDK rebuilds only a startup page the glasses accepted, so a refused one is created again.
+    const send = async () => (this.started ? this.bridge.rebuildPageContainer(new RebuildPageContainer(containers(page))) : (this.started = (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(containers(page)))) === 0));
     this.drawing = this.drawing.then(send).catch(() => false).then((shown) => {
       if (run !== this.draws) return;
       this.shown = shown;
