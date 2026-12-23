@@ -8,7 +8,9 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
-    const layout = await card.evaluate(el => {
+    const layout = await card.evaluate(list => {
+      // A list under a title of its own lies flat in the titled card, which is then the raised surface.
+      const el = list.closest(".is-titled") ?? list;
       // Beside the settings menu a short list is a centered column and any other page starts at the left, 24px in.
       const page = el.closest(".settings-body > .settings"), painted = el.closest(".phone-main, .list-pane, .detail-pane")!, pane = page?.parentElement ?? painted;
       const p = pane.getBoundingClientRect(), c = (el.closest(".settings-columns") ?? el).getBoundingClientRect();
