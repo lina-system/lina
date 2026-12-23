@@ -340,14 +340,14 @@ test("a kernel that crashes loses its cells, and the next cell starts a new gene
 
 test("forked children print beside their cell, and only the kernel reports it", async () => {
 	const engine = await h.open(await makeLayout(), { code_kernel });
-	const [pool, forked, next] = await turn(
+	const [forked, pool, next] = await turn(
 		engine,
+		cell("python", "import os\nif (pid := os.fork()) == 0: print('from the child')\nelse: print('child gave', os.waitpid(pid, 0)[1])"),
 		// Far more than a socket takes at once, so frames written by several processes would interleave.
 		cell(
 			"python",
 			"import multiprocessing, os\ndef work(n):\n    for _ in range(40): print('\\uac00' * 30000)\n    return n\nwith multiprocessing.get_context('fork').Pool(8) as pool: done = pool.map(work, range(8))\nprint('pool', done)",
 		),
-		cell("python", "if (pid := os.fork()) == 0: print('from the child')\nelse: print('child gave', os.waitpid(pid, 0)[1])"),
 		cell("python", "done"),
 	);
 	expect(pool!.details.cells).toMatchObject([{ execution: "completed", generation: 1 }]);
