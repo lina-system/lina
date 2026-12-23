@@ -42,8 +42,8 @@ function askCard(t, i) {
 const monitorCard = (m) =>
   btn(
     `go:talk/${m.a}/monitor`,
-    `<span class="head">${icon('activity')}<strong class="grow">${esc(m.name)}</strong>${icon('next')}</span><p>${esc(m.line)}</p>`,
-    'fileCard',
+    `<span class="tile">${icon('activity')}</span><span class="grow"><strong>${esc(m.name)}</strong><span>${esc(m.line)}</span></span>${icon('next')}`,
+    'monitorCard',
   )
 function monitorPage(a) {
   const m = monitors.find((m) => m.a === a)

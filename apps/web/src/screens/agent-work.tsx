@@ -106,8 +106,9 @@ export function MonitorCard({ agent, id, title, line }: { agent: string; id: str
   return (
     <button type="button" class="item-card is-row monitor-card" data-testid="monitor-card" onClick={() => side.open(agent, { kind: "automation", id }, "chat")}>
       <span class="item-card-row">
-        <ActivityIcon />
+        <span class="monitor-card-mark"><ActivityIcon /></span>
         <span class="item-card-text"><span class="item-card-title">{title || AUTOMATION.monitor}</span> <span class="item-card-status"><span class="one-line">{line}</span></span></span>
+        <Disclosure />
       </span>
     </button>
   );
