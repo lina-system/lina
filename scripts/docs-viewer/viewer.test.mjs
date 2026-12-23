@@ -99,6 +99,33 @@ test('a comparison address follows its edit after insertion and disappears with 
   });
 });
 
+test('a comparison address survives an edit directly beside its own', () => {
+  const path = 'docs/tour.md';
+  const base = '# Tour\n\nAlpha.\n\nOld.\n\nTail.\n';
+  repository({ [path]: base }, (build) => {
+    const changes = (out, text) => {
+      const html = build(out, { reviews: [{ path, sha256: digest(base), text }] }).read('doc-docs--tour.html');
+      return html.split('data-mode="changes"')[1].split('</template>')[0];
+    };
+    const copied = (html) => html.match(/<h2 id="([^"]+)"/)[1];
+    const edits = { reworded: base.replace('Old.', 'New.'), removed: base.replace('Old.\n\n', '') };
+    for (const [name, edited] of Object.entries(edits)) {
+      const link = `id="${copied(changes(name, edited))}"`;
+      const neighbours = {
+        above: ['Alpha.', 'Alpha two.'],
+        inserted: ['Alpha.', 'Alpha.\n\nInserted.'],
+        below: ['Tail.', 'Tail two.'],
+      };
+      for (const [place, [from, to]] of Object.entries(neighbours)) {
+        const html = changes(`${name}-${place}`, edited.replace(from, to));
+        expect(html.match(/class="change"/g)).toHaveLength(1);
+        expect(html.split(link)).toHaveLength(2);
+        expect(changes(`${name}-${place}-only`, base.replace(from, to))).not.toContain(link);
+      }
+    }
+  });
+});
+
 test('a topic collects edits from two files and links back to the translated passage', () => {
   const base = '# Guide\n\nA\nB\nC\n\nOld';
   const text = base.replace('Old', 'New');

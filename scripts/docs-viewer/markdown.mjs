@@ -260,6 +260,12 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
   const base = doc.pages.get('base'),
     review = doc.pages.get('review');
   const ids = new Set();
+  // Neighbouring edits merge into one hunk, so every changed passage keeps an address of its own.
+  const addresses = (side, text) =>
+    splitBlocks(text).map(({ raw }) => ({
+      id: unique(ids, `${prefix}change-${digest(JSON.stringify([side, raw.trimEnd()])).slice(0, 16)}`),
+      size: raw.length,
+    }));
   const title = `<h1>${esc(doc.title)}</h1><p class="count">${doc.hunks.length}곳</p>`;
   const part = (key, label, page, line, body) => {
     const target = page?.lines.findLast((start) => start <= line) ?? page?.lines[0];
@@ -278,8 +284,17 @@ export function comparison(doc, render, prefix = '', useKorean = true) {
         );
         const heading = (review ?? base)?.heads.findLast((h) => h.line <= (review ? newStart : oldStart));
         const operation = !before ? '추가' : !after ? '삭제' : '수정';
-        const id = unique(ids, `${prefix}change-${digest(JSON.stringify([before, after])).slice(0, 16)}`);
-        return `<section class="change"><h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
+        const added = addresses('after', after),
+          removed = addresses('before', before);
+        // The longest passage is the least likely to be repeated elsewhere, unlike a short heading.
+        const [{ id } = { id: unique(ids, `${prefix}change-blank`) }] = (added.length ? added : removed).toSorted(
+          (x, y) => y.size - x.size,
+        );
+        const aliases = [...added, ...removed]
+          .filter((address) => address.id !== id)
+          .map((address) => `<span id="${address.id}" class="heading-alias"></span>`)
+          .join('');
+        return `<section class="change">${aliases}<h2 id="${id}"><span>${i + 1}. ${operation}</span> ${esc(heading?.label || doc.title)}</h2>
       ${part('before', a.page !== base ? '기준 번역' : '기준', a.page, a.line, left)}${part('after', b.page !== review ? '검토안 번역' : '검토안', b.page, b.line, right)}</section>`;
       })
       .join('')
