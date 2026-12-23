@@ -1,4 +1,4 @@
-# Domain strings
+# Domain strings and hybrid signatures
 
 > Architecture: [Authority and recovery](../ARCHITECTURE.md#authority-and-recovery)
 
@@ -32,6 +32,15 @@ To add a context:
 1. Add a variant to `Domain` and a row here, in the same order.
 2. As a prefix, write the string, one NUL byte, then the data. The NUL keeps `v1` from being the start of `v10`. The two vault hashes put a 4-byte field length after the string instead (#2137).
 3. For another algorithm or layout, add a string with the next version. Never change or reuse a string that something was made with.
+
+## Hybrid signatures
+
+`core/src/platform/crypto/sign.rs` signs with Ed25519 and ML-DSA-65 (FIPS 204, pure mode) from `aws-lc-rs`. Both keys sign the same bytes: the domain string, one NUL, and the message. A signature is valid only when both halves verify. No setting accepts one half.
+
+- **Context.** The ML-DSA context is the domain string. It is empty for `lina-release-v1` and `lina-keyset-v1` only, as #1223 defines.
+- **Format.** In JSON a signature is an array of exactly two entries, `ed25519` and then `ml-dsa-65`. Each entry is `{"alg", "key_id", "bytes"}`, with `bytes` in padded base64. A missing, extra, repeated, reordered or unknown entry or field is refused, and so is a key id other than the verifier's.
+- **Keys.** A signer takes PKCS#8 private keys and a verifier takes raw public keys. The caller names each key's id and decides which keys to trust.
+- **Library.** The context functions need the `unstable` feature of `aws-lc-rs`, so their API can change in a minor release. `Cargo.lock` fixes the version.
 
 ## Contexts without a LINA string
 

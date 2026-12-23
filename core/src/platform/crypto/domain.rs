@@ -58,6 +58,14 @@ impl Domain {
     pub const fn as_bytes(self) -> &'static [u8] {
         self.as_str().as_bytes()
     }
+
+    /// #1223 fixed an empty context for its two strings, so they are told apart by the message prefix alone.
+    pub(super) const fn ml_dsa_context(self) -> &'static [u8] {
+        match self {
+            Self::Release | Self::KeySet => b"",
+            other => other.as_bytes(),
+        }
+    }
 }
 
 #[cfg(test)]
