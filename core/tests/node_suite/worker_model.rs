@@ -52,6 +52,21 @@ async fn harness(name: &str) -> Harness {
                     Reply::Raw(format!("{event}\n\ndata: [DONE]\n\n"))
                 }
                 Some("empty") => Reply::Stream(vec![], None),
+                Some("counted") => Reply::Stream(vec!["pears".into()], Some(counted())),
+                Some("counted half") => Reply::Raw(format!(
+                    "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"pe\"}}}}],\"usage\":{}}}\n\n",
+                    counted()
+                )),
+                Some(asked @ ("counted too high" | "counted with a NUL")) => {
+                    let odd = if asked == "counted too high" {
+                        r#""total_tokens":1e30"#
+                    } else {
+                        r#""note":"\u0000""#
+                    };
+                    Reply::Raw(format!(
+                        "data: {{\"choices\":[],\"usage\":{{\"prompt_tokens\":11,\"completion_tokens\":3,{odd}}}}}\n\ndata: [DONE]\n\n"
+                    ))
+                }
                 Some("no end") => Reply::Broken(vec!["pears".into()]),
                 Some("long") => Reply::Status(
                     400,
@@ -75,6 +90,12 @@ async fn harness(name: &str) -> Harness {
         scratch,
         bin,
     }
+}
+
+/// The usage the gateway gives a request that asks for `counted`.
+fn counted() -> Value {
+    json!({"prompt_tokens": 11, "completion_tokens": 3, "total_tokens": 14, "cost": 0.25,
+        "prompt_tokens_details": {"cached_tokens": 4}, "completion_tokens_details": {"reasoning_tokens": 2}})
 }
 
 /// A chat event whose lines are `length` bytes long, with `model` behind its text when it names one. The text and what
@@ -420,6 +441,30 @@ fn answered(id: Uuid, tokens: Option<i64>) -> Row {
     (Some(id), "subagent".into(), false, None, None, tokens)
 }
 
+/// What the owner's usage page shows of the purpose `subagent`.
+async fn shown(t: &Taken) -> Value {
+    let page = t
+        .node
+        .client
+        .get(format!(
+            "{}/api/lina/usage/agents",
+            lina_node::base(&t.h.core)
+        ))
+        .header("x-lina-token", super::server::TOKEN)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(page.status(), StatusCode::OK);
+    let page: Value = page.json().await.unwrap();
+    page["purposes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["purpose"] == "subagent")
+        .unwrap()
+        .clone()
+}
+
 async fn seen_to_end(t: &Taken, id: Uuid) {
     eventually("the relay did not see the answer end", async || {
         (on_the_way(t).await[id.to_string()]["answered"] == true).then_some(())
@@ -513,6 +558,123 @@ async fn a_request_that_names_no_id_still_leaves_one_row_of_the_run() {
     assert!(rows[0].0.is_some() && !rows[0].2, "{rows:?}");
 }
 
+/// lina#2038: the relay's own reading is all the core has of a call its caller never reports.
+#[tokio::test]
+async fn a_request_with_no_report_keeps_the_usage_the_gateway_gave_and_one_that_broke_off_none() {
+    let t = taken("requests_counted").await;
+    for content in ["counted", "counted half"] {
+        let answer = relay(&t, Some(&t.claim), &t.run, &request(content)).await;
+        answer.bytes().await.unwrap();
+    }
+    stop(&t).await;
+    settled(&t, 2).await;
+    let run: Uuid = t.run.parse().unwrap();
+    let sql = "SELECT failed, usage FROM public.model_calls WHERE run_id = $1 ORDER BY failed";
+    let (db, connection) = tokio_postgres::connect(&t.h.db.owner_dsn(), tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let got: Vec<(bool, Option<Value>)> = db
+        .query(sql, &[&run])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(got, [(false, Some(counted())), (true, None)]);
+}
+
+/// lina#2038: a number no sum can cast would fail the usage page for good, and PostgreSQL refuses a NUL with the note
+/// it is in.
+#[tokio::test]
+async fn a_usage_the_ledger_cannot_hold_whole_still_settles_as_answered_and_is_counted() {
+    let t = taken("requests_counted_oddly").await;
+    for content in ["counted too high", "counted with a NUL"] {
+        let answer = ask(&t, Uuid::new_v4(), content).await;
+        assert!(answer.text().await.unwrap().contains("[DONE]"));
+    }
+    stop(&t).await;
+    settled(&t, 2).await;
+    let parts = shown(&t).await;
+    assert_eq!(
+        [
+            &parts["today"],
+            &parts["unmeasured"]["today"],
+            &parts["failed"]["today"]
+        ],
+        [&json!(28), &json!(0), &json!(0)],
+        "{parts}"
+    );
+}
+
+#[tokio::test]
+async fn a_reported_request_is_one_row_and_one_count_whether_the_report_or_the_gateways_usage_is_first()
+ {
+    let mut t = taken("requests_counted_once").await;
+    let (open, gate) = mpsc::channel::<()>();
+    let mut gate = Some(gate);
+    let magpie = Magpie::answering(move |request| {
+        if request.body["messages"][0]["content"] != "held" {
+            return Reply::Stream(vec!["pears".into()], Some(counted()));
+        }
+        Reply::GatedRaw(
+            "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"pe\"}}]}\n\n".into(),
+            gate.take().unwrap(),
+            format!(
+                "data: {{\"choices\":[],\"usage\":{}}}\n\ndata: [DONE]\n\n",
+                counted()
+            ),
+        )
+    });
+    t.h.core = {
+        drop(t.h.core);
+        Core::start(&t.h.db, &magpie)
+    };
+    t.h.magpie = magpie;
+    t.node = t.h.scripted(&t.token);
+    let [report_first, usage_first, unreported] = [(); 3].map(|()| Uuid::new_v4());
+
+    let held = ask(&t, report_first, "held").await;
+    assert_eq!(
+        report(&t, report_first, "model-a").await,
+        StatusCode::NO_CONTENT
+    );
+    open.send(()).unwrap();
+    assert!(held.text().await.unwrap().contains("[DONE]"));
+
+    for id in [usage_first, unreported] {
+        ask(&t, id, "count").await.text().await.unwrap();
+        seen_to_end(&t, id).await;
+        assert_eq!(on_the_way(&t).await[id.to_string()]["usage"], counted());
+    }
+    assert_eq!(
+        report(&t, usage_first, "model-a").await,
+        StatusCode::NO_CONTENT
+    );
+    stop(&t).await;
+    // The row of the unreported request shows that a settling pass ran.
+    let mut got = settled(&t, 3).await;
+    let mut want = vec![
+        answered(report_first, Some(150)),
+        answered(usage_first, Some(150)),
+        answered(unreported, Some(14)),
+    ];
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+    let run: Uuid = t.run.parse().unwrap();
+    let sql =
+        "SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = $1";
+    let goal =
+        t.h.shared(async |tx| Ok(tx.query_one(sql, &[&run]).await?.get(0)))
+            .await;
+    let receipt = lina_core::serve::goal_receipt(&t.h.store, goals::GoalId(goal))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(receipt["tokens"], 314, "{receipt}");
+}
+
 #[tokio::test]
 async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_report() {
     let t = taken("requests_cut_off").await;
@@ -547,30 +709,11 @@ async fn a_cancel_leaves_one_row_for_each_request_that_went_out_and_had_no_repor
     got.sort();
     want.sort();
     assert_eq!(got, want);
-    let shown: Value = t
-        .node
-        .client
-        .get(format!(
-            "{}/api/lina/usage/agents",
-            lina_node::base(&t.h.core)
-        ))
-        .header("x-lina-token", super::server::TOKEN)
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    let parts = shown["purposes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|p| p["purpose"] == "subagent")
-        .unwrap();
+    let parts = shown(&t).await;
     assert_eq!(
         (&parts["unmeasured"]["today"], &parts["failed"]["today"]),
         (&json!(1), &json!(2)),
-        "an answer that ended is not shown as failed: {shown}"
+        "an answer that ended is not shown as failed: {parts}"
     );
     let late = ask(&t, Uuid::new_v4(), "count").await;
     assert_eq!(

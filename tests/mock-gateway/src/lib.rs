@@ -38,6 +38,8 @@ pub enum Reply {
     /// A mixed answer whose every chunk names `model`, as a gateway names the model it answered with.
     Named(String, Vec<Part>, Option<Value>),
     Raw(String),
+    /// [`Reply::Raw`] in two parts, the second once the gate opens.
+    GatedRaw(String, Receiver<()>, String),
     /// The connection closes with no answer at all.
     Gone,
 }
@@ -449,6 +451,13 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &parts[..1])?;
             let _ = gate.recv();
             send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
+        Reply::GatedRaw(first, gate, last) => {
+            socket.write_all(SSE_HDR)?;
+            send_parts(&mut socket, &[first])?;
+            let _ = gate.recv();
+            send_parts(&mut socket, &[last])?;
             return Ok(None);
         }
         Reply::Slow(chunks, pause) => {

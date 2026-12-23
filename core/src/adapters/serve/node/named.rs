@@ -1,6 +1,6 @@
-//! The model a chat event names, read while its bytes pass. The event is not held, so one of any length is read in the
-//! same small memory (lina#1501), and it is checked to the end: one that is no JSON object names nothing, as it does
-//! for the engine, which cannot parse it.
+//! The model a chat event names and the usage it gives, read while its bytes pass. The event is not held, so one of any
+//! length is read in the same small memory (lina#1501), and it is checked to the end: one that is no JSON object names
+//! and gives nothing, as it does for the engine, which cannot parse it.
 
 /// What the events of an answer named so far.
 #[derive(Debug, Default, PartialEq)]
@@ -14,11 +14,13 @@ pub(super) enum Named {
 
 /// A model id of 128 characters as JSON writes it at most: each escaped, and the quotes. A longer string is no id.
 const TOKEN: usize = 128 * 6 + 2;
+/// The bytes of a `usage` object kept at most. A gateway's is a few hundred; a longer one is no usage.
+const USAGE: usize = 16 * 1024;
 /// How deep an event nests at most, as `serde_json` has it.
 const DEPTH: u32 = 127;
 
-/// One event. Only a member of the object itself names the model, and the last one when it is repeated, as a JSON
-/// parser reads it.
+/// One event. Only a member of the object itself names the model or gives the usage, and the last one when it is
+/// repeated, as a JSON parser reads it.
 #[derive(Default)]
 pub(super) struct Event {
     at: At,
@@ -27,9 +29,19 @@ pub(super) struct Event {
     objects: u128,
     /// The last string among the object's own members, with its quotes, up to more than [`TOKEN`].
     token: Vec<u8>,
-    /// The object's member being read is `model`.
-    model: bool,
+    member: Member,
     named: Named,
+    /// The text of the `usage` member when it is an object or a list, up to more than [`USAGE`].
+    usage: Vec<u8>,
+}
+
+/// The object's member being read.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Member {
+    #[default]
+    Other,
+    Model,
+    Usage,
 }
 
 /// What may come next.
@@ -132,12 +144,19 @@ impl Part {
 impl Event {
     pub(super) fn read(&mut self, bytes: &[u8]) {
         for &byte in bytes {
+            let nested = self.depth > 1;
             match self.next(byte) {
                 Some(at) => self.at = at,
                 None => {
                     self.at = At::Broken;
                     return;
                 }
+            }
+            if self.member == Member::Usage
+                && (nested || self.depth > 1)
+                && self.usage.len() <= USAGE
+            {
+                self.usage.push(byte);
             }
         }
     }
@@ -189,8 +208,12 @@ impl Event {
             }
             (At::Colon, b':') => Some(At::Value { first: false }),
             (At::Value { .. }, _) => {
-                if own && self.model {
-                    self.named = Named::NotYet;
+                if own {
+                    match self.member {
+                        Member::Model => self.named = Named::NotYet,
+                        Member::Usage => self.usage.clear(),
+                        Member::Other => {}
+                    }
                 }
                 match byte {
                     b'"' => Some(self.string(false)),
@@ -243,14 +266,24 @@ impl Event {
     fn text(&mut self, key: bool) {
         let text = serde_json::from_slice::<String>(&self.token).ok();
         if key {
-            self.model = text.as_deref() == Some("model");
-        } else if self.model {
+            self.member = match text.as_deref() {
+                Some("model") => Member::Model,
+                Some("usage") => Member::Usage,
+                _ => Member::Other,
+            };
+        } else if self.member == Member::Model {
             self.named = match text {
                 Some(text) if text.is_empty() => Named::NotYet,
                 Some(text) if super::usage::model_id(&text) => Named::Model(text),
                 _ => Named::Other,
             };
         }
+    }
+
+    /// The JSON text of the usage the event gave, cut off when it is longer than one is: nothing when the event broke off,
+    /// is no JSON object or gave none, as each event before the last does with `null`.
+    pub(super) fn usage(&self) -> Option<&[u8]> {
+        (matches!(self.at, At::End) && !self.usage.is_empty()).then_some(&self.usage)
     }
 
     /// What the event named: nothing when it broke off or is no JSON object.

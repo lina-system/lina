@@ -3,10 +3,11 @@
 //! gateway, and notes that it goes out before the gateway can have it. The run's report of the request takes it off in
 //! the transaction that writes its `public.model_calls` row. What is still there once the run has ended can get no
 //! report, as its claim is gone: a request that went out becomes a failed row with no kind, as a call the core stops
-//! waiting for does; one whose whole answer the relay passed on becomes an answered row with no token count, which the
-//! sums count as unmeasured; and one with no such note never reached the gateway: it stays here, counted nowhere and
-//! never sent again. A core that stops between the note and the send leaves a request the gateway does not have with
-//! the note of one it may have, so that one becomes a failed row too.
+//! waiting for does; one whose whole answer the relay passed on becomes an answered row with the usage the gateway gave
+//! in it (lina#2038), or with no token count when it gave none, which the sums count as unmeasured; and one with no such
+//! note never reached the gateway: it stays here, counted nowhere and never sent again. A core that stops between the
+//! note and the send leaves a request the gateway does not have with the note of one it may have, so that one becomes a
+//! failed row too.
 //! A run that waits for a usage limit keeps its requests: its next claim still reports them under their ids.
 
 use std::time::{Duration, SystemTime};
@@ -161,7 +162,7 @@ async fn settle_run(
                 Duration::from_millis,
             ),
             first_token: None,
-            usage: None,
+            usage: request.get("usage").cloned(),
             failed: request["answered"] != true,
             texts: None,
         };
@@ -186,11 +187,12 @@ async fn settle_run(
 }
 
 /// What the relay saw of a request it sent: that it went out, how long it took, whether its whole answer passed, the
-/// model the answer named and the status of a refusal.
+/// model the answer named, the usage it gave and the status of a refusal.
 pub(crate) fn seen(
     took: Duration,
     answered: bool,
     named: Option<&str>,
+    usage: Option<Value>,
     status: Option<u16>,
 ) -> Value {
     let mut seen = json!({"sent": true, "ms": u64::try_from(took.as_millis()).unwrap_or(u64::MAX)});
@@ -199,6 +201,9 @@ pub(crate) fn seen(
     }
     if let Some(named) = named {
         seen["named"] = json!(named);
+    }
+    if let Some(usage) = usage {
+        seen["usage"] = usage;
     }
     if let Some(status) = status {
         seen["status"] = json!(status);
