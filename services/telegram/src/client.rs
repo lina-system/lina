@@ -153,14 +153,13 @@ impl Client {
         uuid::Builder::from_custom_bytes(id).into_uuid()
     }
 
-    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and `id` makes
-    /// asking again safe. Gives up only on a core that answers with nothing but 5xx. `accepted` is dropped once the
-    /// core has the message in its place, or will not take it.
+    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and its id makes
+    /// asking again safe. Gives up after [`MAX_CORE_FAILURES`] 5xx with no working look at the history between them.
+    /// `accepted` is dropped once the core has the message in its place, or will not take it.
     async fn talk(
         &self,
         agent: &str,
-        id: Uuid,
-        parts: &[Value],
+        message: &Value,
         accepted: oneshot::Sender<()>,
         reply: &mut Delivery,
         save: Save<'_>,
@@ -169,7 +168,7 @@ impl Client {
         let mut failures = 0;
         loop {
             match self
-                .ask_core(agent, id, parts, &mut accepted, reply, save)
+                .ask_core(agent, message, &mut accepted, &mut failures, reply, save)
                 .await
             {
                 Err(error @ Error::CoreFailed(_)) => {
@@ -192,15 +191,15 @@ impl Client {
     async fn ask_core(
         &self,
         agent: &str,
-        id: Uuid,
-        parts: &[Value],
+        message: &Value,
         accepted: &mut Option<oneshot::Sender<()>>,
+        failures: &mut u32,
         reply: &mut Delivery,
         save: Save<'_>,
     ) -> Result<Vec<String>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
-            .json(&json!({"id": id.to_string(), "parts": parts}))
+            .json(message)
             .send()
             .await
             .map_err(Error::http)?;
@@ -233,7 +232,7 @@ impl Client {
                 match name.as_str() {
                     "talk.started" if data["delivery"] == "duplicate" => {
                         let message = data["message_id"].as_str().unwrap_or_default();
-                        return self.answered_before(agent, message).await;
+                        return self.answered_before(agent, message, failures).await;
                     }
                     "message.started" => written.clear(),
                     "assistant.delta" => {
@@ -266,8 +265,14 @@ impl Client {
         }
     }
 
-    /// The core answers a repeat with no reply of its own; the history has the first one's.
-    async fn answered_before(&self, agent: &str, message: &str) -> Result<Vec<String>, Error> {
+    /// The core answers a repeat with no reply of its own; the history has the first one's. A look that works sets
+    /// `failures` back. The `duplicate` before it does not: a history that always fails must not hold back the bot.
+    async fn answered_before(
+        &self,
+        agent: &str,
+        message: &str,
+        failures: &mut u32,
+    ) -> Result<Vec<String>, Error> {
         loop {
             let resp = self
                 .core_get(&format!("agents/{agent}/talk"))
@@ -278,6 +283,7 @@ impl Client {
                 return Err(refusal(resp).await);
             }
             let history: Value = resp.json().await.map_err(Error::http)?;
+            *failures = 0;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
             let Some(own) = entries.find(|entry| entry["id"] == message) else {
@@ -369,8 +375,9 @@ impl Client {
                         let message = self.message_id(id, &inbound);
                         waiting().insert(message);
                         let save = |now: &Delivery| receipts().hold(id, &held, now);
+                        let body = json!({"id": message.to_string(), "parts": parts});
                         let answered = self
-                            .talk(&held.agent, message, &parts, accepted, &mut reply, &save)
+                            .talk(&held.agent, &body, accepted, &mut reply, &save)
                             .await;
                         waiting().remove(&message);
                         answered
