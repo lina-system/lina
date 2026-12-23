@@ -12,7 +12,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::RETRY;
-use crate::delivery::Delivery;
+use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
@@ -164,23 +164,22 @@ impl Client {
         uuid::Builder::from_custom_bytes(id).into_uuid()
     }
 
-    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and `id` makes
-    /// asking again safe. Gives up only on a core that answers with nothing but 5xx. `accepted` is dropped once the
-    /// core has the message in its place, or will not take it.
+    /// Asks until the core answers: a lost answer or a 5xx does not say whether it took the message, and its id makes
+    /// asking again safe. Gives up after [`MAX_CORE_FAILURES`] 5xx with no working look at the history between them.
+    /// `accepted` is dropped once the core has the message in its place, or will not take it.
     async fn talk(
         &self,
         route: &str,
-        id: Uuid,
-        parts: &[Value],
+        message: &Value,
         accepted: oneshot::Sender<()>,
         reply: &mut Delivery,
         save: Save<'_>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         let mut accepted = Some(accepted);
         let mut failures = 0;
         loop {
             match self
-                .ask_core(route, id, parts, &mut accepted, reply, save)
+                .ask_core(route, message, &mut accepted, &mut failures, reply, save)
                 .await
             {
                 Err(error @ Error::CoreFailed(_)) => {
@@ -203,15 +202,15 @@ impl Client {
     async fn ask_core(
         &self,
         route: &str,
-        id: Uuid,
-        parts: &[Value],
+        message: &Value,
         accepted: &mut Option<oneshot::Sender<()>>,
+        failures: &mut u32,
         reply: &mut Delivery,
         save: Save<'_>,
-    ) -> Result<Vec<String>, Error> {
+    ) -> Result<Vec<Message>, Error> {
         let resp = self
             .core_post(route)
-            .json(&json!({"id": id.to_string(), "parts": parts}))
+            .json(message)
             .send()
             .await
             .map_err(Error::http)?;
@@ -226,12 +225,13 @@ impl Client {
             self.preview_after.min(REFRESH),
         );
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        let (mut unread, mut texts, mut written) = (Vec::new(), Vec::new(), String::new());
+        let (mut unread, mut said) = (Vec::new(), Vec::new());
+        let mut writing = Message::default();
         loop {
             let chunk = tokio::select! {
                 chunk = body.next() => chunk,
                 _ = tick.tick() => {
-                    self.preview(reply, &written, save).await?;
+                    self.preview(reply, &writing.text, save).await?;
                     continue;
                 }
             };
@@ -244,32 +244,27 @@ impl Client {
                 match name.as_str() {
                     "talk.started" if data["delivery"] == "duplicate" => {
                         let message = data["message_id"].as_str().unwrap_or_default();
-                        return self.answered_before(route, message).await;
+                        return self.answered_before(route, message, failures).await;
                     }
-                    "message.started" => written.clear(),
+                    // The core completes its own messages only when the turn ends, but starts one only after the last.
+                    "message.started" => {
+                        let whole = std::mem::take(&mut writing);
+                        self.say(reply, &mut said, whole, save).await?;
+                    }
                     "assistant.delta" => {
-                        written.push_str(data["delta"].as_str().unwrap_or_default());
+                        writing.id = data["message_id"].as_str().unwrap_or_default().to_owned();
+                        writing.text += data["delta"].as_str().unwrap_or_default();
                     }
                     "assistant.completed" => {
-                        written.clear();
-                        if let Some(text) = words(&data["content"]) {
-                            reply.push(&text);
-                            texts.push(text);
-                            match self.send(reply, save).await {
-                                Err(error @ Error::Receipts(_)) => return Err(error),
-                                // What is left goes out with the rest of the answer.
-                                Err(error) => self.log(error),
-                                Ok(()) => {}
-                            }
-                        }
+                        writing = Message::default();
+                        let whole = Message::new(&data["message_id"], &data["content"]);
+                        self.say(reply, &mut said, whole, save).await?;
                     }
-                    "error" => texts.extend(words(&data["message"])),
+                    "error" => said.push(Message::new(&Value::Null, &data["message"])),
                     "done" => {
                         // A stopped or failed answer keeps what it had said.
-                        if !written.trim().is_empty() {
-                            texts.push(written);
-                        }
-                        return Ok(texts);
+                        note(&mut said, writing);
+                        return Ok(said);
                     }
                     _ => {}
                 }
@@ -277,14 +272,42 @@ impl Client {
         }
     }
 
-    /// The core answers a repeat with no reply of its own; the history has the first one's.
-    async fn answered_before(&self, route: &str, message: &str) -> Result<Vec<String>, Error> {
+    /// Sends a message of an answer that goes on.
+    async fn say(
+        &self,
+        reply: &mut Delivery,
+        said: &mut Vec<Message>,
+        whole: Message,
+        save: Save<'_>,
+    ) -> Result<(), Error> {
+        reply.push(&whole);
+        note(said, whole);
+        match self.send(reply, save).await {
+            Err(error @ Error::Receipts(_)) => Err(error),
+            // What is left goes out with the rest of the answer.
+            Err(error) => {
+                self.log(error);
+                Ok(())
+            }
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// The core answers a repeat with no reply of its own; the history has the first one's. A look that works sets
+    /// `failures` back. The `duplicate` before it does not: a history that always fails must not hold back the bot.
+    async fn answered_before(
+        &self,
+        route: &str,
+        message: &str,
+        failures: &mut u32,
+    ) -> Result<Vec<Message>, Error> {
         loop {
             let resp = self.core_get(route).send().await.map_err(Error::http)?;
             if !resp.status().is_success() {
                 return Err(refusal(resp).await);
             }
             let history: Value = resp.json().await.map_err(Error::http)?;
+            *failures = 0;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
             let Some(own) = entries.find(|entry| entry["id"] == message) else {
@@ -299,17 +322,17 @@ impl Client {
                 Some(ended @ ("complete" | "interrupted")) => {
                     // Not up to the next user entry: the person may have steered this turn, and a turn the core
                     // opened by itself shows none.
-                    let mut texts: Vec<String> = entries
+                    let mut said: Vec<Message> = entries
                         .filter(|entry| {
                             entry["role"] == "assistant" && entry["turn_id"] == own["turn_id"]
                         })
-                        .filter_map(|entry| words(&entry["content"]))
+                        .map(|entry| Message::new(&entry["id"], &entry["content"]))
                         .collect();
                     // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
                     if ended == "interrupted" {
-                        texts.push(Error::Unanswered.to_string());
+                        said.push(Message::from(&Error::Unanswered));
                     }
-                    return Ok(texts);
+                    return Ok(said);
                 }
                 Some(_) => return Err(Error::Unanswered),
                 None => return Ok(Vec::new()),
@@ -379,20 +402,22 @@ impl Client {
                             Some(card) => format!("goals/items/{}/talk", card.item),
                             None => format!("agents/{}/talk", held.agent),
                         };
-                        let answered = self
-                            .talk(&route, message, &parts, accepted, &mut reply, &save)
-                            .await;
+                        let body = json!({"id": message.to_string(), "parts": parts});
+                        let answered = self.talk(&route, &body, accepted, &mut reply, &save).await;
                         waiting().remove(&message);
-                        answered.map(|mut texts| {
-                            texts.extend(card.filter(|c| c.app_only).map(|c| self.in_app(&c.item)));
-                            texts
+                        answered.map(|mut said| {
+                            said.extend(card.filter(|c| c.app_only).map(|c| Message {
+                                id: String::new(),
+                                text: self.in_app(&c.item),
+                            }));
+                            said
                         })
                     }
                     Err(error) => Err(error),
                 }
             };
             match answered {
-                Ok(texts) => reply.finish(&texts),
+                Ok(said) => reply.finish(&said),
                 Err(error @ Error::Receipts(_)) => return Err(error),
                 Err(error) => reply.fail(&error),
             }
@@ -439,10 +464,15 @@ fn event(block: &str) -> Option<(String, Value)> {
     Some((field("event: ")?.to_owned(), data))
 }
 
-fn words(text: &Value) -> Option<String> {
-    text.as_str()
-        .filter(|t| !t.trim().is_empty())
-        .map(str::to_owned)
+/// Adds `message` to what the core `said`, or puts its final words in place of the ones already there.
+fn note(said: &mut Vec<Message>, message: Message) {
+    if message.text.trim().is_empty() {
+        return;
+    }
+    match said.iter_mut().find(|m| m.id == message.id) {
+        Some(earlier) => *earlier = message,
+        None => said.push(message),
+    }
 }
 
 pub(crate) fn split(text: &str) -> Vec<&str> {
