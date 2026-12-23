@@ -576,6 +576,76 @@ async fn a_reading_reaches_the_next_request_and_a_misreading_eases_it_once_and_t
     assert_eq!(kinds(&owner).await, events);
 }
 
+/// The next turn never waits for an appraisal: while one has failed or is still running, it reads what was stored last.
+#[tokio::test]
+async fn a_failed_or_late_appraisal_leaves_the_next_request_on_the_last_stored_state() {
+    let (db, owner) = open_owner("inner_events_late").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    set_models(&owner).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    let (release, gate) = std::sync::mpsc::channel();
+    let thanks = json!({"kind": null, "felt": "glad about the note", "plain_unsaid": "It helped"});
+    let magpie = Magpie::start(vec![
+        answer(json!({
+            "kind": "rough_words", "about": "the word useless", "expected": "a calm remark",
+            "felt": "stung by the remark", "held": "the word useless",
+        })),
+        Reply::Busy(1),
+        Reply::Gated(vec![thanks.to_string()], gate),
+    ]);
+    let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let asked_at = t0 + TimeDelta::minutes(30);
+    let next_request = async || {
+        let feeling = LiveInner::new(store.clone(), Arc::new(move || asked_at))
+            .snapshot(&alpha)
+            .await
+            .unwrap()
+            .private_feeling
+            .unwrap();
+        (feeling.bond.unwrap().state, feeling.inner_text.unwrap())
+    };
+
+    say(&owner, conversation, "rough", "That was useless.", t0).await;
+    pass(t0 + TimeDelta::minutes(1)).await;
+    let stored = next_request().await;
+    assert_eq!(stored.0.mood.as_ref().unwrap().name, MoodName::Hurt);
+    assert!(stored.1.contains("stung by the remark"));
+
+    say(
+        &owner,
+        conversation,
+        "kind",
+        "Your note helped.",
+        t0 + TimeDelta::minutes(5),
+    )
+    .await;
+    pass(t0 + TimeDelta::minutes(6)).await;
+    assert_eq!(magpie.requests().len(), 2);
+    assert_eq!(next_request().await, stored, "after a failed appraisal");
+
+    let late = async {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while magpie.requests().len() < 3 {
+            assert!(std::time::Instant::now() < deadline, "no second try");
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(next_request().await, stored, "while an appraisal runs");
+        release.send(()).unwrap();
+    };
+    tokio::join!(pass(t0 + TimeDelta::minutes(10)), late);
+    let read = next_request().await;
+    assert!(read.1.contains("glad about the note"), "{}", read.1);
+}
+
 #[tokio::test]
 async fn a_held_line_the_reply_said_is_admitted_once_and_is_not_held_again() {
     let (db, owner) = open_owner("inner_events_admission").await;
