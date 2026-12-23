@@ -7,7 +7,7 @@ import { routesFor } from "../../client/src/data/live";
 import type { ReadResult } from "../../client/src/data/source";
 import { Store } from "../../client/src/data/store";
 import { storedCopy, storedKey } from "../../client/src/data/stored";
-import { TOKEN_KEY, writeToken } from "../../client/src/data/token";
+import { forgetToken, SIGN_IN_KEY, TOKEN_KEY, writeToken } from "../../client/src/data/token";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { PAIR_WORD as P, W } from "../../client/src/words";
 import { App } from "./app";
@@ -498,6 +498,65 @@ describe("a QR that takes the place of a sign-in", () => {
     expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
   });
 
+  const heard = (key: string) => window.dispatchEvent(new StorageEvent("storage", { key }));
+
+  test("a window that read on after the sign-out asks before it replaces the same person's new sign-in", async () => {
+    const { store, sent } = await page("#/todos");
+    await act(async () => { forgetToken(); heard(TOKEN_KEY); });
+    // Its next read finds no token, which counts as refused.
+    await act(async () => store.credentialRefused());
+    await act(async () => { writeToken("token-a"); heard(TOKEN_KEY); });
+    await scanQr();
+    expect(screen.getByTestId("pair-replace")).toBeTruthy();
+    expect(sent).toEqual([]);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("token-a");
+  });
+
+  test("a QR that failed asks on the next try about a sign-in stored meanwhile, and once only", async () => {
+    localStorage.removeItem(TOKEN_KEY);
+    const { source, sent } = await page("#/todos"), pair = vi.spyOn(source, "pair"), retry = async () => { fireEvent.click(screen.getByRole("button", { name: W.retry })); await act(settle); };
+    pair.mockResolvedValueOnce({ ok: false, check: "address" }).mockResolvedValueOnce({ ok: false, check: "address" });
+    await scanQr();
+    await act(settle);
+    await act(async () => { writeToken("token-b"); heard(TOKEN_KEY); });
+    await retry();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: P.connected }));
+    expect(pair).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(TOKEN_KEY)).toBe("token-b");
+    fireEvent.click(screen.getByTestId("pair-replace"));
+    await act(settle);
+    expect(pair).toHaveBeenCalledTimes(2);
+    // The answer holds for this sign-in, so trying again does not ask about it again.
+    await retry();
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN);
+    expect(sent.map((each) => each.url)).toEqual([PAIR]);
+  });
+
+  test("another window that could not store a token costs this one none of its kept words", async () => {
+    localStorage.removeItem(TOKEN_KEY);
+    writeToken("token-a");
+    await page("#/todos");
+    const steers = "lina-app:steers:ag-2", former = localStorage.getItem(SIGN_IN_KEY)!;
+    sessionStorage.setItem(steers, JSON.stringify([{ id: "m1", message: "steer of the first account", at: 1 }]));
+    // The other window names its sign-in, finds no room for the token and puts the former name back.
+    for (const name of ["never-signed-in", former]) await act(async () => { localStorage.setItem(SIGN_IN_KEY, name); heard(SIGN_IN_KEY); });
+    expect(sessionStorage.getItem(steers)).not.toBeNull();
+  });
+
+  test("a dropped copy is saved again by the next full read, also when nothing changed", async () => {
+    const answer = (async (input: RequestInfo | URL, init?: RequestInit) => new Headers(init?.headers).has("If-None-Match") ? new Response(null, { status: 304 })
+      : Response.json({ items: [], agents: [], notices: [] }, { headers: { ETag: `"${String(input)}"` } })) as typeof fetch;
+    const source = new HttpSource("web", { fetch: answer }), store = new Store(source, { stored: storedCopy(source) });
+    source.signInAs("token-a");
+    await store.refresh();
+    await store.caughtUp("c1");
+    expect(localStorage.getItem(COPY)).not.toBeNull();
+    store.dropCopy();
+    expect(localStorage.getItem(COPY)).toBeNull();
+    await store.refresh();
+    expect(localStorage.getItem(COPY)).not.toBeNull();
+  });
+
   test("a token that cannot be stored leaves the words this window kept for the former sign-in", async () => {
     localStorage.removeItem(TOKEN_KEY);
     writeToken("token-a");
@@ -523,5 +582,16 @@ describe("a QR that takes the place of a sign-in", () => {
     fireEvent.click(screen.getByTestId("pair-leave"));
     await act(settle);
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("screen-title")));
+  });
+
+  test("the heading that took the focus cannot be focused again once it has lost it", async () => {
+    await page("#/settings/devices", undefined, false);
+    await scanQr();
+    fireEvent.click(screen.getByTestId("pair-leave"));
+    const title = screen.getByTestId("screen-title");
+    await waitFor(() => expect(document.activeElement).toBe(title));
+    screen.getByTestId("device-pair").focus();
+    title.focus();
+    expect(document.activeElement).toBe(screen.getByTestId("device-pair"));
   });
 });

@@ -8,11 +8,13 @@ import { keepToken } from "./token-entry";
 const TONE = { done: "done", failed: "failed", skipped: "neutral" } as const;
 
 /**
- * `connected` is a device that is signed in already: its sign-in is replaced only when the person says so.
+ * `connected` reads the token of a device that is signed in already: that sign-in is replaced only when the person says so.
  * `onKept` takes this screen away, unless the app starts again: then it stands until the new page does.
  */
-export function PairEntry({ store, code, connected, onKept, onLeave }: { store: Store; code: string; connected: boolean; onKept: (token: string) => void; onLeave: () => void }) {
-  const [asking, setAsking] = useState(connected), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false);
+export function PairEntry({ store, code, connected, onKept, onLeave }: { store: Store; code: string; connected: () => string | null; onKept: (token: string) => void; onLeave: () => void }) {
+  // The sign-in the person agreed to replace. Each try asks about any other one.
+  const agreed = useRef<string | null>(null), mustAsk = () => { const token = connected(); return token !== null && token !== agreed.current; };
+  const [asking, setAsking] = useState(mustAsk), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false);
   useEffect(() => {
     if (asking) return;
     let current = true;
@@ -27,12 +29,12 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
   const heading = useRef<HTMLHeadingElement>(null);
   // Each answer takes the pressed button away, and focus with it.
   useEffect(() => heading.current?.focus(), [asking, failed, unkept]);
-  const leave = <button type="button" class="settings-plain" onClick={onLeave} data-testid="pair-leave">{!connected ? P.typeToken : asking ? W.cancel : W.close}</button>;
+  const leave = <button type="button" class="settings-plain" onClick={onLeave} data-testid="pair-leave">{connected() === null ? P.typeToken : asking ? W.cancel : W.close}</button>;
   if (asking) return (
     <section class="token-entry" data-testid="pair-entry">
       <h1 ref={heading} tabIndex={-1} class="large-title">{P.connected}</h1>
       <p>{P.replaceLoss}</p>
-      <div class="pair-actions"><button type="button" class="settings-save" onClick={() => setAsking(false)} data-testid="pair-replace">{P.replace}</button>{leave}</div>
+      <div class="pair-actions"><button type="button" class="settings-save" onClick={() => { agreed.current = connected(); setAsking(false); }} data-testid="pair-replace">{P.replace}</button>{leave}</div>
     </section>
   );
   const at = failed ? PAIR_CHECKS.indexOf(failed) : -1;
@@ -49,7 +51,7 @@ export function PairEntry({ store, code, connected, onKept, onLeave }: { store: 
           </ul>
           <p class="write-error" role="alert">{P.failed[failed]}</p>
           <div class="pair-actions">
-            {failed === "code" ? null : <button type="button" class="settings-save" onClick={() => { setFailed(null); setTries(tries + 1); }}>{W.retry}</button>}
+            {failed === "code" ? null : <button type="button" class="settings-save" onClick={() => { setFailed(null); setAsking(mustAsk()); setTries(tries + 1); }}>{W.retry}</button>}
             {leave}
           </div>
         </>

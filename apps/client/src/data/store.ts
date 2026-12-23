@@ -89,7 +89,7 @@ export class Store {
 
   private forget(): void { this.stored?.clear(true); this.keptAt = null; this.refused = true; }
   /** Drops the saved copy whoever saved it: someone else signs in here. */
-  dropCopy(): void { this.stored?.clear(); }
+  dropCopy(): void { this.stored?.clear(); this.keptAt = null; }
   private key = (name: RouteName, id?: string) => (id === undefined ? name : `${name}:${id}`);
   private lists = (): Want => [["items"], ["items", finalItems(this.finalLimit)], ["agents"]];
   get<N extends RouteName>(name: N, id?: string): Routes[N] | undefined { return this.entries.get(this.key(name, id))?.data as Routes[N] | undefined; }

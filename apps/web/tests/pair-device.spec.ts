@@ -1,4 +1,4 @@
-import { expect, test, type Browser, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
+import { expect, test, type Browser, type BrowserContext, type Locator, type Page, type WebSocketRoute } from "@playwright/test";
 import decodeQR from "qr/decode.js";
 import { talkPath, type SettingsView } from "../../client/src/api/client";
 import { SyntheticSource } from "../src/data/synthetic-source";
@@ -85,6 +85,92 @@ async function newDevice(browser: Browser, core: SharedCore, options?: { writabl
   await core.serve(page, options);
   return { page, said };
 }
+
+const THREAD = `#/threads/ag-1/${GOAL}`, DRAFT = "보내기 전 글";
+const goTo = (page: Page, hash: string) => page.evaluate((next) => { location.hash = next; }, hash);
+const keptToken = (page: Page) => page.evaluate(() => localStorage.getItem("lina-app:token"));
+const message = (page: Page) => page.getByTestId("goal-thread").locator("textarea");
+
+/** Another window of the same profile, over the same core. */
+async function secondWindow(core: SharedCore, page: Page, context: BrowserContext): Promise<Page> {
+  const second = await context.newPage();
+  for (const each of [page, second]) await core.serve(each);
+  return second;
+}
+
+/** Signs out in the first window, which leaves both on the token screen. */
+async function signOut(page: Page, second: Page): Promise<void> {
+  await page.goto("/app/#/settings/devices");
+  await expect(page.getByTestId("forget-device")).toBeVisible();
+  // What the second window learns shows on no screen, so its page is marked: a refused read removes the saved copy, and
+  // another window's sign-in arrives as a storage event.
+  await second.evaluate(() => {
+    const remove = Storage.prototype.removeItem;
+    Storage.prototype.removeItem = function (key: string) { remove.call(this, key); if (key.startsWith("lina-app:stored:")) document.body.dataset.refused = ""; };
+    window.addEventListener("storage", (event) => { if (event.key === "lina-app:token" && event.newValue) document.body.dataset.heard = ""; });
+  });
+  await page.getByTestId("forget-device").click();
+  for (const each of [page, second]) await expect(each.getByTestId("token-entry")).toBeVisible();
+}
+
+/** Signs in with a typed token, starts a message and waits until the other window has heard of the sign-in. */
+async function signInAndWrite(page: Page, token: string, other: Page): Promise<void> {
+  await page.getByTestId("token-entry").getByLabel("앱 토큰").fill(token);
+  await page.getByRole("button", { name: "들어가기" }).click();
+  await goTo(page, THREAD);
+  await message(page).fill(DRAFT);
+  await expect(other.locator("body")).toHaveAttribute("data-heard", "");
+}
+
+async function codeOf(core: SharedCore): Promise<string> {
+  const started = await core.source.startPairing(NAME);
+  if (!started.ok) throw new Error("no code");
+  return started.data.code;
+}
+
+test("a window that was reading during the sign-out asks before it replaces the same person's new sign-in", async ({ page, context }) => {
+  const core = new SharedCore(), second = await secondWindow(core, page, context);
+  let held = 0, release = () => {};
+  const gate = new Promise<void>((open) => { release = open; });
+  await second.route("**/api/**", async (route) => {
+    if (route.request().method() === "GET") { held += 1; await gate; }
+    await route.fallback();
+  });
+  await second.goto("/app/#/todos");
+  await expect.poll(() => held).toBeGreaterThan(0);
+  await signOut(page, second);
+  release();
+  await expect(second.locator("body")).toHaveAttribute("data-refused", "");
+  await signInAndWrite(page, "token-a", second);
+  await goTo(second, `#pair=${await codeOf(core)}`);
+  await expect(second.getByTestId("pair-replace")).toBeVisible();
+  await second.getByTestId("pair-leave").click();
+  await expect(second.getByTestId("token-entry")).toBeVisible();
+  expect(core.redeemed).toEqual([]);
+  expect(await keptToken(page)).toBe("token-a");
+  await expect(message(page)).toHaveValue(DRAFT);
+});
+
+test("a QR that failed and is tried again asks about the sign-in that another window stored meanwhile", async ({ page, context }) => {
+  const core = new SharedCore(), second = await secondWindow(core, page, context), code = await codeOf(core);
+  let cut = true;
+  await second.goto("/app/#/todos");
+  await expect(second.getByTestId("freshness-line")).toHaveText("");
+  await signOut(page, second);
+  await second.route(`**${PAIR}`, (route) => (cut ? route.abort("connectionrefused") : route.fallback()));
+  await goTo(second, `#pair=${code}`);
+  await expect(second.getByTestId("pair-checks")).toBeVisible();
+  await signInAndWrite(page, "token-b", second);
+  cut = false;
+  await second.getByRole("button", { name: "다시 시도" }).click();
+  await expect(second.getByTestId("pair-replace")).toBeVisible();
+  expect(core.redeemed).toEqual([]);
+  expect(await keptToken(page)).toBe("token-b");
+  await expect(message(page)).toHaveValue(DRAFT);
+  await second.getByTestId("pair-replace").click();
+  await expect(page.getByTestId("token-entry")).toBeVisible();
+  expect(core.redeemed).toEqual([code]);
+});
 
 test("a second device pairs through the QR once, and the first one drops the QR and can remove it", async ({ page, browser }) => {
   const core = new SharedCore();
