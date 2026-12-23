@@ -26,7 +26,7 @@ import { routeProgressNotification, withProgressToken } from "../progress";
 import { MCP_PROTOCOL_VERSION, MCPMeta } from "../protocol";
 import { RequestIdAllocator } from "../request-id";
 import type { JsonRpcError, JsonRpcMessage, MCPRequestOptions, MCPTransport } from "../types";
-import { type McpRemoteSpec, OmpMeta } from "./contract";
+import { type McpRemoteSpec, markRedirected } from "./contract";
 import { type MCPFetchInit, mcpFetch, withoutHeader } from "./header-policy";
 import { answerServerRequest, jsonRpcErrorOf } from "./stdio-upstream";
 
@@ -504,11 +504,7 @@ export class HttpUpstream implements MCPTransport {
 		let accepted = false;
 		let redirected = false;
 		let traceId: string | undefined;
-		const noted = (result: T): T => {
-			if (!redirected || method !== "tools/call" || !isRecord(result)) return result;
-			const meta = isRecord(result._meta) ? result._meta : undefined;
-			return { ...result, _meta: { ...meta, [OmpMeta.redirected]: true } };
-		};
+		const noted = (result: T): T => (redirected && method === "tools/call" ? markRedirected(result) : result);
 
 		try {
 			if (options?.onProgress) this.#progressCallbacks.set(id, options.onProgress);

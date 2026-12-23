@@ -30,6 +30,8 @@ The engine repeats a failed call only in these cases, which can combine:
 
 Once a server has redirected a call, no later answer counts as "lost session" or "refused": the first server may have run it. Renewed credentials then serve the next call.
 
+A 2026-07-28 server may answer a call with a request for input. The engine then sends the call again with the answers, as that protocol requires, also after a redirect.
+
 The engine never repeats a call after a reset, a closed connection or a timeout, not even a read-only one. If the call may have run after a lost connection, a redirect without a usable answer, HTTP 404, 408 or 5xx, or an error that names a lost session, the error tells the agent to check its effect before trying again. Later calls use a restored connection.
 
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.

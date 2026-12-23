@@ -9,7 +9,7 @@ import { LOST_SESSION, MCPTransportError, nonRetryableMCPTransportError, normali
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { RequestIdAllocator } from "../request-id";
 import type { MCPRequestOptions, MCPTransport } from "../types";
-import type { McpRemoteSpec } from "./contract";
+import { type McpRemoteSpec, markRedirected } from "./contract";
 import { mcpFetch } from "./header-policy";
 import { answerServerRequest, settleJsonRpcResponse } from "./stdio-upstream";
 
@@ -273,7 +273,8 @@ export class SseUpstream implements MCPTransport {
 			}
 			posted = true;
 			await response.body?.cancel();
-			return (await deferred.promise) as T;
+			const result = (await deferred.promise) as T;
+			return redirected && method === "tools/call" ? markRedirected(result) : result;
 		} catch (error) {
 			this.#pending.delete(id);
 			if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("Aborted");

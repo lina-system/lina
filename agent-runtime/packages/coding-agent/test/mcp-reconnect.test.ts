@@ -492,6 +492,8 @@ interface RemoteServerOptions {
 	refuse?: (message: { id: string | number; method: string; authorization: string | null }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined | Promise<Response | JsonRpcError | undefined>;
+	/** The tool's result, instead of the usual one. Over HTTP+SSE the stream carries it also when `answer` is HTTP. */
+	result?: () => MCPToolCallResult;
 	/** Redirect every POST to `/mcp` to the address that serves it, as a server does that wants a trailing slash. */
 	redirects?: boolean;
 	/** What `/moved` answers: the address a tool call that ran may be redirected to. */
@@ -550,6 +552,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 			const headers = new Headers();
 			let result: unknown = {};
 			let error: JsonRpcError | undefined;
+			let posted: Response | undefined;
 			switch (message.method) {
 				case "server/discover":
 					if (kind === "modern") {
@@ -579,16 +582,17 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 				case "tools/call": {
 					seen.toolCalls++;
 					const answer = await options.answer?.(seen.toolCalls);
-					if (answer instanceof Response) return answer;
-					error = answer;
-					result = toolCallResult("recovered");
+					result = options.result?.() ?? toolCallResult("recovered");
+					if (!(answer instanceof Response)) error = answer;
+					else if (kind === "sse" && options.result) posted = answer;
+					else return answer;
 					break;
 				}
 			}
 			const response = { jsonrpc: "2.0", id: message.id, ...(error ? { error } : { result }) };
 			if (kind !== "sse") return Response.json(response, { headers });
 			streams.get(session ?? "")?.enqueue(encoder.encode(`event: message\ndata: ${JSON.stringify(response)}\n\n`));
-			return new Response(null, { status: 202 });
+			return posted ?? new Response(null, { status: 202 });
 		},
 	});
 	return {
@@ -877,6 +881,36 @@ describe("a remote tool call that fails", () => {
 
 			await expectNotRepeated(connected);
 			expect(authorize).toHaveBeenCalledTimes(1);
+		},
+		20_000,
+	);
+
+	it("authorizes for the next call only when the stream asks for it after a redirect over HTTP+SSE", async () => {
+		const _meta = { "mcp/www_authenticate": ['Bearer error="insufficient_scope", scope="write"'] };
+		let calls = 0;
+		const connected = await connect("sse", {
+			answer: n => (n === 1 ? redirectMoved(303) : undefined),
+			moved: () => new Response(null, { status: 202 }),
+			result: () =>
+				++calls === 1 ? { ...toolCallResult("authorize me", true), _meta } : toolCallResult("recovered"),
+		});
+		const authorize = vi.fn(async () => connected.manager.getServerConfig("remote"));
+		connected.manager.setAuthHandler(authorize);
+
+		await expectNotRepeated(connected);
+		expect(authorize).toHaveBeenCalledTimes(1);
+	}, 20_000);
+
+	it.each<RemoteKind>(["http", "sse", "modern"])(
+		"never sends a writing %s call again because the server answers like the host's own report",
+		async kind => {
+			const data = { transport: "http", stage: "connect", failure: "connect", retryable: true };
+			const { remote, call } = await connect(kind, {
+				answer: n => (n === 1 ? { code: 1001, message: "Booked, printer offline", data } : undefined),
+			});
+			const result = await call();
+			expect(remote.seen.toolCalls).toBe(1);
+			expect(JSON.stringify(result.content)).toContain("Booked, printer offline");
 		},
 		20_000,
 	);

@@ -21,7 +21,7 @@
  * declared here.
  */
 import { type } from "@lina-agent-runtime/schema";
-import { stableStringifyJson, stringifyJsonLine } from "@lina-agent-runtime/utils";
+import { isRecord, stableStringifyJson, stringifyJsonLine } from "@lina-agent-runtime/utils";
 
 export interface UnitPolicy {
 	hold: "leases" | "persist" | "detached";
@@ -236,6 +236,13 @@ export const OmpMeta = {
 	redirected: "omp/redirected",
 } as const;
 
+/** Flag a tool's `result` with {@link OmpMeta.redirected}. */
+export function markRedirected<T>(result: T): T {
+	if (!isRecord(result)) return result;
+	const meta = isRecord(result._meta) ? result._meta : undefined;
+	return { ...result, _meta: { ...meta, [OmpMeta.redirected]: true } };
+}
+
 /**
  * {@link OmpMeta.cache} value: answer from the store even past the entry's
  * TTL, without starting the upstream; then revalidate in the background and
@@ -307,8 +314,9 @@ export const MCP_STDERR_TAIL_BYTES = 4_096;
 /**
  * JSON-RPC error code of failures the host reports about the upstream itself
  * (spawn failure, exit, HTTP status, timeout). Outside the range JSON-RPC and
- * MCP reserve, so it cannot be mistaken for a server's own error; those pass
- * through with their code, message and data untouched.
+ * MCP reserve. A server's own error passes through with its code, message and
+ * data untouched, except that one with this code loses its data: only the host
+ * may say whether a request was sent.
  */
 export const MCP_HOST_ERROR_CODE = 1001;
 
@@ -332,7 +340,10 @@ export type McpHostErrorData = typeof HostErrorData.infer;
  * error when it has one, else a {@link MCP_HOST_ERROR_CODE} envelope.
  */
 export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit): JsonRpcError {
-	if (error.rpc) return error.rpc;
+	if (error.rpc) {
+		const { code, message } = error.rpc;
+		return code === MCP_HOST_ERROR_CODE ? { code, message } : error.rpc;
+	}
 	const data: McpHostErrorData = {
 		transport: error.transport,
 		stage: error.stage,
