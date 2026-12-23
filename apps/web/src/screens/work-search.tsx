@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { WorkMatch } from "../../../client/src/api/client";
 import { navigate } from "../router";
-import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, ReportIcon } from "../ui/icons";
+import { ActivityIcon, DoneIcon, FileIcon, NoteIcon, PanelIcon, ReportIcon } from "../ui/icons";
 import { agentName, useApp } from "../ui/parts";
 import { useOpen } from "../ui/side-nav";
-import { SEP, WORK_GROUP } from "../../../client/src/words";
+import type { ViewSummary } from "../../../client/src/views/view-model";
+import { SEP, VIEW_WORD, WORK_GROUP } from "../../../client/src/words";
 
 type Search = { query: string } & (
   | { kind: "found"; matches: readonly WorkMatch[] }
@@ -31,6 +32,17 @@ export function useWorkSearch(text: string) {
 const group = ({ kind }: WorkMatch) => kind === "run" || kind === "report" ? "result" : kind;
 const KIND_ICON = { goal: null, todo: DoneIcon, idea: NoteIcon, task: ActivityIcon, card: DoneIcon, result: ReportIcon, file: FileIcon } as const satisfies Record<ReturnType<typeof group>, unknown>;
 const key = (hit: WorkMatch) => "id" in hit ? hit.id : hit.kind === "idea" ? hit.path : hit.kind === "file" ? `${hit.run}/${hit.path}` : hit.run;
+
+/** Tools whose name holds the text. Two of one name are told apart by their goal or folder and their agent. */
+export function ToolResults({ tools }: { tools: readonly ViewSummary[] }) {
+  const { model } = useApp();
+  return tools.length ? <>
+    <li class="search-heading"><h2>{VIEW_WORD.views}</h2></li>
+    {tools.map((tool) => <li key={tool.id}><button type="button" class="search-row" data-testid="search-row" data-kind="tool" onClick={() => navigate({ name: "view", id: tool.id })}>
+      <PanelIcon /><span class="search-lines"><span class="title wrap-line">{tool.title}</span><span class="sub one-line">{[VIEW_WORD.view, (tool.goal && model.items.get(tool.goal)?.title) || tool.repo, agentName(model, tool.owner)].filter(Boolean).join(SEP)}</span></span>
+    </button></li>)}
+  </> : null;
+}
 
 export function WorkResults({ matches }: { matches: readonly WorkMatch[] }) {
   const open = useOpen(), { model, store } = useApp();

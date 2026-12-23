@@ -25,7 +25,7 @@ function menu() {
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
-    <nav>${top.map(link).join('')}</nav>${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
+    <nav>${top.map(link).join('')}</nav>${pinnedTools().length ? `<h4>핀 고정</h4><nav>${pinnedTools().map(([t, i]) => btn('tool:' + i, icon('panel') + t.title)).join('')}</nav>` : ''}${mobile.matches && !m4 ? '' : `<h4>대화</h4><div class="rail">${agents.map(([name, topic, line, status], a) => btn('talk:' + a, `<span class="portrait">${portrait(a)}<i class="dot d${a}"></i></span><span class="grow"><span class="inline">${name}<small>${status}</small></span><small>${mobile.matches ? esc(messages[a].at(-1)?.text || line) : topic + '<br>' + esc(messages[a].at(-1)?.text || line)}</small></span>`, 'person ' + (page === 'talk' && agent === a ? 'active' : ''))).join('')}</div>`}
     <div class="base"><footer>${link('settings')}${link('nodes')}</footer>${profileButton(profileName, 'person user')}</div>`
 }
 // Do-not-disturb and the scheme are set only in the profile menu. Its button carries a mark only while quiet is on.
@@ -53,6 +53,7 @@ function find() {
   return (
     [
       ...files.map((f) => [f.name, 'file:' + f.id]),
+      ...tools.map((t, i) => [t.title, 'tool:' + i]),
       ...tasks.map((t, i) => [t.title, 'jump:' + i]),
       ...articles.map((a) => [a.title, 'article:' + a.id]),
       ...names.map((n, i) => [n, 'talk:' + i]),
@@ -92,6 +93,7 @@ const common = {
   exitDiff: () => (compare = null),
   restore,
   pin: (i) => (files[i].pin = !files[i].pin),
+  pinTool: (i) => (tools[i].pin = !tools[i].pin),
   sort: (k) => {
     order = sortKey === k ? -order : 1
     sortKey = k

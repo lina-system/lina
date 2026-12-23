@@ -50,7 +50,11 @@ const goalSidebar = (() => {
     const entry = (what, i, text) =>
       control('make:' + what, `${icon(i)}<span>${text}</span>`, '', '', 'role="menuitem" popovertarget="g-make" popovertargetaction="hide"')
     const make = `<button type="button" class="g-new" popovertarget="g-make" aria-haspopup="menu" aria-label="새로 만들기" title="새로 만들기">${icon('plus')}</button><div id="g-make" class="g-make" role="menu" aria-label="새로 만들기" popover>${entry('message', 'chat', '새 메시지')}${entry('todo', 'todo', '새 할 일')}</div>`
-    return `<div class="g-mini">${make}<nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav><div class="g-end">${profileButton('')}</div></div>`
+    const pinned = pinnedTools()
+    const pins = pinned.length
+      ? `<button type="button" popovertarget="g-pins" aria-haspopup="menu" aria-label="핀 고정" title="핀 고정">${icon('panel')}</button><div id="g-pins" class="g-make g-pins" role="menu" aria-label="핀 고정" popover>${pinned.map(([t, i]) => btn('tool:' + i, `${icon('panel')}<span>${esc(t.title)}</span>`)).join('')}</div>`
+      : ''
+    return `<div class="g-mini">${make}<nav>${['home', 'feed', 'world', 'scenario', 'desk', 'search', 'settings', 'nodes'].map(navButton).join('')}</nav>${pins}<div class="g-end">${profileButton('')}</div></div>`
   }
   const kept = (a) => goals.filter((g) => g.a === a)
   const tones = { '작업 중': 'online', 온라인: 'online', 오프라인: 'offline' }

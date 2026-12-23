@@ -2,6 +2,7 @@ import { href } from "../router";
 import { FeedIcon, FolderIcon, HomeIcon, QuietIcon } from "../ui/icons";
 import { PersonMark, useApp } from "../ui/parts";
 import { W } from "../../../client/src/words";
+import { PinnedMeTools } from "../views/tool-pins";
 import { useDndStatus } from "./dnd";
 import { ProfileMenu } from "./profile-menu";
 import { ScenarioRow } from "./scenarios";
@@ -26,6 +27,7 @@ export const destinations = [
 export function MeScreen() {
   return <div class="list settings me-screen" data-testid="screen-me">
     <ProfileMenu />
+    <PinnedMeTools />
     <Group label={W.me}>
       <SettingRow to={href({ name: "settings" })} title={W.settings} testid="me-settings" />
       <SettingRow to={href({ name: "setting", page: "device" })} title={W.nodes} testid="nav-nodes" />

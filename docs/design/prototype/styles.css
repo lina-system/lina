@@ -2535,3 +2535,10 @@ aside h4 {
   margin: auto;
   padding: 12px;
 }
+.toolRow {
+  display: flex;
+  align-items: center;
+}
+.toolRow .row {
+  flex: 1;
+}

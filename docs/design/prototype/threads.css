@@ -111,6 +111,9 @@ body:has(#goal-board) .workspace > header {
   background: var(--raised);
   box-shadow: var(--shadow-float);
 }
+.g-pins:popover-open {
+  inset: auto auto 72px calc(var(--rail-width) - 6px);
+}
 .g-mini .g-make button {
   justify-content: flex-start;
   gap: 10px;

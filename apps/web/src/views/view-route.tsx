@@ -10,6 +10,7 @@ import { SEP, VIEW_WORD, W } from "../../../client/src/words";
 import { dateLabel } from "../../../client/src/time";
 import type { DeskTree } from "../../../client/src/api/client";
 import { hiddenSources, sourceFiles, type ViewRead, type ViewSummary } from "../../../client/src/views/view-model";
+import { ToolPin } from "./tool-pins";
 import { ViewScreen, type ViewHost } from "./view";
 
 export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost => ({
@@ -52,13 +53,28 @@ export function ViewRoute({ id }: { id: string }) {
 /** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */
 export function useViews(): readonly ViewSummary[] | null {
   const { store } = useApp(), [views, setViews] = useState<readonly ViewSummary[] | null>(null);
-  useEffect(() => { let live = true; void store.source.views().then((r) => live && setViews(r.ok ? r.views : null), () => live && setViews(null)); return () => { live = false; }; }, [store]);
+  useEffect(() => {
+    let live = true, reading = false, again = false;
+    const read = async () => {
+      if (reading) { again = true; return; }
+      reading = true;
+      do {
+        again = false;
+        const result = await store.source.views().catch(() => null);
+        if (live) setViews(result?.ok ? result.views : null);
+      } while (live && again);
+      reading = false;
+    };
+    void read();
+    const stop = store.watchView(() => void read());
+    return () => { live = false; stop(); };
+  }, [store]);
   return views;
 }
 
 export function ViewRows({ views, desk = false }: { views: readonly ViewSummary[]; desk?: boolean }) {
   const { selected } = useApp();
-  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row">{desk && <PanelIcon />}<span class="desk-name">{v.title}</span></a></li>; })}</ul>;
+  return <ul class="rows view-list">{views.map((v) => { const to = href({ name: "view", id: v.id }); return <li key={v.id} class="row"><a href={to} class="desk-row" aria-current={selected === to ? "page" : undefined} onClick={linkClick} data-testid="view-row">{desk && <PanelIcon />}<span class="desk-name">{v.title}</span></a>{desk && <ToolPin view={v} />}</li>; })}</ul>;
 }
 
 /** A goal's views, among its results: the same views the Desk lists, opened by id. */

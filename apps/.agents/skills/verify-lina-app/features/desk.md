@@ -41,6 +41,7 @@ Preconditions: `verify.mjs doctor` reports a healthy synthetic instance.
 
 Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive desk`.
 
+- **Pinned tool.** On the Desk, press the star beside `Review queue`. In a window a `핀 고정` button appears in the rail and its menu opens the tool; on a phone the tool stands on the `나` page. Reload, open it, then press the star again: the shortcut goes and the Desk row stays. Search for `Review` finds the tool with its place and agent.
 - **Draft.** Open Review queue from the Desk and type a draft. Go back and reopen the tool. Check that the draft remains. `tests/view-refresh.spec.ts` also opens it from chat and a goal, saves from a second browser page, reconnects after a 501-position gap and releases an older read last.
 - **Inbox.** From `홈`, choose the `데스크` tab. Select `quote.pdf` in the inbox and check that a PDF page appears.
 - **Folders.** Open `#/desk/studio/notes/mix/take-1.txt`. Check for `vocal -3 dB`. Use Back before the title to return to `데스크`. Check that the preview closes and `take-1.txt` remains visible in its folder.

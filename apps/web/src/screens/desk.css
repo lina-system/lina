@@ -15,9 +15,12 @@
 .desk-cards .canon-ref-text :is(small, .canon-ref-line) { display: block; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); }
 .desk .rows.view-list { margin: 0 0 var(--inset); border-block: var(--line) solid var(--separator); border-radius: 0; background: var(--bg); }
 .desk .view-list .desk-row { padding-inline: var(--inset); gap: 6px; min-height: var(--touch-min); }
+.desk .view-list .desk-row { padding-right: var(--pin-width); }
 .desk .view-list .row + .row { border-top: var(--line) solid var(--separator); }
 .desk .view-list .desk-name { font-weight: var(--w-strong); }
 .desk-scroll { margin-top: var(--heading-before); overflow-x: auto; background: var(--bg); }
+.desk .view-list { --pin-width: 32px; }
+.stack .desk .view-list { --pin-width: var(--touch-min); }
 .desk-table { --pin-width: 32px; --desk-columns: 2fr 1fr 1.2fr 0.8fr 0.9fr; }
 .stack .desk-table { --pin-width: var(--touch-min); }
 .desk .desk-table .desk-tree { margin: 0; border-radius: 0; overflow: visible; }
