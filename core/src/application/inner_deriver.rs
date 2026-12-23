@@ -8,6 +8,7 @@
 //! replaceable baseline: how experience should shape a reading is open research (`#2166`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Timelike as _, Utc};
 use chrono_tz::Tz;
@@ -22,13 +23,15 @@ use crate::memory::inner_deriver::{
     self, ClaimedJob, DeriverEventKind, EnqueueOutcome, FiredTimer, JobState, NewDeriverJob,
     TimerKind,
 };
-use crate::model::world::{WorldClient, WorldRequest};
+use crate::model::Magpie;
+use crate::model::world::{WorldAnswer, WorldClient, WorldRequest};
 use crate::outgoing::dnd::DndState;
 use crate::scheduler;
+use crate::settings::ModelChoice;
 use crate::store::{AgentId, Store, StoreError};
 use crate::talk::records;
 use crate::world::bonds::{self, ApplyResult, BondError, BondEventInput, EventKind, SourceOrigin};
-use crate::world::models::WorldStep;
+use crate::world::models::{WorldModels, WorldStep};
 
 /// The baseline numbers of the job in one place (not tuned).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +107,8 @@ Hard rules:\n\
 - Never output record-fact kinds (advice_passed_over, promise_put_off, no_answer, long_absence, work_done_together); code writes those from records.\n\
 - Do not repeat or invent another agent's state, taste-derived world episodes, or goal/run data.\n\
 - Set corrects only when the person names or clearly points at that one earlier message (such as saying it was a joke); then kind is null. An apology is not a correction, and neither is a wish that the agent stop being upset.\n\
+- Read the event in the agent's own way, but never state another time, place or outcome than the event gives. Leave out what it does not say.\n\
+- Silence, a late answer or few answers alone say nothing about what the person feels. The agent may miss the person or feel let down, but never conclude from it that the person dislikes the agent or does not want contact.\n\
 - Keep plain phrasing free of imperatives and cover/slip cues.\n\n\
 Admissible kinds (definitions):\n{definitions}"
     )
@@ -938,6 +943,31 @@ async fn prepare_context(
         .await
 }
 
+/// The client of [`ask`] for the model that the settings name.
+pub fn client(gateway: &Magpie, choice: ModelChoice) -> WorldClient {
+    WorldClient::new(
+        Arc::new(gateway.clone()),
+        WorldModels {
+            cheap: choice.model.clone(),
+            strong: choice.model,
+            cheap_effort: Some(choice.reasoning_effort),
+        },
+    )
+}
+
+/// The only place that asks a model for an appraisal. `#2185` moves this call into the agent runtime.
+async fn ask(client: &WorldClient, agent: &AgentId, job: &ClaimedJob, input: &str) -> WorldAnswer {
+    client
+        .send(WorldRequest {
+            agent,
+            step: WorldStep::InnerJudgment,
+            activity: job.activity_id,
+            system: &appraisal_system_prompt(),
+            input,
+        })
+        .await
+}
+
 /// Runs at most one due background appraisal job through `WorldClient` (`WorldStep::InnerJudgment`).
 /// When `client` is `None`, leaves the queue untouched and returns [`StepOutcome::NoModel`].
 pub async fn run_once(
@@ -988,16 +1018,7 @@ pub async fn run_once(
         ),
     };
 
-    let system = appraisal_system_prompt();
-    let answer = client
-        .send(WorldRequest {
-            agent,
-            step: WorldStep::InnerJudgment,
-            activity: job.activity_id,
-            system: &system,
-            input: &input_json,
-        })
-        .await;
+    let answer = ask(client, agent, &job, &input_json).await;
     let completion = match answer.result {
         Ok(done) => done,
         Err(err) => {

@@ -5,8 +5,6 @@
 //! `advice_passed_over` and `promise_put_off` have no producer here: the store keeps no record of a warning that came
 //! true or of a promise the person made, and a reading of words may not stand in for one.
 
-use std::sync::Arc;
-
 use chrono::{DateTime, TimeDelta, Utc};
 
 use crate::application::inner_deriver::{
@@ -16,14 +14,12 @@ use crate::goals;
 use crate::memory::inner::InnerSource;
 use crate::memory::inner_deriver::{self, DeriverEventKind, NewDeriverJob, NewTimer, TimerKind};
 use crate::model::Magpie;
-use crate::model::world::WorldClient;
 use crate::outgoing::DndState;
 use crate::platform::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
 use crate::world::bonds::{BondEventInput, EventKind, OWNER_PERSON_ID};
 use crate::world::friendships;
-use crate::world::models::WorldModels;
 
 /// The cursor over the agent's conversation with the person.
 const STREAM: &str = "talk";
@@ -114,13 +110,9 @@ async fn look(
     now: DateTime<Utc>,
     config: AppraisalConfig,
 ) -> Result<Option<Seen>, StoreError> {
-    let engine = friendships::engine_state(tx).await?;
-    if !engine.enabled {
+    let Some(on_since) = friendships::on_since(tx).await? else {
         return Ok(None);
-    }
-    let on_since = DateTime::parse_from_rfc3339(&engine.toggled_at)
-        .expect("world.engine_state is read as RFC 3339")
-        .to_utc();
+    };
     let since = on_since.max(now - TimeDelta::hours(FRESH_HOURS));
     Ok(Some(Seen {
         since,
@@ -214,14 +206,7 @@ async fn appraise(
         .await?;
     appraisal::enqueue_new_owner_messages(store, agent, OWNER_PERSON_ID, STREAM, now, config)
         .await?;
-    let client = WorldClient::new(
-        Arc::new(gateway.clone()),
-        WorldModels {
-            cheap: choice.model.clone(),
-            strong: choice.model,
-            cheap_effort: Some(choice.reasoning_effort),
-        },
-    );
+    let client = appraisal::client(gateway, choice);
     // A refused job comes due again later, so each round takes another one.
     loop {
         match appraisal::run_once(store, Some(&client), agent, OWNER_PERSON_ID, now, config).await?

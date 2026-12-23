@@ -55,16 +55,6 @@ Set `judge` through the same endpoint to name the model that checks an agent's r
 
 A `null` judge is the default. No check runs, and agents receive no [private feeling](world.md#per-request-private-state-slot) in their requests.
 
-## The appraisal model
-
-Set `appraisal` through the same endpoint to name the model that reads, after a reply is sent, what an exchange meant to the agent.
-
-```json
-{"appraisal": {"model": "model-a", "reasoning_effort": "low"}}
-```
-
-A `null` appraisal is the default. Recorded facts and time still move how an agent feels while World is on, but nothing reads the person's words and no [inner note](world.md#person-bonds-moods-and-display-rules-179) is written. Each call is one row of `model_calls` with the selection `world:inner_judgment`.
-
 ## Choose a model for a direct subagent
 
 Use the same endpoint and settings ETag to set one or more sizes. Omitted keys keep their current choices. A patch can also include a goal choice.

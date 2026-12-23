@@ -323,16 +323,13 @@ async fn model_uses_share_the_settings_revision_and_reject_the_whole_invalid_edi
     let clear = json!({"subagent": {"L": null}});
     let cleared = patch(removed.etag.as_deref(), app.from, clear).await;
     eq! { cleared.status, 200 };
-    let mut etag = cleared.etag;
-    for key in ["judge", "appraisal"] {
-        let set = patch(etag.as_deref(), app.from, json!({key: choice["goal"]})).await;
-        eq! { set.status, 200 };
-        eq! { read().await.body["uses"][key], choice["goal"] };
-        eq! { read().await.body["uses"]["goal"], choice["goal"] };
-        let off = patch(set.etag.as_deref(), app.from, json!({key: null})).await;
-        eq! { off.status, 200 };
-        etag = off.etag;
-    }
+    let judge = json!({"judge": choice["goal"]});
+    let judged = patch(cleared.etag.as_deref(), app.from, judge.clone()).await;
+    eq! { judged.status, 200 };
+    eq! { read().await.body["uses"]["judge"], judge["judge"] };
+    eq! { read().await.body["uses"]["goal"], choice["goal"] };
+    let off = patch(judged.etag.as_deref(), app.from, json!({"judge": null})).await;
+    eq! { off.status, 200 };
     eq! { read().await.body["uses"], saved.body["uses"] };
     eq! { app.read().await.body["settings"]["model_uses"], choice };
 }

@@ -2284,8 +2284,8 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
     store.migrate("lina");
 
     let msg_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(m)) FROM talk.messages AS m" };
-    let notes_after: Value =
-        q1! { c, "SELECT jsonb_agg(to_jsonb(n)) FROM memory.inner_notes AS n" };
+    // A later migration adds these two columns; `the_note_facts_migration_keeps_existing_inner_notes_and_gives_them_neither_fact` checks them.
+    let notes_after: Value = q1! { c, "SELECT jsonb_agg(to_jsonb(n) - 'heavy_news' - 'reluctance') FROM memory.inner_notes AS n" };
     eq! { msg_after, msg_before };
     eq! { notes_after, notes_before };
     let flags: Vec<(String, bool, bool)> = rows! { c,

@@ -270,12 +270,18 @@ async fn a_reading_reaches_the_next_request_and_a_correction_takes_back_only_tha
         1,
         "the message from before World is not appraised"
     );
-    let body = asked[0].body.to_string();
-    assert!(
-        body.contains("That was useless.") && body.contains("I see."),
-        "{body}"
+    let given: Value =
+        serde_json::from_str(asked[0].body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(given["event"]["text"], "That was useless.");
+    assert_eq!(given["event"]["reply"], "I see.");
+    // What was said before World was on is the conversation the event stands in, and no event of its own.
+    assert_eq!(
+        given["recent_messages"],
+        json!([
+            {"speaker": "owner", "text": "Said before World was on."},
+            {"speaker": "owner", "text": "That was useless."},
+        ])
     );
-    assert!(!body.contains("Said before World was on."), "{body}");
     let next = feeling(first).await;
     let bond = next.bond.unwrap();
     assert!(bond.heavy_news && !bond.reluctant_reply);

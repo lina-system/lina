@@ -4,6 +4,7 @@
 //! each participant's own directional stance and note). There is no conversation session, room, or
 //! transcript, no numeric gauge, no automatic change to `#179` affection, and no work authority.
 
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -218,6 +219,13 @@ fn peer_updates_json(updates: &[PeerUpdate]) -> Value {
 
 pub async fn is_enabled(tx: &Transaction<'_>) -> Result<bool, StoreError> {
     Ok(tx.query_one("SELECT world.is_enabled()", &[]).await?.get(0))
+}
+
+/// When World was last switched on; nothing while it is off.
+pub async fn on_since(tx: &Transaction<'_>) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let since: Option<std::time::SystemTime> =
+        tx.query_one("SELECT world.on_since()", &[]).await?.get(0);
+    Ok(since.map(Into::into))
 }
 
 pub async fn engine_state(tx: &Transaction<'_>) -> Result<EngineState, StoreError> {
