@@ -269,7 +269,7 @@ async fn a_forget_beside_a_slower_call_of_the_batch_empties_the_call_in_the_next
 }
 
 /// The turn stores the remember result while its own forget, in the same batch, is unfinished and holds the lock the
-/// result waits for.
+/// result waits for. The order can say nothing beside the forget, or forget refuses it, so this remember keeps nothing.
 #[tokio::test]
 async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for_it() {
     const KEPT: &str = "Rowan keeps coral whistles in the shed.";
@@ -303,7 +303,7 @@ async fn a_forget_of_the_same_batch_finishes_while_the_remember_result_waits_for
             .await
             .unwrap();
     };
-    let said = format!("I keep coral whistles in the shed. Keep that, and forget {dock}.");
+    let said = format!("Forget {dock}.");
     let turn = tokio::time::timeout(Duration::from_secs(60), post(&core, "alpha", &said));
     let (frames, ()) = tokio::join!(turn, release);
     done(&frames.expect("the turn hangs"));
@@ -398,7 +398,7 @@ async fn a_call_that_kept_a_line_from_an_older_message_stays_when_a_newer_one_is
         forget_as(&own, "alpha", MESSAGE, "The gate code is plum").await;
         open.send(()).unwrap();
     });
-    let source: String = db_one(&db, "SELECT m.content FROM memory.line_sources JOIN talk.messages AS m USING (message_id)").await;
+    let source: String = db_one(&db, "SELECT split_part(m.content, E'\\n\\n', 2) FROM memory.line_sources JOIN talk.messages AS m USING (message_id)").await;
     assert_eq!(source, "I keep bees.");
     let next = &m.requests()[1];
     let (args, result) = pair(next, "call_keep");
@@ -414,7 +414,7 @@ async fn forgetting_a_line_empties_its_call_whose_result_was_never_recorded() {
 
 #[tokio::test]
 async fn forgetting_a_message_empties_its_call_whose_result_was_never_recorded() {
-    forget_after_a_crash("said", MESSAGE, "I keep jade lanterns").await;
+    forget_after_a_crash("said", MESSAGE, "Jade ones hang").await;
 }
 
 /// The call kept its line and the core ended before the result came.
@@ -431,7 +431,7 @@ async fn forget_after_a_crash(name: &str, forget: &str, words: &str) {
          INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
          SELECT '00000000-0000-4000-8000-000000000003', agent_id, conversation_id, 'running', model, reasoning_effort FROM talk.turns LIMIT 1;
          INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
-         SELECT 'owner:said', 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'user', 'owner', 'owner', 'agent', 'I keep jade lanterns in the loft.', 'x', now()
+         SELECT 'owner:said', 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'user', 'owner', 'owner', 'agent', 'My lanterns are in the loft. Jade ones hang there.', 'x', now()
          FROM talk.turns WHERE state = 'running';
          INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope, content, content_sha256, ts, tool_calls)
          SELECT 'agent:made', 'agent', agent_id, conversation_id::text, conversation_id::text, turn_id, 'assistant', 'agent', '', 'x', now(),
