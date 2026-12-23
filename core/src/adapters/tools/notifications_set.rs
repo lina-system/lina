@@ -3,28 +3,11 @@
 
 use serde::Deserialize;
 use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization as _;
 
 use super::{Ctx, Needs, Step, ToolErr, Tools, err, parse_args};
 use crate::outgoing::{self, OutgoingError};
 use crate::store::Transaction;
-
-/// Every order the core acts on, and what it sets `notifications.enabled` to. An English one may start with "Please".
-/// The list is closed: a message that says more may mean one conversation, one report or a period, and no switch
-/// exists for those.
-const ORDERS: &[(&str, bool)] = &[
-    ("turn notifications off", false),
-    ("turn off notifications", false),
-    ("turn off all notifications", false),
-    ("알림 꺼줘", false),
-    ("알림 꺼", false),
-    ("모든 알림 꺼줘", false),
-    ("turn notifications on", true),
-    ("turn on notifications", true),
-    ("turn on all notifications", true),
-    ("알림 켜줘", true),
-    ("알림 켜", true),
-    ("모든 알림 켜줘", true),
-];
 
 const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
 
@@ -55,21 +38,46 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
     );
 }
 
-/// What the whole message orders, or `None` when it is not one of [`ORDERS`].
+/// What the whole message orders. The accepted wordings are closed: a message that says more may mean one conversation,
+/// one report or a period, and no switch exists for those.
 fn order(words: &str) -> Option<bool> {
-    let words = words.trim();
+    let words: String = words.trim().nfc().collect();
     let words = words
-        .strip_suffix('.')
-        .unwrap_or(words)
+        .strip_suffix(['.', '!'])
+        .unwrap_or(&words)
         .to_ascii_lowercase();
+    english(&words).or_else(|| korean(&words))
+}
+
+fn english(words: &str) -> Option<bool> {
     let words = words
         .strip_prefix("please ")
-        .filter(|rest| rest.starts_with("turn "))
-        .unwrap_or(&words);
-    ORDERS
-        .iter()
-        .find(|(order, _)| *order == words)
-        .map(|(_, enabled)| *enabled)
+        .or_else(|| words.strip_suffix(", please"))
+        .or_else(|| words.strip_suffix(" please"))
+        .unwrap_or(words);
+    match words {
+        "turn notifications off"
+        | "turn off notifications"
+        | "turn all notifications off"
+        | "turn off all notifications" => Some(false),
+        "turn notifications on"
+        | "turn on notifications"
+        | "turn all notifications on"
+        | "turn on all notifications" => Some(true),
+        _ => None,
+    }
+}
+
+fn korean(words: &str) -> Option<bool> {
+    let words = words.strip_prefix("모든 ").unwrap_or(words);
+    let verb = words
+        .strip_prefix("알림을 ")
+        .or_else(|| words.strip_prefix("알림 "))?;
+    match verb {
+        "꺼" | "꺼줘" | "꺼 줘" | "꺼주세요" | "꺼 주세요" => Some(false),
+        "켜" | "켜줘" | "켜 줘" | "켜주세요" | "켜 주세요" => Some(true),
+        _ => None,
+    }
 }
 
 async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, ToolErr> {
@@ -102,12 +110,26 @@ mod tests {
             ("Turn off notifications.", false),
             ("  turn off all notifications\n", false),
             ("Please turn notifications off.", false),
+            ("Turn all notifications off!", false),
+            ("Turn off notifications please", false),
+            ("Turn off notifications, please.", false),
             ("알림 꺼줘", false),
             ("알림 꺼.", false),
+            ("알림 꺼 줘", false),
+            ("알림 꺼주세요", false),
+            ("알림을 꺼줘!", false),
+            ("모든 알림 꺼", false),
             ("모든 알림 꺼줘", false),
+            // The same words in decomposed letters, as some keyboards and files hold them.
+            (
+                "\u{110b}\u{1161}\u{11af}\u{1105}\u{1175}\u{11b7} \u{1101}\u{1165}\u{110c}\u{116f}",
+                false,
+            ),
             ("Turn notifications on", true),
             ("Please turn on notifications", true),
             ("Turn on all notifications", true),
+            ("Turn all notifications on", true),
+            ("알림을 켜 주세요", true),
             ("알림 켜줘.", true),
             ("알림 켜", true),
             ("모든 알림 켜줘", true),
@@ -121,6 +143,7 @@ mod tests {
             // One conversation, or one report and its time.
             "Turn off notifications for this chat",
             "이 대화 알림 꺼줘",
+            "이 알림을 꺼줘",
             "Send the 10:00 report at noon",
             "Don't alert me about this report",
             "보고는 나중에 줘",
@@ -141,6 +164,8 @@ mod tests {
             "Turn off notifications. Then turn them on.",
             "Turn off notifications\nTurn on notifications",
             "Turn off notifications..",
+            "Turn off notifications please?",
+            "알림 꺼줘 켜줘",
         ] {
             assert_eq!(order(words), None, "{words:?}");
         }
