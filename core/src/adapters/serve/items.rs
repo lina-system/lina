@@ -674,10 +674,38 @@ async fn check(State(app): AppState, body: Bytes) -> JsonRes {
     Ok(Json(json!({"items": items})))
 }
 
-async fn reopen(State(app): AppState, Path(id): Path<String>) -> JsonRes<Item> {
+/// Whether answering this to-do approves something.
+fn is_approval(told: &goals::Told) -> bool {
+    told.approval.is_some()
+        || told.once_key.as_deref().is_some_and(|k| {
+            k.starts_with("outward:")
+                || matches!(
+                    Key::parse(k),
+                    Some(Key::Question {
+                        kind: Kind::Approval,
+                        ..
+                    })
+                )
+        })
+}
+
+async fn reopen(
+    State(app): AppState,
+    device: Option<Device>,
+    Path(id): Path<String>,
+) -> JsonRes<Item> {
     let id = parse_uuid(&id, || unknown("to-do"))?;
     let mut item = app
         .shared(async |tx| {
+            // Reopening takes the answer back, and with it an approval that was not used yet.
+            let told = goals::todo_went(tx, TodoId(id)).await?;
+            if told.as_ref().is_some_and(is_approval) && device.is_none() {
+                return Ok(Err(Refusal::new(
+                    StatusCode::FORBIDDEN,
+                    "not_owner_device",
+                    "Only an owner device can reopen an approval request.",
+                )));
+            }
             Ok(match goals::todo_reopen(tx, TodoId(id)).await? {
                 Reopened::Open => Ok(load_item(tx, id, app.hold).await?),
                 Reopened::Unknown if goals::goal_known(tx, GoalId(id)).await? => {
@@ -1070,20 +1098,7 @@ async fn answer_todo(
             }
             // Any to-do, since a goal's card that asks for a write in a folder has no once key.
             let pre_told = goals::todo_went(tx, todo).await?;
-            let is_approval = pre_told.as_ref().is_some_and(|told| {
-                told.approval.is_some()
-                    || told.once_key.as_deref().is_some_and(|k| {
-                        k.starts_with("outward:")
-                            || matches!(
-                                Key::parse(k),
-                                Some(Key::Question {
-                                    kind: Kind::Approval,
-                                    ..
-                                })
-                            )
-                    })
-            });
-            if is_approval && device.is_none() {
+            if pre_told.as_ref().is_some_and(is_approval) && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",
