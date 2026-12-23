@@ -5,7 +5,7 @@ import { readJson, writeJson } from "../../../client/src/data/storage";
 import { sidebarAgents, type Model } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
 import { readingOf, type GoalLine } from "../../../client/src/model/items";
-import { back, currentPath, href, homeAgent, homeList, linkClick, navigate, parse, relatedGoal, relatedHref, selectTab, type Route } from "../router";
+import { back, currentPath, href, homeAgent, homeList, linkClick, navigate, pageOf, parse, relatedGoal, relatedHref, selectTab, type Route } from "../router";
 import { ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, LinkIcon, MoreIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
@@ -28,10 +28,10 @@ export function useGoalNavigation(wide: boolean) {
   const [kept, setKept] = useState<string | null>(null), [fold, setFold] = useState(false);
   const address = currentPath().at(-1)!, related = relatedGoal(address), solo = related ?? kept;
   // A phone's page is its address alone. A wide window keeps the goal, so its card stays while the address moves on.
-  // A list that narrows with its card open gives that goal the phone's address.
+  // A list that narrows with its card open gives that goal the phone's address; a page open over the list, as a search, stays.
   useEffect(() => {
     if (related) setKept(wide ? related : null);
-    else if (!wide && kept && homeList(parse(address))) navigate(relatedHref(kept));
+    else if (!wide && kept && !pageOf(address) && homeList(parse(address))) navigate(relatedHref(kept));
   }, [related, wide]);
   const setSolo = (id: string | null) => {
     if (id && (related || !wide)) return navigate(relatedHref(id), { replace: !!related });

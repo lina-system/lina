@@ -4,6 +4,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { Store } from "../../client/src/data/store";
+import { navigate } from "./router";
 import { THREAD_WORD as T, SEP, W } from "../../client/src/words";
 import { openApp, setWide } from "./test/helpers";
 
@@ -50,7 +51,7 @@ test("the address alone shows the connection view: a page whose rows open what t
   await waitFor(() => expect(wide.queryByTestId("goal-solo")).toBeNull());
 });
 
-test("a goal chosen with its button in a wide window stays in view when the window narrows", async () => {
+async function chosenInAWideWindow() {
   const view = await openApp("#/talk"), listeners = new Set<() => void>();
   await act(async () => cleanup());
   let wide = true;
@@ -59,11 +60,25 @@ test("a goal chosen with its button in a wide window stays in view when the wind
   const resize = (to: boolean) => act(async () => { wide = to; for (const run of [...listeners]) run(); });
   await act(async () => { fireEvent.click(await screen.findByRole("button", { name: `${TITLE}${SEP}${T.solo}` })); });
   await screen.findByTestId("goal-solo");
+  return resize;
+}
+
+test("a goal chosen with its button in a wide window stays in view when the window narrows", async () => {
+  const resize = await chosenInAWideWindow();
   await resize(false);
   expect(within(await screen.findByTestId("goal-related")).getByText(TITLE, { selector: "b" })).toBeTruthy();
   expect(window.location.hash).toBe(ADDRESS);
   await resize(true);
   expect(within(await screen.findByTestId("goal-solo")).getByText(TITLE, { selector: "b" })).toBeTruthy();
+});
+
+test("a search that is open when the window narrows stays open over a chosen goal", async () => {
+  const resize = await chosenInAWideWindow(), search = "#/talk?page=search&q=x";
+  await act(async () => { navigate(search); });
+  await screen.findByTestId("search-palette");
+  await resize(false);
+  expect(screen.queryByTestId("search-palette")).not.toBeNull();
+  expect(window.location.hash).toBe(search);
 });
 
 test("the connection page says when its goal does not exist, and offers a retry when the goals cannot be read", async () => {
