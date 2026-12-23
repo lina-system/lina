@@ -218,6 +218,15 @@ test("the catalog lists only returned scenarios and tells loading, none saved an
   expect(empty.queryByRole("searchbox")).toBeNull();
 });
 
+test("a scenario's page says it is loading until its read answers", async () => {
+  const screen = render(shell(new SyntheticSource())(<ScenarioDetail id="id" />));
+  expect(screen.getByRole("status").textContent).toBe(W.loading);
+  expect(screen.queryByText(W.empty)).toBeNull();
+  await act(async () => {});
+  expect(screen.queryByText(W.loading)).toBeNull();
+  expect(screen.getByText(W.empty)).toBeTruthy();
+});
+
 test("scenario links open the catalog from the profile and conversation", () => {
   const screen = render(shell(new SyntheticSource())(<><ul><ScenarioRow /></ul><ScenarioEntry agent="a/b" /></>));
   expect(screen.getAllByRole("link", { name: S.title }).map(link => link.getAttribute("href")))
