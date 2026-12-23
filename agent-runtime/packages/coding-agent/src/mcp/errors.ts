@@ -384,10 +384,13 @@ function nextStep(error: MCPTransportError): string {
 
 /** Render an MCP tool failure as stable, actionable diagnostic fields. */
 export function formatMCPToolFailure(error: unknown, serverName: string, toolName: string): string {
+	// Only a transport knows that a call was not sent; any other error may quote the server.
 	const diagnostic =
 		error instanceof MCPTransportError
 			? error
-			: normalizeMCPTransportError(error, { transport: "unknown", stage: "protocol" });
+			: nonRetryableMCPTransportError(
+					normalizeMCPTransportError(error, { transport: "unknown", stage: "protocol" }),
+				);
 	const lines = [
 		"MCP failure",
 		`server: ${sanitizeDiagnosticText(serverName, MAX_MESSAGE_CHARS)}`,

@@ -22,13 +22,7 @@ import { CONVERTIBLE_EXTENSIONS, convertBufferWithMarkit } from "../utils/markit
 import { schemaDeclaresIntentField } from "../utils/tool-schema";
 import { callTool } from "./client";
 import { elicitHandler } from "./elicitation";
-import {
-	formatMCPToolFailure,
-	MCPTransportError,
-	normalizeMCPTransportError,
-	reportsLostSession,
-	UNAVAILABLE_STATUS,
-} from "./errors";
+import { formatMCPToolFailure, MCPTransportError, reportsLostSession, UNAVAILABLE_STATUS } from "./errors";
 import { insufficientScopeOf } from "./oauth-discovery";
 import type {
 	MCPAuthChallenge,
@@ -112,7 +106,7 @@ export function isRetriableConnectionError(error: unknown): boolean {
  */
 function mayRepeatCall(error: unknown, tool: MCPToolDefinition): boolean {
 	if (tool.annotations?.readOnlyHint === true || tool.annotations?.idempotentHint === true) return true;
-	return normalizeMCPTransportError(error, { transport: "unknown", stage: "receive" }).retryable;
+	return error instanceof MCPTransportError && error.retryable;
 }
 
 type MCPToolArgs = NonNullable<MCPToolCallParams["arguments"]>;

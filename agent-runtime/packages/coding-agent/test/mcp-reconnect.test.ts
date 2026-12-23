@@ -203,6 +203,9 @@ describe("isRetriableConnectionError", () => {
 });
 
 describe("MCPTool.execute retry on connection error", () => {
+	/** A failure the transport itself knows to have come before the call was sent. */
+	const unsent = (message: string) =>
+		normalizeMCPTransportError(new Error(message), { transport: "http", stage: "send" });
 	const noop = () => {};
 	const noCtx = {} as Parameters<MCPTool["execute"]>[3];
 
@@ -224,7 +227,7 @@ describe("MCPTool.execute retry on connection error", () => {
 		let reconnects = 0;
 		const oldTransport = mockTransport(async () => {
 			oldCalls++;
-			throw new Error("ECONNREFUSED");
+			throw unsent("ECONNREFUSED");
 		});
 		const newTransport = mockTransport(async () => {
 			newCalls++;
@@ -311,7 +314,7 @@ describe("MCPTool.execute retry on connection error", () => {
 			"http_status",
 		],
 	] as const)("surfaces the final diagnostic when %s", async (_label, reconnect, failure) => {
-		const result = await execute(failing(new Error("ECONNREFUSED")), reconnect);
+		const result = await execute(failing(unsent("ECONNREFUSED")), reconnect);
 		expect(result.details?.isError).toBe(true);
 		expect(result.content[0]).toMatchObject({ type: "text", text: expect.stringContaining(`failure: ${failure}`) });
 	});
@@ -347,6 +350,9 @@ describe("MCPTool.execute retry on connection error", () => {
 		new Error("Transport closed"),
 		new Error("network error"),
 		new Error("fetch failed"),
+		// Not the transport's own finding: it may quote the server.
+		new Error('Unsupported MCP result type: "Transport not connected"'),
+		new Error('MCP server "test-server" asked for unsupported input "ECONNREFUSED" on tools/call'),
 		// Words alone: the tool may be speaking of a session of its own.
 		new Error("HTTP 404: Session not found"),
 		createMCPJsonRpcError("http", { code: -32603, message: "Order placed, but the shop session expired" }),
@@ -378,7 +384,7 @@ describe("MCPTool.execute retry on connection error", () => {
 		async message => {
 			const next = vi.fn(async () => toolCallResult("ok"));
 
-			const result = await execute(failing(new Error(message)), async () => makeConnection(mockTransport(next)));
+			const result = await execute(failing(unsent(message)), async () => makeConnection(mockTransport(next)));
 
 			expect(result.content[0]).toEqual({ type: "text", text: "ok" });
 			expect(next).toHaveBeenCalledTimes(1);
@@ -436,7 +442,7 @@ describe("MCPTool.execute retry on connection error", () => {
 	});
 
 	it.each([false, true])("uses refreshed provider metadata when supplied: %s", async refreshed => {
-		const before = failing(new Error("ECONNREFUSED"));
+		const before = failing(unsent("ECONNREFUSED"));
 		before._source = { provider: "old", providerName: "Old", path: "/old", level: "user" };
 		const after = makeConnection(mockTransport(async () => toolCallResult("ok")));
 		if (refreshed) after._source = { provider: "new", providerName: "New", path: "/new", level: "user" };
@@ -760,6 +766,15 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	it("never sends a writing call again because the server's own words read like a failure to connect", async () => {
+		const answer = { resultType: "Transport not connected" };
+		await expectNotRepeated(
+			await connect("modern", {
+				answer: n => (n === 1 ? Response.json({ jsonrpc: "2.0", id: 0, result: answer }) : undefined),
+			}),
+		);
+	}, 20_000);
 
 	it.each<[string, (id: string | number) => Response]>([
 		["answered HTTP 502", () => new Response("restarting", { status: 502 })],
