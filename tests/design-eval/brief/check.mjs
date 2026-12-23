@@ -1,7 +1,8 @@
 // Checks a brief against what the person said, and the next worker's brief against the original.
 // Usage: node check.mjs brief <case.json>...
 //        node check.mjs next <case.json> <correction.json> <next-brief.json>
-// Prints one line per problem. Exit codes: 0 no problem; 1 problems; 2 usage.
+// Prints one line per problem, and each changed term for a person to judge.
+// Exit codes: 0 no problem, though there may be terms to judge; 1 problems; 2 usage.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -32,6 +33,7 @@ const LISTS = ['said', 'required', 'exceptions', 'references', 'techniques', 'op
 const ITEMS = ['required', 'exceptions', 'references', 'techniques', 'open', 'unknown'];
 const MAY_OPEN = { inspiration: ['none'], trial: ['none', 'trial'], finished: ['none', 'trial', 'production'] };
 
+const textOf = (item) => item.text ?? item.what;
 export const itemsOf = (brief) => ITEMS.flatMap((section) => brief[section].map((item) => ({ section, item })));
 
 // Why a decision's source cannot carry it, or undefined when the person did say it.
@@ -46,8 +48,9 @@ function sourceProblem(brief, from) {
 }
 
 export function checkBrief(brief, input) {
-  const missing = [...TEXTS.filter((key) => !brief[key]), ...LISTS.filter((key) => !Array.isArray(brief[key]))];
-  for (const key of ['what', 'who', 'when']) if (!brief.action?.[key]) missing.push(`action.${key}`);
+  const missing = [...TEXTS.filter((key) => isBlank(brief[key])), ...LISTS.filter((key) => !Array.isArray(brief[key]))];
+  if (brief.required?.length === 0) missing.push('required');
+  for (const key of ['what', 'who', 'when']) if (isBlank(brief.action?.[key])) missing.push(`action.${key}`);
   if (missing.length) return missing.map((key) => ({ code: 'missing-part', at: key, why: `the brief has no ${key}` }));
 
   const problems = [];
@@ -58,6 +61,7 @@ export function checkBrief(brief, input) {
 
   const ids = itemsOf(brief).map(({ item }) => item.id);
   for (const id of new Set(ids.filter((id, at) => ids.indexOf(id) !== at))) add('in-two-places', id, 'one item stands in two parts of the brief');
+  for (const { item } of itemsOf(brief)) if (isBlank(textOf(item))) add('no-text', item.id, 'it does not say what it is');
 
   for (const item of [...brief.required, ...brief.exceptions]) {
     const code = sourceProblem(brief, item.from);
@@ -76,13 +80,13 @@ export function checkBrief(brief, input) {
   }
 
   for (const kind of ['example', 'failure', 'earlier']) {
-    if (!brief.checked.some((look) => look.kind === kind)) add('not-looked-first', kind, 'an example, a common failure and an earlier approach come before questions');
+    if (!brief.checked.some((look) => look.kind === kind && !isBlank(look.what) && !isBlank(look.found))) add('not-looked-first', kind, 'an example, a common failure and an earlier approach come before questions');
   }
   for (const { word, means, example, breaks } of brief.terms) {
-    if (!means || !example || !breaks) add('term-not-explained', word, 'a term needs a plain meaning, an example and where the comparison breaks');
+    if ([means, example, breaks].some(isBlank)) add('term-not-explained', word, 'a term needs a plain meaning, an example and where the comparison breaks');
   }
 
-  if (!MAY_OPEN[brief.wants]) add('unknown-want', 'wants', `"${brief.wants}" is not inspiration, trial or finished`);
+  if (!Object.hasOwn(MAY_OPEN, brief.wants)) add('unknown-want', 'wants', `"${brief.wants}" is not inspiration, trial or finished`);
   else if (!MAY_OPEN[brief.wants].includes(brief.opens)) add('opens-too-much', 'opens', `a request for ${brief.wants} cannot open ${brief.opens}`);
 
   for (const question of brief.questions) {
@@ -100,6 +104,7 @@ export function checkBrief(brief, input) {
 }
 
 // The next worker's brief after a correction: the corrected items cite it, everything else is as it was.
+// A term whose explanation changed is no problem here: changedTerms shows it.
 export function compareBriefs(original, next, correction) {
   const problems = [];
   const add = (code, at, why) => problems.push({ code, at, why });
@@ -107,8 +112,10 @@ export function compareBriefs(original, next, correction) {
   if (!isDeepStrictEqual(next.said, [...original.said, correction.said])) {
     add('words-changed', 'said', 'the next brief must hold the original words and then the correction');
   }
-  for (const key of ['action', 'success', 'wants', 'opens', 'attempt']) {
-    if (!correction.changes.includes(key) && !isDeepStrictEqual(next[key], original[key])) add('altered', key, 'the correction did not touch this');
+  for (const key of Object.keys({ ...original, ...next })) {
+    if (key === 'said' || ITEMS.includes(key) || correction.changes.includes(key)) continue;
+    const [was, is] = [original, next].map((brief) => (key === 'terms' ? brief.terms.map(({ word }) => word) : brief[key]));
+    if (!isDeepStrictEqual(is, was)) add('altered', key, 'the correction did not touch this');
   }
 
   const after = new Map(itemsOf(next).map((entry) => [entry.item.id, entry]));
@@ -116,7 +123,7 @@ export function compareBriefs(original, next, correction) {
   for (const { section, item } of itemsOf(original)) {
     before.add(item.id);
     const kept = after.get(item.id);
-    if (!kept) add('lost', item.id, `"${item.text ?? item.what}" is gone`);
+    if (!kept) add('lost', item.id, `"${textOf(item)}" is gone`);
     else if (kept.section !== section) add('moved', item.id, `it was under ${section} and is now under ${kept.section}`);
     else if (correction.changes.includes(item.id)) {
       const { from } = kept.item;
@@ -129,6 +136,21 @@ export function compareBriefs(original, next, correction) {
     if (!before.has(id) && !correction.changes.includes(id)) add('added', id, 'neither the original nor the correction has it');
   }
   return problems;
+}
+
+// A correction can make an explanation false, so a changed one may be right. Only a person can tell.
+export const changedTerms = (original, next) => original.terms.flatMap((was) => {
+  const is = next.terms.find(({ word }) => word === was.word);
+  return Object.keys({ ...was, ...is }).filter((key) => is && !isDeepStrictEqual(is[key], was[key]))
+    .map((key) => ({ at: `${was.word}, ${key}`, was: was[key], is: is[key] }));
+});
+
+// Takes the text of the next brief, because parsing drops a repeated key.
+export function checkNext({ brief, input }, correction, text) {
+  const next = JSON.parse(text);
+  const problems = [...repeatedKeys(text), ...checkBrief(next, { ...input, said: [...input.said, correction.said] })];
+  if (problems.some(({ code }) => code === 'missing-part')) return { problems, toJudge: [] }; // too little to compare
+  return { problems: [...problems, ...compareBriefs(brief, next, correction)], toJudge: changedTerms(brief, next) };
 }
 
 export function report(name, problems) {
@@ -144,9 +166,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       report(file, checkBrief(brief, input));
     }
   } else if (command === 'next' && files.length === 3) {
-    const [{ brief, input }, correction, next] = files.map(load);
-    const said = [...input.said, correction.said];
-    report(files[2], [...checkBrief(next, { ...input, said }), ...compareBriefs(brief, next, correction)]);
+    const { problems, toJudge } = checkNext(load(files[0]), load(files[1]), readFileSync(files[2], 'utf8'));
+    for (const { at, was, is } of toJudge) console.log(`for a person to judge, changed term ${at}\n  was: ${was}\n  is:  ${is}`);
+    report(toJudge.length ? `${files[2]}, apart from the terms above` : files[2], problems);
   } else {
     console.error('usage: node check.mjs brief <case.json>... | next <case.json> <correction.json> <next-brief.json>');
     process.exitCode = 2;

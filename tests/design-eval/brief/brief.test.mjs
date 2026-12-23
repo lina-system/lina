@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { checkBrief, compareBriefs, load } from './check.mjs';
+import { changedTerms, checkBrief, checkNext, compareBriefs, load } from './check.mjs';
 import { answerKey, checkReadings, packets } from './readings.mjs';
 
 const read = (name) => load(new URL(`cases/${name}.json`, import.meta.url));
@@ -26,6 +26,13 @@ for (const [name, [questions, opens]] of Object.entries(CASES)) {
     assert.deepEqual([brief.questions.length, brief.opens], [questions, opens]);
   });
 }
+
+// An empty list of exceptions is allowed: a request may have none.
+test('a brief may have no exception', () => {
+  const { brief, input } = read('complete');
+  brief.exceptions = [];
+  assert.deepEqual(checkBrief(brief, input), []);
+});
 
 const BAD = [
   ['pauses', 'suggestion-as-decision R9', 'a maybe became a requirement', (b) => b.required.push({ id: 'R9', text: 'Gaps stop at half a second.', from: { id: 'W2', quote: 'anything over half a second goes down to half a second' } })],
@@ -48,7 +55,19 @@ const BAD = [
   ['ambiguity', 'question-on-open-choice Q1', 'the question asks about a free choice', (b) => { b.questions[0].about = 'O1'; }],
   ['ambiguity', 'recommendation-rule Q1', 'an ordinary question has no recommendation', (b) => { delete b.questions[0].recommend; }],
   ['ambiguity', 'recommendation-rule Q1', 'a judgement carries a recommendation', (b) => { b.questions[0].kind = 'judgement'; }],
-  ['complete', 'missing-part success', 'success is not described', (b) => { b.success = ''; }],
+  ['complete', 'missing-part success', 'success is not described', (b) => { b.success = ' '; }],
+  ['pauses', 'missing-part required', 'no requirement is left', (b) => { b.required = []; }],
+  ['complete', 'missing-part action.what', 'it does not say what recurs', (b) => { delete b.action.what; }],
+  ['complete', 'missing-part action.who', 'it does not say who needs it', (b) => { b.action.who = ''; }],
+  ['complete', 'missing-part action.when', 'it does not say when it recurs', (b) => { b.action.when = ' '; }],
+  ['pauses', 'no-text E1', 'an exception says nothing', (b) => { b.exceptions[0].text = ' '; }],
+  ['pauses', 'no-text F1', 'a reference names nothing', (b) => { b.references[0].what = ''; }],
+  ['pauses', 'attempt-changed attempt', 'the earlier failure was softened', (b) => { b.attempt.failed = 'It was not quite right.'; }],
+  ['open-choice', 'misquoted O1', 'an open choice quotes words nobody said', (b) => { b.open[0].from.quote = 'I leave the rest to you'; }],
+  ['complete', 'not-looked-first earlier', 'the earlier approach is listed with nothing found', (b) => { b.checked[2].found = ''; }],
+  ['explore', 'unknown-want wants', 'what is wanted is not one of the three', (b) => { b.wants = 'a look around'; }],
+  ['explore', 'unknown-want wants', 'what is wanted is a name every object has', (b) => { b.wants = 'constructor'; }],
+  ['ambiguity', 'question-changes-nothing Q1', 'the question has a single answer', (b) => { b.questions[0].answers.pop(); }],
 ];
 for (const [name, expected, why, spoil] of BAD) {
   test(`${name} refused, ${expected}: ${why}`, () => {
@@ -68,13 +87,25 @@ function corrected() {
     text: 'The gap before Teo answers about his brother may shrink, but lasts at least two seconds.',
     from: { id: 'W3', quote: 'never under two seconds' },
   };
-  return { original, next, correction, input: { ...input, said: next.said } };
+  // The old sentence says that this gap must stay full size, which the correction made false.
+  next.terms[0].breaks = 'It is like making a photo smaller. Here one gap stops at two seconds, and a photo cannot do that.';
+  return { original, next, correction, input };
 }
 
-test('the next brief passes when only the corrected exception changed', () => {
+test('the next brief passes with the corrected exception, and its changed term is shown to a person', () => {
   const { original, next, correction, input } = corrected();
-  assert.deepEqual(checkBrief(next, input), []);
-  assert.deepEqual(compareBriefs(original, next, correction), []);
+  assert.deepEqual(checkNext({ brief: original, input }, correction, JSON.stringify(next)), {
+    problems: [],
+    toJudge: [{ at: 'proportional scaling, breaks', was: original.terms[0].breaks, is: next.terms[0].breaks }],
+  });
+  assert.deepEqual(changedTerms(original, original), []);
+});
+
+test('the next brief is refused when a list is gone or a key is written twice', () => {
+  const { original, next, correction, input } = corrected();
+  const check = (text) => found(checkNext({ brief: original, input }, correction, text).problems);
+  assert.deepEqual(check(JSON.stringify({ ...next, open: undefined })), ['missing-part open']);
+  assert.deepEqual(check(JSON.stringify(next).replace('"opens":', '"opens":"production","opens":')), ['repeated-key opens']);
 });
 
 const LATER = [
@@ -83,7 +114,21 @@ const LATER = [
   ['moved T1', 'a technique became a requirement', (b) => b.required.push(b.techniques.shift())],
   ['added R9', 'a requirement came from nowhere', (b) => b.required.push({ ...b.required[0], id: 'R9' })],
   ['altered wants', 'a trial became a finished result', (b) => { b.wants = 'finished'; }],
+  ['altered opens', 'the trial may no longer start', (b) => { b.opens = 'none'; }],
+  ['altered title', 'the title says something else', (b) => { b.title = 'Every gap becomes half a second'; }],
+  ['altered action', 'somebody else needs it', (b) => { b.action.who = 'Listeners'; }],
+  ['altered success', 'success became smaller', (b) => { b.success = 'The interview is shorter.'; }],
+  ['altered attempt', 'the earlier failure was softened', (b) => { b.attempt.failed = 'It was not quite right.'; }],
+  ['altered checked', 'what was found was rewritten', (b) => { b.checked[1].found = 'Nothing.'; }],
+  ['altered limit', 'the experiment says the opposite', (b) => { b.limit.found = 'The half-second limit works best.'; }],
+  ['altered questions', 'a question came from nowhere', (b) => b.questions.push({ id: 'Q9', ask: 'Publish now?' })],
+  ['altered terms', 'an explained word disappeared', (b) => b.terms.pop()],
+  ['altered deadline', 'a new field came from nowhere', (b) => { b.deadline = 'Friday'; }],
   ['correction-not-applied E1', 'the old exception is still there', (b, original) => { b.exceptions = original.exceptions; }],
+  ['correction-not-applied E1', 'the new exception cites the old words', (b) => { b.exceptions[0].from = { id: 'W1', quote: 'never under two seconds' }; }],
+  ['correction-not-applied E1', 'the new exception quotes nothing', (b) => { b.exceptions[0].from.quote = ''; }],
+  ['correction-not-applied E1', 'the new exception quotes words nobody said', (b) => { b.exceptions[0].from.quote = 'at least two seconds'; }],
+  ['correction-not-applied E1', 'only the source changed, not the exception', (b, original) => { b.exceptions[0].text = original.exceptions[0].text; }],
   ['words-changed said', 'the correction itself was not kept', (b) => b.said.pop()],
 ];
 for (const [expected, why, spoil] of LATER) {
