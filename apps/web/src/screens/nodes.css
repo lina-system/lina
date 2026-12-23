@@ -21,4 +21,6 @@
 .nodes-empty > h2 { font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); }
 @container (max-width: 560px) {
   .settings :is(.node-head, .rows .row > a).node-cells { grid-template-columns: minmax(0, 1fr) 64px 32px minmax(0, 2fr); gap: var(--heading-after); }
+  /* The column of a two-letter Korean word breaks a longer one. */
+  .settings:not(:lang(ko)) :is(.node-head, .rows .row > a).node-cells { grid-template-columns: minmax(0, 1fr) 44px 76px minmax(0, 1.5fr); }
 }
