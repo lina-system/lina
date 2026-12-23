@@ -288,12 +288,12 @@ async fn hold_inserts(db: &Database, table: &str, when: &str) -> tokio_postgres:
     owner
 }
 
-/// Whether a session waits for the advisory lock of `key`, an SQL expression.
-async fn waited_for(owner: &tokio_postgres::Client, key: &str) -> bool {
+/// How many sessions wait for the advisory lock of `key`, an SQL expression.
+async fn waiting_for(owner: &tokio_postgres::Client, key: &str) -> i64 {
     let sql = format!(
-        "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+        "SELECT count(*) FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
             WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
-                AND ((classid::bigint << 32) | objid::bigint) = {key})"
+                AND ((classid::bigint << 32) | objid::bigint) = {key}"
     );
     owner.query_one(&sql, &[]).await.unwrap().get(0)
 }
@@ -421,7 +421,7 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
     script.turn("app", "mcp__work_look", json!({}));
     let out = async {
         until("the result of the read is not held", async || {
-            waited_for(&owner, "856").await
+            waiting_for(&owner, "856").await > 0
         })
         .await;
         sign_out(&core, "alpha", "work").await;
@@ -568,7 +568,7 @@ async fn a_read_that_ends_while_a_plan_of_the_same_answer_is_saved_does_not_bloc
         ("goal", text("The step goes on.")),
     ]);
     let m = script.serve();
-    // No goal driver, which takes the events lock too: here only the check of the read waits for it.
+    // No goal driver, which takes the events lock too. The loop that tells of run activity still does, every 10 s.
     let core = mail.core_with(&db, &m, &[]);
 
     // The plan saves its step under the events lock.
@@ -580,14 +580,15 @@ async fn a_read_that_ends_while_a_plan_of_the_same_answer_is_saved_does_not_bloc
             .await
             .expect("the read reaches the server");
         until("the plan is not held", async || {
-            waited_for(&owner, "856").await
+            waiting_for(&owner, "856").await > 0
         })
         .await;
         mail.holding.store(false, SeqCst);
         mail.release.notify_one();
+        // One of the two is that loop, which stays in line until the plan ends. The other is the check of the read.
         until(
             "the check of the read does not wait for the plan",
-            async || waited_for(&owner, "hashtextextended('public.events', 0)").await,
+            async || waiting_for(&owner, "hashtextextended('public.events', 0)").await == 2,
         )
         .await;
         owner
