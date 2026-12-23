@@ -10,20 +10,21 @@ import { SEP, W } from "../../../client/src/words";
 const address = (file: Address) => `${file.repo}/${file.path}`;
 
 /** Reads now and again when files or access may have changed: at once for an urgent change, else at most every 3 s.
- *  Only the latest read's answer is taken, and none after the returned stop. */
-function follow<T>(store: Store, read: () => Promise<T>, take: (answer: T) => void): () => void {
-  let latest = 0, reading = false, next = 0;
+ *  A read without an answer after 15 s is given up for a new one. Only the latest read's answer is taken, null when it
+ *  threw, and none after the returned stop. */
+function follow<T>(store: Store, read: () => Promise<T>, take: (answer: T | null) => void): () => void {
+  let latest = 0, reading = false, started = 0;
   const again = async () => {
     const ticket = ++latest;
     reading = true;
-    next = Date.now() + 3000;
-    const answer = await read();
+    started = Date.now();
+    const answer = await read().catch(() => null);
     if (ticket !== latest) return;
     reading = false;
     take(answer);
   };
   void again();
-  const stop = store.watchView((urgent) => { if (urgent || (!reading && Date.now() >= next)) void again(); });
+  const stop = store.watchView((urgent) => { if (urgent || Date.now() - started >= (reading ? 15_000 : 3000)) void again(); });
   return () => { latest++; stop(); };
 }
 
@@ -34,28 +35,38 @@ export function GoalSourcePicker({ agent, target }: { agent: string; target: Tal
     .filter((entry) => entry.kind === "file" && (entry.size ?? 0) <= 16384)
     .map(({ path }) => ({ repo, path }))) : [];
   const { id, source } = target;
-  const readSource = async (file: Address): Promise<GoalSourceResult> => {
+  const look = async (file: Address) => {
     const [access, read] = await Promise.all([store.source.deskAccess(file), store.source.deskFile(file.repo, file.path)]);
     const version = read.ok && read.kind === "bytes" && read.etag?.match(/^"([a-f0-9]{40}(?:[a-f0-9]{24})?)"$/)?.[1];
-    return access.ok && version
-      ? { kind: "ready", selection: { goal: id, file, identity: access.file, version }, listed: access.agents.some((entry) => entry.agent === agent) }
-      : { kind: "failed" };
+    return { access, read, version, listed: access.ok && access.agents.some((entry) => entry.agent === agent) };
+  };
+  const readSource = async (file: Address): Promise<GoalSourceResult> => {
+    const { access, version, listed } = await look(file);
+    return access.ok && version ? { kind: "ready", selection: { goal: id, file, identity: access.file, version }, listed } : { kind: "failed" };
   };
   useEffect(() => {
     if (source?.kind !== "ready") return;
-    const { selection, listed } = source;
-    return follow(store, () => store.source.deskAccess(selection.file), (access) => {
-      // An unreachable core takes nothing away: it checks the source again when the message is sent.
-      const lost = access.ok ? access.file !== selection.identity || (listed && !access.agents.some((entry) => entry.agent === agent)) : access.code !== "failed";
+    const { selection } = source;
+    let { listed } = source;
+    return follow(store, () => look(selection.file), (now) => {
+      // A read that failed says nothing about the source: the core checks it again when the message is sent.
+      if (!now) return;
+      const { access, read } = now;
+      const lost = (access.ok ? access.file !== selection.identity || (listed && !now.listed) : access.code !== "failed")
+        || (read.ok ? now.version !== selection.version : read.status === 404);
+      listed ||= now.listed;
       if (lost && talkTarget(store, agent) === target) setTalkTarget(store, agent, { ...target, source: { kind: "failed" } });
     });
   }, [store, agent, target]);
   const choose = (file?: Address) => setTalkTarget(store, agent, file
     ? { kind: "goal", id, source: { kind: "reading", result: readSource(file) } }
     : { kind: "goal", id });
-  if (source) return <button type="button" class="text-button one-line" aria-label={W.sourceClear} onClick={() => choose()}>
-    {source.kind === "ready" ? address(source.selection.file) : source.kind === "reading" ? W.sourceLoading : W.sourceFailed} ×
-  </button>;
+  if (source) return <>
+    <button type="button" class="text-button one-line" aria-label={W.sourceClear} onClick={() => choose()}>
+      {source.kind === "ready" ? address(source.selection.file) : source.kind === "reading" ? W.sourceLoading : W.sourceFailed} ×
+    </button>
+    <span class="visually-hidden" role="status">{source.kind === "failed" ? W.sourceFailed : ""}</span>
+  </>;
   return files.length ? <select class="goal-source-picker" aria-label={W.sourcePick} value="" onChange={(event) => choose(files.find((file) => address(file) === event.currentTarget.value))}>
     <option value="">{W.sourcePick}</option>
     {files.map((file) => <option key={address(file)} value={address(file)}>{address(file)}</option>)}
@@ -74,22 +85,24 @@ function Preview({ goal, link }: { goal: string; link: Link }) {
     setText(undefined);
     if (!open || !live) return;
     return follow(store, () => store.source.goalSources(goal, link.instruction), (result) => {
-      const current = result.kind === "data" && result.data.goal === goal && result.data.sources.find((row) => row.instruction === link.instruction);
+      const current = result?.kind === "data" && result.data.goal === goal && result.data.sources.find((row) => row.instruction === link.instruction);
       const same = current && current.origin && current.origin.commit === link.origin?.commit && current.origin.version === link.origin.version;
       setText(same ? current.text ?? null : null);
     });
   }, [store, goal, link, open, live]);
   useEffect(() => {
     const hide = () => setOpen(false);
+    const away = () => { if (document.visibilityState === "hidden") hide(); };
     window.addEventListener("blur", hide);
-    return () => window.removeEventListener("blur", hide);
+    document.addEventListener("visibilitychange", away);
+    return () => { window.removeEventListener("blur", hide); document.removeEventListener("visibilitychange", away); };
   }, []);
-  if (!link.origin || (open && live && text === null)) return <span class="sub">{W.sourceHidden}</span>;
-  const shown = open && live && typeof text === "string";
+  if (!link.origin) return <span class="sub">{W.sourceHidden}</span>;
+  const refused = text === null;
   return <>
-    <button type="button" class="text-button wrap-line" onClick={() => setOpen(!open)} aria-expanded={shown}>{W.sourceOpen}{SEP}{link.origin.version.slice(0, 8)}</button>
-    {shown && <pre class="desk-text">{text}</pre>}
-    {open && !live && <span class="sub">{W.sourceHidden}</span>}
+    <button type="button" class="text-button wrap-line" onClick={() => setOpen(!open)} aria-expanded={open}>{W.sourceOpen}{!refused && <>{SEP}{link.origin.version.slice(0, 8)}</>}</button>
+    {open && live && typeof text === "string" && <pre class="desk-text">{text}</pre>}
+    <span class="sub" role="status">{open && (!live || refused) ? W.sourceHidden : ""}</span>
   </>;
 }
 
