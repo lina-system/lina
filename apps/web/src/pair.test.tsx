@@ -13,6 +13,7 @@ import { PAIR_WORD as P, W } from "../../client/src/words";
 import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
 import { bindPairLink } from "./pair-link";
+import { currentPath, navigate } from "./router";
 import { FAKE_TIMERS, makeGoal, openApp, openGate, settle, setWide, signedIn, typeText } from "./test/helpers";
 import { TICK_MS } from "./ui/actions";
 
@@ -70,7 +71,7 @@ describe("the device that shows the QR", () => {
       expect(url.search).toBe("");
       expect(codeIn(address)).toMatch(/^[A-HJ-NP-Z2-9]{10}$/);
       expect(view.getByTestId("pair-sheet").textContent).toContain(W.nodeValid("10분"));
-      expect(view.getByTestId("pair-sheet").outerHTML).not.toContain(codeIn(address));
+      expect(view.getByTestId("pair-code").textContent).toBe(codeIn(address));
       await act(async () => cleanup());
     }
   });
@@ -82,6 +83,7 @@ describe("the device that shows the QR", () => {
     expect(await second.pair(codeIn(address))).toEqual({ ok: false, check: "code" });
     await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("joined"));
     expect(view.queryByRole("img", { name: S.pairQr })).toBeNull();
+    expect(view.getByTestId("pair-sheet").outerHTML).not.toContain(codeIn(address));
     expect(view.getByTestId("pair-done").textContent).toBe(`${NAME} · ${S.paired}`);
     fireEvent.click(view.getByTestId("pair-remove"));
     await waitFor(() => expect(view.queryByTestId("pair-sheet")).toBeNull());
@@ -136,6 +138,24 @@ describe("the device that shows the QR", () => {
     expect(view.queryByTestId("pair-done")).toBeNull();
   });
 
+  test("the form says how long is left and keeps the focus as its steps change", async () => {
+    const { view, source, address } = await offer(), start = Date.now(), clock = vi.spyOn(Date, "now"), line = () => view.getByTestId("pair-state");
+    await waitFor(() => expect(document.activeElement).toBe(line()));
+    clock.mockReturnValue(start + 9 * 60_000);
+    await waitFor(() => expect(line().textContent).toBe(`${NAME} · ${W.nodeValid("1분")}`), { timeout: 3000 });
+    clock.mockReturnValue(start + 601_000);
+    await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("late"), { timeout: 3000 });
+    expect(view.getByTestId("pair-sheet").outerHTML).not.toContain(codeIn(address));
+    view.getByTestId("pair-start").focus();
+    fireEvent.click(view.getByTestId("pair-start"));
+    const next = codeIn(scan(await view.findByRole("img", { name: S.pairQr })));
+    await waitFor(() => expect(document.activeElement).toBe(line()));
+    view.getByTestId("pair-copy").focus();
+    await new SyntheticSource({ scene: source.scene }).pair(next);
+    // The button in the same place now ends the pairing, so a second press of Enter must not land on it.
+    await waitFor(() => expect(document.activeElement).toBe(view.getByTestId("pair-done")));
+  });
+
   test("a device that may only look cannot start a pairing, and a refused name keeps the form", async () => {
     const readonly = await openApp("#/settings/devices", { source: new SyntheticSource({ settings: "readonly" }) });
     expect((await readonly.findByTestId("device-pair") as HTMLButtonElement).disabled).toBe(true);
@@ -186,7 +206,7 @@ describe("the device that opens the QR's address", () => {
       return body === undefined ? json({}, 404) : json(body);
     }) as typeof fetch;
     const store = new Store(new HttpSource("web", { fetch: fetchImpl, webSocket: class { close() {} } as unknown as new (url: string) => WebSocket }));
-    const view = render(<App store={store} />);
+    const view = render(<App store={store} restart={() => {}} />);
     return { view, store, requests, sent: () => requests.filter((r) => r.url === PAIR) };
   }
   const checks = (view: { getByTestId(id: string): HTMLElement }) => [...view.getByTestId("pair-checks").children].map((row) => row.getAttribute("data-state"));
@@ -204,10 +224,57 @@ describe("the device that opens the QR's address", () => {
     expect(JSON.stringify(log.map((spy) => spy.mock.calls))).not.toMatch(new RegExp(`${CODE}|${TOKEN}`));
   });
 
+  test("a typed code is redeemed as a scanned one, and a token shaped like a code is still a token", async () => {
+    const { view, requests, sent } = await open(accepted, { hash: "" });
+    const type = (label: string, text: string) => { typeText(view.getByLabelText(label) as HTMLInputElement, text); fireEvent.click(view.getByRole("button", { name: W.enter })); };
+    fireEvent.click(view.getByRole("button", { name: P.typeCode }));
+    expect(document.activeElement).toBe(view.getByLabelText(P.code));
+    type(P.code, " abcde-fghjk ");
+    await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN));
+    expect(sent()).toEqual([{ url: PAIR, body: JSON.stringify({ code: "abcde-fghjk" }), token: null }]);
+    expect(JSON.stringify([requests.map((r) => r.url), { ...localStorage }, { ...sessionStorage }, history.state, window.location.href])).not.toMatch(/abcde-fghjk/i);
+    await act(async () => cleanup());
+    unbind();
+    localStorage.clear();
+
+    const second = await open(accepted, { hash: "" });
+    typeText(second.view.getByLabelText(W.appToken) as HTMLInputElement, CODE);
+    fireEvent.click(second.view.getByRole("button", { name: W.enter }));
+    expect(localStorage.getItem(TOKEN_KEY)).toBe(CODE);
+    expect(second.sent()).toEqual([]);
+  });
+
+  test("a token this browser cannot keep signs nobody in", async () => {
+    const { view, requests } = await open(async () => {
+      const set = Storage.prototype.setItem;
+      vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) { if (key === TOKEN_KEY) throw new DOMException("full", "QuotaExceededError"); set.call(this, key, value); });
+      return accepted();
+    });
+    await waitFor(() => expect(view.getByRole("alert").textContent).toBe(W.appTokenUnkept));
+    expect(document.activeElement).toBe(view.getByRole("heading", { name: P.title }));
+    expect(requests.map((r) => r.url)).toEqual([PAIR]);
+    fireEvent.click(view.getByTestId("pair-leave"));
+    expect(view.getByTestId("token-entry")).toBeTruthy();
+  });
+
+  test("a QR opened after another starts anew, and the first one's late answer signs nobody in", async () => {
+    const gate = openGate(), answers: Answer[] = [async () => { await gate.promise; return json({ token: "late-token", id: "p-1", name: NAME }); }, refused, accepted];
+    const { view, sent } = await open(() => answers.shift()!());
+    const scan = async (code: string) => { await act(async () => { window.location.hash = `#pair=${code}`; await new Promise((done) => window.addEventListener("hashchange", done, { once: true })); }); };
+    await scan("BCDEFGHJKL");
+    await waitFor(() => expect(checks(view)).toEqual(["done", "done", "failed"]));
+    await act(async () => { gate.open(); await settle(); });
+    expect(localStorage.getItem(TOKEN_KEY)).toBeNull();
+    await scan("CDEFGHJKLM");
+    await waitFor(() => expect(localStorage.getItem(TOKEN_KEY)).toBe(TOKEN));
+    expect(sent().map((r) => JSON.parse(r.body).code)).toEqual([CODE, "BCDEFGHJKL", "CDEFGHJKLM"]);
+  });
+
   test("a refused code stops at the code check and never reads as a connection error", async () => {
     const { view, sent } = await open(refused);
     await waitFor(() => expect(checks(view)).toEqual(["done", "done", "failed"]));
     expect(view.getByRole("alert").textContent).toBe(P.failed.code);
+    expect(document.activeElement).toBe(view.getByRole("heading", { name: P.title }));
     expect(view.queryByRole("button", { name: W.retry })).toBeNull();
     fireEvent.click(view.getByTestId("pair-leave"));
     expect(view.getByTestId("token-entry")).toBeTruthy();
@@ -235,6 +302,7 @@ describe("the device that opens the QR's address", () => {
     localStorage.setItem(TOKEN_KEY, "token-a");
     const { view, sent } = await open(accepted);
     expect(view.getByTestId("pair-entry").textContent).toContain(P.replaceLoss);
+    expect(document.activeElement).toBe(view.getByRole("heading", { name: P.connected }));
     expect(sent()).toHaveLength(0);
     fireEvent.click(view.getByTestId("pair-leave"));
     expect(view.queryByTestId("pair-entry")).toBeNull();
@@ -300,11 +368,15 @@ describe("a QR that takes the place of a sign-in", () => {
   beforeEach(() => localStorage.setItem(TOKEN_KEY, "token-a"));
 
   test("an unsent chat message stays with a device that declines and is neither shown nor sent after it accepts", async () => {
-    const first = await page("#/talk/ag-1");
+    const first = await page("#/talk");
+    await act(async () => navigate("#/talk/ag-1"));
     typeText(field(), "words of the first account");
+    const path = currentPath();
     await scanQr();
     fireEvent.click(screen.getByTestId("pair-leave"));
     await act(settle);
+    expect(window.location.hash).toBe("#/talk/ag-1");
+    expect(currentPath()).toEqual(path);
     expect(field().value).toBe("words of the first account");
     await scanQr();
     await accept();
@@ -330,6 +402,17 @@ describe("a QR that takes the place of a sign-in", () => {
     await act(async () => { await vi.advanceTimersByTimeAsync(2 * TICK_MS); });
     expect(restart).toHaveBeenCalledTimes(1);
     expect(writes()).toEqual([]);
+  });
+
+  test("the former sign-in's connection closes, and the app is asked to start again once", async () => {
+    const core = new SyntheticSource({ now: Math.floor(Date.now() / 1000) });
+    const { restart, sent } = await page("#/todos", core);
+    await waitFor(() => expect(core.stream.at(-1)?.open).toBe(true));
+    await scanQr();
+    await accept();
+    expect(core.stream.filter((each) => each.open)).toEqual([]);
+    expect(restart).toHaveBeenCalledTimes(1);
+    expect(sent.filter((each) => each.url === PAIR)).toHaveLength(1);
   });
 
   test("the saved copy and its place in the event stream end with the sign-in, also when its last answer comes late", async () => {

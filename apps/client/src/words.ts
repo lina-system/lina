@@ -45,6 +45,7 @@ export const PAIR_WORD = {
   check: { address: "주소 연결", core: "LINA 응답", code: "코드 확인" },
   state: { done: "확인됨", failed: "실패", skipped: "확인 안 함" },
   failed: { address: "이 주소에 연결하지 못함", core: "LINA가 응답하지 않음", code: "쓸 수 없는 코드 · 새 QR 필요" },
+  code: "연결 코드", typeCode: "연결 코드 입력",
   connected: "이미 연결된 기기", replaceLoss: "바꾸면 보내지 않은 글이 사라질 수 있음", replace: "연결 바꾸기", typeToken: "앱 토큰 입력",
   limits: "이 기기에서는 읽기와 대화만 가능 · 승인 불가", understood: "확인",
 } as const;

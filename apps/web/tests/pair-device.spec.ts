@@ -5,7 +5,6 @@ import { SyntheticSource } from "../src/data/synthetic-source";
 import { findClippedText, LIST_ROUTES, phoneViewport, serveCore, settledAnimations } from "./helpers";
 
 const NAME = "거실 태블릿", GOAL = "G1", PAIR = "/api/lina/pair";
-
 test.use({ serviceWorkers: "block" });
 
 /** One core that several devices reach: it holds the codes, tells every open stream and keeps what each request carried. */
@@ -18,11 +17,10 @@ class SharedCore {
 
   async serve(page: Page, { writable = true } = {}): Promise<void> {
     page.on("request", (request) => this.requests.push(request.url()));
-    page.on("websocket", (socket) => this.requests.push(socket.url()));
     await serveCore(page, {
       routes: [...LIST_ROUTES, ["settings"], ["devices"], ["notices"], ["item", GOAL]],
       mutate: (_source, bodies) => bodies.set("/api/lina/settings", { ...(bodies.get("/api/lina/settings") as SettingsView), writable }),
-      onSocket: (socket) => { this.streams.add(socket); socket.onClose(() => this.streams.delete(socket)); },
+      onSocket: (socket) => { this.requests.push(socket.url()); this.streams.add(socket); socket.onClose(() => this.streams.delete(socket)); },
       onApi: async (route, url) => {
         if (url.pathname === talkPath(GOAL)) { await route.fulfill({ json: { agent: "ag-1", session_id: `conv-${GOAL}`, messages: [] } }); return true; }
         const request = route.request(), removal = /\/pairings\/([^/]+)\/remove$/.exec(url.pathname);
@@ -97,6 +95,10 @@ test("a second device pairs through the QR once, and the first one drops the QR 
   await core.dropStreams();
   await expect.poll(() => core.open).toBe(1);
   expect(await scan(page)).toBe(address);
+  const sheet = page.getByTestId("pair-sheet"), shown = sheet.getByTestId("pair-code");
+  await expect(shown).toHaveText(code);
+  await expect(sheet.getByTestId("pair-state")).toBeFocused();
+  expect(await findClippedText(sheet)).toEqual([]);
 
   const second = await newDevice(browser, core);
   await second.page.goto(address);
@@ -107,15 +109,18 @@ test("a second device pairs through the QR once, and the first one drops the QR 
   await expect(second.page.getByTestId("freshness-line")).toHaveText("");
   await expect(second.page.getByTestId("pair-entry")).toHaveCount(0);
 
-  const sheet = page.getByTestId("pair-sheet");
   await expect(sheet.getByTestId("pair-done")).toHaveText(`${NAME} · 연결됨`);
+  await expect(sheet.getByTestId("pair-done")).toBeFocused();
+  await expect(shown).toHaveCount(0);
   await expect(page.getByRole("img", { name: "기기 연결 QR" })).toHaveCount(0);
 
   const third = await newDevice(browser, core);
   await third.page.goto(address);
   await expect(third.page.getByTestId("pair-checks").locator("li")).toHaveText(["주소 연결확인됨", "LINA 응답확인됨", "코드 확인실패"]);
   await expect(third.page.getByRole("alert")).toHaveText("쓸 수 없는 코드 · 새 QR 필요");
+  await expect(third.page.getByRole("heading", { name: "기기 연결" })).toBeFocused();
   expect(core.redeemed).toEqual([code]);
+  expect(core.requests.some((url) => url.startsWith("ws"))).toBe(true);
   expect(core.requests.filter((url) => url.includes(code))).toEqual([]);
   expect([...second.said, ...third.said].filter((line) => line.includes(code) || line.includes("synthetic-paired"))).toEqual([]);
 
@@ -166,25 +171,55 @@ test("a device that may not write is told what it can do, clear of the bar and t
   await second.page.context().close();
 });
 
-test("a signed-in device keeps its goal draft when it declines a QR and loses it when it takes the new sign-in", async ({ page }) => {
-  const core = new SharedCore(), thread = `#/threads/ag-1/${GOAL}`, field = page.getByTestId("goal-thread").locator("textarea");
+test("a code typed on the token screen pairs a device that has no camera", async ({ page, browser }) => {
+  const core = new SharedCore();
   await core.serve(page);
+  const code = new URL(await showQr(page)).hash.replace("#pair=", ""), second = await newDevice(browser, core), entry = second.page.getByTestId("token-entry");
+  await second.page.goto("/app/");
+  await entry.getByRole("button", { name: "연결 코드 입력" }).click();
+  const field = entry.getByRole("textbox", { name: "연결 코드" });
+  await expect(field).toBeFocused();
+  await field.fill(code.toLowerCase());
+  await field.press("Enter");
+  await expect(second.page.getByTestId("freshness-line")).toHaveText("");
+  const typed = new RegExp(code, "i");
+  expect(await second.page.evaluate(() => JSON.stringify([location.href, history.state, { ...localStorage }, { ...sessionStorage }]))).not.toMatch(typed);
+  expect(core.requests.filter((url) => typed.test(url))).toEqual([]);
+  expect(second.said.filter((line) => typed.test(line))).toEqual([]);
+  await expect(page.getByTestId("pair-done")).toHaveText(`${NAME} · 연결됨`);
+  await second.page.context().close();
+});
+
+test("a signed-in device keeps its place and draft when it declines a QR, and starts again as the new sign-in when it takes it", async ({ page }) => {
+  const core = new SharedCore(), thread = `#/threads/ag-1/${GOAL}`, field = page.getByTestId("goal-thread").locator("textarea"), told = page.getByTestId("device-limits");
+  await core.serve(page, { writable: false });
   const started = await core.source.startPairing(NAME);
   if (!started.ok) throw new Error("no code");
-  const open = (hash: string) => page.evaluate((next) => { location.hash = next; }, hash);
+  const { code } = started.data, openQr = () => page.evaluate((next) => { location.hash = next; }, `#pair=${code}`);
   await page.goto(`/app/${thread}`);
   await field.fill("보내기 전 글");
-  await open(`#pair=${started.data.code}`);
+  await openQr();
   await expect(page.getByTestId("pair-entry")).toContainText("바꾸면 보내지 않은 글이 사라질 수 있음");
-  expect(page.url()).not.toContain(started.data.code);
+  await expect(page.getByRole("heading", { name: "이미 연결된 기기" })).toBeFocused();
+  expect(page.url()).not.toContain(code);
   await page.getByTestId("pair-leave").click();
-  await open(thread);
   await expect(field).toHaveValue("보내기 전 글");
-  await open(`#pair=${started.data.code}`);
+  expect(new URL(page.url()).hash).toBe(thread);
+  await openQr();
+  const tokens = new Set<string | undefined>();
   await page.getByTestId("pair-replace").click();
   await expect(page.getByTestId("pair-entry")).toHaveCount(0);
-  await open(thread);
+  page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/")) tokens.add(request.headers()["x-lina-token"]); });
   await expect(field).toHaveValue("");
+  await expect(told).toBeVisible();
+  await expect.poll(() => core.open).toBe(1);
   expect(await page.evaluate(() => localStorage.getItem("lina-app:token"))).toBe("synthetic-paired");
+  expect(await page.evaluate(() => JSON.stringify([location.href, history.state, { ...localStorage }, { ...sessionStorage }]))).not.toContain(code);
+  await told.getByRole("button", { name: "확인" }).click();
+  await page.reload();
+  await expect(field).toHaveValue("");
+  await expect(told).toHaveCount(0);
+  expect([...tokens]).toEqual(["synthetic-paired"]);
+  expect(core.redeemed).toEqual([code]);
   if (phoneViewport(page)) await expect(page.locator("[data-layout=phone]")).toHaveCount(1);
 });

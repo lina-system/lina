@@ -308,6 +308,11 @@ export function navigate(to: Route | string, options: { replace?: boolean; direc
   const stack = nextPath((options.replace && (!search || pageOf(hash) === "search")) || switchView || sibling ? from.slice(0, -1) : from, hash);
   move(tab, stack, options.direction ?? directionOf(path, stack));
 }
+/** An address that only carried something in: its entry stands for where the app already was, one step above that entry. */
+export function stayHere(): void {
+  shownDepth += 1;
+  history.replaceState({ i: shownDepth }, "", currentPath().at(-1));
+}
 export function openTodoPanel(panel: TodoPanel): void {
   const shown = parse(currentHash());
   navigate({ name: "todos", panel }, { replace: shown.name === "todos" && shown.panel !== undefined });

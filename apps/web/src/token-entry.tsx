@@ -1,8 +1,9 @@
-import { useState } from "preact/hooks";
+import { useRef, useState } from "preact/hooks";
 import type { Store } from "../../client/src/data/store";
 import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
 import { headerToken, writeToken } from "../../client/src/data/token";
 import { PAIR_WORD, W } from "../../client/src/words";
+import { setPairCode } from "./pair-link";
 import { useApp } from "./ui/parts";
 
 const ENTERED_KEY = "lina-app:entered";
@@ -17,20 +18,27 @@ export function keepToken(store: Store, token: string, onKept: (token: string) =
   return null;
 }
 
+/** The owner may choose any text as the app token, one shaped like a pairing code too, so the person says which they type. */
 export function TokenEntry({ store, onKept }: { store: Store; onKept: (token: string) => void }) {
+  const [typing, setTyping] = useState<"token" | "code">("token"), field = useRef<HTMLInputElement>(null), code = typing === "code", word = code ? PAIR_WORD.code : W.appToken;
   const [value, setValue] = useState(""), [problem, setProblem] = useState<"refused" | "unkept" | null>(store.denied ? "refused" : null), trimmed = value.trim();
   const submit = (event: Event) => {
     event.preventDefault();
-    if (trimmed) setProblem(keepToken(store, trimmed, onKept));
+    if (!trimmed) return;
+    if (code) setPairCode(trimmed); else setProblem(keepToken(store, trimmed, onKept));
   };
+  const swap = () => { setTyping(code ? "token" : "code"); setValue(""); setProblem(null); field.current?.focus(); };
   return (
     <form class="token-entry" data-testid="token-entry" onSubmit={submit}>
-      <h1 class="large-title">{W.appToken}</h1>
+      <h1 class="large-title">{word}</h1>
       <label class="note is-inline">
-        <span class="visually-hidden">{W.appToken}</span>
-        <input type="password" value={value} placeholder={W.appToken} autoComplete="off" autoCapitalize="none" spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setProblem(null); }} />
+        <span class="visually-hidden">{word}</span>
+        <input ref={field} {...(code ? { type: "text" as const } : { type: "password" as const })} value={value} placeholder={word} autoComplete="off" autoCapitalize={code ? "characters" : "none"} spellcheck={false} onInput={(e) => { setValue(e.currentTarget.value); setProblem(null); }} />
       </label>
-      <button type="submit" class="text-button" disabled={!trimmed}>{W.enter}</button>
+      <div class="pair-actions">
+        <button type="submit" class="settings-save" disabled={!trimmed}>{W.enter}</button>
+        <button type="button" class="settings-plain" onClick={swap} data-testid="entry-swap">{code ? PAIR_WORD.typeToken : PAIR_WORD.typeCode}</button>
+      </div>
       {problem ? <p class="write-error" role="alert">{problem === "unkept" ? W.appTokenUnkept : W.appTokenRefused}</p> : null}
     </form>
   );

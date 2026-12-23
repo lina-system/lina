@@ -1,9 +1,9 @@
-import { useEffect, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import type { PairingStarted } from "../../../../client/src/api/client";
 import { nowSeconds } from "../../../../client/src/data/source";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { span } from "../../../../client/src/time";
-import { CODE_WORD, SEP, W } from "../../../../client/src/words";
+import { CODE_WORD, PAIR_WORD, SEP, W } from "../../../../client/src/words";
 import { KoreanInput } from "../../korean-input";
 import { pairAddress } from "../../pair-link";
 import { useActions } from "../../ui/actions";
@@ -22,6 +22,11 @@ export function PairSheet({ onClose }: { onClose: () => void }) {
   const listed = offer !== null && (store.get("pairings")?.pairings ?? []).some((pairing) => pairing.id === offer.id);
   useEffect(() => { if (listed) setRedeemed(offer.id); }, [listed, offer]);
   const step = !offer ? "naming" : listed || redeemed === offer.id ? "joined" : now >= offer.until ? "late" : "invited";
+
+  // The pressed button goes with its step, and focus would fall behind the form. The line is safe to land on: the button
+  // that comes next may be the one that ends the pairing.
+  const line = useRef<HTMLParagraphElement>(null);
+  useEffect(() => { if (!busy) line.current?.focus(); }, [step, busy]);
 
   const start = async () => {
     if (!text || busy) return;
@@ -48,8 +53,8 @@ export function PairSheet({ onClose }: { onClose: () => void }) {
     <NodeForm title={S.pair} testid="pair-sheet" step={step} onClose={onClose} busy={busy} error={error} action={action}>
       {!offer ? <KoreanInput label={S.pairName} placeholder={S.example.device} value={name} onValue={setName} onEnter={() => void start()} disabled={busy} autoFocus />
         : <>
-          {step === "invited" ? <QrCode text={pairAddress(offer.code)} label={S.pairQr} /> : null}
-          <p class="settings-sheet-text" role="status" data-testid={step === "joined" ? "pair-done" : "pair-state"}>{[offer.name, step === "joined" ? S.paired : step === "late" ? S.pairLate : W.nodeValid(span(offer.expires_in))].join(SEP)}</p>
+          {step === "invited" ? <><QrCode text={pairAddress(offer.code)} label={S.pairQr} /><p class="settings-sheet-text pair-code">{PAIR_WORD.code} <strong data-testid="pair-code">{offer.code}</strong></p></> : null}
+          <p ref={line} tabIndex={-1} class="settings-sheet-text pair-line" role="status" data-testid={step === "joined" ? "pair-done" : "pair-state"}>{[offer.name, step === "joined" ? S.paired : step === "late" ? S.pairLate : W.nodeValid(span(Math.ceil(Math.min(offer.until - now, offer.expires_in) / 60) * 60))].join(SEP)}</p>
         </>}
     </NodeForm>
   );

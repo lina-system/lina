@@ -1384,6 +1384,7 @@ const drivers = {
       await page.getByRole("textbox", { name: "기기 이름" }).fill("거실 태블릿");
       await page.getByTestId("pair-start").click();
       await qr.waitFor({ timeout: 3_000 });
+      check(/^[A-HJ-NP-Z2-9]{10}$/.test(await page.getByTestId("pair-code").innerText()), "the code does not stand under the QR");
       const line = await page.getByTestId("pair-state").innerText();
       check(line === "거실 태블릿 · 10분 동안 유효", "the state reads " + line);
       return line;

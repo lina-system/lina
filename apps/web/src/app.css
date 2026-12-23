@@ -689,6 +689,9 @@ button.item-card-title:focus-visible::after { border-radius: var(--r-row); outli
 :has(.talk-controls) > .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 44px + var(--safe-bottom)); }
 .stack:has(.talk-controls) ~ .toast-slot:has(.device-limits) { bottom: calc(var(--chat-controls-height, 0px) + 20px + var(--phone-end)); }
 .stack:has(> .app-sidebar[data-mode=bar]) ~ .toast-slot:has(.device-limits) { bottom: var(--scroll-end); }
+.token-entry > h1:focus, .pair-line:focus { outline: none; box-shadow: none; }
+.settings-sheet-text.pair-code { text-align: center; }
+.pair-code > strong { color: var(--label); font-size: var(--t-title); letter-spacing: 0.08em; user-select: all; }
 /* A camera reads dark squares on a light ground, so the code keeps both in the dark scheme. */
 .qr-code { align-self: center; width: min(100%, 260px); aspect-ratio: 1; border-radius: var(--r-block); background: #fff; stroke: #000; shape-rendering: crispEdges; }
 .row > .todo-line { display: flex; align-items: center; padding-left: var(--inset); }
