@@ -7,3 +7,16 @@
 }
 .usage-period { flex: 1 1 max-content; min-width: 0; max-width: 100%; }
 .usage-calls { display: block; word-break: keep-all; }
+.usage-choice { display: flex; width: fit-content; margin-left: auto; padding: 3px; border-radius: var(--r-block); background: var(--bg-2); }
+.usage-choice > button { min-height: 26px; padding-inline: 12px; border-radius: var(--r-ctl); color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
+.usage-choice > [aria-checked="true"] { background: var(--card-raised); color: var(--label); box-shadow: var(--shadow-raise); }
+.stack .usage-choice { margin-bottom: var(--control-gap); }
+.stack .usage-choice > button { min-height: var(--touch-min); }
+.settings .settings-row > .usage-use { display: grid; grid-template-columns: minmax(0, 180fr) minmax(0, 580fr) 56px minmax(120px, auto); gap: 4px 16px; }
+.usage-use > progress { width: 100%; }
+.usage-use > progress::-webkit-progress-value { border-radius: var(--r-pill); }
+.usage-use > :is(.usage-share, .usage-tokens) { text-align: right; font-variant-numeric: tabular-nums; }
+.usage-use > .usage-tokens { grid-column: 4; font-weight: var(--w-strong); white-space: nowrap; }
+.stack .settings .settings-row > .usage-use { grid-template-columns: minmax(0, 1fr) minmax(120px, auto); }
+.stack .usage-use > .usage-tokens { grid-area: 1 / 2; }
+.stack .usage-use > :is(progress, .usage-share) { grid-row: 2; }

@@ -30,6 +30,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       cards: params.get("cards") === "demo",
       deskVersions: params.get("desk") === "versions",
       chats: params.get("chats") === "demo",
+      usage: params.get("usage") === "demo",
       attached: params.get("attached") === "demo",
       layout: params.get("chat") === "layout" || params.get("chat") === "long",
       long: params.get("chat") === "long",

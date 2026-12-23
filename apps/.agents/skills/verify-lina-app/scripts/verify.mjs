@@ -1344,6 +1344,19 @@ const drivers = {
       await page.getByTestId("model-gateway").getByText("연결됨", { exact: true }).waitFor();
       return "notice switch, totals, connections and the gateway visible";
     });
+    await step("read the tokens of each use in a chosen period", async () => {
+      await openApp(page, "#/settings/usage", "&usage=demo");
+      const uses = page.getByTestId("usage-use");
+      await uses.first().waitFor();
+      const read = async () => (await uses.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));
+      const month = await read();
+      check(month.length === 7 && month[0] === "목표 작업 미집계 3건 54% 892,400 토큰", "the uses of the month read " + JSON.stringify(month));
+      await page.getByRole("radiogroup", { name: "기간" }).getByRole("radio", { name: "오늘" }).click();
+      const today = await read();
+      check(today[0] === "목표 작업 53% 40,000 토큰", "the uses of today read " + JSON.stringify(today));
+      check(await page.getByTestId("usage-agent").count() > 0, "the agents are not listed");
+      return month.join(" / ");
+    });
     await step("read one line per service for what is left, without a model name", async () => {
       await openApp(page, "#/settings/advanced");
       const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
@@ -1413,9 +1426,8 @@ const drivers = {
       await openApp(page, "#/nodes");
       await rows().first().waitFor();
       const lines = await rows().allInnerTexts();
-      // A wide window reads a node's room from the health list under the table, a phone from the node's own row.
-      const room = page.viewportSize().width > 900 ? page.getByTestId("node-health").first().locator(".sub") : page.getByTestId("node-capacity");
-      const capacity = await room.innerText();
+      check(await page.getByTestId("screen-nodes").locator("ul").count() === 1, "the nodes stand in more than one list");
+      const capacity = await rows().first().locator(".sub").innerText();
       check(capacity === "사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개", "unexpected node capacity " + capacity);
       check(lines.length === 3, "the rows read " + JSON.stringify(lines));
       check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
@@ -1425,6 +1437,9 @@ const drivers = {
       await rows().first().getByRole("link").click();
       const frame = page.getByTestId("detail-frame");
       await frame.getByTestId("device-page").waitFor();
+      const load = (await frame.getByTestId("node-load").innerText()).replace(/\s+/g, " ");
+      check(load === "작업 / 한도 2 / 2", "the node's load reads " + load);
+      await frame.getByRole("switch", { name: "새 작업 받기", exact: true }).waitFor();
       const wide = page.viewportSize().width > 900;
       // A phone slides the node over the list, which is still drawn until the slide ends.
       await page.getByTestId("screen-nodes").waitFor({ state: wide ? "detached" : "hidden" });

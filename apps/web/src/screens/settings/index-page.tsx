@@ -12,7 +12,7 @@ import { INDEX, PAGE_ICON, PAGES, type Page } from "./pages";
 import { ReadOnly, StaleNote } from "./parts";
 import { useSettings } from "./state";
 
-// The pages with controls of which a read-only device may use none. Notices are its own, and usage has no controls.
+// The pages with controls of which a read-only device may use none. Notices are its own, and usage saves nothing.
 const OWNER_ONLY: ReadonlySet<Page> = new Set<Page>(["agents", "connections", "devices", "history", "advanced"]);
 const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;

@@ -9,8 +9,8 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
     const layout = await card.evaluate(list => {
-      // A list under a title of its own lies flat in the titled card, which is then the raised surface.
-      const el = list.closest(".is-titled") ?? list;
+      // Beside the menu a list under a title of its own lies flat in the titled card, which is then the raised surface.
+      const el = list.closest(".settings-body .is-titled") ?? list;
       // Beside the settings menu a short list is a centered column and any other page starts at the left, 24px in.
       const page = el.closest(".settings-body > .settings"), painted = el.closest(".phone-main, .list-pane, .detail-pane")!, pane = page?.parentElement ?? painted;
       const p = pane.getBoundingClientRect(), c = (el.closest(".settings-columns") ?? el).getBoundingClientRect();
@@ -72,15 +72,22 @@ test("quick add placeholder and task titles share a text start", async ({ page }
   for (const x of offsets) expect.soft(Math.abs(x - start)).toBeLessThanOrEqual(1);
 });
 
-test("node labels align with values and the add action has its own surface", async ({ page }) => {
+test("node states end on one line and the add action has its own surface", async ({ page }) => {
   await gotoSynthetic(page, "#/nodes");
-  const positions = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x));
-  const headings = await positions(".node-head > span");
-  expect(headings).toHaveLength(4);
-  for (const row of await page.getByTestId("node-row").all()) {
-    expect(await row.locator(".node-cells > span").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().x))).toEqual(headings);
-  }
+  const ends = await page.getByTestId("node-row").locator(".settings-pill, button").evaluateAll(nodes => nodes.map(n => n.getBoundingClientRect().right));
+  expect(ends).toHaveLength(3);
+  expect(ends).toEqual(Array(3).fill(ends[0]));
   await expect(page.getByTestId("node-join")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+});
+
+test("the rows by use share their columns and stay inside the card", async ({ page }) => {
+  await gotoSynthetic(page, "#/settings/usage", "&usage=demo");
+  const rows = await page.getByTestId("usage-use").evaluateAll(all => all.map(el => {
+    const row = el.getBoundingClientRect(), box = (selector: string) => el.querySelector(selector)!.getBoundingClientRect();
+    return { name: box(".usage-name").left, bar: [box("progress").left, box("progress").width], share: box(".usage-share").right, tokens: box(".usage-tokens").right, inside: box(".usage-tokens").right <= row.right };
+  }));
+  expect(rows).toHaveLength(7);
+  expect(rows).toEqual(Array(7).fill({ ...rows[0], inside: true }));
 });
 
 test("quick add, grouping and cards line up, with space for a wrapped goal", async ({ page }) => {
