@@ -2,9 +2,9 @@
 // file, for the file each row showed. What a row shows is what the core answered when read, never what was sent.
 import { useEffect, useState } from "preact/hooks";
 import { VIEW_WORD } from "../../../client/src/words";
-import { PeopleIcon } from "../ui/icons";
 import { allowanceOf, applyAccess, byGoal, summary, type AccessCan, type AccessIO, type AccessRead, type FileResult } from "../../../client/src/views/access-model";
 import { itemLabel, sourceFiles, type ViewDefinition, type ViewRead } from "../../../client/src/views/view-model";
+import { PeopleIcon } from "./view-icons";
 
 export interface Agent { readonly id: string; readonly name: string }
 const fileKey = (f: { repo: string; path: string }) => `${f.repo}/${f.path}`;

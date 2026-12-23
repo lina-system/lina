@@ -46,7 +46,7 @@ import { FEED_WORD, REPORT_WORD, SEP, W, VIEW_WORD, WORK_GROUP } from "../../cli
 
 export const WIDE_QUERY = "(min-width: 900px)";
 // Under this width the full list leaves a chat and its panel less than their floors, so the list gives way to its strip.
-const SQUEEZED_QUERY = "(max-width: 1042px)";
+const SQUEEZED_QUERY = "(max-width: 1042.98px)";
 const useWide = () => useMedia(WIDE_QUERY, window.innerWidth >= 900);
 
 export function titleOf(route: Route, model: Model, store: Store): string {
@@ -262,9 +262,9 @@ function useScrollKeeping(panes: Panes, keys: Record<keyof Panes, string>, saved
 }
 
 function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false, panesRef, panesClass, panesStyle, children, after }: { route: Route; tab?: string; title?: ComponentChildren; titleNode?: ComponentChildren; tools?: ComponentChildren; stack?: readonly string[]; beside?: boolean; panesRef?: RefObject<HTMLDivElement | null>; panesClass: string; panesStyle?: Record<string, string>; children: ComponentChildren; after?: ComponentChildren }) {
-  const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth <= 1042);
+  const goals = useGoals(), { page } = useApp(), narrow = useMedia(SQUEEZED_QUERY, window.innerWidth < 1043);
   const atHome = !WORK_ONLY && activeTab() === "home", squeezed = beside && narrow;
-  useEffect(() => { if (!squeezed) goals.setHeld(false); }, [squeezed]);
+  useLayoutEffect(() => { goals.squeezed.current = squeezed; if (!squeezed) goals.setHeld(false); }, [squeezed]);
   const List = goals.open && (!squeezed || goals.held) ? GoalList : GoalStrip;
   return (
     <div class={`split${tab === "talk" ? " is-talk" : ""}`} data-rail={WORK_ONLY ? undefined : "compact"} data-layout="wide" data-beside={beside || undefined} data-tab={tab} data-lina-mode={WORK_ONLY ? "work" : "full"}>
@@ -316,7 +316,7 @@ function WideShell({ route, stack, scroll }: { route: Route; stack: readonly str
   const listRef = useRef<HTMLElement>(null), detailRef = useRef<HTMLElement>(null);
   useScrollKeeping({ list: listRef, detail: detailRef }, { list: listRoute.name === "todos" ? href({ name: "todos" }) : href(listRoute), detail: detailRoute ? href(detailRoute) : panel ? href(listRoute) : "", main: "" }, scroll);
   return (
-    <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} beside={panel !== null} title={page === "compose" ? FEED_WORD.compose : titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
+    <WideFrame route={listRoute} stack={WORK_ONLY ? undefined : stack} beside={panel !== null || detailRoute !== null} title={page === "compose" ? FEED_WORD.compose : titleOf(listRoute, model, store)} titleNode={listRoute.name === "thread" ? <ThreadHead route={listRoute} /> : null}
       tools={WORK_ONLY ? <Bell /> : listRoute.name === "feed" ? <FeedTool /> : null}
       panesClass={detailRoute ? "panes" : panel ? "talk-panes" : "panes is-folded"}>
       <section class={listRoute.name === "thread" ? "pane talk-pane" : "pane list-pane"} ref={listRef} aria-label={titleOf(listRoute, model, store)}><Screen route={listRoute} /></section>

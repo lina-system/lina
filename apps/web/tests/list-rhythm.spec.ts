@@ -121,11 +121,11 @@ test("Home centers unread marks on the branch and starts every branch at one dis
 test("Home filter faces share a diameter and the selected row meets the tree", async ({ page }) => {
   for (const width of [390, 1024]) {
     await open(page, "", width);
-    const faces = await page.locator(".goal-filters button > :first-child").evaluateAll(all => all.map(el => {
+    const faces = await page.locator(".goal-filters .mark").evaluateAll(all => all.map(el => {
       const box = el.getBoundingClientRect();
       return [box.width, box.height];
     }));
-    expect.soft(faces).toEqual(Array(4).fill(faces[1]));
+    expect.soft(faces).toEqual(Array(3).fill(faces[1]));
     if (width === 1024) {
       const gap = await page.locator(".goal-agent:has([aria-current])").evaluate(el =>
         el.nextElementSibling!.querySelector(".goal-row")!.getBoundingClientRect().top - el.getBoundingClientRect().bottom);

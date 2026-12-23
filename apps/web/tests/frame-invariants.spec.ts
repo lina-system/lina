@@ -152,6 +152,42 @@ test("the goal list gives a side panel its room and takes it back when the panel
   await page.getByTestId("toggle-goals").click();
   await expect(list).toBeVisible();
   await expect(page.getByTestId("toggle-goals")).toBeFocused();
+  // Folding it again undoes only that: the list returns with the room.
+  await page.getByTestId("toggle-goals").click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("side-close").click();
+  await expect(list).toBeVisible();
+  // A fold and unfold with room to spare leaves nothing behind for the next panel.
+  await page.getByTestId("toggle-goals").click();
+  await expect(strip).toBeVisible();
+  await page.getByTestId("toggle-goals").click();
+  await expect(list).toBeVisible();
+  await page.getByTestId("talk-panel").click();
+  await expect(strip).toBeVisible();
+  await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "aside");
+});
+
+test("a goal's detail beside its thread keeps 320 px", async ({ page }) => {
+  for (const width of [900, 1024, 1043, 1121]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/threads/ag-1/G1", "&chats=demo");
+    await page.getByTestId("thread-detail").click();
+    const detail = page.getByTestId("detail-pane");
+    await expect(detail).toBeVisible();
+    await expect.poll(async () => (await detail.boundingBox())!.width, { message: `${width}` }).toBeGreaterThanOrEqual(320);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), `${width}`).toBe(0);
+  }
+});
+
+test("the person's button opens their page after Settings was left open", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1");
+  await page.getByTestId("nav-preferences").click();
+  await expect(page.getByTestId("screen-settings")).toBeVisible();
+  await page.getByTestId("nav-home").click();
+  await page.getByTestId("nav-settings").click();
+  await expect(page.getByTestId("screen-me")).toBeVisible();
+  await expect(page.getByTestId("nav-settings")).toHaveAttribute("aria-current", "page");
 });
 
 test("a side panel keeps one element and one form once it opens", async ({ page }) => {
@@ -188,16 +224,17 @@ test("a filtered goal list says whose goals it hides and clears in place", async
   await expect(page.locator(".goal-everyone")).toBeFocused();
 });
 
-test("the rail keeps Home’s count inside the pill and clear of the pane", async ({ page }) => {
+test("the rail marks Home with its pill and leaves the count to the list", async ({ page }) => {
   for (const look of ["", "&look=rail-b", "&look=unknown"]) {
     await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
     for (const width of [1440, 1024]) {
       await page.setViewportSize({ width, height: 900 });
       await expect(page.locator(".split .app-sidebar")).toBeVisible();
-      const home = page.getByTestId("nav-home"), count = page.getByTestId("home-count");
+      const home = page.getByTestId("nav-home");
       await expect(home).toHaveAttribute("aria-current", "page");
-      await expect(count).toBeVisible();
-      const pill = (await home.boundingBox())!, badge = (await count.boundingBox())!;
+      await expect(page.getByTestId("home-count")).toHaveCount(0);
+      await expect(page.locator(".home-todos small")).toBeVisible();
+      const pill = (await home.boundingBox())!;
       const mark = await home.evaluate(el => {
         const bar = getComputedStyle(el, "::before");
         return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
@@ -205,11 +242,6 @@ test("the rail keeps Home’s count inside the pill and clear of the pane", asyn
       expect.soft(mark).toBe(look === "&look=rail-b");
       await expect(home).toHaveCSS("border-radius", "12px");
       expect(pill.width).toBe(42);
-      expect(badge.x).toBeGreaterThanOrEqual(pill.x);
-      expect(badge.y).toBeGreaterThanOrEqual(pill.y);
-      expect(badge.y + badge.height).toBeLessThanOrEqual(pill.y + pill.height);
-      expect(badge.x + badge.width).toBeLessThanOrEqual(pill.x + pill.width);
-      expect(badge.x + badge.width).toBeLessThan(72);
     }
   }
 });
@@ -263,6 +295,22 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await page.getByTestId("nav-home").click();
   await expect(page.getByTestId("goal-list")).toBeVisible();
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
+});
+
+test("the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone", async ({ page }) => {
+  for (const width of [768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/feed");
+    await page.getByTestId("create").focus();
+    await page.keyboard.press("Enter");
+    const last = page.getByTestId("create-todo"), box = (await last.boundingBox())!;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.dataset.testid, [box.x + box.width - 4, box.y + box.height / 2])).toBe("create-todo");
+    await page.keyboard.press("ArrowDown");
+    await expect(last).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".quick-add-form input").first()).toBeFocused();
+    await expect(page.getByTestId("create-menu")).toHaveCount(0);
+  }
 });
 
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
