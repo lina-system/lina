@@ -1868,8 +1868,20 @@ async fn notice_of(bot: &Arc<Mutex<Bot>>, title: &str) -> (usize, String) {
 
 /// The owner's words `text` as a reply to the bot's message number `to`.
 fn deliver_reply(bot: &Arc<Mutex<Bot>>, id: i64, to: usize, text: &str, more: Value) {
+    let shown = bot.lock().unwrap().sent[to - 1].1.clone();
+    deliver_reply_to(bot, id, (to, shown.as_str()), text, more);
+}
+
+fn deliver_reply_to(
+    bot: &Arc<Mutex<Bot>>,
+    id: i64,
+    (to, shown): (usize, &str),
+    text: &str,
+    more: Value,
+) {
     let mut fields = json!({
-        "text": text, "chat": {"id": OWNER, "type": "private"}, "reply_to_message": {"message_id": to},
+        "text": text, "chat": {"id": OWNER, "type": "private"},
+        "reply_to_message": {"message_id": to, "from": {"id": 123_456, "is_bot": true}, "text": shown},
     });
     let more = more.as_object().unwrap().clone();
     fields.as_object_mut().unwrap().extend(more);
@@ -1895,7 +1907,14 @@ async fn answer_of(db: &Database, question: &str) -> (Option<String>, Option<Str
 }
 
 const DAY: &str = "Which day?";
-const SETTLED: &str = "That question is already settled, so your reply changed nothing.";
+const SETTLED: &str = "That question is not waiting for a reply now, so yours changed nothing.";
+const OUTCOME: &str = "Its card in the app shows what became of it, and still takes your answer if the work went ahead without one.";
+const UNKNOWN_CARD: &str = "I can no longer tell which card that message shows, so your reply changed nothing. Please answer on the card in the app.";
+
+fn texts(bot: &Arc<Mutex<Bot>>) -> Vec<String> {
+    let sent = bot.lock().unwrap().sent.clone();
+    sent.into_iter().map(|(_, text)| text).collect()
+}
 
 async fn polling(bot: &Arc<Mutex<Bot>>) {
     until("the bridge to poll", || async {
@@ -1948,25 +1967,86 @@ async fn telegram_a_reply_to_a_question_settles_that_card_once() {
         on_person(&core).await.is_empty(),
         "the app shows it settled"
     );
-    let texts = || -> Vec<String> {
-        let sent = bot.lock().unwrap().sent.clone();
-        sent.into_iter().map(|(_, text)| text).collect()
-    };
-    assert_eq!(texts()[at..], ["Noted."]);
+    assert_eq!(texts(&bot)[at..], ["Noted."]);
 
     // A late reply to the settled question answers nothing, least of all the one that is open now.
     ev_end(&say(&core, "And the room?").await, "run.completed done");
     let asked = m.requests().len();
     deliver_reply(&bot, 3, at, "1", json!({}));
     confirmed(&bot, polls, 3).await;
-    assert!(texts().iter().any(|text| text == SETTLED), "{:?}", texts());
+    assert!(texts(&bot).ends_with(&[SETTLED.into(), OUTCOME.into()]));
     assert_eq!(answer_of(&db, DAY).await, person("Monday"));
     assert_eq!(answer_of(&db, "Which room day?").await, (None, None));
     assert_eq!(m.requests().len(), asked, "a late reply starts no turn");
 }
 
 #[tokio::test]
-async fn telegram_no_message_approves_an_act() {
+async fn telegram_a_reply_to_a_message_without_a_known_number_answers_no_other_question() {
+    let room = "Which room day?";
+    let (db, m, core) = start_alpha(
+        "telegram_card_unnumbered",
+        rs! { asks("call_day", DAY), says("I asked."), says("Noted."), asks("call_room", room), says("I asked again.") },
+    );
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_card_unnumbered"));
+    polling(&bot).await;
+    say_ok(&core, "Book the meeting.").await;
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    // The chat shows the question and the bridge never gets the number of its message.
+    bot.lock().unwrap().lose = Some(Lost::ServerError);
+    release_card(&db, id).await;
+    let (at, notice) = notice_of(&bot, DAY).await;
+    ans_ok(&core, id, json!({"option": "Monday"})).await;
+    settled(&db, &m, 3).await;
+    say_ok(&core, "And the room?").await;
+    let asked = m.requests().len();
+
+    deliver_reply(&bot, 2, at, "1", json!({}));
+    confirmed(&bot, 0, 2).await;
+    assert_eq!(answer_of(&db, room).await, (None, None));
+    assert!(texts(&bot).ends_with(&[SETTLED.into(), OUTCOME.into()]));
+
+    // A card's message from before the ones the bridge remembers.
+    let older = notice.replace(DAY, "Which week?");
+    deliver_reply_to(&bot, 3, (900, older.as_str()), "1", json!({}));
+    confirmed(&bot, 0, 3).await;
+    assert_eq!(answer_of(&db, room).await, (None, None));
+    assert_eq!(texts(&bot).last().unwrap(), UNKNOWN_CARD);
+    assert_eq!(m.requests().len(), asked, "neither reply starts a turn");
+}
+
+#[tokio::test]
+async fn telegram_a_failed_answer_about_an_approval_still_names_its_card() {
+    let act = json!({"command": "chmod 777 no-such-file"});
+    let (db, _m, core) = start_alpha(
+        "telegram_approval_failed",
+        rs! { call1("call_run", "bash", act), says("I asked."), says("Noted.") },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, _hop) = Hop::start(&core, Gap::AfterTheStart).await;
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_approval_failed"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    polling(&bot).await;
+    say_ok(&core, "Tidy up.").await;
+    let card = on_person(&core).await.remove(0);
+    release_card(&db, vs(&card, "id")).await;
+    let (at, _) = notice_of(&bot, vs(&card, "title")).await;
+    refuse_answers(&db).await;
+    // The bridge loses the connection and finds the failed turn in the history.
+    deliver_reply(&bot, 2, at, "Why?", json!({}));
+    confirmed(&bot, 0, 2).await;
+    let place = "Only its card in the app can answer this.";
+    assert_eq!(texts(&bot)[at..], [NOT_SAVED, place]);
+}
+
+#[tokio::test]
+async fn telegram_no_message_answers_an_approval_card() {
     let act = json!({"command": r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#});
     let (db, m, core) = start_alpha(
         "telegram_card_approval",
@@ -2047,5 +2127,6 @@ async fn telegram_and_the_app_answering_together_leave_one_answer() {
     );
     let told = bot.lock().unwrap().sent.iter().any(|(_, t)| t == SETTLED);
     assert_eq!(told, app, "the one that came second is told");
-    assert_eq!(until_requests(&m, 3).await.len(), 3, "one answer, one turn");
+    settled(&db, &m, 3).await;
+    assert_eq!(m.requests().len(), 3, "one answer, one turn");
 }

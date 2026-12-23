@@ -44,8 +44,13 @@ pub(crate) enum Error {
     Store(String),
     #[error("the core refused the message: {0}")]
     Core(String),
-    #[error("That question is already settled, so your reply changed nothing.")]
+    #[error("That question is not waiting for a reply now, so yours changed nothing.")]
     Settled,
+    #[error(
+        "I can no longer tell which card that message shows, so your reply changed nothing. Please answer on the card \
+         in the app."
+    )]
+    UnknownCard,
     /// A 5xx, which like no answer leaves open whether the core took the message.
     #[error("the core failed: {0}")]
     CoreFailed(String),

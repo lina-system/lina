@@ -6,6 +6,7 @@ use std::time::SystemTime;
 use chrono::{DateTime, SecondsFormat};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::client::{Client, refusal};
 use crate::delivery::Delivery;
@@ -19,8 +20,13 @@ struct CursorPos {
     after_id: Option<String>,
 }
 
-/// How many messages the bridge remembers the card of. A reply to an older one is an ordinary message.
+/// How many messages the bridge remembers the card of.
 const CARDS: usize = 500;
+
+/// How the message of a card ends. A reply to one the bridge no longer knows is told by it.
+const IN_OWN_WORDS: &str = "Reply to this message with your answer.";
+const BY_NUMBER: &str = "Reply to this message with a number or in your own words.";
+const ONLY_IN_APP: &str = "Only its card in the app can answer this";
 
 /// The to-do a message in the chat shows.
 #[derive(Clone, Serialize, Deserialize)]
@@ -28,6 +34,22 @@ pub(crate) struct Card {
     pub(crate) item: String,
     /// The core takes its answer only from the card itself.
     pub(crate) app_only: bool,
+}
+
+/// A card's message whose number never came back.
+#[derive(Serialize, Deserialize)]
+struct Unnumbered {
+    /// The digest of its words.
+    words: String,
+    card: Card,
+}
+
+/// What a message of the owner is about.
+pub(crate) enum About {
+    Chat,
+    Card(Card),
+    /// It replies to the message of a card, and the bridge cannot tell which.
+    UnknownCard,
 }
 
 /// Persisted `(after, after_id)` cursor for `/outgoing/released` stored alongside `--receipts`.
@@ -51,6 +73,9 @@ struct Kept {
     /// The cards the messages in the chat show, by the number of the message.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     cards: BTreeMap<i64, Card>,
+    /// The cards of the messages that may be in the chat under a number the bridge never got.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unnumbered: Vec<Unnumbered>,
     /// The notifications that may or may not have reached the chat.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unknown: Vec<CursorPos>,
@@ -87,6 +112,7 @@ impl ReleasedCursor {
                 sending: None,
                 card: None,
                 cards: BTreeMap::new(),
+                unnumbered: Vec::new(),
                 unknown: Vec::new(),
             },
         };
@@ -109,15 +135,7 @@ impl ReleasedCursor {
 
     fn sending(&mut self, delivery: &Delivery) -> Result<(), Error> {
         self.kept.sending = Some(delivery.clone());
-        self.save()
-    }
-
-    fn sent(&mut self, delivery: &Delivery) -> Result<(), Error> {
-        self.kept.sending = None;
-        if delivery.is_uncertain() {
-            self.kept.unknown.push(self.kept.pos.clone());
-        }
-        if let Some(card) = self.kept.card.take() {
+        if let Some(card) = &self.kept.card {
             let shown = delivery.sent.iter().map(|&id| (id, card.clone()));
             self.kept.cards.extend(shown);
         }
@@ -127,18 +145,61 @@ impl ReleasedCursor {
         self.save()
     }
 
-    /// The card that `message`, words the owner typed in the chat with the bot, is a reply to.
-    pub(crate) fn replied(&self, owner: i64, message: &Value) -> Option<Card> {
+    fn sent(&mut self, delivery: &Delivery) -> Result<(), Error> {
+        self.kept.sending = None;
+        if delivery.is_uncertain() {
+            self.kept.unknown.push(self.kept.pos.clone());
+        }
+        if let Some(card) = self.kept.card.take() {
+            let unnumbered = delivery.unknown_parts().map(|part| Unnumbered {
+                words: digest(part),
+                card: card.clone(),
+            });
+            self.kept.unnumbered.extend(unnumbered);
+        }
+        let over = self.kept.unnumbered.len().saturating_sub(CARDS);
+        self.kept.unnumbered.drain(..over);
+        self.save()
+    }
+
+    /// What `message` is about: a card when it is words the owner typed as a reply to the card's message from `bot`.
+    pub(crate) fn about(&self, owner: i64, bot: i64, message: &Value) -> About {
         let typed = message["text"].is_string() || message["caption"].is_string();
         if !typed
             || !message["forward_origin"].is_null()
             || message["chat"]["id"].as_i64() != Some(owner)
         {
-            return None;
+            return About::Chat;
         }
-        let shown = message["reply_to_message"]["message_id"].as_i64()?;
-        self.kept.cards.get(&shown).cloned()
+        let shown = &message["reply_to_message"];
+        let number = shown["message_id"].as_i64();
+        if let Some(card) = number.and_then(|number| self.kept.cards.get(&number)) {
+            return About::Card(card.clone());
+        }
+        let Some(text) = shown["text"].as_str() else {
+            return About::Chat;
+        };
+        if shown["from"]["id"].as_i64() != Some(bot) {
+            return About::Chat;
+        }
+        let words = digest(text);
+        let mut alike = self.kept.unnumbered.iter().filter(|u| u.words == words);
+        match (alike.next(), alike.next()) {
+            (Some(one), None) => About::Card(one.card.clone()),
+            (None, _) if !shows_card(text) => About::Chat,
+            _ => About::UnknownCard,
+        }
     }
+}
+
+/// Telegram drops the space around a text.
+fn digest(text: &str) -> String {
+    base16ct::lower::encode_string(&Sha256::digest(text.trim()))
+}
+
+fn shows_card(text: &str) -> bool {
+    let last = text.lines().last().unwrap_or_default();
+    last == IN_OWN_WORDS || last == BY_NUMBER || last.starts_with(ONLY_IN_APP)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -339,21 +400,33 @@ impl Client {
             how.push_str(&format!("{}. {option}{mark}\n", at + 1));
         }
         how.push_str(if options.is_empty() {
-            "Reply to this message with your answer."
+            IN_OWN_WORDS
         } else {
-            "Reply to this message with a number or in your own words."
+            BY_NUMBER
         });
         Ok((false, how))
     }
 
     /// Tells the owner where the card `item` can be answered.
     pub(crate) fn in_app(&self, item: &str) -> String {
+        self.with_link(ONLY_IN_APP, item)
+    }
+
+    /// Tells the owner where to see what became of the question `item`. The app still takes an answer to one that went
+    /// ahead on its recommendation.
+    pub(crate) fn outcome_in_app(&self, item: &str) -> String {
+        let words = "Its card in the app shows what became of it, and still takes your answer if the work went ahead \
+                     without one";
+        self.with_link(words, item)
+    }
+
+    fn with_link(&self, words: &str, item: &str) -> String {
         match self.app.clone() {
             Some(mut card) => {
                 card.set_fragment(Some(&format!("/talk/{}?card={item}", self.agent)));
-                format!("Only its card in the app can answer this: {card}")
+                format!("{words}: {card}")
             }
-            None => "Only its card in the app can answer this.".to_owned(),
+            None => format!("{words}."),
         }
     }
 

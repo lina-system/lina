@@ -16,7 +16,7 @@ use crate::delivery::{Delivery, Message};
 use crate::error::Error;
 use crate::files::{Body, Fetched};
 use crate::inbound::{Inbound, Origin};
-use crate::outgoing::Card;
+use crate::outgoing::About;
 use crate::receipts::{Receipts, Record, lock};
 
 const MAX_MESSAGE_UTF16: usize = 4096;
@@ -27,10 +27,10 @@ const STOP: &str = "/stop";
 /// About 30 seconds of [`RETRY`]: a message the store can never take must not hold back the later ones.
 const MAX_CORE_FAILURES: u32 = 30;
 
-/// One update of the bot, with the card its message replies to.
+/// One update of the bot, with what its message is about.
 pub(crate) struct Update {
     pub(crate) id: i64,
-    pub(crate) card: Option<Card>,
+    pub(crate) about: About,
     pub(crate) update: Value,
 }
 
@@ -398,7 +398,7 @@ impl Client {
     pub(crate) async fn take(
         &self,
         receipts: &Mutex<Receipts>,
-        Update { id, card, update }: Update,
+        Update { id, about, update }: Update,
         ahead: oneshot::Receiver<()>,
         accepted: oneshot::Sender<()>,
         waiting: &Mutex<BTreeMap<i64, Uuid>>,
@@ -425,17 +425,24 @@ impl Client {
             held: &held,
         };
         if reply.is_open() {
-            let answered = if inbound.is_only(STOP) {
+            let stop = inbound.is_only(STOP);
+            let card = match &about {
+                About::Card(card) if !stop => Some(card),
+                _ => None,
+            };
+            let answered = if stop {
                 let messages = lock(waiting).clone();
                 self.stop(&held.agent, messages, receipts)
                     .await
                     .map(|()| Vec::new())
+            } else if matches!(about, About::UnknownCard) {
+                Err(Error::UnknownCard)
             } else {
                 match self.parts(&inbound).await {
                     Ok(parts) => {
                         let message = self.message_id(id, &inbound);
                         lock(waiting).insert(id, message);
-                        let route = match &card {
+                        let route = match card {
                             Some(card) => format!("goals/items/{}/talk", card.item),
                             None => format!("agents/{}/talk", held.agent),
                         };
@@ -444,21 +451,27 @@ impl Client {
                             .talk(&route, &body, accepted, &mut reply, &record)
                             .await;
                         lock(waiting).remove(&id);
-                        answered.map(|mut said| {
-                            said.extend(card.filter(|c| c.app_only).map(|c| Message {
-                                id: String::new(),
-                                text: self.in_app(&c.item),
-                            }));
-                            said
-                        })
+                        answered
                     }
                     Err(error) => Err(error),
                 }
             };
+            let settled = matches!(answered, Err(Error::Settled));
             match answered {
                 Ok(said) => reply.finish(&said),
                 Err(error @ Error::Receipts(_)) => return Err(error),
                 Err(error) => reply.fail(&error),
+            }
+            let place = card.and_then(|card| {
+                if card.app_only {
+                    Some(self.in_app(&card.item))
+                } else {
+                    settled.then(|| self.outcome_in_app(&card.item))
+                }
+            });
+            if let Some(text) = place {
+                let id = String::new();
+                reply.push(&Message { id, text });
             }
         }
         let sent = loop {
