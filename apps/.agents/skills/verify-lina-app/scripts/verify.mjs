@@ -2283,7 +2283,7 @@ const drivers = {
           const column = node.closest(".talk").getBoundingClientRect(), box = node.getBoundingClientRect();
           return { id: node.dataset.item ?? node.className, aligned: box.left === column.left && box.right === column.right, backgroundColor, boxShadow, borderWidth, borderRadius };
         }));
-        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(36, 42, 47)";
+        const background = colorScheme === "light" ? "rgb(255, 255, 255)" : "rgb(35, 37, 48)";
         for (const card of cards) check(card.aligned && card.borderWidth === "0px" && card.borderRadius === "16px" && card.backgroundColor === background && card.boxShadow !== "none" && (colorScheme === "light" || card.boxShadow.includes("inset")), `${colorScheme} card: ${JSON.stringify(card)}`);
       }
       await page.emulateMedia({ colorScheme: "light" });
