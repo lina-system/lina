@@ -615,7 +615,7 @@ components:
       properties:
         needs_me: {type: array, description: 'Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first.', items: {$ref: '#/components/schemas/BoardWait'}}
         working: {type: array, description: 'Goals with a run queued, running or checking, in the order they were opened.', items: {$ref: '#/components/schemas/BoardWork'}}
-        done: {type: array, description: 'Goals that ended in the last 7 days and that the person has not opened since, newest end first. A goal its agent stopped with nothing failed is here with its state `stopped`. A goal the person ended is not, and neither is a part handed to another agent.', items: {$ref: '#/components/schemas/GoalItem'}}
+        done: {type: array, description: 'Goals that were done in the last 7 days and that the person has not opened since, newest end first. A goal that failed or was stopped is never here, and neither is a goal the person ended or a part handed to another agent.', items: {$ref: '#/components/schemas/GoalItem'}}
         own: {type: array, description: 'Open to-dos of the person''s own. Earliest due date first, then those without one, oldest first.', items: {$ref: '#/components/schemas/TodoItem'}}
     BoardWait:
       type: object

@@ -194,14 +194,19 @@ async fn a_goal_waits_on_the_person_only_when_nothing_else_moves_it_on() {
 
     let read = board(&s).await;
     let waits = BTreeSet::from_iter(ids(&read, "needs_me"));
-    eq! { waits, BTreeSet::from([limited, failed, claims].map(|g| g.0)), "{read}" };
+    eq! { waits, BTreeSet::from([limited, failed, claims, given_up].map(|g| g.0)), "{read}" };
     eq! { failure(&read, limited), json!({"line": "Half of the shed is done", "task": null, "run": null}) };
     eq! { failure(&read, failed), json!({"line": "The shed is locked.", "task": task.0, "run": run.run.0}) };
     // What nobody verified is not repeated as the reason.
     eq! { failure(&read, claims)["line"], json!("Sorting the tools") };
     eq! { failure(&read, claims)["run"], json!(unverified.run.0) };
-    eq! { ids(&read, "done"), [given_up.0] };
-    eq! { read["done"][0]["state"], json!("stopped") };
+    // A stopped goal is never listed as done, before or after the person opens it.
+    eq! { failure(&read, given_up), json!({"line": "no longer wanted", "task": null, "run": null}) };
+    eq! { ids(&read, "done"), [] as [Uuid; 0] };
+    seen(&s, given_up).await;
+    let read = board(&s).await;
+    assert!(!ids(&read, "needs_me").contains(&given_up.0), "{read}");
+    eq! { ids(&read, "done"), [] as [Uuid; 0] };
 }
 
 #[tokio::test]
@@ -293,8 +298,7 @@ async fn a_question_held_back_does_not_hide_its_goal() {
     stop(&s, given_up, "no longer wanted").await;
 
     let read = board(&s).await;
-    eq! { ids(&read, "needs_me"), [limited.0], "{read}" };
-    eq! { ids(&read, "done"), [given_up.0] };
+    eq! { ids(&read, "needs_me"), [limited.0, given_up.0], "{read}" };
 
     ex! { &s, "UPDATE goals.todos SET shown_at = now()" };
     let read = board(&s).await;

@@ -179,15 +179,15 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 | --- | --- | --- |
 | `needs_me` | Each to-do on the person that an agent opened, and each goal that waits for the person (below). | Earliest due date first, then those without one, longest waiting first. |
 | `working` | Each goal with a run queued, running or checking. The row names one run: a running one before a checking one before a queued one, then the newest. | When the goal was opened. |
-| `done` | Each goal that ended in the last 7 days and was not opened since. | Newest end first. |
+| `done` | Each goal that was done in the last 7 days and was not opened since. A failed or stopped goal is never here. | Newest end first. |
 | `own` | The person's own open to-dos. | Earliest due date first, then those without one, oldest first. |
 
 A goal waits for the person when nothing else moves it on and no question of its own is before them. A question still held back hides nothing; once it is shown, it is listed in place of its goal.
 
-- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again and waits from then.
+- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node, or its agent stopped it with nothing failed and no run is under way. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again and waits from then.
 - It is open, no run is under way, the last run of a planned task failed, and a request linked to it is `blocked` in `goals.request_ledger`. The driver starts nothing more on such a goal by itself. It stays on the board until the block clears, whether or not it is opened.
 
-Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A goal its agent stopped with nothing failed is in `done` with the state `stopped`. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
+Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
 
 `failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
 
@@ -195,7 +195,7 @@ Any other failed run in an open goal is not listed, since the goal's agent takes
 2. A run whose result says `blocked` gives the reason in that result (`stands`).
 3. A rejected run gives its recorded `failure_kind` in the core's words.
 4. An unverified run gives what the core found wrong with its proof, if a proof is why.
-5. The goal's line.
+5. The goal's line, and for a goal its agent stopped with nothing failed the reason given for the stop when it has no line.
 6. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
 
 The progress line of a failed run and a success it claims are never shown as the reason.

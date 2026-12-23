@@ -957,7 +957,7 @@ export interface components {
             tasks: string[];
         };
         Board: {
-            /** @description Goals that ended in the last 7 days and that the person has not opened since, newest end first. A goal its agent stopped with nothing failed is here with its state `stopped`. A goal the person ended is not, and neither is a part handed to another agent. */
+            /** @description Goals that were done in the last 7 days and that the person has not opened since, newest end first. A goal that failed or was stopped is never here, and neither is a goal the person ended or a part handed to another agent. */
             done: components["schemas"]["GoalItem"][];
             /** @description Open to-dos an agent put to the person, and goals that failed or stopped and wait for the person. Earliest due date first, then those without one, longest waiting first. */
             needs_me: components["schemas"]["BoardWait"][];

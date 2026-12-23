@@ -56,7 +56,7 @@ pub(super) use news;
 /// in for its goal.
 const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
         SELECT g.goal_id, g.state, g.created_at, g.due, g.line, g.limit_reason, g.task_id IS NULL AS top,
-            g.state_why = 'person' AS by_person, news.at AS news_at,
+            g.state_why, g.state_why = 'person' AS by_person, news.at AS news_at,
             news.unseen,
             g.goal_id IN (SELECT w.goal_id FROM goals.todos w WHERE w.goal_id IS NOT NULL AND w.state = 'open'
                 AND w.shown_at IS NOT NULL AND NOT goals.went_ahead(w.todo_id)) AS asked,
@@ -79,7 +79,7 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
                     WHERE r.state IN ('running', 'checking', 'queued')))
     ), stands AS (
         SELECT *, top AND NOT asked AND CASE state
-                WHEN 'stopped' THEN limit_reason IS NOT NULL OR failed IS NOT NULL
+                WHEN 'stopped' THEN limit_reason IS NOT NULL OR failed IS NOT NULL OR live IS NULL
                 WHEN 'open' THEN live IS NULL AND blocked_since IS NOT NULL AND failed IS NOT NULL
                 ELSE false END AS waits
         FROM goal
@@ -91,17 +91,18 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
         WHERE i.kind = 'todo' AND i.on_person
         UNION ALL
         -- Opening a failed or stopped goal clears it. A blocked open goal stays: only the person can move it on.
-        SELECT 'needs_me', goal_id, due, CASE state WHEN 'open' THEN blocked_since ELSE news_at END, failed, line,
+        SELECT 'needs_me', goal_id, due, CASE state WHEN 'open' THEN blocked_since ELSE news_at END, failed,
+            CASE WHEN state = 'stopped' AND failed IS NULL AND limit_reason IS NULL
+                THEN coalesce(NULLIF(line, ''), NULLIF(state_why, ''), 'The goal was stopped.') ELSE line END,
             limit_reason
         FROM stands WHERE waits AND (state = 'open' OR unseen)
         UNION ALL
         SELECT 'working', goal_id, NULL, created_at, live, line, NULL
         FROM stands WHERE state <> 'done' AND live IS NOT NULL AND NOT (waits AND unseen)
         UNION ALL
-        -- A goal its agent stopped with nothing failed has ended, and is shown as stopped.
         SELECT 'done', goal_id, NULL, news_at, NULL, NULL, NULL
-        FROM stands WHERE top AND NOT by_person AND unseen AND news_at >= $1::timestamptz - interval '7 days'
-            AND (state = 'done' OR (state = 'stopped' AND NOT asked AND NOT waits AND live IS NULL))
+        FROM stands WHERE state = 'done' AND top AND NOT by_person AND unseen
+            AND news_at >= $1::timestamptz - interval '7 days'
     )
     SELECT b.part, b.item_id, floor(extract(epoch FROM b.at))::bigint, b.goal_line,
         r.task_id, r.run_id, r.state, RUN_LINE, r.cause, r.result, r.failure_kind, b.limit_reason
