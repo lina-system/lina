@@ -462,6 +462,8 @@ async fn a_page_larger_than_a_nights_budget_does_not_hold_up_the_pages_after_it(
     night(&db, &core).await;
     assert_eq!(asked(&m, K::Con).len(), 1);
     assert_eq!(compiled(&db, &small).await, "Fern paints boats.");
+    let skipped = format!("refiner skips {large}:");
+    assert!(core.stderr().iter().any(|line| line.contains(&skipped)));
 }
 
 #[tokio::test]
