@@ -1,0 +1,151 @@
+main:has(> .page:is(.scenario, .recipe)) {
+  background: var(--talk-ground);
+}
+.page:is(.scenario, .recipe) {
+  width: min(100%, 584px);
+  padding-top: 20px;
+}
+.scenario .searchbox {
+  margin: 0;
+  background: var(--card-raised);
+}
+.scenario .searchbox input {
+  background: none;
+}
+.scenario .searchbox:focus-within {
+  outline: var(--ring-width) solid var(--ring);
+  outline-offset: var(--ring-offset);
+}
+.scenario .searchbox input:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+.scenario-group h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 16px 0;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+}
+.scenario-group h3 small {
+  color: var(--accent);
+  font-size: var(--t-label);
+  font-weight: var(--w-strong);
+  font-variant-numeric: tabular-nums;
+}
+.scenario-list {
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
+  background: var(--card-raised);
+  border-radius: var(--r-item);
+  box-shadow: var(--card-shadow);
+}
+.scenario-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  min-height: 60px;
+  padding: 0 12px;
+  border-radius: 0;
+  color: var(--label);
+  text-align: left;
+}
+li + li > .scenario-row {
+  border-top: var(--border);
+}
+.scenario-row:hover {
+  background: var(--hover);
+}
+.scenario-row .face {
+  width: 36px;
+  height: 36px;
+}
+.scenario-row .icon {
+  width: 18px;
+  height: 18px;
+  color: var(--label-2);
+}
+.scenario-lines {
+  display: grid;
+  flex: 1;
+  gap: 2px;
+  min-width: 0;
+}
+.scenario-lines > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.scenario-lines strong {
+  font-size: var(--t-body);
+  line-height: var(--lh-label);
+  font-weight: var(--w-regular);
+}
+.scenario-lines small {
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  line-height: var(--lh-sub);
+  font-weight: var(--w-regular);
+}
+.scenario-empty {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin: 12px 0 0;
+  padding: 0 16px;
+  color: var(--label-2);
+}
+.scenario-mark {
+  display: none;
+}
+@media (min-width: 901px) {
+  .scenario-empty {
+    flex-direction: column;
+    gap: 18px;
+    width: min(100%, 420px);
+    margin: 20px auto 0;
+    padding: 36px 32px 32px;
+    background: var(--card-raised);
+    border-radius: var(--r-item);
+    box-shadow: var(--card-shadow);
+    color: var(--label);
+    font-size: var(--t-title);
+    line-height: var(--lh-title);
+    font-weight: var(--w-strong);
+  }
+  .scenario-mark {
+    display: grid;
+    place-items: center;
+    width: 68px;
+    height: 68px;
+    border-radius: var(--r-card);
+    background: var(--soft);
+    color: var(--accent);
+  }
+  .scenario-mark .icon {
+    width: 30px;
+    height: 30px;
+  }
+}
+.recipe h2 {
+  margin: 4px 0 8px;
+  font-size: var(--t-large-title);
+  line-height: 1.3;
+}
+.recipe h3 {
+  margin: 20px 0 8px;
+  font-size: var(--t-body);
+  line-height: var(--lh-body);
+  font-weight: var(--w-strong);
+}
+.recipe .sample {
+  background: var(--card-raised);
+  border-radius: var(--r-item);
+  box-shadow: var(--card-shadow);
+}
