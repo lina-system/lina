@@ -67,7 +67,7 @@ body:has(#goal-board) .workspace > header {
 .g-mini {
   width: var(--rail-width);
   margin-right: 8px;
-  padding-block: 9px 5px;
+  padding-block: 9px 0;
   flex: none;
   overflow-y: auto;
   scrollbar-width: none;
@@ -133,7 +133,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-head {
   height: var(--toolbar);
-  padding: 0 14px 0 20px;
+  padding: 0 13px 0 20px;
   border-bottom: var(--border);
   flex: none;
 }
@@ -238,6 +238,7 @@ body:has(#goal-board) .workspace > header {
   min-height: 40px;
   margin: 4px 8px 0;
   padding: 0 12px;
+  font-weight: var(--w-row);
   border-radius: 9px;
   color: var(--label);
   flex: none;
@@ -248,7 +249,7 @@ body:has(#goal-board) .workspace > header {
 #goal-layer .g-mine small,
 .g-mine small {
   background: none;
-  color: inherit;
+  color: var(--label-2);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
@@ -258,7 +259,7 @@ body:has(#goal-board) .workspace > header {
   align-items: center;
   gap: 8px;
   margin: 14px 6px 0;
-  padding: 4px 6px 4px 12px;
+  padding: 9px 12px;
   border-radius: var(--r-box);
   background: var(--fill);
   color: var(--label-2);
@@ -273,7 +274,7 @@ body:has(#goal-board) .workspace > header {
 }
 .g-note button {
   min-height: 34px;
-  padding-inline: 8px;
+  padding-inline: 13px;
   color: var(--accent);
   font-weight: var(--w-strong);
 }
@@ -423,9 +424,9 @@ body:has(#goal-board) .workspace > header {
   align-items: center;
   gap: 10px;
   min-width: 0;
-  padding: 4px 8px 4px 52px;
+  padding: 4px 12px 4px 52px;
   font-size: 14px;
-  font-weight: 400;
+  font-weight: var(--w-row);
   line-height: 20px;
   text-align: left;
   color: var(--label);

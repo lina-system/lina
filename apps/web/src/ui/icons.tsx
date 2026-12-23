@@ -12,8 +12,8 @@ export const BrandIcon = () => <svg class="icon" width="28" height="28" viewBox=
 export const FeedIcon = () => <Icon><path d="M12 5v16" /><path d="M20.001 19A2 2 0 0 0 22 17V5a2 2 0 0 0-1.999-2L16 3.002A5 5 0 0 0 12 5a5 5 0 0 0-4-2H4a2 2 0 0 0-2 2v12a2 2 0 0 0 1.999 2H8a5 5 0 0 1 4 2 5 5 0 0 1 4-2z" /></Icon>;
 export const FunnelIcon = () => <Icon><path d="M10 20a1 1 0 0 0 .553.895l2 1A1 1 0 0 0 14 21v-7a2 2 0 0 1 .517-1.341L21.74 4.67A1 1 0 0 0 21 3H3a1 1 0 0 0-.742 1.67l7.225 7.989A2 2 0 0 1 10 14z" /></Icon>;
 export const GearIcon = () => <Icon><path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" /></Icon>;
-export const HomeIcon = () => <Icon><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z" /></Icon>;
-export const DoneIcon = () => <Icon><path d="M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9M8 11l4 4 9-11" /></Icon>;
+export const HomeIcon = () => <Icon><path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" /><path d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" /></Icon>;
+export const DoneIcon = () => <Icon><rect width="18" height="18" x="3" y="3" rx="2" /><path d="m16 9-5.5 5.5L8 12" /></Icon>;
 export const CalendarIcon = () => <Icon><rect x="3" y="5" width="18" height="16" rx="3" /><path d="M7 3v4m10-4v4M3 10h18" /></Icon>;
 export const SlidersIcon = () => <Icon><path d="M3 7h4m4 0h10M3 17h10m4 0h4M11 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0M17 17a2 2 0 1 1-4 0 2 2 0 1 1 4 0" /></Icon>;
 export const CheckIcon = () => <Icon size={18}><path d="m5.5 12.5 4 4 9-9" /></Icon>;
@@ -27,7 +27,7 @@ export const LinkIcon = () => <Icon size={16}><path transform="rotate(-45 12 12)
 export const QuietIcon = () => <Icon><path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 1.5H5z" /><path d="M10 20a2 2 0 0 0 4 0M4 3.5l16 17" /></Icon>;
 export const ActivityIcon = () => <Icon size={19}><path d="M3 12h4l3-7 4 14 3-7h4" /></Icon>;
 export const PanelIcon = () => <Icon size={20}><rect x="3.5" y="5" width="17" height="14" rx="3" /><path d="M14.5 5v14" /></Icon>;
-export const SearchIcon = () => <Icon><circle cx="11" cy="11" r="6.5" /><path d="m20 20-4.2-4.2" /></Icon>;
+export const SearchIcon = () => <Icon><path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" /></Icon>;
 export const BackIcon = () => <Icon size={22}><path d="M14.5 5.5 8 12l6.5 6.5" /></Icon>;
 export const ChevronIcon = () => <Icon size={14}><path d="m9.5 6 6 6-6 6" /></Icon>;
 export const CodeIcon = () => <Icon size={16}><path d="m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.5 5.5l-3 13" /></Icon>;
@@ -38,7 +38,7 @@ export const NodeIcon = () => <Icon><path d="M2 4h20v12H2zM12 16v4m-5 0h10" /></
 export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4M9.5 12h5.5M9.5 15h5.5M9.5 18h3.5" /></Icon>;
 export const ChatIcon = () => <Icon><path d="M4 5h16v11h-8.5L7 20v-4H4z" /></Icon>;
 export const NoteIcon = () => <Icon><path d="M6 3.5h12v17H6zM9.5 3.5v17M12.5 8h3M12.5 11.5h3" /></Icon>;
-export const FolderIcon = () => <Icon><path d="M3.5 6.5v12h17v-10h-9l-2-2.5h-6z" /></Icon>;
+export const FolderIcon = () => <Icon><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;

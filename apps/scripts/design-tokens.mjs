@@ -22,6 +22,7 @@ export const ROLES = [
     [`phone-lh-${role}`, `type.phone.${role}.line`],
   ]),
   ["w-regular", "type.body-weight"],
+  ["w-row", "type.row-weight"],
   ["w-strong", "type.heading-weight"],
   ["w-title", "type.title-weight"],
   ["t-large-title", "type.large-title"],

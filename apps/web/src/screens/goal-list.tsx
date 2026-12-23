@@ -146,7 +146,7 @@ export function GoalList({ route }: { route: Route }) {
   const groups = sidebarAgents(model).filter(a => owner === null || owner === a.id)
     .map(agent => ({ agent, goals: byAgent.get(agent.id) ?? [] }));
   const shown = groups.flatMap(g => g.goals);
-  const hidden = owner === null ? [] : model.agentGoals.filter(g => g.agent.id !== owner && g.goals.length);
+  const hidden = owner === null ? [] : sidebarAgents(model).map(agent => ({ agent, goals: byAgent.get(agent.id) ?? [] })).filter(g => g.agent.id !== owner && g.goals.length);
   const pinned = shown.find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? pinned;
   const related = (goal: GoalLine) => new Set([goal.id, goal.item.goal.follows, ...goal.item.goal.followed_by]);
   const links = selected && related(selected);
