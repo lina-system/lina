@@ -33,7 +33,12 @@ for (const { kind, query = "", hash, content, open } of DETAILS) {
       // The panel reaches the right edge of the frame the content sits in: the window's edge less the mat left round it.
       const edge = width - (await page.locator(".split").evaluate((el) => parseFloat(getComputedStyle(el).paddingRight)));
       expect(Math.abs(box.x + box.width - edge), `${kind} ends at ${box.x + box.width} of ${edge}`).toBeLessThanOrEqual(1);
-      expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
+      // A device takes the page beside the settings menu; every other detail stands over its list.
+      if (kind === "device") {
+        const menu = (await page.locator(".settings-side").boundingBox())!;
+        expect(box.x).toBe(menu.x + menu.width);
+      }
+      else expect(box.x, `${kind} starts at ${box.x}`).toBeGreaterThan(width * 0.3);
     } else {
       expect(Math.abs(box.y + box.height - height), `${kind} ends at ${box.y + box.height} of ${height}`).toBeLessThanOrEqual(1);
       expect(box.x).toBe(0);

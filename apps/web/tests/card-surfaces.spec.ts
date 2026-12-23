@@ -8,16 +8,21 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     await gotoSynthetic(page, `#/${route}`, "&chats=demo&todos=prepared");
     const card = page.locator(route === "scenarios" ? ".scenario-catalog .empty" : ".group-card").last();
     await expect(card).toBeVisible();
+    // The applied models replace their loading row once they are read.
+    if (route === "settings/agents") await expect(page.getByTestId("applied-models").getByRole("table")).toBeVisible();
     const layout = await card.evaluate(el => {
-      const pane = el.closest(".phone-main, .list-pane, .detail-pane")!;
-      const p = pane.getBoundingClientRect(), c = el.getBoundingClientRect();
-      return { left: c.left - p.left, right: p.right - c.right, width: c.width, available: pane.clientWidth,
-        inset: getComputedStyle(el).paddingLeft, ground: getComputedStyle(pane).backgroundColor };
+      // Beside the settings menu a short list is a centered column and any other page starts at the left, 24px in.
+      const page = el.closest(".settings-body > .settings"), painted = el.closest(".phone-main, .list-pane, .detail-pane")!, pane = page?.parentElement ?? painted;
+      const p = pane.getBoundingClientRect(), c = (el.closest(".settings-columns") ?? el).getBoundingClientRect();
+      const short = page?.matches(".settings-index, [data-page=agents]");
+      return { widest: page ? (short ? 568 : 1064) : 850, gutter: page ? 24 : 16, centered: !page || !!short, left: c.left - p.left, right: p.right - c.right, width: c.width, available: pane.clientWidth,
+        inset: getComputedStyle(el).paddingLeft, ground: getComputedStyle(painted).backgroundColor };
     });
-    expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
-    expect.soft(layout.width, route).toBe(Math.min(850, layout.available) - 32);
-    expect.soft(layout.inset, route).toBe("16px");
-    expect.soft(layout.ground, route).toMatch(/^rgb\((243, 246, 244|26, 31, 35)\)$/);
+    if (layout.centered) expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
+    else expect.soft(layout.left, route).toBe(layout.gutter);
+    expect.soft(layout.width, route).toBe(Math.min(layout.widest, layout.available) - 2 * layout.gutter);
+    expect.soft(layout.inset, route).toBe(layout.gutter === 24 ? "20px" : "16px");
+    expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((239, 244, 241|32, 37, 42)\)$/ : /^rgb\((243, 246, 244|26, 31, 35)\)$/);
   }
 });
 

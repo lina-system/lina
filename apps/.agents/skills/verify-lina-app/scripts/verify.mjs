@@ -1326,32 +1326,40 @@ const drivers = {
       }
       return "dark, then light";
     });
-    await step("save the two daily times and inspect model choices and usage", async () => {
+    await step("open the notice switch and inspect model choices and usage", async () => {
       await page.getByTestId("profile-menu").getByRole("link", { name: "설정", exact: true }).click();
-      const back = header.getByRole("button", { name: "설정", exact: true });
+      // A wide window changes the page from the menu beside it. A phone goes Back to the index first.
+      const wide = page.viewportSize().width > 900, back = header.getByRole("button", { name: "설정", exact: true });
       const section = async (name) => {
-        await page.getByTestId("index-" + name).getByRole("link").click();
+        if (!wide && await back.count()) await back.click();
+        await page.getByTestId((wide ? "menu-" : "index-") + name).getByRole("link").click();
         await page.locator('[data-testid="setting-page"][data-page="' + name + '"]').waitFor();
       };
       await section("alerts");
-      const hours = page.getByTestId("settings-dnd"), times = hours.locator('input[type="time"]');
-      await times.first().fill("22:15");
-      await times.last().fill("07:10");
-      await hours.locator('button[type="submit"]').click();
-      await hours.getByRole("button", { name: "시간 삭제" }).waitFor();
-      check(await times.first().inputValue() === "22:15" && await times.last().inputValue() === "07:10", "hours changed");
-      await back.click();
-      check((await page.getByTestId("index-alerts").innerText()).includes("22:15~07:10"), "the index does not show the hours");
+      await page.getByTestId("push-switch").waitFor();
       await section("models");
       await page.getByTestId("model-use-goal").getByRole("combobox").first().waitFor();
       check(!await page.getByTestId("model-use-embedding").locator("button,select").count(), "editable embedding");
-      await back.click();
       await section("usage");
       await page.getByTestId("usage-total").waitFor();
-      await back.click();
       await section("connections");
       await page.getByTestId("settings-connections").waitFor();
-      return "hours saved, model choices, totals and connections visible";
+      return "notice switch, model choices, totals and connections visible";
+    });
+    await step("find a setting by another name, read an empty result and leave the search with Escape", async () => {
+      await openApp(page, "#/settings");
+      const field = page.getByTestId("settings-search"), results = page.getByTestId("settings-result");
+      await field.fill("커넥터");
+      const found = results.locator('a[href="#/settings/connections"]').first();
+      await found.waitFor();
+      const line = await found.innerText();
+      check(line.includes("설정"), "the result shows no path: " + line);
+      await field.fill("없는설정이름");
+      await page.getByTestId("settings-none").waitFor();
+      check(!await results.count(), "a result is left beside the empty state");
+      await field.press("Escape");
+      check(await field.inputValue() === "" && new URL(page.url()).hash === "#/settings", "Escape did more than clear the search");
+      return line.replace(/\s+/g, " ");
     });
     await step("choose no thinking and maximum on the same runner", async () => {
       await openApp(page, "#/settings/runner/claude/effort");
@@ -1375,7 +1383,9 @@ const drivers = {
       await openApp(page, "#/nodes");
       await rows().first().waitFor();
       const lines = await rows().allInnerTexts();
-      const capacity = await page.getByTestId("node-capacity").innerText();
+      // A wide window reads a node's room from the health list under the table, a phone from the node's own row.
+      const room = page.viewportSize().width > 900 ? page.getByTestId("node-health").first().locator(".sub") : page.getByTestId("node-capacity");
+      const capacity = await room.innerText();
       check(capacity === "사용 가능 · 메모리 6 GB · 프로세서 2.5개 · GPU 0개", "unexpected node capacity " + capacity);
       check(lines.length === 3, "the rows read " + JSON.stringify(lines));
       check(lines.some((line) => line.includes("연결됨 · 탐색 로그인 필요")) && lines.some((line) => line.includes("연결 끊김 · 글결 시간 초과")), "no row says what failed: " + JSON.stringify(lines));
@@ -1386,7 +1396,9 @@ const drivers = {
       const frame = page.getByTestId("detail-frame");
       await frame.getByTestId("device-page").waitFor();
       const wide = page.viewportSize().width > 900;
-      check(await page.getByTestId("screen-nodes").isVisible() === wide, "unexpected node list visibility");
+      // A phone slides the node over the list, which is still drawn until the slide ends.
+      await page.getByTestId("screen-nodes").waitFor({ state: wide ? "detached" : "hidden" });
+      if (wide) check((await page.getByTestId("settings-menu").locator("[aria-current=page]").innerText()).includes(decodeURIComponent(new URL(page.url()).hash.split("/").pop())), "the menu does not mark the open device");
       check(await frame.getAttribute("data-frame") === (wide ? "panel" : "page"), "unexpected node detail form");
       check(new URL(page.url()).hash.startsWith("#/settings/device/"), "the address is " + new URL(page.url()).hash);
       await page.goBack();
