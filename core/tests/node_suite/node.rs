@@ -607,7 +607,7 @@ exec perl -e '
   sub mark { open my $f, ">", "../$_[0]" or die; print $f "$$\n" }
   $SIG{TERM} = "IGNORE";
   alarm 20;
-  if (!fork) { mark("child"); sleep; exit }
+  if (!fork) { alarm 20; mark("child"); sleep; exit }
   $SIG{TERM} = sub { mark("stopping") };
   $SIG{USR1} = sub { exit };
   mark("parent");
