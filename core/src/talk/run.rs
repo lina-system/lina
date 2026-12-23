@@ -134,14 +134,25 @@ type PendingAnswer = (
     Heard,
     Result<Option<(HashMap<String, String>, ForgetMark)>, Failure>,
     Result<bool, Failure>,
-    Option<Validated>,
+    Memory,
 );
+
+/// What an answer holds of the memory, which a forget can overtake.
+enum Memory {
+    /// The answer of a call that does not read it.
+    Unread,
+    /// A search/open result that is an error, so it holds nothing.
+    Failed,
+    Validated(Validated),
+}
 
 /// A search/open result as its last check found it.
 struct Validated {
     call: String,
     mark: ForgetMark,
     subagent: bool,
+    /// Its hits count as seen once it is delivered.
+    search: PendingSearch,
 }
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
@@ -347,6 +358,19 @@ impl Answer {
             gate: false,
             id,
             text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
+            is_error: true,
+            note,
+        }
+    }
+
+    /// Takes the place of a search/open result whose freshness the store could not tell.
+    fn unverified(id: String, note: Option<String>) -> Self {
+        Self::Result {
+            hold: true,
+            hard_hold: true,
+            gate: false,
+            id,
+            text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
             is_error: true,
             note,
         }
@@ -2076,7 +2100,7 @@ async fn check_again(
     services: &Services,
     turn: &Turn,
     world: WorldRecheck,
-    (answer, heard, digests, stale_world, validated): PendingAnswer,
+    (answer, heard, digests, stale_world, memory): PendingAnswer,
 ) -> PendingAnswer {
     let stale_world = match stale_world {
         Ok(false) => world.check(services, turn).await,
@@ -2088,13 +2112,19 @@ async fn check_again(
             .map(Some),
         known => known,
     };
-    let overtaken = matches!((&digests, &validated),
-        (Ok(Some((_, now))), Some(checked)) if *now != checked.mark);
+    let overtaken = matches!((&digests, &memory),
+        (Ok(Some((_, now))), Memory::Validated(checked)) if *now != checked.mark);
+    let unverified = digests.is_err() && !matches!(memory, Memory::Unread);
     match answer {
         Answer::Result { id, note, .. } if overtaken => {
-            (Answer::racy(id, note), heard, digests, stale_world, None)
+            let answer = Answer::racy(id, note);
+            (answer, heard, digests, stale_world, Memory::Failed)
         }
-        answer => (answer, heard, digests, stale_world, validated),
+        Answer::Result { id, note, .. } if unverified => {
+            let answer = Answer::unverified(id, note);
+            (answer, heard, Ok(None), stale_world, Memory::Failed)
+        }
+        answer => (answer, heard, digests, stale_world, memory),
     }
 }
 
@@ -2537,7 +2567,7 @@ impl<'a> Conversing<'a, '_> {
                     // for search/open) completed inside the answer future, or above for an answer
                     // that waited, so no DB await occurs between the final freshness validation
                     // and `deliver`.
-                    let (mut answer, heard, digests, stale_world, validated) = answer;
+                    let (mut answer, heard, digests, stale_world, memory) = answer;
                     if replaced {
                         // The new engine counts its ids from the start, so under this one it could wait for another
                         // call. Only the hold of the answer still counts.
@@ -2585,16 +2615,22 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    if let Some(Validated { call: call_id, mark, subagent: false }) = validated {
-                        let gated = matches!(&answer, Answer::Result { hold: false, .. });
-                        if gated
-                            && let Answer::Result { gate, .. } = &mut answer
-                        {
-                            *gate = true;
-                        }
-                        if let Answer::Result { id, .. } = &answer {
-                            self.pending_tool_marks
-                                .insert(call_id, (id.clone(), mark, gated));
+                    // The session drops the result of a replaced engine: no line of it comes, and its hits stay unseen.
+                    if let Memory::Validated(Validated { call: call_id, mark, subagent, search }) = memory
+                        && !replaced
+                    {
+                        search.commit();
+                        if !subagent {
+                            let gated = matches!(&answer, Answer::Result { hold: false, .. });
+                            if gated
+                                && let Answer::Result { gate, .. } = &mut answer
+                            {
+                                *gate = true;
+                            }
+                            if let Answer::Result { id, .. } = &answer {
+                                self.pending_tool_marks
+                                    .insert(call_id, (id.clone(), mark, gated));
+                            }
                         }
                     }
                     self.deliver(answer, &mut length);
@@ -3131,7 +3167,7 @@ impl<'a> Conversing<'a, '_> {
             let digests = load_tool_digests_and_mark(&services.store, turn)
                 .await
                 .map(Some);
-            (answer, heard, digests, stale_world, None)
+            (answer, heard, digests, stale_world, Memory::Unread)
         }));
     }
 
@@ -3160,16 +3196,8 @@ impl<'a> Conversing<'a, '_> {
         let (services, turn) = (self.services, self.turn);
         answers.push(Box::pin(async move {
             let Ok(mut before) = load_forget_mark(&services.store, turn).await else {
-                let answer = Answer::Result {
-                    hold: true,
-                    hard_hold: true,
-                    gate: false,
-                    id: call.id,
-                    text: r#"{"error":"Could not verify memory freshness; try again."}"#.to_owned(),
-                    is_error: true,
-                    note,
-                };
-                return (answer, Ok(None), Ok(None), Ok(false), None);
+                let answer = Answer::unverified(call.id, note);
+                return (answer, Ok(None), Ok(None), Ok(false), Memory::Failed);
             };
             let (mut text, mut is_error) = host.tool_call(&call).await;
             let heard = hear(services, turn, tz).await;
@@ -3181,27 +3209,20 @@ impl<'a> Conversing<'a, '_> {
                 last_stale_world = world_recheck.check(services, turn).await;
                 let Ok((digests, after)) = load_tool_digests_and_mark(&services.store, turn).await
                 else {
-                    let answer = Answer::Result {
-                        hold: true,
-                        hard_hold: true,
-                        gate: false,
-                        id: call.id,
-                        text: r#"{"error":"Could not verify memory freshness; try again."}"#
-                            .to_owned(),
-                        is_error: true,
-                        note,
-                    };
-                    return (answer, heard, Ok(None), last_stale_world, None);
+                    let answer = Answer::unverified(call.id, note);
+                    return (answer, heard, Ok(None), last_stale_world, Memory::Failed);
                 };
                 if after == before {
-                    if !is_error {
-                        pending.commit();
-                    }
-                    let validated = (!is_error).then_some(Validated {
-                        call: call.call,
-                        mark: after,
-                        subagent: call.subagent,
-                    });
+                    let memory = if is_error {
+                        Memory::Failed
+                    } else {
+                        Memory::Validated(Validated {
+                            call: call.call,
+                            mark: after,
+                            subagent: call.subagent,
+                            search: pending,
+                        })
+                    };
                     let answer = Answer::Result {
                         hold: false,
                         hard_hold: false,
@@ -3216,7 +3237,7 @@ impl<'a> Conversing<'a, '_> {
                         heard,
                         Ok(Some((digests, after))),
                         last_stale_world,
-                        validated,
+                        memory,
                     );
                 }
                 last_digests = Some((digests, after));
@@ -3226,7 +3247,13 @@ impl<'a> Conversing<'a, '_> {
                 (text, is_error) = host.tool_call(&call).await;
             }
             let answer = Answer::racy(call.id, note);
-            (answer, heard, Ok(last_digests), last_stale_world, None)
+            (
+                answer,
+                heard,
+                Ok(last_digests),
+                last_stale_world,
+                Memory::Failed,
+            )
         }));
     }
 
