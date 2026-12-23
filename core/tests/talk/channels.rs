@@ -1981,6 +1981,49 @@ async fn telegram_a_reply_to_a_question_settles_that_card_once() {
 }
 
 #[tokio::test]
+async fn telegram_a_reply_to_a_goals_question_is_answered_after_a_lost_connection() {
+    let goal = json!({"title": "Plan the fair", "purpose": "A fair", "direction": "Pick a day.", "expected": "A day is picked.", "how": "proceed"});
+    let (db, _m, core) = start_alpha(
+        "telegram_goal_reply",
+        rs! { call1("call_goal", "goal_open", goal), says("Opened."), asks("call_day", DAY), says("I asked."), says("Monday it is.") },
+    );
+    let (url, bot) = start_bot().await;
+    let (lossy, _hop) = Hop::start(&core, Gap::AfterTheStart).await;
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_goal_reply"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    polling(&bot).await;
+    say_ok(&core, "Plan the fair.").await;
+    let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+    done(&reply_to(&core, &goal, "Which day suits?").await);
+    let open = on_person(&core).await;
+    let card = open.iter().find(|item| item["title"] == DAY).unwrap();
+    release_card(&db, vs(card, "id")).await;
+    let (at, _) = notice_of(&bot, DAY).await;
+
+    // The connection breaks once the core took the reply, so the bridge reads the answer in the goal's history.
+    deliver_reply(&bot, 2, at, "2", json!({}));
+    confirmed(&bot, 0, 2).await;
+    let person = (Some("Monday".to_owned()), Some("person".to_owned()));
+    assert_eq!(answer_of(&db, DAY).await, person);
+    let answers = texts(&bot)[at..]
+        .iter()
+        .filter(|text| *text == "Monday it is.")
+        .count();
+    assert_eq!(answers, 1, "{:?}", texts(&bot));
+    let history = get_json(&core, &format!("/goals/items/{goal}/talk")).await;
+    let joined: Vec<&Value> = arr(&history["messages"])
+        .iter()
+        .filter(|entry| entry["role"] == "user" && !entry["steered_into"].is_null())
+        .collect();
+    assert!(joined.is_empty(), "each opened its own turn: {joined:?}");
+}
+
+#[tokio::test]
 async fn telegram_a_reply_to_a_message_without_a_known_number_answers_no_other_question() {
     let room = "Which room day?";
     let (db, m, core) = start_alpha(

@@ -274,8 +274,11 @@ const HISTORY: &str = "SELECT message_id, turn_id, uid, role, content, ts, point
                 CASE WHEN messages.native ->> 'edit_version' ~ '^[0-9]+$'
                     THEN (messages.native ->> 'edit_version')::bigint END AS edit_version,
                 (messages.forgotten_at IS NOT NULL) AS forgotten, messages.speaker,
+                -- A goal's digest is stored before the words that opened the turn, so the turn's id names its opener.
                 CASE WHEN messages.turn_id IS NOT NULL THEN first_value(messages.uid)
-                    OVER (PARTITION BY messages.turn_id ORDER BY messages.message_id) END AS opener,
+                    OVER (PARTITION BY messages.turn_id ORDER BY messages.uid IS DISTINCT FROM
+                        'agent:' || messages.agent_id || ':' || replace(messages.turn_id::text, '-', ''),
+                        messages.message_id) END AS opener,
                 coalesce(reply.turn_id, messages.turn_id, asked.turn_id) AS reply_turn,
                 coalesce(turns.seq, asked.seq,
                          max(turns.seq) FILTER (WHERE messages.role <> 'user') OVER (ORDER BY messages.message_id),
