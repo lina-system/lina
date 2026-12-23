@@ -265,6 +265,17 @@ describe("a card whose item the core no longer lists (lina#1683)", () => {
     expect(drawn.at(-1)).toBe("결정 필요\n\nOpen folder A\n\nFirst.\n\nOpen folder B\n\nSecond.");
   });
 
+  test.each([[true, "결정 필요\n\n"], [false, ""]])("the sign above the conversation says whether a question waits on the person (%s)", async (waits, sign) => {
+    const { drawn, touch } = await open(
+      [makeTodo({ id: "day", title: "Which day?", state: "waiting", on_person: waits, todo: { options: ["Monday", "Friday"], went_ahead: !waits } })],
+      [card("day")],
+    );
+    expect(drawn.at(-1)).toBe("Which day?");
+    touch({ listEvent: { eventType: OsEventTypeList.DOUBLE_CLICK_EVENT } });
+    await settle();
+    expect(drawn.at(-1)).toBe(`${sign}Which day?`);
+  });
+
   test("an answered approval keeps its kind label", async () => {
     const { drawn } = await open([approval("a", "Open folder A", "done", "approve")], [card("a", "Do it"), entry("c1", "Open folder A", "answered", "approve")]);
     expect(drawn.at(-1)).toBe("Do it\nOpen folder A\n승인");

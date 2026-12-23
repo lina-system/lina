@@ -14,6 +14,8 @@ export interface Question {
   readonly title: string;
   readonly options: readonly string[];
   readonly labels: readonly string[];
+  /** Whether it waits on the person; one that went ahead only takes a correction. */
+  readonly waits: boolean;
 }
 
 export interface Conversation {
@@ -54,7 +56,7 @@ export function conversationOf(history: AgentTalkHistory, items: readonly Item[]
     lines.push({ mine: false, text });
     if (open) {
       const options = choices(item);
-      question = { id: item.id, title: text, options, labels: options.map((option) => answerLabel(item, option)) };
+      question = { id: item.id, title: text, options, labels: options.map((option) => answerLabel(item, option)), waits: item.on_person };
     }
   }
   return { lines: lines.filter((line) => line.text), question };

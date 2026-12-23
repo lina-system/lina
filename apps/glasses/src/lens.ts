@@ -25,7 +25,7 @@ export function pageOf(view: View, me: string): Page {
   const { conversation, status } = view;
   if (!conversation) return { text: status ?? W.loading, options: null };
   const { lines, question } = conversation;
-  const above = [status, question && !view.options ? PUSH_LINE.ask : null].filter(Boolean).join("\n");
+  const above = [status, question?.waits && !view.options ? PUSH_LINE.ask : null].filter(Boolean).join("\n");
   const head = above ? `${above}\n\n` : "", room = (rows: number) => rows - (head ? rowsOf(head) - 1 : 0);
   if (question && view.options) return { text: head + cut(question.title, room(QUESTION_ROWS)), options: turned(question.labels, view.first).map(optionLabel) };
   if (!lines.length) return { text: status || W.empty, options: null };
