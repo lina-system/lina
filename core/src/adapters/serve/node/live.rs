@@ -66,6 +66,9 @@ pub(in crate::adapters::serve) struct Reports {
     current: HashMap<Uuid, (SystemTime, Option<Offer>)>,
     reclaims: HashMap<(Uuid, Uuid, i64), CleanupReport>,
     pub(super) idle: HashMap<Uuid, super::wait::Idle>,
+    /// By name, what the machines that run no node last reported.
+    pub(in crate::adapters::serve) machines:
+        HashMap<String, crate::adapters::serve::machines::Report>,
 }
 
 impl Reports {
@@ -107,6 +110,7 @@ impl Reports {
             current: HashMap::new(),
             reclaims: HashMap::new(),
             idle: HashMap::new(),
+            machines: HashMap::new(),
         }
     }
 

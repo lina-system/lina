@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 
-use super::{Facts, lock};
+use super::{Facts, Machine, lock};
 use crate::store::{StoreError, Transaction};
 pub(crate) use entry::valid_name;
 pub use entry::{
@@ -139,6 +139,26 @@ pub async fn history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Revision>, 
         .iter()
         .map(Revision::from_row)
         .collect())
+}
+
+/// Each entry beside what its node reported, null without a node. Only the entry can be edited.
+pub fn view(revision: &Revision, nodes: &[Machine]) -> Vec<Value> {
+    revision
+        .machines
+        .iter()
+        .map(|entry| {
+            let node = nodes.iter().find(|node| node.name == entry.name);
+            json!({"entry": entry, "node": node})
+        })
+        .collect()
+}
+
+pub fn faults_text(faults: &[Fault]) -> String {
+    let lines: Vec<_> = faults
+        .iter()
+        .map(|(path, fault)| format!("{path}: {fault}"))
+        .collect();
+    lines.join("; ")
 }
 
 #[derive(Clone, Copy, Debug)]

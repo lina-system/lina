@@ -1237,6 +1237,7 @@ pub(super) fn routes() -> Router<Arc<App>> {
         .route("/runs/{run}/push", post(push))
         .route("/runs/{run}/sends", post(send))
         .route("/runs/{run}/artifacts/{*name}", put(upload))
+        .route("/machine-reports/{name}", put(machine_report))
         .route("/sign-ins/{ask}/end", post(sign_in_end))
         .route("/sign-ins/{ask}/prompt", post(prompt))
         .route("/probes/{probe}/end", post(probe::end))
@@ -1275,6 +1276,15 @@ where
             .ok_or_else(unauthorized)?;
         Ok(Self(machine))
     }
+}
+
+async fn machine_report(
+    State(app): AppState,
+    Machine(machine): Machine,
+    Path(name): Path<String>,
+    body: Result<axum::body::Bytes, axum::extract::rejection::BytesRejection>,
+) -> Res<StatusCode> {
+    super::machines::check_report(&app, machine, name, body).await
 }
 
 async fn snapshot_retention(

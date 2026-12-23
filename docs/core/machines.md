@@ -321,6 +321,24 @@ Each command reads the state that exists and does only what is missing, so runni
 
 The roster is one document in the person's storage. Each machine has a name, its roles, its add-ons, its identity (network name, address, tags, host key, gateway key name), its exceptions with reason and date, its data areas (`original` or `rebuildable`), and its capability proofs. Its live capacity and pressure level are shown beside it and are not edited.
 
+`public.machine_roster` keeps the document as revisions. Each records who made the edit, the reason, the time, the changes and the revision it was made on. An edit made on an older revision is refused. An undo adds a revision that brings back an earlier one, and never rewrites history. An invalid edit is refused with the path of each offending field, such as `machines[1].roles[0]`. At most one machine holds `main_core`. An upgraded installation has none until the person names it.
+
+| Do | On the server | From an owner device |
+| --- | --- | --- |
+| See every machine with what it reports | `lina-core machine list` (without live capacity, which only the running server knows) | `GET /api/lina/machines` |
+| Read the entries, or those of a revision | `lina-core machine show [<revision>]` | `GET /api/lina/machines/history/{rev}` |
+| Replace the list | `lina-core machine edit <file> --base <revision> --reason <text>` | `PUT /api/lina/machines` |
+| Review the edits | `lina-core machine history [<count>]` | `GET /api/lina/machines/history` |
+| Undo | `lina-core machine undo --base <revision> --reason <text> [--restore <revision>]` | `POST /api/lina/machines/undo` |
+
+The file of an edit is the JSON list under `machines` in the output of `machine show`.
+
+**Entries of nodes.** An invite creates the entry of its name or reuses it, and the caller can give the roles. Without them `linux_build_server` is assumed, the entry says `roles_assumed`, and the owner's edit or the node's first report settles it. Joining, renaming, renewing and removing a node add their own revisions. A joined node cannot lose its entry through an edit or an undo. The upgrade gave each existing node an entry from what it had reported.
+
+**Who takes runs.** A machine with a build or GPU role takes runs and Forge checks. A machine that is only a user computer or only the main core reports and takes none, and neither does one that is draining or retired. On a computer that is both, only the node that finds the server beside it (`facts.beside_server`) takes runs, and its [pressure](#pressure-eviction-and-requeue) closes admission while the person is active.
+
+**Who reports.** A work machine reports through its node's polls. A user computer reports for itself through the helper (`PUT /api/lina/machines/reports/{name}`). For a device with neither, the entry names in `read_by` the machine whose node sends a read-only check (`PUT /api/lina/node/machine-reports/{name}`). Such a report changes only the shown status. The server keeps the last one in memory until it restarts.
+
 ### Rendered places
 
 Each roster fact that another system needs has a renderer and a checker. The checker reports a place that names a machine, address or key that is not in the roster. LINA renders the places it owns: the node registry, the person's own hosts for [remote command rules](permissions.md#rules-for-a-terminal-command), and backup targets. The person can register other places with a renderer and a checker, such as a network access list, a gateway allowlist or a terminal's machine list.
@@ -392,7 +410,7 @@ The measurements in this note came from the transition tools on real build machi
 | Name | Deliverable | Prerequisites |
 | --- | --- | --- |
 | Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
-| Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | none |
+| Roster | One roster of machines with roles, add-ons, identity and data. Done in [#1020](https://github.com/lina-system/lina/issues/1020). | none |
 | Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
 | Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
 | Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |
