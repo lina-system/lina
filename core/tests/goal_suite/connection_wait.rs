@@ -9,6 +9,7 @@ use std::time::Duration;
 use axum::{Json, Router, routing};
 use lina_core::permissions::mcp_oauth::Version;
 use tokio::sync::Notify;
+use tokio_postgres::NoTls;
 
 use crate::common::*;
 
@@ -240,6 +241,13 @@ async fn read_ok(core: &Core, agent: &str, route: &str) -> Value {
     connection(core, agent, route).await["read"]["ok"].clone()
 }
 
+async fn sign_out(core: &Core, agent: &str, route: &str) {
+    let row = connection(core, agent, route).await;
+    let path = format!("/oauth/grants/{}/revoke", row["grant_id"].as_str().unwrap());
+    let (status, ended) = post_json(core, &path, None, true).await;
+    assert_eq!((status, &ended["revoked"]), (200, &json!(true)), "{ended}");
+}
+
 /// Saves the last read of `agent` through `route`, as a turn does when the read ends.
 async fn save_read(s: &Store, agent: &str, route: &str, version: &Version, ok: bool) {
     let sql =
@@ -374,6 +382,47 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
     mail.read_during(&core, &script, "work", again).await;
     assert_eq!(read_ok(&core, "alpha", "work").await, Value::Null);
     assert_eq!(todo_state(&s, work).await, "open");
+
+    // The account is signed out after the server has answered and before the core saves the read.
+    let (owner, connected) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connected);
+    owner
+        .batch_execute(
+            "CREATE FUNCTION talk.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(856); RETURN NEW; END $$;
+            CREATE TRIGGER hold BEFORE INSERT ON talk.messages
+                FOR EACH ROW WHEN (NEW.role = 'tool') EXECUTE FUNCTION talk.hold();
+            SELECT pg_advisory_lock(856);",
+        )
+        .await
+        .unwrap();
+    script.turn("app", "mcp__work_look", json!({}));
+    let out = async {
+        let held = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+            WHERE datname = current_database() AND locktype = 'advisory' AND objid = 856 AND NOT granted)";
+        until("the result of the read is not held", async || {
+            owner.query_one(held, &[]).await.unwrap().get(0)
+        })
+        .await;
+        sign_out(&core, "alpha", "work").await;
+        owner
+            .batch_execute("SELECT pg_advisory_unlock(856); DROP TRIGGER hold ON talk.messages;")
+            .await
+            .unwrap();
+    };
+    tokio::join!(talk(&core, "Read one row."), out);
+    assert_eq!(todo_state(&s, work).await, "open");
+    sign_in(&core, "alpha", "work").await;
+
+    // The server is taken off the agent's list while the read is on its way. The read worked, and the step still waits
+    // once the server is back on the list.
+    let remove = async { give(&db, "alpha", "work") };
+    mail.read_during(&core, &script, "notes", remove).await;
+    give(&db, "alpha", "work,notes");
+    assert_eq!(read_ok(&core, "alpha", "notes").await, true);
+    assert_eq!(todo_state(&s, notes).await, "open");
 
     // The server's entry changes while the read is on its way.
     let change = async { mail.write(json!({"timeout": 50})) };
