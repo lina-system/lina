@@ -402,6 +402,11 @@ describe("change lines as the core records them, one per field and without an em
     for (const label of labels([...changedValues(lines, after, scene.models), ...undoValues(lines, after, scene.models)])) expect([W.added("새"), W.remove("새")]).not.toContain(label);
   });
 
+  test("a device whose name starts with another one's name and a dot keeps its own lines", () => {
+    const after = mergePatch(start, { devices: { nodes: { "새": { host: "node-a" }, "새.노드": { host: "node-b", cap: 3 } } } }), lines = recorded(start, after);
+    for (const words of [labels(changedValues(lines, after, scene.models)), labels(undoValues(lines, after, scene.models))]) expect(words.filter((label) => label.includes("새.노드"))).toHaveLength(2);
+  });
+
   test("a removed device is one line, and its undo adds it", () => {
     const after = mergePatch(start, { devices: { nodes: { "모래톱": null } } }), lines = recorded(start, after);
     expect(labels(changedValues(lines, after, scene.models))).toEqual([W.remove("모래톱")]);
