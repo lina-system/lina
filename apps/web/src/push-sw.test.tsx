@@ -232,10 +232,11 @@ describe("push notifications and bell notices", () => {
     source.outgoing.now = 2;
     const view = await open(source, host);
     await waitFor(() => expect([icon.number, source.stream.at(-1)?.open]).toEqual([2, true]));
-    // Only the count changes from here on, so no data change can stand in for the event or the resync.
+    // Everything is read before each step, so only the count is new and no data change can stand in for the step.
     await act(async () => { await view.store.refresh(); });
     source.outgoingDispatched(3);
     await waitFor(() => expect(icon.number).toBe(3));
+    await act(async () => { await view.store.refresh(); });
     source.outgoing.now = 5;
     source.resyncStreams();
     await waitFor(() => expect(icon.number).toBe(5));
