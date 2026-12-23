@@ -2696,3 +2696,73 @@ aside h4 {
     border-left: 0;
   }
 }
+
+/* The one document an answer rests on, under its words. */
+.source-line {
+  display: flex;
+  justify-self: start;
+  align-items: center;
+  gap: var(--group-inset);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 0;
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  color: var(--accent);
+  font-size: var(--t-sub);
+  font-weight: var(--w-regular);
+  line-height: var(--lh-body);
+  text-decoration: underline;
+  text-underline-offset: 0.23em;
+}
+.source-line > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.source-line > time {
+  flex: none;
+}
+.side-source {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  width: var(--list-width);
+  overflow: auto;
+  border-left: var(--border);
+  background: var(--raised);
+}
+.passage {
+  display: grid;
+  gap: var(--heading-after);
+  padding: var(--inset);
+}
+.passage h2,
+.passage blockquote {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.passage h2 {
+  font-size: var(--t-title);
+  line-height: var(--lh-title);
+}
+.passage time {
+  color: var(--label-2);
+  font-size: var(--t-meta);
+  line-height: var(--lh-meta);
+}
+.passage blockquote {
+  margin-top: var(--heading-after);
+  padding-left: var(--inset);
+  border-left: var(--ring-width) solid var(--accent-fill);
+  font-size: var(--t-title);
+  line-height: var(--lh-body);
+  white-space: pre-wrap;
+}
+@media (max-width: 900px) {
+  .source-line {
+    min-height: var(--touch-min);
+  }
+}

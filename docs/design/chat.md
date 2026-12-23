@@ -112,6 +112,23 @@ Code and tables keep their own spacing.
 - Reduced transparency and more contrast turn both panes into the solid surface: no blur, no rim, an opaque fill.
 - `apps/scripts/scroll-bench.mjs` measures what the glass costs while the thread scrolls under it (lina#669).
 
+## Source line
+
+- An answer that rests on an outside document has one small underlined line under its words: the document's name and the
+  day it was published (`Release checklist for small teams · 2026.12.12`). It takes the accent colour and the secondary
+  text size, 4 px under the words at the same left edge, in one row: a long name is cut and the date stays. On a phone it
+  is 44 px tall to the touch. No other answer, and no message of the owner, has a line, a number or a mark.
+- The date is the day of publication. Where it is unknown the line is the name alone, never the day the agent read it.
+- The line opens the cited passage in the right panel, on top of the agent's page: the name, the date and the passage as
+  plain text behind a bar in the accent fill. A phone gives it the whole page. From a goal's thread, which has no panel,
+  it opens the agent's chat with the passage.
+- The passage is read again each time it opens and whenever the chat changes, and is kept nowhere else. Until it comes
+  the panel says `불러오는 중`; a failed read says `출처를 읽지 못함` with `다시 시도`.
+- A source the owner takes back or has forgotten loses its line and its passage, also in a panel that is open. An old
+  address says `찾을 수 없음`, with no name, date or part of the text.
+- The core does not send the link yet ([#153](https://github.com/lina-system/lina/issues/153)). Until then only the
+  synthetic scene has one.
+
 ## Approval card
 
 - The chat's newest approval still waiting on the owner docks above the composer: the same width and centre, 8 px above

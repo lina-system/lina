@@ -138,6 +138,7 @@ function content(route) {
       if (besideChat.includes(sub)) return mobile.matches ? agentPage(id, sub) : conversation()
       if (sub === 'monitor') return monitorPage(id)
       const pick = route.pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
+      if (sub === 'source') return mobile.matches ? passage(sources[id]) : conversation()
       return pick ? `<div class="page">${references(pick)}</div>` : sub ? runChat(runs[sub]) : conversation()
     }
     case 'todo':
@@ -175,6 +176,8 @@ function screen(route) {
         ? '답글'
         : sub === 'share'
           ? '공유'
+          : sub === 'source' && mobile.matches
+          ? '출처'
           : p === 'talk'
           ? { assign: '목표 지정', attach: '파일 추가', monitor: '반복 작업' }[talkPick || sub] || (statePage && sub === 'routines' ? '반복 작업' : names[id])
           : id === 'studio'
@@ -182,15 +185,20 @@ function screen(route) {
             : large
               ? labels[p]
               : { world: '게시물', desk: '파일', feed: '읽기', original: '원문', scenario: '시나리오' }[p] || labels[p]
-  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && !statePage && sub !== 'monitor' ? composer(route) : ''
+  // A desktop keeps the conversation and opens the passage beside it. A phone gives it the page.
+  const cited = sub === 'source'
+  const dock = sub === 'comments' ? replyForm(key) : p === 'talk' && !talkPick && !statePage && sub !== 'monitor' && !(cited && mobile.matches) ? composer(route) : ''
   // Only the M4 menu is a root of its own; otherwise the phone menu is a page under home.
   const root = p === 'menu' && m4,
     // A settings or node page names its way back in its own column.
-    showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || (sub && !state) || pick
+    showBack = mobile.matches || (!large && !['talk', 'settings', 'nodes'].includes(p)) || (sub && !state && !cited) || pick
   return (
     (m4 && !mobile.matches && !root ? `<aside>${menu()}</aside>` : '') +
     `<section class="workspace">${root ? '' : `<header class="${large && p !== 'menu' ? 'large' : ''}">${showBack ? btn('back', icon('back'), 'square', '뒤로') : ''}${p === 'talk' && !statePage ? portrait(agent) : ''}<h1 class="grow">${title}</h1>${p === 'scenario' && large ? btn('studio', '스튜디오') : ''}${p === 'talk' && !sub ? panelButton(id) : ''}${mobile.matches ? '' : modeButton()}</header>`}<main>${!root && large && mobile.matches && p !== 'menu' ? `<h2 class="big">${title}</h2>` : ''}${content(route)}</main>${dock}</section>` +
-    (state && !statePage ? agentPanel(id, sub) : '')
+    (state && !statePage ? agentPanel(id, sub) : '') +
+    (cited && !mobile.matches
+      ? `<section class="side-source" aria-label="출처"><header><h1 class="grow">출처</h1>${btn('back', icon('close'), 'square', '닫기')}</header>${passage(sources[id])}</section>`
+      : '')
   )
 }
 function copyLink(key) {
@@ -230,6 +238,7 @@ const actions = {
   },
   theme: (scheme) => setTheme(scheme === 'dark'),
   file: (i) => go('desk/' + i),
+  source: (a) => go(`talk/${a}/source`),
   folder: (i) => (folder = folders[i]),
   useCSV: () => go('desk/3', { calculator: true }),
   article: (i) => go('feed/' + i),

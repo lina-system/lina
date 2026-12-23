@@ -1,4 +1,5 @@
 import { readScenarios, readScenario } from "../../../client/src/api/unbuilt";
+import { CITED, type CitedScript, SyntheticCited } from "./synthetic-cited";
 import { syntheticFeed } from "./synthetic-feed";
 import type { PersonalPost } from "../../../client/src/model/feed";
 import { NOTEBOOK } from "../fixtures/notebook";
@@ -325,6 +326,9 @@ export class SyntheticSource implements Source {
   readonly readTimeline: Source["readTimeline"] = async () => ({ kind: "data", data: { posts: this.feed.posts } });
   readonly readScenarios = readScenarios;
   readonly readScenario = readScenario;
+  private readonly cited?: SyntheticCited;
+  readonly sourceLink: Source["sourceLink"] = (agent, message) => this.cited?.link(agent, message);
+  readonly citedPassage: Source["citedPassage"] = async (agent, span) => this.cited?.passage(agent, span) ?? { kind: "missing", at: nowSeconds() };
   readonly scene: Scene;
   private readonly served = new Map<string, number>();
   private readonly connections = new Set<Connection>();
@@ -353,7 +357,7 @@ export class SyntheticSource implements Source {
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; cited?: CitedScript | null; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean } = {}) {
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
@@ -370,6 +374,7 @@ export class SyntheticSource implements Source {
     this.scene = this.cardsDemo ? cardsScene(reported) : reported;
     this.feed = syntheticFeed(this.scene, options.newPosts);
     const lead = this.scene.agents.agents[0]?.id;
+    if (options.cited) this.cited = new SyntheticCited(lead, options.cited);
     if (this.layoutDemo && lead) this.scene.rows.push(...layoutRows(lead, this.scene.agents.agents[1]?.id, this.scene.now));
   }
 
@@ -641,6 +646,12 @@ export class SyntheticSource implements Source {
     if (at >= 0) saved.splice(at, 1);
   }
 
+  /** The owner takes a source back or forgets it: its link and passage go, and the chat is told. */
+  revokeCited(agent: string, span: string): void {
+    this.cited?.revoke(span);
+    this.talked(agent);
+  }
+
   async talkSources(agent: string): Promise<ReadResult<TalkSources>> {
     const at = nowSeconds();
     return this.scene.agents.agents.some((e) => e.id === agent) ? { kind: "data", data: structuredClone(this.savedSources(agent)), at } : { kind: "missing", at };
@@ -891,7 +902,7 @@ export class SyntheticSource implements Source {
       if (this.layoutDemo && agent === first?.id) {
         kept = (this.longDemo ? longMessages : layoutMessages)(agent, this.scene.now, userMsg, botMsg);
       } else if (agent === first?.id) {
-        kept = [...(this.attachedDemo ? [fixtureMessage(agent, noon - 120, sceneMap(picturesOf, this.scene))] : []), userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
+        kept = [...(this.attachedDemo ? [fixtureMessage(agent, noon - 120, sceneMap(picturesOf, this.scene))] : []), userMsg(`seed-${agent}-user`, "어디까지 왔어요?", noon), botMsg(`seed-${agent}-assistant`, "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.", noon + 60), ...(this.cited ? CITED.flatMap((each, n) => [userMsg(`${each.message}-user`, each.question, noon + 70 + n * 20), botMsg(each.message, each.answer, noon + 80 + n * 20)]) : []), ...(this.reportsDemo ? reportMessages(noon + 120) : []), ...(this.cardsDemo ? cardMessages(agent, noon + 180) : [])];
       } else if (this.chatsDemo && agent === third?.id) {
         kept = [userMsg(`seed-${agent}-user`, "분기 숫자는 언제 나와요?", noon - 86_400), botMsg(`seed-${agent}-assistant`, "금요일까지 정리해서 올릴게요.", noon - 86_400 + 60)];
       } else kept = [];

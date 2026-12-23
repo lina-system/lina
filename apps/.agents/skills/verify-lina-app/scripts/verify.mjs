@@ -1899,6 +1899,24 @@ const drivers = {
       check((await field.inputValue()) === "Earlier draft" && (await mine.count()) === before, "cancel changed the draft or posted a message");
       return origin;
     });
+    await step("open the passage an answer cites, then take its source back", async () => {
+      await openApp(page, "#/talk/ag-1", "&cited=demo");
+      const lines = box().getByTestId("source-line"), panel = page.getByTestId("side-panel");
+      await lines.first().waitFor();
+      check((await lines.count()) === 2, "source lines: " + (await lines.count()));
+      const line = await lines.first().textContent();
+      check(line === "Release checklist for small teams · 2026.12.12", "the line reads " + line);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `source-line-${page.viewportSize().width}.png`) });
+      await lines.first().click();
+      await panel.getByTestId("cited-passage").waitFor();
+      await settled(page);
+      await page.screenshot({ path: path.join(evidenceRoot, "talk-tab", `source-passage-${page.viewportSize().width}.png`) });
+      await page.evaluate(() => window.__linaCited.revoke("ag-1", "span-checklist"));
+      await panel.getByTestId("cited-problem").waitFor();
+      check((await panel.getByTestId("cited-passage").count()) === 0, "the passage outlived its source");
+      await page.waitForFunction(() => document.querySelectorAll('[data-testid="source-line"]').length === 1, null, { timeout: 5_000 });
+      return line;
+    });
     await step("the chat list: the agents by newest message, each with its first line, its running mark and its wait dot", async () => {
       await openApp(page, "#/talk");
       await rows.first().waitFor();

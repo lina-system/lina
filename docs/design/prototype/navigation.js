@@ -37,7 +37,10 @@ function parse(route) {
     !(
       (collections[p] && ['comments', 'share'].includes(sub)) ||
       (p === 'talk' &&
-        (['assign', 'attach', ...besideChat].includes(sub) || isRun || (sub === 'monitor' && monitors.some((m) => m.a === id))))
+        (['assign', 'attach', ...besideChat].includes(sub) ||
+          isRun ||
+          (sub === 'source' && sources[id]) ||
+          (sub === 'monitor' && monitors.some((m) => m.a === id))))
     )
   )
     sub = undefined

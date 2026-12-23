@@ -1,0 +1,8 @@
+.source-line { display: flex; align-self: flex-start; align-items: center; min-width: 0; max-width: 100%; min-height: var(--hit, var(--lh-body)); border-radius: var(--r-row); color: var(--accent); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); text-decoration: underline; text-decoration-thickness: var(--line); text-underline-offset: 0.23em; }
+.source-line-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.source-line > time { flex: none; white-space: pre; font-variant-numeric: tabular-nums; }
+
+.cited-passage { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--heading-after); padding: var(--inset); overflow-wrap: anywhere; }
+.cited-passage > :is(h3, blockquote) { margin: 0; }
+.cited-date { color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-variant-numeric: tabular-nums; }
+.cited-passage > blockquote { margin-top: var(--heading-after); padding-left: var(--inset); border-left: var(--ring-width) solid var(--accent-fill); font-size: var(--t-title); letter-spacing: var(--ls-body); white-space: pre-wrap; }
