@@ -1127,6 +1127,14 @@ async fn forget_obeys_korean_requests_only_and_no_statement_with_the_same_ending
             ("약속을 자주 잊어버려", &["약속을 자주 잊어버린다."]),
             ("할머니가 장미를 지워 줘요", &["할머니가 장미를 그린다."]),
             ("비밀번호를 가끔 잊으세요", &["비밀번호를 가끔 바꾼다."]),
+            (
+                "비서는 매일 일정을 삭제해 줘요",
+                &["비서는 매일 일정을 정리한다."],
+            ),
+            ("AdGuard가 광고를 없애줘요", &["AdGuard가 광고를 막는다."]),
+            ("남편이 벌레 없애줘요", &["남편이 벌레를 무서워한다."]),
+            ("얼룩을 세탁소가 지워줘요", &["세탁소가 얼룩을 잘 뺀다."]),
+            ("음식 남기지 마", &["음식을 자주 남긴다."]),
         ],
     )
     .await;
@@ -1143,6 +1151,10 @@ async fn forget_obeys_korean_words_only_for_the_line_they_surely_mean() {
             ("수학 잊어줘", &["수학과 3학년이다."]),
             ("김정은 생일 잊어줘", &["김정의 생일을 챙긴다."]),
             ("튤립 잊어줘", &["튤립을 심었다.", "튤립이 시들었다."]),
+            ("국화 잊어줘", &["국화를 심었다.", "좋아하는 꽃은 국화다."]),
+            ("차를 잊어줘", &["차를 자주 마신다.", "차가 고장 났다."]),
+            ("자라 잊어줘", &["토마토가 잘 자라는 화분이 있다."]),
+            ("가지 잊어줘", &["관심을 가지는 분야는 음악이다."]),
             ("Forget lina", &["lina를 좋아한다."]),
         ],
     )
@@ -1158,6 +1170,8 @@ async fn forget_obeys_korean_requests_that_leave_no_doubt() {
         &[
             ("해바라기는 잊어줘", &["해바라기를 심었다."]),
             ("김철은 생일 잊어줘", &["김철은 생일을 챙긴다."]),
+            ("고양이 사료를 잊어줘", &["고양이 사료를 주문했다."]),
+            ("휴가 계획을 지워 주세요", &["휴가 계획을 세웠다."]),
             ("line:{} 지워", &["민들레를 심었다."]),
             ("line:{} 삭제하세요", &["수선화를 심었다."]),
             ("국화 기억하지 마", &["국화를 심었다."]),
@@ -1165,6 +1179,41 @@ async fn forget_obeys_korean_requests_that_leave_no_doubt() {
     )
     .await;
     eq!(wrong, Vec::<String>::new());
+}
+
+/// `는` is a particle and also ends names, so the page written in the message wins over a shorter one.
+#[tokio::test]
+async fn forget_takes_a_korean_page_name_as_written_when_that_page_exists() {
+    let db = db_init("ko_page", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&c, "a", "app").await;
+    batch!(
+        c,
+        "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+         VALUES ('나', '*', 'concept', '나', ''), ('나는', '*', 'concept', '나는', ''), ('회의', '*', 'concept', '회의', '')"
+    );
+    for (n, (words, page, deletes)) in [
+        ("page:나는 지워줘", "나", false),
+        ("page:나는을 지워줘", "나는", true),
+        ("page:회의는 지워줘", "회의", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE state = 'running'"
+        );
+        let uid = format!("a:page{n}");
+        let turn = insert_turn_msg(&c, conv, "a", "running", &uid, Some("person:owner"), words)
+            .await
+            .0;
+        let target = [TargetRef::Page(page.into())];
+        let result = forget::run(&s, None, &agent, turn, &target, Scope::Item).await;
+        eq!(result.is_ok(), deletes, "{words}: {result:?}");
+    }
 }
 
 #[tokio::test]
