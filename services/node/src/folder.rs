@@ -574,7 +574,9 @@ impl Folder {
                         .as_deref()
                         .ok_or_else(|| SetUp::Git("missing pinned checkout".into()))?;
                     let head = self.revision().await?;
-                    if head != given.workspace_head.as_deref().unwrap_or(base) {
+                    // An evicted claim of the run may have committed here past the recorded revision (lina#2092).
+                    // A resume still compares the head with its saved revision before the engine starts.
+                    if !continued && head != given.workspace_head.as_deref().unwrap_or(base) {
                         return Err(SetUp::Git("different checkout".into()));
                     }
                     if head != base {

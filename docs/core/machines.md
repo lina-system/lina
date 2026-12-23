@@ -243,7 +243,7 @@ Each OS computes the level from its own signals, and enforces it with its own me
 
 The node recovers to `ok` only after every signal stays inside its recovery limit for 30 seconds. If a signal crosses again within the hold, the hold doubles, up to 240 seconds. On a single machine, a run that the node just evicted cannot land on the same node again until that node reports `ok`.
 
-An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`.
+An evicted run is requeued, not failed. The core moves it from `running` back to `queued` with `requeue_reason` set to `pressure` or `drain`, and the goal shows the reason. A requeued run waits 5 seconds and skips the node it left. It moves at most twice automatically. After a second eviction it stays queued until a node has reported `ok` for its whole hold, and it never ends as failed because it was evicted. A worker engine run that comes back to a node it left [starts apart from the evicted claim's session](nodes.md#worker-engine-protocol). [Lifecycle](#lifecycle) drain uses the same path, with `requeue_reason = drain`.
 
 This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). Three build runs held the machine when a memory-pressure generator started.
 

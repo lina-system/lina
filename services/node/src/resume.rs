@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use lina_core::goals::contract::resume::{
     Assignment, Failure, MAX_UNENCODED_BYTES, Pair, Restored, Save, SavedFile, allowed, hash,
@@ -12,7 +12,9 @@ use lina_core::large_files::{LARGEST, Pointer};
 use lina_core::permissions::redact;
 use rustix::fs::Mode;
 
-use crate::folder::{Dir, Folder};
+use super::engine;
+use crate::disk;
+use crate::folder::{Checkout, Dir, Folder, SetUp, note};
 use crate::protocol::{Core, Given, Held};
 use crate::secrets::Search;
 
@@ -373,6 +375,71 @@ fn materialize(
         Mode::from_raw_mode(0o600),
     )
     .map_err(|_| Failure::Journal)
+}
+
+/// Where the node keeps the generation of the claim that last opened the run's session here.
+fn holder(folder: &Folder, given: &Given) -> PathBuf {
+    folder.root.join(format!("{}.generation", given.run))
+}
+
+pub(super) fn hold(folder: &Folder, given: &Given) -> std::io::Result<()> {
+    fs::write(holder(folder, given), given.claim_generation.to_string())
+}
+
+/// Moves aside what an evicted claim of this run left here (lina#2092), so two claims never share a session. A run with
+/// no saved revision starts a new session in the work folder as it stands. A run with one goes back to it, unless the
+/// claim that saved it is the last that ran here: then `prepare` compares the local copy with it.
+pub(super) async fn set_aside(
+    core: &Core,
+    folder: &Folder,
+    given: &mut Given,
+    workspace: (bool, Option<Checkout>),
+) -> Result<(bool, Option<Checkout>), SetUp> {
+    let dir = folder.root.join(given.run.to_string());
+    if !dir.exists() {
+        return Ok(workspace);
+    }
+    let saved = given.checkpoint.as_ref().and_then(|c| c.restore.as_ref());
+    let evicted = match saved {
+        Some(save) => disk::present(fs::read_to_string(holder(folder, given)))?
+            .and_then(|generation| generation.parse::<i64>().ok())
+            .is_some_and(|generation| generation != save.pair.generation),
+        None => given.engine.as_ref().is_some_and(|e| !e.resume),
+    };
+    if !evicted {
+        return Ok(workspace);
+    }
+    if dir.join("session.jsonl").exists() {
+        let held = Held {
+            run: given.run,
+            claim: given.claim,
+        };
+        engine::recover_usage(core, &folder.root, held).await?;
+    }
+    let restored = saved.map(|save| save.pair.workspace_head.clone());
+    let aside = folder
+        .root
+        .join(format!("{}.before-{}", given.run, given.claim_generation));
+    note(
+        &folder.log,
+        format_args!(
+            "an earlier claim of the run was moved off this node; its session is kept in {}",
+            aside.display()
+        ),
+    );
+    match restored {
+        Some(head) if workspace.0 => {
+            // The work folder goes first: a stop between the two moves leaves the run's folder to be moved again.
+            fs::rename(&folder.work, dir.join("work"))?;
+            fs::rename(&dir, &aside)?;
+            given.workspace_head = head;
+            folder.checkout(given).await
+        }
+        _ => {
+            fs::rename(&dir, &aside)?;
+            Ok(workspace)
+        }
+    }
 }
 
 pub(super) async fn prepare(

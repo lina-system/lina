@@ -1119,6 +1119,14 @@ async fn start(
     let (folder, run_temp) = (dirs.folder, dirs.temp);
     let (tool, binary, mode) =
         tool.ok_or_else(|| SetUp::Missing(given.tool.clone().unwrap_or_default()))?;
+    let workspace = if tool.name == ENGINE {
+        let workspace = resume::set_aside(core, folder, given, workspace).await?;
+        // Before anything is restored, so a stop halfway through leaves a folder the next claim sets aside.
+        resume::hold(folder, given)?;
+        workspace
+    } else {
+        workspace
+    };
     let answer_file = Answers::write(&run_temp.root, std::mem::take(&mut given.answers))?;
     let mut prepared = folder
         .prepare(
