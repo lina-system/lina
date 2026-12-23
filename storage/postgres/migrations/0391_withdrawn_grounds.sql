@@ -1,18 +1,21 @@
 -- Forgetting a source holds the outgoing act that rests on it (lina#2560).
 -- What a goal read is known from its receipts in memory.reads, and those go together with the source. So the open goals
 -- and runs that hold a receipt are noted before that, at the two places where the owner takes a source back: the ledger
--- row that every request to forget writes ahead of its deletes, and the mark of a channel room that is left out. The
--- note commits or rolls back with them. A line that goes or changes in any other way (an edit of the Brain file, a
--- correction, an account split from a person, a deleted run) notes nothing.
+-- row that every request to forget writes ahead of its deletes, and the mark of a channel room that is left out.
+-- A line or a finding that another source supports may stay, and is a ground still. Which ones stay is for the rules
+-- that delete them, so the note waits for the end of the transaction: it stands when something that was read is gone by
+-- then, and is dropped otherwise. It commits or rolls back with the request. A line that goes or changes in any other
+-- way (an edit of the Brain file, a correction, an account split from a person, a deleted run) notes nothing.
 -- A card carries the number of notes it was written with, and a higher number holds the act
 -- (core/src/goals/outward.rs). Only whether the number grew counts, so one request may leave several notes.
 -- Zero existing rows are read, removed or rewritten: what was forgotten before this migration left no trace to note.
 -- Rollback:
 --   DROP TRIGGER note_left_out_room ON memory.channel_rooms;
 --   DROP TRIGGER note_forgotten_grounds ON memory.forgotten;
---   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_grounds(),
---       memory.note_withdrawn(bigint[], bigint[], uuid), goals.note_withdrawn_grounds(uuid[], uuid[]);
 --   DROP TABLE goals.withdrawn_grounds;
+--   DROP FUNCTION memory.note_left_out_room(), memory.note_forgotten_grounds(),
+--       memory.note_withdrawn(bigint[], bigint[], uuid), goals.settle_withdrawn_ground(),
+--       goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]), memory.any_gone(bigint[], uuid[]);
 --   ALTER TABLE goals.act_attempts DROP COLUMN withdrawn_at;
 
 -- Something an open goal had read was withdrawn. It names neither the source nor its text.
@@ -21,6 +24,9 @@ CREATE TABLE goals.withdrawn_grounds (
     goal_id uuid NOT NULL REFERENCES goals.goals (goal_id) ON DELETE CASCADE,
     -- NULL: the goal's own session read it, so it is a ground of all the goal's work.
     run_id uuid REFERENCES goals.runs (run_id) ON DELETE CASCADE,
+    -- Only inside the withdrawing transaction: the lines and findings that were read and may stay. No committed row has them.
+    lines bigint[],
+    findings uuid[],
     at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
 CREATE INDEX withdrawn_grounds_goal ON goals.withdrawn_grounds (goal_id);
@@ -30,52 +36,72 @@ GRANT SELECT ON goals.withdrawn_grounds TO lina_app;
 -- When the core recorded on the goal that a ground was withdrawn after this attempt had started.
 ALTER TABLE goals.act_attempts ADD COLUMN withdrawn_at timestamptz;
 
--- Notes the open goals of these turns and runs. As the owner, like the rest here: the one who forgets may not read every
--- agent's turns, and the app role writes no note.
-CREATE FUNCTION goals.note_withdrawn_grounds(turns uuid[], runs uuid[]) RETURNS void
-    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    INSERT INTO goals.withdrawn_grounds (goal_id, run_id)
-    SELECT g.goal_id, readers.run_id
-    FROM (
-        SELECT t.goal_id, r.run_id
-        FROM goals.runs r JOIN goals.tasks t ON t.task_id = r.task_id
-        WHERE r.run_id = ANY(runs)
-        UNION
-        SELECT s.goal_id, NULL::uuid
-        FROM talk.turns u JOIN goals.goals s ON s.conversation_id = u.conversation_id
-        WHERE u.turn_id = ANY(turns)
-    ) AS readers
-    JOIN goals.goals g ON g.goal_id = readers.goal_id
-    WHERE g.state = 'open'
-    ORDER BY g.goal_id, readers.run_id;
+-- Whether one of these lines is gone, or one of these findings no longer stands.
+CREATE FUNCTION memory.any_gone(lines bigint[], findings uuid[]) RETURNS boolean
+    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT EXISTS (SELECT FROM unnest(lines) AS item
+                   WHERE NOT EXISTS (SELECT FROM memory.lines l WHERE l.line_id = item))
+        OR EXISTS (SELECT FROM unnest(findings) AS item
+                   WHERE NOT EXISTS (SELECT FROM memory.findings f WHERE f.finding_id = item AND f.status = 'active'));
 $$;
-REVOKE ALL ON FUNCTION goals.note_withdrawn_grounds(uuid[], uuid[]) FROM PUBLIC, lina_app;
+REVOKE ALL ON FUNCTION memory.any_gone(bigint[], uuid[]) FROM PUBLIC, lina_app;
+
+-- Notes the open goal of a turn or a run. As the owner, like the rest here: the one who forgets may not read every
+-- agent's turns, and the app role writes no note.
+CREATE FUNCTION goals.note_withdrawn_ground(turn uuid, run uuid, lines bigint[], findings uuid[]) RETURNS void
+    LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    INSERT INTO goals.withdrawn_grounds (goal_id, run_id, lines, findings)
+    SELECT g.goal_id, run, lines, findings
+    FROM goals.goals g
+    WHERE g.state = 'open' AND g.goal_id = coalesce(
+        (SELECT t.goal_id FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE r.run_id = run),
+        (SELECT s.goal_id FROM talk.turns u JOIN goals.goals s USING (conversation_id) WHERE u.turn_id = turn));
+$$;
+REVOKE ALL ON FUNCTION goals.note_withdrawn_ground(uuid, uuid, bigint[], uuid[]) FROM PUBLIC, lina_app;
+
+-- At the end of the transaction a note without lines and findings stands: a passage or a summary that was read always
+-- goes. Any other stands when one of those is gone.
+CREATE FUNCTION goals.settle_withdrawn_ground() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF memory.any_gone(NEW.lines, NEW.findings) THEN
+        UPDATE goals.withdrawn_grounds SET lines = NULL, findings = NULL WHERE ground_id = NEW.ground_id;
+    ELSE
+        DELETE FROM goals.withdrawn_grounds WHERE ground_id = NEW.ground_id;
+    END IF;
+    RETURN NULL;
+END $$;
+REVOKE ALL ON FUNCTION goals.settle_withdrawn_ground() FROM PUBLIC;
+CREATE CONSTRAINT TRIGGER settle_withdrawn_ground AFTER INSERT ON goals.withdrawn_grounds
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.lines IS NOT NULL OR NEW.findings IS NOT NULL)
+    EXECUTE FUNCTION goals.settle_withdrawn_ground();
 
 -- Finds who received these lines and passages, the findings that rest on the passages, and the summaries of the turn.
 CREATE FUNCTION memory.note_withdrawn(gone_lines bigint[], gone_spans bigint[], source_turn uuid) RETURNS void
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-DECLARE
-    turns uuid[];
-    runs uuid[];
 BEGIN
     -- The caller deletes these rows next. Locking them now waits for a receipt that is still being written, which the
     -- read below would otherwise miss, and keeps out later ones.
     PERFORM FROM memory.spans WHERE span_id = ANY(gone_spans) ORDER BY span_id FOR UPDATE;
     PERFORM FROM memory.lines WHERE line_id = ANY(gone_lines) ORDER BY line_id FOR UPDATE;
-    SELECT array_agg(DISTINCT r.turn_id), array_agg(DISTINCT r.run_id) INTO turns, runs
+    PERFORM goals.note_withdrawn_ground(r.turn_id, r.run_id,
+        CASE WHEN NOT bool_or(r.goes) THEN array_agg(DISTINCT r.line_id) FILTER (WHERE r.line_id IS NOT NULL) END,
+        CASE WHEN NOT bool_or(r.goes) THEN array_agg(DISTINCT r.finding_id) FILTER (WHERE r.finding_id IS NOT NULL) END)
     FROM (
-        SELECT turn_id, run_id FROM memory.reads WHERE line_id = ANY(gone_lines)
+        SELECT turn_id, run_id, false AS goes, line_id, NULL::uuid AS finding_id
+        FROM memory.reads WHERE line_id = ANY(gone_lines)
         UNION ALL
-        SELECT turn_id, run_id FROM memory.reads WHERE span_id = ANY(gone_spans)
+        SELECT turn_id, run_id, true, NULL, NULL FROM memory.reads WHERE span_id = ANY(gone_spans)
         UNION ALL
-        SELECT turn_id, run_id FROM memory.reads
+        SELECT turn_id, run_id, true, NULL, NULL FROM memory.reads
         JOIN memory.summaries USING (summary_id) WHERE turn_ids @> ARRAY[source_turn]
         UNION ALL
-        SELECT f.turn_id, f.run_id FROM memory.reads f
+        SELECT f.turn_id, f.run_id, false, NULL, f.finding_id FROM memory.reads f
         JOIN memory.finding_version_spans p ON p.finding_id = f.finding_id AND p.version = f.finding_version
         WHERE p.span_id = ANY(gone_spans)
-    ) AS r;
-    PERFORM goals.note_withdrawn_grounds(turns, runs);
+    ) AS r
+    GROUP BY r.turn_id, r.run_id
+    ORDER BY r.turn_id, r.run_id;
 END $$;
 REVOKE ALL ON FUNCTION memory.note_withdrawn(bigint[], bigint[], uuid) FROM PUBLIC, lina_app;
 

@@ -292,5 +292,5 @@ storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_c
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
-storage/postgres/migrations/0391_withdrawn_grounds.sql:goals.note_withdrawn_grounds read talk.turns  # permanent: finds the goal whose session received a forgotten source
+storage/postgres/migrations/0391_withdrawn_grounds.sql:goals.note_withdrawn_ground read talk.turns  # permanent: finds the goal whose session received a forgotten source
 storage/postgres/migrations/0391_withdrawn_grounds.sql:memory.note_forgotten_grounds read talk.messages  # permanent: the forget ledger names a message by its uid
