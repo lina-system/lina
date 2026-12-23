@@ -489,6 +489,24 @@ test('a decision that quotes the recording is refused, so removal leaves none of
   }
 });
 
+test('a quote is refused wherever the recording holds the words, and a name from it is not', () => {
+  const words = 'my door code is four seven one';
+  const places = {
+    start: (recording) => { recording.start = { labels: { fern: words } }; },
+    event: (recording) => { recording.frames[1].event.text = words; },
+    state: (recording) => { recording.frames[1].state.labels = { fern: words }; },
+    'name of a field': (recording) => { recording.frames[1].state.labels = { [words]: true }; },
+    speech: (recording) => { recording.speech = speechWith('there', { text: words }); },
+  };
+  for (const [place, put] of Object.entries(places)) {
+    const recording = inventRecording(shelf);
+    put(recording);
+    const file = decided(recording);
+    assert.throws(() => decide(file, nell, 'reed-jumped', { ...DECISION, says: 'Keep the pot: door code is four.' }), /quotes the recording/, place);
+    decide(file, nell, 'reed-jumped', { ...DECISION, says: 'Leave the reed at the door.' });
+  }
+});
+
 test('removing the source keeps the decision and its interval, and says the source is gone', () => {
   const file = decided();
   const { correction } = handOver(file, nell, 'reed-jumped', shelf, request);

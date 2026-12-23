@@ -104,14 +104,14 @@ export function find(file, session, id) {
 const wordsOf = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const textsIn = (value) => (typeof value === 'string' ? [value]
-  : value && typeof value === 'object' ? Object.values(value).flatMap(textsIn) : []);
+  : value && typeof value === 'object' ? Object.entries(value).flat().flatMap(textsIn) : []);
 
-/** Three words in a row, or all of a shorter comment. Short text on screen is mostly names a decision has to use. */
+/** Three words in a row, or all of a shorter comment. Short text in a frame is mostly names a decision has to use. */
 function quotes(says, { start, frames, speech }) {
   const said = ` ${wordsOf(says).join(' ')} `;
   const holds = (words, size) => words.some((_, i) => i + size <= words.length && said.includes(` ${words.slice(i, i + size).join(' ')} `));
   return speech.some(({ text = '' }) => { const words = wordsOf(text); return holds(words, Math.min(3, words.length)); })
-    || textsIn([start, frames.map(({ state }) => state)]).some((text) => holds(wordsOf(text), 3));
+    || textsIn([start, frames]).some((text) => holds(wordsOf(text), 3));
 }
 
 /**
