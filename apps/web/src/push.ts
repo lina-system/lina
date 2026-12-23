@@ -1,6 +1,5 @@
-import type { Item, PushSubscriptionRequest, SeenRequest } from "../../client/src/api/client";
+import type { PushSubscriptionRequest, SeenRequest } from "../../client/src/api/client";
 import type { Source } from "../../client/src/data/source";
-import type { Route } from "./router";
 import { isStandalone } from "./standalone";
 import { W } from "../../client/src/words";
 
@@ -99,40 +98,50 @@ export class Push {
   }
 }
 
-/**
- * The item an address opens whose rows the core does not drop by itself. Reading a to-do or a goal drops them (GET
- * /goals/items/{id}), but reading a report does not, and the to-do list's chat panel draws a listed card without
- * reading its item.
- */
-export function openedItem(route: Route, kindOf: (id: string) => Item["kind"] | undefined): SeenRequest | null {
-  if (route.name === "report") return { item_kind: "report", item_id: route.id };
-  if (route.name === "talk" && route.side?.kind === "report") return { item_kind: "report", item_id: route.side.id };
-  const card = route.name === "todos" && route.panel?.kind === "chat" ? route.panel.card : undefined, kind = card && kindOf(card);
-  return card && (kind === "todo" || kind === "goal") ? { item_kind: kind, item_id: card } : null;
-}
-
 /** The app's side of the core's delivery record (lina#177): the number on its icon, and the items the person opened. */
 export class Outgoing {
-  private reading = false; private stale = false;
+  private reading = false; private stale = false; private clears = 0;
+  private readonly shown = new Set<SeenRequest>(); private readonly refused = new Set<SeenRequest>();
   constructor(private readonly source: Source, private readonly host: PushHost) {}
 
+  /** The data changed or the stream connected: refused seen calls go again, and the number is read. */
+  update(): Promise<void> {
+    for (const item of [...this.refused]) void this.seen(item);
+    return this.refresh();
+  }
+
+  /** Signed out: no number, whatever a read still under way answers. */
+  clear(): void { this.clears += 1; this.stale = false; this.host.badge?.(0); }
+
   /** One read at a time: a change during a read is read once more after it, so the last number shown is the newest. */
-  async refresh(): Promise<void> {
+  private async refresh(): Promise<void> {
     if (!this.host.badge) return;
     this.stale = true;
     if (this.reading) return;
     this.reading = true;
     while (this.stale) {
       this.stale = false;
-      const read = await this.source.outgoingBadge();
-      if (read.kind === "data") this.host.badge(read.data.count);
+      const clears = this.clears, read = await this.source.outgoingBadge();
+      if (read.kind === "data" && clears === this.clears) this.host.badge(read.data.count);
     }
     this.reading = false;
   }
 
-  async seen(item: SeenRequest): Promise<void> {
+  /**
+   * An item is on the screen until the returned function runs. A refused call is kept only that long: sent later, it
+   * could drop a newer row the person has not seen.
+   */
+  opened(item: SeenRequest): () => void {
+    this.shown.add(item);
+    void this.seen(item);
+    return () => { this.shown.delete(item); this.refused.delete(item); };
+  }
+
+  private async seen(item: SeenRequest): Promise<void> {
+    this.refused.delete(item);
     const marked = await this.source.markOutgoingSeen(item);
     if (marked.ok) return this.refresh();
     console.warn("outgoing: an opened item was not marked seen", item.item_kind, marked.status, marked.detail);
+    if (this.shown.has(item)) this.refused.add(item);
   }
 }

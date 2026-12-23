@@ -11,7 +11,7 @@ import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
-import { browserPushHost, openedItem, Outgoing, type OpenRequest, type PushHost } from "./push";
+import { browserPushHost, Outgoing, type OpenRequest, type PushHost } from "./push";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -38,7 +38,7 @@ import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
 import { InstallLabel } from "./ui/install-label";
-import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
+import { Ctx, OutgoingCtx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
 import { PushCtx, usePushFor } from "./ui/push-row";
 import { SettingsCtx, useSettingsEditsFor } from "./ui/settings-edits";
 import { SideNavCtx, useSideNav, useSideNavFor } from "./ui/side-nav";
@@ -392,11 +392,10 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   }, [store, entry]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
-  const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]), opened = entry ? null : openedItem(nav.route, (id) => store.item(id)?.kind);
-  useEffect(() => { if (entry) host.badge?.(0); else void outgoing.refresh(); }, [outgoing, entry, store.version]);
+  const outgoing = useMemo(() => new Outgoing(store.source, host), [store, host]);
+  useEffect(() => { if (entry) outgoing.clear(); else void outgoing.update(); }, [outgoing, entry, store.version]);
   // The stream also sends an empty batch every few seconds; only a new connection or a resync is worth a read here.
-  useEffect(() => store.watchView((urgent) => { if (urgent) void outgoing.refresh(); }), [outgoing]);
-  useEffect(() => { if (opened) void outgoing.seen(opened); }, [outgoing, opened?.item_kind, opened?.item_id]);
+  useEffect(() => store.watchView((urgent) => { if (urgent && !entry) void outgoing.update(); }), [outgoing, entry]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
   useEffect(() => {
     if (WORK_ONLY) return;
@@ -421,8 +420,8 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
     page: page === "compose" ? (store.source.personalPosts ? page : null) : wide && page !== "search" ? null : page }, sideNav = useSideNavFor(route, nav.state.stack);
   if (entry) return <TokenEntry store={store} onKept={setKept} />;
   return (
-    <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><GoalNavigation.Provider value={goals}>
+    <Ctx.Provider value={context}><ActionsCtx.Provider value={actions}><PushCtx.Provider value={push}><SettingsCtx.Provider value={settingsEdits}><SideNavCtx.Provider value={sideNav}><SeenCtx.Provider value={drew}><OutgoingCtx.Provider value={outgoing}><GoalNavigation.Provider value={goals}>
       {wide && !WORK_ONLY && (route.name === "talk" || (roomy && (route.name === "talks" || route.name === "threads"))) ? <TalkShell route={route} drawn={drawn === shown} stack={nav.state.stack} /> : wide ? <WideShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} /> : <PhoneShell route={nav.route} stack={nav.state.stack} scroll={nav.state.scroll} />}
-    </GoalNavigation.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
+    </GoalNavigation.Provider></OutgoingCtx.Provider></SeenCtx.Provider></SideNavCtx.Provider><Toast /></SettingsCtx.Provider></PushCtx.Provider></ActionsCtx.Provider></Ctx.Provider>
   );
 }
