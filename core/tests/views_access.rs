@@ -279,6 +279,51 @@ async fn a_views_source_made_again_at_its_path_takes_no_edit_on_what_the_agent_w
 }
 
 #[tokio::test]
+async fn a_file_removed_and_put_back_on_a_merged_branch_has_no_allowance() {
+    let desk = Desk::new("merged").await;
+    let notes = desk.save("album", "song/notes.json", b"[]\n").await;
+    assert!(desk.allow("beta", &notes, Can::Read).await);
+    assert_eq!(desk.may("beta", &notes).await, (true, false));
+
+    // The branch that is merged into never was without the file.
+    let root = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("views-access-merged");
+    let clone = root.join("clone");
+    let git = |dir: &PathBuf, args: &[&str]| {
+        let done = Command::new("git")
+            .current_dir(dir)
+            .args([
+                "-c",
+                "user.name=Someone",
+                "-c",
+                "user.email=someone@example.com",
+            ])
+            .args(args)
+            // A clock behind the one that made the file: the later commit counts, not the later date.
+            .env("GIT_AUTHOR_DATE", "@1000000000 +0000")
+            .env("GIT_COMMITTER_DATE", "@1000000000 +0000")
+            .status()
+            .unwrap();
+        assert!(done.success(), "git {args:?}");
+    };
+    git(&root, &["clone", "--quiet", "forge/album.git", "clone"]);
+    git(&clone, &["checkout", "--quiet", "-b", "side"]);
+    git(&clone, &["rm", "--quiet", &notes.path]);
+    git(&clone, &["commit", "--quiet", "--message", "Remove"]);
+    fs::create_dir_all(clone.join("song")).unwrap();
+    fs::write(clone.join(&notes.path), b"[]\n").unwrap();
+    git(&clone, &["add", "--all"]);
+    git(&clone, &["commit", "--quiet", "--message", "Put back"]);
+    git(&clone, &["checkout", "--quiet", "-"]);
+    git(
+        &clone,
+        &["merge", "--quiet", "--no-ff", "--message", "Merge", "side"],
+    );
+    git(&clone, &["push", "--quiet", "origin", "HEAD"]);
+
+    assert_eq!(desk.may("beta", &notes).await, (false, false));
+}
+
+#[tokio::test]
 async fn every_allowance_and_revocation_stays_a_row_and_asking_twice_adds_none() {
     let desk = Desk::new("ledger").await;
     let notes = desk.save("album", "song/notes.json", b"[]\n").await;

@@ -1210,9 +1210,19 @@ pub struct Kept {
     pub born: String,
 }
 
-/// The newest commit that added a file at `path`, empty when none did.
+/// The newest commit that added a file at `path`, empty when none did. The whole history is read, because git
+/// otherwise leaves out a side branch that removed the file and put it back. Newest is by descent, not by date.
 async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
-    let log = ["log", "-1", "--diff-filter=A", "--format=%H", "--", path];
+    let log = [
+        "log",
+        "-1",
+        "--full-history",
+        "--topo-order",
+        "--diff-filter=A",
+        "--format=%H",
+        "--",
+        path,
+    ];
     line(dir, &log).await
 }
 
