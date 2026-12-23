@@ -150,8 +150,12 @@ impl Mail {
 
     /// The core with the goal driver, whose owner signs in from their phone.
     fn core(&self, db: &Database, magpie: &Magpie) -> Core {
+        self.core_with(db, magpie, GOAL_DRIVER_ON)
+    }
+
+    fn core_with(&self, db: &Database, magpie: &Magpie, driver: &[&str]) -> Core {
         let owner = owner_args(&self.home);
-        let args: Vec<&str> = GOAL_DRIVER_ON
+        let args: Vec<&str> = driver
             .iter()
             .copied()
             .chain(owner.iter().map(String::as_str))
@@ -263,6 +267,35 @@ async fn save_read(s: &Store, agent: &str, route: &str, version: &Version, ok: b
         Ok(())
     })
     .await;
+}
+
+/// Holds each insert into `table` that meets `when`, until the connection given back unlocks 856.
+async fn hold_inserts(db: &Database, table: &str, when: &str) -> tokio_postgres::Client {
+    let (owner, connected) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connected);
+    owner
+        .batch_execute(&format!(
+            "CREATE FUNCTION talk.hold() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN PERFORM pg_advisory_xact_lock(856); RETURN NEW; END $$;
+            CREATE TRIGGER hold BEFORE INSERT ON {table}
+                FOR EACH ROW WHEN ({when}) EXECUTE FUNCTION talk.hold();
+            SELECT pg_advisory_lock(856);"
+        ))
+        .await
+        .unwrap();
+    owner
+}
+
+/// Whether a session waits for the advisory lock of `key`, an SQL expression.
+async fn waited_for(owner: &tokio_postgres::Client, key: &str) -> bool {
+    let sql = format!(
+        "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
+            WHERE datname = current_database() AND locktype = 'advisory' AND NOT granted
+                AND ((classid::bigint << 32) | objid::bigint) = {key})"
+    );
+    owner.query_one(&sql, &[]).await.unwrap().get(0)
 }
 
 /// What a step of `goal` that needs the `work` account of `alpha` waits on.
@@ -384,26 +417,11 @@ async fn a_read_that_ends_after_a_stop_or_a_changed_connection_starts_nothing() 
     assert_eq!(todo_state(&s, work).await, "open");
 
     // The account is signed out after the server has answered and before the core saves the read.
-    let (owner, connected) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
-        .await
-        .unwrap();
-    tokio::spawn(connected);
-    owner
-        .batch_execute(
-            "CREATE FUNCTION talk.hold() RETURNS trigger LANGUAGE plpgsql AS $$
-                BEGIN PERFORM pg_advisory_xact_lock(856); RETURN NEW; END $$;
-            CREATE TRIGGER hold BEFORE INSERT ON talk.messages
-                FOR EACH ROW WHEN (NEW.role = 'tool') EXECUTE FUNCTION talk.hold();
-            SELECT pg_advisory_lock(856);",
-        )
-        .await
-        .unwrap();
+    let owner = hold_inserts(&db, "talk.messages", "NEW.role = 'tool'").await;
     script.turn("app", "mcp__work_look", json!({}));
     let out = async {
-        let held = "SELECT EXISTS (SELECT FROM pg_locks JOIN pg_database ON pg_database.oid = pg_locks.database
-            WHERE datname = current_database() AND locktype = 'advisory' AND objid = 856 AND NOT granted)";
         until("the result of the read is not held", async || {
-            owner.query_one(held, &[]).await.unwrap().get(0)
+            waited_for(&owner, "856").await
         })
         .await;
         sign_out(&core, "alpha", "work").await;
@@ -530,6 +548,65 @@ async fn an_answer_does_not_stand_for_the_read_and_the_goal_session_reads_but_se
         .filter_map(|line| line.strip_prefix("call "))
         .collect();
     assert_eq!(calls, ["look"]);
+}
+
+/// The turn runs its own tool calls, so it must go on with them while the check of a read waits for a lock that one of
+/// them holds.
+#[tokio::test]
+async fn a_read_that_ends_while_a_plan_of_the_same_answer_is_saved_does_not_block_the_turn() {
+    let (db, s) = store("connection_wait_same_answer").await;
+    give(&db, "alpha", "notes");
+    let mail = Mail::start("connection_wait_same_answer").await;
+    let (goal, _, _) = open_goal(&s, "alpha", "Order chairs", "Order the chairs.", &[]).await;
+    let script = Script::default();
+    // The engine passes results on in the order of the calls, so the read comes first.
+    let look = ("look".to_owned(), "mcp__notes_look".to_owned(), json!({}));
+    let add = json!({"add": [task(ORDER, json!({"route": "notes"}))]});
+    let plan = ("plan".to_owned(), "plan".to_owned(), add);
+    script.add([
+        ("goal", Reply::Calls(vec![look, plan])),
+        ("goal", text("The step goes on.")),
+    ]);
+    let m = script.serve();
+    // No goal driver, which takes the events lock too: here only the check of the read waits for it.
+    let core = mail.core_with(&db, &m, &[]);
+
+    // The plan saves its step under the events lock.
+    let owner = hold_inserts(&db, "goals.tasks", "true").await;
+    mail.holding.store(true, SeqCst);
+    let mut turn = std::pin::pin!(talk_item(&core, goal.0, "Go on."));
+    let read_ends = async {
+        tokio::time::timeout(WAIT, mail.started.notified())
+            .await
+            .expect("the read reaches the server");
+        until("the plan is not held", async || {
+            waited_for(&owner, "856").await
+        })
+        .await;
+        mail.holding.store(false, SeqCst);
+        mail.release.notify_one();
+        until(
+            "the check of the read does not wait for the plan",
+            async || waited_for(&owner, "hashtextextended('public.events', 0)").await,
+        )
+        .await;
+        owner
+            .batch_execute("SELECT pg_advisory_unlock(856)")
+            .await
+            .unwrap();
+    };
+    tokio::select! {
+        _ = &mut turn => panic!("the turn ends while its plan is held"),
+        () = read_ends => {}
+    }
+    tokio::time::timeout(WAIT, turn)
+        .await
+        .expect("the turn ends once its plan goes on");
+
+    // The check was saved before the turn ended, and it ended the wait the plan had opened.
+    assert_eq!(read_ok(&core, "alpha", "notes").await, true);
+    let wait = wait_of(&s, planned(&s, goal, ORDER).await).await;
+    assert_eq!(todo_state(&s, wait).await, "done");
 }
 
 #[tokio::test]
