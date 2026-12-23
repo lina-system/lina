@@ -583,29 +583,46 @@ pub(crate) async fn turn_owner_message(
         }))
 }
 
-/// Each value the open `turn` withholds, and whether `text` holds it.
-pub(crate) async fn withheld(
+/// How many sentences and how many values the open `turn` withholds of `detail`.
+pub(crate) async fn count_withheld(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+    detail: &str,
+) -> Result<(i64, i64), StoreError> {
+    let row = tx
+        .query_one(
+            "SELECT count(DISTINCT value) FILTER (WHERE reach = 'statement'),
+                count(DISTINCT value) FILTER (WHERE reach <> 'statement')
+             FROM talk.withheld_values($1) WHERE lower(normalize(scope, NFC)) = lower(normalize($2::text, NFC))",
+            &[&turn, &detail],
+        )
+        .await?;
+    Ok((row.get(0), row.get(1)))
+}
+
+/// Whether `text` holds a value the open `turn` withholds from everything it writes.
+pub(crate) async fn withholds(
     tx: &Transaction<'_>,
     turn: Uuid,
     text: &str,
-) -> Result<Vec<(String, bool)>, StoreError> {
-    let rows = tx
-        .query(
-            "SELECT value, $2::text ~* pattern FROM talk.withheld_values($1)",
+) -> Result<bool, StoreError> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS (SELECT FROM talk.withheld_values($1) WHERE reach = 'wide' AND $2::text ~* pattern)",
             &[&turn, &text],
         )
-        .await?;
-    Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
+        .await?
+        .get(0))
 }
 
-/// The values the open turn withholds that mean the same thing wherever they stand.
-pub(crate) async fn withheld_telling(
+/// The values the open `turn` withholds from everything it writes.
+pub(crate) async fn withheld_wide(
     tx: &Transaction<'_>,
     turn: Uuid,
 ) -> Result<Vec<String>, StoreError> {
     let rows = tx
         .query(
-            "SELECT value FROM talk.withheld_values($1) WHERE telling",
+            "SELECT DISTINCT value FROM talk.withheld_values($1) WHERE reach = 'wide'",
             &[&turn],
         )
         .await?;

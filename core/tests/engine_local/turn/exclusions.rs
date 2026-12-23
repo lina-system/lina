@@ -123,7 +123,8 @@ async fn an_excluded_value_serves_its_turn_and_reaches_no_store_file_or_later_co
     assert_eq!(c.answer("sh")["verdict"], "block");
     let history = c.history().await.to_string();
     assert!(
-        history.contains("The kiln is blue.") && history.contains("[not kept]"),
+        history.contains("The kiln is blue. [not kept: studio room number]. Use it for directions")
+            && history.contains("Go up to [not kept]."),
         "{history}"
     );
 

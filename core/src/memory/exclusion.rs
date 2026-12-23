@@ -1,7 +1,7 @@
 //! What the person asked LINA not to keep from now on (lina#2323).
 //!
-//! An exclusion stores the scope alone and binds every agent until the person releases it. The store withholds a value
-//! the open turn states and erases it when the turn ends (`0381_memory_exclusions.sql`). This module decides whether
+//! An exclusion stores the scope alone and binds every agent until the person releases it. The store withholds what the
+//! open turn states of it and erases that when the turn ends (`0381_memory_exclusions.sql`). This module decides whether
 //! the person's message asks for an exclusion or its release, and never touches what was kept before.
 
 use std::path::PathBuf;
@@ -21,7 +21,8 @@ const ACTIVE: &str =
     WHERE released_at IS NULL ORDER BY exclusion_id";
 const IS_ACTIVE: &str = "SELECT EXISTS (SELECT FROM memory.exclusions
     WHERE released_at IS NULL AND memory.fold(scope) = memory.fold($1))";
-const STATED: &str = "SELECT memory.stated_values($1, $2)";
+const STATED: &str = "SELECT ARRAY(SELECT memory.statements($1, $2)),
+    ARRAY(SELECT value FROM memory.stated($1, $2) WHERE reach <> 'statement')";
 const EXCLUDE: &str = "SELECT memory.exclude($1, $2, $3)";
 const WITHOUT: &str = "SELECT memory.without_excluded($1, $2)";
 const RELEASE: &str = "SELECT memory.release_exclusion($1, $2, $3)";
@@ -123,7 +124,8 @@ async fn change_tx(
         Some(uid) => records::message_words(tx, uid).await?.unwrap_or_default(),
         None => String::new(),
     };
-    if !names(&format!("{}\n{earlier}", order.content), detail) {
+    let said = format!("{}\n{earlier}", order.content);
+    if !names(&said, detail) {
         return Err(ForgetError::refuse(
             "the person did not name that detail; ask which detail they mean",
             true,
@@ -131,17 +133,12 @@ async fn change_tx(
     }
     match change {
         Change::Exclude => {
-            exclude(tx, turn, &order, detail, values).await?;
-            let withheld = records::withheld(tx, turn, detail).await?;
-            if withheld.iter().any(|(_, named)| *named) {
-                return Err(ForgetError::refuse(
-                    "the detail holds its own value; name only the kind of detail",
-                    false,
-                ));
-            }
+            exclude(tx, turn, &order, &said, detail, values).await?;
+            let (sentences, values) = records::count_withheld(tx, turn, detail).await?;
             Ok(json!({
                 "excluded": detail,
-                "values_withheld": withheld.len(),
+                "sentences_withheld": sentences,
+                "values_withheld": values,
                 "applies_to": "every agent, until the person releases it",
                 "older_records": "unchanged",
                 "outside_control": forget::OUTSIDE_CONTROL,
@@ -175,19 +172,24 @@ async fn exclude(
     tx: &Transaction<'_>,
     turn: Uuid,
     order: &forget::Order,
+    said: &str,
     detail: &str,
     values: &[String],
 ) -> Result<(), ForgetError> {
-    let stated: Vec<String> = tx
-        .query_one(STATED, &[&order.content, &detail])
-        .await?
-        .get(0);
     let active: bool = tx.query_one(IS_ACTIVE, &[&detail]).await?.get(0);
     if !active {
         match asked(&order.content) {
             Some(Asked::FromNowOn) => {}
-            Some(Asked::Now) if !stated.is_empty() || !values.is_empty() => {}
-            Some(Asked::Now) => return Err(ForgetError::refuse(forget::UNCLEAR, true)),
+            Some(Asked::Now) => {
+                let row = tx.query_one(STATED, &[&order.content, &detail]).await?;
+                let (statements, told): (Vec<String>, Vec<String>) = (row.get(0), row.get(1));
+                if values.is_empty()
+                    && told.is_empty()
+                    && !statements.iter().any(|said| states_beside(said, detail))
+                {
+                    return Err(ForgetError::refuse(forget::UNCLEAR, true));
+                }
+            }
             None => {
                 return Err(ForgetError::refuse(
                     "the person's message does not ask LINA to stop keeping anything",
@@ -195,18 +197,19 @@ async fn exclude(
                 ));
             }
         }
-        // "therapist Dana Reed" would store the name: no word of the scope may be what another word of it states.
+        let mut told: Vec<String> = Vec::new();
         for word in detail.split(' ') {
-            let told: Vec<String> = tx.query_one(STATED, &[&order.content, &word]).await?.get(0);
-            if told
-                .iter()
-                .any(|value| names(value, word) || names_any(value, detail))
-            {
-                return Err(ForgetError::refuse(
-                    "the detail holds its own value; name only the kind of detail",
-                    false,
-                ));
-            }
+            told.extend(
+                tx.query_one(STATED, &[&said, &word])
+                    .await?
+                    .get::<_, Vec<String>>(1),
+            );
+        }
+        if holds_value(said, detail, told) {
+            return Err(ForgetError::refuse(
+                "the detail holds its own value; name only the kind of detail",
+                false,
+            ));
         }
     }
     let outcome: String = tx
@@ -238,8 +241,8 @@ async fn exclude(
     Ok(())
 }
 
-/// `text` without the values it states of an excluded detail, for a record no turn erases later.
-/// The values `about` states go too, for words written about another text.
+/// `text` without the sentences that state an excluded detail, for a record no turn erases later.
+/// The values these sentences and `about` state go too, the latter for words written about another text.
 pub(crate) async fn without(
     tx: &Transaction<'_>,
     text: &str,
@@ -273,19 +276,18 @@ pub(crate) fn changes(text: &str) -> bool {
     asked(text).is_some() || asks_release(text)
 }
 
-/// Whether `text` holds a value the open turn withholds.
+/// Whether `text` holds a value the open turn withholds from everything it writes: one the agent named or a long number.
 pub(crate) async fn withholds(
     tx: &Transaction<'_>,
     turn: Uuid,
     text: &str,
 ) -> Result<bool, StoreError> {
-    let withheld = records::withheld(tx, turn, text).await?;
-    Ok(withheld.iter().any(|(_, held)| *held))
+    records::withholds(tx, turn, text).await
 }
 
 /// Removes the files under the folders `pending` written since `since` that hold one of `values`: long tool results and the engine
-/// session's own copies, which no row records. The folder of long results is shared by all agents, so only values that mean
-/// the same thing wherever they stand belong here.
+/// session's own copies, which no row records. The folder of long results is shared by all agents, so only what
+/// [`withholds`] looks for belongs here.
 pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: SystemTime) {
     let written: Vec<Regex> = values.iter().map(|value| as_written(value)).collect();
     while let Some(folder) = pending.pop() {
@@ -312,21 +314,27 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
     }
 }
 
-/// The places a text writes `value`, as `memory.value_pattern` finds them in the store.
+/// The places a text writes `value`: the pattern of `memory.value_pattern` in the store.
 fn as_written(value: &str) -> Regex {
-    let inner = if value.contains(|c: char| c.is_ascii_digit()) {
+    let words: Vec<String> = value.split_whitespace().map(regex::escape).collect();
+    let mut inner = words.join(r"\s+");
+    if value.contains(|c: char| c.is_ascii_digit()) && value.chars().count() <= 200 {
         let signs: Vec<String> = value
             .chars()
-            .filter(|c| c.is_alphanumeric())
+            .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '가'..='힣'))
             .map(String::from)
             .collect();
-        signs.join("[^0-9A-Za-z가-힣]{0,2}")
+        inner = format!("{inner}|{}", signs.join(r"(?:[ ./-]|\) )?"));
+    }
+    let korean = if value.starts_with(|c: char| matches!(c, '가'..='힣')) {
+        "가-힣"
     } else {
-        let words: Vec<String> = value.split_whitespace().map(regex::escape).collect();
-        words.join(r"\s+")
+        ""
     };
-    Regex::new(&format!("(?i)(?:^|[^0-9A-Za-z]){inner}(?:$|[^0-9A-Za-z])"))
-        .expect("a value of letters and digits is a pattern")
+    Regex::new(&format!(
+        r"(?i)(?:^|[^0-9A-Za-z{korean}]|\\[nrt])(?:{inner})(?:$|[^0-9A-Za-z])"
+    ))
+    .expect("a value of letters and digits is a pattern")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -355,13 +363,45 @@ fn asked(text: &str) -> Option<Asked> {
 }
 
 fn asks_release(text: &str) -> bool {
+    /// "저장하면 안 된다는 걸 기억해 줘", "다시 말하지만": the sentence forbids it, hides it or only says something again.
+    static WITHHOLDS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?:^|\s)안(?:\s|돼|되|된|됩)|못|않|지\s*(?:마|말)|말고|금지|비밀|비공개|몰래|잊|지워|지우|삭제|빼|없|다시\s*말")
+            .unwrap()
+    });
     sentences(text).any(|sentence| {
-        // "Remember, never store it again" and "you can keep it out of your notes" say the opposite.
+        // "Remember, never store it again" and "you can keep it secret" say the opposite. A doubt is no release.
         RELEASED.is_match(&sentence)
+            && !WITHHOLDS.is_match(&sentence)
             && !sentence.split(|c: char| !c.is_alphanumeric()).any(|word| {
                 matches!(
                     word,
-                    "not" | "never" | "no" | "don" | "dont" | "without" | "out" | "stop"
+                    "not"
+                        | "never"
+                        | "no"
+                        | "nothing"
+                        | "don"
+                        | "dont"
+                        | "t"
+                        | "cannot"
+                        | "without"
+                        | "out"
+                        | "off"
+                        | "stop"
+                        | "avoid"
+                        | "forget"
+                        | "forgetting"
+                        | "delete"
+                        | "erase"
+                        | "secret"
+                        | "secretly"
+                        | "private"
+                        | "privately"
+                        | "confidential"
+                        | "hidden"
+                        | "safe"
+                        | "yourself"
+                        | "but"
+                        | "only"
                 )
             })
     })
@@ -390,8 +430,61 @@ fn names(text: &str, detail: &str) -> bool {
     detail.split_whitespace().all(|word| holds(text, word))
 }
 
-fn names_any(text: &str, detail: &str) -> bool {
-    detail.split_whitespace().any(|word| holds(text, word))
+/// Whether a statement tells the detail, rather than only asking not to keep it: "Do not remember blue orchids".
+fn states_beside(statement: &str, detail: &str) -> bool {
+    if statement.contains(|c: char| c.is_ascii_digit()) {
+        return true;
+    }
+    let lower = statement.to_lowercase();
+    match NOT_KEPT.captures(&lower) {
+        Some(found) => names(&found["lead"], detail),
+        None => !korean::is_not_kept(&lower),
+    }
+}
+
+/// Whether `detail` holds words that `said` uses for the value and never for the kind: "therapist Dana Reed" does,
+/// "bank" for "My bank is Deutsche Bank" does not. `told` are the values the store finds beside its words.
+fn holds_value(said: &str, detail: &str, told: Vec<String>) -> bool {
+    /// What a link says in small letters: "my therapist is dana reed".
+    static LINKED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)(?:\b(?:is|was|are|were)\b|[=:])\s*([^.,;!?\n]+)").unwrap()
+    });
+    let linked = LINKED.captures_iter(said).filter_map(|found| {
+        let phrase = found.get(1)?.as_str();
+        let first = phrase.split_whitespace().next()?.to_lowercase();
+        // "is my therapist", "is for my studio" and "Note: Studio room number is 12" go on to name the kind.
+        let names_kind = phrase.contains(" is ")
+            || matches!(
+                first.as_str(),
+                "my" | "our"
+                    | "the"
+                    | "a"
+                    | "an"
+                    | "for"
+                    | "in"
+                    | "at"
+                    | "on"
+                    | "of"
+                    | "to"
+                    | "that"
+                    | "about"
+            );
+        let end = phrase.find(" and ").or_else(|| phrase.find(" but "));
+        (!names_kind).then(|| phrase[..end.unwrap_or(phrase.len())].to_owned())
+    });
+    let mut kind = said.to_owned();
+    for value in told.into_iter().chain(linked) {
+        kind = kind.replace(&value, " ");
+    }
+    let (named, only_value): (Vec<&str>, Vec<&str>) = detail
+        .split_whitespace()
+        .partition(|word| holds(&kind, word));
+    // A whole scope after "is" is a value only when it is written like a name.
+    !only_value.is_empty()
+        && (!named.is_empty()
+            || said
+                .split(|c: char| !c.is_alphanumeric())
+                .any(|own| own.starts_with(char::is_uppercase) && holds(own, only_value[0])))
 }
 
 fn holds(text: &str, word: &str) -> bool {
@@ -446,9 +539,92 @@ mod tests {
             ("QZ4471", "{\"room\":\"QZ4471\"}", true),
             ("QZ4471", "part QZ44715", false),
             ("Dana Reed", "ask dana  reed.", true),
-            ("12 Baker Street", "12, Baker Street", true),
+            // One separator at most, so the numbers of a list are no value.
+            ("12 Baker Street", "12, Baker Street", false),
+            ("12 Baker Street", "at 12  Baker Street.", true),
+            ("1234", "Choose 1, 2, 3, 4 or 5", false),
+            ("1234", "code 12-34", true),
+            ("02) 555-0199", "call (02) 555-0199", true),
+            ("025550199", "call (02) 555-0199", true),
+            ("85,000", "a salary of 85000", true),
+            ("QZ4471", "{\"text\":\"My room:\\nQZ4471\"}", true),
+            ("하늘", "김하늘", false),
+            ("김하늘", "김하늘이 왔다", true),
         ] {
             assert_eq!(as_written(value).is_match(text), holds, "{value} in {text}");
+        }
+    }
+
+    #[test]
+    fn a_detail_may_share_words_with_its_value_but_not_hold_it() {
+        let told = |values: &[&str]| values.iter().map(|value| (*value).to_owned()).collect();
+        for (said, detail, values, holds) in [
+            (
+                "My bank is Deutsche Bank. Don't keep it.",
+                "bank",
+                &["Deutsche Bank"][..],
+                false,
+            ),
+            (
+                "내 학교는 서울고등학교야. 기억하지 마.",
+                "학교",
+                &["서울고등학교"][..],
+                false,
+            ),
+            (
+                "My home address is 12 Home Street. Don't keep it.",
+                "home address",
+                &["12 Home Street"][..],
+                false,
+            ),
+            (
+                "What I mean is studio room number.",
+                "studio room number",
+                &[][..],
+                false,
+            ),
+            (
+                "Note: Studio room number is QZ4471, don't keep it.",
+                "studio room number",
+                &["QZ4471"][..],
+                false,
+            ),
+            (
+                "My therapist is Dana Reed. Don't keep it.",
+                "therapist Dana Reed",
+                &["Dana Reed"][..],
+                true,
+            ),
+            (
+                "My therapist is Dana Reed. Don't keep it.",
+                "therapist Reed",
+                &["Dana Reed"][..],
+                true,
+            ),
+            (
+                "My therapist is Dana Reed. Don't keep it.",
+                "Dana Reed",
+                &[][..],
+                true,
+            ),
+            (
+                "my therapist is dana reed. don't keep it.",
+                "therapist dana reed",
+                &[][..],
+                true,
+            ),
+            (
+                "내 치료사는 김하늘이야. 기억하지 마.",
+                "치료사 김하늘",
+                &["김하늘"][..],
+                true,
+            ),
+        ] {
+            assert_eq!(
+                holds_value(said, detail, told(values)),
+                holds,
+                "{detail}: {said}"
+            );
         }
     }
 
@@ -471,6 +647,11 @@ mod tests {
             "Remember, never store my room number again.",
             "Remember not to save my room number again.",
             "You can keep my room number out of your notes.",
+            "다시 말하지만 스튜디오 방 번호는 저장하면 안 된다는 걸 기억해 줘.",
+            "Remember to forget my studio room number again.",
+            "You can keep my studio room number secret.",
+            "You can keep my studio room number private again.",
+            "방 번호는 비밀로 다시 기억해 줘",
             "방 번호는 1207호야",
             "방 번호 기억해 줘",
             "방 번호 기억해도 돼?",

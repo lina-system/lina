@@ -149,7 +149,8 @@ async fn lookup(ctx: &Ctx, kind: Kind, requested: Option<Uuid>) -> Result<Found,
                 "This message holds what looks like a secret, so nothing was written to the shared area page."
             );
             ensure!(
-                !exclusion::withholds(tx, ctx.turn, &words).await?,
+                !exclusion::withholds(tx, ctx.turn, &words).await?
+                    && exclusion::without(tx, &words, None).await? == words,
                 exclusion::REFUSED
             );
             let goal = goal_id.or(msg_goal).ok_or_else(|| {

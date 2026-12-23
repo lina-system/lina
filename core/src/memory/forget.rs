@@ -1001,10 +1001,10 @@ fn is_deictic(lower: &str) -> bool {
         .chain(&removals)
         .filter_map(|verb| Some((verb, lower.strip_prefix(verb)?.strip_prefix(' ')?)))
         .any(|(verb, object)| match object {
-            // "Don't save this" may be about the future only.
-            "this" => verb.ends_with(" keep") || removals.contains(verb),
+            // "Don't save this message" may be about the future only.
+            "this" | "this message" => verb.ends_with(" keep") || removals.contains(verb),
             "what i just said" | "that last message" | "the last message" | "my last message"
-            | "this message" | "that message" => true,
+            | "that message" => true,
             _ => false,
         })
 }
@@ -1049,6 +1049,10 @@ mod tests {
             ("Do not remember what I just said.", Request::Forget),
             ("Don't keep this.", Request::Forget),
             ("Don't save this.", Request::Unclear),
+            ("Don't save this message.", Request::Unclear),
+            ("Do not store this message.", Request::Unclear),
+            ("Do not keep this message.", Request::Forget),
+            ("Delete this message.", Request::Forget),
             ("Stop remembering this.", Request::Unclear),
             ("Please delete page:notes and its history.", Request::Forget),
             ("Forget blue orchids.", Request::Forget),

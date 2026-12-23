@@ -1103,7 +1103,7 @@ pub async fn run(
     // Read before the turn settles, since settling erases the values.
     let withheld = turn
         .scoped(&services.store, async |tx| {
-            crate::talk::records::withheld_telling(tx, turn.id).await
+            crate::talk::records::withheld_wide(tx, turn.id).await
         })
         .await
         .unwrap_or_else(|error| {
