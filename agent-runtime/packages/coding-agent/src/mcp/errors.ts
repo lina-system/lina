@@ -51,7 +51,7 @@ const TRACE_KEYS = /^(?:trace[-_]?id|request[-_]?id|correlation[-_]?id|tracepare
 export class MCPTransportError extends Error {
 	/** Transport implementation handling the failed operation. */
 	readonly transport: MCPTransportKind;
-	/** Protocol stage reached before failure. */
+	/** Protocol stage reached before failure; `connect` means that the request was not sent. */
 	readonly stage: MCPFailureStage;
 	/** Stable machine-readable failure classification. */
 	readonly failure: MCPFailureClass;
@@ -113,7 +113,7 @@ export function nonRetryableMCPTransportError(error: MCPTransportError): MCPTran
 	if (!error.retryable) return error;
 	return new MCPTransportError({
 		transport: error.transport,
-		stage: error.stage,
+		stage: error.stage === "connect" ? "receive" : error.stage,
 		failure: error.failure,
 		message: error.message,
 		retryable: false,
@@ -315,7 +315,8 @@ export function normalizeMCPTransportError(
 
 	return new MCPTransportError({
 		transport: options.transport,
-		stage: failure === "connect" ? "connect" : failure === "malformed_response" ? "decode" : options.stage,
+		stage:
+			failure === "connect" && retryable ? "connect" : failure === "malformed_response" ? "decode" : options.stage,
 		failure,
 		message: message || "Unknown MCP transport failure",
 		retryable,
@@ -327,7 +328,7 @@ export function normalizeMCPTransportError(
 
 /** Whether a server answered with an error that leaves open whether it ran the request. */
 function outcomeUnknown(error: MCPTransportError): boolean {
-	if (error.retryable) return false;
+	if (error.retryable || error.stage === "connect") return false;
 	if (reportsLostSession(error)) return true;
 	// Other 4xx refuse the request; 404 and 408 also come from proxies in front of a server that got it.
 	return (
@@ -341,9 +342,9 @@ function nextStep(error: MCPTransportError): string {
 	if (outcomeUnknown(error)) {
 		return "The server's answer does not say whether the request ran, so it may already have run; check its effect before retrying. If it did not run, check the MCP server's status and endpoint.";
 	}
-	// Every connection-class failure is retryable before dispatch, so a non-retryable one was lost after sending.
 	if (
 		!error.retryable &&
+		error.stage !== "connect" &&
 		(error.failure === "connect" ||
 			error.failure === "eof" ||
 			error.failure === "reset" ||
@@ -355,7 +356,7 @@ function nextStep(error: MCPTransportError): string {
 		case "connect":
 			return "Check that the MCP server is running and reachable, then retry.";
 		case "timeout":
-			return "Raise this server's `timeout` (ms) in its MCP config or set OMP_MCP_TIMEOUT_MS; the request outcome is unknown.";
+			return `Raise this server's \`timeout\` (ms) in its MCP config or set OMP_MCP_TIMEOUT_MS; the request ${error.stage === "connect" ? "was not sent" : "outcome is unknown"}.`;
 		case "eof":
 		case "reset":
 			return error.transport === "stdio"

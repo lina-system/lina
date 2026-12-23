@@ -476,9 +476,14 @@ describe("MCPTool.execute retry on connection error", () => {
 
 type RemoteKind = "http" | "sse" | "modern";
 
+/** Lets the host keep a result of a 2026-07-28 server and answer from it. */
+const STORED = { ttlMs: 60_000, cacheScope: "private" };
+
 interface RemoteServerOptions {
 	/** Streamable HTTP: issue an `Mcp-Session-Id` and answer 404 to one the server no longer knows. */
 	sessions?: boolean;
+	/** Answers a request before the server acts on it, so a tool call answered here never ran. */
+	refuse?: (message: { id: string | number; method: string }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined;
 }
@@ -521,13 +526,20 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 			}
 			const message = (await request.json()) as { id?: string | number; method: string };
 			if (message.id === undefined) return new Response(null, { status: 202 });
+			const refused = options.refuse?.({ id: message.id, method: message.method });
+			if (refused) return refused;
 			const headers = new Headers();
 			let result: unknown = {};
 			let error: JsonRpcError | undefined;
 			switch (message.method) {
 				case "server/discover":
 					if (kind === "modern") {
-						result = { resultType: "complete", supportedVersions: ["2026-07-28"], capabilities: { tools: {} } };
+						result = {
+							resultType: "complete",
+							supportedVersions: ["2026-07-28"],
+							capabilities: { tools: {} },
+							...STORED,
+						};
 					}
 					break;
 				case "initialize":
@@ -543,7 +555,7 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 					};
 					break;
 				case "tools/list":
-					result = { tools: [TOOL_DEF, READ_ONLY_TOOL, IDEMPOTENT_TOOL] };
+					result = { tools: [TOOL_DEF, READ_ONLY_TOOL, IDEMPOTENT_TOOL], ...STORED };
 					break;
 				case "tools/call": {
 					seen.toolCalls++;
@@ -598,14 +610,17 @@ describe("a remote tool call that fails", () => {
 			await removeWithRetries(workDir);
 		};
 		const type = kind === "sse" ? "sse" : "http";
-		await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy } }, {});
-		expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
+		const open = async () => {
+			await manager.connectServers({ remote: { type, url: remote.url, timeout: 5_000, headerPolicy } }, {});
+			expect((await manager.waitForStartup(0)).connected).toEqual(["remote"]);
+		};
+		await open();
 		const call = (name = TOOL_DEF.name) => {
 			const tool = manager.getTools().find(candidate => candidate.mcpToolName === name);
 			if (!tool) throw new Error(`${name} not registered`);
 			return tool.execute(name, {}, noop, noCtx);
 		};
-		return { manager, remote, call };
+		return { manager, remote, open, call };
 	}
 
 	for (const type of ["http", "sse"] as const) {
@@ -709,6 +724,73 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	it.each<[string, (id: string | number) => Response]>([
+		["answered HTTP 502", () => new Response("restarting", { status: 502 })],
+		["answered HTTP 503", () => new Response("restarting", { status: 503 })],
+		["was redirected nowhere", () => redirectNowhere(307)],
+		[
+			"was refused with the words of a lost session",
+			id => Response.json({ jsonrpc: "2.0", id, error: { code: -32001, message: "Session expired" } }),
+		],
+	])(
+		"sends a writing call once although the host's own tools/list before it %s",
+		async (_label, failure) => {
+			let down = false;
+			const { manager, remote, open, call } = await connect("modern", {
+				refuse: ({ id, method }) => (down && method === "tools/list" ? failure(id) : undefined),
+			});
+			// A new upstream has seen no tool yet, while the host still answers from the list it stored.
+			await manager.disconnectAll();
+			down = true;
+			await open();
+			manager.addConnectionStatusListener(event => {
+				if (event.type === "connected") down = false;
+			});
+
+			expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+			expect(remote.seen.toolCalls).toBe(1);
+		},
+		20_000,
+	);
+
+	it("sends a writing call again when the tools/list after its header mismatch answered HTTP 502", async () => {
+		let mismatches = 0;
+		let lists = 0;
+		const { remote, call } = await connect("modern", {
+			refuse: ({ id, method }) => {
+				if (method === "tools/call" && mismatches === 0) {
+					mismatches++;
+					const error = { code: -32020, message: "Header mismatch" };
+					return Response.json({ jsonrpc: "2.0", id, error }, { status: 400 });
+				}
+				if (method !== "tools/list" || mismatches === 0 || lists++ > 0) return undefined;
+				return new Response("bad gateway", { status: 502 });
+			},
+		});
+
+		expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+		expect(remote.seen.toolCalls).toBe(1);
+	}, 20_000);
+
+	it("does not say that a call may have run when the session it needed could not be opened", async () => {
+		let broken = false;
+		const { remote, call } = await connect("http", {
+			sessions: true,
+			refuse: ({ method }) =>
+				broken && method === "initialize" ? new Response("internal error", { status: 500 }) : undefined,
+		});
+		remote.forgetSessions();
+		broken = true;
+
+		const failed = await call();
+
+		expect(remote.seen.toolCalls).toBe(0);
+		expect(failed.isError).toBe(true);
+		const text = failed.content[0]?.type === "text" ? failed.content[0].text : "";
+		expect(text).toContain("message: HTTP 500: internal error");
+		expect(text).not.toContain("may already have run");
+	}, 20_000);
 
 	it.each([READ_ONLY_TOOL.name, IDEMPOTENT_TOOL.name])(
 		"sends a repeatable call (%s) once more after HTTP 502",
