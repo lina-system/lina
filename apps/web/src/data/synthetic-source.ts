@@ -23,7 +23,9 @@ import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, se
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../../../client/src/api/client";
 
-export const SYNTHETIC_CORE_VERSION = "0.1.0-alpha.0.dev.0+synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
+/** The scene has no core, so its version is no LINA version unless a check names one. */
+const SYNTHETIC_CORE_VERSION = "synthetic";
+export const SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
 export const PAIR_CODE_S = 600, PAIR_TAKEN_MS = 2_500;
@@ -45,7 +47,7 @@ const TALK_REFUSED: Record<TalkRefusal, { status: number; code: string | null }>
 const PUSH_HOSTS = [/(^|\.)push\.apple\.com$/, /^fcm\.googleapis\.com$/, /(^|\.)push\.services\.mozilla\.com$/, /(^|\.)notify\.windows\.com$/];
 const closedItem = (row: Item) => row.state === "done" || row.state === "dropped";
 
-const AUTOMATION_AGENT = "ag-1", AUTOMATION_ID = "00000000-0000-4000-8000-0000000a0001", AUTOMATION_FIRES = 10, DAY_S = 86_400, SEOUL_MORNING_S = 23 * 3_600;
+const AUTOMATION_AGENT = "ag-1", AUTOMATION_ID = "00000000-0000-4000-8000-0000000a0001", MONITOR_ID = "00000000-0000-4000-8000-0000000a0002", CROSSED_ID = "00000000-0000-4000-8000-0000000a0003", AUTOMATION_FIRES = 10, DAY_S = 86_400, SEOUL_MORNING_S = 23 * 3_600;
 const automationsOf = new WeakMap<Scene, Map<string, Automation[]>>();
 const nextMorning = (after: number) => (Math.floor((after - SEOUL_MORNING_S) / DAY_S) + 1) * DAY_S + SEOUL_MORNING_S;
 
@@ -58,12 +60,17 @@ function automationsFor(scene: Scene, agent: string): Automation[] | undefined {
     list = agent === AUTOMATION_AGENT ? [
       { id: AUTOMATION_ID, revision: 1, kind: "routine", name: "아침 요약", when: "0 8 * * * Asia/Seoul", state: "on", next_run: next, fires: [fired(next - DAY_S, 2), fired(next - 2 * DAY_S, 1)] },
       {
-        id: "00000000-0000-4000-8000-0000000a0002", revision: 1, kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
+        id: MONITOR_ID, revision: 1, kind: "monitor", name: "Inventory", when: "Stock below 10", state: "on", next_run: next,
         fires: [
           { ...fired(next - DAY_S, 4), outcome: "failed", reason: "Inventory unavailable" },
           { at: next - 2 * DAY_S, missed: 0, slot: next - 2 * DAY_S, outcome: "skipped_by_check" },
           { ...fired(next - 3 * DAY_S, 3), outcome: "quiet" },
         ],
+      },
+      {
+        id: CROSSED_ID, revision: 2, kind: "monitor", name: "Paper stock", when: "Paper below 10 units", state: "crossed", next_run: null,
+        reason: "Restock the shelf", measure: "Paper", direction: "below", threshold: 10, unit: "units", crossed_at: next - DAY_S, crossed_value: 8,
+        fires: [{ ...fired(next - DAY_S, 6), reading: 8, crossed: true }, { ...fired(next - 2 * DAY_S, 5), outcome: "quiet", reading: 12, crossed: false }],
       },
     ] : [];
     lists.set(agent, list);
@@ -116,7 +123,6 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     case "connections": return { connections: [] };
     case "devices": return scene.devices;
     case "pairings": return { version: 1, at: sec, pairings: [...sceneMap(pairedOf, scene).values()] };
-    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, engines: { running: 0, waiting: 0 }, checks: [] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
@@ -181,6 +187,8 @@ function cardMessages(agent: string, at: number): Msg[] {
     userMsg(`cards-ask-${agent}`, "이번 주에 할 일 정리해 줘요.", at), botMsg(`cards-reply-${agent}`, "네, 하나씩 올려 둘게요.", at + 60),
     ...CARD_IDS.goals.map((id, i) => itemCard(id, at + 120 + i * 10)), itemCard(CARD_IDS.todo, at + 180),
     botMsg(`report-${REPORT_IDS.long}`, "읽어만 보시면 돼요.", at + 240, { kind: "report", id: REPORT_IDS.long }),
+    // Worded as the core words a crossing: reason, measure, value, unit and the condition (routine.rs, record_reading).
+    botMsg(`monitor-${CROSSED_ID}`, "Restock the shelf: Paper is 8 units (below 10 units)", at + 270, { kind: "monitor", id: CROSSED_ID, title: "Paper stock" }),
     userMsg(`cards-more-${agent}`, "사진첩은 어떻게 돼요?", at + 300), botMsg(`cards-more-reply-${agent}`, "정할 게 몇 가지 있어요.", at + 360),
     itemCard(CARD_IDS.ended, at + 400), itemCard(CARD_IDS.answered, at + 410),
     ...CARD_IDS.questions.map((id, i) => itemCard(id, at + 420 + i * 10)),
@@ -347,12 +355,14 @@ export class SyntheticSource implements Source {
   private raceNext: boolean;
   get agentTalks() { return sceneMap(agentTalksOf, this.scene); }
   readonly stream: StreamConnection[] = [];
+  core: string;
   reads = 0;
   readonly push: SyntheticPush;
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; pairAlone?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; pairAlone?: boolean; core?: string } = {}) {
+    this.core = options.core ?? SYNTHETIC_CORE_VERSION;
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
@@ -521,9 +531,9 @@ export class SyntheticSource implements Source {
     const at = nowSeconds();
     this.reads += 1;
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
-    const body = bodyOf(this.scene, name, id);
+    const body = name === "status" ? { version: 1, at, core_version: this.core, engines: { running: 0, waiting: 0 }, checks: [] } satisfies Routes["status"] : bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
-    const key = `${name}:${id ?? ""}`, version = versions.get(this.scene) ?? 0;
+    const key = `${name}:${id ?? (name === "status" ? this.core : "")}`, version = versions.get(this.scene) ?? 0;
     if (name === "settings") this.settingsRead = revisionOf(this.scene.settings).id;
     if (this.served.get(key) === version) return { kind: "unchanged", at };
     this.served.set(key, version);

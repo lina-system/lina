@@ -85,7 +85,8 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; socket?.close(); } };
   }
 
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
+  // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
   /**
    * Binds this source to the first token it is given: a request goes out only while the stored token is that one, so work
    * one person started never goes on as another (lina#832). False for any other token, which needs a source of its own.
