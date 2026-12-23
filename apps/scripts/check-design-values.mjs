@@ -1,7 +1,8 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
-import ts from "typescript";
+import * as ts from "typescript/ast";
+import { API } from "typescript/sync";
 
 // Colours and type families belong in web/src/design/tokens.css (lina#888). This check lists every colour or font-family
 // literal written elsewhere that web/src/design/value-exceptions.json does not name, every exception the code no longer has,
@@ -28,15 +29,17 @@ function cssBody(text) {
   return text.replace(/\/\*[\s\S]*?\*\//g, "").replace(/url\((["'])[\s\S]*?\1\)/g, "url()");
 }
 
+const parser = new API();
+
 /** The string and template text of a script, the only place a literal colour can reach the page. */
 function scriptStrings(text, file) {
-  const tree = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, false, file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+  using parsed = parser.createSourceFile(file, text, { scriptKind: file.endsWith("x") ? ts.ScriptKind.TSX : ts.ScriptKind.TS });
   const found = [];
   const visit = (node) => {
     if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) || ts.isTemplateHead(node) || ts.isTemplateMiddle(node) || ts.isTemplateTail(node)) found.push(node.text);
-    ts.forEachChild(node, visit);
+    node.forEachChild(visit);
   };
-  visit(tree);
+  visit(parsed.sourceFile);
   return found.join("\n");
 }
 
