@@ -1102,6 +1102,168 @@ async fn forgetting_a_span_scrubs_its_finding_from_earlier_results() {
     assert_eq!(left, Vec::<String>::new());
 }
 
+async fn store_result(c: &TurnCtx, call: &str, tool: &str, result: &str) {
+    c.owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+             SELECT $1, 'agent', 'alpha', conversation_id::text, conversation_id::text, turn_id, 'tool', $1, $2, 'agent', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now()
+             FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1",
+            &[&call, &tool, &result],
+        )
+        .await
+        .unwrap();
+}
+
+/// Two findings rest on the same three messages, and one of the messages is forgotten. Both findings stay, and only
+/// the one that quotes the message leaves earlier results (lina#2505).
+#[tokio::test]
+async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it_quotes_the_forgotten_text()
+ {
+    const NOTE: &str = "The pantry shelf code is QX88214 today.";
+    const QUOTES: &str = "Look up QX88214 before a pantry count.";
+    const STANDS: &str = "Recount the pantry jars every week.";
+    let c = TurnCtx::with_env(
+        "learned_forget_quote",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (_, sp1, sp2) = seed_finding_with(&c, "base-note", "Base totals", "Count twice.").await;
+    let (turn, message): (Uuid, i64) = {
+        let row = c
+            .owner
+            .query_one(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, grade, content, content_sha256, ts, native, turn_id)
+                 SELECT 'alpha:pantry-note', source, agent_id, session_id, conversation_id, role, speaker, grade, $1, encode(sha256(convert_to($1, 'UTF8')), 'hex'), now(), native, turn_id
+                 FROM talk.messages WHERE uid = 'alpha:base-note-1'
+                 RETURNING turn_id, message_id",
+                &[&NOTE],
+            )
+            .await
+            .unwrap();
+        (row.get(0), row.get(1))
+    };
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let findings = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            let source: i64 = tx
+                .query_one(
+                    "INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+                     VALUES ('alpha', $1, $2, 'file', 'pantry.txt', encode(sha256(convert_to($3, 'UTF8')), 'hex'), octet_length($3), $3)
+                     RETURNING source_id",
+                    &[&turn, &message, &NOTE],
+                )
+                .await?
+                .get(0);
+            let end = i32::try_from(NOTE.chars().count()).unwrap();
+            let sp3: i64 = tx
+                .query_one("SELECT memory.add_span($1, 0, $2)", &[&source, &end])
+                .await?
+                .get(0);
+            let mut ids = Vec::new();
+            for (key, summary) in [("pantry-quotes", QUOTES), ("pantry-stands", STANDS)] {
+                let passages = json!([
+                    {"id": "summary", "field": "summary", "text": summary, "by": "review", "span_ids": [sp1, sp2]},
+                    {"id": "limit:1", "field": "limit", "text": "Pantry only.", "by": "review", "span_ids": [sp3]}
+                ]);
+                let id: Uuid = tx
+                    .query_one(
+                        "SELECT finding_id FROM memory.save_finding($1, NULL, 'Pantry habits', $2, NULL)",
+                        &[&key, &passages],
+                    )
+                    .await?
+                    .get(0);
+                ids.push(id);
+            }
+            Ok(ids)
+        })
+        .await
+        .unwrap();
+
+    let results = [
+        ("search", "q_search"),
+        ("open", "q_quotes"),
+        ("open", "q_stands"),
+    ];
+    c.stand_in.next(&[
+        tool_call("q_search", "search", json!({"query": "Pantry"})),
+        tool_call(
+            "q_quotes",
+            "open",
+            json!({"ref": format!("finding:{}@v1", findings[0])}),
+        ),
+        tool_call(
+            "q_stands",
+            "open",
+            json!({"ref": format!("finding:{}@v1", findings[1])}),
+        ),
+        answer_frame("a1", Some(1), "Read."),
+    ]);
+    c.post("Run a routine greeting.").await;
+    for (tool, call) in results {
+        let result = c.answer(call)["text"].as_str().unwrap().to_owned();
+        assert_eq!(
+            result.contains(QUOTES),
+            call != "q_stands",
+            "{call}: {result}"
+        );
+        assert_eq!(
+            result.contains(STANDS),
+            call != "q_quotes",
+            "{call}: {result}"
+        );
+        store_result(&c, call, tool, &result).await;
+    }
+
+    let source = "msg:alpha:pantry-note";
+    c.stand_in.next(&[
+        tool_call("q_forget", "forget", json!({"refs": [source]})),
+        answer_frame("a2", Some(2), "Forgotten."),
+    ]);
+    c.post(&format!("Forget {source}.")).await;
+    let forgotten: Value =
+        serde_json::from_str(c.answer("q_forget")["text"].as_str().unwrap()).unwrap();
+    assert_eq!(forgotten["forgotten"], json!([source]), "{forgotten}");
+
+    let active: i64 = c
+        .scalar(
+            "SELECT count(*) FROM memory.findings WHERE finding_id = ANY($1) AND status = 'active'",
+            &[&findings],
+        )
+        .await;
+    assert_eq!(active, 2, "two sources are enough to keep a finding");
+    for (_, call) in results {
+        let stored: String = c
+            .scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])
+            .await;
+        assert!(!stored.contains("QX88214"), "{call}: {stored}");
+        assert_eq!(
+            stored.contains(STANDS),
+            call != "q_quotes",
+            "{call}: {stored}"
+        );
+    }
+
+    for (body, passage, quoted) in [
+        (
+            "Totals should match the ledger.",
+            "Your totals should match ours.",
+            true,
+        ),
+        ("Totals match.", "The totals never match here.", false),
+        ("여권 M1234 확인", "내 여권 번호는 M1234야.", true),
+        ("여권을 서랍에 둔다.", "서랍에 여권이 있다.", false),
+        ("Water the blue orchid weekly.", "blue orchid", true),
+        ("Call after 9.", "It rang 9 times.", false),
+    ] {
+        let found: bool = c
+            .scalar("SELECT memory.quotes($1, $2)", &[&body, &passage])
+            .await;
+        assert_eq!(found, quoted, "{body} / {passage}");
+    }
+}
+
 /// Stores real `search` and `open` results that quote two findings, forgets one source of the first, and lists what
 /// the stored results still quote of it.
 async fn quotes_left_after_forget(name: &str, target: impl Fn(i64) -> String) -> Vec<String> {
@@ -1144,15 +1306,7 @@ async fn quotes_left_after_forget(name: &str, target: impl Fn(i64) -> String) ->
             "{call}: {result}"
         );
         assert_eq!(result.contains(KEPT), call != "q_gone", "{call}: {result}");
-        c.owner
-            .execute(
-                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
-                 SELECT $1, 'agent', 'alpha', conversation_id::text, conversation_id::text, turn_id, 'tool', $1, $2, 'agent', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now()
-                 FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1",
-                &[&call, &tool, &result],
-            )
-            .await
-            .unwrap();
+        store_result(&c, call, tool, &result).await;
     }
 
     let source = target(span);
