@@ -492,6 +492,8 @@ interface RemoteServerOptions {
 	refuse?: (message: { id: string | number; method: string; authorization: string | null }) => Response | undefined;
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined | Promise<Response | JsonRpcError | undefined>;
+	/** Redirect every POST to `/mcp` to the address that serves it, as a server does that wants a trailing slash. */
+	redirects?: boolean;
 	/** What `/moved` answers: the address a tool call that ran may be redirected to. */
 	moved?: (request: Request) => Response | Promise<Response>;
 	/** The client sends credentials it can renew: a command that prints another value each time it runs. */
@@ -513,7 +515,11 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 		hostname: "127.0.0.1",
 		idleTimeout: 0,
 		async fetch(request) {
-			if (options.moved && new URL(request.url).pathname === "/moved") return options.moved(request);
+			const { pathname } = new URL(request.url);
+			if (options.moved && pathname === "/moved") return options.moved(request);
+			if (options.redirects && request.method === "POST" && pathname === "/mcp") {
+				return new Response(null, { status: 307, headers: { Location: "/mcp/" } });
+			}
 			if (request.method === "GET") {
 				if (kind !== "sse") return new Response(null, { status: 405 });
 				const session = String(++opened);
@@ -533,7 +539,8 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 				kind === "sse" ? new URL(request.url).searchParams.get("session") : request.headers.get("Mcp-Session-Id");
 			if (session !== null && !sessions.has(session)) {
 				seen.unknownSessions++;
-				return new Response("Could not find session", { status: 404 });
+				// Over Streamable HTTP the status alone says it.
+				return new Response(kind === "sse" ? "Could not find session" : "Not Found", { status: 404 });
 			}
 			const message = (await request.json()) as { id?: string | number; method: string };
 			if (message.id === undefined) return new Response(null, { status: 202 });
@@ -771,6 +778,17 @@ describe("a remote tool call that fails", () => {
 		20_000,
 	);
 
+	it("opens a new session for the next call when a server that redirects every request lost the old one", async () => {
+		const { remote, call } = await connect("http", { sessions: true, redirects: true });
+		remote.forgetSessions();
+
+		expect(textOf(await call())).toContain("may already have run; check its effect before retrying");
+		expect(remote.seen).toEqual({ toolCalls: 0, unknownSessions: 1 });
+
+		expect((await call()).content).toEqual([{ type: "text", text: "recovered" }]);
+		expect(remote.seen).toEqual({ toolCalls: 1, unknownSessions: 1 });
+	}, 20_000);
+
 	it("renews the credentials after a redirected call was refused, for the next call only", async () => {
 		const tokens: (string | null)[] = [];
 		await expectNotRepeated(
@@ -905,17 +923,20 @@ describe("a remote tool call that fails", () => {
 		);
 	}, 20_000);
 
-	it.each<[RemoteKind, string, Response | JsonRpcError]>([
+	it.each<[RemoteKind, string, Response | JsonRpcError, boolean?]>([
 		["http", "HTTP 502 with the words of a lost session", new Response("upstream session expired", { status: 502 })],
 		["http", "an unproven HTTP 404", new Response("Session not found", { status: 404 })],
 		["http", "a JSON-RPC error", { code: -32001, message: "Booked, but the shop session expired" }],
 		["sse", "HTTP 404 with the words of a lost session", new Response("Booking session expired", { status: 404 })],
+		["http", "HTTP 404 after a redirect", redirectMoved(303), true],
 	])(
 		"keeps a running %s call when another one gets %s",
-		async (kind, _label, failure) => {
+		async (kind, _label, failure, sessions = false) => {
 			const started = Promise.withResolvers<void>();
 			const finish = Promise.withResolvers<void>();
 			const { remote, call } = await connect(kind, {
+				sessions,
+				moved: () => new Response("Not Found", { status: 404 }),
 				answer: async n => {
 					if (n === 2) return failure;
 					if (n > 2) return undefined;
