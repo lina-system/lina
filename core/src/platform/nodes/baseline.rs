@@ -225,6 +225,8 @@ pub enum Source<'a> {
 pub struct Listed<'a> {
     /// `<id>`, or `<id>:<name>` for an item of an add-on with a name. Exceptions and reports name the item by it.
     pub id: String,
+    /// The item's `after`, by the ids of this list.
+    pub after: Vec<String>,
     pub item: &'static Item,
     pub from: Source<'a>,
     /// The machine's exception that names this item. The item stays, so that the deviation can be shown.
@@ -259,14 +261,17 @@ fn of_add_on(add_on: &AddOn) -> &'static Baseline {
     }
 }
 
-/// The item's name within its machine. Two add-ons of one kind share their items' ids, so their names tell them apart.
-fn full_id(item: &Item, from: Source<'_>) -> String {
+/// The name within its machine of the item `id`, as the list `from` calls it. Two add-ons of one kind share their items'
+/// ids, so their names tell them apart.
+fn full_id(id: &str, from: Source<'_>) -> String {
     match from {
-        Source::AddOn(add_on) => match add_on.name() {
-            Some(name) => format!("{}:{name}", item.id),
-            None => item.id.clone(),
-        },
-        Source::Role(_) | Source::Common => item.id.clone(),
+        Source::AddOn(add_on) if of_add_on(add_on).items.iter().any(|item| item.id == id) => {
+            match add_on.name() {
+                Some(name) => format!("{id}:{name}"),
+                None => id.to_owned(),
+            }
+        }
+        _ => id.to_owned(),
     }
 }
 
@@ -296,10 +301,11 @@ pub fn merged<'a>(
     exceptions: &'a [Exception],
 ) -> Vec<Listed<'a>> {
     let listed = |item: &'static Item, from: Source<'a>| {
-        let id = full_id(item, from);
+        let id = full_id(&item.id, from);
         Listed {
             excused: exceptions.iter().find(|exception| exception.item == id),
             id,
+            after: item.after.iter().map(|id| full_id(id, from)).collect(),
             item,
             from,
         }
@@ -548,5 +554,30 @@ mod tests {
             ]
         );
         assert_eq!(list.len(), merged(&roles, &add_ons, &[]).len());
+    }
+
+    #[test]
+    fn the_start_order_names_items_as_the_list_does() {
+        let accelerator = |name: &str| AddOn::AttachableAccelerator {
+            reason: "Shared".to_owned(),
+            date: "2026-12-01".to_owned(),
+            name: name.to_owned(),
+        };
+        let add_ons = [accelerator("dock"), accelerator("shelf")];
+        let list = merged(&[Role::LinuxBuildServer], &add_ons, &[]);
+        let ids: HashSet<&str> = list.iter().map(|listed| listed.id.as_str()).collect();
+        assert_eq!(ids.len(), list.len());
+        for listed in &list {
+            for target in &listed.after {
+                assert!(ids.contains(target.as_str()), "{}: {target}", listed.id);
+            }
+        }
+        let proof = list
+            .iter()
+            .find(|listed| listed.id == "accelerator-proof:shelf");
+        assert_eq!(
+            proof.unwrap().after,
+            ["accelerator-ready:shelf", "node-polling"]
+        );
     }
 }
