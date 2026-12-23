@@ -16,7 +16,7 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -331,8 +331,12 @@ impl Ledger {
             .open(&self.path)
             .map_err(OwnerError::Ledger)?;
         file.lock().map_err(OwnerError::Ledger)?;
-        file.write_all(&line).map_err(OwnerError::Ledger)?;
-        file.sync_all().map_err(OwnerError::Ledger)?;
+        let len = file.metadata().map_err(OwnerError::Ledger)?.len();
+        if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
+            // Half a line, as a full disk leaves it, would make the whole ledger unreadable.
+            file.set_len(len).map_err(OwnerError::Ledger)?;
+            return Err(OwnerError::Ledger(err));
+        }
         sync_dir(parent).map_err(OwnerError::Ledger)?;
         let _ = file.unlock();
         Ok(())
@@ -362,10 +366,7 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
     }
@@ -412,20 +413,26 @@ impl Ledger {
         Ok(entries)
     }
 
-    /// Whether a live owner recorded `dir`, an existing canonical path, as its temp folder.
+    /// Locks `dir`, a canonical path, for removal. `None` when it is gone or a live owner recorded it
+    /// as its temp folder.
     ///
-    /// The entry is written before the folder and `owner.json` after it, so for a folder that was
-    /// found on disk this names the live owner even while `owner.json` is still missing.
-    pub fn has_live_temp_dir(
+    /// The entry is written before the folder and `owner.json` after it, so the ledger names the live
+    /// owner even while `owner.json` is still missing. A run that records `dir` after this read waits
+    /// for the lock in `prepare_run_temp` and then creates the folder anew.
+    pub fn lock_dead_temp_dir(
         &self,
         dir: &Path,
         is_live: impl Fn(&Owner) -> bool,
-    ) -> io::Result<bool> {
-        Ok(self.read_all()?.iter().any(|entry| {
+    ) -> io::Result<Option<File>> {
+        let Some(lock) = lock_dir(dir)? else {
+            return Ok(None);
+        };
+        let live = self.read_all()?.iter().any(|entry| {
             entry.kind == ObjectKind::TempDir
                 && is_live(&entry.owner)
                 && fs::canonicalize(&entry.id).is_ok_and(|path| path == dir)
-        }))
+        });
+        Ok((!live).then_some(lock))
     }
 
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
@@ -450,12 +457,39 @@ impl Ledger {
                 out.push(b'\n');
             }
         }
-        file.seek(SeekFrom::Start(0))?;
-        file.set_len(0)?;
-        file.write_all(&out)?;
-        file.sync_all()?;
+        rewrite_or_restore(&mut file, &text, &out)?;
         let _ = file.unlock();
         Ok(())
+    }
+}
+
+/// Replaces the ledger's text, putting `old` back when the disk does not take `new` in full.
+fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> {
+    let mut put = |bytes: &[u8]| {
+        file.seek(SeekFrom::Start(0))?;
+        file.set_len(0)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    };
+    let Err(err) = put(new) else {
+        return Ok(());
+    };
+    put(old.as_bytes())
+        .map_err(|undo| io::Error::other(format!("{err}; ledger not restored: {undo}")))?;
+    Err(err)
+}
+
+/// Locks the folder at `dir` until the file is dropped. `None` when it is gone or was replaced while waiting.
+fn lock_dir(dir: &Path) -> io::Result<Option<File>> {
+    let lock = || -> io::Result<Option<File>> {
+        let file = File::open(dir)?;
+        file.lock()?;
+        let (held, now) = (file.metadata()?, fs::metadata(dir)?);
+        Ok(((held.dev(), held.ino()) == (now.dev(), now.ino())).then_some(file))
+    };
+    match lock() {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+        locked => locked,
     }
 }
 
@@ -524,11 +558,18 @@ pub fn prepare_run_temp_with_hook(
     crash_seam(ObjectKind::TempDir.crash_stage());
     after_ledger(&entry)?;
 
-    fs::create_dir_all(&root).map_err(|source| OwnerError::Create {
-        kind: ObjectKind::TempDir,
-        id: id.clone(),
-        source,
-    })?;
+    // A sweep may be removing an ended generation's folder at this path. Hold the folder until it is
+    // complete; the sweep then finds the entry recorded above.
+    let _lock = loop {
+        let locked = fs::create_dir_all(&root).and_then(|()| lock_dir(&root));
+        if let Some(lock) = locked.map_err(|source| OwnerError::Create {
+            kind: ObjectKind::TempDir,
+            id: id.clone(),
+            source,
+        })? {
+            break lock;
+        }
+    };
     let payload = serde_json::to_vec_pretty(owner).map_err(|e| OwnerError::Create {
         kind: ObjectKind::TempDir,
         id: id.clone(),
@@ -2228,11 +2269,115 @@ fn shell_quote(value: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::cell::Cell;
+    use std::fs::TryLockError;
+    use std::sync::mpsc;
+
     use super::*;
 
     fn test_owner() -> Owner {
         Owner::new(Uuid::new_v4(), Some(Uuid::new_v4()), 1_900_000_000).unwrap()
+    }
+
+    /// Sweeps an ended generation's folder again and again, each time starting the run's next
+    /// generation on the same path at a later one of the sweep's liveness checks.
+    pub(crate) fn reassign_at_every_check(
+        base: &Path,
+        sweep: impl Fn(&Path, &dyn Fn(Uuid, i64) -> bool),
+    ) {
+        for at in 0.. {
+            let node = base.join(at.to_string());
+            let run = Uuid::new_v4();
+            let owner = |claim_generation| {
+                Owner::new(run, Some(run), unix_now() + 3600)
+                    .unwrap()
+                    .with_claim_generation(claim_generation)
+            };
+            let root = prepare_run_temp(&node, &owner(1)).unwrap().root;
+            let checks = Cell::new(0);
+            std::thread::scope(|scope| {
+                let waiting = Cell::new(None);
+                sweep(&node, &|r, claim_generation| {
+                    if checks.replace(checks.get() + 1) == at {
+                        let held = File::open(&root).is_ok_and(|dir| {
+                            matches!(dir.try_lock(), Err(TryLockError::WouldBlock))
+                        });
+                        let (recorded, wait) = mpsc::channel();
+                        let (node, next) = (node.clone(), owner(2));
+                        let start = scope.spawn(move || {
+                            prepare_run_temp_with_hook(&node, &next, |_| {
+                                recorded.send(()).unwrap();
+                                Ok(())
+                            })
+                            .unwrap();
+                        });
+                        wait.recv().unwrap();
+                        // While the sweep holds the folder, the run can only finish after it.
+                        if held {
+                            waiting.set(Some(start));
+                        } else {
+                            start.join().unwrap();
+                        }
+                    }
+                    r == run && claim_generation == 2
+                });
+                if let Some(start) = waiting.take() {
+                    start.join().unwrap();
+                }
+            });
+            if checks.get() <= at {
+                assert!(at > 0, "the sweep never asked whether the run is live");
+                return;
+            }
+            assert!(
+                root.join(OWNER_FILE).is_file() && root.join(TEMP_SUBDIR).is_dir(),
+                "the sweep removed a live run's dir at check {at}"
+            );
+            let kept = Ledger::in_folder(&node).read_all().unwrap();
+            assert_eq!(kept.len(), 1, "check {at}: {kept:?}");
+            assert_eq!(kept[0].owner.claim_generation, 2);
+        }
+    }
+
+    #[test]
+    fn a_write_the_disk_refuses_leaves_the_ledger_as_it_was() {
+        const FOLDER: &str = "LINA_TEST_FULL_LEDGER";
+        let Some(folder) = env::var_os(FOLDER) else {
+            // The file size limit stands in for a full disk. It holds for a whole process, so a child takes it.
+            let folder = env::temp_dir().join(format!("lina-owner-full-{}", Uuid::new_v4()));
+            let child = Command::new("/bin/sh")
+                .args(["-c", r#"trap "" XFSZ; ulimit -f 8; exec "$0" "$@""#])
+                .arg(env::current_exe().unwrap())
+                .args(["--exact", "--nocapture"])
+                .arg("owner::tests::a_write_the_disk_refuses_leaves_the_ledger_as_it_was")
+                .env(FOLDER, &folder)
+                .output()
+                .unwrap();
+            let _ = fs::remove_dir_all(&folder);
+            assert!(
+                child.status.success(),
+                "{}",
+                String::from_utf8_lossy(&child.stdout)
+            );
+            return;
+        };
+        let ledger = Ledger::in_folder(Path::new(&folder));
+        let owner = test_owner();
+        let mut recorded = 0;
+        while ledger.record(ObjectKind::Volume, "scratch", &owner).is_ok() {
+            recorded += 1;
+        }
+        assert!(recorded > 0);
+        let before = ledger.read_all().expect("ledger after a refused append");
+        assert_eq!(before.len(), recorded);
+        let grow = |entry: &mut LedgerEntry| {
+            entry.cleanup_error = Some("no space left on device".repeat(4));
+            true
+        };
+        ledger.mutate_entries(grow).unwrap_err();
+        let after = ledger.read_all().expect("ledger after a refused rewrite");
+        assert_eq!(after, before);
     }
 
     fn strs(items: &[&str]) -> Vec<String> {

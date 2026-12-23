@@ -1180,7 +1180,10 @@ where
         let key = (run, claim_gen);
         let id = dir.to_string_lossy().into_owned();
         touched_ids.insert((run, claim_gen, ObjectKind::TempDir, id.clone()));
-        outcomes.entry(key).or_default();
+        // A folder known only by its name has no expiry, and no generation to report on unless it is removed.
+        if expires != 0 {
+            outcomes.entry(key).or_default();
+        }
         let safe_dir = match crate::owner::owned_run_temp_dir(node_folder, &dir) {
             Ok(Some(safe)) => safe,
             Ok(None) => {
@@ -1194,7 +1197,7 @@ where
             }
         };
         // Ask the ledger now, not when the sweep began: a run may have created this folder since.
-        match ledger.has_live_temp_dir(&safe_dir, |owner| {
+        let _lock = match ledger.lock_dead_temp_dir(&safe_dir, |owner| {
             !should_reclaim_assignment(
                 owner.run,
                 owner.claim_generation,
@@ -1203,8 +1206,8 @@ where
                 now,
             )
         }) {
-            Ok(false) => {}
-            Ok(true) => {
+            Ok(Some(lock)) => lock,
+            Ok(None) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 continue;
             }
@@ -1217,7 +1220,7 @@ where
                 report.errors.push(msg);
                 continue;
             }
-        }
+        };
         if let Ok(disk_owner) = RunTemp::read_owner(&safe_dir)
             && !should_reclaim_assignment(
                 disk_owner.run,
@@ -2841,6 +2844,11 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
             run_dir.exists(),
             "active gen1 temp dir must survive before owner.json is written"
         );
+        assert!(
+            report.reports.is_empty(),
+            "nothing of the live run was reclaimed: {:?}",
+            report.reports
+        );
         assert_eq!(ledger.read_all().unwrap().len(), 1);
 
         ledger
@@ -2909,5 +2917,27 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
         let kept = ledger.read_all().unwrap();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].owner.run, run);
+    }
+
+    #[test]
+    fn sweep_once_keeps_a_run_dir_reassigned_at_any_point() {
+        let temp = TestDir::new("mac_sweep_reassigned");
+        let homes = temp.path().join("homes");
+        fs::create_dir_all(&homes).unwrap();
+        let helper = fake_mac_helper(
+            temp.path(),
+            &temp.path().join("state"),
+            &temp.path().join("helper.log"),
+        );
+        let config = MacAccountConfig {
+            helper: Some(helper),
+            home_root: Some(homes),
+        };
+        crate::owner::tests::reassign_at_every_check(temp.path(), |node, is_active| {
+            let active = |run, claim_generation| is_active(run, claim_generation);
+            let report =
+                sweep_once_with_assignments(node, &config, &active, &|_| false, unix_now());
+            assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        });
     }
 }
