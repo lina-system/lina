@@ -262,6 +262,25 @@ impl EvidenceItem {
         quoted::external(&self.kind, &self.grade)
     }
 
+    fn line_id(&self) -> Option<i64> {
+        self.reference.strip_prefix("line:")?.parse().ok()
+    }
+
+    /// Whether two contested lines are sides of one disagreement: either names the other, or both are about the same
+    /// subject of the same page and day.
+    fn disputes(&self, other: &Self) -> bool {
+        let contested = |item: &Self| item.state.as_deref() == Some("contested");
+        contested(self)
+            && contested(other)
+            && ((self.contested_with.is_some() && self.contested_with == other.line_id())
+                || (other.contested_with.is_some() && other.contested_with == self.line_id())
+                || (self.page.is_some()
+                    && self.subject_key.is_some()
+                    && self.page == other.page
+                    && self.subject_key == other.subject_key
+                    && self.date == other.date))
+    }
+
     fn origin_label(&self, visible_lines: &HashSet<i64>) -> String {
         if let Some(origin) = &self.origin {
             return origin.clone();
@@ -910,30 +929,8 @@ fn build_response(snap: &Snapshot, parsed: ModelAnswer, missing_vector: Option<&
     }
     // Expand every cited contested line to its full readable component (forward, reverse, and same-date subject_key).
     while let Some(idx) = stack.pop() {
-        let item = &snap.items[idx];
-        if item.state.as_deref() != Some("contested") {
-            continue;
-        }
-        let line_id = item
-            .reference
-            .strip_prefix("line:")
-            .and_then(|s| s.parse::<i64>().ok());
         for (other_idx, other) in snap.items.iter().enumerate() {
-            if other.state.as_deref() != Some("contested") || seen_refs.contains(&other.reference) {
-                continue;
-            }
-            let other_id = other
-                .reference
-                .strip_prefix("line:")
-                .and_then(|s| s.parse::<i64>().ok());
-            let linked = (item.contested_with.is_some() && item.contested_with == other_id)
-                || (other.contested_with.is_some() && other.contested_with == line_id)
-                || (item.page.is_some()
-                    && item.subject_key.is_some()
-                    && item.page == other.page
-                    && item.subject_key == other.subject_key
-                    && item.date == other.date);
-            if linked && seen_refs.insert(other.reference.clone()) {
+            if snap.items[idx].disputes(other) && seen_refs.insert(other.reference.clone()) {
                 kept_indices.push(other_idx);
                 stack.push(other_idx);
             }
@@ -979,8 +976,28 @@ fn noted(unknown: Option<String>, note: &str) -> Option<String> {
     })
 }
 
-/// Builds the result within `RESPONSE_MAX_BYTES`: quoted excerpts give way first, then citations past half the
-/// limit, the answer and `unknown`.
+/// Drops the last citation, and with a contested line every other side of its disagreement.
+fn drop_last_citation(cited: &mut Vec<&EvidenceItem>, citations: &mut Vec<Value>) {
+    let Some(last) = cited.len().checked_sub(1) else {
+        return;
+    };
+    let mut gone = BTreeSet::from([last]);
+    let mut stack = vec![last];
+    while let Some(idx) = stack.pop() {
+        for (other_idx, other) in cited.iter().enumerate() {
+            if cited[idx].disputes(other) && gone.insert(other_idx) {
+                stack.push(other_idx);
+            }
+        }
+    }
+    for &idx in gone.iter().rev() {
+        cited.remove(idx);
+        citations.remove(idx);
+    }
+}
+
+/// Builds the result within `RESPONSE_MAX_BYTES`: quoted excerpts give way first, then the passages and after them the
+/// citations past half the limit, the answer and `unknown`. A contested line is never cited without its other side.
 ///
 /// `evidence` names every row the answer was built from, cited or not, and is never cut: forgetting finds this copy
 /// of the answer in a conversation only by the references in it (`talk.forget_quoted_results`), while
@@ -1042,13 +1059,24 @@ fn fit_response(
             out = build(&citations, &answer, &unknown, &external);
         }
     }
-    if too_long(&out) && json!(citations).to_string().len() > RESPONSE_MAX_BYTES / 2 {
-        while json!(citations).to_string().len() > RESPONSE_MAX_BYTES / 2 {
-            citations.pop();
+    let too_many =
+        |citations: &[Value]| json!(citations).to_string().len() > RESPONSE_MAX_BYTES / 2;
+    if too_long(&out) && too_many(&citations) {
+        for idx in (0..citations.len()).rev() {
+            if !too_many(&citations) {
+                break;
+            }
+            if let Some(citation) = citations[idx].as_object_mut() {
+                citation.remove("spans");
+            }
+        }
+        let mut kept = cited.to_vec();
+        while too_many(&citations) {
+            drop_last_citation(&mut kept, &mut citations);
         }
         unknown = noted(
             unknown,
-            "Some citations exceeded the tool output limit; evidence lists every ref.",
+            "Some citations or their passages exceeded the tool output limit; evidence lists every ref.",
         );
         out = build(&citations, &answer, &unknown, &external);
     }
@@ -1923,6 +1951,44 @@ mod tests {
             if matches!(what, "excerpts" | "citations") {
                 assert_eq!(out["answer"], "Short.", "{what}");
             }
+        }
+    }
+
+    #[test]
+    fn a_result_shortened_to_fit_never_cites_one_side_of_a_contested_pair() {
+        // Lines 1 and 2 contest each other, as do 3 and 4 and so on. The model cites one side of each cited pair.
+        for (what, spans, page, pairs, all_stay) in [
+            ("passages", 800, "page".to_owned(), 1, true),
+            ("citations", 0, "p".repeat(1_000), MAX_EVIDENCE / 2, false),
+        ] {
+            let mut snap = snapshot("agent", spans);
+            for (id, item) in (1_i64..).zip(&mut snap.items) {
+                item.state = Some("contested".to_owned());
+                item.contested_with = Some(if id % 2 == 1 { id + 1 } else { id - 1 });
+                item.page = Some(page.clone());
+                snap.visible_lines.insert(id);
+            }
+            let answer = "a".repeat(8_000);
+            let parsed = ModelAnswer {
+                answer: answer.clone(),
+                citations: (0..pairs).map(|p| format!("line:{}", 2 * p + 1)).collect(),
+                unknown: None,
+            };
+            let out = build_response(&snap, parsed, None);
+            let bytes = out.to_string().len();
+            assert!(bytes <= RESPONSE_MAX_BYTES, "{what}: {bytes}");
+            assert_eq!(out["answer"], json!(answer), "{what}");
+            let cited: BTreeSet<i64> = line_ids_from_citations(&out["citations"])
+                .into_iter()
+                .collect();
+            let one_sided: Vec<i64> = cited
+                .iter()
+                .copied()
+                .filter(|id| !cited.contains(&if id % 2 == 1 { id + 1 } else { id - 1 }))
+                .collect();
+            assert_eq!(one_sided, Vec::<i64>::new(), "{what}: one side only");
+            assert!(!cited.is_empty(), "{what}");
+            assert_eq!(cited.len() == 2 * pairs, all_stay, "{what}: {cited:?}");
         }
     }
 }
