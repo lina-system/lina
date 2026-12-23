@@ -59,11 +59,10 @@
 .stack:has(> .app-sidebar[data-mode=bar]) .phone-page > :is(.phone-page-body, .side-body) { padding-bottom: var(--scroll-end); scroll-padding-bottom: var(--scroll-end); }
 .stack > .app-sidebar[data-mode=bar] { --bar-icon: 20px; flex-direction: row; position: absolute; z-index: 4; left: calc(var(--inset) + var(--safe-left)); right: calc(var(--inset) + var(--safe-right)); bottom: var(--bar-bottom); gap: 10px; }
 .stack > .app-sidebar[data-mode=bar][data-shrunk] { --bar-height: 54px; --bar-icon: 18px; }
-.app-sidebar[data-mode=bar][data-shrunk] .destinations button { gap: 2px; }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { position: relative; height: var(--bar-height); border-radius: var(--r-pill); background: var(--glass-shine), color-mix(in srgb, var(--bg) 82%, transparent); -webkit-backdrop-filter: saturate(165%) blur(22px); backdrop-filter: saturate(165%) blur(22px); box-shadow: 0 0 0 var(--line) var(--edge), var(--shadow-float); transition: height var(--motion), width var(--motion); }
 .app-sidebar[data-mode=bar] :is(.destinations, .open-search)::before { content: ""; position: absolute; inset: 0; padding: 1px; border-radius: var(--r-pill); pointer-events: none; background: var(--glass-rim); mask: linear-gradient(var(--bg) 0 0) content-box, linear-gradient(var(--bg) 0 0); mask-composite: exclude; }
 .app-sidebar[data-mode=bar] .destinations { flex: 1; padding: 4px; align-items: stretch; }
-.app-sidebar[data-mode=bar] .destinations button { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: var(--compact-gap); color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: var(--lh-meta); font-weight: var(--w-regular); }
+.app-sidebar[data-mode=bar] .destinations button { position: relative; flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; color: var(--label); border-radius: var(--r-pill); font-size: var(--t-meta); line-height: 1.1; font-weight: var(--w-regular); }
 .app-sidebar[data-mode=bar] .destinations button[aria-current] { color: var(--flat-ink); background: var(--flat-select); font-weight: var(--w-strong); }
 .app-sidebar[data-mode=bar] :is(button > .icon, .tab-face .mark) { width: var(--bar-icon); height: var(--bar-icon); transition: width var(--motion), height var(--motion); }
 .app-sidebar[data-mode=bar] .open-search { width: var(--bar-height); color: var(--label); }
@@ -227,7 +226,7 @@
 
 
 /* To-dos wait: a dot at the icon's top corner, drawn as a border so forced colours keep it. The number is in the button's name. */
-.tab-dot { position: absolute; top: calc(50% - var(--bar-icon) / 2 - 10px); left: calc(50% + var(--bar-icon) / 2 + 2px); border: 3px solid var(--accent); border-radius: var(--r-round); }
+.tab-dot { position: absolute; top: calc(50% - var(--bar-icon) / 2 - 8px); left: calc(50% + var(--bar-icon) / 2 + 2px); border: 3px solid var(--accent); border-radius: var(--r-round); }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   .app-sidebar[data-mode=bar] :is(.destinations, .open-search) { background: var(--bg); }
 }
