@@ -111,17 +111,32 @@ function errorCode(error: unknown): string | number | undefined {
 	return error.cause === undefined ? undefined : errorCode(error.cause);
 }
 
+// A quoted name and its value, as in a JSON body quoted by an error, also when
+// that JSON is itself inside a JSON text (`\"token\":\"…\"`). A value without a
+// clear end, such as a list, an object or a cut text, is masked to the end.
+// The OAuth names that sign-in reads from this text (`extractOAuthEndpoints`)
+// hold addresses and options, not secrets.
+const OAUTH_METADATA = String.raw`(?:authorization|token|bearer)[\w-]*(?:url|uri|endpoint|type|servers|supported)\\{0,8}["']|authorization\\{0,8}["']\s*:\s*\{`;
+const QUOTED_SECRET = new RegExp(
+	String.raw`((\\{0,8}["'])(?!${OAUTH_METADATA})[^"'\\]{0,64}${SECRET_KEY.source}[^"'\\]{0,64}\2\s*:\s*)(?:(\\{0,8}["'])[\s\S]*?(?:(?<!\\)\3|$)|[[{][\s\S]*|[^\s,}\]]+)`,
+	"gi",
+);
+
 function sanitizeDiagnosticText(value: string, maxChars: number): string {
 	return (
 		value
+			// A server chooses this text and its length, and the patterns below are not linear.
+			// Cutting first is safe: a secret follows its name, so a cut one is still masked.
+			.slice(0, maxChars * 4)
 			.replace(FETCH_VERBOSE_ADVICE, "")
+			.replace(QUOTED_SECRET, "$1$2[redacted]$2")
 			// A credential is token68 and never contains `"`; `Bearer name="…"` is a
 			// WWW-Authenticate challenge whose params (resource_metadata, scope, error)
 			// drive OAuth discovery, so leave it intact.
 			.replace(/\b(Bearer|Basic)\s+(?![\w.~+/-]+\s*=\s*")[^\s,;]+/gi, "$1 [redacted]")
 			.replace(/([?&](?:access[-_]?token|api[-_]?key|key|token|secret|password)=)[^&#\s]+/gi, "$1[redacted]")
 			.replace(
-				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)[^\s,;}]+/gi,
+				/((?:authorization|api[-_]?key|private[-_]?key|access[-_]?key|token|secret|passw(?:or)?d|pwd|credential)\s*[:=]\s*)(?:"[^"]*"?|'[^']*'?|[^\s,;}]+)/gi,
 				"$1[redacted]",
 			)
 			.slice(0, maxChars)

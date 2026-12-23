@@ -11,7 +11,7 @@ import type { McpPeer } from "@lina-agent-runtime/coding-agent/mcp/host/peer";
 import { mcpUpstreams } from "@lina-agent-runtime/coding-agent/mcp/host/peers";
 import { McpStore } from "@lina-agent-runtime/coding-agent/mcp/host/store";
 import { HostLink } from "@lina-agent-runtime/coding-agent/mcp/link";
-import { analyzeAuthError } from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
+import { analyzeAuthError, extractOAuthEndpoints } from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import {
 	MCP_LEGACY_PROTOCOL_VERSION,
 	MCP_PROTOCOL_VERSION,
@@ -999,6 +999,57 @@ describe("handshake-era Streamable HTTP failures", () => {
 		expect(error).toMatchObject({ transport: "http", ...expected });
 		// Without the runtime's fetch advice.
 		expect((error as Error).message).not.toContain("verbose");
+	});
+
+	it.each([
+		["a JSON body", `{"access_token":"s3cret-value","hint":"retry later"}`],
+		["spaces in the value", `{"client_secret": "s3cret-value and s3cret-more", "hint":"retry later"}`],
+		["an escaped quote in the value", String.raw`{"password":"a\"s3cret-value","hint":"retry later"}`],
+		["JSON inside a JSON text", String.raw`{"body":"{\"token\":\"s3cret-value\"}","hint":"retry later"}`],
+		["single quotes", `{'api_key': 's3cret-value', 'hint': 'retry later'}`],
+		["an authorization header", `{"authorization":"Bearer s3cret-value","hint":"retry later"}`],
+		["a session cookie", `{"set-cookie":"sid=s3cret-value; Path=/","hint":"retry later"}`],
+		["a bare value", `{"token": s3cret-value, "hint":"retry later"}`],
+		["a quoted value after a plain name", `password="my s3cret-value" hint: retry later`],
+	])("masks a secret in an error answer: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("[redacted]");
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["a list", `{"hint":"retry later","tokens":["s3cret-a","s3cret-b"]}`],
+		["an object", `{"hint":"retry later","credentials":{"user":{"id":1},"pin":"s3cret-a"}}`],
+		["a value that was cut off", `{"hint":"retry later","access_token":"s3cret-a`],
+	])("masks everything after a secret that has no clear end: %s", async (_label, body) => {
+		const { url } = serve(() => new Response(body, { status: 500 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).toContain("retry later");
+		expect(error.message).not.toContain("s3cret");
+	});
+
+	it.each([
+		["at the top level", (oauth: object) => ({ client_secret: "s3cret-value", token: null, ...oauth })],
+		["under authorization", (oauth: object) => ({ access_token: "s3cret-value", authorization: oauth })],
+	])("keeps the sign-in addresses of an error answer readable: %s", async (_label, bodyWith) => {
+		const body = bodyWith({
+			bearer_methods_supported: ["header"],
+			token_type: "bearer",
+			authorization_url: "https://auth.example.com/authorize",
+			token_endpoint: "https://auth.example.com/token",
+		});
+		const { url } = serve(() => Response.json(body, { status: 401 }));
+		const error = (await rejectionOf((await legacyUpstream(url)).request("tools/list"))) as Error;
+
+		expect(error.message).not.toContain("s3cret");
+		expect(extractOAuthEndpoints(error)).toMatchObject({
+			authorizationUrl: "https://auth.example.com/authorize",
+			tokenUrl: "https://auth.example.com/token",
+		});
 	});
 
 	it("keeps a server error's data bounded and redacted, and the trace id of its response", async () => {
