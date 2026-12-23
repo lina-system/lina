@@ -399,7 +399,9 @@ const TASK_HELD: &str = "SELECT h.state, h.ended_by, h.answer_source, h.state_at
     FROM goals.tasks t JOIN goals.todos h ON h.todo_id = ANY(t.held_by)
     WHERE t.task_id = $1";
 const RUNS: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id) WHERE g.goal_id = $1 AND r.state_at >= g.state_at";
-const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1 AND r.state IN ('queued', 'running')";
+/// A queued run the plan holds back takes no place, or three of them would keep the goal's independent steps from starting.
+const LIVE: &str = "SELECT count(*) FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = $1
+    AND (r.state = 'running' OR r.state = 'queued' AND NOT EXISTS (SELECT FROM goals.run_blocks(t.task_id)))";
 
 /// Planned tasks whose last run was core-rejected (non-`lost`) within follow-up/attempt caps and with no open to-do.
 pub(crate) const FOLLOW_UPS: &str = "SELECT t.task_id, t.brief, t.tool, r.cause, r.result, r.brief, r.run_id, r.state_at,

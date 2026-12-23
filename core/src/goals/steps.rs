@@ -35,11 +35,10 @@ const KEEP_INPUTS: &str =
     SELECT r.run_id, i.after_n, i.source_task, i.source_run, a.name, a.sha256
     FROM goals.runs r JOIN goals.step_inputs i ON i.task_id = r.task_id
     JOIN goals.artifacts a ON a.run_id = i.source_run WHERE r.run_id = $1";
-const BLOCKED: &str =
-    "SELECT string_agg(why, '; ' ORDER BY after_n NULLS FIRST) FROM goals.step_blocks($1, $2)";
-const UNCONFIRMED: &str = "SELECT 1 FROM goals.step_blocks($1) WHERE kind = 'act_unknown' LIMIT 1";
+const BLOCKED: &str = "SELECT string_agg(why, '; ' ORDER BY after_n NULLS FIRST, kind DESC) FROM goals.step_blocks($1, $2)";
+const RUN_HELD: &str = "SELECT 1 FROM goals.run_blocks($1) LIMIT 1";
 const CURRENT: &str = "SELECT c.task_id, c.n, c.title,
-        (SELECT string_agg(b.why, '; ') FROM goals.step_blocks(c.task_id, true) b WHERE b.after_n IS NULL)
+        (SELECT string_agg(b.why, '; ' ORDER BY b.kind DESC) FROM goals.step_blocks(c.task_id, true) b WHERE b.after_n IS NULL)
     FROM goals.tasks t JOIN goals.tasks c ON c.task_id = goals.step_current(t.goal_id, t.n)
     WHERE t.task_id = $1";
 const PLANNED: &str =
@@ -287,9 +286,10 @@ pub(super) fn asked_for(started_by: StartedBy) -> bool {
     matches!(started_by, StartedBy::Agent | StartedBy::Person)
 }
 
-/// Whether nobody knows how an act of a step this one comes after ended.
-pub(super) async fn unconfirmed(tx: &Transaction<'_>, step: TaskId) -> Result<bool, StoreError> {
-    exists(tx, UNCONFIRMED, &[&step.0]).await
+/// Whether the plan holds back the step's queued run: a step it comes after was removed or changed kind, or nobody
+/// knows how an act of one ended.
+pub(super) async fn run_held(tx: &Transaction<'_>, step: TaskId) -> Result<bool, StoreError> {
+    exists(tx, RUN_HELD, &[&step.0]).await
 }
 
 /// The saved definition a retry of a step uses: the newest task of its replacement chain.

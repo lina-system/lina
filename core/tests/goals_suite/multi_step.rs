@@ -86,6 +86,41 @@ impl Steps {
         } };
     }
 
+    /// Ends a claimed run, which the goal's agent then rejects.
+    async fn reject(&self, run: &Claimed) {
+        let end = End {
+            cause: "exit",
+            exit_code: Some(0),
+            result: Some("done"),
+            head: None,
+        };
+        sh! { &self.s, |tx| {
+            goals::run_end(tx, run.run, run.claim, end).await?;
+            goals::run_check(tx, run.run, Check::Unverified("look")).await?;
+            goals::run_verdict(tx, run.run, &AgentId::new("alpha"), Verdict::Rejected, "wrong list").await
+        } };
+    }
+
+    /// Declares the act of the claimed run and returns its key.
+    async fn begin(&self, run: &Claimed) -> String {
+        let content = json!({"to": "vendors@example.com"});
+        let act = NewAct {
+            kind: "mail",
+            summary: "Mail the vendors",
+            content: &content,
+        };
+        let begun = sh! { &self.s, |tx| goals::act_begin(tx, run.run, run.claim, act, async |_, _| Ok(Standing::Go { floor: false })).await };
+        let (key, begun) = begun.expect("the claim holds");
+        eq! { begun, Begun::Go };
+        key
+    }
+
+    /// Whether the node is given nothing now.
+    async fn nothing_to_claim(&self) -> bool {
+        sh! { &self.s, |tx| goals::run_claim(tx, self.node, &["codex".into()], &[], LEASE).await }
+            .is_none()
+    }
+
     async fn finish(&self, task: TaskId, sha: u8, outputs: Option<Value>) -> RunId {
         let run = self
             .queue(task, StartedBy::Plan)
@@ -133,6 +168,16 @@ fn replacing(title: &str, n: i32, after: &[i32], kind: Option<PlannedKind>) -> N
     };
     NewTask {
         needs,
+        ..new_task(title, after)
+    }
+}
+
+fn kinded(title: &str, after: &[i32], kind: PlannedKind) -> NewTask {
+    NewTask {
+        needs: TaskNeeds {
+            planned_kind: Some(kind),
+            ..Default::default()
+        },
         ..new_task(title, after)
     }
 }
@@ -245,13 +290,6 @@ async fn a_step_whose_kind_changed_after_the_start_never_runs_and_independent_st
             start.push((from, to));
         }
     }
-    let kinded = |title: &str, kind| NewTask {
-        needs: TaskNeeds {
-            planned_kind: Some(kind),
-            ..Default::default()
-        },
-        ..new_task(title, &[])
-    };
     let titles: Vec<String> = start
         .iter()
         .map(|(from, to)| format!("{from:?} to {to:?}"))
@@ -259,7 +297,7 @@ async fn a_step_whose_kind_changed_after_the_start_never_runs_and_independent_st
     let mut tasks: Vec<NewTask> = start
         .iter()
         .zip(&titles)
-        .map(|((from, _), title)| kinded(title, *from))
+        .map(|((from, _), title)| kinded(title, &[], *from))
         .collect();
     tasks.push(new_task("Independent", &[]));
     let steps = plan(&g.s, g.goal, &tasks).await;
@@ -386,17 +424,7 @@ async fn a_waiting_step_keeps_its_recorded_input_and_a_retry_takes_the_newer_one
     let again = g.queue(steps[1], StartedBy::Rule).await.unwrap();
     eq! { g.inputs(again).await, [("notes.md".to_owned(), 1, first)], "the core's own attempt keeps the recorded input" };
     let claimed = g.claim(again).await;
-    let end = End {
-        cause: "exit",
-        exit_code: Some(0),
-        result: Some("done"),
-        head: None,
-    };
-    sh! { &g.s, |tx| {
-        goals::run_end(tx, again, claimed.claim, end).await?;
-        goals::run_check(tx, again, Check::Unverified("look")).await?;
-        goals::run_verdict(tx, again, &AgentId::new("alpha"), Verdict::Rejected, "wrong list").await
-    } };
+    g.reject(&claimed).await;
     eq! { g.queue(steps[1], StartedBy::Agent).await, None, "the current input says no" };
 
     // A third version says yes: the retry someone asks for takes it, and the earlier attempts keep their evidence.
@@ -444,15 +472,7 @@ async fn an_act_nobody_confirmed_holds_the_steps_after_it_at_the_queue_and_at_th
     .await;
     let run = g.queue(steps[0], StartedBy::Plan).await.unwrap();
     let claimed = g.claim(run).await;
-    let content = json!({"to": "vendors@example.com"});
-    let act = NewAct {
-        kind: "mail",
-        summary: "Mail the vendors",
-        content: &content,
-    };
-    let begun = sh! { &g.s, |tx| goals::act_begin(tx, run, claimed.claim, act, async |_, _| Ok(Standing::Go { floor: false })).await };
-    let (key, begun) = begun.expect("the claim holds");
-    eq! { begun, Begun::Go };
+    let key = g.begin(&claimed).await;
     let sent = sh! { &g.s, |tx| goals::act_end(tx, run, claimed.claim, &key, Outcome::Done, "sent").await };
     eq! { sent, Reported::Recorded };
     let set = async |state: &str| ex! { &g.s, "UPDATE goals.acts SET state = $2 WHERE task_id = $1", steps[0].0, state };
@@ -461,15 +481,16 @@ async fn an_act_nobody_confirmed_holds_the_steps_after_it_at_the_queue_and_at_th
         .queue(steps[1], StartedBy::Plan)
         .await
         .expect("no act stands against it");
+    let why =
+        "nobody has confirmed whether this step of \"Send mail\" took effect: Mail the vendors";
     for state in ["started", "outcome_unknown"] {
         set(state).await;
-        eq! { g.waits("held").await, [], "a queued run is a run" };
-        let none =
-            sh! { &g.s, |tx| goals::run_claim(tx, g.node, &["codex".into()], &[], LEASE).await };
-        ok! { none.is_none(), "{state}" };
+        eq! { g.waits("held").await, one("Report", why), "the card says why the queued run stays" };
+        eq! { g.waits("queued").await, [] };
+        ok! { g.nothing_to_claim().await, "{state}" };
     }
     ex! { &g.s, "UPDATE goals.runs SET state = 'cancelled' WHERE run_id = $1", queued.0 };
-    eq! { g.waits("held").await, one("Report", "nobody has confirmed whether this step of \"Send mail\" took effect: Mail the vendors") };
+    eq! { g.waits("held").await, one("Report", why) };
     for by in [
         StartedBy::Plan,
         StartedBy::Rule,
@@ -481,4 +502,135 @@ async fn an_act_nobody_confirmed_holds_the_steps_after_it_at_the_queue_and_at_th
     ok! { g.ready(steps[2]).await, "an independent step goes on" };
     set("done").await;
     ok! { g.queue(steps[1], StartedBy::Agent).await.is_some() };
+}
+
+#[tokio::test]
+async fn a_queued_run_waits_once_a_step_before_it_is_removed_or_changes_kind_and_independent_ones_go_on()
+ {
+    let g = Steps::new("steps_queued").await;
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[
+            kinded("Collect", &[], PlannedKind::Other),
+            kinded("Send", &[1], PlannedKind::Other),
+            kinded("Count", &[], PlannedKind::Other),
+            kinded("Print", &[], PlannedKind::Other),
+        ],
+    )
+    .await;
+    let source = g.finish(steps[0], 1, None).await;
+    let send = g.queue(steps[1], StartedBy::Plan).await.unwrap();
+    let count = g.queue(steps[2], StartedBy::Plan).await.unwrap();
+
+    let changed = g
+        .add(replacing(
+            "Collect again",
+            1,
+            &[],
+            Some(PlannedKind::Research),
+        ))
+        .await;
+    let kind = "kind changed from other to research after the work had started";
+    let held = [
+        one(
+            "Send",
+            &format!("it comes after \"Collect again\", whose {kind}"),
+        ),
+        one("Collect again", &format!("its {kind}")),
+    ]
+    .concat();
+    eq! { g.waits("held").await, held };
+    eq! { g.waits("queued").await, one("Count", "") };
+    g.claim(count).await;
+    ok! { g.nothing_to_claim().await, "a step before it changed kind" };
+
+    g.drop(changed, "not needed").await;
+    let removed = "it comes after \"Collect again\", which was removed from the plan: not needed";
+    eq! { g.waits("held").await, one("Send", removed) };
+    let print = g.queue(steps[3], StartedBy::Plan).await.unwrap();
+    g.claim(print).await;
+    ok! { g.nothing_to_claim().await, "a step before it was removed" };
+
+    // A replacement of the first kind stands in for it, and the run goes on with the file it was queued with.
+    g.add(replacing(
+        "Collect once more",
+        5,
+        &[],
+        Some(PlannedKind::Other),
+    ))
+    .await;
+    eq! { g.waits("held").await, [] };
+    g.claim(send).await;
+    eq! { g.inputs(send).await, [("notes.md".to_owned(), 1, source)] };
+}
+
+#[tokio::test]
+async fn a_retry_someone_asked_for_is_given_out_whatever_its_inputs_become_while_it_is_queued() {
+    let g = Steps::new("steps_retry_queued").await;
+    let yes = || Some(json!({"approved": true}));
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[approval("Collect"), when_approved("Send", 1)],
+    )
+    .await;
+    g.finish(steps[0], 1, yes()).await;
+    let first = g.queue(steps[1], StartedBy::Plan).await.unwrap();
+    let recheck = async |task: TaskId| ex! { &g.s, "UPDATE goals.tasks SET recheck = true WHERE task_id = $1", task.0 };
+    g.reject(&g.claim(first).await).await;
+    recheck(steps[0]).await;
+    let newer = g.add(replacing("Collect again", 1, &[], None)).await;
+    let second = g.finish(newer, 2, yes()).await;
+    let retried = g.queue(steps[1], StartedBy::Agent).await.unwrap();
+
+    // While it waits out a limit its input is corrected once more and now says no: either would keep a new attempt
+    // from being queued.
+    ex! { &g.s, "UPDATE goals.runs SET not_before = now() + interval '1 hour' WHERE run_id = $1", retried.0 };
+    recheck(newer).await;
+    let latest = g.add(replacing("Collect once more", 3, &[], None)).await;
+    g.finish(latest, 3, Some(json!({"approved": false}))).await;
+    ex! { &g.s, "UPDATE goals.runs SET not_before = now() WHERE run_id = $1", retried.0 };
+    let against = async |retry: bool| -> Vec<String> {
+        q1! { &g.s, "SELECT array_agg(kind) FROM goals.step_blocks($1, $2)", steps[1].0, retry }
+    };
+    eq! { against(false).await, ["input_outdated"] };
+    eq! { against(true).await, ["skipped"] };
+    eq! { g.waits("held").await, [] };
+    g.claim(retried).await;
+    eq! { g.inputs(retried).await, [("notes.md".to_owned(), 2, second)] };
+}
+
+#[tokio::test]
+async fn a_removed_step_still_names_the_act_nobody_confirmed_and_the_steps_after_it_wait_for_the_answer()
+ {
+    let g = Steps::new("steps_removed_unknown").await;
+    let steps = plan(
+        &g.s,
+        g.goal,
+        &[new_task("Send mail", &[]), new_task("Report", &[1])],
+    )
+    .await;
+    let run = g.queue(steps[0], StartedBy::Plan).await.unwrap();
+    g.begin(&g.claim(run).await).await;
+    g.drop(steps[0], "wrong list").await;
+
+    let removed = "it was removed from the plan: wrong list";
+    let after = "it comes after \"Send mail\", which was removed from the plan: wrong list";
+    let held = [
+        one("Send mail", &format!("{removed}; nobody has confirmed whether this took effect: Mail the vendors")),
+        one("Report", &format!("{after}; nobody has confirmed whether this step of \"Send mail\" took effect: Mail the vendors")),
+    ]
+    .concat();
+    eq! { g.waits("held").await, held };
+    let reading = async || {
+        sh! { &g.s, |tx| goals::stand(tx, g.goal).await }
+            .unwrap()
+            .reading
+    };
+    eq! { reading().await, Reading::Waiting, "only the person or a receipt can tell" };
+
+    ex! { &g.s, "UPDATE goals.acts SET state = 'done' WHERE task_id = $1", steps[0].0 };
+    eq! { g.waits("held").await, [one("Send mail", removed), one("Report", after)].concat() };
+    eq! { reading().await, Reading::Running, "the session plans what comes instead" };
 }

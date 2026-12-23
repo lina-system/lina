@@ -2276,6 +2276,15 @@ async fn the_multi_step_migration_keeps_the_files_of_a_queued_run_and_names_only
     };
     let step = |n, title: &str, kind: &str| (n, title.to_owned(), kind.to_owned());
     eq! { plan, [step(1, "Collect", "research"), step(2, "Send", "other"), step(3, "Collect again", "other")] };
+    // Step 3 has another kind than the step the work started from, so the run is not given out and the card says so.
+    let waits: Value = q1! { c, "SELECT waits FROM goals.goal_stand WHERE goal_id = $1", goal };
+    let waits: Vec<_> = waits
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| (w["task"].as_str().unwrap(), w["kind"].as_str().unwrap()))
+        .collect();
+    eq! { waits, [("Send", "held"), ("Collect again", "held")] };
 }
 
 #[tokio::test]

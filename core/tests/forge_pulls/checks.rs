@@ -198,6 +198,46 @@ async fn queued_agent_reclaims_the_check_even_when_no_memory_is_free() {
     );
     names(serde_json::json!([])).await;
     assert_eq!(poll().await["reclaim_check"], true);
+    // Nor does a run after a step whose act nobody has confirmed.
+    c.shared(async |tx| {
+        let mailed: Uuid = tx
+            .query_one(
+                "INSERT INTO goals.tasks(task_id,goal_id,n,title,done_when,kind,brief,state)
+                SELECT gen_random_uuid(),goal_id,90,'Send mail','sent','other','send','done'
+                FROM goals.tasks WHERE task_id=$1 RETURNING task_id",
+                &[&task.0],
+            )
+            .await?
+            .get(0);
+        tx.execute(
+            "INSERT INTO goals.acts(act_id,task_id,run_id,key,kind,summary,floor,state)
+            VALUES(gen_random_uuid(),$1,$2,repeat('a',64),'mail','Mail the vendors',false,'outcome_unknown')",
+            &[&mailed, &run.0],
+        )
+        .await?;
+        tx.execute(
+            "UPDATE goals.tasks SET after='{90}' WHERE task_id=$1",
+            &[&task.0],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    let held = poll().await;
+    assert!(
+        held["prepare"].is_null() && held["reclaim_check"].is_null(),
+        "{held}"
+    );
+    c.shared(async |tx| {
+        tx.execute(
+            "UPDATE goals.acts SET state='done' WHERE summary='Mail the vendors'",
+            &[],
+        )
+        .await?;
+        Ok(())
+    })
+    .await;
+    assert_eq!(poll().await["reclaim_check"], true);
     c.shared(async |tx| {
         use lina_core::permissions::write_grant::{self, Write};
         let owner = AgentId::new("alpha");

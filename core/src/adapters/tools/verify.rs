@@ -7,7 +7,7 @@ use crate::events;
 use crate::goals::drive::{self, LIMITS, Rejected};
 use crate::goals::session::Goal;
 use crate::goals::{self, NewRun, RunId, StartedBy, TaskId, steps};
-use crate::store::Transaction;
+use crate::store::{StoreError, Transaction};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -66,10 +66,7 @@ async fn verify(
     let n = args.task;
     let goal = conv_goal(tx, ctx.conv).await?;
     let task = goal_task(tx, goal.id, n).await?;
-    let unverified = tx
-        .query_opt(UNVERIFIED, &[&task.0])
-        .await?
-        .map(|r| RunId(r.get(0)));
+    let unverified = unverified_run(tx, task).await?;
     let verdict = match args.verdict {
         Verdict::Accept => {
             ensure!(
@@ -115,7 +112,7 @@ async fn verify(
             goals::Verdict::Accepted
         }
         Verdict::Reject => goals::Verdict::Rejected,
-        Verdict::Retry => return retry(tx, ctx, &goal, task, unverified, args, home).await,
+        Verdict::Retry => return retry(tx, ctx, &goal, task, args, home).await,
     };
     let verified = match unverified {
         Some(run) => goals::run_verdict(tx, run, &ctx.agent, verdict, &args.note).await?,
@@ -131,12 +128,16 @@ async fn verify(
     Ok(json!({"verified": n}))
 }
 
+async fn unverified_run(tx: &Transaction<'_>, task: TaskId) -> Result<Option<RunId>, StoreError> {
+    let row = tx.query_opt(UNVERIFIED, &[&task.0]).await?;
+    Ok(row.map(|r| RunId(r.get(0))))
+}
+
 async fn retry(
     tx: &Transaction<'_>,
     ctx: &Ctx,
     goal: &Goal,
     task: TaskId,
-    unverified: Option<RunId>,
     args: &Arguments,
     home: &Path,
 ) -> Result<Value, ToolErr> {
@@ -164,7 +165,7 @@ async fn retry(
         "the goal has {live} runs on their way, the most at once: retry task {n} when one of them has ended; if its run waits for your verdict, reject it now"
     );
     ensure!(live < LIMITS.live, live_msg);
-    if let Some(run) = unverified {
+    if let Some(run) = unverified_run(tx, task).await? {
         goals::run_verdict(tx, run, &ctx.agent, goals::Verdict::Rejected, &args.note).await?;
     }
     let (row, last) = (

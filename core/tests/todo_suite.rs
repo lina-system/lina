@@ -3491,6 +3491,103 @@ async fn a_held_task_wakes_its_goal_once_while_the_others_run() {
     assert_eq!(state, "open");
 }
 
+/// lina#675: the step failed, its item was archived and it was removed. Neither its retry nor a step that replaces it
+/// runs or reads the vault.
+#[tokio::test]
+async fn a_removed_step_whose_item_was_archived_neither_runs_again_nor_reads_the_vault() {
+    let (db, s) = store("steps_revoked").await;
+    let token = box_machine(&s).await;
+    let sign_in = new_task("Sign in", None, vec![mail_pw()]);
+    let (goal, conv, tasks) =
+        open_goal(&s, "Order chairs", "do it", std::slice::from_ref(&sign_in)).await;
+    let words = person_said(&s, goal, "Sign in with the mail account.").await;
+    let v = vault(&[("mail", &[("password", MAIL_PW)])]).await;
+    let drop = json!({"drop": [{"task": 1, "why": "the shop closed"}]});
+    let retry = json!({"task": 1, "verdict": "retry", "note": "Try to sign in again."});
+    let mut replies = vec![
+        ("goal", next_call("plan", drop)),
+        ("goal", call("retry", "verify", retry)),
+    ];
+    // The end of this turn, and of each later one the open goal is woken for.
+    replies.extend((0..5).map(|_| ("goal", text("The person must name the account again."))));
+    let m = Magpie::keyed(session, replies);
+    let core = serve_core("steps_revoked", &db, &m, Some(v), true).await;
+    let mut given = Value::Null;
+    until("the step is not given out", async || {
+        given = poll(&core, &token).await;
+        !given.is_null()
+    })
+    .await;
+    archived_in_lina(&s, conv).await;
+    let vault_read = async || (count(&s, USED).await, read_at(&s).await);
+    let before = vault_read().await;
+    assert_eq!((before.0, before.1.is_some()), (1, true));
+
+    let run = given["run"].as_str().unwrap();
+    let blocked = "result: blocked\nstands: The shop refused the sign-in.\nnext: Try again.\n";
+    let end = json!({"claim": given["claim"], "cause": "exit", "exit_code": 0, "result": blocked, "head": null});
+    let ended = client()
+        .post(format!("{core}/api/lina/node/runs/{run}/end"))
+        .bearer_auth(&token)
+        .json(&end)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(ended.status(), StatusCode::NO_CONTENT);
+    wait_goal(&m, 3).await;
+    let removed = "it was removed from the plan: the shop closed";
+    let refused = result_text(&asked(&m, "goal")[2], "retry");
+    assert!(refused.contains(removed), "{refused}");
+    let waits: Value = one_id(
+        &s,
+        "SELECT waits FROM goals.goal_stand WHERE goal_id = $1",
+        goal.0,
+    )
+    .await;
+    let held = json!({"kind": "held", "task": "Sign in", "why": removed});
+    assert!(waits.as_array().unwrap().contains(&held), "{waits}");
+
+    let again = NewTask {
+        needs: TaskNeeds {
+            replaces: Some(1),
+            ..TaskNeeds::default()
+        },
+        ..sign_in
+    };
+    let again = shared(&s, async |tx| {
+        goals::plan_change(tx, goal, &[again], &[]).await
+    })
+    .await[0];
+    let held = verdict(2, "held", secrets::WITHDRAWN, Some(words));
+    until("the replacement is not held", async || {
+        grounds(&s, goal).await.last() == Some(&held)
+    })
+    .await;
+    assert_eq!(poll(&core, &token).await, Value::Null);
+    assert_eq!((runs(&s, tasks[0]).await, runs(&s, again).await), (1, 0));
+    assert_eq!(vault_read().await, before, "nothing more is read");
+}
+
+/// lina#675: access is asked again when a queued run would be given out, not only when it is queued.
+#[tokio::test]
+async fn a_queued_run_whose_item_is_archived_is_not_given_out_until_the_person_names_it_again() {
+    let fields: &[(&str, &str)] = &[("password", MAIL_PW)];
+    let env = ClaimEnv::start("grounds_queued", &[("mail", fields)]).await;
+    let s = &env.store;
+    let (goal, conv, sign_in, plain) = mail_and_plain(s, "Order chairs").await;
+    person_said(s, goal, "Sign in with the mail account.").await;
+    let run = queued_now(s, sign_in).await.unwrap();
+    archived_in_lina(s, conv).await;
+    let other = queued_now(s, plain).await.unwrap();
+
+    assert_eq!(env.poll().await["run"], json!(other.0));
+    assert_eq!(env.poll().await, Value::Null);
+    assert_eq!(env.run(run).await.0, "queued");
+    assert_eq!((count(s, USED).await, read_at(s).await), (0, None));
+    person_said(s, goal, "Use the mail account again.").await;
+    assert_eq!(env.poll().await["run"], json!(run.0));
+}
+
 #[tokio::test]
 async fn words_that_hold_the_item_only_inside_another_word_are_no_ground() {
     let fields: &[(&str, &str)] = &[("password", MAIL_PW)];

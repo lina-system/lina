@@ -1223,7 +1223,7 @@ async fn candidates(
 /// drained one. What it needs may be gone.
 pub(crate) async fn held_queued(tx: &Transaction<'_>, task: TaskId) -> Result<bool, StoreError> {
     Ok(super::drive::task_held(tx, task).await?
-        || super::steps::unconfirmed(tx, task).await?
+        || super::steps::run_held(tx, task).await?
         || !super::grounds::clear(tx, task, true).await?)
 }
 

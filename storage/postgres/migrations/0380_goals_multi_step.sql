@@ -3,12 +3,14 @@
 -- A goal is the multi-step run, a goals.tasks row is a step and a goals.runs row is one attempt at it. A saved step is
 -- never edited: a task whose needs name another in `replaces` stands for it, and the newest one of that chain is the
 -- step's current definition.
+-- The functions asked once for each step are PL/pgSQL: it keeps their plans for the session, while an SQL function is
+-- planned again at each call and, inlined in goals.goal_stand, makes that view compile for seconds.
 -- goals.goal_stand is rebuilt from 0368_goals_review_window.sql: its copy of the readiness rule gives way to
 -- goals.step_ready, and a held step is listed with its reason.
 -- Existing goals get version 1, the plan as it stands at this migration. A run whose step is still in that plan names
 -- it, since that step is unchanged since the run started; a run of a dropped step keeps NULL, its plan was not kept.
 -- Rollback: recreate goals.goal_stand as in 0368_goals_review_window.sql, then run
---   DROP FUNCTION goals.step_waited_for(uuid), goals.step_ready(uuid), goals.step_blocks(uuid, boolean),
+--   DROP FUNCTION goals.step_waited_for(uuid), goals.step_ready(uuid), goals.run_blocks(uuid), goals.step_blocks(uuid, boolean),
 --       goals.step_skipped(uuid, boolean), goals.step_unmet(uuid, boolean), goals.step_reads(uuid, integer, boolean),
 --       goals.bind_step_inputs(uuid, uuid), goals.step_first_kind(uuid), goals.step_started(uuid),
 --       goals.plan_graph(uuid), goals.step_current(uuid, int), goals.step_lineage(uuid);
@@ -80,16 +82,18 @@ LANGUAGE sql STABLE AS $$
 $$;
 
 -- The task that stands for step `step_n` of the goal now: the newest one in its replacement chain.
-CREATE FUNCTION goals.step_current(goal uuid, step_n integer) RETURNS uuid LANGUAGE sql STABLE AS $$
-    WITH RECURSIVE line AS (
-        SELECT t.task_id, t.n FROM goals.tasks t WHERE t.goal_id = goal AND t.n = step_n
-        UNION ALL
-        SELECT newer.task_id, newer.n FROM line CROSS JOIN LATERAL (
-            SELECT t.task_id, t.n FROM goals.tasks t
-            WHERE t.goal_id = goal AND t.n > line.n AND t.needs ->> 'replaces' = line.n::text
-            ORDER BY t.n DESC LIMIT 1) newer)
-    SELECT line.task_id FROM line ORDER BY line.n DESC LIMIT 1
-$$;
+CREATE FUNCTION goals.step_current(goal uuid, step_n integer) RETURNS uuid LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        WITH RECURSIVE line AS (
+            SELECT t.task_id, t.n FROM goals.tasks t WHERE t.goal_id = goal AND t.n = step_n
+            UNION ALL
+            SELECT newer.task_id, newer.n FROM line CROSS JOIN LATERAL (
+                SELECT t.task_id, t.n FROM goals.tasks t
+                WHERE t.goal_id = goal AND t.n > line.n AND t.needs ->> 'replaces' = line.n::text
+                ORDER BY t.n DESC LIMIT 1) newer)
+        SELECT line.task_id FROM line ORDER BY line.n DESC LIMIT 1);
+END $$;
 
 -- The steps of the goal's plan as they are saved. A vault item goes in by name alone, and a sign-in, a query or a
 -- fragment in a repository's address is left out.
@@ -109,20 +113,24 @@ CREATE FUNCTION goals.plan_graph(goal uuid) RETURNS jsonb LANGUAGE sql STABLE AS
 $$;
 
 -- Whether a run of the goal started from a plan that had this step.
-CREATE FUNCTION goals.step_started(step uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (
-        SELECT FROM goals.tasks t
-        JOIN goals.plan_versions v ON v.goal_id = t.goal_id AND v.graph @> jsonb_build_array(jsonb_build_object('n', t.n))
-        JOIN goals.tasks part ON part.goal_id = t.goal_id
-        JOIN goals.runs r ON r.task_id = part.task_id AND r.plan_version = v.version
-        WHERE t.task_id = step)
-$$;
+CREATE FUNCTION goals.step_started(step uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT EXISTS (
+            SELECT FROM goals.tasks t
+            JOIN goals.plan_versions v ON v.goal_id = t.goal_id AND v.graph @> jsonb_build_array(jsonb_build_object('n', t.n))
+            JOIN goals.tasks part ON part.goal_id = t.goal_id
+            JOIN goals.runs r ON r.task_id = part.task_id AND r.plan_version = v.version
+            WHERE t.task_id = step));
+END $$;
 
 -- The kind the step had when a run of the goal first started from it, NULL when none did.
-CREATE FUNCTION goals.step_first_kind(step uuid) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT t.needs ->> 'planned_kind' FROM goals.step_lineage(step) l JOIN goals.tasks t USING (task_id)
-    WHERE goals.step_started(l.task_id) ORDER BY l.n LIMIT 1
-$$;
+CREATE FUNCTION goals.step_first_kind(step uuid) RETURNS text LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT t.needs ->> 'planned_kind' FROM goals.step_lineage(step) l JOIN goals.tasks t USING (task_id)
+        WHERE goals.step_started(l.task_id) ORDER BY l.n LIMIT 1);
+END $$;
 
 -- Binds the goal's waiting steps to the runs that finished the steps they come after. A binding stays as it is, except
 -- that naming `step` moves that one step to the current runs, which a retry someone asked for does.
@@ -143,44 +151,53 @@ $$;
 
 -- The outputs the step reads of the step it comes after as `after_n`: those of the run it is bound to, so its condition
 -- and its files come from one version, and with `retry` those of the current one. NULL while that step is not done.
-CREATE FUNCTION goals.step_reads(step uuid, after_n integer, retry boolean) RETURNS jsonb LANGUAGE sql STABLE AS $$
-    SELECT f.outputs FROM goals.tasks t
-    JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_reads.after_n) AND d.state = 'done'
-    LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_reads.after_n AND NOT retry
-    JOIN goals.runs f ON f.task_id = coalesce(b.source_task, d.task_id) AND f.state IN ('proven', 'accepted')
-    WHERE t.task_id = step ORDER BY f.attempt DESC LIMIT 1
-$$;
+CREATE FUNCTION goals.step_reads(step uuid, after_n integer, retry boolean) RETURNS jsonb LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT f.outputs FROM goals.tasks t
+        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, step_reads.after_n) AND d.state = 'done'
+        LEFT JOIN goals.step_inputs b ON b.task_id = t.task_id AND b.after_n = step_reads.after_n AND NOT retry
+        JOIN goals.runs f ON f.task_id = coalesce(b.source_task, d.task_id) AND f.state IN ('proven', 'accepted')
+        WHERE t.task_id = step ORDER BY f.attempt DESC LIMIT 1);
+END $$;
 
 -- Why the condition of a step is false, NULL while it holds or the step it reads has not recorded the field.
-CREATE FUNCTION goals.step_unmet(step uuid, retry boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
-    SELECT format('its condition does not hold: %s of "%s" must be %s and is %s', w.field, d.title, w.equals, r.outputs -> w.field)
-    FROM goals.tasks t
-    CROSS JOIN LATERAL (SELECT (t.needs #>> '{run_when,task}')::integer AS n, t.needs #>> '{run_when,field}' AS field,
-                               t.needs #> '{run_when,equals}' AS equals) w
-    JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, w.n)
-    CROSS JOIN LATERAL (SELECT goals.step_reads(step, w.n, retry) AS outputs) r
-    WHERE t.task_id = step AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals
-$$;
+CREATE FUNCTION goals.step_unmet(step uuid, retry boolean DEFAULT false) RETURNS text LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT format('its condition does not hold: %s of "%s" must be %s and is %s', w.field, d.title, w.equals, r.outputs -> w.field)
+        FROM goals.tasks t
+        CROSS JOIN LATERAL (SELECT (t.needs #>> '{run_when,task}')::integer AS n, t.needs #>> '{run_when,field}' AS field,
+                                   t.needs #> '{run_when,equals}' AS equals) w
+        JOIN goals.tasks d ON d.task_id = goals.step_current(t.goal_id, w.n)
+        CROSS JOIN LATERAL (SELECT goals.step_reads(step, w.n, retry) AS outputs) r
+        WHERE t.task_id = step AND r.outputs ? w.field AND r.outputs -> w.field <> w.equals);
+END $$;
 
 -- Why a planned step is skipped, NULL when it is not: its own condition is false, or that of a step it depends on.
 -- PROVISIONAL, an open owner choice (docs/design/multi-step-execution.md): a skipped step counts as finished for the
 -- goal and the steps after it are skipped too. Everything that asks reads this one function.
-CREATE FUNCTION goals.step_skipped(step uuid, retry boolean DEFAULT false) RETURNS text LANGUAGE sql STABLE AS $$
-    WITH RECURSIVE up AS (
-        SELECT t.task_id, t.goal_id, t.n, t.title, t.after FROM goals.tasks t WHERE t.task_id = step AND t.state = 'planned'
-        UNION
-        SELECT d.task_id, d.goal_id, d.n, d.title, d.after
-        FROM up CROSS JOIN LATERAL unnest(up.after) AS a (n)
-        JOIN goals.tasks d ON d.task_id = goals.step_current(up.goal_id, a.n) AND d.state = 'planned')
-    SELECT CASE WHEN up.task_id = step THEN u.why ELSE format('it depends on "%s", which is skipped: %s', up.title, u.why) END
-    FROM up CROSS JOIN LATERAL (SELECT goals.step_unmet(up.task_id, retry AND up.task_id = step) AS why) u
-    WHERE u.why IS NOT NULL ORDER BY up.task_id <> step, up.n LIMIT 1
-$$;
+CREATE FUNCTION goals.step_skipped(step uuid, retry boolean DEFAULT false) RETURNS text LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        WITH RECURSIVE up AS (
+            SELECT t.task_id, t.goal_id, t.n, t.title, t.after FROM goals.tasks t WHERE t.task_id = step AND t.state = 'planned'
+            UNION
+            SELECT d.task_id, d.goal_id, d.n, d.title, d.after
+            FROM up CROSS JOIN LATERAL unnest(up.after) AS a (n)
+            JOIN goals.tasks d ON d.goal_id = up.goal_id AND d.task_id = goals.step_current(up.goal_id, a.n) AND d.state = 'planned')
+        SELECT CASE WHEN up.task_id = step THEN u.why ELSE format('it depends on "%s", which is skipped: %s', up.title, u.why) END
+        FROM up CROSS JOIN LATERAL (SELECT goals.step_unmet(up.task_id, retry AND up.task_id = step) AS why) u
+        WHERE u.why IS NOT NULL ORDER BY up.task_id <> step, up.n LIMIT 1);
+END $$;
 
 -- Everything that keeps a step from starting because of the plan: itself (`after_n` NULL), then one reason for each
--- step it comes after. `retry` says that someone asked for this attempt, so it takes the current inputs.
+-- step it comes after, and beside it an act of that step nobody has confirmed. A removed step names its own such act
+-- too. `retry` says that someone asked for this attempt, so it takes the current inputs.
 CREATE FUNCTION goals.step_blocks(step uuid, retry boolean DEFAULT false)
-RETURNS TABLE (after_n integer, kind text, why text) LANGUAGE sql STABLE AS $$
+RETURNS TABLE (after_n integer, kind text, why text) LANGUAGE plpgsql STABLE ROWS 2 AS $$
+BEGIN
+    RETURN QUERY
     WITH t AS (
         SELECT s.*, s.needs ->> 'planned_kind' AS planned_kind FROM goals.tasks s WHERE s.task_id = step
     ), source AS (
@@ -211,7 +228,16 @@ RETURNS TABLE (after_n integer, kind text, why text) LANGUAGE sql STABLE AS $$
                                                  goals.step_first_kind(step), t.planned_kind)
     FROM t WHERE t.state <> 'dropped' AND goals.step_first_kind(step) <> t.planned_kind
     UNION ALL
+    SELECT NULL::integer, 'act_unknown', format('nobody has confirmed whether this took effect: %s', x.summary)
+    FROM t CROSS JOIN LATERAL (
+        SELECT a.summary FROM goals.step_lineage(step) l JOIN goals.acts a USING (task_id)
+        WHERE a.state = 'outcome_unknown' ORDER BY a.created_at, a.act_id LIMIT 1) x
+    WHERE t.state = 'dropped'
+    UNION ALL
     SELECT NULL::integer, 'skipped', skip.why FROM (SELECT goals.step_skipped(step, retry) AS why) skip WHERE skip.why IS NOT NULL
+    UNION ALL
+    SELECT s.n, 'act_unknown', format('nobody has confirmed whether this step of "%s" took effect: %s', s.title, s.unknown)
+    FROM source s WHERE s.unknown IS NOT NULL
     UNION ALL
     SELECT s.n, held.kind, held.why
     FROM source s CROSS JOIN LATERAL (
@@ -222,32 +248,40 @@ RETURNS TABLE (after_n integer, kind text, why text) LANGUAGE sql STABLE AS $$
             (3, s.first_kind <> s.planned_kind, 'kind_changed',
                 format('it comes after "%s", whose kind changed from %s to %s after the work had started',
                        s.title, s.first_kind, s.planned_kind)),
-            (4, s.unknown IS NOT NULL, 'act_unknown',
-                format('nobody has confirmed whether this step of "%s" took effect: %s', s.title, s.unknown)),
-            (5, s.state <> 'done', 'after', format('it comes after "%s", which is not done', s.title)),
-            (6, s.again IS NOT NULL, 'act_again',
+            (4, s.state <> 'done', 'after', format('it comes after "%s", which is not done', s.title)),
+            (5, s.again IS NOT NULL, 'act_again',
                 format('the person asked "%s" to do this again, and it has not been done since: %s', s.title, s.again)),
-            (7, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
+            (6, s.run_when IS NOT NULL AND NOT coalesce(s.outputs ? (s.run_when ->> 'field'), false), 'output_missing',
                 format('its condition cannot be read: "%s" recorded no %s', s.title, s.run_when ->> 'field')),
-            (8, NOT retry AND s.source_task <> s.task_id
+            (7, NOT retry AND s.source_task <> s.task_id
                     AND (SELECT o.recheck FROM goals.tasks o WHERE o.task_id = s.source_task), 'input_outdated',
                 format('its recorded input from step %s no longer counts, since the target or method was corrected; a retry takes the one from step %s',
                        (SELECT o.n FROM goals.tasks o WHERE o.task_id = s.source_task), s.current_n))
-        ) AS rule (rank, holds, kind, why) WHERE rule.holds ORDER BY rule.rank LIMIT 1) held
+        ) AS rule (rank, holds, kind, why) WHERE rule.holds ORDER BY rule.rank LIMIT 1) held;
+END $$;
+
+-- What the plan says now against giving out a run of the step that is already queued. The run keeps the inputs it was
+-- queued with, so a replacement still on its way, a later output and a corrected input do not hold it.
+CREATE FUNCTION goals.run_blocks(step uuid) RETURNS TABLE (after_n integer, kind text, why text)
+LANGUAGE sql STABLE AS $$
+    SELECT b.after_n, b.kind, b.why FROM goals.step_blocks(step) b
+    WHERE b.kind IN ('removed', 'kind_changed', 'act_unknown', 'act_again')
 $$;
 
 -- Whether the step starts now: planned, for a run to do, never run, nothing asked about it and nothing in the plan
 -- against it. The driver, the goal's reading and the to-do hold rule all ask this one function.
-CREATE FUNCTION goals.step_ready(step uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
-    SELECT EXISTS (
-        SELECT FROM goals.tasks t
-        WHERE t.task_id = step AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run'
-          AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
-          AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
-                          AND NOT goals.went_ahead(w.todo_id))
-          AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY (t.held_by) AND h.state = 'open')
-          AND NOT EXISTS (SELECT FROM goals.step_blocks(t.task_id)))
-$$;
+CREATE FUNCTION goals.step_ready(step uuid) RETURNS boolean LANGUAGE plpgsql STABLE AS $$
+BEGIN
+    RETURN (
+        SELECT EXISTS (
+            SELECT FROM goals.tasks t
+            WHERE t.task_id = step AND t.state = 'planned' AND t.doer IS NULL AND t.branch_holder = 'run'
+              AND NOT EXISTS (SELECT FROM goals.runs r WHERE r.task_id = t.task_id)
+              AND NOT EXISTS (SELECT FROM goals.todos w WHERE w.task_id = t.task_id AND w.state = 'open'
+                              AND NOT goals.went_ahead(w.todo_id))
+              AND NOT EXISTS (SELECT FROM goals.todos h WHERE h.todo_id = ANY (t.held_by) AND h.state = 'open')
+              AND NOT EXISTS (SELECT FROM goals.step_blocks(t.task_id))));
+END $$;
 
 -- Whether a planned step that is not skipped comes after this one, or after a step that replaced it.
 CREATE FUNCTION goals.step_waited_for(step uuid) RETURNS boolean LANGUAGE sql STABLE AS $$
@@ -282,20 +316,25 @@ WITH ceiling AS (
     SELECT count(*) AS n FROM goals.todos
     WHERE state = 'open' AND judgement AND coalesce(once_key, '') !~ '^decision:[1-9][0-9]*$'
 ), held AS (
-    -- A planned step the plan keeps from starting, and a removed one that work had started with and nothing replaced or
-    -- the person withdrew. The goal's session moves on from each, except where only the person or a receipt can tell.
+    -- A planned step the plan keeps from starting, or whose queued run it keeps from being given out, and a removed one
+    -- that work had started with and nothing replaced or the person withdrew. The goal's session moves on from each,
+    -- except where only the person or a receipt can tell; the goal itself never waits for a removed one.
     -- A skipped step stays listed on a finished goal, which it did not keep open.
     SELECT t.goal_id, t.n, t.title,
-           coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'), string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST)) AS why,
+           coalesce(max(b.why) FILTER (WHERE b.kind = 'skipped'), string_agg(b.why, '; ' ORDER BY b.after_n NULLS FIRST, b.kind DESC)) AS why,
            CASE WHEN bool_or(b.kind = 'skipped') THEN 'skipped' ELSE 'held' END AS kind,
-           bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind = 'act_unknown') AS for_agent,
+           t.state = 'dropped' OR bool_or(b.kind = 'skipped') OR NOT bool_or(b.kind = 'act_unknown') AS for_agent,
            t.state = 'dropped' AS removed
-    FROM goals.goals g JOIN goals.tasks t USING (goal_id) CROSS JOIN LATERAL goals.step_blocks(t.task_id) b
-    WHERE t.state IN ('planned', 'dropped') AND b.kind <> 'after'
-      AND (g.state = 'open' OR g.state = 'done' AND t.state = 'planned' AND b.kind = 'skipped')
-      AND (t.state = 'planned' AND t.doer IS NULL AND NOT EXISTS (
-               SELECT FROM goals.runs r WHERE r.task_id = t.task_id
-                   AND r.state IN ('queued', 'running', 'checking', 'unverified'))
+    FROM goals.goals g JOIN goals.tasks t USING (goal_id)
+    LEFT JOIN LATERAL (SELECT r.state FROM goals.runs r WHERE r.task_id = t.task_id
+        AND r.state IN ('queued', 'running', 'checking', 'unverified')) live ON true
+    CROSS JOIN LATERAL (
+        SELECT * FROM goals.step_blocks(t.task_id) WHERE t.state = 'dropped' OR live.state IS NULL
+        UNION ALL
+        SELECT * FROM goals.run_blocks(t.task_id) WHERE t.state = 'planned' AND live.state = 'queued') b
+    WHERE (g.state = 'open' AND t.state IN ('planned', 'dropped') OR g.state = 'done' AND t.state = 'planned')
+      AND b.kind <> 'after' AND (g.state = 'open' OR b.kind = 'skipped')
+      AND (t.state = 'planned' AND t.doer IS NULL
            OR t.state = 'dropped' AND b.after_n IS NULL AND goals.step_started(t.task_id)
                AND NOT EXISTS (SELECT FROM goals.tasks newer WHERE newer.goal_id = t.goal_id
                                AND newer.needs ->> 'replaces' = t.n::text)
@@ -320,7 +359,8 @@ WITH ceiling AS (
                 THEN floor(extract(epoch FROM r.limit_until))::bigint END AS until,
            NULL::text AS why, false AS for_agent
     FROM goals.runs r JOIN goals.tasks t USING (task_id) LEFT JOIN public.nodes m USING (node_id)
-    WHERE r.state IN ('queued','running','checking')
+    WHERE r.state IN ('running','checking')
+       OR r.state = 'queued' AND NOT EXISTS (SELECT FROM held h WHERE h.goal_id = t.goal_id AND h.n = t.n)
     UNION ALL
     SELECT t.goal_id, t.n, NULL::timestamptz AS at,
            'review until '
