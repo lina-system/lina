@@ -17,7 +17,7 @@ const reportBlocks = {
   h: (s) => `<h3>${esc(s)}</h3>`,
   p: (s) => `<p>${esc(s)}</p>`,
   lead: (s) => `<p class="lead">${esc(s)}</p>`,
-  decision: (title, s) => `<div class="callout" role="note"><strong>결정 필요 · ${esc(title)}</strong><p>${esc(s)}</p></div>`,
+  decision: (title, s) => `<div class="callout" role="note">${icon('warn')}<strong>결정 필요 · ${esc(title)}</strong><p>${esc(s)}</p></div>`,
   table: reportTable,
   quote: (s) => `<blockquote>${esc(s)}</blockquote>`,
   code: (lang, s) => `<div class="codeBlock"><small>${esc(lang)}</small><pre>${esc(s)}</pre></div>`,
@@ -38,7 +38,7 @@ function pictureScreen({ id, at }) {
     file = pictures[at],
     step = (to, k, label) =>
       `<button type="button" data-do="picture:${to}" data-step="${k}" class="pictureStep" aria-label="${label}" ${pictures[to] ? '' : 'disabled'}>${icon(k)}</button>`
-  const lost = `<div class="pictureLost" role="alert">${icon('file')}<strong>그림을 찾을 수 없음</strong><span>${esc(file.name)}</span><div>${btn('retryPicture', '다시 시도', 'primary')}${at ? btn('picture:' + (at - 1), '이전 그림 보기') : ''}</div></div>`
+  const lost = `<div class="pictureLost" role="alert"><span class="lostMark">${icon('file')}${icon('lost')}</span><strong>그림을 찾을 수 없음</strong><span>${esc(file.name)}</span><div>${btn('retryPicture', '다시 시도', 'primary')}${at ? btn('picture:' + (at - 1), '이전 그림 보기') : ''}</div></div>`
   return `<section class="workspace"><header class="pictureHead">${btn('back', icon('back'), 'square', '뒤로')}<div class="grow"><small>${names[a]} 작업 결과 · ${run} · 그림 ${pictures.length}장</small><h1>${esc(file.name)}</h1></div>${file.src ? `<small>${file.size} KB · PNG</small><a class="pictureSave" href="${demoAsset(file.src)}" download="${esc(file.name)}">파일 받기</a>` : ''}</header><main class="pictureMain"><div class="pictureStage" tabindex="-1" role="group" aria-label="${esc(file.name)}"><div class="pictureBar"><b>${at + 1} / ${pictures.length}</b><span class="cut">${esc(file.name)}</span></div><div class="pictureView">${step(at - 1, 'back', '이전 그림')}<div class="picturePaper">${file.src ? pictureOf(file, file.name) : lost}</div>${step(at + 1, 'next', '다음 그림')}</div><div class="pictureStrip">${pictures.map((f, i) => `<button type="button" data-do="picture:${i}" aria-label="${esc(f.name)}" ${i === at ? 'aria-current="true"' : ''}>${pictureOf(f)}</button>`).join('')}</div></div></main></section>`
 }
 // The cards in an agent's conversation that open its reports and its runs' pictures.

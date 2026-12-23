@@ -120,6 +120,8 @@
   --scrim: rgba(0, 0, 0, 0.3);
   --toast-bg: rgba(30, 30, 32, 0.94);
   --on-toast: #ffffff;
+  --picture-stage: rgba(17, 27, 24, 0.96); /* behind a run's or a report's pictures, dark in both schemes */
+  --picture-shadow: 0 12px 40px rgb(10 20 16 / 0.3);
   --toast-action: #64d2ff;
   /* The top tabs: the track the other tabs show and the selected one, the same at every width (lina-app#143). */
   --tab-track: rgba(120, 120, 128, 0.12);

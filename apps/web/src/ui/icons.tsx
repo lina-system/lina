@@ -39,6 +39,7 @@ export const ReportIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><pa
 export const ChatIcon = () => <Icon><path d="M4 5h16v11h-8.5L7 20v-4H4z" /></Icon>;
 export const NoteIcon = () => <Icon><path d="M6 3.5h12v17H6zM9.5 3.5v17M12.5 8h3M12.5 11.5h3" /></Icon>;
 export const FolderIcon = () => <Icon><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" /></Icon>;
+export const WarnIcon = () => <Icon><path d="M12 4 21 19.5H3z" /><path d="M12 10v4.5M12 17v.01" /></Icon>;
 export const FileIcon = () => <Icon><path d="M6.5 3.5h7.5l4 4v13h-11.5z" /><path d="M14 3.5v4h4" /></Icon>;
 export const LockIcon = () => <Icon size={17}><rect x="5.5" y="10.5" width="13" height="9.5" rx="2" /><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5" /></Icon>;
 export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Icon>;

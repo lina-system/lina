@@ -9,7 +9,7 @@ import { kindLabel, previewOf, sizeLabel } from "../../../client/src/model/desk"
 import { back, currentPath, defaultListFor, href, linkClick, navigate } from "../router";
 import { PictureStage, usePictureKeys, type StepControl } from "../report/pictures";
 import { ReportCard } from "../report/viewer";
-import { FileIcon, FolderIcon } from "../ui/icons";
+import { CloseIcon, FileIcon, FolderIcon } from "../ui/icons";
 import { agentName, Box, ErrorLine, Link, OutputFace, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { FILE_WORDS, REPORT_WORD, runWord, SEP, VIEW_WORD, W } from "../../../client/src/words";
@@ -249,7 +249,7 @@ function RunPictures({ run, path, agent, images, head = true }: { run: string; p
     {origin && file?.ok && <GoalSourceLinks goal={origin.goal} lookup={origin.lookup} />}
     <PictureStage at={at} onMove={move} name={name} pictures={images.map((image) => ({ name: image, thumb: store.denied ? <FileIcon /> : <StripThumb key={image === path ? revision : 0} run={run} path={image} /> }))}>
       {error ? <div class="picture-lost" role="alert">
-        <FileIcon /><strong>{error.word}</strong><span class="picture-lost-name">{name}</span>
+        <span class="picture-lost-mark"><FileIcon /><CloseIcon /></span><strong>{error.word}</strong><span class="picture-lost-name">{name}</span>
         <div class="picture-lost-actions">
           {error.again && <button type="button" class="choice is-filled" onClick={() => setRevision((n) => n + 1)}>{W.retry}</button>}
           {images[near] && <button type="button" class="text-button" onClick={() => move(near, near < at ? "prev" : "next")}>{near < at ? REPORT_WORD.imageSeePrev : REPORT_WORD.imageSeeNext}</button>}
