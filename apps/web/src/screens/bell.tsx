@@ -22,23 +22,22 @@ function unreadIn(list: Routes["notices"] | undefined): { ids: ReadonlySet<strin
 export function useNotices() {
   const { store } = useApp(), list = store.get("notices"), head = list?.notices ?? [], loaded = list !== undefined;
   const [atOpen, setAtOpen] = useState(() => unreadIn(list)), [mark, setMark] = useState<"sent" | "missed" | "refused">("sent");
-  const [cursors, setCursors] = useState<string[]>([]), [more, setMore] = useState(true), [olderFailed, setOlderFailed] = useState(false);
+  const [notedAt, setNotedAt] = useState<string[]>([]), [cursors, setCursors] = useState<string[]>([]), [more, setMore] = useState(true), [olderFailed, setOlderFailed] = useState(false);
   const shownSoFar = useRef<Notice[]>([]), reading = useRef(false), open = useRef(true);
   useEffect(() => () => { open.current = false; }, []);
   // Marking the newest read marks every older notice too, so the unread ones on older pages are noted first.
   const markOpened = async (first: Routes["notices"]) => {
     const onFirst = unreadIn(first), noted = new Set(onFirst.ids);
     setAtOpen(onFirst);
+    setMark("sent");
     for (let page = first; noted.size < first.unread && page.notices.length === NOTICE_PAGE;) {
-      const older = await store.readOlderNotices(page.notices[page.notices.length - 1].id);
+      const cursor = page.notices[page.notices.length - 1].id, older = await store.readOlderNotices(cursor);
       if (!older) {
-        if (!open.current) return;
-        setMark("missed");
-        // A read the scroll started says itself how it ended.
-        if (!reading.current) setOlderFailed(true);
+        if (open.current) { setMark("missed"); setOlderFailed(true); }
         return;
       }
       page = older;
+      if (open.current) setNotedAt((at) => (at.includes(cursor) ? at : [...at, cursor]));
       for (const id of unreadIn(page).ids) noted.add(id);
     }
     if (open.current) setAtOpen({ ids: noted, every: true });
@@ -48,10 +47,11 @@ export function useNotices() {
   };
   // The list can open before its first read ends, or after one that failed: the marking waits for the notices.
   useLayoutEffect(() => { if (list) void markOpened(list); }, [loaded]);
-  const paged = cursors.flatMap((id) => store.get("notices", noticesBefore(id))?.notices ?? []);
-  const shown = mergeNotices(mergeNotices(shownSoFar.current, paged), head);
+  const pagesAt = (at: string[]) => at.flatMap((id) => store.get("notices", noticesBefore(id))?.notices ?? []);
+  const shown = mergeNotices(mergeNotices(shownSoFar.current, pagesAt(cursors)), head);
   shownSoFar.current = shown;
   const isUnread = (n: Notice) => atOpen.ids.has(n.id) || !n.read, whole = head.length < NOTICE_PAGE || !more;
+  const unread = mergeNotices(pagesAt(notedAt), shown).filter(isUnread);
   const readOlder = () => {
     const cursor = shown[shown.length - 1]?.id;
     if (!cursor || reading.current) return;
@@ -65,13 +65,18 @@ export function useNotices() {
       if (page.notices.length < NOTICE_PAGE) setMore(false);
     });
   };
+  // Until the unread notices are all noted nothing is marked, so a retry goes on with that as well.
+  const retryOlder = () => {
+    if (list && !atOpen.every) void markOpened(list);
+    readOlder();
+  };
   const onScroll = (e: Event) => {
     const el = e.currentTarget as HTMLElement;
     if (whole || el.scrollHeight - el.scrollTop - el.clientHeight > NOTICE_END_PX) return;
     readOlder();
   };
   // Opening already marked its own rows, so only a notice that came later, or a marking that did not reach the core, is left to mark.
-  const markable = (atOpen.every || mark !== "sent") && shown.some((n) => !n.read && (mark !== "sent" || !atOpen.ids.has(n.id)));
+  const markable = (atOpen.every || mark !== "sent") && unread.some((n) => !n.read && (mark !== "sent" || !atOpen.ids.has(n.id)));
   const markAll = async () => {
     const result = await store.source.markNoticesRead(shown[0].id);
     if (!open.current) return false;
@@ -81,8 +86,7 @@ export function useNotices() {
     void store.invalidate([["notices"], ...store.readIds("notices").map((id) => ["notices", id] as const)]);
     return true;
   };
-  const held = new Set(shown.map((n) => n.id)), everyUnread = atOpen.every && [...atOpen.ids].every((id) => held.has(id));
-  return { shown, isUnread, whole, everyUnread, olderFailed, readOlder, onScroll, markAll: markable ? markAll : null, markRefused: mark === "refused" };
+  return { shown, unread, isUnread, whole, everyUnread: atOpen.every, olderFailed, retryOlder, onScroll, markAll: markable ? markAll : null, markRefused: mark === "refused" };
 }
 
 function NoticeRow({ notice, unread, onOpen }: { notice: Notice; unread: boolean; onOpen?: () => void }) {
@@ -118,7 +122,7 @@ export function NoticeList({ notices, onOpen }: { notices: ReturnType<typeof use
     const button = e.currentTarget;
     if (await notices.markAll?.() && [button, document.body].includes(document.activeElement)) tabs.current?.querySelector<HTMLElement>("[aria-pressed=true]")?.focus();
   });
-  const unread = notices.shown.filter(notices.isUnread), rows = unreadOnly ? unread : notices.shown;
+  const { unread } = notices, rows = unreadOnly ? unread : notices.shown, known = !unreadOnly || notices.everyUnread;
   const tab = (only: boolean, label: string, count: number | null) => (
     <button type="button" aria-pressed={unreadOnly === only} onClick={() => setUnreadOnly(only)} data-testid={only ? "notice-tab-unread" : "notice-tab-all"}>{label}{count === null ? null : <span class="notice-count">{count}</span>}</button>
   );
@@ -129,8 +133,9 @@ export function NoticeList({ notices, onOpen }: { notices: ReturnType<typeof use
     </div>
     <ErrorLine line={notices.markRefused ? W.saveFailed : undefined} />
     {failed}
-    {rows.length ? <ul class="notice-list" aria-label={W.bell}>{rows.map((n) => <NoticeRow key={n.id} notice={n} unread={notices.isUnread(n)} onOpen={onOpen} />)}</ul> : <p class="notice-note" data-testid="notice-none">{W.empty}</p>}
-    {notices.olderFailed && !(unreadOnly && notices.everyUnread) ? <p class="notice-note" role="alert">{W.readFailed()} <button type="button" class="text-button" onClick={notices.readOlder} data-testid="notices-older-retry">{W.retry}</button></p> : null}
+    {rows.length ? <ul class="notice-list" aria-label={W.bell}>{rows.map((n) => <NoticeRow key={n.id} notice={n} unread={notices.isUnread(n)} onOpen={onOpen} />)}</ul> : known ? <p class="notice-note" data-testid="notice-none">{W.empty}</p> : null}
+    {!known && !notices.olderFailed ? <p class="notice-note" role="status">{W.loading}</p> : null}
+    {notices.olderFailed ? <p class="notice-note" role="alert">{W.readFailed()} <button type="button" class="text-button" onClick={notices.retryOlder} data-testid="notices-older-retry">{W.retry}</button></p> : null}
   </>;
 }
 

@@ -371,39 +371,50 @@ describe("push notifications and bell notices", () => {
     expect(view.queryByTestId("notices-older-retry")).toBeNull();
   });
 
-  const allUnread = () => {
+  /** 150 notices, the newest `readFirst` of them read; the first page holds 100. */
+  const longList = (readFirst = 0) => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), now = Math.floor(Date.now() / 1000);
-    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length: 150 }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(200 - i).padStart(12, "0")}`, at: now - i, read: false })));
+    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length: 150 }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(200 - i).padStart(12, "0")}`, at: now - i, read: i < readFirst })));
     return source;
   };
 
-  test("more unread than one page holds: the unread tab keeps those on older pages and counts them once it holds them all", async () => {
-    const source = allUnread(), view = await openList(source), unread = () => view.getByTestId("notice-tab-unread").textContent;
-    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
-    fireEvent.click(view.getByTestId("notice-tab-unread"));
-    expect([noticeLines(view).length, unread()]).toEqual([100, W.noticesUnread]);
-    fireEvent.scroll(view.getByTestId("notices"));
-    await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
-    expect(unread()).toBe(`${W.noticesUnread}150`);
-    expect(view.getAllByTestId("notice").every((row) => row.classList.contains("is-unread"))).toBe(true);
-  });
+  for (const [name, readFirst, unread] of [["150 unread", 0, 150], ["50 unread, all on the older page", 100, 50]] as const) {
+    test(`${name}: the unread tab holds and counts every one before and after the list's end is read`, async () => {
+      const source = longList(readFirst), view = await openList(source), tab = () => view.getByTestId("notice-tab-unread");
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(100));
+      fireEvent.scroll(view.getByTestId("notices"));
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
+      await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+      expect(tab().textContent).toBe(`${W.noticesUnread}${unread}`);
+      fireEvent.click(tab());
+      expect(noticeLines(view)).toHaveLength(unread);
+      expect(view.getAllByTestId("notice").every((row) => row.classList.contains("is-unread"))).toBe(true);
+      fireEvent.click(view.getByTestId("close-notices"));
+      source.scene.notices.forEach((n, i) => { n.read = i < readFirst; });
+      await act(async () => view.store.refresh());
+      fireEvent.click(view.getByTestId("bell"));
+      fireEvent.click(tab());
+      await waitFor(() => expect([noticeLines(view).length, tab().textContent]).toEqual([unread, `${W.noticesUnread}${unread}`]));
+    });
+  }
 
-  test("an older page that fails while unread notices are left on it is said in the unread tab, and they stay unread", async () => {
-    const source = allUnread(), read = source.read.bind(source), marked = vi.spyOn(source, "markNoticesRead");
+  test("an older page that fails is said in both tabs, the unread tab claims no end or count, and nothing is marked until it is read", async () => {
+    const source = longList(100), read = source.read.bind(source), marked = vi.spyOn(source, "markNoticesRead");
     let failing = true;
     source.read = ((name, id) => (failing && name === "notices" && id ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
-    const view = await openList(source);
-    fireEvent.click(await view.findByTestId("notice-tab-unread"));
-    fireEvent.scroll(view.getByTestId("notices"));
-    const again = await view.findByTestId("notices-older-retry");
+    const view = await openList(source), tab = () => view.getByTestId("notice-tab-unread");
+    await view.findByTestId("notices-older-retry");
+    fireEvent.click(tab());
+    expect(view.getByTestId("notices-older-retry")).toBeTruthy();
+    expect([tab().textContent, view.queryByTestId("notice-none")]).toEqual([W.noticesUnread, null]);
     expect(marked).not.toHaveBeenCalled();
     failing = false;
-    fireEvent.click(again);
-    await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
-    expect(view.queryByTestId("notices-older-retry")).toBeNull();
-    fireEvent.click(view.getByTestId("notices-mark-all"));
-    await waitFor(() => expect(view.getByTestId("notice-none").textContent).toBe(W.empty));
-    expect(source.scene.notices.every((n) => n.read)).toBe(true);
+    fireEvent.click(view.getByTestId("notices-older-retry"));
+    await waitFor(() => expect(tab().textContent).toBe(`${W.noticesUnread}50`));
+    expect(noticeLines(view)).toHaveLength(50);
+    await waitFor(() => expect(view.queryByTestId("notices-older-retry")).toBeNull());
+    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+    expect(noticeLines(view)).toHaveLength(50);
   });
 
   test("mark all hands its focus to the chosen tab when it goes", async () => {
