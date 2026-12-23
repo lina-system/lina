@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readRecord, resume } from '../correction/record.mjs';
+import { readRecord, replace, resume } from '../correction/record.mjs';
 import { inventRecording, SPEECH } from './invented.mjs';
 import { decide, find, grant, handOver, list, note, remove, restrict, revoke, start, supply } from './project.mjs';
 
@@ -434,12 +434,20 @@ test('a frame or a comment whose times cannot be compared with a withheld span i
   const framesWith = (index, t) => ({ ...plain, frames: plain.frames.map((frame, i) => (i === index ? { ...frame, t } : frame)) });
   const file = join(mkdtempSync(join(temp, 'project-')), 'project.json');
   start(file, nell);
-  for (const t of [undefined, null, '2300', plain.frames[5].t - 1]) assert.throws(() => supply(file, nell, framesWith(6, t)), /every frame needs a time, in order/);
-  assert.throws(() => supply(file, nell, framesWith(0, undefined)), /every frame needs a time, in order/);
+  for (const t of [undefined, null, '2300', plain.frames[5].t - 1, plain.frames[5].t]) assert.throws(() => supply(file, nell, framesWith(6, t)), /every frame needs a time, later than the one before/);
+  assert.throws(() => supply(file, nell, framesWith(0, undefined)), /every frame needs a time, later than the one before/);
   for (const times of [{ from: 5000, to: 3900 }, { from: 3900, to: null }, { from: undefined, to: 5000 }, { from: '3900', to: '5000' }]) {
     assert.throws(() => supply(file, nell, { ...plain, speech: speechWith('jumped', times) }), /a start and an end in that order, or no time at all/);
   }
   supply(file, nell, { ...plain, speech: speechWith('jumped', { from: undefined, to: undefined }) });
+});
+
+test('a name that is not plain text is refused, because it is kept whole', () => {
+  const plain = inventRecording(shelf);
+  const named = { name: 'Nell Ashby', note: 'Then it jumped here.' };
+  const wrong = [{ ...plain, speech: speechWith('jumped', { speaker: named }) }, { ...plain, speech: speechWith('jumped', { id: named }) },
+    { ...plain, id: named }, { ...plain, artifact: named }, { ...plain, permission: { ...plain.permission, by: named } }];
+  for (const recording of wrong) assert.throws(() => projectWith(recording), /need a name in plain text/);
 });
 
 test('words without a time are withheld when only other words lie outside the permission', () => {
@@ -477,6 +485,68 @@ test('with nothing pointed at, the only action so far is inferred and marked so'
   const { inferred: [link], open } = find(noted('felt-right', recording), nell, 'it');
   assert.deepEqual([link.action, link.because], ['drag-300', 'It is the only action so far.']);
   assert.deepEqual(about(open, 'action'), []);
+});
+
+test('a name that quotes the recording is refused, because it stays after removal', () => {
+  const file = projectWith(inventRecording(shelf));
+  const words = SPEECH.find(({ id }) => id === 'jumped').text;
+  const name = words.toLowerCase().match(/[a-z]+/g).join('-');
+  assert.throws(() => note(file, nell, { ...jumped, id: name }), /name of the moment quotes the recording/);
+  assert.throws(() => projectWith(inventRecording(shelf, { speech: speechWith('jumped', { id: name }) })), /quotes the recording; choose another/);
+  assert.throws(() => projectWith({ ...inventRecording(shelf), id: name }), /quotes the recording; choose another/);
+});
+
+test('a quote is found whichever way its accents are stored', () => {
+  const file = decided(inventRecording(shelf, { speech: speechWith('jumped', { text: 'Le caf\u00e9 est tomb\u00e9' }) }));
+  assert.throws(() => decide(file, nell, 'reed-jumped', { ...DECISION, says: 'le cafe\u0301 est tombe\u0301' }), /quotes the recording/);
+});
+
+test('the version tells nothing about what was withheld when the recording was supplied', () => {
+  const versions = ['Then it jumped here.', 'Something else entirely.'].map((text) => {
+    const recording = inventRecording(shelf, { speech: speechWith('jumped', { text }) });
+    const { from, to } = recording.speech.find(({ id }) => id === 'jumped');
+    recording.permission.withheld = [{ from, to }];
+    return JSON.parse(readFileSync(projectWith(recording), 'utf8')).recordings[0].version;
+  });
+  assert.equal(versions[0], versions[1]);
+});
+
+/** With this session `file` cannot be saved: its lock is gone, so there is nothing to put in place. */
+const unsaveable = (file) => ({ person: nell.person, get project() { rmSync(`${file}.next`); return nell.project; } });
+
+test('a hand-over whose project cannot be saved leaves no case behind', () => {
+  const file = decided();
+  const before = readdirSync(dirname(file)).sort();
+  assert.throws(() => handOver(file, unsaveable(file), 'reed-jumped', shelf, request));
+  assert.deepEqual(readdirSync(dirname(file)).sort(), before);
+  assert.ok(handOver(file, nell, 'reed-jumped', shelf, request).correction);
+});
+
+test('what a failed save undoes is undone before another command can write the file', () => {
+  const file = decided();
+  let held;
+  assert.throws(() => replace(file, () => { throw new Error('no'); }, () => { held = existsSync(`${file}.next`); }), /^Error: no$/);
+  assert.deepEqual([held, existsSync(`${file}.next`)], [true, false]);
+});
+
+test('a case that cannot be put back is named, and the others are still put back', () => {
+  const file = decided();
+  note(file, nell, { ...jumped, id: 'again' });
+  decide(file, nell, 'again', DECISION);
+  const [first, last] = ['reed-jumped', 'again'].map((id) => handOver(file, nell, id, shelf, request).correction);
+  const saved = readFileSync(last, 'utf8');
+  // Saving the project fails, and a folder has taken the place of the first case by then.
+  const real = JSON.stringify;
+  JSON.stringify = (...args) => {
+    if (args[0]?.recordings) { JSON.stringify = real; mkdirSync(first); throw new Error('the disk is full'); }
+    return real(...args);
+  };
+  try {
+    assert.throws(() => remove(file, nell, 'shelf-session'), (error) => error.message.startsWith('the disk is full; ') && error.message.includes(`${first} is lost`));
+  } finally {
+    JSON.stringify = real;
+  }
+  assert.equal(readFileSync(last, 'utf8'), saved);
 });
 
 test('a reading that quotes the recording is refused, because the words may be withheld later', () => {

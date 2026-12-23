@@ -26,10 +26,10 @@ function enterAsOwner(file, session) {
 }
 
 /** Access is checked and the project changed under one lock, so no command works from an older copy. */
-const update = (file, session, who, change) => replace(realpathSync(file), () => {
+const update = (file, session, who, change, undo) => replace(realpathSync(file), () => {
   const project = who(file, session);
   return change(project) ?? project;
-});
+}, undo);
 
 const momentOf = (project, id) => need(project.moments.find((moment) => moment.id === id), `there is no moment "${id}"`);
 // A link is followed first, so a case is found again whichever name the project was opened by.
@@ -52,19 +52,24 @@ export function revoke(file, session, person) {
 
 const isSpan = (span) => isTimed(span) && span.from <= span.to;
 
-/** Only the permitted part of the documented fields is ever written down. `version` names the recording as it was supplied. */
+/** Only the permitted part of the documented fields is ever written down. `version` names that part, so it tells nothing about the rest. */
 export function supply(file, session, recording) {
   update(file, session, enterAsOwner, (project) => {
-    const { id, permission, frames, speech } = recording;
+    const { id, artifact, permission, frames, speech } = recording;
+    need([id, artifact, permission.by, ...speech.flatMap((segment) => [segment.id, segment.speaker])].every((name) => typeof name === 'string'),
+      'the recording, its artifact, whoever permitted it, each comment and each speaker need a name in plain text');
     need(permission.project === project.id, 'this recording is not permitted for this project');
     need([permission, ...permission.withheld].every(isSpan), 'a permission needs the times it covers, from start to end');
-    need(frames.every(({ t }, i) => Number.isFinite(t) && (i === 0 || t >= frames[i - 1].t)), 'every frame needs a time, in order');
+    need(frames.every(({ t }, i) => Number.isFinite(t) && (i === 0 || t > frames[i - 1].t)), 'every frame needs a time, later than the one before');
     need(speech.every((segment) => isSpan(segment) || (segment.from ?? segment.to ?? null) === null),
       'a comment has a start and an end in that order, or no time at all');
     need(!project.recordings.some((other) => other.id === id), `"${id}" is already here`);
     // A moment keeps the name of a removed recording, and would show the new one as its source.
     need(!project.moments.some((moment) => moment.recording === id), `"${id}" is the name of a recording that moments refer to; supply this one under another`);
-    project.recordings.push({ ...permitted(documented(recording)), version: digest(recording) });
+    // These two names stay in a moment after the recording is removed.
+    for (const name of [id, ...speech.map((segment) => segment.id)]) need(!quotes(name, recording), `the name "${name}" quotes the recording; choose another`);
+    const kept = permitted(documented(recording));
+    project.recordings.push({ ...kept, version: digest(kept) });
   });
 }
 
@@ -73,6 +78,7 @@ export function note(file, session, { id, recording: name, comment, reading }) {
   update(file, session, enter, (project) => {
     need(/^[a-z0-9-]+$/.test(id) && !project.moments.some((moment) => moment.id === id), `"${id}" is not a new, plain id`);
     const recording = need(project.recordings.find((other) => other.id === name), `there is no recording "${name}"`);
+    need(!quotes(id, recording), 'the name of the moment quotes the recording; choose another');
     const segment = need(recording.speech.find((other) => other.id === comment), `there is no comment "${comment}"`);
     need(!reading || segment.text, 'words that were not heard cannot be read as good or bad');
     need(!reading || ['positive', 'negative'].includes(reading.judgement), 'a reading is positive or negative');
@@ -107,7 +113,7 @@ export function find(file, session, id) {
  */
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}ー]{8,}/gu;
 
-const wordsOf = (text) => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const wordsOf = (text) => text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 
 const textsIn = (value) => (typeof value === 'string' ? [value]
   : value && typeof value === 'object' ? Object.entries(value).flat().flatMap(textsIn) : []);
@@ -117,7 +123,7 @@ function quotes(says, { start, frames, speech }) {
   const said = ` ${wordsOf(says).join(' ')} `;
   const holds = (words, size) => words.some((_, i) => i + size <= words.length && said.includes(` ${words.slice(i, i + size).join(' ')} `));
   return speech.some(({ text = '' }) => { const words = wordsOf(text); return holds(words, Math.min(3, words.length)); })
-    || speech.some(({ text = '' }) => (text.match(UNSPACED) ?? []).some((run) => says.includes(run)))
+    || speech.some(({ text = '' }) => (text.normalize('NFKC').match(UNSPACED) ?? []).some((run) => says.normalize('NFKC').includes(run)))
     || textsIn([start, frames]).some((text) => holds(wordsOf(text), 3));
 }
 
@@ -144,7 +150,9 @@ export function decide(file, session, id, { action: name, says }) {
  */
 export function handOver(file, session, id, dir, request) {
   let result;
-  update(file, session, enter, (project) => { result = buildCase(file, project, id, dir, request); });
+  update(file, session, enter, (project) => { result = buildCase(file, project, id, dir, request); }, () => {
+    if (result?.correction) rmSync(result.correction, { force: true });
+  });
   return result;
 }
 
@@ -179,26 +187,30 @@ function holding([file, ...others], act) {
 
 /**
  * Changes the project and deletes the cases made from one recording, which hold its events and words. Every case is held
- * before the first is deleted, and those already deleted are put back if the project cannot be saved.
+ * before the first is deleted, and those already deleted are put back if the project cannot be saved. The project stays
+ * locked until then, so no other command can withdraw the recording in between.
  */
 function withdraw(file, session, name, change) {
   const deleted = new Map();
-  try {
-    update(file, session, enterAsOwner, (project) => {
-      change(project);
-      const cases = project.moments.filter(({ recording }) => recording === name).map(({ id }) => caseFile(file, id));
-      holding(cases, () => {
-        for (const path of cases.filter((path) => existsSync(path))) {
-          const saved = readFileSync(path);
-          rmSync(path);
-          deleted.set(path, saved);
-        }
-      });
+  update(file, session, enterAsOwner, (project) => {
+    change(project);
+    const cases = project.moments.filter(({ recording }) => recording === name).map(({ id }) => caseFile(file, id));
+    holding(cases, () => {
+      for (const path of cases.filter((path) => existsSync(path))) {
+        const saved = readFileSync(path);
+        rmSync(path);
+        deleted.set(path, saved);
+      }
     });
-  } catch (error) {
-    for (const [path, saved] of deleted) writeFileSync(path, saved);
-    throw error;
-  }
+  }, (error) => {
+    for (const [path, saved] of deleted) {
+      try {
+        writeFileSync(path, saved);
+      } catch (failure) {
+        error.message += `; ${path} is lost: ${failure.message}`;
+      }
+    }
+  });
 }
 
 export function restrict(file, session, name, { from, to }) {

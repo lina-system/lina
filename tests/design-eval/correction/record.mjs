@@ -108,9 +108,10 @@ export function discard(file) {
 
 /**
  * Renaming <file>.next into place both publishes the record and unlocks it.
- * A process that stops here leaves the previous record whole.
+ * A process that stops here leaves the previous record whole. When `make` or the saving fails, `undo` gets the error
+ * while the file is still locked.
  */
-export function replace(file, make) {
+export function replace(file, make, undo = () => {}) {
   const { next, handle } = lock(file);
   try {
     const record = make();
@@ -119,7 +120,11 @@ export function replace(file, make) {
     renameSync(next, file);
     return record;
   } catch (error) {
-    rmSync(next, { force: true });
+    try {
+      undo(error);
+    } finally {
+      rmSync(next, { force: true });
+    }
     throw error;
   }
 }

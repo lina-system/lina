@@ -38,7 +38,7 @@ or could not run.
 | `id`, `artifact` | Its name, and the revision of the artifact it shows. |
 | `permission` | `by`, `project`, the span `from` and `to`, and the `withheld` spans inside it. |
 | `start` | What the artifact was started with. |
-| `frames` | `{t, event, state}`: the input at that time and the visible state after it. The first frame has no event. Frames are in order of time. |
+| `frames` | `{t, event, state}`: the input at that time and the visible state after it. The first frame has no event. Each frame is later than the one before. |
 | `speech` | `{id, speaker, from, to, text}`. An `inaudible` segment has no text. A segment may lack both times, but not one. |
 
 Times are milliseconds. A drag runs from a `down` event to an `up` event. The visible state needs `held` (what is being
@@ -74,7 +74,7 @@ action. Every other drag is added as a `preserve` choice on the state path `watc
 project, and its `notCompared` names drags that the replay could not reach.
 
 `restrict` and `remove` delete that record. `remove` keeps the decision and its interval, but no words, frames or reading.
-For that reason `decide` and `note` refuse a decision or a reading that repeats three words in a row from the recording, or all
+For that reason a decision, a reading, and the name of a moment, recording or comment are refused when they repeat three words in a row from the recording, or all
 of a shorter comment. The name of a removed recording cannot be given to another one while a moment refers to it.
 
 Both are refused while a command writes one of the recording's correction records, so that it cannot come back. A refusal
@@ -88,6 +88,9 @@ message names, then restrict or remove again. A `resume` whose record was delete
 - Only drags are recognised as actions.
 - States are compared exactly, so an artifact that computes fractions may need the same Node build to reproduce.
 - A frame after a withheld part can still show the result of what happened in it. Withhold those frames too.
+- Withholding only the frames of an action keeps a reading of a comment about it, which can describe them.
+- `version` is a digest of the permitted part. After a later `restrict`, somebody who knows all the rest of that part can use
+  it to confirm an exact guess of the words that were withheld.
 - A copy somebody made of the recording, the output or the correction record is out of reach of `restrict` and `remove`.
 - A decision in a person's own words can still paraphrase the recording, and that echo stays after `remove`. A quote in
   another spelling or language, from another recording, or from a part already withheld is not noticed either. Nor are one
