@@ -50,6 +50,8 @@ const browserHost = (): LiveHost => ({
 export class Live {
   cursor: string | null = null;
   private socket: ChangeSocket | null = null;
+  /** The stream that came back after an outage and has had its first to-do read answered. */
+  private returned: ChangeSocket | null = null;
   private timer: number | null = null;
   private settling: number | null = null;
   private healing: number | null = null;
@@ -67,7 +69,7 @@ export class Live {
     this.host.document.addEventListener("visibilitychange", onVisibility);
     this.host.addEventListener("online", onResume);
     this.host.addEventListener("pageshow", onResume);
-    const unsubscribe = this.store.subscribe(() => { this.healLater(); this.reconnectIfTaken(); });
+    const unsubscribe = this.store.subscribe(() => { this.healLater(); this.reconnectIfTaken(); this.endOutage(); });
     if (this.store.restored !== null) {
       this.cursor = this.store.restored;
       if (!this.hidden()) { this.wentDown(); this.connect(); }
@@ -114,15 +116,19 @@ export class Live {
     if (this.settling === null && (this.store.live === "open" || this.store.catchingUp)) this.settling = this.host.setTimeout(() => { this.settling = null; this.store.setLive("down"); }, LIVE_SETTLE_MS);
   }
 
+  // An outage ends when the to-dos can be read again, not when the stream opens: a network that is still failing is the same outage.
+  private endOutage(): void { if (this.returned !== null && this.returned === this.socket && !this.store.offline) { this.returned = null; this.store.setLive("open"); } }
+
   private connect(): void {
     const since = this.cursor;
     let first = true;
     const socket = this.store.source.changes(since, {
       message: (message) => {
         if (this.socket !== socket) return;
-        const opened = first;
-        if (first) { first = false; this.attempt = 0; this.store.credentialTaken(); this.clear("settling"); this.store.setLive("open"); }
+        const opened = first, lost = first && this.store.live === "down";
+        if (first) { first = false; this.attempt = 0; this.store.credentialTaken(); this.clear("settling"); if (!lost) this.store.setLive("open"); }
         this.receive(message, since === null && this.cursor === null, opened);
+        if (lost) void this.store.invalidate([["items"]]).then(() => { if (this.socket === socket) { this.returned = socket; this.endOutage(); } });
       },
       closed: (refused) => {
         if (this.socket !== socket) return;

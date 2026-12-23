@@ -494,6 +494,27 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(new Store(source, { stored: copyIn() }).lastOk).toBe(store.lastOk);
   });
 
+  test("an outage is announced once when the stream returns before the to-dos can be read", async () => {
+    const source = new SyntheticSource(), read = source.read.bind(source);
+    let away = false;
+    source.read = ((name, id) => (away ? Promise.resolve({ kind: "failed", offline: true, at: nowSeconds() }) : read(name, id))) as Source["read"];
+    const { store, view } = openUi(source);
+    await stepUi(5_000);
+    const region = view.getByTestId("connection-status"), said = trackWords(view.container, () => region.textContent ?? "");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(20_000);
+    away = true;
+    source.setStreamDown(false);
+    await stepUi(60_000);
+    expect(source.stream.at(-1)?.open).toBe(true);
+    expect(said).toEqual(["", "연결 끊김"]);
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(said).toEqual(["", "연결 끊김", ""]);
+    expect(store.live).toBe("open");
+  });
+
   test("an outage is announced once, however often the to-dos are left and reopened", async () => {
     const source = new SyntheticSource();
     const { view } = openUi(source, "#/todos", false);
