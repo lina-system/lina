@@ -420,6 +420,7 @@ fn arguments(tool: &str) -> Value {
             json!({"action": "connect", "url": "https://example.invalid/mcp", "route": "sample", "account": "default"})
         }
         "notebook" => json!({"action": "search", "query": "notes"}),
+        "notifications_set" => json!({"enabled": true}),
         "open" => json!({"ref": "no-such-ref"}),
         "remember" => json!({"text": "The person likes short notes."}),
         "request_parts" => json!({"action": "list"}),

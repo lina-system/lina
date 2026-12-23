@@ -423,6 +423,7 @@ mod tests {
     const NOT_IN_A_CODE_RUN: &[&str] = &[
         "cache_breaks",
         "day_start",
+        "notifications_set",
         "skill_view",
         "skills_list",
         "clarify",

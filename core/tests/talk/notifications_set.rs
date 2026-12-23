@@ -1,0 +1,362 @@
+//! Only the person's own typed order turns notifications on or off, and every client sees it (lina#1588).
+
+use super::*;
+
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
+use futures_util::StreamExt as _;
+use lina_core::scheduler::{RoutineChange, cron};
+use tokio_tungstenite::tungstenite::{Message, client::IntoClientRequest as _};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
+
+use crate::server::{OTHER_ADDRESS, OWNER_ADDRESS, owner_args};
+
+const OFF: &str = "Turn notifications off";
+
+type Socket = WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// A turn in which the agent finds the tool, calls it and answers.
+fn calls_it(id: &str, enabled: bool) -> [Reply; 3] {
+    [
+        call1(
+            &format!("find_{id}"),
+            "tool_search",
+            json!({"query": "notifications_set"}),
+        ),
+        call1(id, "notifications_set", json!({"enabled": enabled})),
+        says("Noted."),
+    ]
+}
+
+/// A core whose owner device is the one at [`OWNER_ADDRESS`].
+fn owned(db: &Database, m: &Magpie, dir: &Path) -> Core {
+    let args = owner_args(dir);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Core::launch(db, m, &[("LINA_HOME", dir.to_str().unwrap())], &args)
+}
+
+async fn send_from(core: &Core, address: Option<&str>, body: Value) -> reqwest::Response {
+    let mut request = client()
+        .post(format!("{}/alpha/talk", core.agents))
+        .header("x-lina-token", TOKEN)
+        .json(&body);
+    if let Some(address) = address {
+        request = request.header("x-forwarded-for", address);
+    }
+    let response = request.send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    response
+}
+
+async fn say_from(core: &Core, address: Option<&str>, body: Value) {
+    done(&frames(&whole(send_from(core, address, body).await).await));
+}
+
+/// What the call `id` answered.
+fn told(m: &Magpie, id: &str) -> Value {
+    let sent = m.requests();
+    let text = sent
+        .iter()
+        .flat_map(|request| results(&request.body))
+        .find_map(|(call, text)| (call == id).then_some(text))
+        .unwrap_or_else(|| panic!("no result for {id}"));
+    serde_json::from_str(&text).unwrap()
+}
+
+/// The switch as any client reads it, with the number of settings revisions and of `settings` events.
+async fn switch(db: &Database, core: &Core) -> (Value, i64, i64) {
+    let read = get_json(core, "/settings").await;
+    (
+        read["settings"]["notifications"]["enabled"].clone(),
+        db_cnt(db, "public.settings").await,
+        db_cnt(db, "public.events WHERE source = 'settings'").await,
+    )
+}
+
+/// An open event stream, past its first frame: every later change comes on it.
+async fn listening(core: &Core) -> Socket {
+    let mut request = format!("{}/events", api(core).replacen("http", "ws", 1))
+        .into_client_request()
+        .unwrap();
+    request
+        .headers_mut()
+        .insert("x-lina-token", TOKEN.parse().unwrap());
+    let mut socket = connect_async(request).await.unwrap().0;
+    socket.next().await.unwrap().unwrap();
+    socket
+}
+
+async fn settings_event(socket: &mut Socket) -> Value {
+    let event = async {
+        loop {
+            let Message::Text(text) = socket.next().await.unwrap().unwrap() else {
+                continue;
+            };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            let events = frame["events"].as_array().cloned().unwrap_or_default();
+            if let Some(event) = events.into_iter().find(|e| e["source"] == "settings") {
+                return event;
+            }
+        }
+    };
+    tokio::time::timeout(WAIT, event)
+        .await
+        .expect("a settings event")
+}
+
+#[tokio::test]
+async fn an_order_changes_the_switch_once_for_every_client_and_survives_a_restart() {
+    let name = "notifications_order";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let m = scripted_turns(
+        [
+            calls_it("unset", true),
+            calls_it("off", false),
+            calls_it("off_again", false),
+            calls_it("on", true),
+            calls_it("on_again", true),
+        ]
+        .into_iter()
+        .flatten()
+        .collect(),
+    );
+    let core = owned(&db, &m, &dir);
+    let owner = Some(OWNER_ADDRESS);
+    let mut other_client = listening(&core).await;
+
+    say_from(&core, owner, typed("알림 켜줘")).await;
+    assert_eq!(
+        told(&m, "unset"),
+        json!({"enabled": true, "changed": false})
+    );
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+
+    say_from(&core, owner, typed(OFF)).await;
+    assert_eq!(told(&m, "off"), json!({"enabled": false, "changed": true}));
+    let event = settings_event(&mut other_client).await;
+    assert_eq!(
+        (&event["kind"], &event["id"]),
+        (&json!("revised"), &json!("r1"))
+    );
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
+    assert_eq!(
+        db_one::<Value>(&db, "SELECT by FROM public.settings").await,
+        json!({"kind": "app", "principal": "owner", "device": "alpha"})
+    );
+
+    say_from(&core, owner, typed("알림 꺼줘.")).await;
+    assert_eq!(
+        told(&m, "off_again"),
+        json!({"enabled": false, "changed": false})
+    );
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
+
+    drop(other_client);
+    drop(core);
+    let core = owned(&db, &m, &dir);
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
+
+    say_from(&core, owner, typed("Please turn on all notifications")).await;
+    assert_eq!(told(&m, "on"), json!({"enabled": true, "changed": true}));
+    assert_eq!(switch(&db, &core).await, (json!(true), 2, 2));
+    say_from(&core, owner, typed("모든 알림 켜줘")).await;
+    assert_eq!(
+        told(&m, "on_again"),
+        json!({"enabled": true, "changed": false})
+    );
+    assert_eq!(switch(&db, &core).await, (json!(true), 2, 2));
+}
+
+#[tokio::test]
+async fn words_that_are_not_the_owners_own_order_change_nothing() {
+    let name = "notifications_refused";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let owner = Some(OWNER_ADDRESS);
+    let text = json!({"type": "text", "text": OFF});
+    let pasted = json!({"type": "pasted", "text": OFF});
+    let forwarded = json!({"type": "forwarded", "text": OFF, "from": "Pine"});
+    let refused = [
+        ("no_device", None, typed(OFF)),
+        ("other_device", Some(OTHER_ADDRESS), typed(OFF)),
+        (
+            "one_chat",
+            owner,
+            typed("Turn off notifications for this chat"),
+        ),
+        ("one_report", owner, typed("Send the 10:00 report at noon")),
+        ("a_while", owner, typed("Turn off notifications until 6")),
+        ("question", owner, typed("Turn off notifications?")),
+        ("negation", owner, typed("알림 끄지 마")),
+        ("quotation", owner, typed("\"Turn off notifications\"")),
+        ("quoted_line", owner, typed("> Turn off notifications")),
+        ("opposite", owner, typed("Turn notifications on")),
+        ("pasted", owner, json!({"parts": [pasted]})),
+        ("beside_pasted", owner, json!({"parts": [text, pasted]})),
+        ("forwarded", owner, json!({"parts": [forwarded]})),
+        (
+            "beside_forwarded",
+            owner,
+            json!({"parts": [text, forwarded]}),
+        ),
+        ("with_image", owner, typed_with(OFF, &[url()])),
+    ];
+    let mut replies: Vec<Reply> = refused
+        .iter()
+        .flat_map(|(id, ..)| calls_it(id, false))
+        .collect();
+    replies.push(says("Do you want them off?"));
+    for id in ["earlier_turn", "card_answer", "routine", "no_owner"] {
+        replies.extend(calls_it(id, false));
+    }
+    replies.extend(calls_it("order", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    let unchanged = async |core: &Core, id: &str| {
+        let answer = told(&m, id);
+        assert!(answer["error"].is_string(), "{id}: {answer}");
+        assert_eq!(switch(&db, core).await, (Value::Null, 0, 0), "{id}");
+    };
+
+    for (id, address, body) in refused {
+        say_from(&core, address, body).await;
+        unchanged(&core, id).await;
+    }
+
+    say_from(&core, owner, typed(OFF)).await;
+    say_from(&core, owner, typed("Thanks.")).await;
+    unchanged(&core, "earlier_turn").await;
+
+    let card = open_todo(&db, "alpha", "What should change?", None, &[]).await;
+    let asked = m.requests().len();
+    let answered = client()
+        .post(format!("{}/goals/items/{card}/answer", api(&core)))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&json!({"text": OFF}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(answered.status(), 200);
+    settled(&db, &m, asked + 3).await;
+    unchanged(&core, "card_answer").await;
+
+    let change = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some(OFF),
+        ..Default::default()
+    };
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let routine = cron::set(
+        &store(&db).await,
+        &AgentId::new("alpha"),
+        "yearly",
+        change,
+        now,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let asked = m.requests().len();
+    let run = client()
+        .post(format!(
+            "{}/agents/alpha/automations/{}/run",
+            api(&core),
+            routine.0
+        ))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run.status(), 200);
+    settled(&db, &m, asked + 3).await;
+    unchanged(&core, "routine").await;
+
+    drop(core);
+    let core = core_at(&db, &m, &dir);
+    say_from(&core, owner, typed(OFF)).await;
+    unchanged(&core, "no_owner").await;
+
+    // The same call after the person's own order does change it, so nothing above was refused for another reason.
+    drop(core);
+    let core = owned(&db, &m, &dir);
+    say_from(&core, owner, typed(OFF)).await;
+    assert_eq!(
+        told(&m, "order"),
+        json!({"enabled": false, "changed": true})
+    );
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
+}
+
+#[tokio::test]
+async fn the_newest_message_of_the_turn_decides() {
+    let name = "notifications_steered";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release_first, first_gate) = std::sync::mpsc::channel();
+    let (release_second, second_gate) = std::sync::mpsc::channel();
+    let gated = |gate| Reply::Gated(vec!["One ".into(), "moment.".into()], gate);
+    let mut replies = vec![gated(first_gate)];
+    replies.extend(calls_it("newer_order", false));
+    replies.push(gated(second_gate));
+    replies.extend(calls_it("older_order", true));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+
+    for (opening, joining, release) in [
+        ("How was your day?", OFF, release_first),
+        (
+            "Turn notifications on",
+            "What time is it?",
+            release_second,
+        ),
+    ] {
+        let mut turn = send_from(&core, Some(OWNER_ADDRESS), typed(opening)).await;
+        let mut body = String::new();
+        read(&mut turn, &mut body, Some("event: assistant.delta")).await;
+        let joined = send_from(&core, Some(OWNER_ADDRESS), typed(joining)).await;
+        assert_eq!(
+            frames(&whole(joined).await)[0].data["delivery"],
+            "steered"
+        );
+        release.send(()).unwrap();
+        read(&mut turn, &mut body, None).await;
+        done(&frames(&body));
+    }
+
+    assert_eq!(
+        told(&m, "newer_order"),
+        json!({"enabled": false, "changed": true})
+    );
+    assert!(told(&m, "older_order")["error"].is_string());
+    assert_eq!(switch(&db, &core).await, (json!(false), 1, 1));
+}
+
+#[tokio::test]
+async fn a_write_the_settings_refuse_is_told_as_a_failure_and_changes_nothing() {
+    let name = "notifications_failed";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let m = scripted_turns(calls_it("off", false).into());
+    let core = owned(&db, &m, &dir);
+    // A stored value this version does not allow, so no settings write passes the check.
+    db_batch(
+        &db,
+        r#"INSERT INTO public.settings (rev, by, base, settings) VALUES
+            (1, '{"kind": "cli", "principal": "owner", "device": "desk"}', 0, '{"todos": {"ceiling": 0}}')"#,
+    )
+    .await;
+
+    say_from(&core, Some(OWNER_ADDRESS), typed(OFF)).await;
+    let answer = told(&m, "off");
+    assert!(
+        vs(&answer, "error").starts_with("Nothing was changed"),
+        "{answer}"
+    );
+    assert!(answer.get("changed").is_none(), "{answer}");
+    assert_eq!(switch(&db, &core).await, (Value::Null, 1, 0));
+}
