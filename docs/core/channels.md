@@ -42,7 +42,7 @@ LINA Helper (`services/helper/macos`) reads KakaoTalk and then the Mac's Message
 
 - **Read-only copy:** Each pass copies the store and its `-wal` and `-shm` siblings into a private `0700` temporary directory, opens only the copy read-only, writes nothing to an app's files, and deletes the temporary copy when the pass ends. No store file leaves the Mac, and Helper never signs in to any account.
 - **KakaoTalk:** The encrypted SQLCipher store is decrypted in memory only. The 32-byte key is derived on that Mac from the Mac's hardware UUID (`IOPlatformUUID`) and the account's user ID (PBKDF2-HMAC-SHA256, 100,000 rounds), wiped from memory after decryption, and never stored, logged, or sent to the core.
-- **Messages:** Reads iMessage, RCS, and SMS. An SMS room is handed in only when the person has written in it (`is_from_me = 1`). Attachments carry only `{name, kind}` metadata.
+- **Messages:** Reads iMessage, RCS, and SMS, and hands in every room, also one the owner never wrote in. Sign-in codes sent by SMS are therefore stored and searchable like any other message. Attachments carry only `{name, kind}` metadata.
 - **Failure and empty pass reporting:** Every 10-minute pass is reported to `POST /api/lina/channels/intake`, including passes with no new messages. Unopenable stores (key mismatch after a new Mac or reinstall, revoked Full Disk Access, missing or unreadable store) are reported as failed passes with channel and machine, never passed over.
 - **Data boundary:** Text read from channels is external source material. The core passes channel text to models only inside `<external-data>` blocks marked line by line (`> `), never as the owner's words.
 
