@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
 use chrono::NaiveDate;
-use futures_util::future::{BoxFuture, FutureExt as _};
+use futures_util::future::FutureExt as _;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -16,7 +16,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use super::calls::Calls;
+use super::calls::{self, Calls};
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
@@ -122,7 +122,8 @@ enum Course {
     Stopping(Instant),
 }
 
-type Cover<'a> = BoxFuture<'a, Result<bool, StoreError>>;
+type Covered = Result<bool, StoreError>;
+type Cover<'a> = calls::Cover<'a, Covered>;
 type Heard = Result<Option<String>, StoreError>;
 type ForgetMark = (i64, i64, i64, i64);
 type PendingToolMark = (String, ForgetMark, bool);
@@ -185,9 +186,9 @@ enum Length<'a> {
 }
 
 impl Length<'_> {
-    async fn covered(&mut self) -> Result<bool, StoreError> {
+    async fn covered(&mut self) -> Covered {
         match self {
-            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.await,
+            Self::Covering { cover, .. } | Self::Refused { cover, .. } => cover.ended().await,
             Self::Idle | Self::Long | Self::Holding => future::pending().await,
         }
     }
@@ -2453,7 +2454,7 @@ impl<'a> Conversing<'a, '_> {
     async fn listen<'h>(
         &mut self,
         host: &'h Host<'h>,
-        answers: &Calls<'h, PendingAnswer>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
         mut stop: impl Future<Output = ()> + Unpin,
     ) -> Ended
     where
@@ -2873,7 +2874,7 @@ impl<'a> Conversing<'a, '_> {
                                         Err(ended) => return ended,
                                     }
                                 } else {
-                                    length = Length::Refused { cover: self.cover(), outcome };
+                                    length = Length::Refused { cover: self.cover(answers), outcome };
                                 }
                             } else {
                                 let end = settled(course, outcome, retries.heard);
@@ -3107,7 +3108,7 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_answer(
         &self,
-        answers: &Calls<'a, PendingAnswer>,
+        answers: &Calls<'a, PendingAnswer, Covered>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
@@ -3116,7 +3117,7 @@ impl<'a> Conversing<'a, '_> {
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
-                cover: self.cover(),
+                cover: self.cover(answers),
                 kept: Vec::new(),
             };
         }
@@ -3136,8 +3137,8 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_revalidated_answer<'h>(
         &self,
-        answers: &Calls<'h, PendingAnswer>,
-        length: &mut Length<'a>,
+        answers: &Calls<'h, PendingAnswer, Covered>,
+        length: &mut Length<'h>,
         host: &'h Host<'h>,
         call: frame::Call,
         note: Option<String>,
@@ -3150,7 +3151,7 @@ impl<'a> Conversing<'a, '_> {
             *length = Length::Holding;
         } else if matches!(length, Length::Long) {
             *length = Length::Covering {
-                cover: self.cover(),
+                cover: self.cover(answers),
                 kept: Vec::new(),
             };
         }
@@ -3300,12 +3301,15 @@ impl<'a> Conversing<'a, '_> {
         }
     }
 
-    fn cover(&self) -> Cover<'a> {
+    fn cover<'h>(&self, answers: &Calls<'h, PendingAnswer, Covered>) -> Cover<'h>
+    where
+        'a: 'h,
+    {
         let (services, turn, window) = (self.services, self.turn, i64::from(self.setup.window));
-        Box::pin(async move {
+        answers.cover(Box::pin(async move {
             compact::cover(services, turn, window).await?;
             compact::due(services, turn).await
-        })
+        }))
     }
 
     fn has_held_output(&self) -> bool {
