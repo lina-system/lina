@@ -100,9 +100,10 @@ downloads and checks the new release while the server still runs, then:
 1. Stops `lina-server`, so nothing is written during the backup.
 2. Takes a backup with the installed release's `lina-core storage backup` into
    `~/lina-server/backups/<UTC time>-from-<old version>/<UTC date>/`: the database and the Forge repositories. A
-   whole copy of the old programs, `app/`, `skills/` and `store/` (about 300 MB) goes into `release/` beside it. **If
-   the backup or the copy fails, the upgrade stops there**: the old programs and the store are untouched, and a server
-   that was running is started again, also when an earlier run that was killed had stopped it. Only a run
+   whole copy of the old programs, `app/`, `skills/` and `store/` (about 300 MB) goes into `release/` beside it. It
+   then reads the files back: the whole dump, and each repository's bundle against the repository. **If the backup or the
+   copy fails, or a file is empty, cut short or missing, the upgrade stops there** and says what is wrong: the old
+   programs and the store are untouched, and a server that was running is started again, also when an earlier run that was killed had stopped it. Only a run
    that is killed or fails after it began to replace the programs, and before the new release is ready to start, leaves
    it stopped until the upgrade is run again. If you start and later stop the server yourself after a run was killed, the
    next run that fails can start it once more. A store that is not

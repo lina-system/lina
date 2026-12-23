@@ -233,6 +233,40 @@ copy_release() {
     done
 }
 
+# The files themselves, whatever `storage backup` reported: a dump that reads to its end and holds a store, and for each
+# repository with commits a bundle that gives the same ones. The server is stopped, so nothing moves meanwhile.
+check_backup() {
+    local container=$1 day repo name refs
+    day=$(echo "$folder"/????-??-??)
+    if [[ ! -s $day/db.dump ]]; then
+        echo "backup: the copy of the database is missing or empty" >&2
+        return 1
+    fi
+    if ! docker exec -i "$container" pg_restore -f /dev/null <"$day/db.dump"; then
+        echo "backup: the copy of the database is damaged or cut short" >&2
+        return 1
+    fi
+    if ! docker exec -i "$container" pg_restore --list <"$day/db.dump" | grep "TABLE DATA public schema_migrations " >/dev/null; then
+        echo "backup: the copy of the database holds no LINA store" >&2
+        return 1
+    fi
+    for repo in "$root"/repos/*.git; do
+        [[ -d $repo ]] || continue
+        name=$(basename "$repo" .git)
+        refs=$(git --git-dir "$repo" for-each-ref) || return 1
+        [[ -n $refs ]] || continue
+        if [[ ! -s $day/$name.bundle ]]; then
+            echo "backup: the copy of the repository $name is missing or empty" >&2
+            return 1
+        fi
+        if ! git clone --quiet --mirror "$day/$name.bundle" "$folder/check" || [[ $(git --git-dir "$folder/check" for-each-ref) != "$refs" ]]; then
+            echo "backup: the copy of the repository $name is damaged or lacks commits" >&2
+            return 1
+        fi
+        rm -rf "$folder/check" || return 1
+    done
+}
+
 # Migrations only go forward, so this backup is the way back. The installed release's own lina-core takes it, because
 # it knows the tables this store has. Each upgrade has its own folder: `storage backup` replaces a folder of the same
 # day, which would lose the first of two upgrades' backups.
@@ -241,7 +275,7 @@ back_up() {
     folder=$root/backups/$(date -u +%Y-%m-%dT%H%M%SZ)-from-$installed
     mkdir -p "$root/backups"
     mkdir -m 700 "$folder"
-    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container" && copy_release); then
+    if ! (load_env && core storage backup "$folder" --forge "file://$root/repos/{repo}.git" --store-container "$container" && check_backup "$container" && copy_release); then
         rm -rf "$folder"
         die "the backup failed, so nothing was upgraded: lina-server $installed and its store are as they were"
     fi

@@ -8,6 +8,8 @@
 #   - installs the previous release with that release's own install.sh and says something to LINA;
 #   - upgrades with a pg_dump that fails, and asserts that the run stops and the programs, the store's migrations and
 #     the running server are the previous release's, untouched, also when a run killed before it had stopped the server;
+#   - upgrades with a backup that reports success but is empty, cut short or lacks a repository, and asserts the same and
+#     that the output says what is wrong;
 #   - upgrades, and asserts that the backup is where the output says and that what was said is still there, and that a
 #     second run of the command during the backup is refused, and that the new release answers a message;
 #   - writes to the upgraded store, runs the restore command as printed, and asserts that the previous release answers
@@ -180,6 +182,44 @@ old "after a failed backup"
 diff "$tmp/programs" <(programs) || fail "a failed backup changed the programs"
 [[ -z $(ls "$root/backups") ]] || fail "a failed backup left a folder behind"
 expect "a failed backup stops the upgrade; programs, store and server are untouched"
+
+# `storage backup` reports success in each of these, and its files are not whole.
+mkdir "$tmp/damaged"
+cat >"$tmp/damaged/docker" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" pg_dump "* ]]; then
+    case \$DAMAGE in
+    empty) exit 0 ;;
+    cut) $(command -v docker) "\$@" | head -c -5000; exit 0 ;;
+    esac
+fi
+exec $(command -v docker) "\$@"
+EOF
+cat >"$tmp/damaged/git" <<EOF
+#!/usr/bin/env bash
+if [[ " \$* " == *" bundle create "* ]]; then
+    [[ \$DAMAGE != no-bundle ]] || exit 0
+    $(command -v git) "\$@" || exit 1
+    [[ \$DAMAGE != cut-bundle ]] || for file in "\$@"; do [[ \$file != *.bundle ]] || truncate -s -40 "\$file"; done
+    exit 0
+fi
+exec $(command -v git) "\$@"
+EOF
+chmod 755 "$tmp/damaged/docker" "$tmp/damaged/git"
+damaged() {
+    if DAMAGE=$1 PATH=$tmp/damaged:$PATH install_from "$candidate" >"$tmp/damaged-$1.out" 2>&1; then
+        fail "the upgrade went on with a backup whose files are not whole: $1"
+    fi
+    grep -qF "backup: $2" "$tmp/damaged-$1.out" || fail "the upgrade does not say what is wrong with the backup: $1"
+    old "after a backup whose files are not whole: $1"
+    [[ -z $(ls "$root/backups") ]] || fail "a backup whose files are not whole left a folder behind: $1"
+}
+damaged empty "the copy of the database is missing or empty"
+damaged cut "the copy of the database is damaged or cut short"
+damaged no-bundle "the copy of the repository inbox is missing or empty"
+damaged cut-bundle "the copy of the repository inbox is damaged or lacks commits"
+diff "$tmp/programs" <(programs) || fail "a backup whose files are not whole changed the programs"
+expect "a backup that reports success but is empty, cut short or lacks a repository stops the upgrade and says so"
 
 mkdir "$tmp/early"
 cat >"$tmp/early/mkdir" <<EOF
