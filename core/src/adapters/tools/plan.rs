@@ -445,7 +445,7 @@ async fn change(
                 !areas.contains(repo)
                     || forge.is_some_and(|git| git.served(repo, &areas).is_some()),
                 format!(
-                    "'{repo}' is an area whose repository the core does not hand to work machines, as its Forge is on another machine: give the repository's address"
+                    "'{repo}' is an area whose repository the core cannot hand to work machines, which it does only from a Forge on its own machine: give the repository's address"
                 )
             );
             ensure!(

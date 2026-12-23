@@ -176,7 +176,8 @@ async fn an_area_s_name_is_no_repository_when_its_forge_is_on_another_machine() 
     let (goal, ..) = open_goal(&s, "alpha", "Totals", "Fix the totals", &[]).await;
     assert!(shared(&s, async |tx| goals::goal_area(tx, goal, "chairs").await).await);
     let plan = json!({"add": [{"kind": "code", "repo": "chairs", "title": "Fix", "purpose": "Fix totals",
-        "brief": "Fix totals.txt", "done_when": "Pushed fix", "proof": [{"kind": "test", "what": "the totals"}]}]});
+        "brief": "Fix totals.txt", "done_when": r#"{"command":{"argv":["make","test"],"timeout_secs":30}}"#,
+        "proof": [{"kind": "test", "what": "the totals"}]}]});
     let m = keyed(vec![
         ("goal", call("plan", plan)),
         ("goal", text("It is refused.")),
