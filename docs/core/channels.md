@@ -29,7 +29,7 @@ Imports external message spool files idempotently into memory (`lina-core serve 
 
 ## Earlier messages
 
-`lina-core keep channels backfill` brings an account's messages from before it was connected (`ts <= read_since`) into its rooms. `lina-core serve` runs it after each `keep` pass, every 5 minutes. It reads the messages that `lina-core keep <spool>` already stored in `talk.messages` and changes none of them. It opens no spool file and calls no messenger.
+`lina-core keep channels backfill` brings an account's messages from before it was connected (`ts <= read_since`) into its rooms. `lina-core serve` runs the same import in its own process every 5 minutes, with or without `--spool`, after the `keep` pass. It reads the messages that `lina-core keep <spool>` already stored in `talk.messages` and changes none of them. It opens no spool file and calls no messenger.
 
 - **Matching:** a stored message belongs to the connected account with its `platform` and `account` (`imessage` in the collector is the channel `messages`). A message that names another account, or none, stays out, and the command prints how many there are.
 - **Order and progress:** all accounts advance together, newest first, in batches of at most 500. A batch and the place it reached (`channels.backfills`) commit together, so an interrupted run resumes there. A message key a room already holds is not stored again or changed.

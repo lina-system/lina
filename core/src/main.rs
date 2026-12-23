@@ -1894,32 +1894,7 @@ async fn intake_eval(flags: &[&str]) -> Result<(), Error> {
 
 async fn channels_backfill() -> Result<(), Error> {
     let mut owner = owner_store().await?;
-    let done = backfill::run(&mut owner).await?;
-    if done.wrote > 0 {
-        people::propose(&mut owner).await?;
-    }
-    let rest = if done.paused {
-        "the rest waits for room in the daily allowance"
-    } else {
-        "nothing older is left"
-    };
-    println!(
-        "lina-core: brought in {} earlier messages; {rest}",
-        done.wrote
-    );
-    let (other, none) = done.unclaimed;
-    if other + none > 0 {
-        println!(
-            "lina-core: {other} stored messages name an account that is not connected and {none} name none; \
-             they stay out"
-        );
-    }
-    if done.refused > 0 {
-        println!(
-            "lina-core: {} earlier messages have no room, id or sender and stay out",
-            done.refused
-        );
-    }
+    print!("{}", backfill::import(&mut owner).await?);
     Ok(())
 }
 
