@@ -2652,3 +2652,250 @@ async fn a_call_that_outlives_its_engine_does_not_answer_a_call_of_the_next() {
     );
     assert_eq!(snapshot(&own, &svc, &turn).await.turn_state, "complete");
 }
+
+const EVENTS: &str = "hashtextextended('public.events', 0)";
+const QUOTED: &str = "agent:alpha:quoted";
+
+/// A turn of beta whose search result something forgotten overtook before the engine wrote its line, and what alpha
+/// needs to forget `line` meanwhile.
+struct Overtaken {
+    db: support::Database,
+    own: Client,
+    locker: Client,
+    svc: TestServices,
+    eng: ScriptedEngine,
+    turn: Turn,
+    running: tokio::task::JoinHandle<()>,
+    line: i64,
+    order: i64,
+}
+
+impl Overtaken {
+    /// `quotes` gives the reference that the stored result holds, for the id of the line.
+    async fn start(name: &str, quotes: fn(i64) -> String) -> Self {
+        const FACT: &str = "Rowan keeps slate whistles in the barn.";
+        let db = support::database(name);
+        let own = owner(&db).await;
+        let locker = owner(&db).await;
+        let store = Store::connect(&db.app_dsn(), 8).await.unwrap();
+        let turn = seed_turn_for(&own, "beta").await;
+        let asking = seed_turn_for(&own, "alpha").await;
+        own.batch_execute(
+            "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth)
+             VALUES ('page-slate', '*', 'concept', 'Barn', '')",
+        )
+        .await
+        .unwrap();
+        let line: i64 = own
+            .query_one(
+                "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text)
+                 VALUES ('*', 'page-slate', '2026-11-20', 'agent', $1) RETURNING line_id",
+                &[&FACT],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        own.execute(
+            "UPDATE talk.turns SET state = 'running' WHERE turn_id = $1",
+            &[&asking.id],
+        )
+        .await
+        .unwrap();
+        let order: i64 = own
+            .query_one(
+                "SELECT message_id FROM talk.messages WHERE turn_id = $1",
+                &[&asking.id],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let hit = |reference: String| {
+            json!({"hits": [{"ref": reference, "kind": "line", "excerpt": FACT}]}).to_string()
+        };
+        // An older result of alpha that quotes the line, so every forget of it changes this row first.
+        own.execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, scope,
+                 content, content_sha256, ts, tool_call_id, tool_name)
+             VALUES ($1, 'agent', 'alpha', $2, $2, $3, 'tool', 'agent', $4,
+                 encode(sha256(convert_to($4, 'UTF8')), 'hex'), now(), 'quoted', 'search')",
+            &[
+                &QUOTED,
+                &asking.conversation.to_string(),
+                &asking.id,
+                &hit(format!("line:{line}")),
+            ],
+        )
+        .await
+        .unwrap();
+        let result = json!({"type": "message", "id": "t-slate", "message": {
+            "role": "toolResult", "toolCallId": "s1", "toolName": "search", "isError": false,
+            "content": [{"type": "text", "text": hit(quotes(line))}]
+        }})
+        .to_string();
+        let eng = ScriptedEngine::new(
+            name,
+            json!([
+                [
+                    {"type": "tool_call", "id": "c1", "call": "s1", "tool": "search", "arguments": {"query": "slate"}},
+                    {"type": "wait_tool_result"},
+                    {"type": "wait_file", "file": "write"},
+                    {"type": "line", "line": result},
+                    {"type": "held"},
+                    {"type": "sleep_forever"}
+                ],
+                [
+                    {"type": "line", "line": assistant_line("a1", 100, "Nothing to share.")},
+                    {"type": "settled", "says": 1, "outcome": "completed"}
+                ]
+            ]),
+        );
+        let svc = services(store, eng.dir.join("home"), Arc::new(Disabled));
+        let engine = talk::test_engine(eng.script.clone(), eng.dir.join("home"));
+        let (s, t) = (svc.clone(), clone_turn(&turn));
+        let running = tokio::spawn(async move {
+            let (tx, _rx) = mpsc::unbounded_channel();
+            talk::test_run_turn(&s, &engine, t, tx, std::future::pending()).await;
+        });
+        eng.wait_for("tool-c1.json").await;
+        // What an earlier forget of something every agent reads leaves for the reads under way.
+        own.batch_execute("INSERT INTO memory.shared_forget_marks DEFAULT VALUES")
+            .await
+            .unwrap();
+        Self {
+            db,
+            own,
+            locker,
+            svc,
+            eng,
+            turn,
+            running,
+            line,
+            order,
+        }
+    }
+
+    /// Alpha forgets the line. Gives the process of its session, and its outcome.
+    async fn forget(
+        &self,
+    ) -> (
+        i32,
+        tokio::task::JoinHandle<Result<String, tokio_postgres::Error>>,
+    ) {
+        let alpha = owner(&self.db).await;
+        let pid = alpha
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
+        let (line, order) = (self.line, self.order);
+        let forget = tokio::spawn(async move {
+            alpha
+                .batch_execute(
+                    "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
+                )
+                .await?;
+            let outcome = alpha
+                .query_one(
+                    "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+                    &[&line, &order],
+                )
+                .await?
+                .get(0);
+            alpha.batch_execute("COMMIT").await?;
+            Ok::<String, tokio_postgres::Error>(outcome)
+        });
+        (pid, forget)
+    }
+
+    /// Checks that both end, and that neither is ended for the other's sake.
+    async fn both_end(
+        self,
+        forget: tokio::task::JoinHandle<Result<String, tokio_postgres::Error>>,
+    ) {
+        let forgot = tokio::time::timeout(WAIT, forget)
+            .await
+            .expect("the forget ends")
+            .unwrap();
+        tokio::time::timeout(WAIT, self.running)
+            .await
+            .expect("the turn ends")
+            .unwrap();
+        let state = snapshot(&self.own, &self.svc, &self.turn).await.turn_state;
+        assert!(
+            forgot.is_ok() && state == "complete",
+            "the scrub and the forget block each other: the forget gave {forgot:?}, the turn is {state}"
+        );
+        assert_eq!(forgot.unwrap(), "forgotten");
+        let result: String = self
+            .own
+            .query_one(
+                "SELECT content FROM talk.messages WHERE tool_call_id = 's1'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(result, "Memory changed while reading; try again.");
+    }
+}
+
+/// The forget has the events lock from its first pass, and needs the scrubbed result in its second.
+#[tokio::test]
+async fn a_scrub_beside_a_later_pass_of_a_forget_ends_and_so_does_the_forget() {
+    let t = Overtaken::start("scrub_later_pass", |_| format!("msg:{QUOTED}")).await;
+    // Named to run after the trigger that takes the events lock.
+    t.own
+        .batch_execute(&format!(
+            "CREATE FUNCTION talk.hold_pass() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN PERFORM pg_advisory_xact_lock(177309); RETURN NEW; END $$;
+             CREATE TRIGGER zz_hold_pass AFTER UPDATE OF content ON talk.messages
+                 FOR EACH ROW WHEN (NEW.uid = '{QUOTED}') EXECUTE FUNCTION talk.hold_pass();"
+        ))
+        .await
+        .unwrap();
+    t.locker
+        .batch_execute("SELECT pg_advisory_lock(177309);")
+        .await
+        .unwrap();
+    let (_, forget) = t.forget().await;
+    until(
+        &t.own,
+        &held(1),
+        "the forget does not stop after its first pass",
+    )
+    .await;
+    t.eng.touch("write");
+    until(&t.own, &held(2), "the scrub does not wait for the forget").await;
+    t.locker
+        .batch_execute("SELECT pg_advisory_unlock(177309);")
+        .await
+        .unwrap();
+    t.both_end(forget).await;
+}
+
+/// The forget locks the scrubbed result in its first pass, before it has the events lock.
+#[tokio::test]
+async fn a_scrub_beside_the_first_pass_of_a_forget_ends_and_so_does_the_forget() {
+    let t = Overtaken::start("scrub_first_pass", |line| format!("line:{line}")).await;
+    t.locker
+        .batch_execute(&format!("SELECT pg_advisory_lock({EVENTS});"))
+        .await
+        .unwrap();
+    t.eng.touch("write");
+    until(
+        &t.own,
+        &held(1),
+        "the scrub does not wait for the events lock",
+    )
+    .await;
+    let (pid, forget) = t.forget().await;
+    let waits = format!(
+        "SELECT coalesce(bool_or(wait_event_type = 'Lock'), false) FROM pg_stat_activity WHERE pid = {pid}"
+    );
+    until(&t.own, &waits, "the forget does not wait").await;
+    t.locker
+        .batch_execute(&format!("SELECT pg_advisory_unlock({EVENTS});"))
+        .await
+        .unwrap();
+    t.both_end(forget).await;
+}
