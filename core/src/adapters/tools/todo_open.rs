@@ -62,7 +62,7 @@ struct WriteArg {
 pub fn register(tools: &mut Tools, needs: &Needs) {
     let mut parameters = obj!({
         "what": {"type": "string", "description": "What the person must do or decide, as one short line"},
-        "why": {"type": "string", "description": "Why it is needed: what waits on it"},
+        "why": {"type": "string", "description": "Why it is needed: what waits on it. For a judgement, the premise the decision rests on and the cost of getting it wrong"},
         "recommend": {"type": "string", "description": "The option the work goes on with when nobody answers; needed whenever options are given, and left out on a judgement"},
         "options": {"type": "array", "items": {"type": "string"}, "description": "The answers you offer, for a decision; leave out for a plain to-do"},
         "due": {"type": "string", "description": "The date it is due, YYYY-MM-DD"},
