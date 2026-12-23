@@ -93,6 +93,7 @@ body:has(#goal-board) .workspace > header {
   border-radius: var(--r-ctl);
   background: var(--accent-fill);
   color: var(--on-accent);
+  box-shadow: var(--shadow-accent);
 }
 #goal-board .g-mini .g-new:hover {
   background: var(--accent-fill);

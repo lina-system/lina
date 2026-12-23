@@ -175,6 +175,8 @@
   --shadow-raise: 0 1px 2px rgb(0 0 0 / 0.12); /* the selected segment of a segmented control */
   --shadow-field: 0 1px 3px rgb(22 39 32 / 0.02); /* the composer, which stands in the page */
   --shadow-knob: 0 1px 3px rgb(0 0 0 / 0.25); /* a switch's knob */
+  --shadow-accent: 0 1px 2px rgb(12 60 50 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.14); /* the + button */
+  --shadow-face: inset 0 0 0 1px rgb(255 255 255 / 0.14), 0 1px 2px rgb(27 59 47 / 0.14); /* a face in the rail and the goal list */
   --sidebar-width: 240px;
   --list-width: 380px;
   --toolbar: 60px;
