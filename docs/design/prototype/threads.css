@@ -464,41 +464,119 @@
 .g-detail.g-peek {
   z-index: 1;
 }
-/* A goal thread's header: the title with the goal's state beside it, then the agent's face and name. */
+/* A goal thread's header: the title over who talks, the state and the start; then rename and the menu. */
 .gt-title {
   display: flex;
-  align-items: center;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
   flex: 1;
   min-width: 0;
   margin-left: 3px;
 }
 .gt-title h1 {
-  min-width: 0;
+  max-width: 100%;
+  font-size: 15px;
+  line-height: 24px;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 .gt-title small {
-  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
   font-size: 12px;
   line-height: 1.3;
   color: var(--label-2);
   white-space: nowrap;
 }
-.gt-general .face {
-  width: 23px;
-  height: 23px;
+header.gt-header .gt-title .face {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 0;
 }
-.gt-general {
-  gap: 8px;
-  padding: 4px 10px 4px 6px;
+.gt-title small span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.gt-header [data-rename] {
+  color: var(--label-2);
+}
+.gt-menu {
+  position: relative;
+}
+.gt-menu summary {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  color: var(--label-2);
+  list-style: none;
+}
+.gt-menu > div {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 6;
+  padding: 4px;
+  border: var(--border);
+  border-radius: var(--r-bubble);
+  background: var(--raised);
+  box-shadow: var(--shadow-float);
+}
+.gt-menu button {
+  gap: 12px;
+  min-height: 44px;
+  padding: 0 12px;
   color: var(--label);
-  font-size: 14px;
-  font-weight: 550;
+  white-space: nowrap;
 }
-@media (max-width: 1120px) {
-  .gt-general .keeper-name {
+.gt-menu button .face {
+  width: 20px;
+  height: 20px;
+}
+#goal-rename {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+#goal-rename input {
+  flex: 1;
+  min-width: 0;
+  height: 44px;
+  padding: 0 10px;
+  border: 1px solid var(--accent);
+  border-radius: var(--r-ctl);
+  outline: 3px solid color-mix(in srgb, var(--accent) 18%, transparent);
+  background: var(--raised);
+  color: var(--label);
+  font-size: 17px;
+  font-weight: 600;
+}
+#goal-rename button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--raised);
+  color: var(--label);
+}
+#goal-rename .gt-save {
+  border: 0;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+@media (min-width: 901px) {
+  .gt-general {
     display: none;
   }
 }
@@ -581,7 +659,7 @@
 }
 .gt-evidence strong {
   display: block;
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
 }
 .gt-evidence small {
@@ -608,7 +686,6 @@
   flex: none;
 }
 .gt-text + .icon {
-  width: 16px;
   color: var(--label-2);
 }
 /* Where the message goes: a line across the top of the goal's composer. */
@@ -628,8 +705,12 @@
 }
 .gt-target b {
   min-width: 0;
+  padding: 3px 8px;
   overflow: hidden;
-  font-weight: 700;
+  border-radius: var(--r-row);
+  background: var(--flat-select);
+  color: var(--flat-ink);
+  font-weight: 500;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
@@ -679,10 +760,14 @@
     line-height: 1.35;
   }
   .gt-header .gt-title {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0;
     margin: 0;
+  }
+  .gt-menu,
+  .gt-title .face {
+    display: none;
+  }
+  .gt-header [data-rename] {
+    width: 44px;
   }
   .gt-header .gt-general .face {
     width: 26px;

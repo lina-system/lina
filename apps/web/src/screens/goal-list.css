@@ -133,30 +133,59 @@
 /* A row held in the lower half would sit under the sheet, so the sheet goes to the top. */
 .stack .goal-solo[data-preview][data-top] { inset: max(10px, var(--safe-top)) 10px auto; }
 
-/* A goal thread's header: the title, which a press renames, with the goal's state beside it; then the way to its progress
-   and results and the way to its agent's ordinary chat, the agent's face and name. */
+/* A goal thread's header: the title, which a press renames, over who talks and the goal's state; then its controls. */
 .thread-head { min-width: 0; flex: 1; gap: 8px; }
-.thread-title { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
-.thread-title > h1 { flex: 0 1 auto; }
+.thread-title { display: flex; flex: 1; flex-direction: column; align-items: flex-start; min-width: 0; }
+.thread-title > h1 { width: 100%; max-width: 100%; }
+/* The connection's line comes under the title alone, so the controls keep their place when it appears. */
+.split .toolbar-title:has(> .thread-head) { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; column-gap: 8px; }
+.split .toolbar-title > .thread-head { display: contents; }
+.split .thread-head > .thread-title { grid-area: 1 / 1; }
+.split .thread-head + .freshness { grid-area: 2 / 1; }
+.split .thread-head > .tool { grid-area: 1 / 2 / span 2; }
+.split .thread-head > .thread-menu { grid-area: 1 / 3 / span 2; }
+.split .thread-title > h1 { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }
+.split .thread-title .detail-title-edit { padding-block: 2px; margin-block: -2px; }
+.split .thread-head .tool > svg { width: 18px; height: 18px; }
 .thread-title .detail-title-edit { max-width: 100%; cursor: pointer; }
 @media (hover: hover) { .thread-title .detail-title-edit:hover { text-decoration: underline; text-decoration-color: var(--label-2); text-underline-offset: 4px; } }
-.thread-head small { flex: none; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); color: var(--label-2); }
+.thread-head small { display: flex; align-items: center; gap: 6px; max-width: 100%; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); color: var(--label-2); }
 .thread-head a { flex: none; justify-content: center; }
-.thread-head .tool { width: 36px; height: 36px; color: var(--label); }
-.thread-keeper { gap: 8px; min-height: 36px; padding: 4px 10px 4px 6px; border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); font-weight: var(--w-regular); }
-.thread-keeper .mark { width: 23px; height: 23px; }
+.thread-head .tool { width: 36px; height: 36px; color: var(--label-2); }
+.thread-people { display: flex; flex: none; gap: 2px; }
+.thread-people .mark { width: 18px; height: 18px; }
+.thread-keeper { border-radius: var(--r-ctl); }
 @media (hover: hover) { .thread-keeper:hover { background: var(--hover); } }
-@media (max-width: 1120px) { .split .thread-keeper { padding-inline: 6px; } .split .thread-label { display: none; } }
+.thread-menu { position: relative; display: flex; }
+.toolbar:has(.thread-menu > .popover) { position: relative; z-index: 6; }
+.thread-menu > .popover { width: max-content; max-width: 340px; padding: var(--compact-gap); }
+.thread-menu > .popover > a { justify-content: flex-start; gap: var(--control-gap); min-height: var(--touch-min); padding: 0 var(--control-gap); border-radius: var(--r-ctl); color: var(--label); font-size: var(--t-label); line-height: var(--lh-label); letter-spacing: var(--ls-label); }
+@media (hover: hover) { .thread-menu > .popover > a:hover { background: var(--hover); } }
+/* The name field stands beside the way back; its save and cancel are icons, and the controls it covers take no focus. */
+.thread-head:has(.rename-form) > :not(.thread-title) { visibility: hidden; }
+.split .thread-title .rename-form { left: calc(var(--head-start) + var(--touch-min) + var(--inset) - 12px); padding: 0 var(--inset) 0 0; }
+.thread-title .rename-form > .note.is-inline input { border-color: var(--separator); background: var(--raised); font-size: var(--t-title); line-height: var(--lh-title); letter-spacing: var(--ls-title); font-weight: var(--w-strong); }
+.thread-title .rename-form > .note.is-inline input:focus { border-color: var(--accent); outline: var(--ring-width) solid color-mix(in srgb, var(--accent) 18%, transparent); outline-offset: 0; box-shadow: none; }
+:is(.rename-save, .rename-cancel) { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--r-ctl); }
+.stack :is(.rename-save, .rename-cancel) { width: var(--touch-min); height: var(--touch-min); }
+.rename-save { background: var(--accent-fill); color: var(--on-accent); }
+.rename-save:disabled { opacity: 0.45; }
+.rename-cancel { border: var(--line) solid var(--separator); background: var(--raised); color: var(--label); }
 /* What the goal is doing, what waits on the owner and its reports, after the latest answer. */
 .thread-context { display: grid; gap: var(--list-start); max-width: var(--chat-col); margin: var(--list-start) auto 0; }
 /* One card whose rows are ruled apart, each with its mark on a tint. */
 .thread-rows { min-width: 0; margin: 0; padding: var(--compact-gap); border: var(--line) solid var(--edge); border-radius: var(--r-item); background: var(--chat-card); box-shadow: var(--talk-card-shadow); list-style: none; }
+.thread-rows > li { border-radius: 0; }
 .thread-rows > li + li { border-top: var(--line) solid var(--separator); }
 .thread-rows .flat-row { gap: var(--control-gap); min-height: 60px; padding: 8px var(--control-gap); }
+.thread-rows .flat-row strong { font-size: var(--t-body); line-height: var(--lh-body); letter-spacing: var(--ls-body); }
+.thread-rows .flat-row > .icon:last-child { width: 18px; height: 18px; }
 .thread-mark { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: var(--r-ctl); background: var(--flat-select); color: var(--flat-ink); }
 .thread-mark > svg:not(.item-card-ring) { width: 18px; height: 18px; }
 .thread-mark[data-tone=asks] { color: var(--orange-text); }
 .thread-mark[data-tone=lost] { color: var(--red-text); }
+/* Where a thread's message goes, as a tag on the composer's top row. */
+.agent-talk-form .thread-to { flex: 0 1 auto; padding: 3px 8px; border-radius: var(--r-row); background: var(--flat-select); color: var(--flat-ink); font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); font-weight: var(--w-regular); }
 
 .stack .goal-list { --fold-width: var(--touch-min); --tree-gap: var(--group-inset); --tree-pad: 0px; width: 100%; min-height: 100%; }
 @media (min-width: 600px) { .stack .goal-list { --preview-height: var(--lh-sub); } }
@@ -177,13 +206,10 @@
 /* Five 44 px buttons share this header, so nothing between them takes room from the title. */
 .stack .thread-head, .stack .thread-head + .toolbar-tools { gap: 0; }
 @media (max-width: 360px) { .stack .navbar:has(> .thread-head) { padding-inline: calc(4px + var(--safe-left)) calc(4px + var(--safe-right)); } }
-.stack .thread-title { flex-direction: column; align-items: flex-start; gap: 0; }
-.stack .thread-title > h1 { width: 100%; max-width: 100%; }
 .stack .thread-title .detail-title-edit { position: relative; width: 100%; min-height: var(--touch-min); padding-bottom: var(--lh-meta); margin-bottom: calc(-1 * var(--lh-meta)); }
 .stack .thread-head a { min-width: var(--touch-min); min-height: var(--touch-min); }
 .stack .thread-head .tool { color: var(--accent); }
 .stack .thread-keeper { padding: 0 8px; }
-.stack .thread-label { display: none; }
 .stack .thread-keeper .mark { width: 28px; height: 28px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 
 

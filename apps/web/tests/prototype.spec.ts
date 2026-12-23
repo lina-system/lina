@@ -30,6 +30,8 @@ test.afterEach(async ({ page }) => {
 test("goal threads keep history and drafts separate from one-shot chat targets", async ({ page }) => {
   await page.goto(origin + "#goal/1");
   await input(page, "겨울호 원고 교정").fill("마지막 문단");
+  // A wide window keeps the way to the ordinary chat in the header's menu.
+  if ((page.viewportSize()?.width ?? 0) > 900) await page.locator(".gt-menu > summary").click();
   await button(page, "리나 일반 대화").click();
   await button(page, "목표 지정").click();
   const main = page.locator("#app main");
