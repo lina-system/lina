@@ -543,7 +543,8 @@ describe("agent talk", () => {
     }
   });
 
-  test("doing-line phases, preview rollback/race, unreachable timeout, slow history & clock-skew dedup", async () => {
+  test("the doing line names the sending and the answering and is a plain button again after", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     let ans = () => {};
     const gAns = new Promise<void>((r) => (ans = r)), sH = new SyntheticSource(), tH = sH.agentTalk.bind(sH);
     sH.agentTalk = async (a, b, sig) => { await gAns; return tH(a, b, sig); };
@@ -560,19 +561,24 @@ describe("agent talk", () => {
     await waitFor(() => expect(box.getAllByTestId("talk-live")).toHaveLength(1));
     expect([send.disabled, line()?.textContent]).toEqual([true, "답하는 중"]);
     expect(vH.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
+    await tick(TALK_FRAME_MS * 20);
     await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
     expect(line()?.tagName).toBe("BUTTON");
     vH.unmount();
+  });
 
+  test("a refused message gives the goal list its last line back without another history read", async () => {
     let refP = () => {}, readingP = true;
+    const readsP: Promise<unknown>[] = [];
     const gP = new Promise<void>((r) => (refP = r)), sP = new SyntheticSource(), rP = sP.agentTalkHistory.bind(sP);
     sP.agentTalk = async () => { await gP; return { ok: false as const, status: 503, code: null }; };
-    sP.agentTalkHistory = (a) => (readingP ? rP(a) : new Promise<never>(() => undefined));
+    sP.agentTalkHistory = (a) => { const read = readingP ? rP(a) : new Promise<never>(() => undefined); if (readingP) readsP.push(read); return read; };
     const vP = await open("#/talk/ag-1", { wide: true, source: sP });
     const prevP = () => vP.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     const before = "변경 목록을 모으는 중이에요. 배포 순서는 답을 기다려요.";
     await waitFor(() => expect(prevP()).toBe(before));
-    await act(async () => { await new Promise((r) => setTimeout(r, 200)); });
+    // A read still open here could bring the old line back in the rollback's place.
+    await act(async () => { await Promise.all(readsP); });
     readingP = false;
     fieldValueClick(vP, "오늘 어디까지 했어요?");
     await waitFor(() => expect(prevP()).toBe("오늘 어디까지 했어요?"));
@@ -580,22 +586,28 @@ describe("agent talk", () => {
     await waitFor(() => expect(parts(vP).box.getByTestId("write-error")).toBeTruthy());
     expect(prevP()).toBe(before);
     vP.unmount();
+  });
 
-    let relL = () => {}, cutL = () => {}, readsL = 0;
+  test("a first history read that answers late does not replace the sent message in the goal list", async () => {
+    let relL = () => {}, cutL = () => {}, lateL: Promise<unknown> | undefined;
     const sL = new SyntheticSource(), rL = sL.agentTalkHistory.bind(sL);
     sL.agentTalk = async () => ({ ok: true as const, events: (async function* () { await new Promise<void>((r) => (cutL = r)); throw new Error("stream cut"); })() });
-    sL.agentTalkHistory = async (a) => { const r = await rL(a); if (a === "ag-1" && (readsL += 1) === 1) await new Promise<void>((res) => (relL = res)); return r; };
+    const gL = new Promise<void>((r) => (relL = r));
+    sL.agentTalkHistory = (a) => { if (a !== "ag-1" || lateL) return rL(a); const read = rL(a).then(async (r) => { await gL; return r; }); lateL = read; return read; };
     const vL = await open("#/talk/ag-1", { wide: true, source: sL });
     const prevL = () => vL.getByTestId("goal-talk-0").querySelector("[data-testid=talk-preview]")?.textContent;
     await waitFor(() => expect(parts(vL).send).toBeTruthy());
     fieldValueClick(vL, "오늘 어디까지 했어요?");
     await waitFor(() => expect(prevL()).toBe("오늘 어디까지 했어요?"));
     relL();
-    await act(async () => { await new Promise((r) => setTimeout(r, 100)); });
+    // The app took this promise first, so it has dealt with the late answer once the promise ends here.
+    await act(async () => { await lateL; });
     cutL();
     await waitFor(() => expect(prevL()).toBe("오늘 어디까지 했어요?"));
     vL.unmount();
+  });
 
+  test("an unreachable agent keeps the message sending until the answer, then gives its text back", async () => {
     vi.useFakeTimers(FAKE_TIMERS);
     const sU = new SyntheticSource(), rU = sU.agentTalkHistory.bind(sU);
     let postsU = 0;
@@ -612,7 +624,10 @@ describe("agent talk", () => {
     await tick(35_000);
     expect([parts(vU).box.getByTestId("write-error").textContent, parts(vU).box.queryAllByTestId("talk-mine").length, parts(vU).field.value]).toEqual(["에이전트 연결 안 됨", 0, "지금 상태 알려 주세요"]);
     vU.unmount();
+  });
 
+  test("a slow history does not repeat a message answered meanwhile", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sH1 = new SyntheticSource(), rH1 = sH1.agentTalkHistory.bind(sH1);
     sH1.agentTalkHistory = async (a) => { await new Promise((r) => setTimeout(r, 30_000)); return rH1(a); };
     const vH1 = await open("#/talk/ag-1", { wide: true, source: sH1 });
@@ -621,7 +636,10 @@ describe("agent talk", () => {
     await tick(30_000);
     expect([mineOf(parts(vH1).box), parts(vH1).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?", "오늘 어디까지 했어요?"], 2]);
     vH1.unmount();
+  });
 
+  test("a refused message with the words of an older one leaves only the older one of a slow history", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sH2 = new SyntheticSource(), rH2 = sH2.agentTalkHistory.bind(sH2);
     sH2.agentTalkHistory = async (a) => { await new Promise((r) => setTimeout(r, 30_000)); return rH2(a); };
     sH2.agentTalk = async () => { await new Promise((r) => setTimeout(r, 40_000)); return { ok: false as const, status: 503, code: "gateway_unreachable" }; };
@@ -631,7 +649,10 @@ describe("agent talk", () => {
     await tick(15_000);
     expect([mineOf(parts(vH2).box), parts(vH2).box.getAllByTestId("talk-reply").length]).toEqual([["어디까지 왔어요?"], 1]);
     vH2.unmount();
+  });
 
+  test("a repeated message is shown once beside a slow history stamped by another clock", async () => {
+    vi.useFakeTimers(FAKE_TIMERS);
     const sSnap = new SyntheticSource(), rSnap = sSnap.agentTalkHistory.bind(sSnap), tSnap = sSnap.agentTalk.bind(sSnap);
     let took: string | null = null, tookId: string | undefined;
     (sSnap as unknown as { talked: () => void }).talked = () => undefined;
