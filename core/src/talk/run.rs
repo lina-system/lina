@@ -141,6 +141,7 @@ const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 
 struct WorldRecheck {
     sent: Option<String>,
+    tastes_sent: bool,
     kind: Kind,
     talk: bool,
     awaiting: bool,
@@ -151,8 +152,13 @@ struct WorldRecheck {
 
 impl WorldRecheck {
     async fn check(&self, services: &Services, turn: &Turn) -> Result<bool, Failure> {
-        if self.sent.is_none() {
-            return Ok(false);
+        if self.tastes_sent
+            && !turn
+                .scoped(&services.store, crate::world::friendships::is_enabled)
+                .await
+                .map_err(Failure::store)?
+        {
+            return Ok(true);
         }
         world_slot_changed_for_attempt(
             &services.store,
@@ -380,6 +386,8 @@ struct Setup {
     notes: String,
     /// Redacted World slot currently loaded into the running engine, if any.
     world_slot_sent: Option<String>,
+    /// The last request's prompt named a taste from the agent's World.
+    world_tastes_sent: bool,
     /// Content hashes (keyed by message uid) of search/open tool messages delivered to the engine.
     tool_digests: Option<HashMap<String, String>>,
     /// Redacted scoped Korean term slot currently loaded into the running engine, if any.
@@ -1452,7 +1460,13 @@ async fn assemble_open_prompt_with_slots(
     final_record: bool,
     omit_mood: bool,
 ) -> Result<(String, Option<String>, Option<String>), Failure> {
-    let base = crate::permissions::redact::stored(stored_prompt);
+    let base = turn
+        .scoped(store, async |tx| {
+            crate::world::tastes::prompt_for_request(tx, stored_prompt).await
+        })
+        .await
+        .map_err(Failure::store)?;
+    let base = crate::permissions::redact::stored(&base);
     let slot = world_slot(
         store,
         world_state,
@@ -1783,6 +1797,7 @@ async fn launch(
     )
     .await?;
     setup.world_slot_sent = slot_sent;
+    setup.world_tastes_sent = crate::world::tastes::without_world_tastes(&prompt).is_some();
     if setup.tool_digests.is_none() {
         setup.tool_digests = Some(load_tool_digests(&services.store, turn).await?);
     }
@@ -1976,6 +1991,7 @@ async fn setup(
         digest: opening.first().and_then(|message| message.get(3)),
         notes: notes.join("\n\n"),
         world_slot_sent: None,
+        world_tastes_sent: false,
         tool_digests: None,
         term_slot_sent: None,
         presend_attempt: 0,
@@ -2948,6 +2964,7 @@ impl<'a> Conversing<'a, '_> {
     fn world_recheck(&self) -> WorldRecheck {
         WorldRecheck {
             sent: self.setup.world_slot_sent.clone(),
+            tastes_sent: self.setup.world_tastes_sent,
             kind: self.setup.kind,
             talk: self.setup.talk,
             awaiting: self.setup.awaiting,
@@ -3410,19 +3427,7 @@ impl<'a> Conversing<'a, '_> {
         let stale_tools = self.tool_results_changed().await?;
         if stale_tools
             || refresh_setup_prompt(self.services, self.turn, &mut self.setup).await?
-            || world_slot_changed_for_attempt(
-                &self.services.store,
-                &*self.services.world_state,
-                self.turn,
-                self.setup.world_slot_sent.as_deref(),
-                self.setup.kind,
-                self.setup.talk,
-                self.setup.awaiting,
-                self.setup.reset_reply,
-                self.setup.final_record,
-                self.setup.presend_attempt > 0,
-            )
-            .await?
+            || self.world_recheck().check(self.services, self.turn).await?
             || term_slot_changed(
                 &self.services.store,
                 self.turn,
@@ -3503,18 +3508,27 @@ impl<'a> Conversing<'a, '_> {
             );
             return;
         }
-        let job_id = match super::background::start_job(
-            &self.services.store,
-            &self.turn.agent,
-            self.turn.conversation,
-            self.turn.id,
-            Some(&self.turn.message),
-            &req.call,
-            &req.label,
-        )
-        .await
-        {
-            Ok(id) => id,
+        let started = async {
+            let prompt = self
+                .turn
+                .scoped(&self.services.store, async |tx| {
+                    crate::world::tastes::prompt_for_request(tx, &self.setup.prompt).await
+                })
+                .await?;
+            let job = super::background::start_job(
+                &self.services.store,
+                &self.turn.agent,
+                self.turn.conversation,
+                self.turn.id,
+                Some(&self.turn.message),
+                &req.call,
+                &req.label,
+            )
+            .await?;
+            Ok::<_, crate::store::StoreError>((prompt, job))
+        };
+        let (system_prompt, job_id) = match started.await {
+            Ok(started) => started,
             Err(err) => {
                 crate::store::report(&err);
                 self.handle.detach_accepted(
@@ -3530,7 +3544,7 @@ impl<'a> Conversing<'a, '_> {
             conversation_id: self.turn.conversation,
             origin_turn_id: self.turn.id,
             job_id,
-            system_prompt: self.setup.prompt.clone(),
+            system_prompt,
             model: self.setup.model.clone(),
             effort: self.setup.effort.clone(),
             window: self.setup.window,
@@ -3654,19 +3668,7 @@ impl<'a> Conversing<'a, '_> {
         // A steer can turn a social turn into protected work (`ref`/`answers`/`kind`), change the
         // subject into or out of a scoped term correction, or arrive after World is disabled or a
         // source changes, so reopen without the stale slot before delivery.
-        let world_changed = world_slot_changed_for_attempt(
-            &self.services.store,
-            &*self.services.world_state,
-            self.turn,
-            self.setup.world_slot_sent.as_deref(),
-            self.setup.kind,
-            self.setup.talk,
-            self.setup.awaiting,
-            self.setup.reset_reply,
-            self.setup.final_record,
-            self.setup.presend_attempt > 0,
-        )
-        .await;
+        let world_changed = self.world_recheck().check(self.services, self.turn).await;
         let reopen = match world_changed {
             Ok(true) => Ok(true),
             Ok(false) => {
