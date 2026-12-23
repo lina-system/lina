@@ -1,0 +1,37 @@
+# Input check on real glasses
+
+The input check records each input event as the glasses send it, before the client reads it. It exists only on the development server; `npm run build:glasses` leaves it out. It reads no conversation and needs no app token.
+
+## Run
+
+1. In `apps/`, run `npm ci`, `npm run generate`, then `node_modules/.bin/vite -c glasses/vite.glasses.config.ts --host 0.0.0.0`. The server is open to the local network: use a network you trust and stop it after the run.
+2. Make a QR code with the maker's CLI: `evenhub qr --url "http://<computer's address>:5173/?input"`. Scan it in the Even Realities app. The phone shows eight step buttons and the record; the lens shows `Choose a step on the phone`.
+3. Choose a step on the phone, wait until the lens names it, then make that gesture three times on one temple, a second or two apart. Wait two seconds before the next step. Do all eight steps, also those that show no event.
+4. If the phone says that the glasses refused a page, reload and start again. The record is lost on a reload.
+5. Tap the record on the phone to select it all, copy it, and paste it over the table below. Fill in the versions.
+6. If you have the ring, repeat the run with it and keep a second table.
+
+An event belongs to the step chosen when it arrived. `no event` means that the step was chosen and nothing arrived; `not run` means that it was never chosen. A `-` means that the glasses left the field out: a press usually arrives with no raw type, and the first row of a list with no index.
+
+## Read the result
+
+- `text | swipe up` and `text | swipe down` decide whether a swipe moves through the conversation. If either shows `no event`, the [gesture table](../README.md#glasses-gestures) still holds through press and double press.
+- `text | press`, `text | double press`, `list | press` and `list | double press` must each show events. The client depends on all four; open an issue if one shows none.
+- `list | swipe up` and `list | swipe down` may show `no event` while the highlight moves, because the glasses scroll a list themselves. Note whether the highlight moved.
+
+## Record
+
+| Date | Glasses firmware | Even app | Phone system | Input (temple or ring) | List highlight moved |
+| --- | --- | --- | --- | --- | --- |
+| | | | | | |
+
+| Container | Gesture | Order | Time (ms) | Event kind | Event container | Raw type | Index | Raw event |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| text | press | | | | | | | |
+| text | double press | | | | | | | |
+| text | swipe up | | | | | | | |
+| text | swipe down | | | | | | | |
+| list | press | | | | | | | |
+| list | double press | | | | | | | |
+| list | swipe up | | | | | | | |
+| list | swipe down | | | | | | | |

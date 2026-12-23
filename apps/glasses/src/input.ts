@@ -1,0 +1,95 @@
+import { CreateStartUpPageContainer, RebuildPageContainer, TextContainerUpgrade, type EvenAppBridge, type EvenHubEvent } from "@evenrealities/even_hub_sdk";
+import { cut } from "./conversation";
+import { containers, type LensBridge } from "./lens";
+
+export type InputBridge = LensBridge & Pick<EvenAppBridge, "textContainerUpgrade">;
+
+const SURFACES = ["text", "list"] as const, GESTURES = ["press", "double press", "swipe up", "swipe down"] as const;
+const STEPS = SURFACES.flatMap((surface) => GESTURES.map((gesture) => ({ surface, gesture, name: `${surface} | ${gesture}` })));
+type Step = (typeof STEPS)[number];
+
+interface Seen { readonly step: Step | null; readonly order: number; readonly ms: number; readonly kind: string; readonly name: string; readonly type: string; readonly index: string; readonly raw: string; }
+
+const ITEMS = ["Item 1", "Item 2", "Item 3"], LENS_ROWS = 5;
+const HEAD = "| Container | Gesture | Order | Time (ms) | Event kind | Event container | Raw type | Index | Raw event |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- |";
+
+/** The raw payload's field, which the host names `eventType` or `Event_Type`; "-" when it sent none. */
+function field(raw: Record<string, unknown>, name: string): string {
+  const sent = Object.entries(raw).find(([key]) => key.replaceAll("_", "").toLowerCase() === name.toLowerCase());
+  return sent ? String(sent[1]) : "-";
+}
+
+const kindOf = (event: EvenHubEvent) => (event.listEvent ? "list" : event.textEvent ? "text" : event.sysEvent ? "sys" : event.menuItemClickEvent ? "menu" : "unknown");
+const rowOf = (seen: Seen) => `| ${seen.step?.name ?? "- | -"} | ${seen.order} | ${seen.ms} | ${seen.kind} | ${seen.name} | ${seen.type} | ${seen.index} | \`${seen.raw}\` |`;
+
+/** Shows and records each input event before the client reads it. The steps are chosen on the phone: a gesture under test cannot steer its own test. */
+export class InputCheck {
+  private step: Step | null = null;
+  private readonly tried = new Set<Step>();
+  private readonly seen: Seen[] = [];
+  private drawing: Promise<unknown> = Promise.resolve();
+  private readonly note = Object.assign(document.createElement("p"), { role: "status" });
+  private readonly record = Object.assign(document.createElement("textarea"), { readOnly: true, rows: 24, cols: 80 });
+  constructor(private readonly bridge: InputBridge, private readonly root: HTMLElement, private readonly now: () => number = () => Math.round(performance.now())) {}
+
+  start(): void {
+    const buttons = STEPS.map((step) => {
+      const button = Object.assign(document.createElement("button"), { type: "button", textContent: step.name });
+      button.addEventListener("click", () => {
+        for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+        this.choose(step);
+      });
+      return button;
+    });
+    this.record.setAttribute("aria-label", "Record");
+    this.record.addEventListener("focus", () => this.record.select());
+    this.root.replaceChildren(...buttons, this.note, this.record);
+    this.bridge.onEvenHubEvent((event) => this.keep(event));
+    this.send(async () => (await this.bridge.createStartUpPageContainer(new CreateStartUpPageContainer(this.page()))) === 0);
+    this.write();
+  }
+
+  private choose(step: Step): void {
+    const moved = step.surface !== (this.step?.surface ?? "text");
+    this.step = step;
+    this.tried.add(step);
+    if (moved) this.send(() => this.bridge.rebuildPageContainer(new RebuildPageContainer(this.page())));
+    else this.update();
+    this.write();
+  }
+
+  private keep(event: EvenHubEvent): void {
+    const raw = event.jsonData ?? {};
+    this.seen.push({ step: this.step, order: this.seen.length + 1, ms: this.now(), kind: kindOf(event), name: field(raw, "containerName"), type: field(raw, "eventType"), index: field(raw, "currentSelectItemIndex"), raw: JSON.stringify(raw) });
+    this.update();
+    this.write();
+  }
+
+  // A rebuild puts a list's highlight back on its first row, so an event changes only the text.
+  private update(): void {
+    this.send(() => this.bridge.textContainerUpgrade(new TextContainerUpgrade({ containerID: 1, containerName: "talk", content: this.text() })));
+  }
+
+  private send(draw: () => Promise<boolean>): void {
+    this.drawing = this.drawing.then(draw).catch(() => false).then((drawn) => {
+      this.note.textContent = drawn ? "" : "The glasses refused the last page. Restart the check before you record anything more.";
+    });
+  }
+
+  private page() {
+    return containers({ text: this.text(), options: this.step?.surface === "list" ? ITEMS : null });
+  }
+
+  private text(): string {
+    const lines = this.seen.slice(1 - LENS_ROWS).reverse().map((seen) => `#${seen.order} ${seen.ms} ${seen.kind} ${seen.name} type ${seen.type} index ${seen.index}`);
+    return cut([this.step?.name ?? "Choose a step on the phone", ...lines].join("\n"), LENS_ROWS);
+  }
+
+  private write(): void {
+    const rows = STEPS.flatMap((step) => {
+      const seen = this.seen.filter((one) => one.step === step);
+      return seen.length ? seen.map(rowOf) : [`| ${step.name} | ${this.tried.has(step) ? "no event" : "not run"} | | | | | | |`];
+    });
+    this.record.value = [HEAD, ...this.seen.filter((one) => one.step === null).map(rowOf), ...rows].join("\n");
+  }
+}

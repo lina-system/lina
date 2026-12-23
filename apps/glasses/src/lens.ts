@@ -26,7 +26,7 @@ export function pageOf(view: View, me: string): Page {
   return { text: head + windowText(lines, Math.min(view.end ?? Infinity, lines.length - 1), room(ROWS), me), options: null };
 }
 
-function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTotalNum" | "textObject" | "listObject"> {
+export function containers(page: Page): Pick<CreateStartUpPageContainer, "containerTotalNum" | "textObject" | "listObject"> {
   const text = new TextContainerProperty({ xPosition: 0, yPosition: 0, width: WIDTH, height: page.options ? TEXT_HEIGHT : HEIGHT, containerID: 1, containerName: "talk", content: page.text, isEventCapture: page.options ? 0 : 1 });
   if (!page.options) return { containerTotalNum: 1, textObject: [text] };
   const list = new ListContainerProperty({ xPosition: 0, yPosition: TEXT_HEIGHT, width: WIDTH, height: HEIGHT - TEXT_HEIGHT, containerID: 2, containerName: "options", itemContainer: new ListItemContainerProperty({ itemCount: page.options.length, itemName: [...page.options], isItemSelectBorderEn: 1 }), isEventCapture: 1 });
