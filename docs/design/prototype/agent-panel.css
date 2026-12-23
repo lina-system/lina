@@ -2,9 +2,12 @@
 .side-activity,
 .note-list,
 .note-page {
-  padding: var(--inset);
+  padding: var(--inset) 20px;
   word-break: keep-all;
   overflow-wrap: anywhere;
+}
+[data-layout='phone'] :is(.side-activity, .note-list, .note-page) {
+  padding-inline: var(--inset);
 }
 :is(.side-activity, .note-list, .note-page) :is(ul, ol) {
   margin: 0;
@@ -31,7 +34,7 @@
 
 .side-activity {
   display: grid;
-  gap: var(--inset);
+  gap: var(--gap);
 }
 .activity-head {
   display: flex;
@@ -55,13 +58,13 @@
   flex: none;
   gap: 2px;
   padding: 2px;
-  border-radius: var(--r-block);
+  border-radius: var(--r-ctl);
   background: var(--tab-track);
 }
 .activity-scope button {
   min-height: 28px;
   padding: 0 var(--gap);
-  border-radius: var(--r-ctl);
+  border-radius: var(--r-row);
   color: var(--label-2);
   font-size: var(--t-sub);
   line-height: var(--lh-sub);
@@ -140,11 +143,12 @@
   border: var(--line) solid var(--separator);
   border-radius: var(--r-block);
   background: var(--bg-2);
+  line-height: var(--lh-label);
 }
 .activity-records {
   display: grid;
   gap: var(--inset);
-  padding: 18px var(--inset) 20px;
+  padding: 18px 22px 20px;
 }
 .activity-records h4 {
   font-size: var(--t-label);
@@ -158,7 +162,7 @@
 .activity-records li {
   position: relative;
   display: grid;
-  grid-template-columns: 40px 20px minmax(0, 1fr);
+  grid-template-columns: 52px 20px minmax(0, 1fr);
   gap: var(--gap);
   padding-bottom: 20px;
 }
@@ -170,7 +174,7 @@
   position: absolute;
   top: 20px;
   bottom: 0;
-  left: calc(49px + var(--gap));
+  left: calc(61px + var(--gap));
   width: 2px;
   background: var(--separator);
 }
@@ -179,6 +183,7 @@
 }
 .activity-clock {
   padding-top: 2px;
+  text-align: right;
   color: var(--label-2);
   font-size: var(--t-meta);
   line-height: var(--lh-meta);
@@ -237,6 +242,9 @@
   line-height: var(--lh-label);
   font-weight: var(--w-regular);
 }
+.note-count {
+  padding-block: 6px;
+}
 .note-list li:not(:last-child) {
   border-bottom: var(--line) solid var(--separator);
 }
@@ -246,7 +254,7 @@
   justify-items: start;
   gap: 6px;
   width: 100%;
-  padding: var(--inset) 0 14px;
+  padding: 28px 0 14px;
   color: var(--label);
 }
 .note-row strong {
@@ -281,22 +289,30 @@
   color: var(--label);
 }
 .note-page h3 {
-  margin-top: 8px;
+  margin-top: 28px;
   font-size: var(--t-large-title);
   line-height: 1.4;
   letter-spacing: var(--ls-title);
+  font-weight: 700;
 }
 .note-page .note-meta {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
-  margin-top: 8px;
+  margin-top: 20px;
 }
 .note-page h4 {
-  margin: 24px 0 8px;
+  margin: 34px 0 26px;
   font-size: var(--t-body);
   line-height: var(--lh-body);
+}
+.note-page .note-meta + h4 {
+  margin-top: 28px;
+}
+/* A try pads its own text, so the list gives that much back and the text keeps the page's rhythm. */
+.note-page ol {
+  margin-block: calc(-1 * var(--gap));
 }
 .note-page > p {
   font-size: var(--t-body);
@@ -313,14 +329,17 @@
   font-size: var(--t-body);
   line-height: var(--lh-body);
 }
-.note-page :is(p, li) strong {
+.note-page > p strong {
+  font-weight: 700;
+}
+.note-page li strong {
   font-weight: var(--w-strong);
 }
 .note-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
-  margin-top: 24px;
+  margin-top: 30px;
 }
 .note-actions button {
   min-height: var(--hit, var(--row-dense));
