@@ -191,11 +191,15 @@ test("a press whose release never arrives does not stop the keyboard from select
   fireEvent.keyDown(copies[0], { key: "Tab" });
   fireEvent.focusIn(copies[1]);
   expect(selected()).toBe(1);
-  fireEvent.mouseDown(copies[1]);
-  fireEvent.contextMenu(copies[1]);
+  // A right press waits as well: its menu opens on the text the person pressed.
+  fireEvent.mouseDown(copies[0], { button: 2 });
+  fireEvent.focusIn(copies[0]);
+  expect(selected()).toBe(1);
+  fireEvent.contextMenu(copies[0]);
   fireEvent.focusIn(copies[0]);
   expect(selected()).toBe(0);
-  fireEvent.mouseDown(copies[0], { button: 2 });
+  fireEvent.mouseDown(copies[0]);
+  fireEvent.blur(window);
   fireEvent.focusIn(copies[1]);
   expect(selected()).toBe(1);
 });

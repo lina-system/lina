@@ -172,10 +172,10 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
   const [selected, select] = useState<string>();
   useDismiss(!!selected, () => select(undefined));
   useLayoutEffect(() => {
-    // Selecting on the press would close an empty editor above and move the text before the release. A context menu can
-    // swallow the release, so the menu and the next key end the press too.
+    // Selecting on the press would close an empty editor above and move the text before the release. A context menu or
+    // another window can swallow the release, so they and the next key end the press too.
     let pressed = false;
-    const press = (event: Event) => { pressed = event.type === "mousedown" && (event as MouseEvent).button === 0; };
+    const press = (event: Event) => { pressed = event.type === "mousedown"; };
     const presses = ["mousedown", "mouseup", "dragend", "contextmenu", "keydown"];
     const pick = (event: Event) => {
       if (pressed) return;
@@ -184,10 +184,12 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
       select(section && reader.current?.contains(section) ? section.dataset.paragraph : undefined);
     };
     for (const type of presses) document.addEventListener(type, press, true);
+    window.addEventListener("blur", press);
     document.addEventListener("click", pick);
     document.addEventListener("focusin", pick);
     return () => {
       for (const type of presses) document.removeEventListener(type, press, true);
+      window.removeEventListener("blur", press);
       document.removeEventListener("click", pick);
       document.removeEventListener("focusin", pick);
     };
