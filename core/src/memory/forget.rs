@@ -380,6 +380,16 @@ pub async fn run(
     Ok(outcome)
 }
 
+/// Makes this transaction and every forget take turns. Taken before the events lock and before any row a forget rewrites.
+pub(crate) async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
+        &[],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn run_tx(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -406,13 +416,7 @@ async fn run_tx(
         expected_line = authorize_target(tx, &order, target, &explicit).await?;
     }
 
-    // Serialize mutations before any target row or page lock so concurrent batch
-    // forgets cannot deadlock against talk.forget_quoted_results' advisory lock.
-    tx.execute(
-        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-        &[],
-    )
-    .await?;
+    lock(tx).await?;
 
     // Record each explicit child before deleting a parent can cascade through it.
     let mut plan: Vec<_> = refs.iter().enumerate().collect();

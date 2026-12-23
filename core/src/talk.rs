@@ -1507,6 +1507,7 @@ pub(crate) async fn last(tx: &Transaction<'_>, turn: &Turn) -> Result<Option<Str
 }
 
 pub(crate) async fn settle_turn_calls(tx: &Transaction<'_>, turn: Uuid) -> Result<(), StoreError> {
+    tool_calls::lock_forgets(tx, turn).await?;
     tx.execute(SETTLE_TURN_CALLS, &[&turn]).await?;
     Ok(())
 }
@@ -1515,6 +1516,7 @@ pub(crate) async fn fail(store: &Store, turn: &Turn, failure: &Failure, follow_u
     let res = turn
         .scoped(store, async |tx| {
             if turn.routine {
+                tool_calls::lock_forgets(tx, turn.id).await?;
                 tx.execute(events::LOCK, &[]).await?;
                 let active = tx
                     .query_opt(

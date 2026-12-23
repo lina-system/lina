@@ -2618,3 +2618,67 @@ async fn pending_summary(name: &str, depth: i32) {
         1
     );
 }
+
+/// A result stored after its line went: only a forget empties the call, also one whose transaction is older than the
+/// turn. The store and the core list the same tools.
+#[tokio::test]
+async fn forget_empties_a_late_call_only_when_its_line_was_forgotten() {
+    let db = db_init("forget_late_call", &["a"]);
+    let c = owner(&db).await;
+    let conv = open_conv(&c, "a", "app").await;
+    let tools: Vec<String> = q1!(c, "SELECT talk.keeping_tools()");
+    assert_eq!(tools, lina_core::talk::tool_calls::KEEPING_TOOLS);
+    let line = "INSERT INTO memory.lines (agent_id, at, grade, text) VALUES ('a', current_date, 'agent', $1) RETURNING line_id";
+    let (deleted, forgotten): (i64, i64) =
+        (q1!(c, line, "Keeps bees."), q1!(c, line, "Keeps hens."));
+    ex!(c, "DELETE FROM memory.lines WHERE line_id = $1", deleted);
+
+    let older = owner(&db).await;
+    let (_, order, _) =
+        insert_turn_msg(&c, conv, "a", "running", "a:order", None, "Forget it.").await;
+    older
+        .batch_execute("BEGIN; SELECT set_config('lina.agent_id', 'a', true)")
+        .await
+        .unwrap();
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "a:said",
+        None,
+        "I keep bees and hens.",
+    )
+    .await;
+    let outcome: String = q1!(
+        older,
+        "SELECT outcome FROM memory.forget_line($1, $2, 'owner', NULL)",
+        forgotten,
+        order
+    );
+    older.batch_execute("COMMIT").await.unwrap();
+    assert_eq!(outcome, "forgotten");
+
+    for (id, line, arguments) in [
+        ("deleted", deleted, r#"{"text":"x"}"#),
+        ("forgotten", forgotten, "{}"),
+    ] {
+        let calls = serde_json::json!([{"id": id, "type": "function", "function": {"name": "remember", "arguments": r#"{"text":"x"}"#}}]);
+        ex!(
+            c,
+            "INSERT INTO talk.messages (uid, source, agent_id, turn_id, role, scope, content, content_sha256, ts, tool_calls, tool_call_id, tool_name)
+             VALUES ('a:call:' || $1::text, 'agent', 'a', $2, 'assistant', 'agent', '', 'x', now(), $3, NULL, NULL),
+                    ('a:result:' || $1::text, 'agent', 'a', $2, 'tool', 'agent', $4, 'x', now(), NULL, $1, 'remember')",
+            id,
+            turn,
+            calls,
+            format!(r#"{{"kept":"line:{line}"}}"#)
+        );
+        let left: String = q1!(
+            c,
+            "SELECT tool_calls #>> '{0,function,arguments}' FROM talk.messages WHERE uid = 'a:call:' || $1::text",
+            id
+        );
+        assert_eq!(left, arguments, "{id}");
+    }
+}

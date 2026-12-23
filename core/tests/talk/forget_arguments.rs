@@ -28,27 +28,31 @@ fn emptied(req: &Request, id: &str) {
     assert_eq!(pair(req, id), (json!({}), FORGOTTEN.to_owned()), "{id}");
 }
 
-/// Forgets the line that holds `text` from a conversation of alpha's that has no engine.
-async fn forget_line_as_alpha(own: &Client, text: &str) {
+/// The two forgets, by the words of the line or of the person's message.
+const LINE: &str = "SELECT f.outcome FROM memory.lines AS l, memory.forget_line(l.line_id, $1, 'owner', NULL) AS f WHERE l.text = $2";
+const MESSAGE: &str = "SELECT f.outcome FROM talk.messages AS m, talk.forget_message(m.uid, $1, 'owner') AS f WHERE m.speaker = 'owner' AND strpos(m.content, $2) > 0";
+
+/// Forgets from another conversation of `agent`'s, one that has no engine.
+async fn forget_as(own: &Client, agent: &str, forget: &str, text: &str) {
     let (conv, turn) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-    own.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'goal', 'x')", &[&conv]).await.unwrap();
-    own.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, 'alpha', $2, 'running', 'x', 'low')", &[&turn, &conv]).await.unwrap();
+    own.execute("INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, $2, 'goal', 'x')", &[&conv, &agent]).await.unwrap();
+    own.execute("INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort) VALUES ($1, $3, $2, 'running', 'x', 'low')", &[&turn, &conv, &agent]).await.unwrap();
     let order: i64 = own
         .query_one(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, speaker, grade, scope, content, content_sha256, ts)
-             VALUES ('order:' || $1::text, 'agent', 'alpha', $1::text, $1::text, $2, 'user', 'owner', 'owner', 'agent', 'Forget it.', 'x', now()) RETURNING message_id",
-            &[&conv.to_string(), &turn],
+             VALUES ('order:' || $1::text, 'agent', $3, $1::text, $1::text, $2, 'user', 'owner', 'owner', 'agent', 'Forget it.', 'x', now()) RETURNING message_id",
+            &[&conv.to_string(), &turn, &agent],
         )
         .await
         .unwrap()
         .get(0);
-    own.batch_execute(
-        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', 'alpha', true);",
-    )
+    own.batch_execute(&format!(
+        "BEGIN; SET LOCAL ROLE lina_app; SELECT set_config('lina.agent_id', '{agent}', true);"
+    ))
     .await
     .unwrap();
     let outcome: String = own
-        .query_one("SELECT f.outcome FROM memory.lines AS l, memory.forget_line(l.line_id, $1, 'owner', NULL) AS f WHERE l.text = $2", &[&order, &text])
+        .query_one(forget, &[&order, &text])
         .await
         .unwrap()
         .get(0);
@@ -106,70 +110,81 @@ async fn forgetting_a_message_empties_the_calls_made_from_it_and_no_other() {
 
 #[tokio::test]
 async fn forgetting_a_line_empties_the_call_in_another_agents_running_conversation() {
-    const GONE: &str = "Rowan keeps coral whistles in the shed.";
+    forget_while_running("app", "alpha", LINE, "Rowan keeps coral whistles in the shed.").await;
+}
+
+/// No goal is offered remember, so its call keeps no line, but the call and its words stay in the goal's conversation.
+#[tokio::test]
+async fn forgetting_a_message_empties_the_call_in_a_running_goal() {
+    forget_while_running("goal", "beta", MESSAGE, "I keep coral whistles").await;
+}
+
+/// `agent` forgets while an engine of beta's, in the chat or in a goal, holds the call and waits on its next tool.
+async fn forget_while_running(holder: &str, agent: &str, forget: &str, words: &str) {
+    const KEPT: &str = "Rowan keeps coral whistles in the shed.";
     let kind = |r: &Request| match tool_names(&r.body).contains(&"plan") {
         true => "goal",
         false => "app",
     };
-    for holder in ["app", "goal"] {
-        let (db, _, _) = start_agents(
-            &format!("talk_forget_args_{holder}"),
-            &["alpha", "beta"],
-            vec![],
+    let (db, _, _) = start_agents(
+        &format!("talk_forget_args_{holder}"),
+        &["alpha", "beta"],
+        vec![],
+    );
+    let own = owner(&db).await;
+    own.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '')").await.unwrap();
+    let dock: String = db_one(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.') RETURNING 'line:' || line_id").await;
+    let mut replies = rs! {
+        (holder, rcall!("call_keep", remember {"text": KEPT})),
+        (holder, rcall!("call_dock", open {"ref": &dock})),
+        (holder, says("Checked.")),
+    };
+    if holder == "goal" {
+        let open = json!({"title": "Check shed", "purpose": "Tidy", "direction": "Look", "expected": "Shed checked.", "how": "proceed"});
+        replies.extend(
+            rs! { ("app", call1("call_goal", "goal_open", open)), ("app", says("Opened.")) },
         );
-        let own = owner(&db).await;
-        own.batch_execute("INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth) VALUES ('dock', '*', 'concept', 'Dock', '')").await.unwrap();
-        let dock: String = db_one(&db, "INSERT INTO memory.lines (agent_id, page_slug, at, grade, text) VALUES ('*', 'dock', '2026-11-20', 'agent', 'Birch oars hang by the dock.') RETURNING 'line:' || line_id").await;
-        let mut replies = rs! {
-            (holder, rcall!("call_keep", remember {"text": GONE})),
-            (holder, rcall!("call_dock", open {"ref": &dock})),
-            (holder, says("Checked.")),
-        };
-        if holder == "goal" {
-            let open = json!({"title": "Check shed", "purpose": "Tidy", "direction": "Look", "expected": "Shed checked.", "how": "proceed"});
-            replies.extend(rs! { ("app", call1("call_goal", "goal_open", open)), ("app", says("Opened.")) });
-        }
-        let m = Magpie::keyed(kind, replies);
-        let core = Core::start(&db, &m);
-        let route = if holder == "goal" {
-            done(&post(&core, "beta", "Open the goal.").await);
-            let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
-            format!("{}/goals/items/{goal}/talk", api(&core))
-        } else {
-            format!("{}/agents/beta/talk", api(&core))
-        };
+    }
+    let m = Magpie::keyed(kind, replies);
+    let core = Core::start(&db, &m);
+    let route = if holder == "goal" {
+        done(&post(&core, "beta", "Open the goal.").await);
+        let goal: String = db_one(&db, "SELECT goal_id::text FROM goals.goals").await;
+        format!("{}/goals/items/{goal}/talk", api(&core))
+    } else {
+        format!("{}/agents/beta/talk", api(&core))
+    };
 
-        // The open waits for this lock, so the forget lands while beta's engine holds the call.
-        own.batch_execute("BEGIN; SELECT FROM memory.lines WHERE page_slug = 'dock' FOR UPDATE")
-            .await
-            .unwrap();
-        let turn = async {
-            let words = typed("I keep coral whistles in the shed. Keep that, then check the dock.");
-            let sent = client().post(route).header("x-lina-token", TOKEN).json(&words);
-            sent.send().await.unwrap().text().await.unwrap()
-        };
-        let forget = async {
-            until("the open to wait", || async {
-                let waiting: i64 = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'").await;
-                (waiting > 0).then_some(())
-            })
-            .await;
-            forget_line_as_alpha(&owner(&db).await, GONE).await;
-            own.batch_execute("COMMIT").await.unwrap();
-        };
-        let (body, ()) = tokio::join!(turn, forget);
-        has! { &body; "event: run.completed" };
+    // The open waits for this lock, so the forget lands while beta's engine holds the call.
+    own.batch_execute("BEGIN; SELECT FROM memory.lines WHERE page_slug = 'dock' FOR UPDATE")
+        .await
+        .unwrap();
+    let turn = async {
+        let words = typed("I keep coral whistles in the shed. Keep that, then check the dock.");
+        let sent = client().post(route).header("x-lina-token", TOKEN).json(&words);
+        sent.send().await.unwrap().text().await.unwrap()
+    };
+    let forgotten = async {
+        until("the open to wait", || async {
+            let waiting: i64 = db_cnt(&db, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%memory.reads%'").await;
+            (waiting > 0).then_some(())
+        })
+        .await;
+        forget_as(&owner(&db).await, agent, forget, words).await;
+        own.batch_execute("COMMIT").await.unwrap();
+    };
+    let (body, ()) = tokio::join!(turn, forgotten);
+    has! { &body; "event: run.completed" };
 
-        let held: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == holder).collect();
-        assert_eq!(pair(&held[held.len() - 2], "call_keep").0["text"], GONE);
-        emptied(held.last().unwrap(), "call_keep");
-        lacks! { &held.last().unwrap().body.to_string(); GONE };
-        drop(core);
-        if holder == "app" {
-            let (m, core) = run(&db, rs! { says("Still here.") });
-            done(&post(&core, "beta", "Go on.").await);
-            emptied(&m.requests()[0], "call_keep");
-        }
+    let held: Vec<_> = m.requests().into_iter().filter(|r| kind(r) == holder).collect();
+    assert_eq!(pair(&held[held.len() - 2], "call_keep").0["text"], KEPT);
+    emptied(held.last().unwrap(), "call_keep");
+    lacks! { &held.last().unwrap().body.to_string(); KEPT };
+    drop(core);
+    if holder == "app" {
+        let (m, core) = run(&db, rs! { says("Still here.") });
+        done(&post(&core, "beta", "Go on.").await);
+        emptied(&m.requests()[0], "call_keep");
     }
 }
 
@@ -196,7 +211,7 @@ async fn a_forget_before_the_result_is_stored_still_empties_the_call() {
             (waiting > 0).then_some(())
         })
         .await;
-        forget_line_as_alpha(&owner(&db).await, GONE).await;
+        forget_as(&owner(&db).await, "alpha", LINE, GONE).await;
         own.batch_execute("SELECT pg_advisory_unlock(380)").await.unwrap();
     };
     let (kept, ()) = tokio::join!(post(&core, "beta", "I keep quartz bells by the door."), forget);

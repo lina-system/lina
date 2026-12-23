@@ -2,17 +2,24 @@
 -- those arguments and rewrites the call's result in the same transaction, in every conversation that holds the call.
 -- Rollback: DROP TRIGGER messages_forget_late_call ON talk.messages; DROP TRIGGER messages_forget_calls ON talk.messages;
 --     DROP FUNCTION talk.forget_quoted_results(bigint[], bigint[], text[], text[], text[], text[], bigint[]),
---     talk.forget_late_call(), memory.forget_message_calls(), memory.any_line_gone(text[]), talk.calls_from(bigint),
+--     talk.forget_late_call(), memory.forget_message_calls(), talk.calls_from(bigint),
 --     talk.call_source(bigint), talk.own_words(jsonb), talk.calling_message(bigint), talk.kept_refs(text),
 --     talk.keeping_tools(); then restore talk.forget_quoted_results from 0351_forget_quoted_results.sql.
---     Arguments already emptied stay empty.
+--     TABLE talk.gone_lines. Arguments already emptied stay empty.
 
--- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/run.rs is the same list.
+-- The tools whose calls carry what they keep. KEEPING_TOOLS in core/src/talk/tool_calls.rs is the same list.
 CREATE FUNCTION talk.keeping_tools() RETURNS text[]
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
     SELECT ARRAY['remember'];
 $$;
 REVOKE ALL ON FUNCTION talk.keeping_tools() FROM PUBLIC;
+
+-- The ids of forgotten lines, so a result stored after the forget is known by its line. A line can also go without a
+-- forget (a Brain index rebuild, two accounts split), and no time tells whether a forget that waited came first.
+CREATE TABLE talk.gone_lines (line_id bigint PRIMARY KEY);
+ALTER TABLE talk.gone_lines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE talk.gone_lines FORCE ROW LEVEL SECURITY;
+REVOKE ALL ON talk.gone_lines FROM lina_app, PUBLIC;
 
 -- What the result of such a call says it kept, or found already kept. A line the call replaced held other words, and
 -- the prose of an error can name a line that never was.
@@ -146,6 +153,7 @@ BEGIN
     touched_pages := coalesce((SELECT array_agg(DISTINCT 'page:' || slug) FROM unnest(coalesce(p_touched_pages, '{}')) AS slug), '{}');
     gone_entries := coalesce(p_gone_entries, '{}');
     needles := gone_lines || gone_spans || gone_pages || cleared_pages || touched_pages;
+    INSERT INTO talk.gone_lines (line_id) SELECT DISTINCT unnest(p_line_ids) ON CONFLICT DO NOTHING;
     IF cardinality(needles) = 0 AND cardinality(p_call_results) = 0 THEN
         RETURN;
     END IF;
@@ -595,17 +603,9 @@ CREATE TRIGGER messages_forget_calls AFTER UPDATE OF forgotten_at ON talk.messag
     FOR EACH ROW WHEN (OLD.forgotten_at IS NULL AND NEW.forgotten_at IS NOT NULL)
     EXECUTE FUNCTION memory.forget_message_calls();
 
-CREATE FUNCTION memory.any_line_gone(refs text[]) RETURNS boolean
-    LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT EXISTS (
-        SELECT 1 FROM unnest(refs) AS ref
-        WHERE NOT EXISTS (SELECT 1 FROM memory.lines AS l WHERE l.line_id = substr(ref, 6)::bigint)
-    );
-$$;
-REVOKE ALL ON FUNCTION memory.any_line_gone(text[]) FROM PUBLIC;
-
 -- A forget can commit after a call kept its line and before the call's result is stored, so it finds no result to
--- rewrite. The lock makes the insert wait for a forget that is still running.
+-- rewrite. The lock makes the insert wait for a forget that is still running. A transaction that already holds what a
+-- forget needs (the events lock, session lines) takes this lock before those: talk::tool_calls::lock_forgets.
 CREATE FUNCTION talk.forget_late_call() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -613,7 +613,10 @@ BEGIN
         RETURN NULL;
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0));
-    IF memory.any_line_gone(talk.kept_refs(NEW.content)) OR EXISTS (
+    IF EXISTS (
+        SELECT 1 FROM unnest(talk.kept_refs(NEW.content)) AS ref
+        JOIN talk.gone_lines AS gone ON gone.line_id = substr(ref, 6)::bigint
+    ) OR EXISTS (
         SELECT 1 FROM talk.messages AS said
         WHERE said.message_id = talk.call_source(NEW.message_id) AND said.forgotten_at IS NOT NULL
     ) THEN

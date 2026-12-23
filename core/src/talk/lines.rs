@@ -360,6 +360,7 @@ pub async fn rewrite(
     if from > count || u64::try_from(kept).ok().and_then(|k| k.checked_add(added)) != Some(size) {
         return Ok(Fit::Size);
     }
+    crate::memory::forget::lock(tx).await?;
     replace_from(tx, session, from, lines).await?;
     derived(tx, session, rows, lines).await?;
     Ok(Fit::Applied)

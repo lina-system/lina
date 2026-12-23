@@ -55,7 +55,13 @@ pub struct CoreLock(lina_storage::store::CoreLock);
 impl CoreLock {
     pub async fn take(app_dsn: &str) -> Result<CoreLock, StoreError> {
         let lock = lina_storage::store::CoreLock::acquire(app_dsn).await?;
-        lock.execute("SELECT talk.recover_turns()").await?;
+        // A forget of the core before this one may still run in the store, so its lock comes first, as at any turn's end.
+        lock.execute(
+            "SELECT talk.recover_turns() FROM (
+                SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0)) OFFSET 0
+            ) AS forgets",
+        )
+        .await?;
         Ok(CoreLock(lock))
     }
 

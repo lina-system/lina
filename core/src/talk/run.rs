@@ -42,6 +42,7 @@ use crate::talk::kinds;
 use crate::talk::lines::{self, Derived, Fit, Rows};
 use crate::talk::running::Running;
 use crate::talk::split::{Cut, Piece, Splitter};
+use crate::talk::tool_calls::KEEPING_TOOLS;
 use crate::tools::{Needs, Tools, secrets};
 use crate::voice::checks::{Language, language};
 use crate::wire::engines::{Engines, Priority};
@@ -140,8 +141,6 @@ type PendingAnswer = (
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 /// The tools whose stored results a forget rewrites. A running turn that holds one starts again from the stored copy.
 const FORGETTABLE: [&str; 4] = ["search", "open", "expand", "remember"];
-/// Those of them whose call carries what it kept, so its arguments go too: `talk.keeping_tools()` in the store.
-const KEEPING_TOOLS: [&str; 1] = ["remember"];
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -4045,11 +4044,9 @@ async fn completed(
                     // Hold the forget scrub lock across commit_in_tx and mark() so a concurrent
                     // forget either commits before mark() or waits until held tool rows are visible
                     // to talk.forget_quoted_results.
-                    tx.execute(
-                        "SELECT pg_advisory_xact_lock(hashtextextended('talk.forget_quoted_results', 0))",
-                        &[],
-                    )
-                    .await?;
+                    crate::memory::forget::lock(tx).await?;
+                } else {
+                    crate::talk::tool_calls::lock_forgets(tx, turn.id).await?;
                 }
                 let running = tx
                     .query_opt(
@@ -4490,8 +4487,9 @@ fn clear_held_state(
 #[cfg(test)]
 mod tests {
     use super::{
-        Label, Stream, changed_scoped_term, clear_held_state, opener_missing,
-        rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale, tool_result_digest,
+        FORGETTABLE, KEEPING_TOOLS, Label, Stream, changed_scoped_term, clear_held_state,
+        opener_missing, rewrite_goal_tool_lines, should_defer_world_reopen, tool_digests_stale,
+        tool_result_digest,
     };
     use crate::store::AgentId;
     use crate::talk::Turn;
@@ -4647,6 +4645,7 @@ mod tests {
         current.insert(uid.clone(), delivered_sha);
         current.insert("unseen".to_owned(), redacted_sha.clone());
         assert!(!tool_digests_stale(&seen, &current));
+        assert!(KEEPING_TOOLS.iter().all(|tool| FORGETTABLE.contains(tool)));
 
         current.insert(uid.clone(), redacted_sha);
         assert!(tool_digests_stale(&seen, &current));
