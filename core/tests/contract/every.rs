@@ -677,6 +677,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "goals" "GET /previews" => to("/previews");
         "goals" "POST /runs/{run}/preview" => to(format!("/runs/{}/preview", serving.run.0)), to(format!("/runs/{z}/preview"));
         "goals" "POST /runs/{run}/cancel" => to(format!("/runs/{s}/cancel")), to(format!("/runs/{r}/cancel"));
+        "memory" "GET /feed/contributions" => to("/feed/contributions?limit=10"), to("/feed/contributions?limit=0");
         "permissions" "GET /decisions" => to("/decisions?agent=alpha&limit=10"), to("/decisions?limit=0");
         "permissions" "GET /decisions/{id}" => to(format!("/decisions/{undone}")), to("/decisions/99999999");
         "permissions" "POST /decisions/{id}/undo" => to(format!("/decisions/{undone}/undo")), to(format!("/decisions/{undone}/undo"));
