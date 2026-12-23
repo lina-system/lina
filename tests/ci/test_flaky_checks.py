@@ -45,9 +45,9 @@ class Repo:
     def before_comment(self, issue):
         pass
 
-    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group"):
+    def run(self, run_id, tree, conclusion, jobs_per_attempt, event="merge_group", branch="main"):
         self.runs[run_id] = {"id": run_id, "run_attempt": len(jobs_per_attempt), "conclusion": conclusion,
-                             "event": event, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
+                             "event": event, "head_branch": branch, "workflow_id": 7, "created_at": "2026-12-18T10:00:00Z",
                              "head_commit": {"tree_id": tree}, "html_url": f"https://ci/{run_id}"}
         for attempt, jobs in enumerate(jobs_per_attempt, 1):
             self.jobs[(run_id, attempt)] = [
@@ -292,6 +292,21 @@ def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
     repo.run(2, "tree-b", "cancelled", [[(21, "Rust tests (Linux)", "failure"), (22, "Lint", "cancelled")]])
     repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
     assert [line.split(" (job")[0] for line in _record(repo, 4)] == ["ledger: Rust tests (Linux)"]
+
+
+def test_the_runs_of_a_forge_merge_candidate_write_no_issue():
+    repo = Repo()
+    # The request failed and the recheck of the same tree passed, then its merge passed on `main` too.
+    asked = {"event": "workflow_dispatch"}
+    repo.run(1, "tree-a", "failure", [[(11, "Rust tests (Linux)", "failure")]], branch="lina-checks-a", **asked)
+    repo.run(2, "tree-a", "success", [[(12, "Rust tests (Linux)", "success")]], branch="lina-checks-a-2", **asked)
+    repo.run(3, "tree-a", "success", [[(31, "Rust tests (Linux)", "success")]], event="push")
+    assert _record(repo, 2) == [] and _record(repo, 3) == []
+    assert repo.issues == []
+    # Any other run somebody starts by hand still counts.
+    repo.run(4, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]], **asked)
+    repo.run(5, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]], **asked)
+    assert [line.split(" (job")[0] for line in _record(repo, 5)] == ["ledger: Rust tests (Linux)"]
 
 
 def test_pull_request_runs_are_compared_only_with_their_own_attempts():
