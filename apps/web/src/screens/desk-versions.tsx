@@ -2,15 +2,18 @@ import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
 import type { DeskFile, Source, WriteResult } from "../../../client/src/data/source";
-import { previewOf, sizeLabel } from "../../../client/src/model/desk";
+import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
 import { dateClock } from "../../../client/src/time";
-import { useApp } from "../ui/parts";
+import { useApp, useMedia } from "../ui/parts";
 import { FILE_VERSION_WORD as V, FILE_WORDS, REPORT_WORD, SEP, W } from "../../../client/src/words";
+import { Author } from "./desk";
 import { fetchContent, useAddress } from "./desk-media";
 import "./desk-versions.css";
 
+/** A file in a window's own pane: its bar holds the actions, and its history follows the preview. */
+type Frame = { bar: (actions: ComponentChildren) => ComponentChildren; body: (children: ComponentChildren) => ComponentChildren; preview: ComponentChildren };
 /** `download` draws the control that gives the file as it is now, under the label it is handed. */
-type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; download?: (label: string) => ComponentChildren };
+type FileProps = Address & { file: DeskFile | null; lookup?: Lookup; onChanged: (notice?: string) => void; download?: (label: string) => ComponentChildren; frame?: Frame };
 type Loaded = Extract<DeskFile, { ok: true }>;
 type Draft = { kind: "text"; value: string; original: string } | { kind: "upload"; value: File };
 type Conflict = { kind: "unread" } | { kind: "latest"; etag: string; content: string | Blob };
@@ -39,9 +42,10 @@ function LatestFile({ blob, name }: { blob: Blob; name: string }) {
 
 export function DeskVersions(props: FileProps) {
   const { store } = useApp();
-  const { file, repo, path, download } = props, api = store.source.deskVersions;
+  const { file, repo, path, download, frame } = props, api = store.source.deskVersions;
   if (api && file?.ok && file.etag) return <VersionPanel key={JSON.stringify([repo, path])} {...props} file={file} etag={file.etag} api={api} source={store.source} />;
-  return download ? <div class="file-actions">{download(FILE_WORDS.download)}</div> : null;
+  const actions = download ? <div class="file-actions">{download(FILE_WORDS.download)}</div> : null;
+  return frame ? <>{frame.bar(actions)}{frame.body(frame.preview)}</> : actions;
 }
 
 type VersionProps = FileProps & { file: Loaded; etag: string; api: VersionSource; source: Source };
@@ -52,7 +56,7 @@ function versionName(path: string, number: number) {
   return `${name.slice(0, at)}-${REPORT_WORD.version(number)}${name.slice(at)}`;
 }
 
-export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current }: VersionProps) {
+export function VersionPanel({ repo, path, file, etag, api, source, lookup, onChanged, download: current, frame }: VersionProps) {
   const [panel, setPanel] = useState<Panel>({ kind: "closed" }), [versions, setVersions] = useState<readonly Version[] | "failed" | null>(null);
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), row = useRef<HTMLDivElement>(null);
   const address = { repo, path }, preview = previewOf(path), text = preview === "text" || preview === "markdown";
@@ -110,81 +114,126 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   const close = () => show({ kind: "closed" });
   // The API lists the newest first; a version's number counts from the oldest.
   const at = panel.kind === "compare" ? Math.max(listed.findIndex((v) => v.commit === panel.commit), 0) : 0, shown = listed[at], number = count - at;
-  return (
+  const name = path.slice(path.lastIndexOf("/") + 1), editing = panel.kind === "editing", restore = (commit: string, tag: string) => write(() => api.restore({ repo, path, commit }, tag));
+  const actions = !editing && <div class="file-actions">
+    {panel.kind === "compare" ? <>
+      <button type="button" class="is-main" disabled={busy} onClick={() => restore(panel.commit, panel.etag)}>{V.restoreVersion(number)}</button>
+      <button type="button" disabled={busy} onClick={close}>{V.closeCompare}</button>
+    </> : <>
+      {text ? <button type="button" class="is-main" disabled={busy} onClick={edit}>{W.edit}</button> : (
+        <label class="version-upload">{V.upload}<input type="file" disabled={busy} onChange={(event) => {
+          const value = event.currentTarget.files?.[0];
+          if (value) show({ kind: "editing", etag, draft: { kind: "upload", value } });
+        }} /></label>
+      )}
+      {draft && <button type="button" disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}
+    </>}
+    {current?.(count ? V.downloadOf(count) : FILE_WORDS.download)}
+    {panel.kind === "compare" && <button type="button" disabled={busy} onClick={() => download(panel.commit, number)}>{V.downloadOf(number)}</button>}
+  </div>;
+  const barred = frame && panel.kind === "closed";
+  const section = (
     <section class="desk-versions" aria-label={V.label} aria-busy={busy}>
-      <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
-        {[...listed].reverse().flatMap((v, index) => [
-          index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
-          <button key={v.commit} type="button" disabled={busy || panel.kind === "editing"} aria-pressed={v === shown} onClick={() => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })}>
-            {v === listed[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
-          </button>,
-        ])}
+      <div class="version-head">
+        <div class="version-row" role="group" aria-label={REPORT_WORD.history} ref={row}>
+          {[...listed].reverse().flatMap((v, index) => [
+            index ? <span key={`to-${v.commit}`} class="version-step" aria-hidden="true">→</span> : null,
+            <button key={v.commit} type="button" disabled={busy || editing} aria-pressed={v === shown} onClick={() => v === listed[0] ? close() : show({ kind: "compare", etag, commit: v.commit })}>
+              {v === listed[0] ? REPORT_WORD.currentVersion(count) : REPORT_WORD.version(index + 1)}
+            </button>,
+          ])}
+        </div>
+        {frame && editing && <span class="version-editing">{DESK_WORD.editing}</span>}
+        {shown ? <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{shown.author.kind === "person" ? V.person : W.agents}{SEP}{shown.author.name}{SEP}<time dateTime={new Date(shown.at * 1000).toISOString()}>{dateClock(shown.at)}</time></p>
+          : versions === "failed" ? <p class="version-line" role="status">{W.readFailed(REPORT_WORD.history)}</p> : null}
       </div>
-      {shown ? <p class="version-line" data-testid="version-line">{REPORT_WORD.version(number)}{SEP}{shown.author.kind === "person" ? V.person : W.agents}{SEP}{shown.author.name}{SEP}<time dateTime={new Date(shown.at * 1000).toISOString()}>{dateClock(shown.at)}</time></p>
-        : versions === "failed" ? <p class="version-line" role="status">{W.readFailed(REPORT_WORD.history)}</p> : null}
-      {panel.kind === "compare" && text && <Diff api={api} file={address} from={panel.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} />}
-      {panel.kind === "editing" && <Editor name={path.slice(path.lastIndexOf("/") + 1)} panel={panel} busy={busy} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
-      {panel.kind !== "editing" && <div class="file-actions">
-        {panel.kind === "compare" ? <>
-          <button type="button" class="is-main" disabled={busy} onClick={() => write(() => api.restore({ repo, path, commit: panel.commit }, panel.etag))}>{V.restoreVersion(number)}</button>
-          <button type="button" disabled={busy} onClick={close}>{V.closeCompare}</button>
-        </> : <>
-          {text ? <button type="button" class="is-main" disabled={busy} onClick={edit}>{W.edit}</button> : (
-            <label class="version-upload">{V.upload}<input type="file" disabled={busy} onChange={(event) => {
-              const value = event.currentTarget.files?.[0];
-              if (value) show({ kind: "editing", etag, draft: { kind: "upload", value } });
-            }} /></label>
-          )}
-          {draft && <button type="button" disabled={busy} onClick={() => write(() => api.accept(address))}>{V.accept}</button>}
-        </>}
-        {current?.(count ? V.downloadOf(count) : FILE_WORDS.download)}
-        {panel.kind === "compare" && <button type="button" disabled={busy} onClick={() => download(panel.commit, number)}>{V.downloadOf(number)}</button>}
-      </div>}
+      {panel.kind === "compare" && text && <Diff api={api} file={address} from={panel.commit} to={listed[0].commit} label={`${REPORT_WORD.version(number)} → ${REPORT_WORD.version(count)}`} sides={frame && [REPORT_WORD.version(number), REPORT_WORD.currentVersion(count)]} />}
+      {editing && <Editor name={name} panel={panel} busy={busy} focused={Boolean(frame)} setPanel={setPanel} cancel={close} retry={() => compare(panel)} save={(content, tag) => write(() => api.save(address, content, { kind: "edit", etag: tag }))} />}
+      {!barred && actions}
       {error && <p role="alert">{error}</p>}
     </section>
   );
+  if (!frame) return section;
+  return <>{frame.bar(barred ? actions : null)}{frame.body(<>
+    {section}
+    {barred || !text ? frame.preview : null}
+    {count > 0 && <section class="version-history">
+      <h2 class="desk-body-head">{REPORT_WORD.history}<span class="desk-count">{count}</span></h2>
+      <ol>{listed.map((v, index) => {
+        const n = count - index, message = v.message.split("\n")[0];
+        return <li key={v.commit} data-current={index ? undefined : ""}>
+          <b>{REPORT_WORD.version(n)}</b>
+          <div>{message && !message.endsWith(path) && !message.startsWith(`Restore ${path} to `) && <strong>{message}</strong>}<span><Author by={v.author} />{SEP}<time dateTime={new Date(v.at * 1000).toISOString()}>{dateClock(v.at)}</time></span></div>
+          {!index ? <span>{DESK_WORD.current}</span> : v === shown ? <span>{DESK_WORD.comparing}</span>
+            : <button type="button" disabled={busy || editing} onClick={() => restore(v.commit, etag)}>{V.restoreVersion(n)}</button>}
+        </li>;
+      })}</ol>
+    </section>}
+  </>)}</>;
 }
 
-function Editor({ name, panel, busy, setPanel, cancel, retry, save }: {
-  name: string; panel: Extract<Panel, { kind: "editing" }>; busy: boolean; setPanel: (next: Panel) => void;
+function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
+  name: string; panel: Extract<Panel, { kind: "editing" }>; busy: boolean; focused: boolean; setPanel: (next: Panel) => void;
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
-  const { draft, conflict } = panel;
+  const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null);
+  // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
+  useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
   const unchanged = draft.kind === "text" && draft.original === draft.value;
   const submit = () => {
     const value = draft.kind === "upload" ? draft.value : new Blob([draft.original.includes("\r\n") ? draft.value.replace(/\r?\n/g, "\r\n") : draft.value]);
     save(value, conflict?.kind === "latest" ? conflict.etag : panel.etag);
   };
-  return <>
+  return <div class="version-editor">
     {conflict && <div role="alert" class="version-conflict">
       <strong>{V.changed}</strong>
       {conflict.kind === "unread" ? <button disabled={busy} onClick={retry}>{V.readAgain}</button>
         : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
-    {draft.kind === "text" ? <label>{V.mine}<textarea disabled={busy} rows={10} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+    {draft.kind === "text" ? <label>{V.mine}<textarea ref={field} disabled={busy} rows={10} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{conflict ? V.saveOver : W.save}</button>
       <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>
     </div>
-  </>;
+  </div>;
 }
 
-type DiffRow = { sign: "+" | "-" | "" | "gap"; text: string };
+/** `from` and `to` are the line's numbers in the older and the newer text. */
+type DiffRow = { sign: "+" | "-" | "" | "gap"; text: string; from?: number; to?: number };
 
 /** A unified diff as rows: its hunks' lines with their sign, and a gap row between two hunks. Text that is no diff stays as plain rows. */
 export function diffRows(diff: string): DiffRow[] {
   const start = diff.startsWith("@@ ") ? 0 : diff.indexOf("\n@@ ") + 1;
   if (!start && !diff.startsWith("@@ ")) return diff.split("\n").map((text) => ({ sign: "", text }));
+  let from = 0, to = 0;
   return diff.slice(start).replace(/\n$/, "").split("\n").flatMap((line, index): DiffRow[] => {
-    if (line.startsWith("@@")) return index ? [{ sign: "gap", text: "" }] : [];
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)/.exec(line);
+    if (hunk) { from = Number(hunk[1]); to = Number(hunk[2]); return index ? [{ sign: "gap", text: "" }] : []; }
     if (line.startsWith("\\")) return [];
-    return [{ sign: line[0] === "+" || line[0] === "-" ? line[0] : "", text: line.slice(1) }];
+    const text = line.slice(1);
+    return [line[0] === "+" ? { sign: "+", text, to: to++ } : line[0] === "-" ? { sign: "-", text, from: from++ } : { sign: "", text, from: from++, to: to++ }];
   });
 }
 
-function Diff({ api, file, from, to, label }: { api: VersionSource; file: Address; from: string; to: string; label: string }) {
-  const [diff, setDiff] = useState<string | null | false>(null);
+/** The rows as two columns: a run of removed lines stands level with the added lines that follow it. */
+export function diffPairs(rows: readonly DiffRow[]): [DiffRow | null, DiffRow | null][] {
+  const pairs: [DiffRow | null, DiffRow | null][] = [];
+  let open = 0;
+  for (const row of rows) {
+    if (row.sign === "-") pairs.push([row, null]);
+    else if (row.sign === "+" && open < pairs.length) pairs[open++][1] = row;
+    else if (row.sign === "+") { pairs.push([null, row]); open = pairs.length; }
+    else { pairs.push([row, row]); open = pairs.length; }
+  }
+  return pairs;
+}
+
+const Sign = ({ sign }: { sign: DiffRow["sign"] }) => <b aria-label={sign === "+" || sign === "-" ? V.signs[sign] : undefined}>{sign === "gap" ? "⋯" : sign}</b>;
+
+/** `sides` names the two columns where the pane is wide enough to set the texts side by side. */
+function Diff({ api, file, from, to, label, sides }: { api: VersionSource; file: Address; from: string; to: string; label: string; sides?: readonly string[] }) {
+  const [diff, setDiff] = useState<string | null | false>(null), roomy = useMedia("(min-width: 1200px)");
   useEffect(() => {
     let current = true;
     setDiff(null);
@@ -194,7 +243,15 @@ function Diff({ api, file, from, to, label }: { api: VersionSource; file: Addres
   if (!diff) return <p class="version-line" role="status">{diff === null ? W.loading : diff === false ? W.readFailed() : `${label}${SEP}${V.same}`}</p>;
   const rows = diffRows(diff), count = (sign: string) => rows.filter((r) => r.sign === sign).length;
   return <>
-    <p class="version-line" data-testid="version-diff-sum">{[label, V.added(count("+")), V.removed(count("-"))].join(SEP)}</p>
-    <ol class="version-diff" data-testid="version-diff">{rows.map((r, i) => <li key={i} data-sign={r.sign || undefined}><b aria-label={r.sign === "+" || r.sign === "-" ? V.signs[r.sign] : undefined}>{r.sign === "gap" ? "⋯" : r.sign}</b><span>{r.text}</span></li>)}</ol>
+    <p class="version-line" data-testid="version-diff-sum"><b>{label}</b>{SEP}{V.added(count("+"))}{SEP}{V.removed(count("-"))}</p>
+    {sides && roomy && rows.some((r) => r.from || r.to) ? <div class="version-sides"><table data-testid="version-diff">
+      <colgroup><col class="is-number" /><col /><col class="is-number" /><col /></colgroup>
+      <thead><tr>{sides.map((side) => <th key={side} scope="colgroup" colSpan={2}>{side}</th>)}</tr></thead>
+      <tbody>{diffPairs(rows).map((pair, i) => <tr key={i}>{pair.flatMap((r, side) => [
+        <td key={`n${side}`} class="is-number" data-sign={r ? r.sign || undefined : "none"}>{side ? r?.to : r?.from}</td>,
+        <td key={side} data-sign={r ? r.sign || undefined : "none"}>{r && <><Sign sign={r.sign} /><span>{r.text}</span></>}</td>,
+      ])}</tr>)}</tbody>
+    </table></div>
+      : <ol class="version-diff" data-testid="version-diff">{rows.map((r, i) => <li key={i} data-sign={r.sign || undefined}><Sign sign={r.sign} /><span>{r.text}</span></li>)}</ol>}
   </>;
 }

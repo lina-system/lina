@@ -30,7 +30,7 @@ test("the file screen reads the mark once on open and once after approval", asyn
   });
   const reads: string[] = [];
   const http = new HttpSource("web", { fetch: async (url) => {
-    if (String(url).startsWith("/api/lina/desk/history?")) return Response.json({ versions: [{ commit: "saved-draft", at: 60, author: { kind: "agent", name: "Writer" } }] });
+    if (String(url).startsWith("/api/lina/desk/history?")) return Response.json({ versions: [{ commit: "saved-draft", at: 60, author: { kind: "agent", name: "Writer" }, message: "Save" }] });
     if (String(url) === "/api/lina/desk/accept") kind = "final";
     else reads.push(String(url));
     return Response.json(lookup());
@@ -87,7 +87,7 @@ test("saving and restoring on a Desk link each refresh the file and its mark onc
   const tag = () => `"${(content === original ? "a" : "b").repeat(40)}"`;
   const http = new HttpSource("web", { fetch: async (url, init) => {
     const { pathname } = new URL(String(url), location.href);
-    if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" } })) });
+    if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" }, message: "Save" })) });
     if (pathname.endsWith("/diff")) return Response.json({ diff: "Compared lines" });
     if (pathname.endsWith("/file") && init?.method !== "PUT") return new Response(content, { headers: { ETag: tag() } });
     versions.push(new Headers(init?.headers).get("If-Match") ?? "");
@@ -123,7 +123,7 @@ test("a stale restore shows the latest file with a warning until the reader rest
   const attempts: (string | null)[] = [];
   const http = new HttpSource("web", { fetch: async (url, init) => {
     const { pathname } = new URL(String(url), location.href);
-    if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" } })) });
+    if (pathname.endsWith("/history")) return Response.json({ versions: ["new", "old"].map((commit) => ({ commit, at: 123, author: { kind: "person", name: "Editor" }, message: "Save" })) });
     if (pathname.endsWith("/diff")) return Response.json({ diff: "Compared lines" });
     if (pathname.endsWith("/restore")) {
       attempts.push(new Headers(init?.headers).get("If-Match"));
