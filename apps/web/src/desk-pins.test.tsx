@@ -1,13 +1,19 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import type { DeskTree } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
+import { Store } from "../../client/src/data/store";
+import { storedCopy } from "../../client/src/data/stored";
+import { TOKEN_KEY } from "../../client/src/data/token";
 import { FILE_WORDS, REPORT_WORD, W } from "../../client/src/words";
+import { App } from "./app";
 import { SyntheticVersions } from "./data/synthetic-desk-versions";
 import { SyntheticSource } from "./data/synthetic-source";
-import { openApp } from "./test/helpers";
+import { navigate } from "./router";
+import { openApp, setWide } from "./test/helpers";
 
 const KEY = "lina-app:desk-pins";
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); sessionStorage.clear(); });
 
 /** A Desk whose file list the test can change, as another client or a withdrawn access would. */
 async function desk(edit: (tree: DeskTree) => void = () => {}) {
@@ -134,4 +140,25 @@ test.each(['{"a":1}', "7", '"inbox/quote.pdf"', "[1,null]"])("a damaged stored v
   const { source } = await desk(), view = await openApp("#/desk", { source });
   expect((await pinButtons(view, "quote.pdf"))[0].getAttribute("aria-pressed")).toBe("false");
   expect(pinned(view)).toBeNull();
+});
+
+test.each([true, false])("forgetting this device leaves no pinned or visited file name and no saved lists in its storage (window %s)", async (wide) => {
+  const { source } = await desk(), http = new HttpSource("web", { fetch: () => Promise.reject(new Error("no core")) });
+  Object.assign(http, { read: source.read, changes: source.changes.bind(source), deskFile: source.deskFile.bind(source) });
+  localStorage.setItem(TOKEN_KEY, "test-token");
+  setWide(wide);
+  window.history.replaceState(null, "", "/app/#/desk");
+  const store = new Store(http, { stored: storedCopy(http) }), view = render(<App store={store} />);
+  fireEvent.click((await view.findAllByRole("button", { name: `quote.pdf ${W.pinned}` }))[0]);
+  act(() => navigate({ name: "file", repo: "inbox", path: "quote.pdf" }));
+  act(() => navigate("#/settings/devices"));
+  await act(() => store.refresh());
+  const kept = () => [localStorage, sessionStorage].flatMap((storage) => Object.keys(storage).filter((key) => key.startsWith("lina-app:stored:") || storage.getItem(key)!.includes("quote.pdf")).map((key) => key.replace(window.location.origin, "")));
+  await waitFor(() => expect(kept().sort()).toEqual(["lina-app:desk-pins", "lina-app:paths", "lina-app:stored:"]));
+  fireEvent.click(await view.findByTestId("forget-device"));
+  await view.findByTestId("token-entry");
+  expect(view.queryByRole("alert")).toBeNull();
+  expect(kept()).toEqual([]);
+  act(() => navigate("#/settings"));
+  expect(kept()).toEqual([]);
 });

@@ -45,6 +45,7 @@ export class Store {
   private cursor: string | null = null;
   private keptAt: { readonly cursor: string; readonly version: number } | null = null;
   private refused = false;
+  private forgotten = false;
   private readonly talks = new Map<string, number>();
   private readonly runListeners = new Set<(ids?: ReadonlySet<string>) => void>();
   private readonly viewListeners = new Set<(urgent: boolean) => void>();
@@ -72,7 +73,7 @@ export class Store {
   }
 
   private keep(): void {
-    if (!this.stored || this.refused || this.denied || this.cursor === null) return;
+    if (!this.stored || this.forgotten || this.refused || this.denied || this.cursor === null) return;
     if (this.keptAt?.cursor === this.cursor && this.keptAt.version === this.version) return;
     for (const entry of this.entries.values()) if (entry.status === "failed" && entry.data !== undefined) return;
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
@@ -134,7 +135,9 @@ export class Store {
   talkChanged(agents?: readonly string[]): void { if (!agents) this.talkResyncs += 1; else for (const a of agents) this.talks.set(a, (this.talks.get(a) ?? 0) + 1); this.notify(); }
   credentialRefused(): void { this.forget(); this.setDenied(true); }
   credentialTaken(): void { this.setDenied(false); }
-  replaceToken(): void { this.slowReadAt = null; this.credentialTaken(); }
+  /** The owner ended this device's access: the saved lists go, and an answer still on its way does not bring them back. */
+  deviceForgotten(): void { this.stored?.clear(); this.keptAt = null; this.forgotten = true; }
+  replaceToken(): void { this.forgotten = false; this.slowReadAt = null; this.credentialTaken(); }
   private setDenied(denied: boolean): void { if (this.denied === denied) return; if (denied) this.forget(); this.denied = denied; this.notify(); }
   setLive(state: LiveState): void { if (this.live === state) return; this.live = state; this.notify(); }
   private queue(run: () => Promise<void>): Promise<void> { this.reading = this.reading.then(run, run); return this.reading; }
