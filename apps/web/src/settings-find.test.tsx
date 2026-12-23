@@ -43,6 +43,7 @@ describe("finding a setting", () => {
   const input = { settings: currentSettings(scene.settings), agents: scene.agents.agents, connections: [{ name: "모래 달력" }] as never, devices: undefined, scenarios: [scenario] };
 
   test.each([
+    ["구독 계정", "setting:accounts"], ["구독", "setting:accounts"], ["계정", "setting:accounts"], ["한도", "setting:accounts"], ["남은 양", "setting:accounts"],
     ["커넥터", "setting:connections"], ["MCP", "setting:connections"], ["연결", "setting:connections"],
     ["매일", "talk"], ["반복", "talk"], ["schedule", "talk"], ["시나리오", "scenarios"], ["example", "scenarios"],
   ])("%s leads to its own place", (query, place) => {
@@ -193,7 +194,7 @@ describe("the models are fixed on the service side", () => {
       change.mockClear();
       await act(async () => view.unmount());
     }
-    expect(pages).toEqual(expect.arrayContaining(["agents", "agent/ag-1", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/claude", "runner/claude/effort", "runner/codex/effort"].map((page) => `#/settings/${page}`)));
+    expect(pages).toEqual(expect.arrayContaining(["agents", "agent/ag-1", "accounts", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/claude", "runner/claude/effort", "runner/codex/effort"].map((page) => `#/settings/${page}`)));
   }, 30_000);
 
   test.each([true, false])("the settings search offers no way to add a model or enter its address (wide %s)", async (wide) => {
@@ -699,7 +700,7 @@ describe("what is left of each service", () => {
   const shown = async (limits: readonly Limit[], wide = true) => {
     const source = makeSrc(), at = Math.floor(Date.now() / 1000);
     source.scene.settings.models.splice(0, Infinity, ...limits.map(([state, left, resetIn = null, provider = "anthropic"], index) => ({ provider, id: `secret-${index}`, state, left, resetAt: resetIn === null ? null : at + resetIn, accounts: 1 })));
-    const view = await openApp("#/settings/advanced", { source, wide });
+    const view = await openApp("#/settings/accounts", { source, wide });
     await view.findAllByTestId("service-quota");
     const list = view.getByTestId("settings-remaining");
     expect(list.innerHTML).not.toContain("secret");
@@ -730,7 +731,7 @@ describe("what is left of each service", () => {
   });
 
   test("a failed read shows no number, with a copy read before and without one", async () => {
-    const source = makeSrc(), view = await open("#/settings/advanced", source), list = () => view.getByTestId("settings-remaining");
+    const source = makeSrc(), view = await open("#/settings/accounts", source), list = () => view.getByTestId("settings-remaining");
     await waitFor(() => expect(list().querySelector("progress")).not.toBeNull());
     failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
     await act(async () => { await view.store.invalidate([["settingsModels"]]); });
@@ -738,8 +739,28 @@ describe("what is left of each service", () => {
     view.unmount();
     const unread = makeSrc();
     failReads(unread, "settingsModels", { kind: "failed", offline: false, at: 1 });
-    const none = await open("#/settings/advanced", unread);
+    const none = await open("#/settings/accounts", unread);
     await waitFor(() => expect(none.getByTestId("settings-remaining").textContent).toContain(W.readFailed()));
+    expect(none.getByTestId("settings-remaining").textContent).not.toMatch(/\d/);
+  });
+
+  test("a service list without entries says so", async () => {
+    const source = makeSrc();
+    source.scene.settings.models.splice(0);
+    const view = await open("#/settings/accounts", source);
+    await waitFor(() => expect(view.getByTestId("settings-remaining").textContent).toBe(`${S.remaining}${W.empty}`));
+  });
+
+  test.each([true, false])("it has a page of its own, first in its group, and the advanced page no longer holds it (wide %s)", async (wide) => {
+    const view = await open("#/settings", makeSrc(), wide), group = view.getByTestId("index-accounts").closest("section")!;
+    expect([...group.querySelectorAll("a")].map((link) => link.getAttribute("href"))[0]).toBe("#/settings/accounts");
+    fireEvent.click(within(view.getByTestId("index-accounts")).getByRole("link"));
+    expect((await view.findAllByTestId("service-quota")).map((row) => row.querySelector(".title")?.textContent)).toEqual(["Claude", "ChatGPT"]);
+    view.unmount();
+    const advanced = await openApp("#/settings/advanced", { source: makeSrc(), wide });
+    await advanced.findAllByTestId("runner-access");
+    await waitFor(() => expect(advanced.store.status("settingsModels")).toBe("ok"));
+    expect(advanced.queryByTestId("settings-remaining")).toBeNull();
   });
 });
 
@@ -783,7 +804,7 @@ test("on a phone an offline device says so before its settings", async () => {
 test("a read-only device sees a lock on each page it can change nothing on, and cannot start a sign-in or add a node", async () => {
   const view = await open("#/settings", makeSrc("readonly"));
   await view.findByTestId("read-only");
-  const locked = ["alerts", "agents", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
+  const locked = ["alerts", "agents", "accounts", "usage", "connections", "devices", "history", "advanced"].filter((page) => view.getByTestId(`index-${page}`).classList.contains("is-read-only"));
   expect(locked).toEqual(["agents", "connections", "devices", "history", "advanced"]);
   view.unmount();
   const connections = await open("#/settings/connections", makeSrc("readonly"));

@@ -32,6 +32,7 @@ export function settingPlaces({ settings, agents, connections, devices, scenario
     place(W.pushRow, [W.bell], device, A.push, setting("alerts")),
     place(W.agents, [], everyAgent, A.agents, setting("agents")),
     ...agents.map((agent) => place(agent.name, [W.agents], S.only(agent.name), `${A.agent} ${agent.specialty}`, setting(`agent/${agent.id}`))),
+    place(S.accounts, [], account, A.accounts, setting("accounts")),
     place(U.page, [], account, A.usage, setting("usage")),
     place(U.connections, [], account, A.connections, setting("connections")),
     ...connections.map(({ name }) => place(name, [U.connections], account, A.connection, setting("connections"))),

@@ -80,7 +80,7 @@ describe("no screen says which model answered", () => {
 });
 
 describe("no settings page names a saved model", () => {
-  const pages = ["", "/agents", "/agent/ag-1", "/usage", "/connections", "/devices", "/history", "/advanced", "/default-runner", "/runner/codex", "/runner/codex/effort"];
+  const pages = ["", "/agents", "/agent/ag-1", "/accounts", "/usage", "/connections", "/devices", "/history", "/advanced", "/default-runner", "/runner/codex", "/runner/codex/effort"];
   test.each(pages.flatMap((page) => [[page, true], [page, false]] as const))("#/settings%s (wide %s)", async (page, wide) => {
     const source = new NamedSource(), value = `openai/${NAME}`;
     expect(source.settingsPatchedElsewhere({ worker: { runners: { codex: { model: value, fallback_model: value } }, models: { fallback: value } } })).toMatchObject({ ok: true });

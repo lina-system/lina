@@ -115,7 +115,7 @@ test.describe("drawn design", () => {
 
   // Each page waits for the rows that arrive with a later read; the access rows hold the selects the app draws itself.
   // Beside the settings menu a second line stands 3px under the title, between 12px of padding; a row of selects keeps 60px.
-  for (const [hash, late, count] of [["#/settings", "index-history", 7], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
+  for (const [hash, late, count] of [["#/settings", "index-history", 8], ["#/settings/devices", "row", 5], ["#/settings/history", "history-row", 4], ["#/settings/advanced", "runner-access", 6]] as const) {
     test(`a settings row is at least 52 px tall on ${hash}, and one with a second line about 60 px`, async ({ page }) => {
       await gotoSynthetic(page, hash);
       await expect(page.getByTestId(late).first()).toBeVisible();

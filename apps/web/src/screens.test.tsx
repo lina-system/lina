@@ -16,7 +16,7 @@ import { APP_VERSION } from "./version";
 import { BANNED_WORDS } from "../../client/src/words";
 
 const SCREENS = ["#/", "#/goals/G2", "#/goals/G4", "#/items/T2", "#/items/T3", "#/talk", "#/talk/ag-1"] as const;
-const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "default-runner", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/effort"].map((page) => `#/settings/${page}`)];
+const SETTINGS_SCREENS = ["#/settings", ...["alerts", "agents", "agent/ag-1", "default-runner", "accounts", "usage", "connections", "devices", "history", "advanced", "runner/claude", "runner/codex", "runner/codex/effort"].map((page) => `#/settings/${page}`)];
 const REPLY = AGENT_REPLY_DELTAS.join("");
 
 afterEach(() => {

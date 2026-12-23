@@ -15,7 +15,7 @@
 .list-pane:has(> .settings-body, > .detail-frame > .settings-body) { padding: 0; }
 /* The shared page rule is as specific as one class, so these name the frame too. */
 .split .settings-body > .settings { --group-inset: 20px; container-type: inline-size; width: 100%; max-width: 1064px; margin-inline: 0; padding: 20px 24px 48px; }
-.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
+.split .settings-body > :is(.settings-index, [data-page="alerts"], [data-page="agents"], [data-page="accounts"], .settings-page:has(> .settings-columns.is-single)) { max-width: 568px; margin-inline: auto; }
 .split .settings-body > [data-page^="agent/"] { max-width: 768px; margin-inline: auto; }
 .settings-body .settings-group { margin-top: 16px; }
 .settings-body :is(.group-card:not(.is-cards), .settings-card, .settings-facts, .settings-form, .settings-missing, .settings-stats > div) { border: var(--line) solid var(--edge); }

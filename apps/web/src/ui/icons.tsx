@@ -44,6 +44,7 @@ export const PlusIcon = () => <Icon size={20}><path d="M12 5v14M5 12h14" /></Ico
 export const ExpandIcon = ({ open }: { open: boolean }) => <Icon size={22}><path d={open ? "m5.5 9 6.5 6.5L18.5 9" : "m5.5 15 6.5-6.5 6.5 6.5"} /></Icon>;
 export const BotIcon = () => <Icon><rect x="4.5" y="8.5" width="15" height="11" rx="2.5" /><path d="M12 8.5V5H9M2 13.5v2m20-2v2M9.5 13v2m5-2v2" /></Icon>;
 export const ChartIcon = () => <Icon><path d="M4 4v16h16M8.5 16v-4m4 4V7m4 9v-6" /></Icon>;
+export const CpuIcon = () => <Icon><rect x="5.5" y="5.5" width="13" height="13" rx="2" /><rect x="9.5" y="9.5" width="5" height="5" rx="1" /><path d="M9 2.5v3m6-3v3m-6 13v3m6-3v3M2.5 9h3m-3 6h3m13-6h3m-3 6h3" /></Icon>;
 export const PlugIcon = () => <Icon><path d="M9 3v5m6-5v5M6.5 8h11v3a5.5 5.5 0 0 1-11 0zM12 16.5V21" /></Icon>;
 export const LaptopIcon = () => <Icon><rect x="5" y="5" width="14" height="10" rx="1.5" /><path d="M2.5 18.5h19" /></Icon>;
 export const ServerIcon = () => <Icon><rect x="3.5" y="4" width="17" height="7" rx="2" /><rect x="3.5" y="13" width="17" height="7" rx="2" /><path d="M7 7.5h.01M7 16.5h.01" /></Icon>;

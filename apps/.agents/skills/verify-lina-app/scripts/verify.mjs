@@ -1372,7 +1372,10 @@ const drivers = {
       return month.join(" / ");
     });
     await step("read one line per service for what is left, without a model name", async () => {
-      await openApp(page, "#/settings/advanced");
+      await openApp(page, "#/settings");
+      await page.getByTestId("settings-search").fill("한도");
+      await page.getByTestId("settings-result").locator('a[href="#/settings/accounts"]').click();
+      await page.locator('[data-testid="setting-page"][data-page="accounts"]').waitFor();
       const lines = page.getByTestId("settings-remaining").getByTestId("service-quota");
       await lines.first().waitFor();
       const read = (await lines.allInnerTexts()).map((line) => line.replace(/\s+/g, " "));

@@ -48,15 +48,15 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...scr.children].map((c) => c.className)).toEqual(["settings-warnings", "settings-groups"]);
     expect([...scr.querySelectorAll("section")].map((group) => [group.querySelector("h2")?.textContent, ...Array.from(group.querySelectorAll("a"), (link) => link.getAttribute("href"))])).toEqual([
       [W.settingsUse, "#/settings/alerts", "#/settings/agents"],
-      [W.settingsData, "#/settings/usage", "#/settings/connections"],
+      [W.settingsData, "#/settings/accounts", "#/settings/usage", "#/settings/connections"],
       [W.settingsManage, "#/settings/devices", "#/settings/history", "#/settings/advanced"],
     ]);
-    expect(["devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
+    expect(["accounts", "devices", "history", "advanced"].map((page) => nowOn(view, page))).toEqual(["Claude, ChatGPT", "모래톱, 솔방울, 물레방아 외 2개", "모래톱 동시 작업 2 외 1개", "배정 규칙 2개"]);
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["Codex 모델의 쿼터가 다 찼습니다 · 다음 실행은 다른 모델로 갑니다", "dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual([`${W.defaultRunner}Claude Code`]);
-    expect(titles(view.getAllByTestId("service-quota"))).toEqual(["Claude", "ChatGPT"]);
+    expect(view.queryAllByTestId("service-quota")).toEqual([]);
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     expect(view.queryByRole("switch", { name: `Claude Code ${W.turnOn}` })).toBeNull();
     expect(rulesIn(view)).toEqual(["1. 문서 → Codex", "2. 급함 · S → dsh", "그 외 → Claude Code"]);
@@ -328,7 +328,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       `dsh 모델이 꺼져 있습니다 · 다음 실행은 다른 모델로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
-    const vLeft = (await openSet("#/settings/advanced", { source: again(sDown) })).view;
+    const vLeft = (await openSet("#/settings/accounts", { source: again(sDown) })).view;
     await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toBe(lineDown));
     expect(vLeft.getAllByTestId("service-quota").map((r) => [r.querySelector(".settings-value")?.textContent, r.querySelector("progress")])).toEqual([["확인 못 함", null], ["확인 못 함", null]]);
     vLeft.unmount();
