@@ -516,7 +516,7 @@ for (const width of [390, 1280]) {
   }
 }
 
-test("the wide, folded and single-surface states hold with long Korean names", async ({ page }, info) => {
+test("the wide, folded and single-pane states hold with long Korean names", async ({ page }, info) => {
   for (const [state, width, inset] of [["wide", 1440, 0], ["folded", 1024, 0], ["single", 390, 0], ["keyboard", 390, 320]] as const) {
     await page.setViewportSize({ width, height: 844 });
     await openCore(page, state === "keyboard" ? "#/talk/ag-1" : "#/talk/ag-1/items/G1", {
