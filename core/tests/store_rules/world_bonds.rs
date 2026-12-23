@@ -1074,6 +1074,116 @@ async fn a_weaker_cross_mood_waits_until_the_stronger_one_has_eased() {
 }
 
 #[tokio::test]
+async fn a_displaced_mood_keeps_its_phrases_only_until_it_is_back_forgotten_or_over() {
+    const KEPT: &str = "SELECT count(*) FROM world.bond_displaced_phrases WHERE agent_id = $1";
+    let (db, owner) = open_owner("world_bonds_displaced_phrases").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let t0 = ts("2026-12-01T10:00:00Z");
+    let t1 = t0 + TimeDelta::hours(1);
+    let t2 = t0 + TimeDelta::hours(2);
+    for name in ["corrected", "forgotten", "over"] {
+        seed_agent(&owner, name, "Speaks calmly.").await;
+        let id = AgentId::new(name);
+        let (conv, turn) = (Uuid::new_v4(), Uuid::new_v4());
+        let (first, first_rev) = insert_msg(
+            &owner,
+            name,
+            conv,
+            turn,
+            &format!("{name}-1"),
+            "Again, please.",
+        )
+        .await;
+        let (second, second_rev) =
+            insert_msg(&owner, name, conv, turn, &format!("{name}-2"), "Useless.").await;
+        let reading = |kind, at: DateTime<Utc>, message, revision: &str, about: &str| {
+            let mut event = BondEventInput::deriver_reading(kind, about, at.date_naive(), at);
+            event.message_id = Some(message);
+            event.source_revision = Some(revision.to_owned());
+            event.about_phrase = Some(about.to_owned());
+            event.expected_phrase = Some("a kinder way".to_owned());
+            event
+        };
+        let mood = async |at| {
+            store
+                .scoped(&id, async |tx| {
+                    bonds::read(tx, &id, OWNER_PERSON_ID, at).await
+                })
+                .await
+                .unwrap()
+                .mood
+                .unwrap()
+        };
+        store
+            .scoped(&id, async |tx| {
+                let asked = reading(
+                    EventKind::RepeatedDislike,
+                    t0,
+                    first,
+                    &first_rev,
+                    "asked again",
+                );
+                bonds::apply(tx, &asked).await.unwrap();
+                let rough = reading(
+                    EventKind::RoughWords,
+                    t1,
+                    second,
+                    &second_rev,
+                    "a harsh word",
+                );
+                bonds::apply(tx, &rough).await.unwrap();
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(mood(t1).await.about.as_deref(), Some("a harsh word"));
+        assert_eq!(count_of(&owner, KEPT, &[&name]).await, 1, "{name}");
+
+        match name {
+            "corrected" => {
+                store
+                    .scoped(&id, async |tx| {
+                        bonds::withdraw_for_correction(tx, OWNER_PERSON_ID, second, t2).await
+                    })
+                    .await
+                    .unwrap();
+                let back = mood(t2).await;
+                assert_eq!(back.name, MoodName::Annoyed);
+                assert_eq!(back.about.as_deref(), Some("asked again"));
+                assert_eq!(back.expected.as_deref(), Some("a kinder way"));
+            }
+            "forgotten" => {
+                owner
+                    .execute(
+                        "UPDATE talk.messages SET forgotten_at = $2 WHERE message_id = $1",
+                        &[&first, &std::time::SystemTime::from(t2)],
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(mood(t2).await.about.as_deref(), Some("a harsh word"));
+            }
+            _ => {
+                let drop_at = async |at| {
+                    store
+                        .scoped(&id, async |tx| bonds::drop_ended_phrases(tx, at).await)
+                        .await
+                        .unwrap();
+                };
+                drop_at(t2).await;
+                assert_eq!(count_of(&owner, KEPT, &[&name]).await, 1, "still running");
+                drop_at(t0 + TimeDelta::days(30)).await;
+            }
+        }
+        assert_eq!(count_of(&owner, KEPT, &[&name]).await, 0, "{name}");
+    }
+    let app = agent(&db, "over").await;
+    refused!(
+        &app,
+        SqlState::INSUFFICIENT_PRIVILEGE => "SELECT * FROM world.bond_displaced_phrases;";
+    );
+}
+
+#[tokio::test]
 async fn habituation_and_recovery_apply_across_every_kind_without_shifting_affection() {
     let (db, owner) = open_owner("world_bonds_habituation_all").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();

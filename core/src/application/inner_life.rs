@@ -5,7 +5,8 @@ use crate::application::display_rule::{self, Reading};
 use crate::application::relationship_line;
 use crate::services::Services;
 use crate::store::{self, StoreError};
-use crate::world::agent;
+use crate::world::context::system_clock;
+use crate::world::{agent, bonds};
 
 pub async fn run(services: &Services) {
     loop {
@@ -23,6 +24,11 @@ async fn pass(services: &Services) -> Result<(), StoreError> {
         .await?;
     let (store, model) = (&services.store, &services.model);
     for agent in &agents {
+        store
+            .scoped(agent, async |tx| {
+                bonds::drop_ended_phrases(tx, system_clock()()).await
+            })
+            .await?;
         let made = [
             (
                 "display rule",
