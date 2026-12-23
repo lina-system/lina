@@ -146,6 +146,9 @@ export function routePath(name: RouteName, id?: string): string {
   }[name];
 }
 
+export type ScenarioCatalog = Platform["schemas"]["ScenarioCatalog"]; export type ScenarioDetail = Platform["schemas"]["ScenarioDetail"];
+export type OfficialScenario = Platform["schemas"]["OfficialScenario"];
+export const SCENARIOS_PATH = `${BOARD_BASE}/scenarios`, scenarioPath = (id: string) => `${SCENARIOS_PATH}/${encodeURIComponent(id)}`;
 export const VIEWS_PATH = `${BOARD_BASE}/desk/views`, VIEW_EDIT_PATH = `${BOARD_BASE}/desk/view/edit`;
 export const viewPath = (id: string) => `${BOARD_BASE}/desk/view?${new URLSearchParams({ id })}`;
 // Access to one Desk file (#26, contracts/openapi/permissions.yaml).

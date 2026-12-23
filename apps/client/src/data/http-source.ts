@@ -1,4 +1,5 @@
-import { readFeed, readTimeline, readScenarios, readScenario } from "../api/unbuilt";
+import { readFeed, readTimeline } from "../api/unbuilt";
+import { scenarioDetail, scenarioSummary } from "../api/scenarios";
 import {
   agentPath, notebookPath, type NotebookDetail, type NotebookEntries, agentTalkPath, agentTalkStopPath, answerPath, BOARD_BASE, CLIENT_HEADER, accessPath, ACCESS_ALLOW_PATH, ACCESS_REVOKE_PATH, deskFilePath, VIEW_EDIT_PATH, viewPath, VIEWS_PATH, EVENTS_PATH, EVENTS_TICKET_PATH, ITEMS_CHECK_PATH, ITEMS_PATH,
   noticeReadPath, NOTICES_READ_PATH, PUSH_KEY_PATH, PUSH_REMOVE_PATH, PUSH_SUBSCRIPTIONS_PATH, previewPath, reopenPath, runActivityPath, runCancelPath, takeOverPath, handBackPath, reportImagePath,
@@ -8,6 +9,7 @@ import {
   type PushRemoveResult, type PushSubscriptionRequest, type PushSubscriptionResult, type RouteName, type Routes,
   type DndState, type DndStatus, type ModelUsesPatch, type SettingsPatch, type SettingsWritten, type TalkReferences, type TalkRequest, type TalkSources,
 } from "../api/client";
+import { SCENARIOS_PATH, scenarioPath, type ScenarioCatalog, type ScenarioDetail } from "../api/client";
 import { automationPath, type Automation, type AutomationAction } from "../api/client";
 import { activityBatch } from "../activity/lines";
 import { pointerSize } from "../model/desk";
@@ -46,8 +48,6 @@ const REFUSED_CODES: ReadonlySet<number> = new Set([1008, 4401, 4403]), NOT_THE_
 export class HttpSource implements Source {
   readonly readFeed = readFeed;
   readonly readTimeline = readTimeline;
-  readonly readScenarios = readScenarios;
-  readonly readScenario = readScenario;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
   private readonly fetchImpl: typeof fetch;
@@ -110,6 +110,16 @@ export class HttpSource implements Source {
   deskFile = (repo: string, path: string) => this.file(deskFilePath(repo, path));
   runFile = (run: string, name: string) => this.file(runFilePath(run, name));
   searchWork = (query: string, signal?: AbortSignal) => this.post<WorkSearch>(`${BOARD_BASE}/goals/search`, { query }, { signal });
+
+  readScenarios: Source["readScenarios"] = async () => {
+    const r = await this.get<ScenarioCatalog>(SCENARIOS_PATH, undefined, false);
+    return r.kind === "data" ? { kind: "data", data: r.data.scenarios.map(scenarioSummary) } : { kind: "failed" };
+  };
+  readScenario: Source["readScenario"] = async (id) => {
+    const r = await this.get<ScenarioDetail>(scenarioPath(id), undefined, false);
+    if (r.kind === "data") return { kind: "data", data: scenarioDetail(r.data.scenario) };
+    return { kind: r.kind === "missing" ? "missing" : r.kind === "failed" && r.gone ? "retired" : "failed" };
+  };
 
   // Views (#26 contract v0.1): opened by an id that survives moves; every write is one edit over the version shown.
   async views(): Promise<ViewList> {
@@ -180,6 +190,7 @@ export class HttpSource implements Source {
     const at = nowSeconds();
     if (response.status === 304) return { kind: "unchanged", at };
     if (response.status === 404 || response.status === 405) return { kind: "missing", at };
+    if (response.status === 410) return { kind: "failed", offline: false, at, gone: true };
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };

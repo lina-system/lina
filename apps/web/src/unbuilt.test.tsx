@@ -45,26 +45,21 @@ test.each(["timeline", "articles"] as const)("%s keeps Feed and World reads out 
   expect(write.mock.calls).toEqual([["feed.view", view]]);
 });
 
-test("HTTP has no Feed, Timeline or Scenarios responses or requests", async () => {
+test("HTTP has no Feed or Timeline responses or requests", async () => {
   const fetch = vi.fn();
   vi.stubGlobal("fetch", fetch);
   const source = new HttpSource("web");
-  expect(await Promise.all([source.readFeed(), source.readTimeline(), source.readScenarios(), source.readScenario("id")]))
-    .toEqual(["lina#807", "lina#338", "lina#852", "lina#852"].map(issue => ({ kind: "unbuilt", issue })));
+  expect(await Promise.all([source.readFeed(), source.readTimeline()]))
+    .toEqual(["lina#807", "lina#338"].map(issue => ({ kind: "unbuilt", issue })));
   const wrap = shell(source);
   const screen = render(wrap(<>
     <FeedScreen />
     <FeedArticle id="id" />
-    <ScenarioCatalog />
-    <ScenarioDetail id="id" />
   </>));
   await act(async () => {});
   expect(screen.getByTestId("screen-feed").textContent).toBe(F.timeline + F.articles + W.empty);
   expect(screen.getByTestId("screen-feed-article").textContent).toBe(W.empty);
-  expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.empty);
-  expect(screen.getByTestId("screen-scenario").textContent).toBe(W.empty + S.start);
-  expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
-  expect(screen.container.querySelector("a, img, .feed-post, .scenario-tile")).toBeNull();
+  expect(screen.container.querySelector("a, img, .feed-post")).toBeNull();
   expect(fetch).not.toHaveBeenCalled();
 });
 
