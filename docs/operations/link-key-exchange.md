@@ -6,11 +6,11 @@ Traffic recorded today can be read later if its key exchange is broken. A hybrid
 
 ## Rule for vault deliveries
 
-**Do not send vault values over a path marked required until that path is verified in your installation.** Until then, queue no task that names a vault item.
+**Do not send vault values over a path marked required until that path is verified in your installation.** Until then, queue no task that names a vault item. LINA does not enforce this: the core hands the values to whichever node claims the run, and no path refuses a classical exchange today.
 
 | Mark | Meaning |
 | --- | --- |
-| Required | The path carries LINA's own traffic with the person or a node: conversations, work and credentials. It must use the hybrid exchange, and is not used for vault values until verified. |
+| Required | Vault values, or a credential that gives access to them, can travel here. The path must use the hybrid exchange, and is not used for vault values until verified. |
 | Compatible | The path uses the hybrid exchange when both ends support it and falls back to a classical one without a warning. |
 | Unknown | One end depends on the installation or on a service the person chooses, and has not been checked. |
 
@@ -20,8 +20,8 @@ The core serves [plain HTTP](https://github.com/lina-system/lina/blob/c6a85b0fb3
 
 | Path | Where TLS ends | Private network | Plaintext after a proxy | On `main` today | Mark |
 | --- | --- | --- | --- | --- | --- |
-| Node to core: join, polls, results, model calls | At the core front. With no proxy there is no TLS. | Yes, if the node joined with a private address. Both ends need v1.106. | Proxy to core | All of them use the [same address and client](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L320-L345). Worker [model calls](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L547-L549) also go through the core. The node-to-core session itself has not been observed. | **Required** |
-| App to core | At the core front | Yes, if the app opens a private address. Every phone and computer needs v1.106. | Proxy to core | The app uses the [address it was opened at](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/apps/client/src/data/http-source.ts#L37-L43). No app session was observed, on a computer or a phone. | **Required** |
+| Node to core: join, polls, results, model calls | At the core front. With no proxy there is no TLS. | Yes, if the node joined with a private address. Both ends need v1.106. | Proxy to core | A poll's answer can hand over a run together with its [vault values](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/serve/node.rs#L939-L947) in base64, which is not encryption. All of these calls use the [same address and client](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L320-L345). Worker [model calls](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/protocol.rs#L547-L549) also go through the core. The node-to-core session itself has not been observed. | **Required** |
+| App to core | At the core front | Yes, if the app opens a private address. Every phone and computer needs v1.106. | Proxy to core | A value the person types to have it [stored in the vault](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/adapters/tools/secrets.rs#L122-L123) travels here. The app uses the [address it was opened at](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/apps/client/src/data/http-source.ts#L37-L43). No app session was observed, on a computer or a phone. | **Required** |
 | Helper | At the core front. Its local commands use a Unix socket and no network. | Depends on `LINA_CORE_URL` | Proxy to core | It contacts the core only when [an address and token are set](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/helper/macos/app/Sources/HelperApp/main.swift#L20-L34). | Unknown |
 | Model gateway | At the gateway, if its address is HTTPS | Depends on `MAGPIE_BASE_URL` | The default is [plain HTTP on loopback](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/main.rs#L290). The gateway opens its own connection to the model provider. | Classical, if HTTPS | Unknown |
 | OAuth for MCP servers | At the provider | No, for a public server | Engine to the core's [sign-in proxy](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/permissions/mcp_oauth/proxy.rs#L127), on loopback | Classical. A public server [must use HTTPS](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/core/src/permissions/mcp_oauth/ssrf.rs#L112-L114). A private one may use HTTP. | Unknown |
@@ -44,7 +44,7 @@ The Helper uses Apple's `URLSession`. From macOS 26, Apple's TLS connections [of
 
 Of the push services the core allows, one host each for Google (FCM), Apple and Mozilla negotiated X25519MLKEM768 on 2026-12-23. The one Windows host tried refused a hybrid-only offer and chose X25519 when both were offered. After #1224, expect a hybrid exchange with the first three.
 
-A worker's own HTTPS calls leave through the [node's outbound gate](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/outbound.rs#L550-L564). That gate also uses ring until #1224.
+A worker's own HTTPS calls, which can carry a vault value to the service it belongs to, leave through the [node's outbound gate](https://github.com/lina-system/lina/blob/c6a85b0fb3684685c255ac0d3a6e331c8d4ffe04/services/node/src/outbound.rs#L550-L564). That gate also uses ring until #1224.
 
 ## Verify a path
 
