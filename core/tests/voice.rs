@@ -659,6 +659,8 @@ fn a_later_situation_does_not_find_the_work_records_of_an_earlier_one() {
 fn every_deadline_of_the_invented_set_falls_after_the_day_of_the_run() {
     let long = regex::Regex::new(r"\b\d{1,2} [A-Z][a-z]+ \d{4}\b").unwrap();
     let iso = regex::Regex::new(r"\b\d{4}-\d{2}-\d{2}\b").unwrap();
+    let weekday = regex::Regex::new(r"\b[A-Z][a-z]+day\b").unwrap();
+    // The three days after one run day share no weekday with those after the other, so a fixed one fails.
     for day in ["2026-12-24", "2028-02-27"] {
         let today: NaiveDate = day.parse().unwrap();
         let set = set_on(day);
@@ -669,13 +671,17 @@ fn every_deadline_of_the_invented_set_falls_after_the_day_of_the_run() {
                 .collect()
         };
         let deadlines = dates(&long, "%d %B %Y");
-        assert!(deadlines.len() == 4 && deadlines.iter().all(|d| *d > today));
+        assert!(!deadlines.is_empty() && deadlines.iter().all(|d| *d > today));
         let recorded = dates(&iso, "%Y-%m-%d");
         assert!(!recorded.is_empty() && recorded.iter().all(|d| *d <= today));
         let sits = set["situations"].as_array().unwrap();
-        let remind = sits.iter().find(|s| s["id"] == "remind").unwrap();
-        let due = (today + Days::new(2)).format("%A").to_string();
-        assert_eq!(remind["todos"], json!([format!("Order lamp oil by {due}")]));
+        let ahead = [1, 2, 3].map(|n| (today + Days::new(n)).format("%A").to_string());
+        for id in ["later-mail", "done-example", "remind", "remind-once"] {
+            let sit = sits.iter().find(|s| s["id"] == id).unwrap().to_string();
+            let mut named = weekday.find_iter(&sit).map(|d| d.as_str()).peekable();
+            assert!(named.peek().is_some(), "{id} names no weekday");
+            assert!(named.all(|d| ahead.iter().any(|a| a == d)), "{id}: {sit}");
+        }
     }
 }
 

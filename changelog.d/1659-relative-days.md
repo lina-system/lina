@@ -1,10 +1,6 @@
 ### Added
 
-- Voice sets write days relative to the run, such as `{day+5|%-d %B %Y}`, so their deadlines no longer pass (lina#1659)
-
-### Changed
-
-- `todo_open` asks for the premise and the cost of getting it wrong in the reason of a judgement (lina#1659)
+- Voice sets can write days relative to the run, such as `{day+5|%-d %B %Y}`, so that their deadlines stay ahead of it (lina#1659)
 
 ### Fixed
 
