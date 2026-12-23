@@ -24,6 +24,8 @@ const GLYPH = {
   play: "M7.5 5v14l11-7z",
   check: "m6 12.5 4 4 8-9",
   cross: "m7 7 10 10M7 17 17 7",
+  passed: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12.5l2.7 2.7L16 9.5",
+  failed: "M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6M9 15l6-6",
 } as const;
 const Glyph = ({ name }: { name: keyof typeof GLYPH }) => (
   <svg class="icon icon-stroke" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="var(--icon-stroke)" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d={GLYPH[name]} /></svg>
@@ -166,9 +168,16 @@ export function AgentWork({ agent }: { agent: string }) {
 type Fire = Automation["fires"][number];
 // The core names an outcome only for some runs; a run without one is said to have run, not to have succeeded.
 const outcomeWord = (fire: Fire) => AUTOMATION[fire.outcome ?? "fired"];
+const FIRE_MARK = { failed: "cross", quiet: "check", reported: "check", skipped_by_check: null } as const satisfies Record<NonNullable<Fire["outcome"]>, keyof typeof GLYPH | null>;
+
+function dayClock(at: number): string {
+  const time = clock(at);
+  return dateClock(at).replace(time, `(${AUTOMATION.dayNames[new Date(at * 1000).getDay()]}) ${time}`);
+}
 
 function RoutineRow({ agent, automation }: { agent: string; automation: Automation }) {
   const open = useOpen(), { request, change } = useAutomationChange(agent, automation.id), toggle = toggleOf(automation), last = automation.fires[0];
+  const mark = last?.outcome && FIRE_MARK[last.outcome];
   const line = [plainWhen(automation), last && `${AUTOMATION.last} ${dateClock(last.at)}`, last?.outcome && outcomeWord(last)].filter(Boolean).join(SEP);
   return (
     <li class={`row routine${automation.state === "off" ? " is-off" : ""}`}>
@@ -176,10 +185,10 @@ function RoutineRow({ agent, automation }: { agent: string; automation: Automati
         <button type="button" class="row-button" onClick={() => open({ kind: "automation", id: automation.id })}>
           <span class="row-mark"><Glyph name="repeat" /></span>
           <span class="lines">
-            <span class="title wrap-line">{automation.name}{last?.outcome === "failed" && <span class="routine-failed"><Glyph name="cross" /></span>}</span>
+            <span class="title wrap-line">{automation.name}{mark && <span class={`routine-last${mark === "cross" ? " is-failed" : ""}`}><Glyph name={mark === "cross" ? "failed" : "passed"} /></span>}</span>
             <span class="sub wrap-line">{AUTOMATION[automation.state]}</span>
           </span>
-          {automation.next_run !== null && <span class="routine-next"><span class="sub">{AUTOMATION.next}</span><span>{dateClock(automation.next_run)}</span></span>}
+          {automation.next_run !== null && <span class="routine-next"><span class="sub">{AUTOMATION.next}</span><span>{dayClock(automation.next_run)}</span></span>}
         </button>
         {toggle && <button type="button" role="switch" class="settings-switch" aria-label={`${automation.name} ${AUTOMATION.on}`} aria-checked={toggle === "pause"} disabled={request === "pending"} onClick={() => void change(toggle)}><span class="switch" aria-hidden="true" /></button>}
       </div>
@@ -208,8 +217,6 @@ export function Automations({ agent }: { agent: string }) {
     </div>
   );
 }
-
-const FIRE_MARK = { failed: "cross", quiet: "check", reported: "check", skipped_by_check: null } as const satisfies Record<NonNullable<Fire["outcome"]>, keyof typeof GLYPH | null>;
 
 function FireItem({ fire }: { fire: Fire }) {
   const mark = fire.outcome ? FIRE_MARK[fire.outcome] : "check", time = clock(fire.at), day = dateClock(fire.at).slice(0, -time.length - 1);

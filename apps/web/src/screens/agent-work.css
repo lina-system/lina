@@ -43,8 +43,9 @@ button.agent-now:hover { background: var(--hover); }
 .routine-line > .row-button:hover { background: var(--hover); }
 .routine .title { font-size: var(--t-label); font-weight: var(--w-strong); }
 .routine.is-off .row-mark { background: var(--fill); color: var(--label-2); }
-.routine-failed { margin-left: 6px; color: var(--red-text); }
-.routine-failed > .icon { width: 13px; height: 13px; vertical-align: middle; }
+.routine-last { margin-left: 6px; color: var(--accent); }
+.routine-last.is-failed { color: var(--red-text); }
+.routine-last > .icon { width: 13px; height: 13px; vertical-align: middle; }
 .routine-next { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 .routine-next > .sub { font-weight: var(--w-regular); }
 .routine-next > .sub, .agent-work .routine > p { font-size: var(--t-meta); line-height: var(--lh-meta); }
@@ -71,7 +72,8 @@ button.agent-now:hover { background: var(--hover); }
 .fire:last-child { padding-bottom: 0; }
 .fire-day { min-width: 52px; color: var(--label-2); font-size: var(--t-meta); line-height: var(--lh-label); letter-spacing: var(--ls-small); text-align: right; }
 .fire-dot { display: grid; place-items: center; align-self: start; width: 20px; height: 20px; border: 2px solid var(--accent-fill); border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
-.fire:not(:last-child)::after { content: ""; grid-area: 1 / 2; justify-self: center; width: 2px; margin: 20px 0 -20px; background: var(--separator); }
+.fire:not(:last-child)::after { content: ""; grid-area: 1 / 2; justify-self: center; width: 2px; margin: 20px 0 -20px; background: var(--accent-fill); }
+.fire:is(.is-failed, .is-skipped)::after { background: var(--separator); }
 .fire > * { grid-row: 1; }
 .fire-dot > .icon { width: 12px; height: 12px; }
 .fire strong { font-size: var(--t-body); line-height: var(--lh-label); letter-spacing: var(--ls-body); }

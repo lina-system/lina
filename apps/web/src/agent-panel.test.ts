@@ -72,7 +72,7 @@ test("routines and watches read in plain words by kind, and a refused pause says
   const source = new SyntheticSource();
   withAutomations(source, [
     automation({ id: "a", name: "Weekday mail", when: "30 9 * * 1-5 UTC" }),
-    automation({ id: "b", name: "Odd hours", when: "5,35 9-17 * * 1 UTC", next_run: 1_767_225_600 }),
+    automation({ id: "b", name: "Odd hours", when: "5,35 9-17 * * 1 UTC", next_run: 1_767_268_800 }),
     automation({ id: "c", name: "Price", kind: "monitor", when: "price below 10", state: "watching" }),
   ]);
   vi.spyOn(source, "changeAutomation").mockResolvedValue({ ok: false, status: 403, detail: null });
@@ -80,7 +80,7 @@ test("routines and watches read in plain words by kind, and a refused pause says
   const panel = within(await view.findByTestId("side-panel"));
   const [mail, odd] = within(await panel.findByRole("list", { name: "정기 실행" })).getAllByRole("listitem");
   expect(mail.textContent).toContain("평일 09:30 UTC");
-  expect(odd.textContent).toContain("다음 실행");
+  expect(odd.textContent).toMatch(/다음 실행1월 1일 \(목\) \d\d:\d\d/);
   expect(odd.textContent).not.toContain("9-17");
   const [price] = within(panel.getByRole("list", { name: "모니터" })).getAllByRole("listitem");
   expect(price.textContent).toBe("Price감시 중price below 10");
