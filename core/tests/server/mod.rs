@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::fs;
 use std::io::{BufRead, BufReader};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::{self, Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -51,6 +51,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
     let script = folder.join("tailscale");
     fs::write(&script, TAILSCALE).unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+    let own_user = fs::metadata(&script).unwrap().uid().to_string();
     [
         "--owner-login",
         "owner@example.com",
@@ -60,7 +61,7 @@ pub fn owner_args(folder: &Path) -> Vec<String> {
         script.to_str().unwrap(),
         // The tests stand in for the proxy and run as the core's own user.
         "--local-proxy",
-        "own-user",
+        &own_user,
     ]
     .map(str::to_owned)
     .to_vec()

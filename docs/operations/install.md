@@ -82,6 +82,10 @@ from the app. To name your devices, or to give `lina-core serve` any other flag,
 LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,device>
 ```
 
+Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root;
+if yours runs as another user, add `--local-proxy <its user id>`
+([docs/core/README.md](../core/README.md#owner-client-gate)). Without it changes from the app answer `403`.
+
 The install command never rewrites `env`, so the line stays through later runs.
 
 ## Upgrade

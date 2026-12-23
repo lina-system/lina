@@ -215,7 +215,7 @@ async fn launch_with_model(
         model: lina_core::model::Magpie::new(&model.base_url(), server::KEY).unwrap(),
         owner: serve::Owner::new(args[1].clone(), vec![args[3].clone()], args[5].clone())
             .unwrap()
-            .with_own_user_proxy(true),
+            .with_local_proxy(args[7].parse().unwrap()),
         owner_store: owner_store.clone(),
         secrets: Some(Arc::new(vault)),
         spool: None,

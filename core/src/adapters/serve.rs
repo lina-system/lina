@@ -324,7 +324,7 @@ pub async fn serve_with_routine_clock(
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
         mail_endpoint: endpoints.mail.clone(),
-        owner: core.owner,
+        owner: core.owner.listening_on(listener.local_addr()?.port()),
         owner_store: core.owner_store,
         previews: preview::Previews::new(core.preview_life),
         push_key: vapid.as_ref().map(|v| v.public.clone()),
