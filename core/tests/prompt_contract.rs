@@ -218,7 +218,7 @@ const BUDGETS: &[(PartKind, usize)] = &[
     (PartKind::AgentIdentity, 1_000),
     (PartKind::OtherAgents, 4_000),
     (PartKind::Persona, 8_000),
-    // core/src/goals/session.md is ~8,754 chars
+    // core/src/goals/session.md is ~9,684 chars
     (PartKind::GoalInstructions, 10_000),
     (PartKind::FinalRecordPrompt, 500),
     (PartKind::SubagentBlock, 2_000),

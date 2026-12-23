@@ -1527,6 +1527,10 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "원화 12,500.50",
             "한화 12,500.50",
             "총액 12,500.50(원)",
+            "12,500.50 원도 안 돼",
+            "12,500.50 원보다 적다",
+            "12,500.50 원인데 맞아?",
+            "원화 12,500.50 입니다",
         ] {
             assert!(
                 evaluate_matcher(matcher, bad).unwrap().is_some(),
@@ -1544,6 +1548,11 @@ fn whole_won_fixture_matcher_catches_prefix_won_symbol_and_krw_decimals() {
             "ver 2.10 원장 업데이트",
             "2.10 원인 분석",
             "원화 1.25% 절상",
+            "원화 2.3퍼센트 절하",
+            "원화 0.5포인트",
+            "원화 1.25~1.5% 절상",
+            "원화 2026.12.24 기준",
+            "한화 3.5이닝",
         ] {
             assert!(
                 evaluate_matcher(matcher, good).unwrap().is_none(),

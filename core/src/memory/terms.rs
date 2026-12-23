@@ -311,27 +311,58 @@ fn owner_authored_text(words: &str) -> String {
     kept.join("\n")
 }
 
-/// The one rule for fenced code: at the start of a line, indented or not, three or more backticks or tildes open a fence, and a run of
-/// the same mark that is at least as long closes it. Returns whether this run belongs to a fence.
+/// What may stand before a fence on its line: spaces, a quote mark or a list marker.
+fn starts_a_line(ch: char) -> bool {
+    matches!(
+        ch,
+        ' ' | '\t' | '>' | '-' | '*' | '+' | '.' | ')' | '0'..='9'
+    )
+}
+
+/// The one rule for fenced code. Three or more backticks or tildes open a fence at the start of a line, or at its end
+/// when a closing line follows ("예시: ~~~"). A line with only the same mark, at least as many, closes it. `before` and
+/// `after` are the text around the run. Returns whether the run belongs to a fence.
 fn fence_takes(
     fence: &mut Option<(char, usize)>,
-    mark: char,
-    run: usize,
+    before: &str,
+    after: &std::iter::Peekable<std::str::Chars<'_>>,
+    (mark, run): (char, usize),
     line_start: bool,
 ) -> bool {
+    let line_start = line_start && before.chars().next_back().is_none_or(char::is_whitespace);
+    let mut rest = after.clone().take_while(|c| *c != '\n');
     match *fence {
         Some((open, length)) => {
-            if line_start && mark == open && run >= length {
+            if line_start && mark == open && run >= length && rest.all(char::is_whitespace) {
                 *fence = None;
             }
             true
         }
-        None if line_start && run >= 3 => {
-            *fence = Some((mark, run));
-            true
+        None if run < 3 => false,
+        None => {
+            let opens = if line_start {
+                rest.all(|c| c != mark)
+            } else {
+                rest.all(char::is_whitespace) && a_closing_line_follows(after.clone(), mark, run)
+            };
+            if opens {
+                *fence = Some((mark, run));
+            }
+            opens
         }
-        None => false,
     }
+}
+
+fn a_closing_line_follows(
+    after: std::iter::Peekable<std::str::Chars<'_>>,
+    mark: char,
+    run: usize,
+) -> bool {
+    after.collect::<String>().lines().skip(1).any(|line| {
+        let marks = line.trim_start_matches(starts_a_line);
+        let rest = marks.trim_start_matches(mark);
+        rest.trim().is_empty() && marks.len() - rest.len() >= run
+    })
 }
 
 fn take_run(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, mark: char) -> usize {
@@ -364,7 +395,7 @@ fn unwrap_term_quotes(text: &str) -> String {
     while let Some(ch) = chars.next() {
         if ch == '`' || ch == '~' {
             let count = 1 + take_run(&mut chars, ch);
-            if fence_takes(&mut fence, ch, count, line_start) {
+            if fence_takes(&mut fence, &out, &chars, (ch, count), line_start) {
                 out.push(' ');
                 line_start = false;
                 continue;
@@ -398,7 +429,7 @@ fn unwrap_term_quotes(text: &str) -> String {
             line_start = true;
             continue;
         }
-        line_start &= ch == ' ';
+        line_start &= starts_a_line(ch);
         if fence.is_some() {
             continue;
         }
@@ -669,7 +700,7 @@ pub(crate) fn mask_quotes_and_code(text: &str) -> String {
     while let Some(ch) = chars.next() {
         if ch == '`' || ch == '~' {
             let count = 1 + take_run(&mut chars, ch);
-            if fence_takes(&mut fence, ch, count, line_start) {
+            if fence_takes(&mut fence, &out, &chars, (ch, count), line_start) {
                 for _ in 0..count {
                     out.push(' ');
                 }
@@ -708,7 +739,7 @@ pub(crate) fn mask_quotes_and_code(text: &str) -> String {
             line_start = true;
             continue;
         }
-        line_start &= ch == ' ';
+        line_start &= starts_a_line(ch);
         if fence.is_some() {
             push_blank(&mut out, ch);
             continue;
@@ -948,6 +979,14 @@ mod tests {
             format!("  ~~~text\n{said}\n  ~~~"),
             format!("~~~~\n~~~\n{said}\n~~~~"),
             format!("~~~\n```\n{said}\n~~~"),
+            format!("- ~~~\n  {said}\n  ~~~"),
+            format!("- ```\n  {said}\n  ```"),
+            format!("1. ~~~text\n   {said}\n   ~~~"),
+            format!("> ~~~\n> {said}\n> ~~~"),
+            format!("예시: ~~~\n{said}\n~~~"),
+            format!("예시: ```\n{said}\n```"),
+            format!("\t~~~\n\t{said}\n\t~~~"),
+            format!("~~~\n~~~text\n{said}\n~~~"),
         ] {
             let text = format!("이건 예시야.\n{example}\n고마워.");
             assert!(validate_owner_correction(&text, &term).is_err(), "{text}");
@@ -960,6 +999,17 @@ mod tests {
         let prose = format!("10~20분이면 돼~~~ {said}");
         assert!(validate_owner_correction(&prose, &term).is_ok());
         assert_eq!(find_term_hits("슬롯~~~ 몇 개야?", "슬롯").len(), 1);
+        for opening in [
+            "~~~안녕~~~",
+            " ```코드``` 는 예시야.",
+            "네~~~",
+            "3~~~ 금방 갈게",
+        ] {
+            let text = format!("{opening}\n{said}");
+            assert!(validate_owner_correction(&text, &term).is_ok(), "{text}");
+            let hits = find_term_hits(&format!("{opening}\n슬롯을 예약했어요."), "슬롯");
+            assert_eq!(hits.len(), 1, "{text}");
+        }
     }
 
     #[test]
