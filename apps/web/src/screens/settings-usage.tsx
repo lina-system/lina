@@ -74,7 +74,7 @@ export function Connections() {
   if (wide && connections?.length === 0) return <section class="settings-group" data-testid="settings-connections"><h2 class="settings-head"><span>{S.services}</span></h2><div class="settings-card"><EmptyCard icon={<PlugIcon />} title={S.noServices} /></div></section>;
   return (
     <Group title={wide ? S.services : undefined} label={U.connections} testid="settings-connections">
-      {!connections ? <SettingRow title={missing(status)} /> : connections.length === 0 ? <SettingRow title={W.empty} />
+      {!connections ? <SettingRow title={missing(status)} /> : connections.length === 0 ? <SettingRow title={S.noServices} />
         : connections.map(({ name, ok }) => <SettingRow key={name} title={name} value={ok ? W.connected : W.needsCheck} valueTone={ok ? undefined : "is-red"} testid="connection" />)}
     </Group>
   );

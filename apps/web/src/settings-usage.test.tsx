@@ -41,6 +41,11 @@ test("a failed connection read stays distinct from an empty list and leaves usag
   await within(await view.findByTestId("settings-connections")).findByText(W.readFailed());
 });
 
+test.each([true, false])("without a connected service the connections say so (wide %s)", async (wide) => {
+  const view = settings(new UsageSource(), "connections", wide);
+  await waitFor(() => expect(view.getByTestId("settings-connections").textContent).toBe(`${wide ? S.services : ""}${S.noServices}`));
+});
+
 test("settings shows reported period totals, named agents, unattributed tokens and incomplete counts", async () => {
   const source = new UsageSource();
   const [first, second] = source.scene.agents.agents;
@@ -64,7 +69,7 @@ test("settings shows reported period totals, named agents, unattributed tokens a
   for (const text of [first.name, "오늘 0", "이번 주 0", "이번 달 0"]) expect(rows[1].textContent).toContain(text);
   expect(view.getByTestId("usage-unassigned").textContent).toContain("오늘 5");
   navigate({ name: "setting", page: "connections" });
-  await within(await view.findByTestId("settings-connections")).findByText(W.empty);
+  await within(await view.findByTestId("settings-connections")).findByText(S.noServices);
 });
 
 test("returning to settings refreshes period totals and the agent that used tokens", async () => {
