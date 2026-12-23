@@ -1,6 +1,7 @@
 //! The one-time import of an account's messages from before it was connected (lina#1911): where it stands and what it
 //! writes. The collector's stored messages are read by `memory::keep`.
 
+use std::cmp::Reverse;
 use std::time::SystemTime;
 
 use tokio_postgres::Client;
@@ -28,14 +29,14 @@ macro_rules! names {
     };
 }
 
-/// The unfinished account whose place is latest, so all accounts advance newest first together.
-const NEXT: &str = concat!(
+/// The accounts whose import is not finished.
+const UNFINISHED: &str = concat!(
     "SELECT a.account_id, a.channel, a.key, a.read_since, coalesce(b.through, 0),
         coalesce(b.upto, $1), b.at, b.id, ",
     names!(),
     " FROM channels.accounts AS a LEFT JOIN channels.backfills AS b USING (account_id)
     WHERE a.read_since IS NOT NULL AND (b.upto IS NOT NULL OR $1 > coalesce(b.through, 0))
-    ORDER BY b.at DESC NULLS FIRST, a.account_id LIMIT 1"
+    ORDER BY a.account_id"
 );
 const REACHED: &str = "INSERT INTO channels.backfills (account_id, through, upto, at, id) VALUES ($1, $2, $3, $4, $5)
     ON CONFLICT (account_id) DO UPDATE SET through = EXCLUDED.through, upto = EXCLUDED.upto, at = EXCLUDED.at,
@@ -86,18 +87,22 @@ pub struct Wrote {
     pub refused: usize,
 }
 
-/// The next scan when the collector's newest stored message is `newest`. The caller holds the intake lock.
-pub(crate) async fn next(tx: &Transaction<'_>, newest: i64) -> Result<Option<Scan>, StoreError> {
-    Ok(tx.query_opt(NEXT, &[&newest]).await?.map(|r| Scan {
-        account_id: r.get(0),
-        channel: r.get(1),
-        key: r.get(2),
-        names: r.get(8),
-        read_since: r.get(3),
-        through: r.get(4),
-        upto: r.get(5),
-        place: r.get::<_, Option<SystemTime>>(6).zip(r.get(7)),
-    }))
+/// The unfinished scans when the collector's newest stored message is `newest`. The caller holds the intake lock.
+pub(crate) async fn unfinished(tx: &Transaction<'_>, newest: i64) -> Result<Vec<Scan>, StoreError> {
+    let rows = tx.query(UNFINISHED, &[&newest]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Scan {
+            account_id: r.get(0),
+            channel: r.get(1),
+            key: r.get(2),
+            names: r.get(8),
+            read_since: r.get(3),
+            through: r.get(4),
+            upto: r.get(5),
+            place: r.get::<_, Option<SystemTime>>(6).zip(r.get(7)),
+        })
+        .collect())
 }
 
 /// The channel of each connected account with each name the collector may store for it.
@@ -142,26 +147,37 @@ pub(crate) async fn waiting(tx: &Transaction<'_>, most: i64) -> Result<i64, Stor
     Ok(tx.query_one(WAITING, &[&most]).await?.get(0))
 }
 
-/// Stores a batch until `room` messages are written, and the place it reached. `last` says the scan found nothing older
-/// than the batch.
+/// Stores the newest [`BATCH`] messages of all scans together, until `room` messages are written, and the place each scan
+/// reached. Each scan comes with its next messages, newest first: [`BATCH`] of them, or all it has left.
 pub(crate) async fn store(
     tx: &Transaction<'_>,
-    scan: &Scan,
-    batch: Vec<Earlier>,
+    scans: Vec<(Scan, Vec<Earlier>)>,
     room: i64,
-    last: bool,
 ) -> Result<Wrote, IntakeError> {
-    let mut place = scan.place;
-    let mut left = batch.len();
+    let most = usize::try_from(BATCH).unwrap_or(usize::MAX);
+    let mut next = Vec::new();
+    // Each scan with the number of messages it came with and of those not taken yet.
+    let mut scans: Vec<_> = scans
+        .into_iter()
+        .enumerate()
+        .map(|(n, (scan, batch))| {
+            let found = batch.len();
+            next.extend(batch.into_iter().map(|message| (n, message)));
+            (scan, found, found)
+        })
+        .collect();
+    next.sort_by_key(|(_, message)| Reverse((message.at, message.id)));
+    next.truncate(most);
     let room = u64::try_from(room).unwrap_or(0);
     let mut intake = Intake::history(tx).await?;
     let mut wrote = Wrote::default();
-    for mut message in batch {
+    for (n, mut message) in next {
         if wrote.messages >= room {
             break;
         }
-        left -= 1;
-        place = Some((message.at, message.id));
+        let (scan, _, left) = &mut scans[n];
+        *left -= 1;
+        scan.place = Some((message.at, message.id));
         // For Messages the collector writes "me" as the owner's id and name; a reader hands in the account's key.
         if scan.channel == "messages" && message.sender.as_deref() == Some("me") {
             message.sender = Some(scan.key.clone());
@@ -179,13 +195,17 @@ pub(crate) async fn store(
             None => wrote.refused += 1,
         }
     }
-    let (through, upto, place) = if last && left == 0 {
-        (scan.upto, None, None)
-    } else {
-        (scan.through, Some(scan.upto), place)
-    };
-    let (at, id) = place.unzip();
-    tx.execute(REACHED, &[&scan.account_id, &through, &upto, &at, &id])
-        .await?;
+    for (scan, found, left) in scans {
+        let (through, upto, place) = if left == 0 && found < most {
+            (scan.upto, None, None)
+        } else if left < found {
+            (scan.through, Some(scan.upto), scan.place)
+        } else {
+            continue;
+        };
+        let (at, id) = place.unzip();
+        tx.execute(REACHED, &[&scan.account_id, &through, &upto, &at, &id])
+            .await?;
+    }
     Ok(wrote)
 }
