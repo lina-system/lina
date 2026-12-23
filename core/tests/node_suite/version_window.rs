@@ -18,8 +18,8 @@ use crate::{
 const TOO_OLD: &str = "0.0.1-alpha.1";
 const AHEAD: &str = "0.99.0";
 
-fn join(h: &Harness, code: &str, home: &Path, build: &str) -> std::process::Command {
-    let mut command = node_command(h, &["join", lina_node::base(&h.core), code], home);
+fn join(h: &Harness, core: &str, code: &str, home: &Path, build: &str) -> std::process::Command {
+    let mut command = node_command(h, &["join", core, code], home);
     command.env("LINA_NODE_BUILD", build);
     command
 }
@@ -59,26 +59,41 @@ async fn a_node_of_the_previous_release_joins_and_gets_no_new_run() {
         )
         .await;
     let code = press(&h, "box").await;
+    let gate = h.gate().await;
+    let mut unserved = gate.idle();
     let _node = JoinedChild(
-        join(&h, &code, &h.dir("home"), &previous)
+        join(&h, &gate.base, &code, &h.dir("home"), &previous)
             .args(["--host-memory", "0", "--host-cpus", "0", "--gpu", "none"])
             .spawn()
             .unwrap(),
     );
-    // The poll that offers a proven tool is also the one that would be given the run.
-    let shown = eventually("the node shows no reason with a proven tool", async || {
-        let shown = listed(&h, "box").await?;
-        let proven = shown["tools"].as_array().unwrap();
-        let offers = proven.iter().any(|t| t["state"] == "passing");
-        (offers && shown["refused"].is_string()).then_some(shown)
-    })
-    .await;
+    let claims = async || {
+        h.shared(async |tx| {
+            let sql = "SELECT claim_generation FROM goals.runs WHERE run_id = $1";
+            Ok(tx.query_one(sql, &[&run.0]).await?.get::<_, i64>(0))
+        })
+        .await
+    };
+    // The node's first polls can offer no tool, only `shell`, which takes no run that does not name it, or no room.
+    // Only polls that offer `claude` with room count: a node that takes new work gets the run at the first of them.
+    for _ in 0..3 {
+        tokio::select! {
+            answered = unserved.changed() => answered.unwrap(),
+            () = eventually("the node did not offer claude with room", async || {
+                (claims().await > 0).then_some(())
+            }) => break,
+        }
+    }
+    assert_eq!(
+        (h.run_state(run).await.as_str(), claims().await),
+        ("queued", 0)
+    );
+    let shown = listed(&h, "box").await.unwrap();
     let reason = shown["refused"].as_str().unwrap();
     assert!(
         reason.contains(&previous) && reason.contains("no new work until it is upgraded"),
         "{reason}"
     );
-    assert_eq!(h.run_state(run).await, "queued");
 
     let current = h.scripted(&h.join("current").await.1);
     let given = current.poll(1, &[]).await;
@@ -160,7 +175,13 @@ async fn a_join_outside_the_window_says_what_to_upgrade_and_leaves_the_code_unus
     let code = press(&h, "box").await;
     for (build, upgrade) in [(TOO_OLD, "Upgrade the node"), (AHEAD, "Upgrade the core")] {
         // A node the core takes goes on running, so without a bound a missing refusal would hang the test.
-        let mut node = tokio::process::Command::from(join(&h, &code, &h.dir(build), build));
+        let mut node = tokio::process::Command::from(join(
+            &h,
+            lina_node::base(&h.core),
+            &code,
+            &h.dir(build),
+            build,
+        ));
         let out = timeout(Duration::from_secs(30), node.kill_on_drop(true).output())
             .await
             .unwrap_or_else(|_| panic!("the core did not refuse a node of {build}"))
