@@ -23,11 +23,16 @@ function spoiled(t, file, edit) {
   t.after(() => rmSync(copy, { recursive: true, force: true }));
   cpSync(root, copy, { recursive: true });
   const text = readFileSync(join(copy, file), 'utf8');
-  const edited = edit(text);
-  assert.notEqual(edited, text, `nothing edited in ${file}`);
-  writeFileSync(join(copy, file), edited);
+  const after = edit(text);
+  assert.notEqual(after, text, `nothing edited in ${file}`);
+  writeFileSync(join(copy, file), after);
   return copy;
 }
+const edited = (change) => (text) => {
+  const value = JSON.parse(text);
+  change(value);
+  return JSON.stringify(value);
+};
 const run = ({ results }, pass, kase, setup) => results.passes[pass - 1].find((one) => one.graded_case === kase && one.side.setup === setup);
 const decided = ({ data, change, results }, kase) => decide(data, change, results).find((one) => one.case === kase);
 const fail = ({ graded }) => { graded.verdict = 'product_failure'; };
@@ -324,6 +329,29 @@ test('records that contradict themselves are refused', (t) => {
   refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
   refused('set/materials/opening-hours.json', (text) => text.replace('12:30', '12:00'), /raise its version/);
   refused('set/checks/hours.mjs', (text) => text.replace("['wed', '12:45', false], ", ''), /raise its version/);
+});
+
+test('a case edited under the same version is refused once a recorded run of that version is read', () => {
+  const data = readData(root);
+  const read = () => readResults(root, 'base', data);
+  const kase = data.cases['sign-up-note'];
+  for (const part of ['input', 'test']) {
+    const before = kase[part];
+    kase[part] = 'edited';
+    assert.throws(read, /sign-up-note changed since run base-1-sign-up-note-alder-note of the same version/);
+    kase.version = 2;
+    assert.doesNotThrow(read, 'a run of an earlier version stays readable');
+    Object.assign(kase, { version: 1, [part]: before });
+  }
+  kase.version = 0;
+  assert.throws(read, /is of version 1 of sign-up-note, which is at version 0/);
+});
+
+test('a pass without a check, or without a mark for each done-when item, is refused', (t) => {
+  for (const spoil of [(one) => { one.checks = []; }, (one) => { one.review.items = []; }, (one) => { one.review.items.pop(); }]) {
+    const copy = spoiled(t, 'results/birch-2/2.grades.json', edited((grades) => spoil(grades.goals[0].runs[0])));
+    assert.throws(() => readResults(copy, 'birch-2', readData(copy)), /says pass without a check, or without a mark/);
+  }
 });
 
 test('planning and deciding write nothing, start nothing and reach no network', () => {

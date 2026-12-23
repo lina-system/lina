@@ -21,7 +21,7 @@ lina#166.
 | Path | Holds |
 | --- | --- |
 | `set/set.json` | The tasks in the [grader's set format](../../../docs/core/grade.md#the-set). Its checks expect `set/` at `/set`. |
-| `set/cases.json` | For each task: version, allowed kits, needed capabilities, passes, the small trial to run first, and digests of its input and its test. Editing a case without a new version is refused. |
+| `set/cases.json` | For each task: version, allowed kits, needed capabilities, passes, the small trial to run first, and digests of its input and its test. An edit that leaves the digests is refused. So is one that leaves the version, once a recorded run of that version is read. |
 | `choices.json` | What is available now, the setups (model, kit, representation), and the current, alternative and dismissed setup of each case |
 | `results/<batch>/change.json` | The change that started the recheck. It may set `version`, `available` and `capabilities` of items in the inventory. Any other name or field is refused. |
 | `results/<batch>/<n>.grades.json` | One blind pass, in the format `lina-core goals grade` writes: checks, review, routing, tokens and seconds, each in its own field |
