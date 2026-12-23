@@ -312,7 +312,7 @@ fn read<T>(result: Result<T, StoreError>) -> Option<T> {
 }
 
 async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
-    let Some(owed) = read(
+    let Some(mut owed) = read(
         app.services
             .store
             .shared(async |tx| push::push_owed(tx).await)
@@ -321,7 +321,7 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
         return true;
     };
     let (mut left, mut stopped) = (false, None);
-    for owed in &owed {
+    for owed in &mut owed {
         let device = owed.subscription.id.as_str();
         if stopped == Some(device)
             || owed
@@ -332,16 +332,16 @@ async fn sweep(app: &App, vapid: &Vapid, client: &Client) -> bool {
             stopped = Some(device);
             continue;
         }
-        // The list was read before the first of these sends, and the person may have turned notifications off since.
         if !owed.close {
             match read(
                 app.services
                     .store
-                    .shared_quiet(async |tx| outgoing::read_notifications_enabled(tx).await)
+                    .shared_quiet(async |tx| push::push_still_owed(tx, owed).await)
                     .await,
             ) {
-                Some(true) => {}
-                Some(false) => continue,
+                Some(Some(message)) => owed.message = message,
+                // What replaced it, if anything, came with an event, so the next sweep sends that.
+                Some(None) => continue,
                 None => {
                     left = true;
                     continue;

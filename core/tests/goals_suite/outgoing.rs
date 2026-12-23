@@ -1889,6 +1889,34 @@ async fn a_card_the_store_withdraws_leaves_the_digest_the_icon_and_the_device() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_digest_after_a_silence_names_only_what_was_asked_again() {
+    let db = db_init("outgoing_digest_after_silence", &["alpha"]);
+    let s = store(&db, 2).await;
+    subscribe(&s).await;
+    let goal = open_goal(&s, "alpha", "Print the book", None).await;
+    for what in ["Which paper?", "Which cover?"] {
+        open_todo(&s, "alpha", asked(goal, what)).await.unwrap();
+    }
+    let slot = utc("2099-01-01T09:00:00Z");
+    eq!(titles(&dispatch(&s, slot).await).len(), 2);
+    // The device was out of reach until notifications had been turned off and on.
+    switch(&s, false).await;
+    switch(&s, true).await;
+    eq!(pushed(&s).await, Vec::<serde_json::Value>::new());
+
+    let alpha = AgentId::new("alpha");
+    let again = sh!(&s, |tx| {
+        lina_core::goals::todo_ask_again(tx, &alpha, asked(goal, "Which cover?")).await
+    });
+    ok!(again.is_some());
+    let later = dispatch(&s, slot + TimeDelta::hours(1)).await;
+    eq!(titles(&later), ["Which cover?"]);
+    let owed = pushed(&s).await;
+    eq!(owed.len(), 1, "{owed:?}");
+    eq!(owed[0]["body"], "alpha - Which cover?");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_held_question_is_announced_when_it_is_first_shown_with_notifications_on() {
     let db = db_init("outgoing_held_silence", &["alpha"]);
     let s = store(&db, 2).await;
@@ -1912,6 +1940,54 @@ async fn a_held_question_is_announced_when_it_is_first_shown_with_notifications_
     switch(&s, true).await;
     show(shown_on).await;
     eq!(titles(&dispatch(&s, slot).await), ["Shown once on"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upgrade_sends_nothing_a_device_already_shows() {
+    let db = db_init("outgoing_upgrade_shown", &["alpha"]);
+    let s = store(&db, 2).await;
+    subscribe(&s).await;
+    let noon = utc("2099-01-01T12:00:00Z");
+    revise_settings(&s, &json!({"todos": {"times": ["12:00"]}})).await;
+    let question = open_todo(&s, "alpha", crate::urgent("Pick the venue"))
+        .await
+        .unwrap();
+    for title in ["Goal one", "Goal two"] {
+        record(&s, row(Kind::GoalEnd, title, title), noon).await;
+    }
+    // Ids against the order the rows were made in, which an earlier core listed a digest by.
+    ex!(
+        &s,
+        "UPDATE public.outgoing SET id = ('00000000-0000-4000-8000-00000000000' || CASE title WHEN 'Goal one' THEN '2' ELSE '1' END)::uuid
+         WHERE kind = 'goal_end'"
+    );
+    dispatch(&s, noon).await;
+    eq!(pushed(&s).await.len(), 2);
+
+    // What a core before the one switch stored for the same rows: no count at zero, no text where the item has none,
+    // and the digest by id.
+    ex!(
+        &s,
+        "UPDATE public.pushes SET message = (message::jsonb - 'badge' || jsonb_build_object('body',
+            CASE WHEN tag LIKE 'todo:%' THEN '' ELSE E'alpha - Goal two\\nalpha - Goal one' END))::text"
+    );
+    eq!(pushed(&s).await, Vec::<serde_json::Value>::new());
+
+    // A reason the question gets later is news.
+    let revision = lina_core::goals::Revision {
+        what: "Pick the venue",
+        why: "The hall closes its list today",
+        recommend: "",
+        material: "",
+        options: &[],
+    };
+    ok!(sh!(&s, |tx| lina_core::goals::todo_revise(
+        tx, question, revision
+    )
+    .await));
+    let revised = pushed(&s).await;
+    eq!(revised.len(), 1, "{revised:?}");
+    eq!(revised[0]["body"], "The hall closes its list today");
 }
 
 #[tokio::test(flavor = "multi_thread")]

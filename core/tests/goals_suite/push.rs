@@ -394,6 +394,42 @@ async fn notifications_turned_off_during_a_send_stop_the_next_one_and_replay_not
     eq! { next, show(after, "Print the menu", 3), "after {first}" };
 }
 
+/// One sweep lists two items, and the second is silenced or answered while the first is on its way. The next push is a
+/// newer item's, which leaves `open` items on the icon.
+async fn sent_after_a_change_during_a_send(name: &str, silenced: bool, open: i64) {
+    let (st, ds, core) = Setup::start(name, &["phone"]).await;
+    drop(core);
+    let items = [
+        st.open("Pick the venue").await,
+        st.open("Book the band").await,
+    ];
+    let hold = st.svc.gate.acquire().await.unwrap();
+    let _core = st.core();
+    let first = ds[0].read(&st.svc.after(1).await[0]);
+    if silenced {
+        for on in [false, true] {
+            revise_settings(&st.s, &json!({"notifications": {"enabled": on}})).await;
+        }
+    } else {
+        let waiting = items.iter().find(|t| first["target"] != t.0.to_string());
+        st.answer(*waiting.unwrap()).await;
+    }
+    let new = st.open("Print the menu").await;
+    drop(hold);
+    let next = ds[0].read_shown(&st.svc.after(2).await[1]);
+    eq! { next, show(new, "Print the menu", open), "after {first}" };
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notifications_turned_off_and_on_during_a_send_replay_nothing() {
+    sent_after_a_change_during_a_send("push_off_on", true, 3).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_item_answered_during_a_send_is_not_shown_after_it() {
+    sent_after_a_change_during_a_send("push_answered", false, 2).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn an_approval_is_pushed_in_the_core_s_words_and_a_question_with_its_recommended_option() {
     let (st, ds, core) = Setup::start("push_words", &["phone"]).await;

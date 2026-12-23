@@ -59,18 +59,19 @@ const UNSUBSCRIBE: &str = "DELETE FROM public.push_subscriptions WHERE endpoint 
 const REMOVE_PAIRING: &str = "DELETE FROM public.push_subscriptions WHERE pairing_id = $1";
 const EXPIRE: &str = "DELETE FROM public.push_subscriptions WHERE expires_at <= now()";
 /// A device is not shown a wait again when only its badge or its address changed, so a core that starts sending
-/// addresses does not ring every open wait once more.
+/// addresses does not ring every open wait once more. Nor is it when it holds the message as an `earlier` core wrote it.
 const OWED: &str = "WITH wanted AS (
-        SELECT * FROM unnest($1::text[], $2::text[], $3::boolean[]) AS w(tag, message, released))
+        SELECT * FROM unnest($1::text[], $2::text[], $3::text[], $4::boolean[]) AS w(tag, message, earlier, released))
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, w.tag, w.message, false AS close
     FROM public.push_subscriptions s CROSS JOIN wanted w
     LEFT JOIN public.pushes p ON p.subscription_id = s.subscription_id AND p.tag = w.tag
     WHERE w.released
       AND (p.message IS NULL
-           OR (p.message::jsonb - 'badge' - 'navigate') IS DISTINCT FROM (w.message::jsonb - 'badge' - 'navigate'))
+           OR (p.message::jsonb - 'badge' - 'navigate') NOT IN (
+               w.message::jsonb - 'badge' - 'navigate', w.earlier::jsonb - 'badge' - 'navigate'))
     UNION ALL
     SELECT s.subscription_id, s.endpoint, s.p256dh, s.auth, s.pairing_id, p.tag,
-           json_build_object('v', 1, 'type', 'close', 'tag', p.tag, 'badge', $4::bigint)::text, true
+           json_build_object('v', 1, 'type', 'close', 'tag', p.tag, 'badge', $5::bigint)::text, true
     FROM public.pushes p JOIN public.push_subscriptions s USING (subscription_id)
     WHERE NOT EXISTS (SELECT FROM wanted w WHERE w.tag = p.tag)
     ORDER BY subscription_id, tag";
@@ -102,17 +103,19 @@ fn cut(text: &str) -> String {
     }
 }
 
-/// The notices of the open released items, as columns: tag, message, and whether the dispatcher still releases it.
+/// The notices of the open released items, as columns: tag, message, the same message as a core before the one
+/// notification switch wrote it, and whether the dispatcher still releases it.
 #[derive(Default)]
 struct Wanted {
     tags: Vec<String>,
     messages: Vec<String>,
+    earlier: Vec<String>,
     released: Vec<bool>,
     badge: i64,
 }
 
 impl Wanted {
-    fn add(&mut self, message: &Value, released: bool) {
+    fn add(&mut self, message: &Value, earlier: &Value, released: bool) {
         self.tags.push(
             message["tag"]
                 .as_str()
@@ -120,6 +123,7 @@ impl Wanted {
                 .to_owned(),
         );
         self.messages.push(message.to_string());
+        self.earlier.push(earlier.to_string());
         self.released.push(released);
     }
 }
@@ -150,9 +154,6 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
             },
             wanted.badge,
         );
-        if message["body"] == "" {
-            message["body"] = json!(cut(pg_row.get(20)));
-        }
         let approval: Option<Json<Value>> = pg_row.get(19);
         if let Some(words) = approval.and_then(|Json(a)| words::of_approval(&a)) {
             message["title"] = json!(cut(&words.text));
@@ -161,32 +162,47 @@ async fn wanted(tx: &Transaction<'_>) -> Result<Wanted, StoreError> {
                 fields.remove("recommend");
             }
         }
-        wanted.add(&message, released);
+        // An earlier core left the body of an item with no text empty.
+        let earlier = message.clone();
+        if message["body"] == "" {
+            message["body"] = json!(cut(pg_row.get(20)));
+        }
+        wanted.add(&message, &earlier, released);
     }
-    for (tag, rows) in digests {
-        let (first, _) = &rows[0];
-        let message = payload_for_released(
-            &Released::LaterDigest {
-                tag,
-                at: first.sent_at.unwrap_or(first.created_at).timestamp(),
-                interruption: InterruptionLevel::Passive,
-                entries: rows
-                    .iter()
-                    .map(|(row, agent)| DigestEntry {
-                        id: row.id.0,
-                        agent: agent.clone(),
-                        title: row.title.clone(),
-                    })
-                    .collect(),
-            },
-            wanted.badge,
-        );
-        wanted.add(
-            &message,
-            rows.iter().any(|(row, _)| row.state == State::Sent),
-        );
+    for (tag, mut rows) in digests {
+        // What a silence took back keeps the notice that names it from being closed, but a new one leaves it out.
+        let released = rows.iter().any(|(row, _)| row.state == State::Sent);
+        if released {
+            rows.retain(|(row, _)| row.state == State::Sent);
+        }
+        let message = digest_message(&tag, &rows, wanted.badge);
+        // An earlier core listed what it sent at one time by id.
+        rows.sort_by_key(|(row, _)| (row.sent_at, row.id.0));
+        let earlier = digest_message(&tag, &rows, wanted.badge);
+        wanted.add(&message, &earlier, released);
     }
     Ok(wanted)
+}
+
+/// The notice of one digest over its `rows`, each with its agent's name.
+fn digest_message(tag: &str, rows: &[(OutgoingRow, String)], badge: i64) -> Value {
+    let (first, _) = &rows[0];
+    payload_for_released(
+        &Released::LaterDigest {
+            tag: tag.to_owned(),
+            at: first.sent_at.unwrap_or(first.created_at).timestamp(),
+            interruption: InterruptionLevel::Passive,
+            entries: rows
+                .iter()
+                .map(|(row, agent)| DigestEntry {
+                    id: row.id.0,
+                    agent: agent.clone(),
+                    title: row.title.clone(),
+                })
+                .collect(),
+        },
+        badge,
+    )
 }
 
 pub async fn push_subscribe(
@@ -229,6 +245,7 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
             &[
                 &wanted.tags,
                 &wanted.messages,
+                &wanted.earlier,
                 &wanted.released,
                 &wanted.badge,
             ],
@@ -248,6 +265,33 @@ pub async fn push_owed(tx: &Transaction<'_>) -> Result<Vec<Owed>, StoreError> {
             close: row.get(7),
         })
         .collect())
+}
+
+/// The message to send for `owed` right now, with the count of now, or `None` when it is no longer owed. The list it
+/// comes from was read before the sends ahead of it, and since then the person may have turned notifications off, or
+/// off and on, or opened or answered the item.
+pub async fn push_still_owed(
+    tx: &Transaction<'_>,
+    owed: &Owed,
+) -> Result<Option<String>, StoreError> {
+    if !outgoing::read_notifications_enabled(tx).await? {
+        return Ok(None);
+    }
+    let shown = |message: &str| {
+        let mut shown: Value = serde_json::from_str(message).expect("a push is JSON");
+        if let Some(fields) = shown.as_object_mut() {
+            fields.remove("badge");
+            fields.remove("navigate");
+        }
+        shown
+    };
+    let wanted = wanted(tx).await?;
+    Ok(wanted
+        .tags
+        .iter()
+        .position(|tag| *tag == owed.tag)
+        .filter(|&at| wanted.released[at] && shown(&wanted.messages[at]) == shown(&owed.message))
+        .map(|at| wanted.messages[at].clone()))
 }
 
 pub async fn push_shown(
