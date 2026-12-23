@@ -233,7 +233,7 @@ test("an unknown article and an empty Feed each say so", async () => {
 });
 
 test("older days fold with their count until the person or an open article unfolds them", async () => {
-  const source = new SyntheticSource({ now: 1800000000 }), wrap = shell(source);
+  const source = new SyntheticSource({ now: new Date(2027, 0, 15, 17).getTime() / 1000 }), wrap = shell(source);
   const feed = await source.readFeed();
   if (feed.kind !== "data") throw new Error("Missing synthetic Feed");
   const oldest = uniqueArticles(feed.data).at(-1)!, screen = render(wrap(<FeedScreen view="articles" />));
