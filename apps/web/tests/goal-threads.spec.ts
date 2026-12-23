@@ -411,6 +411,33 @@ test("a goal's own follow-ups tell a delay from an outcome out of reach, follow 
   await expect(rows.locator("small")).toContainText("인쇄소 답이 늦어짐");
 });
 
+for (const [kind, address] of [["an agent's chat", "#/talk/ag-1"], ["a goal thread", "#/threads/ag-1/G1"]] as const) test(`${kind} read just above its end follows replies again once a taller window reaches the end`, async ({ page }) => {
+  const now = Math.floor(Date.now() / 1000), messages: AgentTalkHistory["messages"] = longTalk("ag-1", now).messages.map((message, i) => ({ ...message, id: `m${i}` }));
+  let socket!: WebSocketRoute;
+  await serveCore(page, {
+    routes: [...LIST_ROUTES, ["item", "G1"], ["items", conversationItems("conv-G1")]],
+    onSocket: (opened) => { socket = opened; },
+    onApi: async (route, url) => {
+      if (url.pathname !== talkPath("G1") && url.pathname !== agentTalkPath("ag-1")) return false;
+      await route.fulfill({ json: { agent: "ag-1", session_id: url.pathname === talkPath("G1") ? "conv-G1" : "app-ag-1", messages } });
+      return true;
+    },
+  });
+  await page.goto(`/app/${address}`);
+  const scroller = page.locator(phoneViewport(page) ? ".phone-main" : ".agent-talk-turns"), jump = page.getByTestId("talk-jump");
+  await expect.poll(() => scroller.evaluate((el) => el.scrollTop)).toBeGreaterThan(2000);
+  await scroller.evaluate((el) => { el.scrollTop = el.scrollHeight - el.clientHeight - 100; });
+  await expect(jump).toBeVisible();
+  const size = page.viewportSize()!;
+  await page.setViewportSize({ ...size, height: size.height + 200 });
+  await expect(jump).toHaveCount(0);
+  messages.push({ role: "assistant", content: "마지막 확인도 끝났어요.\n\n- 목록\n- 검토\n- 결과", id: "later", timestamp: now });
+  socket.send(JSON.stringify({ cursor: "c2", events: [{ source: "talk", kind: "message", id: "ag-1", at: now }] }));
+  await expect(page.getByTestId("talk-reply").last()).toContainText("마지막 확인도 끝났어요.");
+  await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight)).toBeLessThanOrEqual(1);
+  await expect(jump).toHaveCount(0);
+});
+
 test("Back from a goal opened in the thread's rows returns to the same thread and reading position", async ({ page }) => {
   await servePlannedGoal(page, longTalk("ag-1", Math.floor(Date.now() / 1000)).messages.map((message, i) => ({ ...message, id: `m${i}` })));
   await page.goto("/app/#/threads/ag-1/G1");
@@ -446,6 +473,20 @@ test("Back from a goal opened in the thread's rows returns to the same thread an
     expect(Math.abs((await top()) - read), `${row}, settled`).toBeLessThanOrEqual(1);
     await expect(page.getByTestId("talk-jump")).toBeVisible();
   }
+  // From deep inside a long reply in the middle too, which wraps to another height beside the opened detail.
+  const reply = page.locator('[data-thread-key="m25"]'), offset = () => reply.evaluate((el) => el.getBoundingClientRect().top);
+  await scroller.evaluate((el) => { el.scrollTop += el.querySelector('[data-thread-key="m25"]')!.getBoundingClientRect().top - el.getBoundingClientRect().top + 240; });
+  await settled();
+  const place = await offset();
+  await page.getByTestId("thread-progress").dispatchEvent("click");
+  await expect(opened["thread-progress"]).toBeVisible();
+  await settled();
+  await page.goBack();
+  // A wide window keeps the thread beside the detail, so only the detail's leaving says the thread has its width back.
+  await expect(opened["thread-progress"]).toHaveCount(0);
+  await expect(page.getByTestId("thread-linked")).toHaveCount(2);
+  await settled();
+  await expect.poll(async () => Math.abs((await offset()) - place), "middle").toBeLessThanOrEqual(1);
 });
 
 test("the item endpoint receives the same id after lost transport and a fresh id for the next instruction", async ({ page }) => {

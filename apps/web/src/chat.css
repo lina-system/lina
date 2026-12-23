@@ -20,7 +20,9 @@
    move the column off centre; --chat-sb (one gutter, set by the window) narrows the controls by the same amount. What
    follows the pane's width, whatever stands beside the pane, reads data-room, which the chat sets on itself from its
    own widths (TalkControls): narrow, beside, gutter. */
-.agent-talk-turns { flex: 1; min-height: 0; overflow-y: auto; padding: var(--chat-top) var(--chat-gutter) 16px; scrollbar-gutter: stable both-edges; }
+/* The thread keeps the message being read in its place by itself. The browser's own anchoring moves the window first, which
+   reads as the owner scrolling up. */
+.agent-talk-turns { overflow-anchor: none; flex: 1; min-height: 0; overflow-y: auto; padding: var(--chat-top) var(--chat-gutter) 16px; scrollbar-gutter: stable both-edges; }
 .agent-talk > .write-error { margin: 0; padding: 0 var(--inset) 8px; }
 
 .talk { display: flex; flex-direction: column; width: 100%; max-width: var(--chat-col); margin: 0 auto; padding: 0; list-style: none; }

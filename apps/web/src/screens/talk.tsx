@@ -282,6 +282,18 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const top = topMessage.current, key = top?.element.getAttribute("data-thread-key");
     return top && key ? { key, gap: top.gap } : undefined;
   };
+  // Brings the message being read back to its place. Where the page is too short for it the window stands at its end, and
+  // the thread follows again. Only a place just restored waits, until the controls under the thread have their full size.
+  const restoring = useRef(false);
+  const keepPlace = (scroller: HTMLElement) => {
+    const top = topMessage.current;
+    if (!top?.element.isConnected) return;
+    const off = () => top.element.getBoundingClientRect().top - scrollerEdge(scroller) - top.gap;
+    scroller.scrollTop += off();
+    // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
+    lastTop.current = scroller.scrollTop;
+    if (off() > 1 && !restoring.current) { atEnd.current = true; setAway(false); setUnseen(0); }
+  };
   // Where the owner has scrolled, read from the scroller itself: a size change can be handled before the scroll event
   // that moved it, and must not take the old place for the owner's (lina#745).
   const moved = (scroller: HTMLElement) => {
@@ -289,8 +301,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     const changed = scroller.scrollTop !== lastTop.current;
     const pending = box?.reading && !seen.current.lines.length;
     if (pending && !changed) return;
-    // A page grown too short for the place read moves the window up by itself: the resize brings the place back.
-    if (!atEnd.current && scroller.scrollHeight - scroller.clientHeight < lastTop.current) return;
+    // A page grown too short for the place read moves the window up by itself, which is not the owner reading up.
+    if (!atEnd.current && scroller.scrollHeight - scroller.clientHeight < lastTop.current) { keepPlace(scroller); return; }
     if (!topMessage.current || changed) noteTop();
     const end = atBottom(scroller);
     if (pending) box.reading = end ? undefined : readingPosition();
@@ -322,13 +334,8 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
     if (!scroller || !seen.current.lines.length) return;
     // Only a move up counts as the owner reading up: a move down is the layout's, and the anchor below brings it back.
     if (scroller.scrollTop < lastTop.current) moved(scroller);
-    if (atEnd.current) {
-      if (!springing.current) pin(scroller);
-    } else if (topMessage.current?.element.isConnected) {
-      scroller.scrollTop += topMessage.current.element.getBoundingClientRect().top - scrollerEdge(scroller) - topMessage.current.gap;
-      // The scroll event can arrive after the panel changes width again. Keep the same message through both reflows.
-      lastTop.current = scroller.scrollTop;
-    }
+    if (!atEnd.current) keepPlace(scroller);
+    else if (!springing.current) pin(scroller);
   });
   // Lines already drawn when the window opens never play an arrival; only a line that arrives while it is open does.
   const opened = useRef<ReadonlySet<string> | null>(null);
@@ -352,8 +359,11 @@ export function Thread({ lines, historyPending, layout, jumpSlot, agent, positio
       // find it too near and send the window there.
       atEnd.current = false;
       setAway(true);
-      // The page may be too short to reach the place yet: keep the place itself, and the next resize goes on to it.
+      // The page may be too short to reach the place yet: keep the place itself, and the next resize goes on to it. The
+      // controls have their size once the next frame is drawn.
       topMessage.current = { element: row, gap: reading.gap };
+      restoring.current = true;
+      requestAnimationFrame(() => requestAnimationFrame(() => { restoring.current = false; if (list.current && !atEnd.current) keepPlace(scroller); }));
     }
     else if (inPage && before.lines.length === 0 && lastMine === null) atEnd.current = false;
     else if (atEnd.current && smoothly() && last && fresh(last) && wordsCame(before.lines, lines)) {
