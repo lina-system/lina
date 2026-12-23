@@ -90,7 +90,7 @@ After a provider refuses a refresh, `sign_in` is `needed`. The refusal is not sa
 
 ### Goal steps that wait for a connection
 
-A goal step can wait until a connection works (lina#856). The agent names the server, and optionally its account label, in `waits_for_connection` of a task in `plan`. The plan refuses a server that is not on the agent's list, one that is not usable and a wrong account label. If the agent has already read through the connection since its current sign-in, the step does not wait for it.
+A goal step can wait until a connection works (lina#856). The agent names the server, and optionally its account label, in `waits_for_connection` of a task in `plan`. The plan refuses a server that is not on the agent's list, one that is not usable and a wrong account label. If the agent's last read through the connection since its current sign-in worked, the step does not wait for it. A plan judges this by the connection as it found it: if the account is signed out or the connection changes while the plan is being saved, a read that ends in that moment can still count.
 
 The core opens one to-do for each goal and connection and keeps the step from starting while it is open. To end the wait:
 
@@ -102,7 +102,7 @@ A read that works ends the to-do and starts the step. Nothing else does:
 - A sign-in, a list of tools and a read that fails leave the step waiting. The next read that works starts it without another sign-in.
 - The read must come from the agent that has the goal. Each agent signs in for itself, so another agent's read does not count, even with the same account. Neither does a read through another account on the same server, or a read by a subagent the agent started.
 - An answer is refused with `409 waits_for_read`, and the agent's `todo_close` is refused too.
-- A read that ends after the goal stopped, after a newer sign-in, or after the server was removed or its entry changed starts nothing. The step goes on waiting for a new read.
+- A read that ends after the goal stopped, after a newer sign-in, or after the server was removed or its entry changed starts nothing. The step goes on waiting for a new read. After a stop or a removal the core still saves a read that worked, so a step planned later for the same connection can start before this one.
 
 The core checks these facts in the transaction that ends the to-do, so a step starts once. The read gives no right to send: a tool that is not marked read-only still needs approval in a conversation and is refused in a goal session. If every step that waits for the connection is dropped, the core ends the to-do and starts nothing.
 

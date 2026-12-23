@@ -325,7 +325,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
         "account": {"type": "string", "description": "Its account label; the one it has when left out"}
     }, "route");
     connection["description"] = json!(
-        "Only for a task that must not start before a connection of yours works. The person signs in if it needs that, then you make one read through it with a read-only tool, here or in your own conversation: that read starts the task, and a sign-in, an answer, another agent's read or a subagent's read does not. A connection you have read from since its sign-in holds nothing. The worker itself gets no connection. Not on a part handed to an agent."
+        "Only for a task that must not start before a connection of yours works. The person signs in if it needs that, then you make one read through it with a read-only tool, here or in your own conversation: that read starts the task, and a sign-in, an answer, another agent's read or a subagent's read does not. A connection holds nothing if your last read through it since its sign-in worked. The worker itself gets no connection. Not on a part handed to an agent."
     );
     task["properties"]["waits_for_connection"] = connection;
     tools.add(
