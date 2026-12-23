@@ -3,7 +3,7 @@
 .person-face:hover { background: var(--hover); }
 .person-mark { position: relative; display: grid; flex: none; }
 .person-face .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
-.person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--accent); box-shadow: 0 0 0 2px var(--sidebar); }
+.person-unread { position: absolute; top: -1px; right: -1px; width: 8px; height: 8px; border-radius: var(--r-round); background: var(--red-text); box-shadow: 0 0 0 2px var(--sidebar); }
 .person-quiet { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-left: auto; border-radius: var(--r-round); background: var(--accent-fill); color: var(--on-accent); }
 .person-quiet > .icon { width: 12px; height: 12px; }
 .split[data-rail=compact] .person-quiet { position: absolute; right: 0; bottom: 0; box-shadow: 0 0 0 2px var(--sidebar); }

@@ -242,6 +242,5 @@ html[data-nav=tab]::view-transition-group(*), html[data-nav=tab]::view-transitio
 .tab-face { position: relative; display: grid; place-items: center; }
 .tab-face .mark { width: 24px; height: 24px; }
 .tab-face .state-dot { position: absolute; right: -1px; bottom: -1px; box-shadow: 0 0 0 2px var(--sidebar); }
-.tab-face .person-unread { background: var(--red-text); }
 .tab-face .person-quiet { position: absolute; left: auto; right: -4px; top: auto; bottom: 0; }
 .tab-face .person-quiet .icon { width: 12px; height: 12px; }
