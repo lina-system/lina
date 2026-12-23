@@ -21,6 +21,8 @@ Remove `trust` from existing entries. No value changes access or how the core tr
 
 A lookup grants no permission. The engine asks the core about every call. Only tools explicitly marked `readOnlyHint: true` can run without an approval card. A missing or false hint requires approval for that call.
 
+The engine sends a failed call a second time only when the call certainly did not run: it was never sent, or the server refused it because the session is gone. Tools marked `readOnlyHint: true` or `idempotentHint: true` are also repeated once after HTTP 404, 502 or 503. For any other tool these answers leave the outcome open. The engine restores the connection for later calls, and the error tells the agent to check whether the call took effect before trying again.
+
 At each session open, the engine skips tool names containing a known credential. It also skips tools whose input schema exceeds 64 KiB of serialized UTF-8 JSON or 32 nested objects and arrays. `$ref`, `$dynamicRef`, `$recursiveRef` and `$schema` values must be local fragments starting with `#`. The engine never fetches them. Skipped tools are unavailable to the session and its subagents, including direct calls. Other tools on the same server remain available.
 
 ## Connect in chat
