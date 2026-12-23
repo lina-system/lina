@@ -1,10 +1,12 @@
 -- An inner note outlives the message it came from (lina#567), as a bond event does since 0384. Forgetting or deleting a
 -- message takes only the words quoted from it out of the notes, and out of the receipts that copy their words. Editing a
 -- message takes nothing back, and no call withdraws what rests on one. Rows withdrawn before this migration stay withdrawn.
--- The edit trigger of 0376 stays: it takes no note back, it only stops work on the old text and marks the message to be
--- read again. Nothing sets explicitly_corrected any more; a job that has it still keeps its message from being read again.
+-- The edit trigger of 0376 stays under a name that says what it does: it takes no note and no bond event back, it only
+-- stops work on the old text and marks the message to be read again. Nothing sets explicitly_corrected any more; a job that has it still keeps its message from being read again.
 -- memory.forget_message_reads still removes the receipts that rest on the message itself.
--- Rollback: DROP TRIGGER inner_notes_remove_quotes_on_message_forget ON talk.messages;
+-- Rollback: ALTER TRIGGER inner_deriver_read_again_on_message_edit ON talk.messages
+--         RENAME TO inner_deriver_withdraw_on_message_correction;
+--     DROP TRIGGER inner_notes_remove_quotes_on_message_forget ON talk.messages;
 --     DROP TRIGGER inner_notes_remove_quotes_on_message_delete ON talk.messages;
 --     DROP FUNCTION talk.inner_notes_on_message_gone(), memory.remove_inner_note_quotes(text, text);
 --     then run the statements of 0370 and 0376 that made the dropped objects, and put its check back in place of
@@ -13,6 +15,7 @@
 DROP TRIGGER inner_notes_remove_on_message_forget ON talk.messages;
 DROP TRIGGER inner_notes_remove_on_message_delete ON talk.messages;
 DROP TRIGGER inner_notes_withdraw_on_message_correction ON talk.messages;
+ALTER TRIGGER inner_deriver_withdraw_on_message_correction ON talk.messages RENAME TO inner_deriver_read_again_on_message_edit;
 DROP FUNCTION talk.inner_notes_on_message_forget();
 DROP FUNCTION talk.inner_notes_on_message_delete();
 DROP FUNCTION talk.inner_notes_on_message_correction();
