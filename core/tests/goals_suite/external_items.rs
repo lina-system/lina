@@ -64,7 +64,7 @@ async fn an_imported_item_reads_back_and_only_a_newer_revision_of_its_key_change
     ] {
         eq! { item["todo"][field], first[field], "{field}" };
     }
-    eq! { listed(&core, "").await, [item.clone()] };
+    eq! { listed(&core, "").await, std::slice::from_ref(&item) };
 
     let seq: i64 = q1! { &s, "SELECT max(seq) FROM public.events" };
     let (status, again) = sent(&core, &delivery(KEY, 1, "closed", "M9", &[])).await;
@@ -126,7 +126,7 @@ async fn a_closed_item_enters_closed_and_racing_newer_deliveries_after_a_restart
     let (status, item) = sent(&core, &delivery(KEY, 1, "closed", "M1", &["bug"])).await;
     eq! { (status, &item["state"], &item["on_person"], &item["todo"]["answered_by"], &item["todo"]["answer"]),
     (201, &json!("done"), &json!(false), &json!("core"), &Value::Null) };
-    eq! { listed(&core, "&final=true").await, [item.clone()] };
+    eq! { listed(&core, "&final=true").await, std::slice::from_ref(&item) };
     drop(core);
 
     let m = Magpie::start(Vec::new());
