@@ -2267,3 +2267,54 @@ async fn the_memory_inner_deriver_migration_preserves_existing_rows_and_forces_r
         ("inner_deriver_timers".to_owned(), true, true),
     ] };
 }
+
+#[tokio::test]
+async fn the_feed_cards_migration_gives_every_contribution_its_card_and_changes_nothing_else() {
+    let (store, c) = store_below(&number_of("_feed_cards.sql")).await;
+    batch! { c, "INSERT INTO world.agents (agent_id, model) VALUES ('alpha', 'test-model');
+    INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+        VALUES ('00000000-0000-0000-0000-000000000c87', 'alpha', 'app', 'Prompt');
+    INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+        VALUES ('00000000-0000-0000-0000-000000000d87', 'alpha', '00000000-0000-0000-0000-000000000c87', 'complete', 'test-model', 'medium');
+    INSERT INTO talk.messages (uid, source, agent_id, role, content, content_sha256, turn_id, tool_name)
+        VALUES ('m87', 'agent', 'alpha', 'tool', 'result', 'x87', '00000000-0000-0000-0000-000000000d87', 'read');
+    INSERT INTO memory.sources (agent_id, turn_id, message_id, kind, origin, sha256, bytes, body)
+        SELECT 'alpha', turn_id, message_id, 'web_page', 'https://example.com/news', encode(sha256(convert_to(body, 'UTF8')), 'hex'),
+            octet_length(body), body
+        FROM talk.messages, (VALUES (E'Harbor Festival opens on 5 March 2027 at 19:00.\nHarbor Festival starts March 5, 2027, 7 pm.\n'
+            || 'Winter Gala is cancelled.')) AS page (body);
+    SELECT set_config('lina.agent_id', 'alpha', false)" };
+    let propose = "SELECT outcome FROM memory.sources AS s, LATERAL memory.feed_contribute(s.turn_id, s.source_id,
+        'https://example.com/news', $1, NULL, $2, $2, 'announced', $3::text::date, 'It is news.', 'You asked.')";
+    let day = Some("2027-03-05");
+    for (passage, event, on) in [
+        (
+            "Harbor Festival opens on 5 March 2027 at 19:00.",
+            "Harbor Festival",
+            day,
+        ),
+        (
+            "Harbor Festival starts March 5, 2027, 7 pm.",
+            "Harbor Festival",
+            day,
+        ),
+        ("Winter Gala is cancelled.", "Winter Gala", None),
+    ] {
+        let row = c
+            .query_one(propose, &[&passage, &event, &on])
+            .await
+            .unwrap();
+        eq! { row.get::<_, &str>(0), "added" };
+    }
+    batch! { c, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE event = 'Winter Gala'" };
+    let rows = "SELECT jsonb_agg(to_jsonb(f) - 'card' ORDER BY contribution_id) FROM memory.feed_contributions AS f";
+    let before: Value = q1! { c, rows };
+
+    store.migrate("lina");
+
+    let after: Value = q1! { c, rows };
+    eq! { after, before };
+    let cards: Vec<String> =
+        rows! { c, "SELECT card FROM memory.feed_contributions ORDER BY contribution_id" };
+    eq! { (cards[0] == cards[1], cards[1] == cards[2]), (true, false) };
+}

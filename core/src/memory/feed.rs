@@ -1,10 +1,12 @@
 //! News items agents propose for the person's information feed (lina#814). The store checks every citation; this names
 //! its answers. A contribution is no fact and no rule: nothing here writes a line, a notice, a goal or a World row.
 
+pub mod cards;
 pub mod preferences;
 
 use chrono::NaiveDate;
 use serde::{Deserialize, Serialize};
+use tokio_postgres::Row;
 use url::{Host, Url};
 use uuid::Uuid;
 
@@ -25,12 +27,12 @@ const INSIDE: [&str; 6] = [
 ];
 const UNPLACED: &str = "SELECT contribution_id, addresses FROM memory.feed_unplaced()";
 const PLACE: &str = "SELECT memory.feed_place($1, $2)";
-const OWNER_LIST: &str =
-    "SELECT contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
+/// The columns [`Contribution::read`] takes.
+const CONTRIBUTION: &str =
+    "contribution_id, agent_id, holder, turn_id, source_id, span_id, passage, link, title,
         event, change, summary, reason, event_on::text, published_on::text,
         to_char(read_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS read_at,
-        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at
-    FROM memory.feed_owner_contributions($1, $2)";
+        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS created_at";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -351,27 +353,9 @@ pub struct Contribution {
     pub created_at: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct Listed {
-    pub contributions: Vec<Contribution>,
-    /// The `before` of the next page. None at the end.
-    pub next: Option<i64>,
-}
-
-/// The person's contributions from every agent, newest first. The store refuses it in an agent scope.
-pub async fn owner_contributions(
-    tx: &Transaction<'_>,
-    before: Option<i64>,
-    limit: u16,
-) -> Result<Listed, StoreError> {
-    let limit = usize::from(limit);
-    let rows = tx
-        .query(OWNER_LIST, &[&before, &(limit as i32 + 1)])
-        .await?;
-    let contributions: Vec<_> = rows
-        .iter()
-        .take(limit)
-        .map(|row| Contribution {
+impl Contribution {
+    fn read(row: &Row) -> Self {
+        Self {
             id: row.get("contribution_id"),
             agent: row.get("agent_id"),
             holder: row.get("holder"),
@@ -389,8 +373,31 @@ pub async fn owner_contributions(
             published_on: row.get("published_on"),
             read_at: row.get("read_at"),
             created_at: row.get("created_at"),
-        })
-        .collect();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Listed {
+    pub contributions: Vec<Contribution>,
+    /// The `before` of the next page. None at the end.
+    pub next: Option<i64>,
+}
+
+/// The person's contributions from every agent, newest first. The store refuses it in an agent scope.
+pub async fn owner_contributions(
+    tx: &Transaction<'_>,
+    before: Option<i64>,
+    limit: u16,
+) -> Result<Listed, StoreError> {
+    let limit = usize::from(limit);
+    let rows = tx
+        .query(
+            &format!("SELECT {CONTRIBUTION} FROM memory.feed_owner_contributions($1, $2)"),
+            &[&before, &(limit as i32 + 1)],
+        )
+        .await?;
+    let contributions: Vec<_> = rows.iter().take(limit).map(Contribution::read).collect();
     let next = (rows.len() > limit)
         .then(|| contributions.last().map(|c| c.id))
         .flatten();

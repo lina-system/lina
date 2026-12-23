@@ -1,0 +1,1309 @@
+//! Cards of the feed (migration 0387, lina#818): one announcement and its change, grouped by what each report says and
+//! only from what the reader may read. fixtures/feed_cards.json holds the reviewed grouping.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use chrono::NaiveDate;
+use lina_core::memory::feed::cards::{self, Card, Cards, Corrected, Refused};
+use lina_core::memory::feed::preferences::{self, FeedbackChange, Signal, Target};
+use lina_core::memory::feed::{self, Change, Contributed, Error, Proposal};
+use lina_core::store::{AgentId, Store, StoreError, Transaction};
+use serde::Deserialize;
+use tokio::sync::Barrier;
+use tokio_postgres::error::SqlState;
+use uuid::Uuid;
+
+use super::feed::{Read, World};
+use crate::*;
+
+#[derive(Deserialize)]
+struct Examples {
+    reports: Vec<Report>,
+}
+
+#[derive(Clone, Deserialize)]
+struct Report {
+    id: String,
+    card: String,
+    unsure_with: Option<String>,
+    agent: String,
+    page: String,
+    published_on: Option<String>,
+    event: String,
+    change: Change,
+    event_on: Option<String>,
+    title: String,
+    summary: String,
+    passage: String,
+}
+
+fn examples() -> Vec<Report> {
+    let read: Examples = serde_json::from_str(include_str!("../fixtures/feed_cards.json")).unwrap();
+    read.reports
+}
+
+fn example(id: &str) -> Report {
+    examples().into_iter().find(|r| r.id == id).unwrap()
+}
+
+impl Report {
+    fn proposal(&self) -> Proposal<'_> {
+        Proposal {
+            passage: &self.passage,
+            link: None,
+            title: &self.title,
+            event: &self.event,
+            change: self.change,
+            event_on: self
+                .event_on
+                .as_ref()
+                .map(|day| day.parse::<NaiveDate>().unwrap()),
+            summary: &self.summary,
+            reason: "You asked for news like this.",
+        }
+    }
+}
+
+impl World {
+    /// The agent of *report* reads its page for *holder*, in a turn of its own.
+    async fn reads(&self, holder: &str, report: &Report) -> (Uuid, i64) {
+        let turn = self.turn(&report.agent, holder).await;
+        let body = format!("# Notices\n\n{}\n", report.passage);
+        let read = Read {
+            agent: &report.agent,
+            holder,
+            turn,
+            tool: "read",
+            kind: "web_page",
+            origin: &report.page,
+            body: Some(&body),
+            published: report.published_on.as_deref(),
+        };
+        (turn, self.keep(read).await)
+    }
+
+    async fn reported_for(&self, holder: &str, report: &Report) -> i64 {
+        let (turn, source) = self.reads(holder, report).await;
+        match self
+            .propose_for(&report.agent, holder, turn, source, &report.proposal())
+            .await
+        {
+            Ok(Contributed::Added(id) | Contributed::Repeated(id)) => id,
+            Err(error) => panic!("{}: {error}", report.id),
+        }
+    }
+
+    async fn reported(&self, id: &str) -> i64 {
+        self.reported_for("owner", &example(id)).await
+    }
+
+    async fn as_reader<R>(
+        &self,
+        holder: &str,
+        work: impl AsyncFnOnce(&Transaction<'_>) -> Result<R, StoreError>,
+    ) -> R {
+        self.store
+            .shared(async |tx| {
+                tx.execute("SELECT set_config('lina.holder', $1, true)", &[&holder])
+                    .await?;
+                work(tx).await
+            })
+            .await
+            .unwrap()
+    }
+
+    async fn cards(&self, holder: &str, hidden: bool) -> Vec<Card> {
+        self.as_reader(holder, async |tx| cards::cards(tx, None, 200, hidden).await)
+            .await
+            .cards
+    }
+
+    async fn card(&self, id: &str) -> Option<Card> {
+        self.as_reader("owner", async |tx| cards::card(tx, id).await)
+            .await
+    }
+
+    /// The owner's card that holds *report*.
+    async fn card_of(&self, report: i64) -> Card {
+        let mut all = self.cards("owner", false).await;
+        all.extend(self.cards("owner", true).await);
+        all.into_iter()
+            .find(|card| reports(card).contains(&report))
+            .unwrap()
+    }
+
+    async fn say(&self, signal: Signal, kind: Target, target: &str) -> FeedbackChange {
+        self.as_reader("owner", async |tx| {
+            preferences::signal(tx, Uuid::new_v4(), signal, kind, target).await
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn take_back(&self, feedback: i64) -> FeedbackChange {
+        self.as_reader("owner", async |tx| {
+            preferences::undo(tx, Uuid::new_v4(), feedback).await
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn join(&self, card: &str, other: &str) -> Result<Corrected, Refused> {
+        self.as_reader("owner", async |tx| {
+            cards::join(tx, Uuid::new_v4(), card, other).await
+        })
+        .await
+    }
+
+    async fn split(&self, card: &str, reports: &[i64]) -> Result<Corrected, Refused> {
+        self.as_reader("owner", async |tx| {
+            cards::split(tx, Uuid::new_v4(), card, reports).await
+        })
+        .await
+    }
+
+    async fn undo(&self, correction: i64) -> Result<Corrected, Refused> {
+        self.as_reader("owner", async |tx| {
+            cards::undo(tx, Uuid::new_v4(), correction).await
+        })
+        .await
+    }
+
+    /// The agent says what its contribution is about.
+    async fn label(&self, agent: &str, contribution: i64, topics: &[&str], publisher: &str) {
+        let topics: Vec<String> = topics.iter().map(|t| (*t).to_owned()).collect();
+        self.store
+            .scoped(&AgentId::new(agent), async |tx| {
+                cards::label(tx, contribution, &topics, publisher).await
+            })
+            .await
+            .unwrap();
+    }
+}
+
+fn reports(card: &Card) -> BTreeSet<i64> {
+    card.reports.iter().map(|r| r.id).collect()
+}
+
+/// What a reader sees of a card, without the ids and times that differ between two stores.
+fn seen(card: &Card) -> (String, String, Vec<String>, usize, Option<String>, usize) {
+    (
+        card.id.clone(),
+        card.title.clone(),
+        card.contributors.clone(),
+        card.reports.len(),
+        card.published_on.clone(),
+        card.linked.len(),
+    )
+}
+
+#[tokio::test]
+async fn every_example_is_on_its_reviewed_card_in_either_order() {
+    let mut ids: Vec<BTreeMap<String, String>> = Vec::new();
+    for (name, reverse) in [("feed_cards_order", false), ("feed_cards_reverse", true)] {
+        let w = World::new(name).await;
+        let mut examples = examples();
+        if reverse {
+            examples.reverse();
+        }
+        let mut made = Vec::new();
+        for report in &examples {
+            made.push((report, w.reported_for("owner", report).await));
+        }
+        let all = w.cards("owner", false).await;
+        let mut wrong = Vec::new();
+        let mut named: BTreeMap<String, String> = BTreeMap::new();
+        for (report, id) in &made {
+            let card = all.iter().find(|c| reports(c).contains(id)).unwrap();
+            named.insert(report.card.clone(), card.id.clone());
+            let expected: BTreeSet<i64> = made
+                .iter()
+                .filter(|(r, _)| r.card == report.card)
+                .map(|(_, id)| *id)
+                .collect();
+            if reports(card) != expected {
+                wrong.push(format!("{} is with {:?}", report.id, card.reports));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        assert_eq!(all.len(), named.len());
+        for (report, id) in &made {
+            let card = all.iter().find(|c| reports(c).contains(id)).unwrap();
+            if let Some(other) = &report.unsure_with {
+                let linked = card.linked.iter().find(|l| l.card == named[other]);
+                assert!(linked.is_some_and(|l| l.unsure), "{}", report.id);
+            }
+        }
+        let opening = &named["harbor-opening"];
+        let linked: BTreeSet<&str> = all
+            .iter()
+            .filter(|c| c.linked.iter().any(|l| l.card == *opening && !l.unsure))
+            .map(|c| c.change.as_str())
+            .collect();
+        assert_eq!(
+            linked,
+            BTreeSet::from(["announced", "cancelled", "changed", "postponed"])
+        );
+        let food = all.iter().find(|c| c.id == named["food-opening"]).unwrap();
+        assert_eq!(food.linked, []);
+        ids.push(named);
+    }
+    assert_eq!(ids[0], ids[1]);
+}
+
+#[tokio::test]
+async fn two_agents_that_report_at_once_make_one_card_with_both_reports() {
+    let w = World::new("feed_cards_at_once").await;
+    let pair = [example("opening-venue"), example("opening-seller")];
+    let pages = [
+        w.reads("owner", &pair[0]).await,
+        w.reads("owner", &pair[1]).await,
+    ];
+    let stores = [
+        Store::connect(&w.db.app_dsn(), 1).await.unwrap(),
+        Store::connect(&w.db.app_dsn(), 1).await.unwrap(),
+    ];
+    // Both have written before either commits.
+    let written = Barrier::new(2);
+    let report = async |n: usize| {
+        stores[n]
+            .scoped_attempt(&AgentId::new(&pair[n].agent), async |tx| {
+                let done = feed::contribute(tx, pages[n].0, pages[n].1, &pair[n].proposal()).await;
+                written.wait().await;
+                match done {
+                    Err(Error::Store(error)) => Err(error),
+                    answer => Ok(answer),
+                }
+            })
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let both = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(report(0), report(1))
+    })
+    .await
+    .expect("neither waits for the other");
+    let (Contributed::Added(first), Contributed::Added(second)) = both else {
+        panic!("{both:?}");
+    };
+
+    let [card] = &w.cards("owner", false).await[..] else {
+        panic!("one card");
+    };
+    let from: BTreeMap<i64, (&str, &str, Option<&str>)> = card
+        .reports
+        .iter()
+        .map(|r| {
+            (
+                r.id,
+                (r.agent.as_str(), r.link.as_str(), r.published_on.as_deref()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        from,
+        BTreeMap::from([
+            (
+                first,
+                (
+                    "alpha",
+                    "https://harbor.example.com/festival",
+                    Some("2027-01-10")
+                )
+            ),
+            (
+                second,
+                ("beta", "https://tickets.example.net/e/harbor-2027", None)
+            ),
+        ])
+    );
+    assert_eq!(card.contributors, ["alpha", "beta"]);
+    assert_eq!(
+        (card.event_on.as_deref(), card.published_on.as_deref()),
+        (Some("2027-03-05"), Some("2027-01-10"))
+    );
+    let read: Vec<&String> = card.reports.iter().map(|r| &r.read_at).collect();
+    assert_eq!(Some(&&card.read_at), read.iter().max());
+}
+
+#[tokio::test]
+async fn what_the_person_said_outlasts_a_new_report_and_a_replay_and_hides_no_cancellation() {
+    let w = World::new("feed_cards_state").await;
+    let first = w.reported("opening-venue").await;
+    let id = w.card_of(first).await.id;
+    for signal in [Signal::Read, Signal::Save, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
+    assert_eq!(w.cards("owner", false).await, []);
+
+    let second = w.reported("opening-paper").await;
+    let edited = w.reported("opening-minor-edit").await;
+    assert_eq!(w.reported("opening-venue").await, first);
+    assert_eq!(w.cards("owner", false).await, []);
+    let hidden = w.cards("owner", true).await;
+    let [card] = &hidden[..] else {
+        panic!("{hidden:?}");
+    };
+    check! {
+        &card.id => &id;
+        reports(card) => BTreeSet::from([first, second, edited]);
+        (card.state.read, card.state.saved, card.state.hidden) => (true, true, true);
+        card.feedback.len() => 3;
+        // A minor edit shows its own words on the same card.
+        &card.title => "Harbor Festival opens its doors";
+    }
+
+    let off = w.reported("cancelled-venue").await;
+    let visible = w.cards("owner", false).await;
+    let [cancelled] = &visible[..] else {
+        panic!("{visible:?}");
+    };
+    check! {
+        reports(cancelled) => BTreeSet::from([off]);
+        cancelled.change.as_str() => "cancelled";
+        cancelled.state => preferences::TargetState::default();
+        cancelled.linked.iter().map(|l| (l.card.as_str(), l.change.as_str(), l.hidden, l.unsure)).collect::<Vec<_>>()
+            => [(id.as_str(), "announced", true, false)];
+    }
+
+    let hide = card.feedback.iter().find(|g| g.signal == Signal::Hide);
+    w.take_back(hide.unwrap().id).await;
+    let back = w.card(&id).await.unwrap();
+    assert!(back.state.read && back.state.saved && !back.state.hidden);
+    assert_eq!(w.cards("owner", false).await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_split_and_a_join_correct_a_grouping_and_lose_no_report() {
+    let w = World::new("feed_cards_correct").await;
+    let venue = w.reported("opening-venue").await;
+    let paper = w.reported("opening-paper").await;
+    let short = w.reported("opening-without-time").await;
+    let opening = w.card_of(venue).await.id;
+    let apart = w.card_of(short).await.id;
+    w.say(Signal::Save, Target::Item, &opening).await;
+    w.say(Signal::Hide, Target::Item, &apart).await;
+
+    // Join: the person knows better than the uncertain match. Both parts' signals hold, and hiding wins.
+    let joined = w.join(&opening, &apart).await.unwrap();
+    assert_eq!(joined.card, opening);
+    let card = w.card(&opening).await.unwrap();
+    check! {
+        reports(&card) => BTreeSet::from([venue, paper, short]);
+        (card.state.saved, card.state.hidden) => (true, true);
+        card.corrections.iter().map(|c| (c.id, c.kind)).collect::<Vec<_>>() => [(joined.correction, cards::Kind::Join)];
+        w.card(&apart).await => Some(card.clone());
+        w.cards("owner", false).await => [];
+    }
+    // Each id names the joined card for the feedback too.
+    let hide = card.feedback.iter().find(|g| g.signal == Signal::Hide);
+    let shown = w.take_back(hide.unwrap().id).await;
+    assert!(shown.state.saved && !shown.state.hidden);
+    w.say(Signal::Read, Target::Item, &apart).await;
+    assert!(w.card(&opening).await.unwrap().state.read);
+    // A later report of the joined part finds the joined card.
+    let mut reprint = example("opening-without-time");
+    reprint.page = "https://reprint.example.org/list".to_owned();
+    let reprint = w.reported_for("owner", &reprint).await;
+    assert!(reports(&w.card(&opening).await.unwrap()).contains(&reprint));
+
+    // Split: the paper's report was another announcement after all.
+    let split = w.split(&opening, &[paper]).await.unwrap();
+    let (rest, new) = (
+        w.card(&opening).await.unwrap(),
+        w.card(&split.card).await.unwrap(),
+    );
+    check! {
+        reports(&rest) => BTreeSet::from([venue, short, reprint]);
+        reports(&new) => BTreeSet::from([paper]);
+        rest.contributors.clone() => ["alpha", "beta"];
+        new.contributors.clone() => ["beta"];
+        &new.title => "항구의 밤이 돌아온다";
+        new.state => preferences::TargetState::default();
+        rest.linked.iter().map(|l| l.card.clone()).collect::<Vec<_>>() => [split.card.clone()];
+        count_of(&w.o, "SELECT count(*) FROM memory.feed_contributions WHERE withdrawn_at IS NULL", &[]).await => 4;
+    }
+
+    // Undo in the order they were made: each card has its own reports and id again.
+    w.undo(joined.correction).await.unwrap();
+    check! {
+        reports(&w.card(&opening).await.unwrap()) => BTreeSet::from([venue]);
+        reports(&w.card(&apart).await.unwrap()) => BTreeSet::from([short, reprint]);
+        reports(&w.card(&split.card).await.unwrap()) => BTreeSet::from([paper]);
+    }
+    w.undo(split.correction).await.unwrap();
+    check! {
+        reports(&w.card(&opening).await.unwrap()) => BTreeSet::from([venue, paper]);
+        w.card(&split.card).await => None;
+        w.card(&opening).await.unwrap().corrections => [];
+    }
+}
+
+#[tokio::test]
+async fn a_correction_is_made_once_for_one_person_and_refused_where_it_fits_no_card() {
+    let w = World::new("feed_cards_refuse").await;
+    let venue = w.reported("opening-venue").await;
+    let paper = w.reported("opening-paper").await;
+    let food = w.reported("food-festival").await;
+    let (opening, other) = (w.card_of(venue).await.id, w.card_of(food).await.id);
+    let none = "card:none";
+    check! {
+        w.join(&opening, &opening).await => Err(Refused::SameCard);
+        w.join(&opening, none).await => Err(Refused::UnknownCard);
+        w.split(none, &[venue]).await => Err(Refused::UnknownCard);
+        w.split(&opening, &[]).await => Err(Refused::NotInCard);
+        w.split(&opening, &[venue, food]).await => Err(Refused::NotInCard);
+        w.split(&opening, &[paper, venue]).await => Err(Refused::NothingLeft);
+        w.undo(i64::MAX).await => Err(Refused::UnknownCorrection);
+        count_of(&w.o, "SELECT count(*) FROM memory.feed_card_corrections", &[]).await => 0;
+    }
+
+    let request = Uuid::new_v4();
+    let again = async |card: &str, reports: &[i64]| {
+        w.as_reader("owner", async |tx| {
+            cards::split(tx, request, card, reports).await
+        })
+        .await
+    };
+    let made = again(&opening, &[paper]).await.unwrap();
+    check! {
+        again(&opening, &[paper]).await => Ok(made.clone());
+        again(&opening, &[venue]).await => Err(Refused::RequestReused);
+        count_of(&w.o, "SELECT count(*) FROM memory.feed_card_corrections", &[]).await => 1;
+    }
+    let joined = w.join(&opening, &other).await.unwrap();
+    // Both ids open one card now, so joins form no circle.
+    check! {
+        w.join(&other, &opening).await => Err(Refused::SameCard);
+        w.undo(joined.correction).await.is_ok() => true;
+        w.undo(joined.correction).await.is_ok() => true;
+        w.join(&other, &opening).await.unwrap().card => other.clone();
+        w.card(&opening).await.unwrap().id => other;
+    }
+
+    let second = second_person(&w).await;
+    let theirs = w.as_reader(&second, async |tx| {
+        cards::undo(tx, Uuid::new_v4(), made.correction).await
+    });
+    assert_eq!(theirs.await, Err(Refused::UnknownCorrection));
+}
+
+#[tokio::test]
+async fn a_removed_report_leaves_nothing_of_itself_on_its_card() {
+    let w = World::new("feed_cards_removed").await;
+    let venue = w.reported("opening-venue").await;
+    let before = w.card_of(venue).await;
+    let seller = w.reported("opening-seller").await;
+    let both = w.card_of(venue).await;
+    check! {
+        (both.title.as_str(), both.reports.len()) => ("Harbor Festival 2027 on sale", 2);
+        both.contributors.clone() => ["alpha", "beta"];
+    }
+    assert!(w.withdraw(Some("beta"), seller).await);
+    assert_eq!(w.card_of(venue).await, before);
+
+    // Taken from the front and by forgetting the page, the other report is what the card would be without it.
+    let paper = w.reported("opening-paper").await;
+    assert!(w.withdraw(None, venue).await);
+    let left = w.card(&before.id).await.unwrap();
+    check! {
+        left.title.as_str() => "항구의 밤이 돌아온다";
+        reports(&left) => BTreeSet::from([paper]);
+        left.contributors.clone() => ["beta"];
+        left.published_on.as_deref() => Some("2027-01-11");
+        &left.read_at => &left.reports[0].read_at;
+    }
+    let beta = agent(&w.db, "beta").await;
+    run(
+        &beta,
+        "DELETE FROM memory.sources WHERE source_id = $1",
+        &[&left.reports[0].source_id],
+    )
+    .await;
+    assert_eq!(w.card(&before.id).await, None);
+}
+
+async fn second_person(w: &World) -> String {
+    let person: i64 = one(
+        &w.o,
+        "INSERT INTO memory.people (name, owner) VALUES ('Second Person', false) RETURNING person_id",
+        &[],
+    )
+    .await;
+    format!("roster:{person}")
+}
+
+#[tokio::test]
+async fn a_card_shows_each_reader_only_what_they_may_read() {
+    let w = World::new("feed_cards_readers").await;
+    let second = second_person(&w).await;
+    // What the second person sees before anyone else has anything.
+    w.reported_for(&second, &example("opening-paper")).await;
+    let alone: Vec<_> = w.cards(&second, false).await.iter().map(seen).collect();
+
+    let mine = w.reported("opening-venue").await;
+    w.reported("cancelled-venue").await;
+    let group: i64 = one(
+        &w.o,
+        "INSERT INTO memory.groups (name) VALUES ('Harbor club') RETURNING group_id",
+        &[],
+    )
+    .await;
+    run(
+        &w.o,
+        "INSERT INTO memory.group_members (group_id, person_id) SELECT $1, person_id FROM memory.people WHERE owner",
+        &[&group],
+    )
+    .await;
+    let shared: i64 = one(&w.o, "INSERT INTO memory.feed_contributions (agent_id, holder, turn_id, source_id, span_id, link, title,
+            event, change, summary, reason, event_on, read_at, announcement_key)
+        SELECT agent_id, $1, turn_id, source_id, span_id, link, 'The club''s title', event, change, summary, reason, event_on,
+            read_at + interval '1 minute', announcement_key
+        FROM memory.feed_contributions WHERE contribution_id = $2 RETURNING contribution_id",
+        &[&format!("group:{group}"), &mine]).await;
+
+    // The member of the group sees its report on the card, with its title. The other person's card is as it was alone.
+    let member = w.card_of(mine).await;
+    check! {
+        reports(&member) => BTreeSet::from([mine, shared]);
+        member.title.as_str() => "The club's title";
+        w.cards(&second, false).await.iter().map(seen).collect::<Vec<_>>() => alone;
+        w.cards("roster:999999", false).await => [];
+    }
+    // The owner's corrections and signals are not the other person's.
+    w.split(&member.id, &[shared]).await.unwrap();
+    w.say(Signal::Hide, Target::Item, &member.id).await;
+    let theirs = w.cards(&second, false).await;
+    assert_eq!(theirs.iter().map(seen).collect::<Vec<_>>(), alone);
+    assert_eq!(theirs[0].id, member.id);
+    run(
+        &w.o,
+        "DELETE FROM memory.group_members WHERE group_id = $1",
+        &[&group],
+    )
+    .await;
+    assert_eq!(reports(&w.card_of(mine).await), BTreeSet::from([mine]));
+
+    // An agent reads no card, not even one of its own reports.
+    let refused = w
+        .store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            cards::card(tx, &member.id).await
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(StoreError::Postgres(e)) if e.code() == Some(&SqlState::INSUFFICIENT_PRIVILEGE))
+    );
+    let alpha = agent(&w.db, "alpha").await;
+    refused! { &alpha, SqlState::INSUFFICIENT_PRIVILEGE =>
+        "SELECT memory.feed_card_join(gen_random_uuid(), 'a', 'b')";
+        "SELECT memory.feed_card_split(gen_random_uuid(), 'a', ARRAY[1]::bigint[])";
+        "SELECT memory.feed_card_undo(gen_random_uuid(), 1)";
+        "SELECT * FROM memory.feed_card_items(NULL)";
+        "SELECT memory.feed_card_of('a')";
+        "SELECT * FROM memory.feed_corrections()";
+        "SELECT * FROM memory.feed_card_facts('a', 'announced', NULL, 'a', now())";
+        "SELECT memory.feed_event_name('a')";
+        "SELECT memory.feed_minor_edit_in_place()";
+        "SELECT memory.feed_fewer_figures(ARRAY['1'], ARRAY['1'])";
+        "SELECT memory.feed_same_quote(1, 1)";
+        "SELECT memory.feed_same_report(NULL, ARRAY['1'], 1, ARRAY['1'], 1)";
+        "SELECT * FROM memory.feed_signal_parts";
+        "SELECT * FROM memory.feed_card_corrections";
+        "SELECT * FROM memory.feed_item_labels";
+    }
+}
+
+#[tokio::test]
+async fn an_exclusion_applies_to_the_cards_of_every_agent_until_it_is_undone() {
+    let w = World::new("feed_cards_excluded").await;
+    let venue = w.reported("opening-venue").await;
+    let paper = w.reported("opening-paper").await;
+    let food = w.reported("food-festival").await;
+    w.label("alpha", venue, &["Concerts"], "Harbor Hall").await;
+    w.label(
+        "beta",
+        paper,
+        &["Evenings out", "  Live   Music"],
+        "Example  News",
+    )
+    .await;
+    // The first answer stays, and nobody speaks for another agent.
+    w.label("beta", paper, &["Chess"], "Chess Weekly").await;
+    w.label("alpha", food, &["Chess"], "Chess Weekly").await;
+
+    let everything = BTreeSet::from([venue, paper, food]);
+    let mut wrong = Vec::new();
+    for (kind, name, left) in [
+        // One agent's topic takes the card with the reports of both.
+        (Target::Topic, "live music", BTreeSet::from([food])),
+        (Target::Topic, "concerts", BTreeSet::from([food])),
+        // An event's name counts without a label, and a similar name does not.
+        (Target::Topic, "HARBOR festival", BTreeSet::from([food])),
+        (
+            Target::Topic,
+            "Harbor Food Festival",
+            BTreeSet::from([venue, paper]),
+        ),
+        (Target::Topic, "Harbor", everything.clone()),
+        (Target::Topic, "Chess", everything.clone()),
+        // A source takes its own reports, and the card keeps the others.
+        (
+            Target::Source,
+            "example news",
+            BTreeSet::from([venue, food]),
+        ),
+        (Target::Source, "news.example.org", BTreeSet::from([venue])),
+        (Target::Source, "Chess Weekly", everything.clone()),
+    ] {
+        let out = w.say(Signal::Exclude, kind, name).await;
+        let cards = w.cards("owner", false).await;
+        let shown: BTreeSet<i64> = cards.iter().flat_map(reports).collect();
+        if shown != left {
+            wrong.push(format!("{name}: {shown:?}, not {left:?}"));
+        }
+        w.take_back(out.feedback.id).await;
+        let back: BTreeSet<i64> = w
+            .cards("owner", false)
+            .await
+            .iter()
+            .flat_map(reports)
+            .collect();
+        if back != everything {
+            wrong.push(format!("{name} undone: {back:?}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+
+    // A new report of an excluded topic brings nothing back.
+    w.say(Signal::Exclude, Target::Topic, "Live Music").await;
+    w.reported("opening-seller").await;
+    let shown: BTreeSet<i64> = w
+        .cards("owner", false)
+        .await
+        .iter()
+        .flat_map(reports)
+        .collect();
+    assert_eq!(shown, BTreeSet::from([food]));
+}
+
+#[tokio::test]
+async fn the_pages_of_cards_show_each_card_once() {
+    let w = World::new("feed_cards_pages").await;
+    for report in examples() {
+        w.reported_for("owner", &report).await;
+    }
+    let whole: Vec<String> = w
+        .cards("owner", false)
+        .await
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let mut paged = Vec::new();
+    let mut before = None;
+    loop {
+        let Cards { cards, next } = w
+            .as_reader("owner", async |tx| cards::cards(tx, before, 5, false).await)
+            .await;
+        // A report whose page no longer matches its digest drops out and ends no list.
+        if before.is_none() {
+            let last = cards.last().unwrap();
+            for report in &last.reports {
+                run(
+                    &w.o,
+                    "UPDATE memory.sources SET body = body || 'x' WHERE source_id = $1",
+                    &[&report.source_id],
+                )
+                .await;
+            }
+        }
+        paged.extend(cards.into_iter().map(|c| c.id));
+        before = next;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(paged, whole);
+    let now: Vec<String> = w
+        .cards("owner", false)
+        .await
+        .into_iter()
+        .map(|c| c.id)
+        .collect();
+    let mut without = whole;
+    without.remove(4);
+    assert_eq!(now, without);
+    let first = w
+        .as_reader("owner", async |tx| cards::cards(tx, None, 5, false).await)
+        .await;
+    assert_eq!((first.cards.len(), first.next.is_some()), (4, true));
+}
+
+#[tokio::test]
+async fn a_report_the_person_split_from_a_hidden_card_is_shown() {
+    let w = World::new("feed_cards_split_hidden").await;
+    let mut copy = example("opening-venue");
+    copy.agent = "beta".to_owned();
+    let first = w.reported("opening-venue").await;
+    let second = w.reported_for("owner", &copy).await;
+    let id = w.card_of(first).await.id;
+    w.say(Signal::Hide, Target::Item, &id).await;
+    let new = w.split(&id, &[second]).await.unwrap();
+    let shown = w.cards("owner", false).await;
+    assert_eq!(shown.iter().map(|c| &c.id).collect::<Vec<_>>(), [&new.card]);
+}
+
+#[derive(Deserialize)]
+struct Pairs {
+    pairs: Vec<Pair>,
+}
+
+#[derive(Deserialize)]
+struct Pair {
+    id: String,
+    one_card: bool,
+    event: String,
+    a: Quote,
+    b: Quote,
+}
+
+#[derive(Deserialize)]
+struct Quote {
+    page: String,
+    passage: String,
+    change: Change,
+    event_on: String,
+    event: Option<String>,
+}
+
+/// What *agent* reports of the Harbor Festival on 5 March, from a page of its own.
+fn harbor(agent: &str, site: &str, passage: &str) -> Report {
+    Report {
+        id: site.to_owned(),
+        page: format!("https://{site}.example.com/"),
+        agent: agent.to_owned(),
+        passage: passage.to_owned(),
+        summary: "It opens on March 5.".to_owned(),
+        ..example("opening-venue")
+    }
+}
+
+const SHORT: &str = "Harbor Festival opens on 5 March 2027 at 19:00.";
+const PRICED: &str = "On March 5, 2027 at 7 pm the Harbor Festival begins; tickets are 55,000 won.";
+const SEATED: &str = "The Harbor Festival has 800 seats at 55,000 won each on 5 March 2027, 19:00.";
+const DEARER: &str = "Harbor Festival, 5 March 2027 at 19:00, tickets 60,000 won.";
+
+impl World {
+    async fn shown(&self) -> BTreeSet<i64> {
+        self.cards("owner", false)
+            .await
+            .iter()
+            .flat_map(reports)
+            .collect()
+    }
+
+    async fn harbor(&self, agent: &str, site: &str, passage: &str) -> i64 {
+        self.reported_for("owner", &harbor(agent, site, passage))
+            .await
+    }
+
+    /// Takes back every report whose own key is *id*.
+    async fn withdraw_key(&self, id: &str) -> u64 {
+        run(&self.o, "UPDATE memory.feed_contributions SET withdrawn_at = now(), withdrawn_by = 'person' WHERE card = $1", &[&id]).await
+    }
+}
+
+#[tokio::test]
+async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_otherwise() {
+    let w = World::new("feed_cards_pairs").await;
+    let Pairs { pairs } =
+        serde_json::from_str(include_str!("../fixtures/feed_card_pairs.json")).unwrap();
+    let mut wrong = Vec::new();
+    for pair in &pairs {
+        // A person of its own, so that no pair meets another.
+        let holder = second_person(&w).await;
+        let mut made = Vec::new();
+        for (agent, quote) in [("alpha", &pair.a), ("beta", &pair.b)] {
+            let turn = w.turn(agent, &holder).await;
+            let body = format!("# News\n\n{}\n", quote.page);
+            let source = w
+                .keep(Read {
+                    agent,
+                    holder: &holder,
+                    turn,
+                    tool: "read",
+                    kind: "web_page",
+                    // One address, as when a site changes its text.
+                    origin: "https://example.com/news",
+                    body: Some(&body),
+                    published: None,
+                })
+                .await;
+            let proposal = Proposal {
+                passage: &quote.passage,
+                link: None,
+                title: "News",
+                event: quote.event.as_ref().unwrap_or(&pair.event),
+                change: quote.change,
+                event_on: Some(quote.event_on.parse().unwrap()),
+                summary: "It takes place.",
+                reason: "You asked.",
+            };
+            match w.propose_for(agent, &holder, turn, source, &proposal).await {
+                Ok(Contributed::Added(id)) => made.push(id),
+                other => panic!("{}: {other:?}", pair.id),
+            }
+        }
+        let cards = w.cards(&holder, false).await;
+        if (cards.len() == 1) != pair.one_card {
+            wrong.push(format!("{}: {} cards", pair.id, cards.len()));
+        }
+        let first = cards
+            .iter()
+            .find(|c| reports(c).contains(&made[0]))
+            .unwrap();
+        w.as_reader(&holder, async |tx| {
+            preferences::signal(tx, Uuid::new_v4(), Signal::Hide, Target::Item, &first.id).await
+        })
+        .await
+        .unwrap();
+        let left: BTreeSet<i64> = w
+            .cards(&holder, false)
+            .await
+            .iter()
+            .flat_map(reports)
+            .collect();
+        let want = if pair.one_card {
+            BTreeSet::new()
+        } else {
+            BTreeSet::from([made[1]])
+        };
+        if left != want {
+            wrong.push(format!(
+                "{}: hiding the first leaves {left:?}, not {want:?}",
+                pair.id
+            ));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+#[tokio::test]
+async fn every_order_of_reports_gives_the_same_cards_and_ids() {
+    let w = World::new("feed_cards_orders").await;
+    let all = [
+        ("short", SHORT),
+        ("priced", PRICED),
+        ("seated", SEATED),
+        ("dearer", DEARER),
+    ];
+    let mut found = BTreeSet::new();
+    for n in 0..24 {
+        let mut left = all.to_vec();
+        let order: Vec<_> = [n / 6, n / 2 % 3, n % 2, 0]
+            .map(|at| left.remove(at))
+            .into();
+        let holder = second_person(&w).await;
+        let mut names = BTreeMap::new();
+        for (site, passage) in &order {
+            let id = w
+                .reported_for(&holder, &harbor("alpha", site, passage))
+                .await;
+            names.insert(id, *site);
+        }
+        let cards: BTreeMap<String, BTreeSet<&str>> = w
+            .cards(&holder, false)
+            .await
+            .iter()
+            .map(|c| {
+                (
+                    c.id.clone(),
+                    reports(c).iter().map(|id| names[id]).collect(),
+                )
+            })
+            .collect();
+        found.insert(cards);
+    }
+    assert_eq!(found.len(), 1, "{found:#?}");
+    let groups: BTreeSet<_> = found.first().unwrap().values().cloned().collect();
+    // The short one fits both prices, so it stays alone.
+    assert_eq!(
+        groups,
+        BTreeSet::from([
+            BTreeSet::from(["short"]),
+            BTreeSet::from(["priced", "seated"]),
+            BTreeSet::from(["dearer"]),
+        ])
+    );
+}
+
+#[tokio::test]
+async fn a_conflicting_report_takes_a_card_apart_and_shows_only_itself() {
+    let w = World::new("feed_cards_conflict").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let id = w.card_of(short).await.id;
+    for signal in [Signal::Read, Signal::Save, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
+    // Both came after the signals and joined the hidden card.
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let seated = w.harbor("alpha", "seated", SEATED).await;
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([short, priced, seated])
+    );
+    assert_eq!(w.shown().await, BTreeSet::new());
+
+    let dearer = w.harbor("beta", "dearer", DEARER).await;
+    assert_eq!(w.shown().await, BTreeSet::from([dearer]));
+    let new = w.card_of(dearer).await;
+    assert_eq!(new.state, preferences::TargetState::default());
+    assert_eq!(
+        new.linked.iter().filter(|l| l.unsure && l.hidden).count(),
+        2
+    );
+    for (report, card) in [(short, vec![short]), (priced, vec![priced, seated])] {
+        let kept = w.card_of(report).await;
+        assert_eq!(reports(&kept), card.into_iter().collect());
+        assert!(kept.state.read && kept.state.saved && kept.state.hidden);
+        assert_eq!(kept.feedback.len(), 3);
+    }
+    // Without the dearer report they are one card again. Without the others, the short one no longer hides the price.
+    assert!(w.withdraw(None, dearer).await);
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([short, priced, seated])
+    );
+    let again = w.harbor("alpha", "again", DEARER).await;
+    for old in [priced, seated] {
+        assert!(w.withdraw(None, old).await);
+    }
+    assert_eq!(w.shown().await, BTreeSet::from([short, again]));
+}
+
+#[tokio::test]
+async fn an_id_once_seen_opens_its_card_and_keeps_its_signals_when_a_report_is_taken_back() {
+    let w = World::new("feed_cards_alias").await;
+    let mut made = BTreeSet::new();
+    let mut seen = BTreeSet::new();
+    for (agent, site, passage) in [
+        ("alpha", "short", SHORT),
+        ("beta", "priced", PRICED),
+        ("alpha", "seated", SEATED),
+    ] {
+        let id = w.harbor(agent, site, passage).await;
+        made.insert(id);
+        seen.insert(w.card_of(id).await.id);
+        seen.insert(
+            one(
+                &w.o,
+                "SELECT card FROM memory.feed_contributions WHERE contribution_id = $1",
+                &[&id],
+            )
+            .await,
+        );
+    }
+    assert_eq!(seen.len(), 3);
+    for id in &seen {
+        assert_eq!(reports(&w.card(id).await.unwrap()), made);
+    }
+    let shown = w.card(seen.first().unwrap()).await.unwrap().id;
+    w.say(Signal::Save, Target::Item, &shown).await;
+    w.say(Signal::Hide, Target::Item, seen.last().unwrap())
+        .await;
+    assert_eq!(w.withdraw_key(&shown).await, 1);
+    let left = w.card(&shown).await.unwrap();
+    assert!(left.id != shown && left.reports.len() == 2);
+    assert!(left.state.saved && left.state.hidden);
+    assert_eq!(w.shown().await, BTreeSet::new());
+    // A signal given by the old id counts for the card too.
+    assert!(w.say(Signal::Read, Target::Item, &shown).await.state.read);
+    assert!(w.card(&left.id).await.unwrap().state.read);
+}
+
+#[tokio::test]
+async fn a_report_the_reader_may_not_see_changes_nothing_they_see() {
+    let w = World::new("feed_cards_unseen").await;
+    let second = second_person(&w).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    w.harbor("beta", "priced", PRICED).await;
+    let id = w.card_of(short).await.id;
+    w.say(Signal::Hide, Target::Item, &id).await;
+    let before = w.cards("owner", true).await;
+    for (site, passage) in [("dearer", DEARER), ("seated", SEATED), ("short", SHORT)] {
+        w.reported_for(&second, &harbor("alpha", site, passage))
+            .await;
+    }
+    assert_eq!(w.cards("owner", true).await, before);
+    assert_eq!(w.shown().await, BTreeSet::new());
+    let theirs = w.cards(&second, false).await;
+    assert_eq!(theirs.len(), 3);
+    assert!(theirs.iter().all(|c| c.feedback.is_empty()));
+}
+
+#[tokio::test]
+async fn a_split_stands_against_the_rules_and_later_reports() {
+    let w = World::new("feed_cards_split_stands").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let id = w.card_of(short).await.id;
+    let split = w.split(&id, &[priced]).await.unwrap();
+    let seated = w.harbor("alpha", "seated", SEATED).await;
+    check! {
+        reports(&w.card_of(short).await) => BTreeSet::from([short, seated]);
+        reports(&w.card(&split.card).await.unwrap()) => BTreeSet::from([priced]);
+        w.card_of(short).await.corrections.len() => 1;
+    }
+    w.undo(split.correction).await.unwrap();
+    assert_eq!(
+        reports(&w.card_of(short).await),
+        BTreeSet::from([short, priced, seated])
+    );
+}
+
+#[tokio::test]
+async fn joins_hold_through_a_removed_report_and_each_is_undone_alone() {
+    let w = World::new("feed_cards_joins").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let food = w.reported("food-festival").await;
+    let gala = w.reported("grant-city").await;
+    let id = w.card_of(short).await.id;
+    let first = w.join(&id, &w.card_of(food).await.id).await.unwrap();
+    let second = w.join(&w.card_of(gala).await.id, &id).await.unwrap();
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([short, food, gala])
+    );
+    assert_eq!(w.card(&id).await.unwrap().id, second.card);
+    // The report both joins name goes, and the other two stay joined.
+    assert!(w.withdraw(None, short).await);
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([food, gala])
+    );
+    w.undo(first.correction).await.unwrap();
+    assert_eq!(reports(&w.card_of(gala).await), BTreeSet::from([gala]));
+    assert_eq!(reports(&w.card_of(food).await), BTreeSet::from([food]));
+}
+
+#[tokio::test]
+async fn one_persons_corrections_and_signals_reach_no_card_of_another_with_the_same_id() {
+    let w = World::new("feed_cards_two_persons").await;
+    let second = second_person(&w).await;
+    let holders = ["owner", second.as_str()];
+    let mut made = Vec::new();
+    for holder in holders {
+        let mut ids = Vec::new();
+        for (agent, site, passage) in [("alpha", "short", SHORT), ("beta", "priced", PRICED)] {
+            ids.push(w.reported_for(holder, &harbor(agent, site, passage)).await);
+        }
+        ids.push(w.reported_for(holder, &example("food-festival")).await);
+        made.push(ids);
+    }
+    let of = async |holder: &str| w.cards(holder, false).await;
+    let ids = |cards: &[Card]| cards.iter().map(|c| c.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&of(holders[0]).await), ids(&of(holders[1]).await));
+    for (n, other) in [(0, 1), (1, 0)] {
+        let (me, them) = (holders[n], holders[other]);
+        let before = of(them).await;
+        let mine = of(me).await;
+        let festival = mine
+            .iter()
+            .find(|c| reports(c).contains(&made[n][0]))
+            .unwrap();
+        let food = mine
+            .iter()
+            .find(|c| reports(c).contains(&made[n][2]))
+            .unwrap();
+        w.as_reader(me, async |tx| {
+            cards::split(tx, Uuid::new_v4(), &festival.id, &made[n][1..2])
+                .await
+                .map(Result::unwrap)?;
+            cards::join(tx, Uuid::new_v4(), &food.id, &festival.id)
+                .await
+                .map(Result::unwrap)?;
+            preferences::signal(tx, Uuid::new_v4(), Signal::Save, Target::Item, &food.id).await
+        })
+        .await
+        .unwrap();
+        assert_ne!(of(me).await, mine);
+        assert_eq!(of(them).await, before, "{me}");
+    }
+}
+
+#[tokio::test]
+async fn of_two_conflicting_reports_at_once_only_one_joins_a_hidden_card() {
+    let w = World::new("feed_cards_turns").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let id = w.card_of(short).await.id;
+    w.say(Signal::Hide, Target::Item, &id).await;
+    let pair = [
+        harbor("alpha", "priced", PRICED),
+        harbor("beta", "dearer", DEARER),
+    ];
+    let pages = [
+        w.reads("owner", &pair[0]).await,
+        w.reads("owner", &pair[1]).await,
+    ];
+    let stores = [
+        Store::connect(&w.db.app_dsn(), 1).await.unwrap(),
+        Store::connect(&w.db.app_dsn(), 1).await.unwrap(),
+    ];
+    let (first_wrote, wrote) = tokio::sync::oneshot::channel();
+    let (go, may_go) = tokio::sync::oneshot::channel();
+    let report = async |n: usize, tx: &Transaction<'_>| match feed::contribute(
+        tx,
+        pages[n].0,
+        pages[n].1,
+        &pair[n].proposal(),
+    )
+    .await
+    {
+        Ok(Contributed::Added(id)) => id,
+        other => panic!("{other:?}"),
+    };
+    let alpha = AgentId::new("alpha");
+    let first = stores[0].scoped(&alpha, async |tx| {
+        let id = report(0, tx).await;
+        first_wrote.send(()).unwrap();
+        may_go.await.unwrap();
+        Ok::<_, StoreError>(id)
+    });
+    let second = async {
+        wrote.await.unwrap();
+        stores[1]
+            .scoped(&AgentId::new("beta"), async |tx| {
+                Ok::<_, StoreError>(report(1, tx).await)
+            })
+            .await
+    };
+    let release = async {
+        w.waiting(1).await;
+        go.send(()).unwrap();
+    };
+    let (priced, dearer, ()) = tokio::join!(first, second, release);
+    priced.unwrap();
+    assert_eq!(w.shown().await, BTreeSet::from([dearer.unwrap()]));
+}
+
+#[tokio::test]
+async fn a_group_s_report_by_another_person_keeps_what_the_owner_said() {
+    let w = World::new("feed_cards_group").await;
+    let second = second_person(&w).await;
+    let group: i64 = one(
+        &w.o,
+        "INSERT INTO memory.groups (name) VALUES ('Harbor club') RETURNING group_id",
+        &[],
+    )
+    .await;
+    run(&w.o, "INSERT INTO memory.group_members (group_id, person_id) SELECT $1, person_id FROM memory.people", &[&group]).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let id = w.card_of(short).await.id;
+    for signal in [Signal::Read, Signal::Save, Signal::Hide] {
+        w.say(signal, Target::Item, &id).await;
+    }
+    let theirs = w
+        .reported_for(&second, &harbor("beta", "priced", PRICED))
+        .await;
+    // Nothing writes a group's row yet, so the store's owner does, as the second person's agent would.
+    let writer = connect(&w.db.owner_dsn()).await;
+    act_as(&writer, "beta").await;
+    run(
+        &writer,
+        "SELECT set_config('lina.holder', $1, false)",
+        &[&second],
+    )
+    .await;
+    let shared: i64 = one(&writer, "INSERT INTO memory.feed_contributions (agent_id, holder, turn_id, source_id, span_id, link, title,
+            event, change, summary, reason, event_on, read_at, announcement_key)
+        SELECT agent_id, $1, turn_id, source_id, span_id, link, title, event, change, summary, reason, event_on, read_at, announcement_key
+        FROM memory.feed_contributions WHERE contribution_id = $2 RETURNING contribution_id",
+        &[&format!("group:{group}"), &theirs]).await;
+    assert_eq!(
+        one::<String>(&writer, "SELECT current_setting('lina.holder')", &[]).await,
+        second
+    );
+    let card = w.card(&id).await.unwrap();
+    assert_eq!(reports(&card), BTreeSet::from([short, shared]));
+    assert!(card.state.read && card.state.saved && card.state.hidden);
+    // The second person said nothing, and sees no trace of what the owner did.
+    let seen = w.cards(&second, false).await;
+    assert_eq!(
+        seen.iter().flat_map(reports).collect::<BTreeSet<_>>(),
+        BTreeSet::from([theirs, shared])
+    );
+    assert!(seen.iter().all(|c| c.feedback.is_empty()));
+}
+
+#[tokio::test]
+async fn a_third_report_that_agrees_with_one_of_two_leaves_the_hidden_ones_hidden() {
+    let w = World::new("feed_cards_three").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let id = w.card_of(short).await.id;
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([short, priced])
+    );
+    w.say(Signal::Hide, Target::Item, &id).await;
+    // Another time is a card of its own and takes nothing apart.
+    let doors = w
+        .harbor(
+            "alpha",
+            "doors",
+            "Harbor Festival, 5 March 2027, 19:00, doors 18:00.",
+        )
+        .await;
+    assert_eq!(
+        reports(&w.card(&id).await.unwrap()),
+        BTreeSet::from([short, priced])
+    );
+    let seats = w
+        .harbor(
+            "alpha",
+            "seats",
+            "Harbor Festival, 5 March 2027, 19:00, 800 seats.",
+        )
+        .await;
+    for report in [short, priced, seats] {
+        assert_eq!(reports(&w.card_of(report).await), BTreeSet::from([report]));
+    }
+    assert_eq!(w.shown().await, BTreeSet::from([doors, seats]));
+}
+
+#[tokio::test]
+async fn the_id_a_split_card_had_opens_what_stayed_whichever_report_moved() {
+    let w = World::new("feed_cards_split_id").await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let priced = w.harbor("beta", "priced", PRICED).await;
+    let food = w.reported("food-festival").await;
+    let other = w.card_of(food).await.id;
+    let id = w.card_of(short).await.id;
+    for (moved, stayed) in [(short, priced), (priced, short)] {
+        let split = w.split(&id, &[moved]).await.unwrap();
+        assert_eq!(
+            reports(&w.card(&id).await.unwrap()),
+            BTreeSet::from([stayed])
+        );
+        assert_eq!(
+            reports(&w.card(&split.card).await.unwrap()),
+            BTreeSet::from([moved])
+        );
+        let hide = w.say(Signal::Hide, Target::Item, &id).await;
+        assert!(hide.state.hidden);
+        assert_eq!(w.shown().await, BTreeSet::from([moved, food]));
+        assert!(!w.take_back(hide.feedback.id).await.state.hidden);
+        let joined = w.join(&id, &other).await.unwrap();
+        assert_eq!(
+            reports(&w.card(&id).await.unwrap()),
+            BTreeSet::from([stayed, food])
+        );
+        w.undo(joined.correction).await.unwrap();
+        w.undo(split.correction).await.unwrap();
+        assert_eq!(
+            reports(&w.card(&id).await.unwrap()),
+            BTreeSet::from([short, priced])
+        );
+    }
+}
