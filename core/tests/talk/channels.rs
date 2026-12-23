@@ -1454,3 +1454,209 @@ async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
     assert_eq!((kept.len(), &kept[1].2), (2, &json!(cut)));
     assert_eq!((owner_rows(&db).await, m.requests().len()), (1, 1));
 }
+
+/// Lets the notice of the card `id` out now, as the dispatcher does when its time comes.
+async fn release_card(db: &Database, id: &str) {
+    db_exec(
+        db,
+        "UPDATE public.outgoing SET state = 'sent', sent_at = clock_timestamp()
+         WHERE item_id = $1 AND state <> 'sent'",
+        &[&id],
+    )
+    .await;
+}
+
+/// The number of the message that shows `title`, once the chat has it, and its whole text.
+async fn notice_of(bot: &Arc<Mutex<Bot>>, title: &str) -> (usize, String) {
+    until("the card's notice", || async {
+        let b = bot.lock().unwrap();
+        let mut sent = b.sent.iter().enumerate();
+        sent.find(|(_, (chat, text))| *chat == OWNER && text.starts_with(title))
+            .map(|(at, (_, text))| (at + 1, text.clone()))
+    })
+    .await
+}
+
+/// The owner's words `text` as a reply to the bot's message number `to`.
+fn deliver_reply(bot: &Arc<Mutex<Bot>>, id: i64, to: usize, text: &str, more: Value) {
+    let mut fields = json!({
+        "text": text, "chat": {"id": OWNER, "type": "private"}, "reply_to_message": {"message_id": to},
+    });
+    let more = more.as_object().unwrap().clone();
+    fields.as_object_mut().unwrap().extend(more);
+    deliver_fields(bot, id, OWNER, fields);
+}
+
+fn asks(id: &str, question: &str) -> Reply {
+    call1(
+        id,
+        "clarify",
+        json!({"question": question, "choices": ["Monday", "Friday"], "recommend": "Friday", "reason": "The hall is free on Friday."}),
+    )
+}
+
+async fn answer_of(db: &Database, question: &str) -> (Option<String>, Option<String>) {
+    let row = qrow(
+        db,
+        "SELECT answer, ended_by FROM goals.todos WHERE what = $1",
+        &[&question],
+    )
+    .await;
+    (row.get(0), row.get(1))
+}
+
+const DAY: &str = "Which day?";
+const SETTLED: &str = "That question is already settled, so your reply changed nothing.";
+
+async fn polling(bot: &Arc<Mutex<Bot>>) {
+    until("the bridge to poll", || async {
+        (!bot.lock().unwrap().offsets.is_empty()).then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn telegram_a_reply_to_a_question_settles_that_card_once() {
+    let (db, m, core) = start_alpha(
+        "telegram_card_reply",
+        rs! { asks("call_day", DAY), says("I asked."), says("Noted."), asks("call_room", "Which room day?"), says("I asked again.") },
+    );
+    let dir = scratch("telegram_card_reply");
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheAnswer).await;
+    let named = ["--agent", "alpha"];
+    let cl = start_bridge(
+        &url,
+        &lossy,
+        &dir,
+        &named,
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    polling(&bot).await;
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    let card = on_person(&core).await.remove(0);
+    release_card(&db, vs(&card, "id")).await;
+    let (at, text) = notice_of(&bot, DAY).await;
+    assert_eq!(
+        text,
+        "Which day?\nThe hall is free on Friday.\n\n1. Friday (recommended)\n2. Monday\n\
+         Reply to this message with a number or in your own words."
+    );
+
+    // The core takes the reply, and the bridge stops before it hears the answer.
+    deliver_reply(&bot, 2, at, "2", json!({}));
+    until("the reply on its way", || async {
+        (hop.count(&Method::POST) == 1).then_some(())
+    })
+    .await;
+    drop(cl);
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    confirmed(&bot, polls, 2).await;
+    let person = |answer: &str| (Some(answer.to_owned()), Some("person".to_owned()));
+    assert_eq!(answer_of(&db, DAY).await, person("Monday"));
+    assert!(
+        on_person(&core).await.is_empty(),
+        "the app shows it settled"
+    );
+    let texts = || -> Vec<String> {
+        let sent = bot.lock().unwrap().sent.clone();
+        sent.into_iter().map(|(_, text)| text).collect()
+    };
+    assert_eq!(texts()[at..], ["Noted."]);
+
+    // A late reply to the settled question answers nothing, least of all the one that is open now.
+    ev_end(&say(&core, "And the room?").await, "run.completed done");
+    let asked = m.requests().len();
+    deliver_reply(&bot, 3, at, "1", json!({}));
+    confirmed(&bot, polls, 3).await;
+    assert!(texts().iter().any(|text| text == SETTLED), "{:?}", texts());
+    assert_eq!(answer_of(&db, DAY).await, person("Monday"));
+    assert_eq!(answer_of(&db, "Which room day?").await, (None, None));
+    assert_eq!(m.requests().len(), asked, "a late reply starts no turn");
+}
+
+#[tokio::test]
+async fn telegram_no_message_approves_an_act() {
+    let act = json!({"command": r#"chmod 777 no-such-file; echo run >> "$TMPDIR/log""#});
+    let (db, m, core) = start_alpha(
+        "telegram_card_approval",
+        rs! { call1("call_run", "bash", act.clone()), says("I asked."), says("Noted."), says("Noted."), says("Noted."), call1("call_again", "bash", act), says("Done.") },
+    );
+    let (url, bot) = start_bot().await;
+    let named = ["--agent", "alpha", "--app", "https://lina.example/app/"];
+    let _cl = start_bridge(
+        &url,
+        &api(&core),
+        &scratch("telegram_card_approval"),
+        &named,
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    polling(&bot).await;
+    ev_end(&say(&core, "Tidy up.").await, "run.completed done");
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id").to_owned();
+    release_card(&db, &id).await;
+    let (at, text) = notice_of(&bot, vs(&card, "title")).await;
+    let place = format!(
+        "Only its card in the app can answer this: https://lina.example/app/#/talk/alpha?card={id}"
+    );
+    assert!(text.ends_with(&place), "{text}");
+
+    let forwarded = json!({"type": "hidden_user", "date": ORIGIN_DATE, "sender_user_name": "Mira"});
+    deliver(&bot, 2, OWNER, "approve");
+    confirmed(&bot, 0, 2).await;
+    deliver_reply(&bot, 3, at, "approve", json!({"forward_origin": forwarded}));
+    confirmed(&bot, 0, 3).await;
+    deliver_reply(&bot, 4, at, "approve", json!({}));
+    confirmed(&bot, 0, 4).await;
+    let runs = || {
+        in_scratch(&core.home, "log")
+            .filter(|p| p.exists())
+            .map_or(0, |p| runs(&p))
+    };
+    let open = on_person(&core).await;
+    assert!(
+        open.len() == 1 && open[0]["id"] == card["id"] && open[0]["todo"]["answer"].is_null(),
+        "{open:?}"
+    );
+    assert_eq!(runs(), 0);
+    let sent = bot.lock().unwrap().sent.clone();
+    let after: Vec<&str> = sent[at..].iter().map(|(_, text)| text.as_str()).collect();
+    assert_eq!(after, ["Noted.", "Noted.", "Noted.", &place]);
+
+    ans_ok(&core, &id, json!({"option": "approve"})).await;
+    settled(&db, &m, 7).await;
+    assert_eq!(runs(), 1, "the card itself still approves");
+}
+
+#[tokio::test]
+async fn telegram_and_the_app_answering_together_leave_one_answer() {
+    let (db, m, core) = start_alpha(
+        "telegram_card_race",
+        rs! { asks("call_day", DAY), says("I asked."), says("Noted.") },
+    );
+    let (url, bot) = start_bot().await;
+    let _cl = start_tg(&url, &core, &scratch("telegram_card_race"));
+    polling(&bot).await;
+    ev_end(&say(&core, "Book the meeting.").await, "run.completed done");
+    let card = on_person(&core).await.remove(0);
+    let id = vs(&card, "id");
+    release_card(&db, id).await;
+    let (at, _) = notice_of(&bot, DAY).await;
+    deliver_reply(&bot, 2, at, "2", json!({}));
+    let ((status, body), ()) = tokio::join!(
+        answer_card(&core, id, json!({"option": "Friday"})),
+        confirmed(&bot, 0, 2),
+    );
+    let app = status == 200;
+    let answer = if app { "Friday" } else { "Monday" };
+    assert_eq!(
+        answer_of(&db, DAY).await,
+        (Some(answer.to_owned()), Some("person".to_owned())),
+        "{status} {body}"
+    );
+    let told = bot.lock().unwrap().sent.iter().any(|(_, t)| t == SETTLED);
+    assert_eq!(told, app, "the one that came second is told");
+    assert_eq!(until_requests(&m, 3).await.len(), 3, "one answer, one turn");
+}
