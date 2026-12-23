@@ -1,7 +1,8 @@
 -- Record which task and reminder used which milestone value, and capture them when it changes (lina#1543).
 -- PostgreSQL is the authority: a change commits its claim, its captures and one ordered event together.
--- Lock order: events lock (goals writers only), memory source rows, graph_scopes by (agent_id, holder), milestones and
--- claims, dependencies by dep_id, captures, goals.task_deadlines, follow-ups, public.outgoing.
+-- Lock order: events lock (goals writers only), memory source rows (cited records, pages to delete, lines, pages that
+-- change), graph_scopes by (agent_id, holder), milestones and claims, dependencies by dep_id, captures,
+-- goals.task_deadlines, follow-ups, public.outgoing.
 -- A transaction that needs several scopes, or the rows of several consumers, takes them in one call.
 -- Rollback: restore memory.correct_milestone from 0347 and memory.forget_unsupported_claims from 0325, drop
 -- triggers lock_milestone_scope, lock_linked_lines and lock_page_delete and indexes lines_contested_with and lines_replaced_by, then
@@ -305,6 +306,9 @@ BEGIN
             OR jsonb_typeof($5->'deliverable') IS DISTINCT FROM 'string' OR jsonb_typeof($5->'kind') IS DISTINCT FROM 'string' THEN
             RAISE EXCEPTION 'a description names page_id, deliverable and kind' USING ERRCODE = 'check_violation';
         END IF;
+        IF $5->>'kind' NOT IN ('demo', 'final_delivery', 'release', 'review', 'other') THEN
+            RAISE EXCEPTION 'no milestone has the kind %', $5->>'kind' USING ERRCODE = 'check_violation';
+        END IF;
         SELECT p.agent_id, p.holder INTO scope, row_holder FROM memory.pages p
             WHERE $3 = 'milestone' AND p.page_id = ($5->>'page_id')::bigint AND p.type = 'project';
     ELSIF $3 = 'milestone' THEN
@@ -312,7 +316,13 @@ BEGIN
     ELSE
         SELECT d.agent_id, d.holder INTO scope, row_holder FROM memory.dependencies d
             WHERE d.consumer_kind = 'task' AND d.consumer_id = $4 AND d.ended_seq IS NULL
-            ORDER BY d.from_seq DESC, d.dep_id LIMIT 1;
+            LIMIT 1;
+    END IF;
+    IF scope IS NULL THEN
+        -- The input may be gone while its link is still current.
+        SELECT d.agent_id, d.holder INTO scope, row_holder FROM memory.dependencies d
+            WHERE d.consumer_kind = $1 AND d.consumer_id = $2 AND d.ended_seq IS NULL
+                AND d.input_kind = $3 AND d.input_id IS NOT DISTINCT FROM $4 AND d.selector IS NOT DISTINCT FROM $5;
     END IF;
     IF scope IS NULL OR NOT memory.may_use_scope(scope, row_holder) THEN
         RETURN NULL;
@@ -323,6 +333,11 @@ BEGIN
         WHERE d.agent_id = scope AND d.holder = row_holder AND d.consumer_kind = $1 AND d.consumer_id = $2 AND d.ended_seq IS NULL
             AND d.input_kind = $3 AND d.input_id IS NOT DISTINCT FROM $4 AND d.selector IS NOT DISTINCT FROM $5;
     IF FOUND THEN RETURN dep; END IF;
+    -- What depends on a task is linked in the task's one scope. A second one would miss the changes of the other.
+    IF $1 = 'task' AND EXISTS (SELECT FROM memory.dependencies d WHERE d.consumer_kind = 'task' AND d.consumer_id = $2
+            AND d.ended_seq IS NULL AND (d.agent_id, d.holder) <> (scope, row_holder)) THEN
+        RAISE EXCEPTION 'the task is bound in another scope' USING ERRCODE = 'check_violation';
+    END IF;
     at_seq := memory.next_seq(scope, row_holder);
     INSERT INTO memory.dependencies (agent_id, holder, consumer_kind, consumer_id, field, input_kind, input_id, selector, from_seq)
         VALUES (scope, row_holder, $1, $2, used_field, $3, $4, $5, at_seq) RETURNING dep_id INTO dep;
@@ -333,7 +348,7 @@ BEGIN
 END $$;
 
 -- End a current link. Its unsettled captures stay, so the change that caused them is still applied.
-CREATE FUNCTION memory.undepend(consumer_kind text, consumer_id uuid, input_kind text, input_id uuid) RETURNS boolean
+CREATE FUNCTION memory.undepend(consumer_kind text, consumer_id uuid, input_kind text, input_id uuid, selector jsonb) RETURNS boolean
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 #variable_conflict use_column
 DECLARE
@@ -341,8 +356,8 @@ DECLARE
     at_seq bigint;
 BEGIN
     SELECT * INTO dep FROM memory.dependencies d WHERE d.consumer_kind = $1 AND d.consumer_id = $2
-        AND d.input_kind = $3 AND d.input_id = $4 AND d.ended_seq IS NULL
-        AND d.consumer_kind IN ('task', 'reminder') AND memory.may_use_scope(d.agent_id, d.holder);
+        AND d.input_kind = $3 AND d.input_id IS NOT DISTINCT FROM $4 AND d.selector IS NOT DISTINCT FROM $5
+        AND d.ended_seq IS NULL AND d.consumer_kind IN ('task', 'reminder') AND memory.may_use_scope(d.agent_id, d.holder);
     IF NOT FOUND THEN RETURN false; END IF;
     PERFORM memory.lock_scope(dep.agent_id, dep.holder);
     PERFORM 1 FROM memory.dependencies d WHERE d.dep_id = dep.dep_id AND d.ended_seq IS NULL FOR UPDATE;
@@ -511,20 +526,19 @@ END $$;
 CREATE TRIGGER lock_linked_lines BEFORE DELETE ON memory.lines
     FOR EACH ROW EXECUTE FUNCTION memory.lock_linked_lines();
 
--- Take every lock that deleting these lines and pages needs, in this path's order: pages, lines, scopes. A delete
--- alone takes a scope as soon as the first claim loses its evidence, and can then need a page or line that a correction
--- waiting for that scope holds. So a transaction that deletes in several steps calls this once, first. Lines include
--- those on the pages, those that support the pages' milestones, and those that point at a deleted one. A pointer added
--- while this waited is found by the second pass: a locked line takes no new one.
-CREATE FUNCTION memory.lock_deletes(lines bigint[], pages bigint[]) RETURNS void
+-- Take every lock that deleting these lines and pages needs, before the first delete. A delete alone takes a scope as
+-- soon as the first claim loses its evidence, and can then need a page or line that a correction waiting for that scope
+-- holds. So a transaction that deletes in several steps calls this once, first. The order is the one other writers use:
+-- a deleted page before its lines, a line before a page that only changes with it, and scopes last. Lines include
+-- those on the deleted pages, those that support the pages' milestones, and those that point at a deleted one. What was
+-- added while this waited is found by the second pass: a locked page or line takes no new one.
+CREATE FUNCTION memory.lock_deletes(lines bigint[], pages bigint[], rewritten bigint[]) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     gone bigint[];
     s record;
 BEGIN
-    PERFORM 1 FROM memory.pages p WHERE p.page_id = ANY ($2)
-            OR p.slug IN (SELECT l.page_slug FROM memory.lines l WHERE l.line_id = ANY ($1))
-        ORDER BY p.page_id FOR UPDATE;
+    PERFORM 1 FROM memory.pages p WHERE p.page_id = ANY ($2) ORDER BY p.page_id FOR UPDATE;
     FOR pass IN 1..2 LOOP
         gone := ARRAY(SELECT unnest($1)
             UNION SELECT l.line_id FROM memory.lines l JOIN memory.pages p ON p.slug = l.page_slug WHERE p.page_id = ANY ($2));
@@ -535,6 +549,18 @@ BEGIN
                 UNION SELECT e.line_id FROM memory.claim_evidence e JOIN memory.claims c USING (claim_id)
                     JOIN memory.milestones m USING (milestone_id) WHERE m.project_page_id = ANY ($2))
             ORDER BY l.line_id FOR UPDATE;
+    END LOOP;
+    -- A page that only loses its summary stays open to new lines and to corrections of its milestones.
+    FOR s IN
+        SELECT p.page_id, p.page_id = ANY ($3) AS rewritten FROM memory.pages p
+        WHERE p.page_id = ANY ($3) OR p.slug IN (SELECT l.page_slug FROM memory.lines l WHERE l.line_id = ANY (gone))
+        ORDER BY p.page_id
+    LOOP
+        IF s.rewritten THEN
+            PERFORM 1 FROM memory.pages p WHERE p.page_id = s.page_id FOR UPDATE;
+        ELSE
+            PERFORM 1 FROM memory.pages p WHERE p.page_id = s.page_id FOR NO KEY UPDATE;
+        END IF;
     END LOOP;
     FOR s IN
         SELECT u.agent_id, u.holder FROM (
@@ -549,19 +575,28 @@ END $$;
 CREATE FUNCTION memory.lock_page_delete() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
-    PERFORM memory.lock_deletes('{}', ARRAY[OLD.page_id]);
+    PERFORM memory.lock_deletes('{}', ARRAY[OLD.page_id], '{}');
     RETURN OLD;
 END $$;
 CREATE TRIGGER lock_page_delete BEFORE DELETE ON memory.pages
     FOR EACH ROW EXECUTE FUNCTION memory.lock_page_delete();
 
 -- A forget reaches lines through the records they cite, whichever agent wrote them. Only named lines and pages are
--- limited to what the caller can read. The page types' locks come first, in forget_page's own order.
+-- limited to what the caller can read. The page types' locks come first, in forget_page's own order. The cited records
+-- are locked before their lines are listed, so no line can start to cite one afterwards. The caller locks the messages.
 CREATE FUNCTION memory.lock_forget(lines bigint[], messages bigint[], sources bigint[], spans bigint[], pages text[], channel_messages bigint[])
 RETURNS void LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('memory.page_for:' || t.type || ':*', 0))
         FROM (SELECT DISTINCT p.type FROM memory.pages p WHERE p.slug = ANY ($5) AND p.agent_id = '*' ORDER BY p.type) t;
+    PERFORM 1 FROM memory.sources o WHERE o.message_id = ANY ($2) OR o.source_id = ANY ($3)
+            OR o.source_id IN (SELECT t.source_id FROM memory.spans t WHERE t.span_id = ANY ($4))
+        ORDER BY o.source_id FOR UPDATE;
+    PERFORM 1 FROM memory.spans t JOIN memory.sources o USING (source_id)
+        WHERE o.message_id = ANY ($2) OR o.source_id = ANY ($3)
+            OR o.source_id IN (SELECT t.source_id FROM memory.spans t WHERE t.span_id = ANY ($4))
+        ORDER BY t.span_id FOR UPDATE OF t;
+    PERFORM 1 FROM memory.channel_messages m WHERE m.message_id = ANY ($6) ORDER BY m.message_id FOR UPDATE;
     PERFORM memory.lock_deletes(
         ARRAY(SELECT l.line_id FROM memory.lines l
                 WHERE l.line_id = ANY ($1) AND l.agent_id IN ('*', public.lina_current_agent())
@@ -573,27 +608,63 @@ BEGIN
             UNION SELECT s.line_id FROM memory.line_channel_sources s WHERE s.message_id = ANY ($6)
             UNION SELECT p.line_id FROM memory.lines p WHERE p.confirmed_by = ANY ($2) OR p.confirmed_by_channel = ANY ($6)),
         ARRAY(SELECT p.page_id FROM memory.pages p
-            WHERE p.slug = ANY ($5) AND p.agent_id IN ('*', public.lina_current_agent())));
+            WHERE p.slug = ANY ($5) AND p.agent_id IN ('*', public.lina_current_agent())), '{}');
 END $$;
 
--- The brain index deletes pages and file lines in several statements, then updates the refined pages.
-CREATE FUNCTION memory.lock_index(refined bigint[]) RETURNS void
-LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT memory.lock_deletes(
-        ARRAY(SELECT l.line_id FROM memory.lines l WHERE l.in_file AND l.holder = 'owner'),
-        ARRAY(SELECT p.page_id FROM memory.pages p WHERE (p.path IS NOT NULL AND p.holder = 'owner') OR p.page_id = ANY ($1)))
-$$;
+-- What memory.index and the refinements after it will delete or rewrite, given the same pages. An unchanged line or page
+-- stays free. Messages come first, as in a forget: a new citation needs its message after the lines are held.
+CREATE FUNCTION memory.lock_index(pages jsonb, refined bigint[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    slugs text[] := ARRAY(SELECT normalize(f->>'slug', NFC) FROM jsonb_array_elements($1) f);
+    leaving bigint[];
+BEGIN
+    IF public.lina_current_person() IS DISTINCT FROM 'owner' THEN
+        RAISE EXCEPTION 'brain index is owner-only' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    PERFORM 1 FROM talk.messages m WHERE m.holder = 'owner' AND m.uid IN (
+            SELECT substr(l->>'ref', 5) FROM jsonb_array_elements($1) f, jsonb_array_elements(f->'lines') l
+            WHERE l->>'ref' LIKE 'msg:%' AND NOT EXISTS (
+                SELECT FROM memory.lines b JOIN memory.line_sources s USING (line_id) JOIN talk.messages c USING (message_id)
+                WHERE b.page_slug = normalize(f->>'slug', NFC) AND b.in_file AND b.text = l->>'text'
+                    AND c.uid = substr(l->>'ref', 5)))
+        ORDER BY m.message_id FOR KEY SHARE;
+    -- A file can hold a text twice, so a line stays free only when every copy agrees with it.
+    WITH kept AS (
+        SELECT normalize(f->>'slug', NFC) AS slug, l->>'text' AS text, min((l->>'at')::date) AS first, max((l->>'at')::date) AS last,
+            min(l->>'grade') AS low, max(l->>'grade') AS high
+        FROM jsonb_array_elements($1) f, jsonb_array_elements(f->'lines') l
+        WHERE NOT EXISTS (SELECT FROM memory.forgotten g WHERE g.kind = 'msg' AND g.target_key = substr(l->>'ref', 5))
+        GROUP BY 1, 2
+    )
+    SELECT coalesce(array_agg(b.line_id), '{}') INTO leaving
+    FROM memory.lines b LEFT JOIN kept k ON k.slug = b.page_slug AND k.text = b.text
+    WHERE b.in_file AND b.holder = 'owner'
+        AND (k.slug IS NULL OR k.first <> b.at OR k.last <> b.at OR k.low <> b.grade OR k.high <> b.grade
+            OR b.page_slug IN (SELECT g.page_slug FROM memory.forgotten g WHERE g.kind = 'line' AND g.page_slug IS NOT NULL));
+    PERFORM memory.lock_deletes(
+        leaving || ARRAY(SELECT l.line_id FROM memory.lines l JOIN memory.pages p ON p.slug = l.page_slug
+            WHERE p.page_id = ANY ($2) AND p.agent_id = '*'),
+        ARRAY(SELECT p.page_id FROM memory.pages p WHERE p.path IS NOT NULL AND p.holder = 'owner'
+            AND (p.slug <> ALL (slugs) OR EXISTS (SELECT FROM memory.forgotten g
+                WHERE g.kind IN ('page', 'page_history') AND g.target_key IN (p.path, p.slug)))),
+        ARRAY(SELECT p.page_id FROM memory.pages p WHERE p.page_id = ANY ($2) AND p.agent_id = '*'
+            UNION SELECT p.page_id FROM jsonb_array_elements($1) f JOIN memory.pages p ON p.slug = normalize(f->>'slug', NFC)
+            WHERE p.holder = 'owner' AND (p.content_sha256, p.path, p.title, p.marked_person) IS DISTINCT FROM
+                (f->>'sha256', normalize(f->>'path', NFC), normalize(f->>'title', NFC),
+                 nullif(btrim(normalize(f->>'person', NFC)), ''))));
+END $$;
 
 REVOKE ALL ON FUNCTION memory.may_use_scope(text, text), memory.lock_scope(text, text), memory.next_seq(text, text),
     memory.capture(text, text, bigint, text, uuid), memory.end_claim_links(uuid, bigint), memory.lock_milestone_scope(),
-    memory.lock_linked_lines(), memory.lock_page_delete(), memory.lock_deletes(bigint[], bigint[]) FROM PUBLIC, lina_app;
+    memory.lock_linked_lines(), memory.lock_page_delete(), memory.lock_deletes(bigint[], bigint[], bigint[]) FROM PUBLIC, lina_app;
 REVOKE ALL ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
-    memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid),
-    memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.lock_index(bigint[]),
+    memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
+    memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.lock_index(jsonb, bigint[]),
     memory.lock_forget(bigint[], bigint[], bigint[], bigint[], text[], bigint[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
-    memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid),
-    memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.lock_index(bigint[]),
+    memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
+    memory.fenced_consumers(text[], uuid[]), memory.settle_captures(text, uuid), memory.lock_index(jsonb, bigint[]),
     memory.lock_forget(bigint[], bigint[], bigint[], bigint[], text[], bigint[]) TO lina_app;

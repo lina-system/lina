@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::{Kind, TaskId, event, lock};
 use crate::day::parse_zone;
-use crate::memory::impact::{self, Input, Root};
+use crate::memory::impact::{self, Input};
 use crate::memory::milestones::{self, ClaimId, Due as MilestoneDue, MilestoneId};
 use crate::memory::ontology::Consumer;
 use crate::outgoing;
@@ -570,9 +570,9 @@ async fn register_uses(
     let reminder = follow_up.map(|id| Consumer::Reminder(id.as_u128()));
     if let Some(old) = replaced {
         if let Some(reminder) = reminder {
-            impact::undepend(tx, reminder, Root::Task(task.0)).await?;
+            impact::undepend(tx, reminder, &Input::Task(task.0)).await?;
         }
-        impact::undepend(tx, consumer, Root::Milestone(old.0)).await?;
+        impact::undepend(tx, consumer, &Input::Milestone(old)).await?;
     }
     register(tx, task, consumer, Input::Milestone(milestone)).await?;
     if let Some(reminder) = reminder {

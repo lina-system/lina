@@ -125,7 +125,7 @@ const CROSS_LINES: &str = "WITH other AS (
          AND EXISTS (SELECT 1 FROM cited AS c2 JOIN other ON other.account_id = c2.sender
                      WHERE c2.line_id = c1.line_id)";
 /// Dropping a person also clears the link of its pages.
-const LOCK_DELETES: &str = "SELECT memory.lock_deletes($1,
+const LOCK_DELETES: &str = "SELECT memory.lock_deletes($1, '{}',
      ARRAY(SELECT page_id FROM memory.pages WHERE roster_person = $2))";
 /// Stales the compiled truth of any page that held one of the lines.
 const DROP_LINES: &str = "WITH gone AS (

@@ -14,7 +14,7 @@ use lina_core::memory::ontology::{Comparison, Consumer};
 use lina_core::memory::pages;
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
-use tokio_postgres::{Client, error::SqlState};
+use tokio_postgres::{Client, error::SqlState, types::ToSql};
 use uuid::Uuid;
 
 const SHARED: ImpactScope = ImpactScope {
@@ -675,14 +675,254 @@ async fn a_shared_worker_binds_and_settles_private_uses_and_a_rebind_leaves_noth
     // The capture stays in the old milestone's scope when the task moves to one in another scope.
     correct(&c, private, "2026-03-07", evidence, "moved").await;
     let settled = sc!(&s, "a", |tx| {
-        impact::undepend(tx, both[1], Root::Task(work)).await?;
-        impact::undepend(tx, both[0], Root::Milestone(private)).await?;
+        impact::undepend(tx, both[1], &Input::Task(work)).await?;
+        impact::undepend(tx, both[0], &Input::Milestone(MilestoneId(private))).await?;
         impact::depend(tx, both[0], &Input::Milestone(MilestoneId(open))).await?;
         impact::depend(tx, both[1], &Input::Task(work)).await?;
         Ok(impact::settle(tx, both[0]).await? + impact::settle(tx, both[1]).await?)
     });
     assert_eq!(settled, 2);
     assert_eq!(fenced(&s, "a", &both).await, BTreeSet::new());
+}
+
+/// `remember`, replacing a line. It locks the line first and its page last.
+const REPLACE: &str =
+    "SELECT outcome FROM memory.remember_line('notes','2026-02-01','A newer fact',$1,$2,NULL,NULL)";
+
+#[tokio::test]
+async fn locking_before_a_delete_never_deadlocks_with_a_writer_that_replaces_a_line() {
+    let db = db_init("impact_line_writer", &["a"]);
+    let c = owner(&db).await;
+    let (writer, locker) = (owner(&db).await, owner(&db).await);
+    batch!(writer, "SET lina.agent_id='a'");
+    let conv = open_conv(&c, "a", "app").await;
+    let (_, message, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "said",
+        Some("person:owner"),
+        "A newer fact.",
+    )
+    .await;
+    batch!(
+        c,
+        "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth) VALUES ('notes','*','concept','Notes','Old');
+         INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','rin');
+         INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'inbox' FROM memory.channel_accounts"
+    );
+    for (n, lock) in [
+        "SELECT memory.lock_forget(ARRAY(SELECT line_id FROM memory.lines WHERE state='current'),'{}','{}','{}','{}','{}')",
+        "SELECT memory.lock_forget('{}','{}','{}','{}','{}',ARRAY(SELECT message_id FROM memory.channel_messages))",
+        "SELECT memory.lock_index('[]',ARRAY(SELECT page_id FROM memory.pages WHERE slug='notes'))",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let old: i64 = q1!(
+            c,
+            "INSERT INTO memory.lines(agent_id,page_slug,at,grade,text)
+             VALUES ('*','notes','2026-01-01','agent',$1) RETURNING line_id",
+            format!("Old fact {n}")
+        );
+        ex!(
+            c,
+            "WITH m AS (INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+                 SELECT room_id,$2,account_id,now(),'Old',true FROM memory.channel_rooms RETURNING message_id)
+             INSERT INTO memory.line_channel_sources(line_id,message_id) SELECT $1,message_id FROM m",
+            old,
+            n.to_string()
+        );
+        batch!(c, "BEGIN");
+        ex!(c, "SELECT FROM memory.lines WHERE line_id=$1 FOR UPDATE", old);
+        let replace: [&(dyn ToSql + Sync); 2] = [&message, &old];
+        let (replaced, locked, ()) = tokio::join!(
+            writer.query_one(REPLACE, &replace),
+            async {
+                waiting(&c, 1).await;
+                locker.batch_execute(lock).await
+            },
+            async {
+                waiting(&c, 2).await;
+                batch!(c, "COMMIT");
+            }
+        );
+        assert_eq!(replaced.unwrap().get::<_, &str>(0), "added", "{lock}");
+        assert!(locked.is_ok(), "{lock}: {locked:?}");
+        ex!(c, "DELETE FROM memory.lines");
+    }
+}
+
+#[tokio::test]
+async fn indexing_a_new_citation_never_deadlocks_with_a_forget_of_its_message() {
+    let db = db_init("impact_index_message", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let forgetter = store(&db, 1).await;
+    let forge = repository(&tmp_dir("impact-index-message"));
+    let conv = open_conv(&c, "a", "app").await;
+    insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "complete",
+        "said",
+        Some("person:owner"),
+        "Delivery moved.",
+    )
+    .await;
+    let write = async |entries: &str| {
+        let body = format!("Notes.\n---\n## Timeline\n{entries}");
+        let file = [("notes.md".to_owned(), body.into_bytes())];
+        forge
+            .commit(BRAIN, Change::Write(&file), &Author::core(), "Notes")
+            .await
+            .unwrap();
+    };
+    write("- 2026-01-01 | owner | Kept [msg:said]\n").await;
+    pages::sync(&s, &forge).await.unwrap();
+    assert_eq!(cnt!(c, "memory.line_sources"), 1);
+    write("- 2026-01-01 | owner | Kept [msg:said]\n- 2026-01-01 | owner | Added [msg:said]\n")
+        .await;
+
+    let target = TargetRef::Message("said".into());
+    let (turn, _, _) = insert_turn_msg(
+        &c,
+        conv,
+        "a",
+        "running",
+        "order",
+        Some("person:owner"),
+        &format!("Forget {}.", target.display()),
+    )
+    .await;
+    let (agent, targets) = (AgentId::new("a"), [target]);
+    // The forget gets the message first. An index that already holds the kept line then stops it.
+    batch!(
+        c,
+        "BEGIN; SELECT FROM talk.messages WHERE uid='said' FOR UPDATE"
+    );
+    let (forgotten, indexed, ()) = tokio::join!(
+        forget::run(&forgetter, None, &agent, turn, &targets, Scope::Item),
+        async {
+            waiting(&c, 1).await;
+            pages::sync(&s, &forge).await
+        },
+        async {
+            waiting(&c, 2).await;
+            batch!(c, "COMMIT");
+        }
+    );
+    assert_eq!(forgotten.unwrap().forgotten.len(), 1);
+    indexed.unwrap();
+    assert_eq!(cnt!(c, "memory.line_sources"), 0);
+}
+
+#[tokio::test]
+async fn an_index_locks_first_what_it_changes_and_leaves_the_rest_free() {
+    let db = db_init("impact_index_rows", &["a"]);
+    let c = owner(&db).await;
+    let index = owner(&db).await;
+    batch!(
+        c,
+        "INSERT INTO memory.pages(slug,agent_id,type,title,compiled_truth,path,content_sha256)
+             VALUES ('kept','*','concept','kept','','kept.md','1'),('album-notes','*','concept','Album','',NULL,NULL);
+         INSERT INTO memory.lines(agent_id,page_slug,at,grade,text,in_file)
+             VALUES ('*','kept','2026-01-01','owner','Stays',true),('*','kept','2026-01-01','owner','Leaves',true)"
+    );
+    let files = json!([
+        {"slug": "kept", "path": "kept.md", "title": "kept", "sha256": "1",
+         "lines": [{"at": "2026-01-01", "grade": "owner", "text": "Stays"}]},
+        {"slug": "album-notes", "path": "album-notes.md", "title": "Album", "sha256": "2", "lines": []},
+    ]);
+    batch!(index, "BEGIN");
+    ex!(index, "SELECT memory.lock_index($1,'{}')", files);
+    let free: Vec<String> = rows!(c, "SELECT text FROM memory.lines FOR UPDATE SKIP LOCKED");
+    assert_eq!(free, ["Stays"]);
+    // A page that only loses a line still takes new ones. The one a new file takes over does not.
+    let open: Vec<String> = rows!(c, "SELECT slug FROM memory.pages FOR KEY SHARE SKIP LOCKED");
+    assert_eq!(open, ["kept"]);
+}
+
+#[tokio::test]
+async fn a_line_cannot_start_to_cite_a_record_that_a_forget_has_locked() {
+    let db = db_init("impact_late_citation", &["a"]);
+    let c = owner(&db).await;
+    let (forgetter, late) = (owner(&db).await, owner(&db).await);
+    batch!(
+        c,
+        "INSERT INTO memory.channel_accounts(channel,key) VALUES ('mail','rin');
+         INSERT INTO memory.channel_rooms(account_id,key) SELECT account_id,'inbox' FROM memory.channel_accounts;
+         INSERT INTO memory.channel_messages(room_id,key,sender,ts,text,live)
+             SELECT room_id,'1',account_id,now(),'Delivery',true FROM memory.channel_rooms"
+    );
+    let cited = line(&c, "*").await;
+    batch!(forgetter, "BEGIN");
+    ex!(
+        forgetter,
+        "SELECT memory.lock_forget('{}','{}','{}','{}','{}',ARRAY(SELECT message_id FROM memory.channel_messages))"
+    );
+    let citing: [&(dyn ToSql + Sync); 1] = [&cited];
+    let (refused, ()) = tokio::join!(
+        late.execute(
+            "INSERT INTO memory.line_channel_sources(line_id,message_id)
+             SELECT $1,message_id FROM memory.channel_messages",
+            &citing
+        ),
+        async {
+            waiting(&c, 1).await;
+            batch!(forgetter, "DELETE FROM memory.channel_messages; COMMIT");
+        }
+    );
+    assert_eq!(
+        refused.unwrap_err().code(),
+        Some(&SqlState::FOREIGN_KEY_VIOLATION)
+    );
+}
+
+#[tokio::test]
+async fn a_binding_can_be_ended_by_description_and_repeated_after_its_milestone_is_gone() {
+    let db = db_init("impact_binding_ends", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    let page = project(&c, false).await;
+    let evidence = line(&c, "*").await;
+    let id: Uuid = q1!(c, MAKE, page, "Original", "demo");
+    let (described, bound) = (Uuid::new_v4(), Uuid::new_v4());
+    let remix = || Input::Described {
+        page_id: page,
+        deliverable: "Remix".into(),
+        kind: "demo".into(),
+    };
+    depend(&s, task(described), remix()).await;
+    sc!(&s, "a", |tx| impact::undepend(
+        tx,
+        task(described),
+        &remix()
+    )
+    .await);
+    let other: Uuid = q1!(c, MAKE, page, "Remix", "demo");
+    correct(&c, other, "2026-03-06", evidence, "remix").await;
+    assert_eq!(fenced(&s, "a", &[task(described)]).await, BTreeSet::new());
+
+    // A task has one scope, which its reminder follows.
+    let on = || Input::Milestone(MilestoneId(id));
+    let dep = depend(&s, task(bound), on()).await;
+    batch!(c, "SET lina.agent_id='a'");
+    let private: Uuid = q1!(c, MAKE, project(&c, true).await, "Original", "demo");
+    let app = crate::connect_pg(&db.app_dsn()).await;
+    batch!(app, "SET lina.agent_id='a'");
+    let second = app
+        .query_one(
+            "SELECT memory.depend('task',$1,'milestone',$2,NULL)",
+            &[&bound, &private],
+        )
+        .await;
+    assert_eq!(second.unwrap_err().code(), Some(&SqlState::CHECK_VIOLATION));
+
+    ex!(c, "DELETE FROM memory.pages WHERE page_id=$1", page);
+    assert_eq!(depend(&s, task(bound), on()).await, dep);
 }
 
 #[tokio::test]
@@ -700,6 +940,7 @@ async fn a_description_that_could_never_match_is_refused() {
         json!({"page_id": page.to_string(), "deliverable": "Remix", "kind": "demo"}),
         json!({"page_id": page, "deliverable": "Remix", "kind": "demo", "occurrence": 1}),
         json!({"page_id": page, "deliverable": "Remix"}),
+        json!({"page_id": page, "deliverable": "Remix", "kind": "mastering"}),
     ] {
         let refused = app.query_one(bind, &[&bad]).await.unwrap_err();
         assert_eq!(refused.code(), Some(&SqlState::CHECK_VIOLATION), "{bad}");
@@ -743,7 +984,7 @@ async fn a_selector_that_matched_nothing_is_kept_and_captured_as_a_new_match() {
     sc!(&s, "a", |tx| impact::undepend(
         tx,
         task(earlier),
-        Root::Milestone(id)
+        &Input::Milestone(MilestoneId(id))
     )
     .await);
 
@@ -780,7 +1021,7 @@ async fn a_removed_binding_and_its_unsettled_capture_come_back_with_the_current_
     sc!(&s, "a", |tx| impact::undepend(
         tx,
         task(work),
-        Root::Milestone(a)
+        &Input::Milestone(MilestoneId(a))
     )
     .await);
     let (seq, claim) = correct(&c, b, "2026-12-11", evidence, "b again").await;

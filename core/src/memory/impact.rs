@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::json;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -73,6 +73,24 @@ impl Root {
     }
 }
 
+impl Input {
+    fn key(&self) -> (&'static str, Option<Uuid>, Option<Value>) {
+        match self {
+            Input::Milestone(m) => ("milestone", Some(m.0), None),
+            Input::Task(task) => ("task", Some(*task), None),
+            Input::Described {
+                page_id,
+                deliverable,
+                kind,
+            } => (
+                "milestone",
+                None,
+                Some(json!({"page_id": page_id, "deliverable": deliverable, "kind": kind})),
+            ),
+        }
+    }
+}
+
 fn consumer_key(consumer: Consumer) -> (&'static str, Uuid) {
     match consumer {
         Consumer::Task(id) => ("task", Uuid::from_u128(id)),
@@ -110,19 +128,7 @@ pub async fn depend(
     input: &Input,
 ) -> Result<Option<Uuid>, StoreError> {
     let (kind, id) = consumer_key(consumer);
-    let (input_kind, input_id, selector) = match input {
-        Input::Milestone(m) => ("milestone", Some(m.0), None),
-        Input::Task(task) => ("task", Some(*task), None),
-        Input::Described {
-            page_id,
-            deliverable,
-            kind,
-        } => (
-            "milestone",
-            None,
-            Some(json!({"page_id": page_id, "deliverable": deliverable, "kind": kind})),
-        ),
-    };
+    let (input_kind, input_id, selector) = input.key();
     Ok(tx
         .query_one(
             "SELECT memory.depend($1,$2,$3,$4,$5)",
@@ -132,17 +138,17 @@ pub async fn depend(
         .get(0))
 }
 
-/// End every current use this consumer has of `input`. Its unsettled captures stay open.
+/// End this consumer's current use of `input`. Its unsettled captures stay open.
 pub async fn undepend(
     tx: &Transaction<'_>,
     consumer: Consumer,
-    input: Root,
+    input: &Input,
 ) -> Result<(), StoreError> {
     let (kind, id) = consumer_key(consumer);
-    let (input_kind, input_id) = input.key();
+    let (input_kind, input_id, selector) = input.key();
     tx.execute(
-        "SELECT memory.undepend($1,$2,$3,$4)",
-        &[&kind, &id, &input_kind, &input_id],
+        "SELECT memory.undepend($1,$2,$3,$4,$5)",
+        &[&kind, &id, &input_kind, &input_id, &selector],
     )
     .await?;
     Ok(())

@@ -39,10 +39,8 @@ const LEAVE_OUT: &str =
      WHERE own.account_id = r.account_id AND own.channel = $1 AND own.key = $2 AND r.key = $3
      RETURNING r.room_id";
 /// The delete reaches lines message by message, and a claim's evidence takes its scope on the way.
-const LOCK_DELETES: &str = "SELECT memory.lock_deletes(ARRAY(
-     SELECT s.line_id FROM memory.line_channel_sources s JOIN memory.channel_messages m USING (message_id) WHERE m.room_id = $1
-     UNION SELECT l.line_id FROM memory.lines l JOIN memory.channel_messages m ON m.message_id = l.confirmed_by_channel
-     WHERE m.room_id = $1), '{}')";
+const LOCK_FORGET: &str = "SELECT memory.lock_forget('{}','{}','{}','{}','{}',
+     ARRAY(SELECT message_id FROM memory.channel_messages WHERE room_id = $1))";
 const FORGET: &str = "DELETE FROM memory.channel_messages WHERE room_id = $1";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -200,7 +198,7 @@ pub async fn leave_out(
         });
     };
     let room_id: i64 = left.get(0);
-    tx.execute(LOCK_DELETES, &[&room_id]).await?;
+    tx.execute(LOCK_FORGET, &[&room_id]).await?;
     let forgot = tx.execute(FORGET, &[&room_id]).await?;
     tx.commit().await?;
     println!("lina-core: left out room {room}, forgot {forgot} messages");
