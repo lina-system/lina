@@ -1162,7 +1162,10 @@ describe("handshake-era Streamable HTTP failures", () => {
 
 	it.each([
 		["a scope named like a secret", { scope: "token:read" }],
-		["more text than the message shows", { scope: "token:read", detail: "x".repeat(2_000) }],
+		[
+			"more text than the message shows",
+			{ scope: "token:read", detail: Array.from({ length: 150 }, (_, i) => `n${i}`) },
+		],
 	])("signs in with what the server said, not with what is shown: %s", async (_label, extra) => {
 		const body = {
 			...extra,
@@ -1198,6 +1201,23 @@ describe("handshake-era Streamable HTTP failures", () => {
 		[String.raw`{"m":"\"token\":\"s3cret-b","a":1}`, String.raw`{"m":"\"token\":\"[redacted]","a":1}`],
 		[`{'password': 'it''s s3cret-b', 'a': 1}`, `{'password': '[redacted]', 'a': 1}`],
 		[`{"Authorization": Bearer "my s3cret-b", "a": 1}`, `{"Authorization": [redacted] [redacted]", "a": 1}`],
+		[`{"token":{"token":"S1","b":"s3cret-b"},"a":1}`, `{"token":[redacted],"a":1}`],
+		[`{"token":["a]} s3cret-b"],"a":1}`, `{"token":[redacted],"a":1}`],
+		[`{"token":"it's s3cret-b","a":1}`, `{"token":"[redacted]","a":1}`],
+		[
+			String.raw`{"x":"{\"token\":\"q\\\"s3cret-b\",\"a\":1}"}`,
+			String.raw`{"x":"{\"token\":\"[redacted]\",\"a\":1}"}`,
+		],
+		[String.raw`{"x":"\"token\":\"s3cret-b\"","a":1}`, String.raw`{"x":"\"token\":\"[redacted]\"","a":1}`],
+		[`{"token" => "s3cret-b", "a" => 1}`, `{"token" => "[redacted]", "a" => 1}`],
+		[String.raw`{"auth\/token":"s3cret-b","a":1}`, String.raw`{"auth\/token":"[redacted]","a":1}`],
+		[
+			String.raw`{"{\u0022token\u0022:\u0022s3cret-b\u0022}":1}`,
+			String.raw`{"{\u0022token\u0022:\u0022[redacted]\u0022}":1}`,
+		],
+		[`token=${"x".repeat(2_000)}, retry later`, "token=[redacted], retry later"],
+		[`"token": null-s3cret-b, retry`, `"token": [redacted], retry`],
+		[`Bearer realm="r", token=`, `Bearer realm="r", token=`],
 	])("masks exactly the secret of %s", (said, shown) => {
 		expect(createMCPJsonRpcError("http", { code: -32_000, message: said }).message).toBe(
 			`MCP error -32000: ${shown}`,
@@ -1211,6 +1231,28 @@ describe("handshake-era Streamable HTTP failures", () => {
 		for (const kept of [error, nonRetryableMCPTransportError(error)]) {
 			expect(extractOAuthChallengeScopes(kept)).toBe("token:write");
 			expect(kept.message).not.toContain("WWW-Authenticate");
+			expect(kept.answer.length).toBeLessThanOrEqual(4_000);
+		}
+	});
+
+	it("keeps what the server said in a JSON-RPC error with an HTTP status, and sends it over the link only when masked", async () => {
+		const answers = [`Invalid "token": session expired`, "Session expired"];
+		for (const message of answers) {
+			const { url } = serve(({ body }) =>
+				Response.json({ jsonrpc: "2.0", id: body.id, error: { code: -32_000, message } }, { status: 400 }),
+			);
+			const upstream = new HttpUpstream(httpSpec(url), "modern");
+			upstreams.push(upstream);
+			await upstream.connect();
+			const error = (await rejectionOf(
+				upstream.request("tools/list", { _meta: requestMeta() }),
+			)) as MCPTransportError;
+			expect(reportsLostSession(error)).toBe(true);
+			const { rpc: _, ...bare } = error;
+			const line = JSON.stringify(
+				encodeHostError(new MCPTransportError({ ...bare, message: error.message, answer: error.answer })),
+			);
+			expect(line.includes("answer")).toBe(message === answers[0]);
 		}
 	});
 

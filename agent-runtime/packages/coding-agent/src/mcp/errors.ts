@@ -36,7 +36,7 @@ interface MCPTransportErrorOptions {
 }
 
 const MAX_MESSAGE_CHARS = 1_000;
-const MAX_ANSWER_CHARS = 8_000;
+const MAX_ANSWER_CHARS = 4_000;
 const MAX_DATA_CHARS = 2_000;
 const MAX_TRACE_ID_CHARS = 128;
 const MAX_DATA_STRING_CHARS = 256;
@@ -176,7 +176,10 @@ const WORD_AFTER = [
 ] as const;
 // A quote inside quoted JSON has backslashes before it, or is written `\u0022`.
 const QUOTE = String.raw`\\*["']|\\+u002[27]`;
-const QUOTED_NAME = new RegExp(String.raw`(${QUOTE})((?:[^"'\\]|\\+u(?!002[27])[0-9a-f]{4})+?)\1\s*(?::|=>?)\s*`, "gi");
+const QUOTED_NAME = new RegExp(
+	String.raw`(${QUOTE})((?:[^"'\\]|\\+(?:/|u(?!002[27])[0-9a-f]{4}))+?)\1\s*(?::|=>?)\s*`,
+	"gi",
+);
 /** Names an address, not a secret: `token_url`, `authorization_endpoint`. */
 const ADDRESS_KEY = /(?:url|uri|endpoint)$/i;
 
@@ -245,7 +248,8 @@ function secretRanges(text: string): Range[] {
 		const name = found[2].replace(/\\+u([0-9a-f]{4})/gi, (_, code) => String.fromCharCode(Number.parseInt(code, 16)));
 		const at = found.index + found[0].length;
 		if (!SECRET_KEY.test(name) || ADDRESS_KEY.test(name)) continue;
-		if (matchAt(String.raw`(?:null|true|false)\b`, text, at) === undefined) ranges.push(valueAt(text, at));
+		if (matchAt(String.raw`(?:null|true|false)(?![^\s,;}\]"'])`, text, at) === undefined)
+			ranges.push(valueAt(text, at));
 	}
 	return ranges.filter(([start, end]) => end > start).sort((a, b) => a[0] - b[0]);
 }
@@ -260,7 +264,8 @@ function maskSecrets(text: string): string {
 	return masked + text.slice(Math.max(shown, 0));
 }
 
-function sanitizeDiagnosticText(value: string, maxChars: number): string {
+/** `value` as a person or an agent may read it: its secrets masked, and at most `maxChars` long. */
+export function sanitizeDiagnosticText(value: string, maxChars = MAX_MESSAGE_CHARS): string {
 	// A server chooses the length. A secret follows its name, so one that this cuts is still masked.
 	return maskSecrets(value.slice(0, maxChars * 4).replace(FETCH_VERBOSE_ADVICE, ""))
 		.slice(0, maxChars)

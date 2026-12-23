@@ -7,8 +7,14 @@ import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
 import * as oauthDiscovery from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import { type MCPStoredOAuthCredential, mcpOAuthCredentialId } from "@lina-agent-runtime/coding-agent/mcp/oauth-flow";
-import { MCPOAuthCancelledError, reauthorizeMcpServer } from "@lina-agent-runtime/coding-agent/mcp/oauth-reauth";
-import type { MCPTool } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
+import {
+	MCPOAuthCancelledError,
+	type McpOAuthFlowRunOptions,
+	reauthorizeMcpServer,
+	resolveMcpOAuthEndpointsFromServer,
+	runMcpOAuthFlow,
+} from "@lina-agent-runtime/coding-agent/mcp/oauth-reauth";
+import { isRetriableConnectionError, type MCPTool } from "@lina-agent-runtime/coding-agent/mcp/tool-bridge";
 import type { MCPAuthChallenge, MCPServerConfig } from "@lina-agent-runtime/coding-agent/mcp/types";
 import { TempDir } from "@lina-agent-runtime/utils";
 
@@ -134,6 +140,99 @@ describe("MCP tool call refused with 403 insufficient_scope", () => {
 		},
 		20_000,
 	);
+});
+
+describe("sign-in after a refused connection", () => {
+	const authorization_url = "https://auth.example.com/authorize";
+	const token_url = "https://auth.example.com/token";
+	const metadata = "https://jug.example/.well-known/oauth-protected-resource";
+	const HINTS = {
+		"WWW-Authenticate": `Bearer scope="mcp:write", resource_metadata="${metadata}"`,
+		"Mcp-Auth-Server": "https://auth.example.com/",
+	};
+	let stop: (() => Promise<void>) | undefined;
+
+	afterEach(async () => {
+		await stop?.();
+		stop = undefined;
+		await disposeLocalMcpHost();
+	});
+
+	/** A server that refuses every POST and publishes no metadata. */
+	function refusing(body: string, status = 401, headers: Record<string, string> = {}): MCPServerConfig {
+		const server = Bun.serve({
+			port: 0,
+			hostname: "127.0.0.1",
+			fetch: request =>
+				request.method === "POST" ? new Response(body, { status, headers }) : new Response(null, { status: 404 }),
+		});
+		stop = () => server.stop(true);
+		return { type: "http", url: `http://127.0.0.1:${server.port}/mcp`, timeout: 5_000 };
+	}
+
+	async function refusal(config: MCPServerConfig): Promise<Error> {
+		return mcpClient.connectToServer("jug", config).then(
+			() => {
+				throw new Error("connected");
+			},
+			(error: Error) => error,
+		);
+	}
+
+	it.each([
+		[
+			"addresses under authorization",
+			JSON.stringify({ authorization: { authorization_url, token_url, scope: "mcp:read" } }),
+			"mcp:read",
+		],
+		[
+			"addresses after a quoted name",
+			`Missing "token": ${JSON.stringify({ authorization_url, token_url })}`,
+			undefined,
+		],
+		[
+			"a scope named like a secret",
+			JSON.stringify({ authorization_url, token_url, scope: "token:read" }),
+			"token:read",
+		],
+	])("finds %s", async (_label, body, scopes) => {
+		const authStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
+		try {
+			const found = await resolveMcpOAuthEndpointsFromServer(refusing(body), { authStorage });
+			expect(found).toMatchObject({ authorizationUrl: authorization_url, tokenUrl: token_url });
+			expect(found.scopes).toBe(scopes);
+		} finally {
+			authStorage.close();
+		}
+	});
+
+	it("reads every hint of the challenge behind a masked answer", async () => {
+		const config = refusing("Missing 'Authorization':", 401, HINTS);
+		expect(oauthDiscovery.analyzeAuthError(await refusal(config))).toMatchObject({
+			requiresAuth: true,
+			authType: "apikey",
+			scopes: "mcp:write",
+			resourceMetadataUrl: metadata,
+			authServerUrl: "https://auth.example.com/",
+		});
+	});
+
+	it("knows an expired session and an auth failure that only the server's own words name", async () => {
+		expect(isRetriableConnectionError(await refusal(refusing(`Invalid "token": session expired`)))).toBe(true);
+		await stop?.();
+		const rpc = { jsonrpc: "2.0", id: 1, error: { code: -32_000, message: `Invalid "token": unauthorized` } };
+		const refused = await refusal(refusing(JSON.stringify(rpc), 400));
+		expect(refused.message).not.toContain("unauthorized");
+		expect(oauthDiscovery.analyzeAuthError(refused).requiresAuth).toBe(true);
+	});
+
+	it("masks a secret in an address that it refuses to open", async () => {
+		const flow = runMcpOAuthFlow({
+			authUrl: "/authorize?token=s3cret-b",
+			tokenUrl: token_url,
+		} as McpOAuthFlowRunOptions);
+		await expect(flow).rejects.toThrow("/authorize?token=[redacted]");
+	});
 });
 
 describe("step-up reauthorization scopes", () => {

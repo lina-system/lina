@@ -19,7 +19,7 @@ import type { OAuthController } from "@lina-agent-runtime/ai/oauth/types";
 import { expandEnvVarsDeep } from "../discovery/helpers";
 import { connectToServer, disconnectServer } from "./client";
 import { readMCPConfigFile, updateMCPServer } from "./config-writer";
-import { serverAnswer } from "./errors";
+import { sanitizeDiagnosticText, serverAnswer } from "./errors";
 import { MCPManager } from "./manager";
 import {
 	analyzeAuthError,
@@ -533,7 +533,9 @@ export async function runMcpOAuthFlow(opts: McpOAuthFlowRunOptions): Promise<OAu
 		new URL(opts.tokenUrl);
 	} catch {
 		throw new Error(
-			`Invalid OAuth URLs. Please check:\n  Authorization URL: ${opts.authUrl}\n  Token URL: ${opts.tokenUrl}`,
+			sanitizeDiagnosticText(
+				`Invalid OAuth URLs. Please check:\n  Authorization URL: ${opts.authUrl}\n  Token URL: ${opts.tokenUrl}`,
+			),
 		);
 	}
 

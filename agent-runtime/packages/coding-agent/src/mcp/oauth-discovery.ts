@@ -257,7 +257,11 @@ export function extractOAuthEndpoints(error: Error): OAuthEndpoints | null {
  */
 export function analyzeAuthError(error: Error, serverUrl?: string): AuthDetectionResult {
 	// No auth required unless the error carries an HTTP auth status / auth-failure phrasing.
-	if (!AIError.is(AIError.classify(error), AIError.Flag.AuthFailed)) {
+	// The error carries the status, and the server's own words may be masked in it.
+	const refused = [error, serverAnswer(error)].some(said =>
+		AIError.is(AIError.classify(said), AIError.Flag.AuthFailed),
+	);
+	if (!refused) {
 		return { requiresAuth: false };
 	}
 
