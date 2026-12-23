@@ -1,7 +1,7 @@
 /* Settings: a menu column beside the one page that changes, each with its own header. A phone shows one level at a time. */
 .split[data-layout]:has(> .settings-side) { grid-template-columns: var(--rail, var(--sidebar-width)) 280px minmax(0, 1fr); }
 .split[data-layout]:has(> .settings-side) > .content { position: relative; border-top-left-radius: 0; border-bottom-left-radius: 0; }
-.settings-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-radius: var(--r-frame) 0 0 var(--r-frame); background: var(--bg); }
+.settings-side { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-right: var(--line) solid var(--pane-divider); border-top-left-radius: var(--r-frame); border-bottom-left-radius: var(--r-frame); background: var(--bg); }
 .settings-side > .goals-head { justify-content: space-between; padding-left: 20px; }
 .settings-side .icon { max-width: 18px; max-height: 18px; }
 .settings-side > .goals-head .tool { width: var(--touch-min); height: var(--touch-min); margin-right: -12px; color: var(--label); }
@@ -264,7 +264,7 @@ body:has(.settings-side) > .settings-sheet.settings-ask { width: 540px; max-widt
 .settings-body .nodes .rows { grid-auto-rows: auto; margin-top: 0; }
 .settings-body .nodes .settings-head { padding-inline: var(--group-inset); }
 .settings-body .nodes .rows:has(> .node-head) { padding: 8px; }
-.settings-body .node-head { min-height: 40px; margin: 0; padding: 0 12px; border-radius: var(--r-ctl) var(--r-ctl) 0 0; background: var(--bg-2); font-size: var(--t-meta); }
+.settings-body .node-head { min-height: 40px; margin: 0; padding: 0 12px; border-top-left-radius: var(--r-ctl); border-top-right-radius: var(--r-ctl); background: var(--bg-2); font-size: var(--t-meta); }
 .settings-body .nodes .rows .row > a.node-cells { align-items: center; min-height: 48px; padding: 10px 12px; }
 .settings-body .node-cells:not(.node-head) > .title { color: var(--label-2); }
 .settings-body .node-cells > .sub, .settings-body .node-cells > .sub.is-red { color: var(--label); font-size: inherit; }
