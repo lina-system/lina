@@ -281,19 +281,26 @@ test("a scroll just before a new version is drawn keeps the place it reached", a
 });
 
 for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
-  for (const [change, scroll] of [["an image", -40], ["an image and a notice", -40], ["a new width", 6]] as const) test(`${width}: ${change} drawn between a scroll and its event in ${place} keeps the place the scroll reached`, async ({ page }) => {
+  for (const [change, scroll] of [["an image", -40], ["an image and a notice", -40], ["a new width", 6], ["an image before the scroll", -40]] as const) test(`${width}: ${change} drawn between a scroll and its event in ${place} keeps the place the scroll reached`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await openCore(page, `#/${place}/${REPORT_IDS.long}`);
     await expect(byId(page, "report-lead")).toBeVisible();
     await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
     await readHeading(page);
-    await heading(page).evaluate((el, [change, scroll]) => {
+    await heading(page).evaluate(async (el, [change, scroll]) => {
       let scroller = el.parentElement!;
       while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
-      const report = el.closest<HTMLElement>(".report")!, above = report.querySelector<HTMLElement>(".report-figure")!;
+      const report = el.closest<HTMLElement>(".report")!, image = document.createElement("div");
+      image.style.height = "220px";
+      if (change === "an image before the scroll") {
+        report.querySelector(".report-body")!.prepend(image);
+        await Promise.resolve();
+        scroller.scrollTop += el.getBoundingClientRect().top - report.querySelector(".report-tools")!.getBoundingClientRect().bottom - (8 - scroll);
+        return;
+      }
       scroller.scrollTop += scroll;
       if (change === "a new width") report.style.width = `${Math.round(report.offsetWidth * 0.8)}px`;
-      else above.style.minHeight = `${above.offsetHeight + 220}px`;
+      else report.querySelector(".report-body")!.prepend(image);
       // A notice above the panes moves the whole scroller down.
       if (change === "an image and a notice") { scroller.style.position = "relative"; scroller.style.top = "60px"; }
     }, [change, scroll] as const);

@@ -75,7 +75,7 @@ function sameBlock(blocks: readonly Element[], { text, at, fromEnd }: Place): nu
 let left: { readonly key: string; readonly place: Place | null } | null = null;
 
 function useReadingPlace(report: { current: HTMLElement | null }, key: string, drawn: boolean, revision: string): void {
-  const place = useRef<Place | null>(null), put = useRef(-1), size = useRef(""), shown = useRef(revision);
+  const place = useRef<Place | null>(null), put = useRef(-1), seen = useRef(-1), size = useRef(""), shown = useRef(revision);
   const laid = useRef<readonly { readonly block: Element; readonly top: number; readonly height: number }[]>([]);
   const sizeNow = () => `${report.current!.offsetWidth}x${report.current!.offsetHeight}`;
   const read = () => {
@@ -93,8 +93,9 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
   const note = () => {
     const { scroller, blocks, edge, top: from } = read(), own = scroller.scrollTop === put.current;
     put.current = -1;
+    seen.current = scroller.scrollTop;
     if (own) return;
-    // An image can be drawn or the width can change between a scroll and its event. The person scrolled in the layout before it, so the place is read there, and `hold` then finds it in the new one.
+    // The width can change, or an image can be drawn, between a scroll and its event. The person scrolled in the layout before it, so the place is read there, and `hold` then finds it in the new one.
     if (!size.current || sizeNow() === size.current) measure(blocks);
     const line = edge - from, at = laid.current.findIndex(({ top, height }) => top + height > line + 1), found = laid.current[at];
     place.current = found ? { text: found.block.textContent, at, fromEnd: laid.current.length - at, gap: found.top - line, height: found.height } : null;
@@ -105,7 +106,7 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     const { scroller, blocks, edge } = read(), { gap, height } = place.current, box = blocks[sameBlock(blocks, place.current)]?.getBoundingClientRect();
     if (!box) return renew();
     scroller.scrollTop += box.top - edge - (gap < 0 ? (gap * box.height) / height : gap);
-    put.current = scroller.scrollTop;
+    put.current = seen.current = scroller.scrollTop;
     measure(blocks);
   };
   // Read while the last version is still drawn: a scroll whose event comes after the new one would be placed in the wrong text.
@@ -120,15 +121,23 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     size.current = "";
     // The shell puts back its own scroll after this effect, so the place is taken again once it has.
     if (place.current) queueMicrotask(() => { if (report.current) hold(); });
-    const scrolled = (event: Event) => {
-      if (!(event.target as Node).contains(report.current)) return;
+    const moved = () => {
       const { scroller } = read();
       // A report that got shorter pulls the page up to its new end, which `hold` is about to correct. Any other scroll is the person's.
       if (sizeNow() !== size.current && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1) return;
       note();
     };
+    const scrolled = (event: Event) => { if ((event.target as Node).contains(report.current)) moved(); };
+    // What is drawn late is settled at once: a scroll before it was made in the layout before it, and one after it in the new one.
+    const drew = new MutationObserver(() => {
+      if (!report.current || sizeNow() === size.current) return;
+      if (read().scroller.scrollTop !== seen.current) moved();
+      hold();
+    });
+    drew.observe(report.current!, { childList: true, subtree: true });
     document.addEventListener("scroll", scrolled, true);
     return () => {
+      drew.disconnect();
       document.removeEventListener("scroll", scrolled, true);
       left = { key, place: place.current };
       queueMicrotask(() => { left = null; });
