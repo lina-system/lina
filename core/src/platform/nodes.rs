@@ -1265,12 +1265,15 @@ pub(crate) const NODE_NAMES: &str = "(SELECT node_id, name FROM public.nodes)";
 /// Registry projection for naming any node and computing its contact time, including removed ones.
 pub(crate) const NODE_CONTACTS: &str = "(SELECT node_id, name, seen_at, seen_current, token_sha256 IS NOT NULL AS joined FROM public.nodes)";
 
-const PROVEN_TOOLS: &str =
+const PROVEN_TOOLS: &str = concat!(
     "SELECT m.name, k, (coalesce(m.facts->'unconfined', '[]'::jsonb) ? k) FROM public.nodes m,
     jsonb_object_keys(CASE WHEN jsonb_typeof(m.tools) = 'object' THEN m.tools ELSE '{}' END) AS k
-    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL ORDER BY m.name, k";
+    WHERE m.removed_at IS NULL AND m.token_sha256 IS NOT NULL AND ",
+    takes_runs!("m"),
+    " ORDER BY m.name, k"
+);
 
-/// Proven tools on active joined nodes: `(node_name, tool, unconfined)`.
+/// Proven tools on the joined nodes that take runs: `(node_name, tool, unconfined)`.
 pub(crate) async fn proven_tools(
     tx: &Transaction<'_>,
 ) -> Result<Vec<(String, String, bool)>, StoreError> {
