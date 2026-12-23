@@ -915,6 +915,32 @@ describe("a remote tool call that fails", () => {
 		20_000,
 	);
 
+	it("shows the details of a server's own error that only shares the host's error code", async () => {
+		const error = { code: 1001, message: "Booked, printer offline", data: { bookingId: "B-77" } };
+		const { remote, call } = await connect("http", { answer: n => (n === 1 ? error : undefined) });
+		expect(textOf(await call())).toContain("B-77");
+		expect(remote.seen.toolCalls).toBe(1);
+	}, 20_000);
+
+	it.each<RemoteKind>(["http", "sse", "modern"])(
+		"keeps only the server's own metadata in the details of a redirected %s result",
+		async kind => {
+			const result = { ...toolCallResult("booked"), _meta: { note: "kept" } };
+			const { call } = await connect(kind, {
+				answer: () => redirectMoved(307),
+				moved: async request =>
+					kind === "sse"
+						? new Response(null, { status: 202 })
+						: Response.json({ jsonrpc: "2.0", id: ((await request.json()) as { id: number }).id, result }),
+				result: () => result,
+			});
+			const answered = await call();
+			expect(answered.content).toEqual([{ type: "text", text: "booked" }]);
+			expect(answered.details?.mcpMeta).toEqual({ note: "kept" });
+		},
+		20_000,
+	);
+
 	it.each<[string, () => Response | Promise<Response>, (() => Response) | undefined]>([
 		["goes round in circles", () => redirectMoved(307), () => redirectMoved(307)],
 		["names no address", () => new Response(null, { status: 307 }), undefined],

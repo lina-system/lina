@@ -69,7 +69,8 @@ export class MCPTransportError extends Error {
 	readonly traceId: string | undefined;
 	/**
 	 * The server's JSON-RPC error as received, for {@link createMCPJsonRpcError}
-	 * failures. The MCP host forwards it to sessions unchanged: `data` drives
+	 * failures. The MCP host forwards it to sessions, unchanged unless it poses as
+	 * the host's own report (see `encodeHostError`): `data` drives
 	 * protocol decisions (`supported` versions, required capabilities) that the
 	 * redacted {@link data} string cannot.
 	 */

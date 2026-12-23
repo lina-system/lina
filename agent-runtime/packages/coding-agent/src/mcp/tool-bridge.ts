@@ -500,12 +500,14 @@ async function buildResult(
 	providerName?: string,
 ): Promise<CustomToolResult<MCPToolDetails>> {
 	const { content, rawContent } = await formatMCPContent(result.content, sessionManager);
+	// The mark is between the host and this file; the details are saved with the session.
+	const { [OmpMeta.redirected]: _redirected, ...meta } = result._meta ?? {};
 	const details: MCPToolDetails = {
 		serverName,
 		mcpToolName,
 		isError: result.isError,
 		rawContent,
-		mcpMeta: result._meta,
+		mcpMeta: Object.keys(meta).length > 0 ? meta : undefined,
 		provider,
 		providerName,
 	};

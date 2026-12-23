@@ -315,8 +315,9 @@ export const MCP_STDERR_TAIL_BYTES = 4_096;
  * JSON-RPC error code of failures the host reports about the upstream itself
  * (spawn failure, exit, HTTP status, timeout). Outside the range JSON-RPC and
  * MCP reserve. A server's own error passes through with its code, message and
- * data untouched, except that one with this code loses its data: only the host
- * may say whether a request was sent.
+ * data untouched, except that one with this code and the shape of
+ * {@link McpHostErrorData} loses its data: only the host may say whether a
+ * request was sent.
  */
 export const MCP_HOST_ERROR_CODE = 1001;
 
@@ -342,7 +343,7 @@ export type McpHostErrorData = typeof HostErrorData.infer;
 export function encodeHostError(error: MCPTransportError, exit?: McpUpstreamExit): JsonRpcError {
 	if (error.rpc) {
 		const { code, message } = error.rpc;
-		return code === MCP_HOST_ERROR_CODE ? { code, message } : error.rpc;
+		return decodeHostError(error.rpc) ? { code, message } : error.rpc;
 	}
 	const data: McpHostErrorData = {
 		transport: error.transport,
