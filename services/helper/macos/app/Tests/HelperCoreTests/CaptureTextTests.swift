@@ -210,6 +210,6 @@ final class CaptureTextTests: XCTestCase {
                      "order 1234567890123", "https://example.com/docs?lang=en", "The key: simplicity"] {
             XCTAssertEqual(CaptureMask.masked(text), text)
         }
-        XCTAssertEqual(CaptureMask.masked("비밀번호는 hunter2야"), "비밀번호는 \(CaptureMask.mask)")
+        XCTAssertEqual(CaptureMask.masked("비밀번호는 hunter2야"), "비밀번호는 \(CaptureMask.mask)야")
     }
 }

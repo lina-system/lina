@@ -37,7 +37,7 @@ public enum SystemActions {
         let started = ProcessInfo.processInfo.systemUptime
         let alert = ScreenAlertState(path: home + "/screen-recording-first-grant.json")
         let outbox = outbox ?? Outbox(home: home)
-        let actions = [
+        let actions: [String: Action] = [
             "cua.status": Action { context in
                 guard context.args.isEmpty else { throw HelperError(.badRequest, "cua.status takes no arguments") }
                 guard let cua else { throw HelperError(.internalError, "cua supervisor unavailable") }

@@ -38,10 +38,12 @@ final class InputTap: Sendable {
     private let state = Locked(State())
     private let port: any InputTapPort
     private let queue: DispatchQueue
+    private let now: @Sendable () -> Date
     private let receive: @Sendable (InputSignal, Date) -> Void
 
-    init(port: any InputTapPort, queue: DispatchQueue, receive: @escaping @Sendable (InputSignal, Date) -> Void) {
-        self.port = port; self.queue = queue; self.receive = receive
+    init(port: any InputTapPort, queue: DispatchQueue, now: @escaping @Sendable () -> Date = { Date() },
+         receive: @escaping @Sendable (InputSignal, Date) -> Void) {
+        self.port = port; self.queue = queue; self.now = now; self.receive = receive
     }
 
     var reenabled: Int { state.withLock { $0.reenabled } }
@@ -88,7 +90,7 @@ final class InputTap: Sendable {
             return true
         }
         guard admitted else { return }
-        let at = Date()
+        let at = now()
         queue.async { [self] in
             state.withLock { $0.pending -= 1 }
             receive(signal, at)

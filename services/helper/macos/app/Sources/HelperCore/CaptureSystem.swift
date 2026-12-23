@@ -79,7 +79,7 @@ final class SystemCaptureField: CaptureFieldSource, @unchecked Sendable {
     let element: AXUIElement
     private let usesInputMethod: @Sendable () -> Bool
     // An element does not move between documents, so its site is read once.
-    private lazy var site = Self.site(of: element)
+    private lazy var site: CaptureSite = Self.site(of: element)
 
     init(id: Int, element: AXUIElement, usesInputMethod: @escaping @Sendable () -> Bool) {
         self.id = id; self.element = element; self.usesInputMethod = usesInputMethod

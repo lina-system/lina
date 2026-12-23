@@ -103,7 +103,7 @@ public final class CaptureService: @unchecked Sendable {
          screen: (any CaptureScreenSession)? = nil) {
         self.environment = environment; self.control = control; self.desk = desk; self.clipboard = clipboard
         self.decisions = decisions; self.sink = sink; self.screen = screen
-        tap = InputTap(port: tapPort, queue: queue) { [weak self] in self?.receive($0, at: $1) }
+        tap = InputTap(port: tapPort, queue: queue, now: environment.now) { [weak self] in self?.receive($0, at: $1) }
     }
 
     // MARK: Control and state
