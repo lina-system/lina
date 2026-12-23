@@ -288,7 +288,7 @@ describe("item and goal details, runs, purpose and rename", () => {
     await waitFor(() => expect(within(e2.scr).getByRole("heading", { level: 1 }).textContent).toBe(e2.old));
     e2.view.unmount();
 
-    for (const [status, code, line] of [[400, "empty_title", W.renameRefused.empty_title], [400, "unknown_item", W.renameRefused.unknown_item], [400, "title_locked", W.renameFailed], [403, "not_owner_device", "이 기기에서는 바꿀 수 없음"]] as const) {
+    for (const [status, code, line] of [[400, "empty_title", W.renameRefused.empty_title], [400, "unknown_item", "찾을 수 없는 목표"], [400, "title_locked", W.renameFailed], [403, "not_owner_device", "이 기기에서는 바꿀 수 없음"]] as const) {
       const e = await startEdit();
       e.source.rename = async () => ({ ok: false, status, detail: "core message text", code });
       e.enter("배포 안내문 정리");

@@ -37,6 +37,7 @@ export function chooseSource(location: Pick<Location, "search"> = window.locatio
       cited: cited && CITED_SCRIPTS.includes(cited) ? (cited as CitedScript) : null,
       layout: params.get("chat") === "layout" || params.get("chat") === "long",
       long: params.get("chat") === "long",
+      core: params.get("core") ?? undefined,
     });
 
     if (typeof window !== "undefined") {
