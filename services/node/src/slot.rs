@@ -2750,8 +2750,7 @@ esac
         crate::owner::tests::sweep_a_folder_a_process_locks(temp.path(), |node| {
             sweep_once_with_assignments(
                 node,
-                None,
-                false,
+                &OciRuntimes::default(),
                 &|_, _| false,
                 &OsProcessTable,
                 unix_now(),
