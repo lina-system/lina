@@ -47,7 +47,7 @@
 [data-layout="wide"] [data-room~="gutter"] .is-agent > .talk-lines > :not(.talk-by) { grid-column: 2; }
 /* The name row grows to fit the phone reply target. */
 .talk-by { grid-row: 1; display: flex; align-items: center; gap: 8px; min-height: 28px; }
-.talk-name { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
+.talk-name { min-width: 0; overflow-wrap: anywhere; color: var(--label); font-size: var(--t-sub); line-height: var(--lh-sub); letter-spacing: var(--ls-small); font-weight: var(--w-strong); }
 /* A continuation after a card can omit the byline only when it carries no reply action. */
 .talk > .talk-card + .talk-group.is-agent:not(:has(.talk-by .talk-reply-button)) > .mark,
 .talk > .talk-card + .talk-group.is-agent .talk-by:not(:has(.talk-reply-button)) { display: none; }

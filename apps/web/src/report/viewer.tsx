@@ -82,20 +82,21 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     const el = report.current!;
     let scroller = el.parentElement!;
     while (scroller.parentElement && !/auto|scroll/.test(getComputedStyle(scroller).overflowY)) scroller = scroller.parentElement;
-    return { scroller, blocks: [...el.querySelectorAll(BLOCKS)], edge: el.querySelector(".report-tools")!.getBoundingClientRect().bottom };
+    return { scroller, blocks: [...el.querySelectorAll(BLOCKS)], edge: el.querySelector(".report-tools")!.getBoundingClientRect().bottom, top: el.getBoundingClientRect().top };
   };
-  const measure = () => {
-    const { scroller, blocks } = read();
+  // Kept from the report's own top, so neither a scroll nor a notice that moves the whole pane changes them.
+  const measure = (blocks: readonly Element[]) => {
+    const from = report.current!.getBoundingClientRect().top;
     size.current = sizeNow();
-    laid.current = blocks.map((block) => { const box = block.getBoundingClientRect(); return { block, top: box.top + scroller.scrollTop, height: box.height }; });
+    laid.current = blocks.map((block) => { const box = block.getBoundingClientRect(); return { block, top: box.top - from, height: box.height }; });
   };
   const note = () => {
-    const { scroller, edge } = read(), own = scroller.scrollTop === put.current;
+    const { scroller, blocks, edge, top: from } = read(), own = scroller.scrollTop === put.current;
     put.current = -1;
     if (own) return;
-    // An image or a chart can be drawn between a scroll and its event. The person scrolled in the layout before it, so the place is read there, and `hold` then finds it in the new one.
-    if (!size.current || sizeNow() === size.current) measure();
-    const line = edge + scroller.scrollTop, at = laid.current.findIndex(({ top, height }) => top + height > line + 1), found = laid.current[at];
+    // An image can be drawn or the width can change between a scroll and its event. The person scrolled in the layout before it, so the place is read there, and `hold` then finds it in the new one.
+    if (!size.current || sizeNow() === size.current) measure(blocks);
+    const line = edge - from, at = laid.current.findIndex(({ top, height }) => top + height > line + 1), found = laid.current[at];
     place.current = found ? { text: found.block.textContent, at, fromEnd: laid.current.length - at, gap: found.top - line, height: found.height } : null;
   };
   const renew = () => { size.current = ""; note(); };
@@ -105,7 +106,7 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     if (!box) return renew();
     scroller.scrollTop += box.top - edge - (gap < 0 ? (gap * box.height) / height : gap);
     put.current = scroller.scrollTop;
-    measure();
+    measure(blocks);
   };
   // Read while the last version is still drawn: a scroll whose event comes after the new one would be placed in the wrong text.
   if (shown.current !== revision) {

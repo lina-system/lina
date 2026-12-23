@@ -281,21 +281,24 @@ test("a scroll just before a new version is drawn keeps the place it reached", a
 });
 
 for (const [width, place] of [[1280, "talk/ag-1/reports"], [1280, "reports"], [390, "talk/ag-1/reports"]] as const) {
-  test(`${width}: an image drawn between a scroll and its event in ${place} keeps the place the scroll reached`, async ({ page }) => {
+  for (const [change, scroll] of [["an image", -40], ["an image and a notice", -40], ["a new width", 6]] as const) test(`${width}: ${change} drawn between a scroll and its event in ${place} keeps the place the scroll reached`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await openCore(page, `#/${place}/${REPORT_IDS.long}`);
     await expect(byId(page, "report-lead")).toBeVisible();
     await expect(page.locator(".report-diagram[aria-busy], .report-image.is-loading")).toHaveCount(0);
     await readHeading(page);
-    await heading(page).evaluate((el) => {
+    await heading(page).evaluate((el, [change, scroll]) => {
       let scroller = el.parentElement!;
       while (!/auto|scroll/.test(getComputedStyle(scroller).overflowY) || scroller.scrollHeight <= scroller.clientHeight) scroller = scroller.parentElement!;
-      const above = el.closest(".report")!.querySelector<HTMLElement>(".report-figure")!;
-      scroller.scrollTop -= 40;
-      above.style.minHeight = `${above.offsetHeight + 220}px`;
-    });
+      const report = el.closest<HTMLElement>(".report")!, above = report.querySelector<HTMLElement>(".report-figure")!;
+      scroller.scrollTop += scroll;
+      if (change === "a new width") report.style.width = `${Math.round(report.offsetWidth * 0.8)}px`;
+      else above.style.minHeight = `${above.offsetHeight + 220}px`;
+      // A notice above the panes moves the whole scroller down.
+      if (change === "an image and a notice") { scroller.style.position = "relative"; scroller.style.top = "60px"; }
+    }, [change, scroll] as const);
     await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
-    expect(Math.abs((await readingGap(page)) - 48)).toBeLessThanOrEqual(2);
+    expect(Math.abs((await readingGap(page)) - (8 - scroll))).toBeLessThanOrEqual(2);
   });
 }
 
@@ -777,6 +780,7 @@ for (const width of [1280, 390, 320]) {
     await settledAnimations(page);
     const row = (await by.boundingBox())!;
     expect(row.x + row.width).toBeLessThanOrEqual(width);
+    expect(await by.locator(".talk-name").evaluate((el) => el.scrollWidth - el.clientWidth), "the whole name is readable").toBeLessThanOrEqual(0);
     for (const part of [by.locator(".talk-time"), by.locator(".talk-reply-button")]) {
       const box = (await part.boundingBox())!;
       expect(box.width).toBeGreaterThan(0);
