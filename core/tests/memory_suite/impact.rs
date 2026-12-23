@@ -780,10 +780,10 @@ async fn indexing_a_new_citation_never_deadlocks_with_a_forget_of_its_message() 
             .await
             .unwrap();
     };
-    write("- 2026-01-01 | owner | Kept [msg:said]\n").await;
+    write("- 2026-01-01 | owner | msg:said | Kept\n").await;
     pages::sync(&s, &forge).await.unwrap();
     assert_eq!(cnt!(c, "memory.line_sources"), 1);
-    write("- 2026-01-01 | owner | Kept [msg:said]\n- 2026-01-01 | owner | Added [msg:said]\n")
+    write("- 2026-01-01 | owner | msg:said | Kept\n- 2026-01-01 | owner | msg:said | Added\n")
         .await;
 
     let target = TargetRef::Message("said".into());

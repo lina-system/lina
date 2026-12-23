@@ -611,24 +611,40 @@ BEGIN
             WHERE p.slug = ANY ($5) AND p.agent_id IN ('*', public.lina_current_agent())), '{}');
 END $$;
 
+-- For memory.lock_index, which runs as the owner: the index cites messages of every agent.
+CREATE FUNCTION talk.owner_message_ids(uids text[]) RETURNS TABLE(uid text, message_id bigint)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT m.uid, m.message_id FROM talk.messages m WHERE m.uid = ANY ($1) AND m.holder = 'owner'
+$$;
+
+-- Until the transaction ends, nobody deletes these messages.
+CREATE FUNCTION talk.keep_messages(ids bigint[]) RETURNS void
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    PERFORM 1 FROM talk.messages m WHERE m.message_id = ANY ($1) ORDER BY m.message_id FOR KEY SHARE;
+END $$;
+
 -- What memory.index and the refinements after it will delete or rewrite, given the same pages. An unchanged line or page
 -- stays free. Messages come first, as in a forget: a new citation needs its message after the lines are held.
 CREATE FUNCTION memory.lock_index(pages jsonb, refined bigint[]) RETURNS void
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     slugs text[] := ARRAY(SELECT normalize(f->>'slug', NFC) FROM jsonb_array_elements($1) f);
+    added bigint[];
     leaving bigint[];
 BEGIN
     IF public.lina_current_person() IS DISTINCT FROM 'owner' THEN
         RAISE EXCEPTION 'brain index is owner-only' USING ERRCODE = 'insufficient_privilege';
     END IF;
-    PERFORM 1 FROM talk.messages m WHERE m.holder = 'owner' AND m.uid IN (
-            SELECT substr(l->>'ref', 5) FROM jsonb_array_elements($1) f, jsonb_array_elements(f->'lines') l
-            WHERE l->>'ref' LIKE 'msg:%' AND NOT EXISTS (
-                SELECT FROM memory.lines b JOIN memory.line_sources s USING (line_id) JOIN talk.messages c USING (message_id)
-                WHERE b.page_slug = normalize(f->>'slug', NFC) AND b.in_file AND b.text = l->>'text'
-                    AND c.uid = substr(l->>'ref', 5)))
-        ORDER BY m.message_id FOR KEY SHARE;
+    WITH cited AS (
+        SELECT normalize(f->>'slug', NFC) AS slug, l->>'text' AS text, substr(l->>'ref', 5) AS uid
+        FROM jsonb_array_elements($1) f, jsonb_array_elements(f->'lines') l WHERE l->>'ref' LIKE 'msg:%'
+    )
+    SELECT array_agg(DISTINCT m.message_id) INTO added
+    FROM talk.owner_message_ids(ARRAY(SELECT DISTINCT c.uid FROM cited c)) m JOIN cited c USING (uid)
+    WHERE NOT EXISTS (SELECT FROM memory.lines b JOIN memory.line_sources s USING (line_id)
+        WHERE b.page_slug = c.slug AND b.in_file AND b.text = c.text AND s.message_id = m.message_id);
+    PERFORM talk.keep_messages(added);
     -- A file can hold a text twice, so a line stays free only when every copy agrees with it.
     WITH kept AS (
         SELECT normalize(f->>'slug', NFC) AS slug, l->>'text' AS text, min((l->>'at')::date) AS first, max((l->>'at')::date) AS last,
@@ -657,7 +673,8 @@ END $$;
 
 REVOKE ALL ON FUNCTION memory.may_use_scope(text, text), memory.lock_scope(text, text), memory.next_seq(text, text),
     memory.capture(text, text, bigint, text, uuid), memory.end_claim_links(uuid, bigint), memory.lock_milestone_scope(),
-    memory.lock_linked_lines(), memory.lock_page_delete(), memory.lock_deletes(bigint[], bigint[], bigint[]) FROM PUBLIC, lina_app;
+    memory.lock_linked_lines(), memory.lock_page_delete(), memory.lock_deletes(bigint[], bigint[], bigint[]),
+    talk.owner_message_ids(text[]), talk.keep_messages(bigint[]) FROM PUBLIC, lina_app;
 REVOKE ALL ON FUNCTION memory.dependents(text, text, text, uuid, int, int),
     memory.described_dependents(text, text, text, uuid, int, int), memory.lock_bindings(uuid[], uuid[]),
     memory.depend(text, uuid, text, uuid, jsonb), memory.undepend(text, uuid, text, uuid, jsonb),
