@@ -211,8 +211,9 @@ export class Store {
   }
 
   async write<T>(send: (source: Source) => Promise<WriteResult<T>>, options: { refresh?: boolean } = {}): Promise<WriteResult<T>> {
+    let result: WriteResult<T>;
     this.writing += 1;
-    const result = await send(this.source).finally(() => { this.writing -= 1; });
+    try { result = await send(this.source); } finally { this.writing -= 1; }
     if (result.ok && options.refresh !== false) await this.refresh();
     return result;
   }
