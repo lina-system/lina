@@ -18,9 +18,10 @@ use crate::store::{StoreError, Transaction};
 
 const CONTRIBUTE: &str = "SELECT outcome, contribution_id, detail
     FROM memory.feed_contribute($1, $2, $3, $4, $5, $6, $7, $8, $9::text::date, $10, $11, $12, $13, $14, $15, $16)";
-/// The sources of a turn, each with every address its reads led to.
+/// The sources of a turn, each with every address its reads led to and whether it is a feed.
 const PAGES_READ: &str = "SELECT p.source_id, p.asked, p.landed, ARRAY(SELECT r.final_url
-        FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.final_url IS NOT NULL) AS moved
+        FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.final_url IS NOT NULL) AS moved,
+        EXISTS (SELECT FROM memory.source_reads AS r WHERE r.source_id = p.source_id AND r.entries_total IS NOT NULL) AS feed
     FROM memory.feed_pages_read($1, $2) AS p";
 /// Where the reads of a source led, the latest last. One page may be reached by several redirects.
 const LANDED: &str = "SELECT final_url FROM memory.source_reads
@@ -140,6 +141,10 @@ pub enum Error {
     EntryUnclear,
     #[error("this page is not a feed; leave entry out")]
     NoEntries,
+    #[error(
+        "this is the source of a feed, not a page; read the address without :raw and propose from its entries"
+    )]
+    FeedSource,
     #[error("the person excluded this topic or source from their feed")]
     Excluded,
     #[error(
@@ -298,6 +303,7 @@ fn compared(address: &str) -> String {
 }
 
 /// The source the calling agent's *turn* read at the address *page*: the one it asked for, or the one a redirect led to.
+/// A feed comes before its own source text, which the address gives with `:raw`.
 pub async fn page_read(
     tx: &Transaction<'_>,
     turn: Uuid,
@@ -305,16 +311,21 @@ pub async fn page_read(
     passage: &str,
 ) -> Result<i64, Error> {
     let page = compared(page);
-    tx.query(PAGES_READ, &[&turn, &passage])
-        .await?
+    let rows = tx.query(PAGES_READ, &[&turn, &passage]).await?;
+    let mut found = rows
         .iter()
-        .find(|row| {
+        .filter(|row| {
             [row.get("asked"), row.get::<_, Option<&str>>("landed")]
                 .into_iter()
                 .flatten()
                 .chain(row.get::<_, Vec<&str>>("moved"))
                 .any(|address| compared(address) == page)
         })
+        .peekable();
+    let first = found.peek().copied();
+    found
+        .find(|row| row.get("feed"))
+        .or(first)
         .map(|row| row.get("source_id"))
         .ok_or(Error::UnknownSource)
 }
@@ -366,10 +377,8 @@ pub async fn contribute(
         [only] => Some(only),
         _ => None,
     };
-    let own_link: Option<&str> = entry
-        .and_then(|entry| entry.get::<_, Option<&str>>("link"))
-        .filter(|link| allowed(link));
-    let link = proposal.link.or(own_link);
+    let own_link: Option<&str> = entry.and_then(|entry| entry.get("link"));
+    let link = proposal.link.or(own_link.filter(|link| allowed(link)));
     let compared_by = match entry {
         // A feed's site: the feed may move within it, and may be read at another of its addresses.
         Some(_) => addresses.last().and_then(|landed| site(landed)),
@@ -379,7 +388,8 @@ pub async fn contribute(
     let places: Vec<String> = addresses
         .iter()
         .map(String::as_str)
-        .chain(link)
+        .chain(proposal.link)
+        .chain(own_link)
         .filter_map(place)
         .collect();
     let named: Vec<String> = places
@@ -444,6 +454,7 @@ pub async fn contribute(
         "not_in_entry" => Error::NotInEntry,
         "entry_unclear" => Error::EntryUnclear,
         "no_entries" => Error::NoEntries,
+        "feed_source" => Error::FeedSource,
         "old_entry" => Error::OldEntry,
         "undated_entry" => Error::UndatedEntry,
         "withdrawn" => Error::Withdrawn,
@@ -475,19 +486,19 @@ pub enum Outcome {
     NothingRead,
     /// No address answered.
     Failed,
-    /// Some addresses did not answer, so there may be news the agent did not see, whatever it added.
+    /// Some addresses did not answer or gave no text to check, so there may be news beside what the turn added.
     Partial,
-    /// Every address answered and the turn added nothing.
+    /// Every address answered with a page or feed and the turn added nothing.
     NoChanges,
-    /// Every address answered and the turn added something.
+    /// Every address answered with a page or feed and the turn added something.
     Updated,
 }
 
-/// How one address answered. A later answer replaces an earlier failure, never the reverse.
+/// How one address answered: the best answer of the turn, and the latest of those as good.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AddressRead {
     pub address: String,
-    /// `read`, `empty` or `failed`.
+    /// `read`, `empty`, `no_text` or `failed`.
     pub outcome: String,
     pub code: Option<String>,
     pub http_status: Option<i32>,
@@ -513,6 +524,11 @@ pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, Stor
         reads: Vec<AddressRead>,
     }
     let Json(Kept { added, reads }) = tx.query_one(COVERAGE, &[&turn]).await?.get(0);
+    let worth = |read: &AddressRead| match read.outcome.as_str() {
+        "failed" => 0,
+        "no_text" => 1,
+        _ => 2,
+    };
     let mut addresses: Vec<AddressRead> = Vec::new();
     for read in reads {
         let same = compared(&read.address);
@@ -520,17 +536,18 @@ pub async fn coverage(tx: &Transaction<'_>, turn: Uuid) -> Result<Coverage, Stor
             .iter_mut()
             .find(|known| compared(&known.address) == same)
         {
-            Some(known) if read.outcome != "failed" || known.outcome == "failed" => *known = read,
+            Some(known) if worth(&read) >= worth(known) => *known = read,
             Some(_) => {}
             None => addresses.push(read),
         }
     }
-    let failed = addresses.iter().filter(|a| a.outcome == "failed").count();
-    let outcome = match failed {
-        _ if addresses.is_empty() => Outcome::NothingRead,
-        0 if added == 0 => Outcome::NoChanges,
-        0 => Outcome::Updated,
-        n if n == addresses.len() => Outcome::Failed,
+    let least = addresses.iter().map(worth).min();
+    let most = addresses.iter().map(worth).max();
+    let outcome = match (least, most) {
+        (None, _) => Outcome::NothingRead,
+        (_, Some(0)) => Outcome::Failed,
+        (Some(2), _) if added == 0 => Outcome::NoChanges,
+        (Some(2), _) => Outcome::Updated,
         _ => Outcome::Partial,
     };
     Ok(Coverage {

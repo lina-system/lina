@@ -214,13 +214,15 @@ async fn find(
 }
 
 /// Keeps what an address the `read` tool was given answered: its text as a source, and that it answered. Returns the
-/// source of an earlier message when this one repeats it, as `keep` does.
+/// source of an earlier message when this one repeats it, as `keep` does. With *no_text* it answered with an image or
+/// another file that has none.
 pub(crate) async fn keep_page(
     tx: &Transaction<'_>,
     turn: &Turn,
     message_id: i64,
     call: &str,
     page: &Original,
+    no_text: bool,
 ) -> Result<Option<i64>, StoreError> {
     let blank = matches!(&page.held, Held::Whole(text) if text.is_empty());
     let (repeated, source) = if blank {
@@ -230,7 +232,9 @@ pub(crate) async fn keep_page(
         (repeated, find(tx, turn, message_id, page, repeated).await?)
     };
     let total = page.feed.as_ref().map(|feed| feed.total as i32);
-    let outcome = if blank || total == Some(0) {
+    let outcome = if no_text {
+        "no_text"
+    } else if blank || total == Some(0) {
         "empty"
     } else {
         "read"

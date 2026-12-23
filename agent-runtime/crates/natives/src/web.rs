@@ -250,7 +250,7 @@ pub struct ReaderResponse {
 pub struct ReaderFeedEntry {
 	/// The feed's own identifier of the entry.
 	pub key:       Option<String>,
-	/// Title on one line.
+	/// Title on one line; empty when the entry has none.
 	pub title:     String,
 	/// Absolute HTTP(S) address.
 	pub link:      Option<String>,

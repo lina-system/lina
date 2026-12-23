@@ -153,8 +153,8 @@ components:
       required: [address, outcome, code, http_status, retry_after_s, entries_shown, entries_total]
       properties:
         address: {type: string, description: 'The address the agent asked for, with any credential masked.'}
-        outcome: {type: string, enum: [read, empty, failed], description: 'empty: it answered without text, or with a feed that has no entries.'}
-        code: {type: string, nullable: true, enum: [timeout, rate_limited, refused, blocked, not_found, server_error, http_error, unreadable_feed, private_address, unreachable, null], description: 'Why it failed. Null: it did not.'}
+        outcome: {type: string, enum: [read, empty, no_text, failed], description: 'empty: it answered with a page that says nothing, or with a feed that has no entries. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked.'}
+        code: {type: string, nullable: true, enum: [timeout, rate_limited, refused, blocked, not_found, server_error, http_error, unreadable_feed, unreadable_document, private_address, unreachable, null], description: 'Why it failed. Null: it did not.'}
         http_status: {type: integer, nullable: true}
         retry_after_s: {type: integer, nullable: true, description: 'The wait the site asked for, in seconds.'}
         entries_shown: {type: integer, nullable: true, description: 'The entries of a feed the agent saw. Null: no feed.'}
@@ -164,7 +164,7 @@ components:
       additionalProperties: false
       required: [outcome, added, addresses]
       properties:
-        outcome: {type: string, enum: [nothing_read, failed, partial, no_changes, updated], description: 'partial: some addresses did not answer, so there may be news the agent did not see. no_changes: all answered and the turn added nothing.'}
+        outcome: {type: string, enum: [nothing_read, failed, partial, no_changes, updated], description: 'partial: some addresses did not answer or gave no text to check, so there may be news beside what the turn added. no_changes: all answered with a page or feed and the turn added nothing. It does not say how the turn itself ended.'}
         added: {type: integer, format: int64, description: 'The items the turn added, also when the outcome is partial.'}
         addresses: {type: array, items: {$ref: '#/components/schemas/FeedAddressRead'}, description: 'One for each address, with its best answer in the turn.'}
     FeedFeedback:

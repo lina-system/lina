@@ -31,7 +31,7 @@ pub(super) async fn keep(
                 &(n as i32),
                 &agent,
                 &key(entry, link.as_deref()),
-                &revision(entry, passage(body, entry)),
+                &revision(entry, day, passage(body, entry)),
                 &title,
                 &link,
                 &day.map(|day| day.to_string()),
@@ -70,16 +70,12 @@ fn key(entry: &FeedEntry, link: Option<&str>) -> String {
         .unwrap_or_else(|| format!("title:{}", digest(&[&entry.title])))
 }
 
-/// What the entry says. A new update time alone says nothing new, so it is left out.
-fn revision(entry: &FeedEntry, passage: &str) -> String {
+/// What the entry says: its title, its words and the *day* it names. A new update time, another link or another notation
+/// of the day says nothing new.
+fn revision(entry: &FeedEntry, day: Option<NaiveDate>, passage: &str) -> String {
     let words = passage.lines().find_map(|line| line.strip_prefix("> "));
-    let or_empty = |fact: &Option<String>| fact.clone().unwrap_or_default();
-    digest(&[
-        &entry.title,
-        &or_empty(&entry.link),
-        &or_empty(&entry.published),
-        words.unwrap_or_default(),
-    ])
+    let day = day.map(|day| day.to_string()).unwrap_or_default();
+    digest(&[&entry.title, &day, words.unwrap_or_default()])
 }
 
 /// PostgreSQL refuses an offset of 16 hours or more.
@@ -187,8 +183,30 @@ mod tests {
         };
         let said =
             |updated: &str, words: &str| format!("## Release\nUpdated: {updated}\n\n> {words}");
-        let first = revision(&entry("1"), &said("1", "It is out."));
-        assert_eq!(first, revision(&entry("2"), &said("2", "It is out.")));
-        assert_ne!(first, revision(&entry("1"), &said("1", "It is withdrawn.")));
+        let first = revision(&entry("1"), None, &said("1", "It is out."));
+        assert_eq!(first, revision(&entry("2"), None, &said("2", "It is out.")));
+        assert_ne!(
+            first,
+            revision(&entry("1"), None, &said("1", "It is withdrawn."))
+        );
+    }
+
+    #[test]
+    fn another_link_or_notation_of_the_day_is_no_new_revision_and_another_day_is() {
+        let entry = |link: &str, published: &str| FeedEntry {
+            title: "Release".into(),
+            link: Some(link.into()),
+            published: Some(published.into()),
+            ..FeedEntry::default()
+        };
+        let said = "## Release\n\n> It is out.";
+        let of = |link, published| revision(&entry(link, published), moment(published).0, said);
+        let first = of("http://example.test/1", "2026-06-15");
+        assert_eq!(first, of("https://example.test/1?visit=2", "2026-06-15"));
+        for same in ["2026-06-15T00:00:00Z", "Mon, 15 Jun 2026 09:00:00 KST"] {
+            assert_eq!(first, of("http://example.test/1", same), "{same}");
+        }
+        assert_ne!(first, of("http://example.test/1", "2026-06-16"));
+        assert_ne!(first, of("http://example.test/1", "soon"));
     }
 }

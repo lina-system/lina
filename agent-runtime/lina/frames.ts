@@ -224,6 +224,7 @@ export interface MaskQuote {
 /** One entry of a feed. `start` and `end` count the Unicode characters of the frame's `text`; dates are as the feed wrote them. */
 export interface FeedEntry {
 	key?: string;
+	/** Empty when the entry has none; `text` then shows "Untitled". */
 	title: string;
 	link?: string;
 	published?: string;
@@ -232,7 +233,10 @@ export interface FeedEntry {
 	end: number;
 }
 
-/** `final_url` is where a page was after redirects. `feed` comes with `text` only, and `total` counts the entries not shown too. */
+/**
+ * `final_url` is where a page was after redirects. `feed` comes with `text` only, and `total` counts the entries not
+ * shown too. `no_text`: the address answered with an image or another file that has no text to keep; `text` is empty.
+ */
 export type ReadFrame = {
 	type: "read";
 	tool: string;
@@ -241,6 +245,7 @@ export type ReadFrame = {
 	source: string;
 	final_url?: string;
 	feed?: { entries: FeedEntry[]; total: number };
+	no_text?: true;
 } & ({ text: string } | { sha256: string; bytes: number });
 
 export type EngineFrame =

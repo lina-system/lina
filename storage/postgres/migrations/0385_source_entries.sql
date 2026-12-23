@@ -1,8 +1,8 @@
 -- What a web read gives beside its text (lina#816). memory.source_entries holds the entries of a feed an agent read:
 -- each is a range of the source that shows it, with the identifier, address and dates the feed states. A feed is many
 -- announcements, so its source has no publication date of its own. memory.source_reads holds how each address
--- the engine reported a page, a feed or a failure for answered, so a failed read is told apart from a page that says nothing. memory.sources gets the
--- address a page was at after redirects. lina_app writes these rows and never changes one; they go with their source
+-- the `read` tool was given answered, so a failed read or an image is told apart from a page that says nothing.
+-- memory.sources gets the address a page was at after redirects. lina_app writes these rows and never changes one; they go with their source
 -- or their message.
 -- Rollback: DROP TRIGGER forget_source_reads ON talk.messages; DROP FUNCTION memory.forget_source_reads();
 --     DROP TABLE memory.source_reads, memory.source_entries;
@@ -21,8 +21,9 @@ CREATE TABLE memory.source_entries (
     holder text NOT NULL DEFAULT public.lina_current_person() CHECK (public.lina_valid_holder(holder)),
     -- The feed's own identifier, else the address, else a digest of the title: the same from one read to the next.
     entry_key text NOT NULL CHECK (entry_key <> ''),
-    -- Digest of the title, address, publication date and words. A new update time alone leaves it as it is.
+    -- Digest of the title, publication day and words. A new update time or link leaves it as it is.
     revision text NOT NULL CHECK (revision ~ '^[0-9a-f]{64}$'),
+    -- Empty: the feed gives none, and the source's text says "Untitled".
     title text NOT NULL,
     link text,
     -- The day the feed names, as written there. NULL: it names none that can be read, whatever updated_at says.
@@ -52,10 +53,12 @@ CREATE TABLE memory.source_reads (
     call_id text NOT NULL,
     address text NOT NULL,
     final_url text,
-    -- empty: the address answered with no text, or with a feed that has no entries.
-    outcome text NOT NULL CHECK (outcome IN ('read', 'empty', 'failed')),
+    -- empty: the address answered with no text, or with a feed that has no entries. no_text: with an image or another
+    -- file that has no text to keep.
+    outcome text NOT NULL CHECK (outcome IN ('read', 'empty', 'no_text', 'failed')),
     code text CHECK (code IN ('timeout', 'rate_limited', 'refused', 'blocked', 'not_found', 'server_error',
-                              'http_error', 'unreadable_feed', 'private_address', 'unreachable')),
+                              'http_error', 'unreadable_feed', 'unreadable_document', 'private_address',
+                              'unreachable')),
     http_status integer CHECK (http_status > 0),
     retry_after_s integer CHECK (retry_after_s >= 0),
     source_id bigint,

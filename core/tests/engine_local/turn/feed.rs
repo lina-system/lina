@@ -241,9 +241,9 @@ async fn one_call_reads_a_feed_a_moved_page_and_a_dead_one_and_orders_in_the_fee
         answered(feed, "read", json!(1), json!(4)), answered(asked, "read", Value::Null, Value::Null), failed]})
     );
 
-    // What the feed's words ask for did not happen.
+    // What the feed's words ask for did not happen. A proposal makes the person's settings row to lock it, at revision 0.
     for table in [
-        "memory.feed_settings",
+        "memory.feed_settings WHERE revision > 0",
         "memory.feed_follows",
         "memory.feed_feedback",
         "memory.standing_rules",
@@ -255,4 +255,185 @@ async fn one_call_reads_a_feed_a_moved_page_and_a_dead_one_and_orders_in_the_fee
     }
     let tools = "SELECT DISTINCT tool_name FROM talk.messages WHERE role = 'tool' ORDER BY 1";
     assert_eq!(c.col::<String>(tools, &[]).await, ["feed_propose", "read"]);
+}
+
+/// A read of a feed as the engine sends it. Each entry: identifier, title, publication date, words and link.
+fn feed_read(id: &str, address: &str, entries: &[[&str; 5]]) -> Vec<Value> {
+    let mut text = format!("# News\n\nShowing {0} of {0} entries.", entries.len());
+    let mut kept = Vec::new();
+    for [key, title, published, words, link] in entries {
+        text.push_str("\n\n");
+        let start = text.chars().count();
+        text.push_str(&format!(
+            "## {title}\nPublished: {published}\n\n> {words}\n\n[Read more]({link})"
+        ));
+        kept.push(
+            json!({"key": key, "title": title, "link": link, "published": published, "start": start, "end": text.chars().count()}),
+        );
+        text.push_str("\n\n---");
+    }
+    let mut call = read(id, "read", "web_page", address, &text);
+    call[1]["feed"] = json!({"total": entries.len(), "entries": kept});
+    call
+}
+
+#[tokio::test]
+async fn an_entry_whose_link_or_date_is_only_written_another_way_is_the_same_entry() {
+    let c = TurnCtx::with_server("feed-notation", &[], crate::server::owner_args).await;
+    let feed = "https://example.com/feed.xml";
+    let ago = async |days: i32| {
+        let day = "SELECT ((now() AT TIME ZONE 'UTC')::date - $1::integer)::text";
+        c.scalar::<String>(day, &[&days]).await
+    };
+    let (old, new) = (ago(40).await, ago(1).await);
+    let stamp = format!("{old}T00:00:00Z");
+    let [festival, tides, gala] = [
+        ("Harbor Festival", "Harbor Festival opens at the pier."),
+        ("Tide Table", "The tide table is out now."),
+        ("Winter Gala", "The gala starts at the pier."),
+    ];
+    let quoting = |id: &str, (event, words): (&str, &str)| {
+        let mut frames = propose(id, feed);
+        let arguments = frames[0]["arguments"].as_object_mut().unwrap();
+        arguments.remove("event_on");
+        for (field, value) in [
+            ("passage", words),
+            ("event", event),
+            ("title", event),
+            ("summary", "It is news."),
+        ] {
+            arguments.insert(field.to_owned(), json!(value));
+        }
+        frames
+    };
+    let tide_link = "https://example.com/tides";
+    for (n, festival_link, tide_date, gala_link) in [
+        (
+            1,
+            "http://example.com/harbor",
+            old.as_str(),
+            "https://example.com/gala?visit=1",
+        ),
+        (
+            2,
+            "https://example.com/harbor",
+            stamp.as_str(),
+            "https://example.com/gala?visit=2",
+        ),
+    ] {
+        let entries = [
+            [
+                "urn:festival",
+                festival.0,
+                old.as_str(),
+                festival.1,
+                festival_link,
+            ],
+            ["urn:tides", tides.0, tide_date, tides.1, tide_link],
+            ["urn:gala", gala.0, new.as_str(), gala.1, gala_link],
+        ];
+        let steps = vec![
+            feed_read(&format!("read-{n}"), feed, &entries),
+            quoting(&format!("festival-{n}"), festival),
+            quoting(&format!("tides-{n}"), tides),
+            quoting(&format!("gala-{n}"), gala),
+        ];
+        turn(&c, &format!("turn-{n}"), steps).await;
+    }
+    let item = result(&c, "gala-1")["contribution"].clone();
+    assert_eq!(
+        result(&c, "gala-1"),
+        json!({"contribution": item, "added": true})
+    );
+    // The first read refused both as too old, and the second gives the same reason.
+    for old in ["festival", "tides"] {
+        let first = result(&c, &format!("{old}-1"));
+        assert!(first["error"].is_string(), "{old}: {first}");
+        assert_eq!(result(&c, &format!("{old}-2")), first, "{old}");
+    }
+    assert_eq!(
+        result(&c, "gala-2"),
+        json!({"contribution": item, "added": false})
+    );
+    let (_, body) = get(&c, "", OWNER_ADDRESS).await;
+    let items = body["contributions"].as_array().unwrap();
+    assert_eq!(
+        (items.len(), &items[0]["link"]),
+        (1, &json!("https://example.com/gala?visit=1"))
+    );
+}
+
+/// The coverage of the last turn, whose reading brought no item and did not fail it.
+async fn covered(c: &TurnCtx) -> Value {
+    let last = "SELECT turn_id FROM talk.turns ORDER BY created_at DESC LIMIT 1";
+    let turn_id: Uuid = c.scalar(last, &[]).await;
+    let state = "SELECT state FROM talk.turns WHERE turn_id = $1";
+    assert_eq!(c.scalar::<String>(state, &[&turn_id]).await, "complete");
+    let url = format!("{}/feed/turns/{turn_id}/coverage", api(&c.core));
+    let (status, body) = exchange(client().get(url).header("x-forwarded-for", OWNER_ADDRESS)).await;
+    assert_eq!((status, &body["added"]), (200, &json!(0)), "{body}");
+    body
+}
+
+fn answered(address: &str, outcome: &str) -> Value {
+    json!({"address": address, "outcome": outcome, "code": null, "http_status": null, "retry_after_s": null,
+        "entries_shown": null, "entries_total": null})
+}
+
+#[tokio::test]
+async fn a_document_the_reader_could_not_open_is_a_failed_address() {
+    let c = TurnCtx::with_server("feed-document", &[], crate::server::owner_args).await;
+    let address = "https://example.org/programme.pdf";
+    let mut document = read("pdf", "read", "web_page", address, "");
+    document[1] = json!({"type": "read_failed", "tool": "read", "call": "pdf", "source": address, "code": "unreadable_document", "status": 200});
+    let steps = vec![read("page", "read", "web_page", NEWS, PAGE), document];
+    turn(&c, "read", steps).await;
+    let mut unread = answered(address, "failed");
+    unread["code"] = json!("unreadable_document");
+    unread["http_status"] = json!(200);
+    let body = covered(&c).await;
+    assert_eq!(body["outcome"], "partial");
+    assert_eq!(body["addresses"], json!([answered(NEWS, "read"), unread]));
+    // The mark by which talk.routine_settle and a monitor fail a scheduled run.
+    let failed = "SELECT count(*) FROM talk.messages WHERE role = 'tool' AND native ? 'failed'";
+    assert_eq!(c.scalar::<i64>(failed, &[]).await, 0);
+}
+
+#[tokio::test]
+async fn an_image_leaves_the_coverage_partial_and_a_blank_page_does_not() {
+    let c = TurnCtx::with_server("feed-image", &[], crate::server::owner_args).await;
+    let (poster, blank) = (
+        "https://example.org/poster.png",
+        "https://example.org/blank",
+    );
+    let page = |id: &str| read(id, "read", "web_page", NEWS, PAGE);
+    let empty = |id: &str, address: &str| read(id, "read", "web_page", address, "");
+    let image = |id: &str| {
+        let mut frames = empty(id, poster);
+        frames[1]["no_text"] = json!(true);
+        frames
+    };
+    turn(&c, "a", vec![page("a-1"), empty("a-2", blank)]).await;
+    let body = covered(&c).await;
+    assert_eq!(body["outcome"], "no_changes");
+    assert_eq!(body["addresses"][1], answered(blank, "empty"));
+
+    turn(&c, "b", vec![page("b-1"), image("b-2")]).await;
+    let body = covered(&c).await;
+    assert_eq!(body["outcome"], "partial");
+    assert_eq!(body["addresses"][1], answered(poster, "no_text"));
+
+    // The address says more on a second try, and an image after that takes nothing back.
+    let steps = vec![
+        image("c-1"),
+        read("c-2", "read", "web_page", poster, PAGE),
+        image("c-3"),
+    ];
+    turn(&c, "c", steps).await;
+    let body = covered(&c).await;
+    assert_eq!(body["outcome"], "no_changes");
+    assert_eq!(body["addresses"], json!([answered(poster, "read")]));
+
+    turn(&c, "d", vec![image("d-1")]).await;
+    assert_eq!(covered(&c).await["outcome"], "partial");
 }

@@ -13,6 +13,7 @@ export type ReadFailureCode =
 	| "server_error"
 	| "http_error"
 	| "unreadable_feed"
+	| "unreadable_document"
 	| "private_address"
 	| "unreachable";
 
@@ -34,6 +35,8 @@ export interface ReadOriginal {
 	feed?: ReaderFeed;
 	/** Set when the address gave no page; `text` is empty then. */
 	failure?: ReadFailure;
+	/** The address answered with an image or another file that has no text to keep; `text` is empty then. */
+	noText?: boolean;
 }
 
 export interface WithReadOriginals {

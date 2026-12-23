@@ -22,17 +22,18 @@ Reading a page, a file or a chat publishes nothing. The agent calls `feed_propos
 
 ## What the store checks
 
-`memory.feed_contribute` is the only writer. `lina_app` has `SELECT` on the table and nothing else. Each refusal has its own outcome, which `core/src/memory/feed.rs` turns into a typed error. A refusal writes nothing.
+`memory.feed_contribute` is the only writer. `lina_app` has `SELECT` on the table and nothing else. Each refusal has its own outcome, which `core/src/memory/feed.rs` turns into a typed error. A refusal writes no contribution.
 
 1. The source belongs to the calling agent, the current person and this turn (`unknown_source`).
 2. It is a `web_page` that the runtime's own `read` tool brought in this turn, at one public host name (`not_outside`). An MCP answer is also kept as a `web_page`, at an address its caller wrote, so the kind alone proves nothing. A file, message, chat, World post or other tool result is refused. So are IP addresses, private host names, `ts.net` names and addresses that hold credentials. The core makes the address check before it calls the store: it parses the address, so another spelling of a private address is private too, and uses the host rule that approvals use (`policy::private_host`). After a redirect, the address the page was at must be public as well, for each address of a call that reads several. An address that held a token or a password is refused too: it is a signed-in source. That no private or signed-in source is allowed is provisional and set only in `PRIVATE_SOURCES` in `core/src/memory/feed.rs`.
 3. Its message is not forgotten (`source_gone`), its body is held (`not_held`) and the body matches its digest (`source_changed`).
-4. The person excluded neither the topics and the event the agent names, nor the publisher, the page or the link (`excluded`, see [below](#signals-and-how-they-combine)).
-5. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`). It is not just a menu, that is two links or more and no word beside them (`Navigation` in the core).
-6. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
-7. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
-8. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
-9. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
+4. The person excluded neither the topics and the event the agent names, nor the publisher, the page, the link or the feed entry's own link (`excluded`, see [below](#signals-and-how-they-combine)).
+5. The body is not the source of an RSS, Atom or RSS 1.0 feed, as `read` returns it with `:raw` (`feed_source`). The rules for [entries](#entries-of-a-feed) could not be applied to it, so the agent is told to read the address without `:raw`. A byte order mark, blanks, an XML declaration, other processing instructions, comments and a document type may stand before the feed's first element. If one turn read an address both ways, the feed's entries are used.
+6. The passage of 10 to 2,000 characters occurs in the body exactly (`passage_missing`) and is not forgotten (`passage_forgotten`). It is not just a menu, that is two links or more and no word beside them (`Navigation` in the core).
+7. The link is the page's address or is written out on the page, and is public by the same check as the page (`unsupported_link`).
+8. The passage names the event, or a heading it stands under does (`unsupported_event`). Headings are the lines that start with `#` in the page's text. If the passage occurs more than once, the first place under a heading that names the event counts, among the first 20 places.
+9. The passage names the day in `event_on`, and the page names its year (`unsupported_event_date`).
+10. Every number, date and time in the title and summary occurs in the passage. Every quoted name occurs there or in the event's name (`unsupported_text`, with what is missing).
 
 The title, event, summary and reason must hold more than blanks, line breaks and no-break spaces among them, and stay within their length (`invalid`).
 
@@ -42,7 +43,7 @@ The agent can name a page by the address it passed to `read` or by the one a red
 
 A source that is a feed holds many announcements ([Feeds and failed reads](engine.md#feeds-and-failed-reads)). `memory.feed_entries_quoted` (migration `0386`) finds the entry that says the passage, and from then on that entry is the page: its title is the heading, and the event, the figures and the year must be in it. Another entry supports nothing.
 
-- Only the title and the quoted words are evidence. The lines the reader writes around them, such as `Published:`, `Undated` and `[Read more]`, are not (`not_in_entry`). A passage lies in one of the two, not across them.
+- Only the title and the quoted words are evidence. The lines the reader writes around them, such as `Published:`, `Undated` and `[Read more]`, are not (`not_in_entry`). Neither is the `Untitled` the reader writes for an entry without a title, though a title of that word is. A passage lies in one of the two, not across them.
 - If several entries say the passage, the agent names one in `entry` (`entry_unclear`).
 - `published_on` is the entry's. A feed never lends its entries a date.
 - A feed whose entries the core could not keep, because masking reached across them, cannot be cited.
@@ -53,14 +54,14 @@ A feed new to an agent brings only what is fresh. The first `read` of the feed b
 | Entry | Accepted |
 | --- | --- |
 | Published at most 7 days before the first read, or since | Yes |
-| Published earlier | Only if the first read held it and the feed changed it since (`old_entry`) |
+| Published earlier | Only if the first read held it and the feed changed its title, text or day since (`old_entry`) |
 | Without a date | Only if the first read did not hold it as it is now (`undated_entry`) |
 
-The 7 days are provisional and set only in `NEW_FEED_DAYS` in `core/src/memory/feed.rs`. The rule covers the entries of a feed. A page without a date is accepted and shown as unknown. Three limits follow from it: the first read saw at most 10 entries, so an older undated entry that surfaces later counts as new; a feed whose first read was forgotten is new again; and raw feed source (`:raw`) is a page to the store.
+The 7 days are provisional and set only in `NEW_FEED_DAYS` in `core/src/memory/feed.rs`. The rule covers the entries of a feed. A page without a date is accepted and shown as unknown. These limits follow from it: the first read saw at most 10 entries, so an older undated entry that surfaces later counts as new; a feed whose first read was forgotten is new again; and an old entry counts as changed once when its date was unreadable at the first read and is readable now, or when the feed writes the same time in another zone where it falls on another day (`2026-06-15T23:30:00-05:00`, later `2026-06-16T04:30:00Z`). The day is the one written in the feed, because a date without a time has no other.
 
 ### Outside text is only quoted
 
-Text on a page never acts. The passage is stored and returned as a string, no code reads it for commands, and `feed_propose` writes nothing but the contribution. A page can still persuade a model to propose that page. The checks above limit such an item; they do not judge its worth.
+Text on a page never acts. The passage is stored and returned as a string, no code reads it for commands, and `feed_propose` writes nothing but the contribution and, for a person without one, the empty row of `memory.feed_settings` it [locks](#publishing-under-changed-settings). A page can still persuade a model to propose that page. The checks above limit such an item; they do not judge its worth.
 
 These forms count as equal, so a summary can be in another language than its page:
 
@@ -104,7 +105,9 @@ It also refuses some true summaries: "March 5" for `3/5`, "55 thousand" for `55,
 
 ## Replays and removal
 
-For an entry of a feed, the agent, the holder, the feed's site and the entry's identifier and revision identify a contribution ([engine.md](engine.md#feeds-and-failed-reads)). Another passage, another event name, another address of the feed on that site or a new update time is a repeat. A changed title, link, publication time or text is a new item under the same identifier, also when the earlier one was taken back.
+For an entry of a feed, the agent, the holder, the feed's site and the entry's identifier and revision identify a contribution ([engine.md](engine.md#feeds-and-failed-reads)). Another passage, another event name, another address of the feed on that site, a new update time, another link or the same day written another way is a repeat. A changed title, text or publication day, also a day that only another time zone changed, is a new item under the same identifier, also when the earlier one was taken back.
+
+A feed that corrects only an entry's link therefore adds no item, and the item keeps the link it was proposed with. The store cannot tell such a correction from a move to `https` or a counter in the address. `memory.source_entries` keeps the new link with the later read. An entry without an identifier of its own is known by its link, so a new link makes it another entry: a recent one is proposed again, an old one is still refused.
 
 For a page, the agent, the holder, the page's address, the event and the passage identify it. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
 
@@ -128,15 +131,19 @@ Forgetting the source, its message or the passage deletes the contributions that
 
 ## How a turn's reading ended
 
-`GET /api/lina/feed/turns/{turn}/coverage` answers an owner device, and `feed::coverage` in `core/src/memory/feed.rs` also an agent about its own turn. It takes the best answer of each web address the `read` tool was given in the turn from `memory.source_reads`, with the code, status and wait of a failure.
+`GET /api/lina/feed/turns/{turn}/coverage` answers an owner device, and `feed::coverage` in `core/src/memory/feed.rs` also an agent about its own turn. It takes the best answer of each web address the `read` tool was given in the turn from `memory.source_reads`, with the code, status and wait of a failure. An address with a page is better than one without text, and that is better than a failure.
 
 | `outcome` | Meaning |
 | --- | --- |
 | `nothing_read` | No web address was read, or the turn is not the person's |
 | `failed` | No address answered |
-| `partial` | Some addresses did not answer. There may be news the agent did not see, also when `added` is not 0 |
-| `no_changes` | Every address answered, and the turn added nothing |
-| `updated` | Every address answered, and the turn added something |
+| `partial` | Some addresses did not answer, or answered with something that has no text to check. There may be news the core cannot vouch for, also when `added` is not 0 |
+| `no_changes` | Every address answered with a page or feed, and the turn added nothing |
+| `updated` | Every address answered with a page or feed, and the turn added something |
+
+Each address has its own `outcome`: `read`, `empty` (a page or feed that says nothing), `no_text` (an image, sound or video, or a binary file in an archive) or `failed`. A document that could not be converted, a broken image and a binary file of an unknown kind are `failed` with the code `unreadable_document`.
+
+The outcome does not say how the turn itself ended.
 
 A feed that holds more entries than the agent saw answers with `entries_total` above `entries_shown`. That does not make the outcome `partial`. The model calls of the same turn are in `public.model_calls` under its `turn_id`.
 
@@ -198,7 +205,7 @@ An agent cannot read feedback. To respect an exclusion, it asks `memory.feed_exc
 
 ## Publishing under changed settings
 
-`memory.feed_contribute` takes the shared lock described here before it asks `feed_excluded`, so an exclusion that commits while an agent proposes is seen.
+`memory.feed_contribute` takes the shared lock described here before it asks `feed_excluded`, so an exclusion that commits while an agent proposes is seen. For a person who never chose anything it first makes the settings row, at revision 0, so that there is one to lock. What the person reads stays the same.
 
 A check can outlive the settings it started with. The transaction that publishes calls `preferences::publish_check` (`core/src/memory/feed/preferences.rs`) before its write and publishes only on `Allowed`. The call takes a shared lock on the person's settings row, and every change takes that row exclusively:
 

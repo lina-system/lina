@@ -172,17 +172,17 @@ export interface components {
              * @description Why it failed. Null: it did not.
              * @enum {string|null}
              */
-            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "private_address" | "unreachable" | null;
+            code: "timeout" | "rate_limited" | "refused" | "blocked" | "not_found" | "server_error" | "http_error" | "unreadable_feed" | "unreadable_document" | "private_address" | "unreachable" | null;
             /** @description The entries of a feed the agent saw. Null: no feed. */
             entries_shown: number | null;
             /** @description All entries the feed held. More than entries_shown: the agent did not see the rest. */
             entries_total: number | null;
             http_status: number | null;
             /**
-             * @description empty: it answered without text, or with a feed that has no entries.
+             * @description empty: it answered with a page that says nothing, or with a feed that has no entries. no_text: it answered with an image, sound or video, or a binary file in an archive, whose content is not checked.
              * @enum {string}
              */
-            outcome: "read" | "empty" | "failed";
+            outcome: "read" | "empty" | "no_text" | "failed";
             /** @description The wait the site asked for, in seconds. */
             retry_after_s: number | null;
         };
@@ -258,7 +258,7 @@ export interface components {
             /** @description One for each address, with its best answer in the turn. */
             addresses: components["schemas"]["FeedAddressRead"][];
             /**
-             * @description partial: some addresses did not answer, so there may be news the agent did not see. no_changes: all answered and the turn added nothing.
+             * @description partial: some addresses did not answer or gave no text to check, so there may be news beside what the turn added. no_changes: all answered with a page or feed and the turn added nothing. It does not say how the turn itself ended.
              * @enum {string}
              */
             outcome: "nothing_read" | "failed" | "partial" | "no_changes" | "updated";

@@ -19,8 +19,8 @@ ALTER TABLE memory.feed_contributions
 CREATE INDEX source_reads_feeds ON memory.source_reads (agent_id, holder, address) WHERE entries_total IS NOT NULL;
 
 -- The entries of the caller's *p_source* that say *p_passage* in their title or their quoted words; with *p_entry* only
--- that one. What the reader wrote around them, such as "Undated" or "Read more", is no one's statement. *shown* is the
--- title as a heading and the words, each at its place in the source, with blank lines for the rest. *link* is the
+-- that one. What the reader wrote around them, such as "Undated", "Read more" or "Untitled" for a missing title, is no
+-- one's statement. *shown* is the title as a heading and the words, each at its place in the source, with blank lines for the rest. *link* is the
 -- entry's link if its text shows it: the stored link may hold what the text hides.
 CREATE FUNCTION memory.feed_entries_quoted(p_source bigint, p_passage text, p_entry integer)
     RETURNS TABLE (n integer, entry_key text, revision text, published_on date, link text, shown text)
@@ -32,7 +32,8 @@ CREATE FUNCTION memory.feed_entries_quoted(p_source bigint, p_passage text, p_en
     FROM memory.source_entries AS e
     JOIN memory.sources AS s USING (source_id)
     CROSS JOIN LATERAL (SELECT substr(s.body, e.start_char + 1, e.end_char - e.start_char) AS body) AS b
-    CROSS JOIN LATERAL (SELECT b.body, split_part(b.body, E'\n', 1) AS heading, strpos(b.body, E'\n> ') AS mark) AS t
+    CROSS JOIN LATERAL (SELECT b.body, CASE WHEN e.title = '' THEN '' ELSE split_part(b.body, E'\n', 1) END AS heading,
+                               strpos(b.body, E'\n> ') AS mark) AS t
     CROSS JOIN LATERAL (SELECT CASE WHEN t.mark > 0 THEN split_part(substr(t.body, t.mark + 3), E'\n', 1) ELSE '' END
                         AS words) AS w
     WHERE e.source_id = p_source AND s.agent_id = public.lina_current_agent()
@@ -109,7 +110,8 @@ BEGIN
     END IF;
 
     -- As memory.feed_publish_check: a change of the person's settings is seen or waits. Taken before the source's lock,
-    -- which a forgetting may hold.
+    -- which a forgetting may hold. Without a row there is nothing to lock, so a person who never chose anything gets one.
+    INSERT INTO memory.feed_settings (holder) VALUES (v_person) ON CONFLICT (holder) DO NOTHING;
     PERFORM FROM memory.feed_settings AS c WHERE c.holder = v_person FOR SHARE;
 
     -- Every way of forgetting the page locks the source, so this lock is enough. One on its message as well would wait
@@ -154,6 +156,11 @@ BEGIN
                   WHERE r.source_id = held.source_id AND r.entries_total IS NOT NULL) THEN
         RETURN QUERY SELECT CASE WHEN quoted.places > 1 THEN 'entry_unclear' ELSE 'not_in_entry' END, NULL::bigint,
             NULL::text;
+        RETURN;
+    ELSIF held.body ~ ('^(?:[\s\uFEFF]|<\?(?:[^?]|\?(?!>))*\?>|<!--(?:[^-]|-(?!->))*-->|<![Dd][^>]*>)*'
+                       || '<(?:[\w.-]+:)?(?:rss|feed|RDF)[\s/>]') THEN
+        -- The source of a feed, read raw: its entries are known only from a plain read.
+        RETURN QUERY SELECT 'feed_source'::text, NULL::bigint, NULL::text;
         RETURN;
     ELSIF p_entry IS NOT NULL THEN
         RETURN QUERY SELECT 'no_entries'::text, NULL::bigint, NULL::text;

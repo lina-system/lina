@@ -23,7 +23,8 @@ const MAX_FIELD: usize = 2048;
 pub struct Entry {
 	/// RSS `guid`, Atom `id` or RDF `rdf:about`.
 	pub key:       Option<String>,
-	/// Title on one line; `Untitled` when the entry has none.
+	/// Title on one line; empty when the entry has none, which the text shows
+	/// as `Untitled`.
 	pub title:     String,
 	/// Absolute HTTP(S) address, an Atom `rel="alternate"` one when there is
 	/// one.
@@ -171,14 +172,19 @@ fn finish(item: Item) -> (Entry, String) {
 		.map(String::from);
 	let entry = Entry {
 		key: exact(item.key),
-		title: prose(item.title).unwrap_or_else(|| "Untitled".to_owned()),
+		title: prose(item.title).unwrap_or_default(),
 		link,
 		published: exact(item.published),
 		updated: exact(item.updated),
 		start: 0,
 		end: 0,
 	};
-	let mut text = format!("## {}\n", entry.title);
+	let heading = if entry.title.is_empty() {
+		"Untitled"
+	} else {
+		&entry.title
+	};
+	let mut text = format!("## {heading}\n");
 	let _ = match &entry.published {
 		Some(date) => write!(text, "Published: {date}"),
 		None => write!(text, "Undated: the feed gives no publication date"),
@@ -475,6 +481,24 @@ mod tests {
 			text_of(&feed, 1),
 			"## Second entry\nUndated: the feed gives no publication date\n\n> Entry content"
 		);
+	}
+
+	#[test]
+	fn a_missing_title_is_told_apart_from_one_that_says_untitled() {
+		let xml = "<rss><channel><title>News</title>
+		<item><description>Said.</description></item>
+		<item><title>Untitled</title></item></channel></rss>";
+		let feed = rendered(xml, 10);
+		let titles: Vec<&str> = feed
+			.feed
+			.entries
+			.iter()
+			.map(|entry| entry.title.as_str())
+			.collect();
+		assert_eq!(titles, ["", "Untitled"]);
+		for n in 0..2 {
+			assert!(text_of(&feed, n).starts_with("## Untitled\n"));
+		}
 	}
 
 	#[test]

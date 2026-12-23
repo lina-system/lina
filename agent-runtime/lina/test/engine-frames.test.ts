@@ -322,6 +322,51 @@ describe("a turn crosses the wire", () => {
 		expect(empty!.feed).toEqual({ entries: [], total: 0 });
 	}, 90_000);
 
+	test("a document or image the reader cannot open is a failed read, and one that holds no text says so", async () => {
+		const document = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+		const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+		const files: Record<string, [string, string | Uint8Array<ArrayBuffer>]> = {
+			"/broken.pdf": ["application/pdf", "%PDF-1.7 broken"],
+			"/broken.docx": [document, "PK not a document"],
+			"/broken.png": ["image/png", "not an image"],
+			"/blob": ["application/octet-stream", new Uint8Array([0, 1, 2, 3, 255, 254])],
+			"/dot.png": ["image/png", Uint8Array.fromBase64(png)],
+			"/scan.tiff": ["image/tiff", new Uint8Array([73, 73, 42, 0, 8, 0, 0, 0, 0, 0])],
+			"/talk.mp3": ["audio/mpeg", new Uint8Array([73, 68, 51, 4, 0, 0])],
+			"/pack.tar": ["application/x-tar", await new Bun.Archive({ "data.bin": new Uint8Array([0, 1, 2, 3]) }).bytes()],
+		};
+		const read = Object.keys(files).map(file => (file === "/pack.tar" ? `${file}:data.bin` : file));
+		using server = Bun.serve({
+			port: 0,
+			fetch: req => {
+				const [type, body] = files[new URL(req.url).pathname]!;
+				return new Response(body, { headers: { "content-type": type } });
+			},
+		});
+		const at = `http://127.0.0.1:${server.port}`;
+		const engine = await h.start(await makeLayout(), { NO_PROXY: "127.0.0.1" });
+		engine.send(openFrame(h.recorder));
+		h.recorder.script(...read.map(file => readCall(at + file)), { text: "Read them." });
+		engine.send(say("read them"));
+		await engine.driveTurn();
+		const facts = (type: "read" | "read_failed") => engine.framesOf(type).map(({ type: _, tool: __, call: ___, ...rest }) => rest);
+		expect(facts("read_failed")).toEqual(
+			["/broken.pdf", "/broken.docx", "/broken.png", "/blob"].map(file => ({
+				source: at + file,
+				final_url: at + file,
+				code: "unreadable_document",
+				status: 200,
+			})),
+		);
+		expect(facts("read")).toEqual(
+			["/dot.png", "/scan.tiff", "/talk.mp3", "/pack.tar:data.bin"].map(file => ({ kind: "web_page", source: at + file, final_url: at + file, text: "", no_text: true })),
+		);
+		expect(engine.framesOf("settled")).toMatchObject([{ outcome: "completed" }]);
+		// A scheduled run fails by the result's own error flag, which none of these sets.
+		const results = engine.framesOf("line").map(({ line }) => JSON.parse(line as string)).filter(({ message }) => message?.role === "toolResult");
+		expect(results.map(({ message }) => message.isError)).toEqual(read.map(() => false));
+	}, 90_000);
+
 	test("a failed web read is reported with its status", async () => {
 		using server = Bun.serve({
 			port: 0,

@@ -11,6 +11,7 @@ const WORDS: &str = "Harbor Festival opens on 5 March 2027 at 19:00.";
 #[derive(Clone, Copy)]
 struct Entry<'a> {
     key: &'a str,
+    /// Empty: the feed gives none, and the reader writes "Untitled".
     title: &'a str,
     words: &'a str,
     link: Option<&'a str>,
@@ -32,6 +33,8 @@ const FESTIVAL: Entry<'_> = Entry {
     link: Some("https://example.com/harbor"),
     age: Some(1),
 };
+
+const EXCLUDE_CONCERTS: &str = "SELECT memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'topic', 'Concerts', 'Concerts')->>'outcome'";
 
 fn digest(text: &str) -> String {
     base16ct::lower::encode_string(&Sha256::digest(text.as_bytes()))
@@ -99,7 +102,12 @@ impl World {
                 .map_or(String::new(), |link| format!("\n\n[Read more]({link})"));
             text.push_str("\n\n");
             let start = text.chars().count() as i32;
-            text.push_str(&format!("## {}\n{date}\n\n> {}{link}", e.title, e.words));
+            let heading = if e.title.is_empty() {
+                "Untitled"
+            } else {
+                e.title
+            };
+            text.push_str(&format!("## {heading}\n{date}\n\n> {}{link}", e.words));
             ranges.push((start, text.chars().count() as i32));
             text.push_str("\n\n---");
         }
@@ -116,7 +124,7 @@ impl World {
             })
             .await;
         for (n, (e, (start, end))) in entries.iter().zip(ranges).enumerate() {
-            let revision = digest(&format!("{}{:?}{:?}{}", e.title, e.link, e.age, e.words));
+            let revision = digest(&format!("{}{:?}{}", e.title, e.age, e.words));
             run(&self.o, "INSERT INTO memory.source_entries (source_id, n, agent_id, holder, entry_key, revision, title, link, published_on, start_char, end_char)
                 VALUES ($1, $2, $3, 'owner', $4, $5, $6, $7, (now() AT TIME ZONE 'UTC')::date - $8::integer, $9, $10)",
                 &[&source, &(n as i32), &agent, &e.key, &revision, &e.title, &e.link, &e.age, &start, &end]).await;
@@ -541,24 +549,189 @@ async fn an_excluded_topic_or_source_is_refused_until_the_exclusion_is_undone() 
 
 #[tokio::test]
 async fn an_exclusion_made_while_an_item_is_proposed_refuses_it() {
-    let w = World::new("feed_entry_race").await;
+    for (name, chose_before) in [("feed_entry_race", true), ("feed_entry_race_new", false)] {
+        let w = World::new(name).await;
+        let (turn, source) = w.new_feed("alpha", &[FESTIVAL]).await;
+        if chose_before {
+            let id = w.exclude(Target::Topic, "Concerts").await;
+            w.include(id).await;
+        }
+        let person = connect(&w.db.app_dsn()).await;
+        exec(&person, "BEGIN").await;
+        let said: String = one(&person, EXCLUDE_CONCERTS, &[]).await;
+        assert_eq!(said, "done");
+        let topics = ["concerts".to_owned()];
+        let p = Proposal {
+            topics: &topics,
+            ..opening()
+        };
+        let (refused, ()) = tokio::join!(w.propose("alpha", turn, source, &p), async {
+            w.waiting(1).await;
+            exec(&person, "COMMIT").await;
+        });
+        assert!(
+            matches!(refused, Err(Error::Excluded)),
+            "{name}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_first_exclusion_is_confirmed_only_after_the_proposal_it_came_too_late_for() {
+    let w = World::new("feed_entry_first_exclusion").await;
     let (turn, source) = w.new_feed("alpha", &[FESTIVAL]).await;
-    let id = w.exclude(Target::Topic, "Concerts").await;
-    w.include(id).await;
     let person = connect(&w.db.app_dsn()).await;
-    exec(&person, "BEGIN").await;
-    let said: String = one(&person, "SELECT memory.feed_feedback_add(gen_random_uuid(), 'exclude', 'topic', 'Concerts', 'Concerts')->>'outcome'", &[]).await;
-    assert_eq!(said, "done");
+    let exclusion = one::<String>(&person, EXCLUDE_CONCERTS, &[]);
+    tokio::pin!(exclusion);
     let topics = ["concerts".to_owned()];
     let p = Proposal {
         topics: &topics,
         ..opening()
     };
-    let (refused, ()) = tokio::join!(w.propose("alpha", turn, source, &p), async {
-        w.waiting(1).await;
-        exec(&person, "COMMIT").await;
-    });
+    let early = w
+        .store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            tx.execute("SELECT set_config('lina.holder', 'owner', true)", &[])
+                .await?;
+            let added = feed::contribute(tx, turn, source, &p).await;
+            assert!(matches!(added, Ok(Contributed::Added(_))), "{added:?}");
+            Ok(tokio::select! {
+                said = &mut exclusion => Some(said),
+                () = w.waiting(1) => None,
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(early, None, "the exclusion was confirmed first");
+    assert_eq!(exclusion.await, "done");
+}
+
+#[tokio::test]
+async fn the_source_of_a_feed_is_no_page() {
+    let w = World::new("feed_entry_raw").await;
+    let turn = w.turn("alpha", "owner").await;
+    let raw = |before: &str, root: &str| {
+        format!("{before}<{root}><title>Harbor Festival</title><description>{WORDS}</description>")
+    };
+    let declared = "\u{feff}<?xml version=\"1.0\"?>\n<?xml-stylesheet href=\"a.xsl\"?>\n<!-- made - by > hand -->\n<!DOCTYPE rss>\n";
+    for (n, (before, root)) in [
+        ("", "rss version=\"2.0\""),
+        ("\u{feff}", "rss"),
+        (" \r\n\t", "feed xmlns=\"http://www.w3.org/2005/Atom\""),
+        (declared, "rdf:RDF"),
+        ("<!---->", "atom:feed"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let address = format!("https://example.com/raw/{n}");
+        let source = w.page(turn, &address, &raw(before, root)).await;
+        let refused = w.propose("alpha", turn, source, &opening()).await;
+        assert!(
+            matches!(refused, Err(Error::FeedSource)),
+            "{before:?} {root}: {refused:?}"
+        );
+    }
+    assert_eq!(w.rows().await, 0);
+    // A page about feeds, and a page in another markup, are pages.
+    for (address, root) in [
+        ("https://example.com/about", "p>We have an <rss"),
+        ("https://example.com/other", "feedback"),
+    ] {
+        let source = w
+            .page(turn, address, &raw("<?xml version=\"1.0\"?>", root))
+            .await;
+        w.added("alpha", turn, source, &opening()).await;
+    }
+
+    // Read both ways in one turn, the feed's entries are found, not its source.
+    let turn = w.turn("alpha", "owner").await;
+    let feed = w.feed("alpha", turn, FEED, None, &[FESTIVAL]).await;
+    let source = w.page(turn, FEED, &raw("", "rss")).await;
+    w.answered("alpha", turn, FEED, None, Answer::Page(source))
+        .await;
+    let found = w
+        .store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            Ok(feed::page_read(tx, turn, FEED, WORDS).await.ok())
+        })
+        .await
+        .unwrap();
+    assert_eq!(found, Some(feed));
+}
+
+#[tokio::test]
+async fn an_entrys_own_link_is_compared_when_the_agent_names_another() {
+    let w = World::new("feed_entry_own_link").await;
+    let tickets = Entry {
+        link: Some("https://tickets.example.net/harbor"),
+        ..FESTIVAL
+    };
+    let (turn, source) = w.new_feed("alpha", &[tickets]).await;
+    let p = Proposal {
+        link: Some(FEED),
+        ..opening()
+    };
+    let id = w.exclude(Target::Source, "tickets.example.net").await;
+    let refused = w.propose("alpha", turn, source, &p).await;
     assert!(matches!(refused, Err(Error::Excluded)), "{refused:?}");
+    w.include(id).await;
+}
+
+#[tokio::test]
+async fn an_item_is_left_out_when_its_entrys_own_link_is_excluded_later() {
+    let w = World::new("feed_entry_own_link_later").await;
+    let tickets = Entry {
+        link: Some("https://tickets.example.net/harbor"),
+        ..FESTIVAL
+    };
+    let (turn, source) = w.new_feed("alpha", &[tickets]).await;
+    let p = Proposal {
+        link: Some(FEED),
+        ..opening()
+    };
+    let item = w.added("alpha", turn, source, &p).await;
+    assert_eq!(w.ids("owner").await, [item]);
+    w.exclude(Target::Source, "tickets.example.net").await;
+    assert_eq!(w.ids("owner").await, Vec::<i64>::new());
+}
+
+#[tokio::test]
+async fn the_readers_word_for_a_missing_title_supports_nothing_and_a_title_of_that_word_does() {
+    let w = World::new("feed_entry_untitled").await;
+    let nameless = Entry {
+        key: "urn:nameless",
+        title: "",
+        words: "Doors open one hour before the start.",
+        ..FESTIVAL
+    };
+    let named = Entry {
+        key: "urn:named",
+        title: "Untitled",
+        words: "The show of that name opens at the pier.",
+        ..FESTIVAL
+    };
+    let (turn, source) = w.new_feed("alpha", &[nameless, named]).await;
+    let about = |e: Entry<'static>, event| Proposal {
+        title: event,
+        ..plain(e.words, event, "It opens.")
+    };
+    let refused = w
+        .propose("alpha", turn, source, &about(nameless, "Untitled"))
+        .await;
+    assert!(
+        matches!(refused, Err(Error::UnsupportedEvent)),
+        "{refused:?}"
+    );
+    w.added("alpha", turn, source, &about(nameless, "Doors"))
+        .await;
+    w.added("alpha", turn, source, &about(named, "Untitled"))
+        .await;
+    let listed = w.listed("owner", None, 9).await.contributions;
+    assert_eq!(
+        [&listed[0].passage, &listed[1].passage],
+        [named.words, nameless.words]
+    );
 }
 
 #[tokio::test]

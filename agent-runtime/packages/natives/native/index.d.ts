@@ -2268,7 +2268,7 @@ export interface ReaderFeed {
 export interface ReaderFeedEntry {
   /** The feed's own identifier of the entry. */
   key?: string
-  /** Title on one line. */
+  /** Title on one line; empty when the entry has none. */
   title: string
   /** Absolute HTTP(S) address. */
   link?: string

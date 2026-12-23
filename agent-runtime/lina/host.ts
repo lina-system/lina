@@ -777,7 +777,7 @@ export class Engine {
 			  }
 			| undefined;
 		if (tool === "read") {
-			for (const { kind, source, text, finalUrl, feed, failure } of r?.details?.[kReadOriginals] ?? []) {
+			for (const { kind, source, text, finalUrl, feed, failure, noText } of r?.details?.[kReadOriginals] ?? []) {
 				if (failure)
 					this.#send({
 						type: "read_failed",
@@ -790,7 +790,7 @@ export class Engine {
 						retry_after_s: failure.retryAfterS,
 					});
 				// A page with no text was still read; the core keeps that it was empty.
-				else if (text !== "" || kind === "web_page") this.#sendRead(tool, call, kind, source, text, finalUrl, feed);
+				else if (text !== "" || kind === "web_page") this.#sendRead(tool, call, kind, source, text, finalUrl, feed, noText);
 			}
 			delete r?.details?.[kReadOriginals];
 		} else if ((tool === "web_search" || tool === "browser") && r?.details?.error === undefined) {
@@ -933,6 +933,7 @@ export class Engine {
 		text: string,
 		finalUrl?: string,
 		feed?: ReadFrame["feed"],
+		noText?: boolean,
 	): void {
 		const stored = text.replaceAll("\0", "\ufffd"),
 			bytes = Buffer.byteLength(stored);
@@ -943,6 +944,7 @@ export class Engine {
 			kind,
 			source,
 			final_url: finalUrl,
+			...(noText && { no_text: true }),
 			...(bytes > WHOLE_LIMIT
 				? { sha256: new Bun.CryptoHasher("sha256").update(stored).digest("hex"), bytes }
 				: { text: stored, feed }),

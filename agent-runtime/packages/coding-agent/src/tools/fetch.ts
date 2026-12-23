@@ -82,6 +82,8 @@ const IMAGE_MIME_BY_EXTENSION = new Map([
 	[".gif", "image/gif"],
 	[".webp", "image/webp"],
 ]);
+/** Files that can be sound and still hold no text. */
+const TEXTLESS_MIME = /^(?:image|audio|video)\//;
 const INLINE_IMAGE_MIMES = new Set(IMAGE_MIME_BY_EXTENSION.values());
 const MAX_INLINE_IMAGE_SOURCE_BYTES = 20 * 1024 * 1024;
 const MAX_INLINE_IMAGE_OUTPUT_BYTES = 300 * 1024;
@@ -409,7 +411,14 @@ async function renderUrl(url: string, ctx: RenderContext): Promise<FetchRenderRe
 	if (output.status === 204) {
 		return result({ ...base, notes: [...base.notes, "HTTP 204 No Content"] }, mime, "no-content", "");
 	}
-	if (output.kind === "blob") return renderBlob(base, output, ctx, { excludeWebP });
+	if (output.kind === "blob") {
+		const rendered = await renderBlob(base, output, ctx, { excludeWebP });
+		const { method, contentType } = rendered;
+		const unreadable = method === "image-invalid" || (method === "binary" && !TEXTLESS_MIME.test(contentType));
+		return unreadable
+			? { ...rendered, failure: { code: "unreadable_document", ...(output.status && { status: output.status }) } }
+			: rendered;
+	}
 	const wall = output.verdict === "wall";
 	if (output.kind === "failed" || (wall && !raw)) {
 		const status = output.status ?? 0;
@@ -553,6 +562,8 @@ export async function fetchReadUrl(
 		? result.content
 		: `URL: ${result.finalUrl}\nContent-Type: ${result.contentType}\nMethod: ${result.method}\n${notes}\n---\n\n${result.content}`;
 	const artifact = options?.ensureArtifact ? await persistReadUrlArtifact(session, output) : undefined;
+	// A binary or image body is a notice about it, not the page.
+	const notice = result.method === "binary" || result.method.startsWith("image");
 
 	return {
 		artifactId: artifact?.id,
@@ -566,20 +577,17 @@ export async function fetchReadUrl(
 			raw: raw || undefined,
 			truncated: result.truncated,
 			notes: result.notes,
-			// A binary or image body is a notice about it, not the page.
-			...(result.method !== "binary" &&
-				!result.method.startsWith("image") && {
-					[kReadOriginals]: [
-						{
-							kind: "web_page",
-							source: result.url,
-							text: result.content,
-							finalUrl: result.finalUrl,
-							feed: result.feed,
-							failure: result.failure,
-						},
-					],
-				}),
+			[kReadOriginals]: [
+				{
+					kind: "web_page",
+					source: result.url,
+					text: notice ? "" : result.content,
+					finalUrl: result.finalUrl,
+					feed: result.feed,
+					failure: result.failure,
+					noText: notice && !result.failure,
+				},
+			],
 		},
 		image: result.image,
 		output,
@@ -665,7 +673,7 @@ async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<
 	const text = decodeBody(Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength), "text/plain");
 	if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
 	const octet = "application/octet-stream";
-	return result(base, octet, "archive", buildBinaryNotice(url, octet, file.size));
+	return result(base, octet, "binary", buildBinaryNotice(url, octet, file.size));
 }
 
 /** Materialize rendered URL body text to a local file for tools that require filesystem paths. */

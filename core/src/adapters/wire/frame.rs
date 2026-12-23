@@ -626,6 +626,9 @@ pub struct Read {
     pub final_url: Option<String>,
     #[serde(default)]
     pub feed: Option<Feed>,
+    /// The address answered with an image or another file that has no text to keep; the text is empty then.
+    #[serde(default)]
+    pub no_text: bool,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -712,6 +715,7 @@ pub struct Feed {
 pub struct FeedEntry {
     #[serde(default)]
     pub key: Option<String>,
+    /// Empty when the entry has none; the text then shows `Untitled`.
     pub title: String,
     #[serde(default)]
     pub link: Option<String>,
@@ -749,6 +753,7 @@ pub enum ReadFailure {
     ServerError,
     HttpError,
     UnreadableFeed,
+    UnreadableDocument,
     PrivateAddress,
     Unreachable,
 }
@@ -764,6 +769,7 @@ impl ReadFailure {
             Self::ServerError => "server_error",
             Self::HttpError => "http_error",
             Self::UnreadableFeed => "unreadable_feed",
+            Self::UnreadableDocument => "unreadable_document",
             Self::PrivateAddress => "private_address",
             Self::Unreachable => "unreachable",
         }
@@ -1020,7 +1026,7 @@ mod tests {
     fn a_masked_entry_moves_its_own_range_only() {
         let entry = |start, end| FeedEntry { title: "가".into(), start, end, ..FeedEntry::default() };
         let read = |text: &str, entries| Read {
-            tool: "read".into(), call: "c1".into(), kind: SourceKind::WebPage, source: String::new(), final_url: None,
+            tool: "read".into(), call: "c1".into(), kind: SourceKind::WebPage, source: String::new(), final_url: None, no_text: false,
             feed: Some(Feed { entries, total: 2 }), body: Body::Text { text: text.into() },
         };
         let mask = |text: &str| text.replace("hunter2", "«gone»").replace("a|b", "ab");
