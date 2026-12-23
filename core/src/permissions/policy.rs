@@ -713,8 +713,10 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
             let compatible = matches!(ip.segments(), [0, 0, 0, 0, 0, 0, ..]);
             // The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.
             let local_nat64 = matches!(ip.segments(), [0x64, 0xff9b, 1, ..]);
+            // IPv4-translated (RFC 2765) and Teredo (RFC 4380) addresses lead to an IPv4 host by way of a translator or a tunnel.
+            let translated = matches!(ip.segments(), [0, 0, 0, 0, 0xffff, 0, ..] | [0x2001, 0, ..]);
             // fe80::/9 is link-local and the deprecated site-local fec0::/10.
-            compatible || f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || local_nat64 || carried_ipv4(ip).is_some_and(v4)
+            compatible || f & 0xfe00 == 0xfc00 || f & 0xff80 == 0xfe80 || local_nat64 || translated || carried_ipv4(ip).is_some_and(v4)
         }
     }
 }

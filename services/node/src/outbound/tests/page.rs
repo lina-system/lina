@@ -123,6 +123,8 @@ async fn a_page_reaches_no_private_address_and_no_service_of_the_run() {
         "100.64.0.1",
         "fd00::1",
         "fec0::1",
+        "::ffff:0:7f00:1",
+        "2001::80ff:fffe",
         "0.0.0.0",
         "printer.local",
         "2130706433",
@@ -135,7 +137,7 @@ async fn a_page_reaches_no_private_address_and_no_service_of_the_run() {
     }
     assert_eq!(hits.load(Ordering::SeqCst), 0);
     let lines = f.audit();
-    assert_eq!(lines.len(), 16);
+    assert_eq!(lines.len(), 18);
     assert_eq!(
         lines[0]["host"],
         json!(format!("127.0.0.1:{}", service.port()))
@@ -171,6 +173,8 @@ async fn a_page_reaches_no_public_address_that_leads_into_the_nodes_own_network(
         ("64:ff9b::a00:1", Err(2)),
         ("64:ff9b:1::5db8:d70e", Err(2)),
         ("2002:a00:1::1", Err(2)),
+        ("::ffff:0:7f00:1", Err(2)),
+        ("2001::80ff:fffe", Err(2)),
         // The node's own public IPv4 address, carried by NAT64 and by 6to4.
         ("64:ff9b::cb00:7109", Err(2)),
         ("2002:cb00:7109::1", Err(2)),

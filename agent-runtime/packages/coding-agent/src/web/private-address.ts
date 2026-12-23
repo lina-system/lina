@@ -50,10 +50,12 @@ export function isPrivateIp(ip: string): boolean {
 	const canonical = bareHost(new URL(`http://[${ip}]`).hostname);
 	const groups = ipv6Groups(canonical);
 	const zero = (from: number, to: number) => groups.slice(from, to).every(group => group === 0);
-	// `::`, `::1`, the deprecated IPv4-compatible addresses and the mapped ones.
+	// `::`, `::1`, the deprecated IPv4-compatible addresses, the mapped ones and the IPv4-translated ones.
 	if (zero(0, 6) || canonical.startsWith("::ffff:")) return true;
 	const [first = 0, second = 0, third = 0] = groups;
 	const carried = (high = 0, low = 0) => isPrivateIp(`${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`);
+	// A Teredo address leads to an IPv4 host by way of a tunnel.
+	if (first === 0x2001 && second === 0) return true;
 	if (first === 0x2002) return carried(second, third);
 	if (first === 0x64 && second === 0xff9b) {
 		// The local-use NAT64 prefix (RFC 8215) leads into the operator's own network.

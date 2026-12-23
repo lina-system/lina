@@ -460,11 +460,12 @@ mod tests {
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         assert!(public("example.com", &[ip("93.184.215.14"), ip("2606:2800:21f:cb07:6820:80da:af6b:8b2c")]));
         assert!(public("93.184.215.14", &[ip("93.184.215.14")]));
+        assert!(public("[2606:4700:4700::1111]", &[ip("2606:4700:4700::1111")]));
         // An IPv6 address that carries an IPv4 one (NAT64, 6to4) is as public as that one.
         for carried in ["64:ff9b::5db8:d70e", "2002:5db8:d70e::1", "64:ff9b:2::1"] {
             assert!(public("example.com", &[ip(carried)]), "{carried}");
         }
-        for carried in ["64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b:1::5db8:d70e", "64:ff9b:1:ffff::1", "2002:a00:1::", "2002:c0a8:101::1"] {
+        for carried in ["64:ff9b::a00:1", "64:ff9b::a9fe:a9fe", "64:ff9b::7f00:1", "64:ff9b:1::5db8:d70e", "64:ff9b:1:ffff::1", "2002:a00:1::", "2002:c0a8:101::1", "::ffff:0:7f00:1", "2001::80ff:fffe"] {
             assert!(!public("example.com", &[ip(carried)]), "{carried}");
             assert!(!public_name(&format!("[{carried}]")), "{carried}");
         }
