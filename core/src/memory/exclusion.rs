@@ -23,7 +23,7 @@ const IS_ACTIVE: &str = "SELECT EXISTS (SELECT FROM memory.exclusions
     WHERE released_at IS NULL AND memory.fold(scope) = memory.fold($1))";
 const STATED: &str = "SELECT memory.stated_values($1, $2)";
 const EXCLUDE: &str = "SELECT memory.exclude($1, $2, $3)";
-const WITHOUT: &str = "SELECT memory.without_excluded($1)";
+const WITHOUT: &str = "SELECT memory.without_excluded($1, $2)";
 const RELEASE: &str = "SELECT memory.release_exclusion($1, $2, $3)";
 
 const SCOPE_MAX: usize = 80;
@@ -239,8 +239,13 @@ async fn exclude(
 }
 
 /// `text` without the values it states of an excluded detail, for a record no turn erases later.
-pub(crate) async fn without(tx: &Transaction<'_>, text: &str) -> Result<String, StoreError> {
-    Ok(tx.query_one(WITHOUT, &[&text]).await?.get(0))
+/// The values `about` states go too, for words written about another text.
+pub(crate) async fn without(
+    tx: &Transaction<'_>,
+    text: &str,
+    about: Option<&str>,
+) -> Result<String, StoreError> {
+    Ok(tx.query_one(WITHOUT, &[&text, &about]).await?.get(0))
 }
 
 /// Whether some string inside `doc` states an excluded detail.
@@ -256,7 +261,7 @@ pub(crate) async fn stated_in(tx: &Transaction<'_>, doc: &Value) -> Result<bool,
         }
     }
     for text in texts {
-        if without(tx, text).await? != text {
+        if without(tx, text, None).await? != text {
             return Ok(true);
         }
     }
@@ -278,14 +283,11 @@ pub(crate) async fn withholds(
     Ok(withheld.iter().any(|(_, held)| *held))
 }
 
-pub(crate) async fn withheld(tx: &Transaction<'_>, turn: Uuid) -> Result<Vec<String>, StoreError> {
-    let withheld = records::withheld(tx, turn, "").await?;
-    Ok(withheld.into_iter().map(|(value, _)| value).collect())
-}
-
 /// Removes the files under the folders `pending` written since `since` that hold one of `values`: long tool results and the engine
-/// session's own copies, which no row records.
+/// session's own copies, which no row records. The folder of long results is shared by all agents, so only values that mean
+/// the same thing wherever they stand belong here.
 pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: SystemTime) {
+    let written: Vec<Regex> = values.iter().map(|value| as_written(value)).collect();
     while let Some(folder) = pending.pop() {
         for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
             let path = entry.path();
@@ -300,16 +302,31 @@ pub(crate) fn remove_files(mut pending: Vec<PathBuf>, values: &[String], since: 
                 continue;
             }
             let holds = std::fs::read(&path).is_ok_and(|bytes| {
-                let text = String::from_utf8_lossy(&bytes).to_lowercase();
-                values
-                    .iter()
-                    .any(|value| text.contains(&value.to_lowercase()))
+                let text = String::from_utf8_lossy(&bytes);
+                written.iter().any(|value| value.is_match(&text))
             });
             if holds && let Err(error) = std::fs::remove_file(&path) {
                 eprintln!("lina-core: removing {}: {error}", path.display());
             }
         }
     }
+}
+
+/// The places a text writes `value`, as `memory.value_pattern` finds them in the store.
+fn as_written(value: &str) -> Regex {
+    let inner = if value.contains(|c: char| c.is_ascii_digit()) {
+        let signs: Vec<String> = value
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .map(String::from)
+            .collect();
+        signs.join("[^0-9A-Za-z가-힣]{0,2}")
+    } else {
+        let words: Vec<String> = value.split_whitespace().map(regex::escape).collect();
+        words.join(r"\s+")
+    };
+    Regex::new(&format!("(?i)(?:^|[^0-9A-Za-z]){inner}(?:$|[^0-9A-Za-z])"))
+        .expect("a value of letters and digits is a pattern")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -338,7 +355,16 @@ fn asked(text: &str) -> Option<Asked> {
 }
 
 fn asks_release(text: &str) -> bool {
-    sentences(text).any(|sentence| RELEASED.is_match(&sentence))
+    sentences(text).any(|sentence| {
+        // "Remember, never store it again" and "you can keep it out of your notes" say the opposite.
+        RELEASED.is_match(&sentence)
+            && !sentence.split(|c: char| !c.is_alphanumeric()).any(|word| {
+                matches!(
+                    word,
+                    "not" | "never" | "no" | "don" | "dont" | "without" | "out" | "stop"
+                )
+            })
+    })
 }
 
 /// The message's sentences that speak for the person, folded and without their final mark.
@@ -414,6 +440,19 @@ mod tests {
     }
 
     #[test]
+    fn a_file_holds_a_value_in_the_ways_a_text_writes_it() {
+        for (value, text, holds) in [
+            ("QZ4471", "go to qz-4471, then left", true),
+            ("QZ4471", "{\"room\":\"QZ4471\"}", true),
+            ("QZ4471", "part QZ44715", false),
+            ("Dana Reed", "ask dana  reed.", true),
+            ("12 Baker Street", "12, Baker Street", true),
+        ] {
+            assert_eq!(as_written(value).is_match(text), holds, "{value} in {text}");
+        }
+    }
+
+    #[test]
     fn only_an_explicit_release_releases() {
         for text in [
             "You can remember my room number again.",
@@ -429,6 +468,9 @@ mod tests {
             "Remember that my room number is 1207.",
             "Can you remember my room number again?",
             "You can't keep my room number.",
+            "Remember, never store my room number again.",
+            "Remember not to save my room number again.",
+            "You can keep my room number out of your notes.",
             "방 번호는 1207호야",
             "방 번호 기억해 줘",
             "방 번호 기억해도 돼?",

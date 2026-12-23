@@ -598,6 +598,20 @@ pub(crate) async fn withheld(
     Ok(rows.iter().map(|row| (row.get(0), row.get(1))).collect())
 }
 
+/// The values the open turn withholds that mean the same thing wherever they stand.
+pub(crate) async fn withheld_telling(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<Vec<String>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT value FROM talk.withheld_values($1) WHERE telling",
+            &[&turn],
+        )
+        .await?;
+    Ok(rows.iter().map(|row| row.get(0)).collect())
+}
+
 pub(crate) async fn withhold_named(
     tx: &Transaction<'_>,
     turn: Uuid,

@@ -9,8 +9,8 @@
 --       talk.withhold_open_turns(), talk.keep_from(bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
 --       talk.erase_in_text(text, text[]), talk.erase_in_json(jsonb, text[]),
 --       goals.erase_withheld_requests(uuid[], text[]), memory.erase_withheld_sources(bigint[], text[]), memory.exclude(text, bigint, text),
---       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text),
---       memory.excluded_values(text, text), memory.stated_values(text, text), memory.value_pattern(text);
+--       memory.release_exclusion(text, bigint, text), memory.states_excluded(text), memory.without_excluded(text, text),
+--       memory.excluded_values(text, text), memory.stated_values(text, text), memory.value_pattern(text), memory.is_telling(text);
 --   recreate memory.add_line, memory.add_channel_line and memory.remember_line without the exclusion check;
 --   DROP TABLE talk.withheld, memory.exclusions.
 
@@ -36,27 +36,37 @@ CREATE TABLE talk.withheld (
 ALTER TABLE talk.withheld ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON talk.withheld FROM lina_app;
 
--- The values `content` states for `scope`. A sentence states one when it holds every word of the scope. The value is
--- each word with a digit that follows, up to the next clause, or else the phrase after "is" or before 이야/입니다, or
--- else the nearest word with a digit before the scope.
+-- Whether a value says enough to be the same thing wherever it stands. "3" or "12" also counts brushes and hours.
+CREATE FUNCTION memory.is_telling(value text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
+RETURN value ~ '[가-힣]' OR char_length(regexp_replace(value, '[^0-9A-Za-z]', '', 'g')) >= 4;
+
+-- The values `content` states for `scope`. A sentence states one when it holds every word of the scope. The value is what
+-- the sentence links to the scope: the phrase after "is" or 은/는/이/가, or before "is my ...", up to the end of its
+-- clause. A capitalized part after a comma belongs to it ("Flat Rose, Baker Street, London"). Without such a link it is
+-- the nearest word with a digit. A long number inside a phrase counts on its own as well.
 CREATE FUNCTION memory.stated_values(content text, scope text) RETURNS text[]
     LANGUAGE plpgsql IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     sentence text;
     word text;
     found_at integer;
+    scope_from integer;
     scope_to integer;
-    rest text;
     before text;
-    token text;
+    rest text;
+    clause text;
     phrase text;
-    got text[];
+    token text;
     stated text[] := '{}';
     digits CONSTANT text := '[0-9A-Za-z#+-]*[0-9][0-9A-Za-z#:./+-]*';
+    stops CONSTANT text := '\s+(?:and|but|so|because|which|where|when|how|then|on|in|at|near|for|from|with|by|until|since|please|use|그리고|하지만)\y.*$';
+    copula CONSTANT text := '\s*(?:이야|이에요|예요|입니다|이고|이며|이지만|인데|이니까|이다|야|고|며|지만|니까)(?=[\s,]|$).*$';
 BEGIN
     FOR sentence IN
         SELECT s FROM regexp_split_to_table(normalize(coalesce(content, ''), NFC), '[\n!?;]+|[.](?=\s|$)') AS s
     LOOP
+        scope_from := NULL;
         scope_to := 0;
         FOREACH word IN ARRAY regexp_split_to_array(memory.fold(scope), '\s+') LOOP
             found_at := regexp_instr(sentence, '(?<![0-9A-Za-z가-힣])' || regexp_replace(word, '([^0-9A-Za-z가-힣 ])', '\\\1', 'g')
@@ -69,38 +79,52 @@ BEGIN
                 scope_to := NULL;
                 EXIT;
             END IF;
+            scope_from := least(scope_from, found_at);
             scope_to := greatest(scope_to, found_at + char_length(word));
         END LOOP;
         CONTINUE WHEN scope_to IS NULL;
 
+        before := left(sentence, scope_from - 1);
         rest := substr(sentence, scope_to);
-        before := left(sentence, scope_to - 1);
-        got := '{}';
-        FOR token IN
-            SELECT t FROM regexp_split_to_table(rest, '\s+') WITH ORDINALITY AS s(t, n) WHERE t <> '' ORDER BY n
-        LOOP
-            EXIT WHEN cardinality(got) > 0 AND memory.fold(token) IN ('and', 'but', 'so', 'because', '그리고', '하지만');
-            IF token ~ '[0-9]' THEN
-                got := got || rtrim(substring(token FROM digits), '.:/+-');
-                EXIT WHEN token ~ '(고|며|지만|는데|인데|니까)$';
-            END IF;
-        END LOOP;
-        IF cardinality(got) = 0 THEN
-            phrase := coalesce(
-                substring(rest FROM '(?i)^(?:''s)?\s*(?:(?:is|was|are|=|:)\s+)((?!not\y)[^,]+?)(?:\s+(?:and|but|so|because)\y.*|,.*)?$'),
-                substring(rest FROM '^(?:은|는|이|가)?\s*([^,]+?)(?:이야|이에요|예요|입니다|이고|인데|이다|야)(?:[\s,].*)?$')
-            );
-            IF btrim(phrase) <> '' AND phrase !~ '\[not kept\]' THEN
-                got := ARRAY[left(btrim(phrase), 80)];
-            ELSE
-                token := (SELECT t FROM regexp_split_to_table(before, '\s+') WITH ORDINALITY AS s(t, n)
-                          WHERE t ~ '[0-9]' AND strpos(memory.fold(scope), memory.fold(t)) = 0 ORDER BY n DESC LIMIT 1);
-                IF token IS NOT NULL THEN
-                    got := ARRAY[rtrim(substring(token FROM digits), '.:/+-')];
+        phrase := NULL;
+        IF rest ~* '^(?:''s)?\s*(?:(?:is|was|are)\y|[=:])' OR rest ~ '^\s*[은는이가]\s' THEN
+            rest := regexp_replace(rest, '^(?:''s)?\s*(?:is|was|are|[=:]|[은는이가])\s*(?:(?:now|still|지금은|지금|이제)\s+)?', '', 'i');
+            CONTINUE WHEN rest ~* '^(?:not|\[not kept\])';
+            clause := split_part(rest, ',', 1);
+            phrase := regexp_replace(regexp_replace(clause, stops, '', 'i'), copula, '');
+            IF phrase = clause THEN
+                IF rest ~ '[가-힣]' THEN
+                    -- No Korean ending closes the phrase, so only a word with a digit is surely the value.
+                    phrase := CASE WHEN phrase ~ '^\S*[0-9]' THEN split_part(btrim(phrase), ' ', 1) END;
+                ELSE
+                    phrase := phrase || coalesce(substring(substr(rest, char_length(clause) + 1)
+                        FROM '^((?:,\s*(?:[A-Z][^\s,]*|[0-9][^\s,]*\s+[A-Z][^\s,]*)(?:\s+[A-Z0-9][^\s,]*)*(?=,|\s*$))+)'), '');
                 END IF;
             END IF;
+        ELSIF before ~* '\S\s+(?:is|was|are|=)\s+(?:(?:my|the|our|his|her|their)\s+)?$' OR before ~ '[가-힣0-9A-Za-z][은는이가]\s+(?:(?:내|제|우리)\s+)?$' THEN
+            phrase := regexp_replace(before, '(?:\s+(?:is|was|are|=)|[은는이가])\s+(?:(?:my|the|our|his|her|their|내|제|우리)\s+)?$', '', 'i');
+            phrase := regexp_replace(phrase, '^.*(?:,|\s(?:and|but|so|that)\s|:\s)\s*', '', 'i');
+            phrase := CASE WHEN phrase ~ '[0-9]' THEN substring(phrase FROM '\S*[0-9].*$')
+                ELSE coalesce(substring(phrase FROM '((?:[A-Z][^\s]*\s+)*[A-Z][^\s]*)$'), substring(phrase FROM '\S+$')) END;
         END IF;
-        stated := stated || got;
+        IF coalesce(btrim(phrase), '') = '' THEN
+            clause := regexp_replace(ltrim(rest, ', '), ',.*$|' || stops, '', 'i');
+            phrase := coalesce(substring(clause FROM digits), substring(rest FROM digits),
+                (SELECT substring(t FROM digits) FROM regexp_split_to_table(before, '\s+') WITH ORDINALITY AS s(t, n)
+                 WHERE t ~ '[0-9]' AND strpos(memory.fold(scope), memory.fold(t)) = 0 ORDER BY n DESC LIMIT 1));
+        END IF;
+        phrase := btrim(phrase, E' \t"''()[]“”‘’.:/');
+        CONTINUE WHEN coalesce(phrase, '') = '';
+        IF phrase !~ '\s' AND phrase ~ '[0-9]' THEN
+            stated := stated || rtrim(substring(phrase FROM digits), '.:/+-');
+        ELSE
+            stated := stated || phrase;
+            FOR token IN SELECT rtrim(m[1], '.:/+-') FROM regexp_matches(phrase, '(' || digits || ')', 'g') AS m LOOP
+                IF memory.is_telling(token) THEN
+                    stated := stated || token;
+                END IF;
+            END LOOP;
+        END IF;
     END LOOP;
     RETURN ARRAY(SELECT DISTINCT v FROM unnest(stated) AS v WHERE btrim(v) <> '');
 END $$;
@@ -110,7 +134,7 @@ CREATE FUNCTION memory.value_pattern(value text) RETURNS text
     LANGUAGE sql IMMUTABLE SET search_path = pg_catalog, pg_temp
 RETURN '(?<![0-9A-Za-z])' || CASE
     WHEN value ~ '[0-9]' THEN (
-        SELECT string_agg(c, '[-. ]?' ORDER BY n)
+        SELECT string_agg(c, '[^0-9A-Za-z가-힣]{0,2}' ORDER BY n)
         FROM regexp_split_to_table(regexp_replace(value, '[^0-9A-Za-z가-힣]', '', 'g'), '') WITH ORDINALITY AS s(c, n))
     ELSE regexp_replace(regexp_replace(btrim(value), '([^0-9A-Za-z가-힣\s])', '\\\1', 'g'), '\s+', '\\s+', 'g')
 END || '(?![0-9A-Za-z])';
@@ -142,7 +166,8 @@ BEGIN
         WHEN 'string' THEN
             RETURN to_jsonb(talk.erase_in_text(doc #>> '{}', withheld));
         WHEN 'number' THEN
-            RETURN CASE WHEN doc #>> '{}' = ANY (withheld) THEN to_jsonb('[not kept]'::text) ELSE doc END;
+            RETURN CASE WHEN doc #>> '{}' = ANY (withheld) AND memory.is_telling(doc #>> '{}')
+                THEN to_jsonb('[not kept]'::text) ELSE doc END;
         ELSE
             RETURN doc;
     END CASE;
@@ -170,12 +195,20 @@ BEGIN
     RETURN body;
 END $$;
 
--- What may be kept of a text that serves no turn, such as a to-do or an idea.
-CREATE FUNCTION memory.without_excluded(content text) RETURNS text
+-- What may be kept of a text that serves no turn, such as a to-do or an idea. A value that is not telling goes only from
+-- the sentence that states it: "Buy 3 brushes. My room is 3." keeps the brushes. `about` is a text whose values go too,
+-- such as the message a reason was written for.
+CREATE FUNCTION memory.without_excluded(content text, about text DEFAULT NULL) RETURNS text
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT talk.erase_in_text(content, ARRAY(
-        SELECT e.value FROM memory.excluded_values(content, public.lina_current_person()) AS e
-        GROUP BY e.value ORDER BY char_length(e.value) DESC, e.value));
+    SELECT coalesce(string_agg(talk.erase_in_text(piece[1], ARRAY(
+        SELECT v FROM (
+            SELECT e.value FROM memory.excluded_values(piece[1], public.lina_current_person()) AS e
+            UNION
+            SELECT e.value
+            FROM memory.excluded_values(concat_ws(E'\n', content, about), public.lina_current_person()) AS e
+            WHERE memory.is_telling(e.value)) AS u(v)
+        ORDER BY char_length(v) DESC, v)), '' ORDER BY n), content)
+    FROM regexp_matches(content, '(?:[^\n!?;.]|[.](?!\s|$))*(?:[\n!?;.]|$)', 'g') WITH ORDINALITY AS p(piece, n);
 $$;
 
 -- Notes what a message states of an excluded detail for as long as its turn is open. A `user` row is what a turn was
@@ -226,9 +259,9 @@ CREATE FUNCTION talk.withhold_named(turn uuid, scope text, named text[]) RETURNS
     ON CONFLICT DO NOTHING;
 $$;
 
-CREATE FUNCTION talk.withheld_values(turn uuid) RETURNS TABLE (value text, pattern text)
+CREATE FUNCTION talk.withheld_values(turn uuid) RETURNS TABLE (value text, pattern text, telling boolean)
     LANGUAGE sql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
-    SELECT w.value, memory.value_pattern(w.value)
+    SELECT w.value, memory.value_pattern(w.value), memory.is_telling(w.value)
     FROM talk.withheld AS w JOIN talk.turns AS t USING (turn_id)
     WHERE w.turn_id = withheld_values.turn AND t.agent_id = public.lina_current_agent();
 $$;
@@ -238,7 +271,8 @@ CREATE FUNCTION memory.erase_withheld_sources(messages bigint[], withheld text[]
     LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
     DELETE FROM memory.sources AS s
     WHERE s.message_id = ANY (messages)
-        AND EXISTS (SELECT FROM unnest(withheld) AS w WHERE concat_ws(' ', s.origin, s.body) ~* memory.value_pattern(w));
+        AND EXISTS (SELECT FROM unnest(withheld) AS w
+                    WHERE memory.is_telling(w) AND concat_ws(' ', s.origin, s.body) ~* memory.value_pattern(w));
     -- A search or open under way reads again instead of delivering what it already fetched.
     INSERT INTO memory.shared_forget_marks DEFAULT VALUES;
 $$;
@@ -257,6 +291,11 @@ CREATE FUNCTION goals.erase_withheld_requests(turns uuid[], withheld text[]) RET
         last_failure_sig = talk.erase_in_text(l.last_failure_sig, withheld),
         end_note = talk.erase_in_text(l.end_note, withheld)
     WHERE l.turn_id = ANY (turns) OR l.answer_turn_id = ANY (turns);
+    -- Why intake sent the message here, in a model's words.
+    UPDATE public.intake_decisions AS d
+    SET reason = talk.erase_in_text(d.reason, withheld), timeline_line = talk.erase_in_text(d.timeline_line, withheld)
+    FROM goals.request_ledger AS l
+    WHERE l.intake_decision_id = d.decision_id AND l.turn_id = ANY (turns);
 $$;
 
 -- Takes the withheld values out of everything the turn wrote. The session's lines go whole, since an engine's stored
@@ -267,6 +306,7 @@ DECLARE
     -- The longest first, so a value that holds another goes whole.
     gone text[] := ARRAY(SELECT w.value FROM talk.withheld AS w WHERE w.turn_id = erase_withheld.turn
                          GROUP BY w.value ORDER BY char_length(w.value) DESC, w.value);
+    telling text[] := ARRAY(SELECT v FROM unnest(gone) WITH ORDINALITY AS g(v, n) WHERE memory.is_telling(v) ORDER BY n);
     ended talk.turns;
 BEGIN
     IF cardinality(gone) = 0 THEN
@@ -306,8 +346,8 @@ BEGIN
         source_value = talk.erase_in_text(f.source_value, gone), reason = talk.erase_in_text(f.reason, gone)
     WHERE f.turn_id = ended.turn_id;
     UPDATE talk.notices AS n
-    SET data = talk.erase_in_json(n.data, gone), sentence = talk.erase_in_text(n.sentence, gone)
-    WHERE n.agent = ended.agent_id AND n.at >= ended.created_at;
+    SET data = talk.erase_in_json(n.data, telling), sentence = talk.erase_in_text(n.sentence, telling)
+    WHERE n.agent = ended.agent_id AND n.at >= ended.created_at AND cardinality(telling) > 0;
     -- The request of a message that joined the running turn is filed under that message's own id.
     PERFORM goals.erase_withheld_requests(ended.turn_id || ARRAY(
         SELECT substring(m.uid FROM ':([0-9a-f]{32})$')::uuid FROM talk.messages AS m
@@ -436,12 +476,12 @@ END $$;
 -- The core calls these six. The others run only inside them, a trigger or a line writer, and check no caller.
 REVOKE ALL ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    memory.without_excluded(text),
-    memory.value_pattern(text), memory.excluded_values(text, text), memory.states_excluded(text),
+    memory.without_excluded(text, text),
+    memory.value_pattern(text), memory.is_telling(text), memory.excluded_values(text, text), memory.states_excluded(text),
     memory.erase_withheld_sources(bigint[], text[]), goals.erase_withheld_requests(uuid[], text[]),
     talk.erase_in_json(jsonb, text[]),
     talk.erase_in_text(text, text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
     talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
     memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
-    memory.without_excluded(text) TO lina_app;
+    memory.without_excluded(text, text) TO lina_app;

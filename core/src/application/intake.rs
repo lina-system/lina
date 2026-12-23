@@ -780,8 +780,8 @@ async fn prepare_inner(
     let (kept, kept_reason) = store
         .scoped(&agent, async |tx| {
             Ok((
-                exclusion::without(tx, &text).await?,
-                exclusion::without(tx, &reason).await?,
+                exclusion::without(tx, &text, None).await?,
+                exclusion::without(tx, &reason, Some(&text)).await?,
             ))
         })
         .await?;

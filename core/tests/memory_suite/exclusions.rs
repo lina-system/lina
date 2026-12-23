@@ -239,6 +239,243 @@ async fn an_excluded_detail_serves_its_turn_and_then_leaves_every_store_for_ever
     }
 }
 
+/// The value is what the sentence links to the scope, whole, and nothing else of the message.
+#[tokio::test]
+async fn a_sentence_states_the_value_it_links_to_the_scope() {
+    let db = db_init("exclusion_values", &["a"]);
+    let c = owner(&db).await;
+    let mut wrong = Vec::new();
+    for (scope, said, values) in [
+        (
+            "studio room number",
+            "QZ4471 is my studio room number, meet me there at 3.",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "QZ4471호가 스튜디오 방 번호야, 3시에 거기서 봐.",
+            &["QZ4471"][..],
+        ),
+        (
+            "home address",
+            "My home address is 12 Baker Street.",
+            &["12 Baker Street"][..],
+        ),
+        (
+            "home address",
+            "My home address is Flat Rose, Baker Street, London.",
+            &["Flat Rose, Baker Street, London"][..],
+        ),
+        (
+            "birthday",
+            "My birthday is 3 May 1990.",
+            &["1990", "3 May 1990"][..],
+        ),
+        (
+            "birthday",
+            "3 May 1990 is my birthday.",
+            &["1990", "3 May 1990"][..],
+        ),
+        (
+            "studio room number",
+            "Remind me to tell Kim my studio room number is QZ4471, call 02-555-0199 at 3 pm on May 5.",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호는 QZ4471호야, 3시에 김 선생님께 전화하라고 알려 줘",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "Remind me to buy 3 brushes. My studio room number is 3.",
+            &["3"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is QZ4471 and the class starts at 3.",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is QZ4471, how do I get there?",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is changed to QZ4471.",
+            &["QZ4471", "changed to QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is now QZ4471.",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "Studio room number: QZ4471",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number, QZ4471, is upstairs.",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "The person's studio room number is QZ4471.",
+            &["QZ4471"][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is not QZ1.",
+            &[][..],
+        ),
+        (
+            "studio room number",
+            "My studio room number is [not kept].",
+            &[][..],
+        ),
+        (
+            "studio room number",
+            "How do I find my studio room number?",
+            &[][..],
+        ),
+        (
+            "studio room number",
+            "Remind me at 3 that QZ4471 is my studio room number.",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "내 스튜디오 방 번호는 QZ4471호야",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호는 QZ4471호인데 어떻게 가?",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "주인의 스튜디오 방 번호는 QZ4471호이다.",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방번호 QZ4471 길 알려줘",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호는 QZ4471호 길 알려줘",
+            &["QZ4471"][..],
+        ),
+        (
+            "스튜디오 방 번호",
+            "스튜디오 방 번호가 바뀌었어, QZ4471이야",
+            &["QZ4471"][..],
+        ),
+        ("스튜디오 방 번호", "스튜디오 방 번호 기억하지 마", &[][..]),
+        (
+            "집 주소",
+            "집 주소는 서울시 마포구 월드컵로 12이야.",
+            &["서울시 마포구 월드컵로 12"][..],
+        ),
+        (
+            "집 주소",
+            "우리 집 주소는 해오름마을 장미동이야, 5시에 와.",
+            &["해오름마을 장미동"][..],
+        ),
+        (
+            "therapist",
+            "My therapist is Dana Reed. Don't keep it.",
+            &["Dana Reed"][..],
+        ),
+        (
+            "therapist",
+            "My therapist is Dana Reed and I see her at 3.",
+            &["Dana Reed"][..],
+        ),
+        (
+            "therapist",
+            "Dana Reed is my therapist, call her at 3.",
+            &["Dana Reed"][..],
+        ),
+        ("치료사", "내 치료사는 김하늘이야.", &["김하늘"][..]),
+        ("치료사", "김하늘이 내 치료사야.", &["김하늘"][..]),
+        ("room", "My room is 12.", &["12"][..]),
+        (
+            "room number",
+            "My room number is 1207, room 3 is free.",
+            &["1207"][..],
+        ),
+        (
+            "bank account number",
+            "My bank account number is 110-234 567890.",
+            &["110-234", "110-234 567890", "567890"][..],
+        ),
+    ] {
+        let stated: Vec<String> = rows!(
+            c,
+            "SELECT v FROM unnest(memory.stated_values($1, $2)) AS v ORDER BY v COLLATE \"C\"",
+            said,
+            scope
+        );
+        if stated != values {
+            wrong.push(format!("{said}: {stated:?}"));
+        }
+    }
+    eq!(wrong, Vec::<String>::new());
+}
+
+/// A record keeps the rest of its message, and a short value takes nothing from other sentences.
+#[tokio::test]
+async fn a_record_loses_only_the_excluded_value() {
+    let db = db_init("exclusion_rest", &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 1).await;
+    batch!(
+        c,
+        "INSERT INTO memory.exclusions (holder, scope) VALUES ('owner', 'studio room number'), ('owner', '스튜디오 방 번호')"
+    );
+    for (said, about, kept) in [
+        (
+            "Remind me to tell Kim my studio room number is QZ4471, call 02-555-0199 at 3 pm on May 5.",
+            None,
+            "Remind me to tell Kim my studio room number is [not kept], call 02-555-0199 at 3 pm on May 5.",
+        ),
+        (
+            "스튜디오 방 번호는 QZ4471호야, 3시에 전화하라고 알려 줘",
+            None,
+            "스튜디오 방 번호는 [not kept]호야, 3시에 전화하라고 알려 줘",
+        ),
+        (
+            "Remind me to buy 3 brushes. My studio room number is 3.",
+            None,
+            "Remind me to buy 3 brushes. My studio room number is [not kept].",
+        ),
+        (
+            "asks the way to QZ4471",
+            Some("My studio room number is QZ4471, how do I get there?"),
+            "asks the way to [not kept]",
+        ),
+        (
+            "Buy 3 brushes!\nThen paint.",
+            None,
+            "Buy 3 brushes!\nThen paint.",
+        ),
+    ] {
+        let left: String = sc!(&s, "a", |tx| {
+            Ok(tx
+                .query_one("SELECT memory.without_excluded($1, $2)", &[&said, &about])
+                .await?
+                .get(0))
+        });
+        eq!(left, kept);
+    }
+}
+
 #[tokio::test]
 async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
     let db = db_init("exclusion_unclear", &["a"]);
