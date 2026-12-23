@@ -6,8 +6,10 @@ from __future__ import annotations
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
+from ruamel.yaml import YAML
 
 from scripts.ci import flaky_checks
 from scripts.ci.flaky_checks import LEDGER_TITLE, failed_tests, record
@@ -107,10 +109,10 @@ def test_the_test_names_of_each_runners_failure_lines():
 
 def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_gets_one_issue():
     repo = Repo()
-    # A rerun: attempt 1 failed in Rust tests (Linux) and Core talk (browser), attempt 2 passed.
+    # A rerun: attempt 1 failed in Linux workspace (hash:1/3) and Core talk (browser), attempt 2 passed.
     repo.run(1, "tree-a", "success", [
-        [(11, "Rust tests (Linux)", "failure"), (12, "Core talk (browser)", "failure"), (13, "Lint", "success")],
-        [(14, "Rust tests (Linux)", "success"), (15, "Core talk (browser)", "success"), (16, "Lint", "success")],
+        [(11, "Linux workspace (hash:1/3)", "failure"), (12, "Core talk (browser)", "failure"), (13, "Lint", "success")],
+        [(14, "Linux workspace (hash:1/3)", "success"), (15, "Core talk (browser)", "success"), (16, "Lint", "success")],
     ])
     assert len(_record(repo, 1)) == 2
     [ledger] = repo.issues
@@ -122,10 +124,10 @@ def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_
     assert _record(repo, 1) == []
 
     # A failed queue entry and a later one of another tree: only the same tree counts.
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
-    repo.run(3, "tree-c", "success", [[(31, "Rust tests (Linux)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
+    repo.run(3, "tree-c", "success", [[(31, "Linux workspace (hash:1/3)", "success")]])
     assert _record(repo, 3) == []
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]])
     wrote = _record(repo, 4)
     [upkeep] = repo.issues[1:]
     assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
@@ -133,16 +135,16 @@ def test_a_rerun_and_a_queue_entry_of_the_same_tree_are_recorded_and_the_repeat_
     assert any(line.startswith("issue #101") for line in wrote)
 
     # A third record of the same test opens no second issue.
-    repo.run(5, "tree-b", "success", [[(51, "Rust tests (Linux)", "success")]])
+    repo.run(5, "tree-b", "success", [[(51, "Linux workspace (hash:1/3)", "success")]])
     repo.run(6, "tree-d", "success", [
-        [(61, "Rust tests (Linux)", "failure")], [(62, "Rust tests (Linux)", "success")]])
+        [(61, "Linux workspace (hash:1/3)", "failure")], [(62, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 6)
     assert len(repo.issues) == 2
 
 
 def test_a_check_that_failed_on_both_trees_or_a_failed_run_is_not_flaky():
     repo = Repo()
-    repo.run(1, "tree-a", "failure", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "failure")]])
+    repo.run(1, "tree-a", "failure", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "failure")]])
     assert _record(repo, 1) == []
     repo.run(2, "tree-a", "success", [[(21, "Lint", "success")]])
     assert _record(repo, 2) == []
@@ -153,7 +155,7 @@ def test_two_recorders_that_open_a_ledger_at_once_write_into_the_oldest_one():
     repo = Repo()
     # Another tree's recorder opened its ledger (#50) just before this one opens #100.
     repo.before_create = lambda body: body["title"] == LEDGER_TITLE and repo.open_issue(body, number=50)
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
     [(rival, rival_state), (mine, mine_state)] = [(i["number"], i["state"]) for i in repo.issues]
     assert (rival, rival_state, mine_state) == (50, "open", "closed")
@@ -164,7 +166,7 @@ def test_a_ledger_the_issue_list_does_not_show_yet_still_gets_the_record():
     repo = Repo()
     # GitHub lists a new issue some seconds after creating it.
     repo.listing_lags = True
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
     [ledger] = repo.issues
     assert ledger["state"] == "open" and ledger["number"] in repo.comments
@@ -172,7 +174,7 @@ def test_a_ledger_the_issue_list_does_not_show_yet_still_gets_the_record():
 
 def test_a_ledger_past_a_thousand_comments_still_records_each_job_once():
     repo = Repo()
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
     [ledger] = repo.issues
     repo.comments[ledger["number"]][:0] = [{"body": "a reply"}] * 1000
@@ -181,9 +183,9 @@ def test_a_ledger_past_a_thousand_comments_still_records_each_job_once():
 
 def test_two_recorders_that_write_the_same_test_at_once_open_its_upkeep_issue():
     repo = Repo()
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]])
     repo.open_issue({"title": LEDGER_TITLE, "body": ""})
 
     # Tree b's recorder runs whole between tree a's read of the ledger and its comment.
@@ -198,10 +200,10 @@ def test_two_recorders_that_write_the_same_test_at_once_open_its_upkeep_issue():
 
 def test_a_rerun_opens_the_upkeep_issue_an_earlier_attempt_failed_to_open():
     repo = Repo()
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]])
 
     def unavailable(body):
         if body["title"] != LEDGER_TITLE:
@@ -230,22 +232,22 @@ def test_the_test_names_of_node_tests_spec_report():
 def test_every_attempt_of_a_failed_run_of_the_same_tree_is_compared():
     repo = Repo()
     # Run 2 failed Rust tests in attempt 1 and Lint in attempt 2; run 4 passed both on the same tree.
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")],
-                                      [(22, "Rust tests (Linux)", "success"), (12, "Lint", "failure")]])
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")],
+                                      [(22, "Linux workspace (hash:1/3)", "success"), (12, "Lint", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"), (42, "Lint", "success")]])
     wrote = _record(repo, 4)
-    assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Rust tests (Linux)"]
+    assert sorted(line.split(" (job")[0] for line in wrote) == ["ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
 
 
 def test_a_check_that_recovered_in_an_attempt_before_the_last_is_recorded():
     repo = Repo()
     # Attempt 1 fails Rust tests and Lint, attempt 2 passes Rust tests but fails Lint, attempt 3 reruns only Lint.
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure"), (12, "Lint", "failure")],
-                                      [(14, "Rust tests (Linux)", "success"), (21, "Lint", "failure")],
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure"), (12, "Lint", "failure")],
+                                      [(14, "Linux workspace (hash:1/3)", "success"), (21, "Lint", "failure")],
                                       [(16, "Lint", "success")]])
     wrote = _record(repo, 1)
     ledger = sorted(line.split(" (job")[0] for line in wrote if line.startswith("ledger: "))
-    assert ledger == ["ledger: Lint", "ledger: Lint", "ledger: Rust tests (Linux)"]
+    assert ledger == ["ledger: Lint", "ledger: Lint", "ledger: Linux workspace (hash:1/3)"]
 
 
 
@@ -257,7 +259,7 @@ def test_a_log_that_cannot_be_read_fails_the_run_instead_of_recording_no_tests(m
     monkeypatch.setenv("GH_TOKEN", "t")
     monkeypatch.setattr(urllib.request, "build_opener", lambda *handlers: Unavailable())
     repo = Repo()
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     with pytest.raises(urllib.error.HTTPError):
         record(repo, flaky_checks._job_log("o/r"), "o/r", 1, NOW)
     assert not any(repo.comments.values())
@@ -269,8 +271,8 @@ def test_a_log_that_cannot_be_read_fails_the_run_instead_of_recording_no_tests(m
 
 def test_a_failure_after_the_pass_on_the_same_tree_is_not_recorded():
     repo = Repo()
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]])
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]])
     repo.jobs[(4, 1)][0]["completed_at"] = "2026-12-18T09:10:00Z"
     repo.jobs[(2, 1)][0]["completed_at"] = "2026-12-18T10:10:00Z"
     assert _record(repo, 4) == []
@@ -278,31 +280,59 @@ def test_a_failure_after_the_pass_on_the_same_tree_is_not_recorded():
 
 def test_one_test_flaky_on_two_platforms_gets_one_upkeep_issue():
     repo = Repo()
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]])
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]])
     _record(repo, 1)
     repo.run(6, "tree-d", "success", [[(61, "Rust tests (macOS)", "failure")], [(62, "Rust tests (macOS)", "success")]])
     _record(repo, 6)
     [upkeep] = repo.issues[1:]
     assert upkeep["title"] == "ci: flaky desk::work_search_finds_related_work"
-    assert "Rust tests (Linux)" in upkeep["body"] and "Rust tests (macOS)" in upkeep["body"]
+    assert "Linux workspace (hash:1/3)" in upkeep["body"] and "Rust tests (macOS)" in upkeep["body"]
 
 
 def test_a_job_that_failed_in_a_cancelled_run_of_the_same_tree_is_recorded():
     repo = Repo()
-    repo.run(2, "tree-b", "cancelled", [[(21, "Rust tests (Linux)", "failure"), (22, "Lint", "cancelled")]])
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success"), (42, "Lint", "success")]])
-    assert [line.split(" (job")[0] for line in _record(repo, 4)] == ["ledger: Rust tests (Linux)"]
+    repo.run(2, "tree-b", "cancelled", [[(21, "Linux workspace (hash:1/3)", "failure"), (22, "Lint", "cancelled")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"), (42, "Lint", "success")]])
+    assert [line.split(" (job")[0] for line in _record(repo, 4)] == ["ledger: Linux workspace (hash:1/3)"]
 
 
 def test_pull_request_runs_are_compared_only_with_their_own_attempts():
     repo = Repo()
     # Two runs of one branch head: the merges they tested differ when the base moved in between.
-    repo.run(2, "tree-b", "failure", [[(21, "Rust tests (Linux)", "failure")]], event="pull_request")
-    repo.run(4, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]], event="pull_request")
+    repo.run(2, "tree-b", "failure", [[(21, "Linux workspace (hash:1/3)", "failure")]], event="pull_request")
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]], event="pull_request")
     assert _record(repo, 4) == []
-    repo.run(5, "tree-b", "success", [[(41, "Rust tests (Linux)", "success")]])
+    repo.run(5, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success")]])
     assert _record(repo, 5) == []
     # A rerun tests the same merge.
-    repo.run(1, "tree-a", "success", [[(11, "Rust tests (Linux)", "failure")], [(12, "Rust tests (Linux)", "success")]],
+    repo.run(1, "tree-a", "success", [[(11, "Linux workspace (hash:1/3)", "failure")], [(12, "Linux workspace (hash:1/3)", "success")]],
              event="pull_request")
-    assert [line.split(" (job")[0] for line in _record(repo, 1)] == ["ledger: Rust tests (Linux)"]
+    assert [line.split(" (job")[0] for line in _record(repo, 1)] == ["ledger: Linux workspace (hash:1/3)"]
+
+
+def test_a_gate_over_cancelled_or_failed_parts_is_not_recorded_itself():
+    repo = Repo()
+    # The queue dropped this entry: its parts were cancelled and each gate over them failed.
+    repo.run(2, "tree-b", "cancelled", [[(22, "Linux workspace (hash:1/3)", "cancelled"),
+                                         (12, "Rust tests (Linux)", "failure"),
+                                         (13, "Goal contracts (hash:1/3)", "cancelled"),
+                                         (14, "Engine contract (goal)", "failure")]])
+    repo.run(4, "tree-b", "success", [[(41, "Linux workspace (hash:1/3)", "success"),
+                                       (42, "Rust tests (Linux)", "success"),
+                                       (43, "Goal contracts (hash:1/3)", "success"),
+                                       (44, "Engine contract (goal)", "success")]])
+    assert _record(repo, 4) == []
+
+    # A part that failed is recorded once, with its test, and its gate is not.
+    repo.run(5, "tree-e", "failure", [[(21, "Linux workspace (hash:1/3)", "failure"),
+                                       (12, "Rust tests (Linux)", "failure")]])
+    repo.run(6, "tree-e", "success", [[(51, "Linux workspace (hash:1/3)", "success"),
+                                       (52, "Rust tests (Linux)", "success")]])
+    assert [line.split(" (job")[0] for line in _record(repo, 6)] == ["ledger: Linux workspace (hash:1/3)"]
+
+
+def test_every_ci_job_that_only_reads_the_result_of_others_is_a_gate():
+    workflow = Path(__file__).resolve().parents[2] / ".github/workflows/ci.yml"
+    jobs = YAML(typ="safe").load(workflow.read_text(encoding="utf-8-sig"))["jobs"].values()
+    # Such a job uses no action, not even a checkout: it has nothing of its own that could fail.
+    assert flaky_checks.GATES == {job["name"] for job in jobs if not any("uses" in step for step in job["steps"])}
