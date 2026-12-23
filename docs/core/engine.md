@@ -254,7 +254,7 @@ A call waits `detach_ms`, 30 seconds on a node, for its cell. A cell that needs 
 
 **No process stays behind.** When a kernel is ended or its engine exits or is killed, every process below it ends too, those in a session of their own included. Two kinds can outlive it and end with the run's container: a process that detached itself from its parent (a double fork) in a session of its own, and a child in a session of its own when the kernel crashes by itself. A small process beside the kernel sees to this; if a cell killed that process, the kernel does the same 5 seconds after its engine is gone, once no cell is in a long C call. A forked child that runs to the end of its cell exits without closing its open files, so it must close or flush what it wrote.
 
-**Scripts with a `multiprocessing` pool.** `multiprocessing` keeps the `__main__` it first sees in a kernel. A script run with `runpy` that sends objects of its own classes to a pool works only while no earlier cell or script of that kernel has imported `multiprocessing`; later, its cell hangs until its time limit. Run such a script with `bash`.
+**Scripts with a `multiprocessing` pool.** `multiprocessing` keeps the `__main__` it first sees in a kernel. A script run with `runpy` whose `spawn` or `forkserver` workers return objects of its own classes works only if nothing in that kernel imported `multiprocessing` before. Otherwise a `Pool` waits until the cell's time limit, which then ends the kernel too. Run such a script with `bash`.
 
 ## Result bound
 
