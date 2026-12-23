@@ -8,10 +8,11 @@ use regex::{Captures, Regex};
 
 use super::SECRET;
 
-/// In one run, in fours, or as 4-6-5. One separator throughout, so two phone numbers side by side are not a card.
+/// In one run, in fours, or as 4-6-5. One separator throughout, so two phone numbers side by side are not a card. No
+/// card starts with 20 or 21, so a row of years is not one either.
 static CARD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?-u:\b)(?:[2-6]\d{15}|3[47]\d{13}|[2-6]\d{3}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
+        r"(?-u:\b)(?:(?:2[2-7]|[3-6]\d)\d{14}|3[47]\d{13}|(?:2[2-7]|[3-6]\d)\d{2}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
     )
     .unwrap()
 });
@@ -200,6 +201,8 @@ mod tests {
             "4111 1111 1111 1112 and 2029 5678 1234 5678 9012",
             "ES91 2100 0418 4502 0005 1333 EUR, room AB12 CDEF GHIJ",
             "2026-12-24 09:30, epoch 1790000000000, build 20261224093015",
+            "2017 2018 2019 2020",
+            "2021 2022 2023 2024 2025 2026",
         ] {
             assert_eq!(captured(text), text);
         }

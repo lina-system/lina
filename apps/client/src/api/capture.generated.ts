@@ -89,7 +89,7 @@ export interface components {
         };
         Coverage: {
             device: string;
-            /** @description Observations dropped in the intervals that touch the range, with those refused because the source was off. */
+            /** @description Observations dropped in the intervals that touch the range, with those of a periodic pass refused because the source was off. A stream reports those itself. */
             dropped: number;
             instance: string;
             segments: {
@@ -150,7 +150,7 @@ export interface components {
         ListedSource: {
             description?: string;
             device?: string | null;
-            /** @description Observations dropped in the latest interval, with those refused because the source was off. */
+            /** @description Observations dropped in the latest interval, with those of a periodic pass refused because the source was off. A stream reports those itself. */
             dropped?: number | null;
             enabled?: boolean | null;
             grade: components["schemas"]["Grade"];

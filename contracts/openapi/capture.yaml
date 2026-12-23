@@ -111,7 +111,7 @@ components:
         last_read_at: {type: string, format: date-time, nullable: true}
         last_keep_at: {type: string, format: date-time, nullable: true}
         pending_seconds: {type: integer, nullable: true, description: The age of the oldest observation still waiting for extraction.}
-        dropped: {type: integer, nullable: true, description: "Observations dropped in the latest interval, with those refused because the source was off."}
+        dropped: {type: integer, nullable: true, description: "Observations dropped in the latest interval, with those of a periodic pass refused because the source was off. A stream reports those itself."}
         originals: {type: integer, description: "Counted originals, one for each event. An outside summary of a screen LINA read itself is left out."}
     Observation:
       type: object
@@ -181,4 +181,4 @@ components:
         segments:
           type: array
           items: {type: object, additionalProperties: false, required: [from, until, state, reason], properties: {from: {type: string, format: date-time}, until: {type: string, format: date-time}, state: {$ref: '#/components/schemas/State'}, reason: {type: string, nullable: true}}}
-        dropped: {type: integer, description: "Observations dropped in the intervals that touch the range, with those refused because the source was off."}
+        dropped: {type: integer, description: "Observations dropped in the intervals that touch the range, with those of a periodic pass refused because the source was off. A stream reports those itself."}

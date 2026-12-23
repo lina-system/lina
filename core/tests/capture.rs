@@ -438,6 +438,20 @@ async fn switch(store: &Store, source: &Source, enabled: bool, minute: i64) {
 }
 
 #[tokio::test]
+async fn a_source_registered_as_off_keeps_nothing_from_before_its_first_switch_on() {
+    let (_db, store, _owner) = open("capture_first_switch").await;
+    let off = NewSource {
+        enabled: false,
+        ..new("desk-screen", Kind::Stream, "screen")
+    };
+    let source = register(&store, &off).await;
+    switch(&store, &source, true, 10).await;
+    let items = [seen("e1", "A window.", 5), seen("e2", "A window.", 11)];
+    let kept = stream(&store, &source, &items, 12).await;
+    assert_eq!(outcomes(&kept), [Outcome::Off, Outcome::Kept]);
+}
+
+#[tokio::test]
 async fn time_a_source_was_off_never_reads_as_covered_whatever_it_reports() {
     let (_db, store, owner) = open("capture_switch").await;
     let source = register(&store, &new("notes-reader", Kind::Periodic, "notes")).await;
@@ -734,7 +748,8 @@ async fn pass_while(name: &str, store: &Store, during: impl Future<Output = ()>)
 }
 
 #[tokio::test]
-async fn an_outside_import_switched_off_while_its_program_runs_reads_as_off() {
+async fn an_outside_import_switched_off_while_its_program_runs_keeps_nothing_and_names_the_switch()
+{
     for (name, back_on) in [("capture_mid_off", false), ("capture_mid_off_on", true)] {
         let (_db, store, owner) = open(name).await;
         let missing = Path::new("/nonexistent/summaries");
@@ -753,8 +768,8 @@ async fn an_outside_import_switched_off_while_its_program_runs_reads_as_off() {
         assert_eq!(source.enabled, back_on);
         assert_eq!(
             told(&store, &source, 0, 10).await.0,
-            [(0, State::Off)],
-            "{name}"
+            [(0, State::Blocked)],
+            "{name}: the source was on for the whole pass"
         );
     }
 }
@@ -769,6 +784,7 @@ async fn a_refused_summary_is_left_out_and_an_edited_one_counts_once() {
     let blank = summary("blank", 1, 2).replace("Wrote a letter.", " ");
     let unnamed = summary(SECRET, 1, 2);
     let ahead = summary("ahead", 1, 500);
+    let backwards = summary("backwards", 5, 2);
     let first = summary("s1", 1, 9);
     let edited = first.replace("a letter", "two letters");
     let pass = async |n: i64, lines: &[&str]| {
@@ -783,11 +799,11 @@ async fn a_refused_summary_is_left_out_and_an_edited_one_counts_once() {
         Import::Read(kept) => outcomes(&kept),
         other => panic!("the pass did not read: {other:?}"),
     };
-    let refused = [&blank, &unnamed, &ahead].map(String::as_str);
+    let refused = [&blank, &unnamed, &ahead, &backwards].map(String::as_str);
     let given = [refused.as_slice(), &[first.as_str()]].concat();
     assert_eq!(read(pass(0, &given).await), [Outcome::Kept]);
     let latest = listed(&store, outside::INSTANCE).await.latest.unwrap();
-    assert_eq!((latest.dropped, latest.blocked), (3, None));
+    assert_eq!((latest.dropped, latest.blocked), (4, None));
     // Output that cannot be parsed fails its own pass and not the next one.
     assert_eq!(
         pass(1, &[first.as_str(), "half"]).await,
@@ -938,8 +954,8 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
     assert!(!listed(&store, outside::INSTANCE).await.source.enabled);
     let off = ended.latest.unwrap();
     assert_eq!(
-        (off.from, off.until, off.switch),
-        (at(33), at(43), Switch::Off)
+        (off.from, off.until, off.switch, off.blocked.as_deref()),
+        (at(33), at(43), Switch::On, Some("switched_off"))
     );
     assert_eq!(rows_elsewhere(&owner).await, elsewhere);
 }
@@ -956,15 +972,6 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
         (
             "capture_garbled",
             format!("echo '{}'; echo half", summary("s1", 0, 10)),
-            "output_invalid",
-        ),
-        (
-            "capture_backwards",
-            format!(
-                "echo '{}'; echo '{}'",
-                summary("s1", 0, 10),
-                summary("s2", 10, 0)
-            ),
             "output_invalid",
         ),
     ];

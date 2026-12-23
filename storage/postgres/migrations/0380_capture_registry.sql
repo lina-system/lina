@@ -122,12 +122,14 @@ CREATE TRIGGER switches_stay BEFORE TRUNCATE ON capture.switches
 CREATE TRIGGER originals_immutable BEFORE UPDATE ON capture.originals
     FOR EACH ROW EXECUTE FUNCTION capture.forbid_change();
 
--- The history is written with the switch itself, so no writer of `enabled` can leave it out.
+-- The history is written with the switch itself, so no writer of `enabled` can leave it out. A source registered as off
+-- was never on before, so its first time off has no beginning.
 CREATE FUNCTION capture.note_switch() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     INSERT INTO capture.switches (source_id, holder, enabled, at)
-    VALUES (NEW.source_id, NEW.holder, NEW.enabled, NEW.switched_at);
+    VALUES (NEW.source_id, NEW.holder, NEW.enabled,
+        CASE WHEN TG_OP = 'INSERT' AND NOT NEW.enabled THEN '-infinity' ELSE NEW.switched_at END);
     RETURN NULL;
 END $$;
 REVOKE ALL ON FUNCTION capture.note_switch() FROM PUBLIC;

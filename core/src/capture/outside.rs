@@ -104,14 +104,23 @@ fn is_off(source: &Source, now: DateTime<Utc>) -> bool {
     !source.enabled || source.switched_at >= now
 }
 
+/// Records a pass that did not collect. Only the switch history knows which part of it was off.
 async fn record_off(
     tx: &Transaction<'_>,
     source: &Source,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
 ) -> Result<(), CaptureError> {
-    let off = coverage::check(source, &report(since, now, Switch::Off), now)?;
-    coverage::record(tx, source, &off).await?;
+    let given = if !source.enabled && source.switched_at <= since {
+        report(since, now, Switch::Off)
+    } else {
+        Report {
+            blocked: Some("switched_off".to_owned()),
+            ..report(since, now, Switch::On)
+        }
+    };
+    let checked = coverage::check(source, &given, now)?;
+    coverage::record(tx, source, &checked).await?;
     Ok(())
 }
 
@@ -257,9 +266,8 @@ fn parse(printed: &[u8]) -> Option<Vec<Observation>> {
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
             let summary: Summary = serde_json::from_str(line).ok()?;
-            if time("from", &summary.from).ok()? > time("until", &summary.until).ok()? {
-                return None;
-            }
+            time("from", &summary.from).ok()?;
+            time("until", &summary.until).ok()?;
             let mut fields = Map::new();
             if let Some(title) = summary.title {
                 fields.insert("title".to_owned(), Value::String(title));

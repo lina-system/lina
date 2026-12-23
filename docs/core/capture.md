@@ -52,7 +52,9 @@ A source is one row of `capture.sources`. A new source of an existing kind needs
 | `switched_at` | When `enabled` got its value: at the last switch, or at registration |
 | `first_read_at` | The earliest time it read. It outlives the originals. A read more than 30 days before it arrived comes from a wrong clock and counts from its arrival. |
 
-A trigger appends every value of `enabled` with its time to `capture.switches`, which nothing can change later. It decides when a source was off.
+A trigger appends every value of `enabled` with its time to `capture.switches`, which nothing can change later. It decides when a source was off. A source registered as off was off at all times before its first switch-on, so nothing observed before that is kept.
+
+The switch has the core's clock and an observation has the device's, so a device whose clock is wrong is judged by the wrong times. With a clock ten minutes slow, what it observed in the first ten minutes after a switch-off is kept once the source is on again, and what it observed in the first ten minutes after a switch-on is refused.
 
 `GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `memory` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
 
@@ -68,6 +70,8 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 - a resident registration number with neither a hyphen nor a label, and the national ID numbers of countries other than Korea and the US
 - a password nothing marks as one, and any number spoken as words
 
+The mask can also hide too much. In a row of four or more four-digit numbers, four in sequence can pass a card's check digit by chance and are then masked for good. Years from 2000 to 2199 cannot.
+
 | Outcome | When |
 | --- | --- |
 | `kept` | A new original. The answer has its id and reference, and later steps cite and open it by that id. |
@@ -78,7 +82,7 @@ The mask looks for the common forms of passwords and credentials, card numbers, 
 
 The switch history decides what was observed while a source was off, for `periodic` and `stream` sources. An observation that covers a span is refused when any part of it was off. One that is already kept stays `repeated`. **A `submission` is the exception:** only the switch at arrival counts. The owner hands the item over on purpose, and its observed time says when it came about, such as when a photo was taken, not when LINA collected it.
 
-A source that names no revision gets one from the content, so an edit is a new original. `capture.counted_originals`, which readers of originals must use, has only the newest revision of each event. An edit that is taken back is `repeated`, so the changed text stays the counted one. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
+A source that names no revision gets one from the content, so an edit is a new original. `capture.counted_originals`, which readers of originals must use, has only the revision of each event that arrived last, also when a device sends an older one late. An edit that is taken back is `repeated`, so the changed text stays the counted one. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
 
 ### Coverage
 
@@ -87,7 +91,8 @@ A periodic pass and a stream each report the interval since their last report: t
 - **A source leaves out time it did not run**, as when the machine slept. One read at the end says nothing about the hours before it, so a stream that was on and not blocked may report at most `stall_after_seconds` at once, and a longer interval is refused. A periodic pass covers its whole interval, because it reads back over it.
 - **The switch history decides when a source was off, not the report.** A device can go on reporting `on` after the owner switched its source off. Its report is kept as it was sent, and every read puts the times from `capture.switches` over it. A read it claims for such a time does not count. So one interval can span several switches, and a retry after a switch is still `repeated`.
 - **Each answer to a report or a batch has `enabled`**, the switch as it is now. A device that reads `false` stops collecting.
-- Items of a periodic pass that are refused as `off` are added to its dropped count, because the parts of the pass for which the source was on still read `covered`. A later retry can keep an item that was observed while the source was on, and the count stays.
+- Items of a periodic pass that are refused as `off` are added to its dropped count, because the parts of the pass for which the source was on still read `covered`. A later retry can keep an item that was observed while the source was on, and the count stays. A changed report for an interval that is already recorded is a `conflict`, and items refused with it are not counted.
+- **A stream adds the items answered `off` to the dropped count of its next report.** The store does not count them itself, so without that a busy time can read as quiet.
 
 The state of a time is computed from the interval that covers it and is never stored. Where two intervals overlap, the later record counts.
 
@@ -111,12 +116,12 @@ While it is on, every ten minutes the core runs `<program> <from> <until>` with 
 {"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
 ```
 
-- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape or ends before it begins, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
-- A summary the writer refuses, such as one with blank text, is left out and counted as dropped, and the rest of the pass is kept. Each pass that reads it again counts it again.
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- A summary the writer refuses, such as one with blank text or one that ends before it begins, is left out and counted as dropped, and the rest of the pass is kept. Each pass that reads it again counts it again.
 - The program gets `HOME` and `PATH` and no other variable of the core.
-- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. If the owner switches it while the program runs, the pass keeps nothing and is recorded as `off`.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that. If the owner switches it while the program runs, the pass keeps nothing and is recorded as `blocked` with the reason `switched_off`. The switch history still shows the part that was off as `off`.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`. So does an earlier version of a summary the tool changed.
-- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. While the source is off, each pass is recorded as `off`. Expiry of the screen originals does not bring it back.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. That pass is recorded as `blocked` with the reason `switched_off`, and the passes after it as `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original
