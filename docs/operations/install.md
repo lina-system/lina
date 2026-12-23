@@ -85,6 +85,8 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 Name only devices you hold, never the server itself. The core believes `tailscale serve` when `tailscaled` runs as root;
 if yours runs as another user, add `--local-proxy <its user id>`
 ([docs/core/README.md](../core/README.md#owner-client-gate)). Without it changes from the app answer `403`.
+Use Tailscale 1.98 or later, and do not make the user that runs the core the Tailscale operator: a command an agent runs
+could then reach the core through `tailscaled`.
 
 The install command never rewrites `env`, so the line stays through later runs.
 
