@@ -18,6 +18,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::application::display_rule::{self, Reading};
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
@@ -25,6 +26,7 @@ use crate::permissions::secrets::Vault;
 use crate::services::{AppTools, Services};
 use crate::store::{self, AgentId, CoreLock, Store, StoreError};
 use crate::talk::before;
+use crate::talk::bond_guard::{BondReplyBoundary, EmptyInner};
 use crate::talk::frames::Frame;
 use crate::talk::input::{self, Input};
 use crate::talk::lines::{self, Conversation};
@@ -34,6 +36,8 @@ use crate::talk::running::Running;
 use crate::talk::shells::Shells;
 use crate::talk::steer::Steers;
 use crate::talk::{self, Admission, Target};
+use crate::world::bonds::{self, BondEventInput, EventKind};
+use crate::world::context;
 use checks::{Check, ConversationCheck};
 use variety::{Spread, Variety};
 
@@ -118,6 +122,8 @@ pub enum VoiceError {
     },
     #[error("the voice set is not valid: {0}")]
     Invalid(String),
+    #[error("the voice set's `felt` event {kind} was not stored: {why}")]
+    Felt { kind: String, why: String },
     #[error("no situation could be scored")]
     Unscored,
     #[error("turn {turn} of the long conversation: {why}")]
@@ -176,6 +182,17 @@ struct Set {
     long: Option<LongSpec>,
     variety: Option<Variety>,
     answer_to_questions: Option<String>,
+    #[serde(default)]
+    felt: Vec<Felt>,
+}
+
+/// A reading of the person's words that every agent of the check already holds when it is asked.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Felt {
+    kind: String,
+    about: Option<String>,
+    expected: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -668,6 +685,15 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         program: run.engine,
         home: engine_home,
     };
+    if !set.felt.is_empty()
+        && !store
+            .shared(async |tx| context::feeling_is_live(tx).await)
+            .await?
+    {
+        return Err(VoiceError::Invalid(
+            "`felt` needs a store with World on and a judge model set".to_owned(),
+        ));
+    }
     let model = run.model.recording(store.clone());
     let services = Services {
         app_tools: if run.all_tools {
@@ -682,8 +708,13 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         home: run.home,
         learned_findings: run.learned_findings,
         mcp_oauth: None,
+        presend: Arc::new(BondReplyBoundary::new(
+            store.clone(),
+            Arc::new(model.clone()),
+            Arc::new(EmptyInner),
+            context::system_clock(),
+        )),
         model,
-        presend: Arc::new(crate::talk::presend::Disabled),
         // Silence background refiners so model calls happen strictly in turn/comparison order.
         inner_life: Notify::new(),
         refine: Notify::new(),
@@ -691,10 +722,10 @@ pub async fn check(run: Run) -> Result<(), VoiceError> {
         secrets: run.secrets.map(Arc::new),
         shells: Shells::default(),
         steers: Steers::default(),
-        store,
         summary_claims: crate::memory::refine::summary::Claims::default(),
         tool_limit: run.tool_limit,
-        world_state: Arc::new(crate::world::context::Disabled),
+        world_state: Arc::new(context::Live::new(store.clone(), context::system_clock())),
+        store,
     };
     let mut transcript = Transcript {
         on: run.transcripts,
@@ -789,14 +820,15 @@ async fn drop_person_lines(owner: &Client, ids: &[i64]) -> Result<(), tokio_post
 }
 
 async fn make_agent(
-    store: &Store,
+    services: &Services,
     owner: &Client,
     id: &AgentId,
-    agent: &Agent,
+    set: &Set,
     persona: &str,
     window: Option<i32>,
     context: &Context<'_>,
 ) -> Result<Vec<i64>, VoiceError> {
+    let (store, agent) = (&services.store, &set.agent);
     owner
         .execute(
             AGENT_SQL,
@@ -900,7 +932,36 @@ async fn make_agent(
             )
             .await?;
     }
+    // The server reads the display rule in the background; here the agent has it before its first turn.
+    if let Reading::Refused(why) = display_rule::read(store, &services.model, id).await? {
+        eprintln!(
+            "lina-core: agent {} is asked with no display rule: {why}",
+            id.as_str()
+        );
+    }
+    for (at, felt) in set.felt.iter().enumerate() {
+        feel(store, id, at, felt).await?;
+    }
     Ok(person_lines)
+}
+
+async fn feel(store: &Store, id: &AgentId, at: usize, felt: &Felt) -> Result<(), VoiceError> {
+    let refused = |why: String| VoiceError::Felt {
+        kind: felt.kind.clone(),
+        why,
+    };
+    let kind =
+        EventKind::parse(&felt.kind).ok_or_else(|| refused("there is no such kind".to_owned()))?;
+    let now = context::system_clock()();
+    let mut event =
+        BondEventInput::deriver_reading(kind, format!("voice:{at}"), now.date_naive(), now);
+    event.about_phrase.clone_from(&felt.about);
+    event.expected_phrase.clone_from(&felt.expected);
+    store
+        .scoped(id, async |tx| Ok(bonds::apply(tx, &event).await))
+        .await?
+        .map_err(|error| refused(error.to_string()))?;
+    Ok(())
 }
 
 struct LongRunner<'a> {
@@ -960,17 +1021,8 @@ async fn score<'a>(
     for s in &set.situations {
         let id = s.id.0.as_str();
         let fresh = agent(&format!("fresh-{id}"));
-        let store = &services.store;
-        let person_lines = make_agent(
-            store,
-            owner,
-            &fresh,
-            &set.agent,
-            persona,
-            None,
-            &Context::of(s),
-        )
-        .await?;
+        let person_lines =
+            make_agent(services, owner, &fresh, set, persona, None, &Context::of(s)).await?;
         let said = ask(services, engine, &fresh, &s.prompt, line).await;
         retire_agent(owner, &fresh).await?;
         drop_person_lines(owner, &person_lines).await?;
@@ -994,16 +1046,8 @@ async fn score<'a>(
                 let tasted = agent(&format!("taste-{id}"));
                 let with_taste = format!("{}\n\n{taste}", persona.trim_end());
                 let context = Context::of(s);
-                let person_lines = make_agent(
-                    store,
-                    owner,
-                    &tasted,
-                    &set.agent,
-                    &with_taste,
-                    None,
-                    &context,
-                )
-                .await?;
+                let person_lines =
+                    make_agent(services, owner, &tasted, set, &with_taste, None, &context).await?;
                 let said = ask(services, engine, &tasted, &s.prompt, line).await;
                 retire_agent(owner, &tasted).await?;
                 drop_person_lines(owner, &person_lines).await?;
@@ -1030,10 +1074,10 @@ async fn score<'a>(
     };
     let conversation = agent("long");
     let person_lines = make_agent(
-        &services.store,
+        services,
         owner,
         &conversation,
-        &set.agent,
+        set,
         persona,
         Some(long.context_window),
         &Context::all(&set.situations),
@@ -1118,16 +1162,7 @@ async fn vary<'a>(
                 for (at, prompt) in group.prompts.iter().enumerate() {
                     let id = AgentId::new(format!("voice-{tag}-{label}-{at}-{run}"));
                     let context = Context::all(&[]);
-                    make_agent(
-                        &services.store,
-                        owner,
-                        &id,
-                        &set.agent,
-                        &held,
-                        None,
-                        &context,
-                    )
-                    .await?;
+                    make_agent(services, owner, &id, set, &held, None, &context).await?;
                     let said = ask(services, engine, &id, prompt, line).await;
                     retire_agent(owner, &id).await?;
                     transcript.note(Some(&label), Kind::Variety, Some(run), &said);
