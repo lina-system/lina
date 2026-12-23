@@ -182,8 +182,11 @@ impl Client {
             match state {
                 Some("queued" | "running") => tokio::time::sleep(RETRY).await,
                 Some("complete") => {
+                    // A message's forwarded text is a user entry of its own, right after the message.
                     return Ok(entries
-                        .take_while(|entry| entry["role"] != "user")
+                        .take_while(|entry| {
+                            entry["role"] != "user" || !entry["forwarded"].is_null()
+                        })
                         .filter(|entry| entry["role"] == "assistant")
                         .filter_map(|entry| words(&entry["content"]))
                         .collect());

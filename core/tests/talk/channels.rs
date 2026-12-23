@@ -1110,6 +1110,31 @@ async fn telegram_one_bot_recovers_the_reply_of_a_turn_that_outlives_the_connect
     assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (1, 1));
 }
 
+#[tokio::test]
+async fn telegram_recovers_the_reply_to_a_forwarded_message() {
+    let (_db, m, core) = start_alpha("telegram_forward_outlived", rs! { says("I read it.") });
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheStart).await;
+    let origin = json!({"type": "hidden_user", "date": ORIGIN_DATE, "sender_user_name": "Mira"});
+    deliver_fields(
+        &bot,
+        7,
+        OWNER,
+        json!({"text": "The hall is free on Friday.", "forward_origin": origin}),
+    );
+    let _cl = start_bridge(
+        &url,
+        &lossy,
+        &scratch("telegram_forward_outlived"),
+        &["--agent", "alpha"],
+        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+    );
+    confirmed(&bot, 0, 7).await;
+    assert!(hop.count(&Method::GET) > 0);
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, "I read it.".into())]);
+    assert_eq!(m.requests().len(), 1);
+}
+
 async fn release_notice(db: &Database, title: &str) {
     owner(db)
         .await
