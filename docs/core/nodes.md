@@ -54,7 +54,7 @@ The core filters by tool proof, needs and allowed mode. The work kit declares wh
 
 ### Long runs and stops
 
-Poll at least every third of the lease even when full. A live node with work checks pressure every second between polls and renews with each report. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
+Poll at least every third of the lease even when full. A live node with work checks pressure every second between polls and renews with each report. While the cleanup after a run takes long, the node keeps polling for the runs it holds, including the one that ended, until that run's report is delivered. These polls offer no room until the cleanup has ended. The [hold](storage.md#run-ownership-and-cleanup) depends on whether the node still polls.
 
 - If the node stops polling, the core recovers the run once more than `--hold` seconds have passed since both the last poll and lease expiry. The default is 1,800 seconds, regardless of how long the run lasted.
 - If the node keeps polling but omits a claim, another eligible node can take over after a wait measured from lease expiry. The wait is the longer of `--hold` and the time from claim to lease expiry, capped at 12 hours.
