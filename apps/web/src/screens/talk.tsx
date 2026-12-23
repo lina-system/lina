@@ -1108,7 +1108,8 @@ export function AgentTalk({ agent, card, message, suspended }: { agent: string; 
         }
       },
     };
-    boxNow.window = open; tellRows(); opened.current += 1;
+    // What the last visit read says nothing of now.
+    boxNow.window = open; boxNow.historyGoing = null; tellRows(); opened.current += 1;
     if (boxNow.refusal) { open.refused(boxNow.refusal); boxNow.refusal = null; }
     if (boxNow.turns.some((t) => t.state === "failed" && !t.told)) {
       for (const t of boxNow.turns) if (t.state === "failed") t.told = true;

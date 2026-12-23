@@ -3,6 +3,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { AgentSettings, AgentTalkHistory, Automation } from "../../client/src/api/client";
 import { dateClock } from "../../client/src/time";
 import { SyntheticSource } from "./data/synthetic-source";
+import { navigate, parse } from "./router";
 import { openApp, openGate } from "./test/helpers";
 
 afterEach(cleanup);
@@ -131,6 +132,42 @@ test("tastes come back with the next change after a read that failed", async () 
   await waitFor(() => expect(read).toHaveBeenCalled());
   await act(async () => { await view.store.invalidate([["automations", "ag-1"]]); });
   expect((await panel.findByRole("list", { name: "취향" })).textContent).toBe("Quiet jazz.");
+});
+
+test("a read that failed is made again once, also when the change came while it was open, and never twice at a time", async () => {
+  const source = new SyntheticSource(), held = openGate(), failed = { kind: "failed", offline: true, at: 1 } as const;
+  const read = vi.spyOn(source, "agentSettings").mockResolvedValueOnce(failed)
+    .mockImplementationOnce(async () => { await held.promise; return failed; }).mockResolvedValue(settings({ taste_summary: "Quiet jazz." }));
+  const view = await openApp("#/talk/ag-1/me", { source });
+  const panel = within(await view.findByTestId("side-panel")), change = () => act(async () => view.store.notify());
+  await change();
+  expect(read).toHaveBeenCalledTimes(2);
+  await change();
+  await change();
+  expect(read).toHaveBeenCalledTimes(2);
+  held.open();
+  expect((await panel.findByRole("list", { name: "취향" })).textContent).toBe("Quiet jazz.");
+  expect(read).toHaveBeenCalledTimes(3);
+});
+
+test("a chat opened again says nothing of the agent's turn until its history is read again", async () => {
+  const source = new SyntheticSource(), again = openGate(), history = source.agentTalkHistory.bind(source);
+  for (const row of source.scene.rows) if (row.agent === "ag-2" && row.kind === "goal" && row.state === "running") row.state = "waiting";
+  let working = false;
+  vi.spyOn(source, "agentTalkHistory").mockImplementation(async (agent) => {
+    if (agent !== "ag-2") return history(agent);
+    if (working) await again.promise;
+    return { kind: "data", at: 1, data: { agent, session_id: "s", messages: working ? [{ id: "m1", role: "user", content: "정리해 줘", timestamp: 1, state: "running" }] : [] } as AgentTalkHistory };
+  });
+  const view = await openApp("#/talk/ag-2/me", { source, wide: false });
+  const now = async () => within(await view.findByTestId("agent-person"));
+  expect((await (await now()).findByRole("group", { name: "지금 하는 일" })).textContent).toBe("쉬는 중");
+  await act(async () => navigate({ name: "talk", id: "ag-1" }));
+  working = true;
+  await act(async () => navigate(parse("#/talk/ag-2/me")));
+  expect((await now()).queryByRole("group", { name: "지금 하는 일" })).toBeNull();
+  again.open();
+  expect((await (await now()).findByRole("group", { name: "지금 하는 일" })).textContent).toBe("답하는 중");
 });
 
 test("a refused pause is no longer said once the routine has changed", async () => {

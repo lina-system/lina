@@ -36,7 +36,7 @@ const STATE_WORDS = ["annoyed", "hurt", "lonely", "glad", "flustered", "distant"
 
 // Each is about the work: a time, a count, a cost, an order or a value a monitor reads. Add a new one only when it is one too.
 test("the panel's payloads hold no number but those about the work", () => {
-  const numbers = ["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries"].flatMap((name) => fieldsOf(name).filter((field) => field.numeric).map((field) => `${name}.${field.path}`));
+  const numbers = ["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries", "AgentTalkHistory"].flatMap((name) => fieldsOf(name).filter((field) => field.numeric).map((field) => `${name}.${field.path}`));
   expect(numbers).toEqual([
     "AgentCard.last_message_at",
     ...["decisions[].data.n", "decisions[].data.quiet_seconds", "decisions[].tier", "finish.decisions[].data.n", "finish.decisions[].data.quiet_seconds", "finish.decisions[].decision",
@@ -45,10 +45,12 @@ test("the panel's payloads hold no number but those about the work", () => {
     "GoalItem.since",
     ...["crossed_at", "crossed_value", "deadline", "ended_at", "fires[].at", "fires[].gap_from", "fires[].gap_to", "fires[].missed", "fires[].reading", "fires[].slot",
       "next_run", "promised_report_at", "promised_reported_at", "revision", "threshold"].map((path) => `Automation.${path}`),
+    ...["edit_version", "outcome.results[].n", "outcome.saved.added[].n", "outcome.saved.decided", "outcome.saved.dropped[]", "parts[].size", "question.answered_at", "resets_at",
+      "timestamp", "tools[].ms"].map((path) => `AgentTalkHistory.messages[].${path}`),
   ]);
 });
 
-test.each(["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries"])("%s names no agent state", (name) => {
+test.each(["AgentCard", "AgentSettings", "GoalItem", "Automation", "NotebookEntries", "AgentTalkHistory"])("%s names no agent state", (name) => {
   const fields = fieldsOf(name);
   expect(fields.length).toBeGreaterThan(3);
   expect(fields.filter((field) => STATE_FIELD.test(field.path) || field.words.some((word) => STATE_WORDS.includes(word)))).toEqual([]);

@@ -107,15 +107,16 @@ function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | und
 function usePanelRead<T>(agent: string, read: (source: Source, agent: string) => Promise<ReadResult<T>>): T | undefined {
   const { store } = useApp(), [data, setData] = useState<T>();
   useEffect(() => {
-    let current = true, failed = false;
+    let current = true, failed = false, changed = false;
     const run = async () => {
-      failed = false;
+      failed = changed = false;
       const result = await read(store.source, agent);
       if (!current) return;
       if (result.kind === "data") setData(result.data);
       failed = result.kind === "failed" && !result.denied;
+      if (failed && changed) void run();
     };
-    const stop = store.subscribe(() => { if (failed) void run(); });
+    const stop = store.subscribe(() => { changed = true; if (failed) void run(); });
     void run();
     return () => { current = false; stop(); };
   }, [agent, store, read]);

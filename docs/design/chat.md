@@ -206,7 +206,7 @@ several agents are never merged into one panel.
 | Field | Source | Now |
 | --- | --- | --- |
 | Name, face and role | `GET /agents`: `name`, `color`, `specialty` | Shown |
-| Doing now | `GET /goals/items`: the agent's goals with `state: running`, their `title` | Shown |
+| Doing now | `GET /goals/items`: the agent's goals with `state: running`, their `title`; with none, the agent's talk history: whether a turn is going | Shown |
 | Day in World | None | Missing: a line about the agent's day, such as `world_day` on `GET /agents/{agent}` |
 | Lately with the owner | None. `relationship` on `GET /agents/{agent}` is one of two fixed sentences that say whether shared history exists. It is not the agent's voice and says nothing about recent work. | Missing: a line the agent wrote, such as `lately` on `GET /agents/{agent}` |
 | Tastes | `GET /agents/{agent}`: `taste_summary`, absent until a taste is adopted | Shown |
