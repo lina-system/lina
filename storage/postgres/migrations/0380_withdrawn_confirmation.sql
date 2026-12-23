@@ -3,6 +3,7 @@
 -- Recording a read takes the source messages before the line or rule, the order of a forget.
 -- Rollback: DROP TRIGGER lock_read_sources ON memory.reads;
 --     restore memory.check_read_sources from 0365_learned_findings_delivery.sql;
+--     DROP FUNCTION talk.hold_turn(uuid);
 --     DROP TRIGGER lines_confirmation_live ON memory.lines;
 --     DROP TRIGGER confirmations_withdraw_on_message_delete ON talk.messages;
 --     DROP TRIGGER confirmations_withdraw_on_message_forget ON talk.messages;
@@ -70,6 +71,13 @@ CREATE TRIGGER lines_confirmation_live BEFORE UPDATE OF confirmed_by ON memory.l
     FOR EACH ROW WHEN (NEW.confirmed_by IS NOT NULL AND NEW.confirmed_by IS DISTINCT FROM OLD.confirmed_by)
     EXECUTE FUNCTION memory.check_confirmation_live();
 
+-- Keeps a turn from being edited or removed until the transaction ends. A turn that is gone is left to the foreign key.
+CREATE FUNCTION talk.hold_turn(turn uuid) RETURNS void
+LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+    SELECT FROM talk.turns AS t WHERE t.turn_id = hold_turn.turn FOR KEY SHARE;
+$$;
+REVOKE ALL ON FUNCTION talk.hold_turn(uuid) FROM PUBLIC;
+
 -- A forget locks messages before lines and rules. The foreign keys of memory.reads lock the line or rule after every
 -- BEFORE trigger of the statement, so the same check also runs before the insert and takes the messages. It leaves the
 -- rule to the check after the insert: a rule locked here would come before the message of the next row.
@@ -81,7 +89,7 @@ DECLARE
     rule_source text;
 BEGIN
     IF TG_WHEN = 'BEFORE' AND NEW.turn_id IS NOT NULL THEN
-        PERFORM FROM talk.turns WHERE turn_id = NEW.turn_id FOR KEY SHARE;
+        PERFORM talk.hold_turn(NEW.turn_id);
     END IF;
     IF NEW.rule_id IS NOT NULL THEN
         IF TG_WHEN = 'AFTER' THEN
