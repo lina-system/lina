@@ -309,7 +309,13 @@ async fn an_exclusion_holds_for_every_agent_and_names_no_source_to_one_that_does
     exec(&o, AGENTS).await;
     let s = Store::connect(&db.app_dsn(), 1).await.unwrap();
     follow(&s, Subject::Topic, "Chess", &["alpha", "beta"]).await;
-    let private = follow(&s, Subject::Source, "https://members.example/club", &["beta"]).await;
+    let private = follow(
+        &s,
+        Subject::Source,
+        "https://members.example/club",
+        &["beta"],
+    )
+    .await;
     let alpha = agent(&db, "alpha").await;
     let beta = agent(&db, "beta").await;
 
@@ -413,14 +419,7 @@ async fn a_second_persons_settings_and_feedback_never_mix_with_the_owners() {
     );
 
     as_person(&s, &other, async |tx| {
-        feed::signal(
-            tx,
-            Uuid::new_v4(),
-            Signal::Exclude,
-            Target::Topic,
-            "Chess",
-        )
-        .await
+        feed::signal(tx, Uuid::new_v4(), Signal::Exclude, Target::Topic, "Chess").await
     })
     .await
     .unwrap();

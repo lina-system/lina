@@ -23,7 +23,8 @@ const CHANGE: &str = "SELECT memory.feed_follow_change($1, $2, $3, $4, $5, $6, $
 const SIGNAL: &str = "SELECT memory.feed_feedback_add($1, $2, $3, $4)";
 const UNDO: &str = "SELECT memory.feed_feedback_undo($1, $2)";
 const ITEMS: &str = "SELECT item, state FROM memory.feed_item_states($1)";
-const CHECKS: &str = "SELECT follow_id, kind, subject, check_minutes, follow_revision, settings_revision
+const CHECKS: &str =
+    "SELECT follow_id, kind, subject, check_minutes, follow_revision, settings_revision
     FROM memory.feed_checks()";
 const EXCLUDED: &str = "SELECT memory.feed_excluded($1, $2)";
 const PUBLISH: &str = "SELECT verdict, follow_revision, settings_revision
@@ -340,7 +341,10 @@ pub async fn follow(
         Err(refused) => return Ok(Err(refused)),
     };
     let Json(answer): Json<Answer<FollowChange>> = tx
-        .query_one(ADD, &[&request, &kind.as_str(), &subject, &agents, &minutes])
+        .query_one(
+            ADD,
+            &[&request, &kind.as_str(), &subject, &agents, &minutes],
+        )
         .await?
         .get(0);
     Ok(answer.done())

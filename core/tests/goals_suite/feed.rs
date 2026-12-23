@@ -11,13 +11,7 @@ use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::settings::{conforms_to, contract};
 use crate::{api_json, db_init, start_gated};
 
-async fn send(
-    core: &Core,
-    op: &str,
-    path: &str,
-    from: &str,
-    body: Option<&Value>,
-) -> (u16, Value) {
+async fn send(core: &Core, op: &str, path: &str, from: &str, body: Option<&Value>) -> (u16, Value) {
     static C: OnceLock<Value> = OnceLock::new();
     let c = C.get_or_init(|| {
         contract(include_str!(concat!(

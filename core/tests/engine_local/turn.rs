@@ -20,6 +20,8 @@ use super::{
 mod agent_skill;
 #[path = "turn/approval_check.rs"]
 mod approval_check;
+#[path = "turn/feed.rs"]
+mod feed;
 #[path = "turn/figure_checks.rs"]
 mod figure_checks;
 #[path = "turn/learned_findings.rs"]
@@ -410,6 +412,9 @@ fn arguments(tool: &str) -> Value {
         }
         "day_start" => json!({"hour": 6}),
         "expand" => json!({"ref": "sum:999999999"}),
+        "feed_propose" => {
+            json!({"page": "https://example.com/none", "passage": "Doors open at noon.", "title": "Doors", "event": "Doors", "change": "announced", "summary": "Doors open.", "reason": "It is near."})
+        }
         "forget" => json!({"refs": ["line:1"]}),
         "goal_open" => {
             json!({"title": "Tidy the notes", "purpose": "Keep the notes short", "direction": "Cut old entries", "expected": "Old entries removed.", "how": "organize"})

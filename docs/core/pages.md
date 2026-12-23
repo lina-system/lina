@@ -33,6 +33,8 @@ The core reads explicit ISO dates from the masked text it keeps. It recognizes p
 
 A figure check in `talk.figure_checks` keeps the three times of each source it rests on in `source_times`, and each input of a calculation keeps them in its `sources`. A research report lists every source with its publication date, covered period and read day, with `unknown` for a date the document does not state. The [research kit's check](nodes.md#placement-skills-and-secrets) refuses a report without that row.
 
+An agent can cite a kept web page and its dates in a proposal for the [information feed](feed.md).
+
 Read these fields under the same agent scope as the source. For a passage, join `memory.spans` to `memory.sources` on `source_id` and check the passage with `memory.read_span` before citing it.
 
 ## What `remember` accepts

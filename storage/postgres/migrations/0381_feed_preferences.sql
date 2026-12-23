@@ -5,7 +5,7 @@
 -- One rule resolves contradictory signals: a signal stands until it is undone, and among standing signals the most
 -- restrictive wins, whatever their order. Excluding wins over following and over fewer. Hiding wins over saving.
 -- A signal that already stands is not recorded twice, so one undo restores exactly the prior effect.
--- Rollback:
+-- Rollback, after memory.feed_owner_contributions got its body of 0380 back:
 --   DROP FUNCTION memory.feed_publish_check(uuid, text[], text[]), memory.feed_checks(),
 --       memory.feed_item_states(text[]), memory.feed_settings_read(), memory.feed_feedback_undo(uuid, bigint),
 --       memory.feed_feedback_add(uuid, text, text, text),
@@ -404,6 +404,32 @@ BEGIN
                      p_sources || CASE WHEN v_row.kind = 'source' THEN ARRAY[v_row.subject] END) THEN 'excluded'
              ELSE 'allowed' END,
         v_row.revision, coalesce(v_revision, 0);
+END $$;
+
+-- As in 0380, and it leaves out what a source the person excluded brought, whichever agent proposed it. The rows stay, so
+-- undoing the exclusion shows them again. A contribution names no topic, so an excluded topic does not act here.
+CREATE OR REPLACE FUNCTION memory.feed_owner_contributions(p_before bigint, p_limit integer)
+    RETURNS TABLE (contribution_id bigint, agent_id text, holder text, turn_id uuid, source_id bigint, span_id bigint,
+                   passage text, link text, title text, event text, change text, summary text, reason text,
+                   event_on date, published_on date, read_at timestamptz, created_at timestamptz)
+    LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
+BEGIN
+    IF public.lina_current_agent() IS NOT NULL THEN
+        RAISE EXCEPTION 'an agent may not list the contributions of every agent' USING ERRCODE = 'insufficient_privilege';
+    END IF;
+    RETURN QUERY
+    SELECT f.contribution_id, f.agent_id, f.holder, f.turn_id, f.source_id, f.span_id, checked.text, f.link, f.title,
+        f.event, f.change, f.summary, f.reason, f.event_on, f.published_on, f.read_at, f.created_at
+    FROM memory.feed_contributions AS f
+    JOIN memory.sources AS s USING (source_id)
+    CROSS JOIN LATERAL memory.read_span(f.span_id) AS checked
+    WHERE f.holder = ANY (public.lina_current_holders())
+        AND f.withdrawn_at IS NULL
+        AND (p_before IS NULL OR f.contribution_id < p_before)
+        AND checked.state = 'ok'
+        AND NOT memory.feed_excluded(NULL, ARRAY[s.origin, f.link])
+    ORDER BY f.contribution_id DESC
+    LIMIT p_limit;
 END $$;
 
 REVOKE ALL ON FUNCTION memory.feed_key(text, text), memory.feed_default_check_minutes(), memory.feed_standing(text),

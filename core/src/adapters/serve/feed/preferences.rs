@@ -83,9 +83,9 @@ fn interval(minutes: Option<i32>) -> Interval {
 }
 
 fn read<T: DeserializeOwned>(body: &Bytes) -> Result<T, Refusal> {
-    Json::from_bytes(body).map(|Json(v)| v).map_err(|error| {
-        Refusal::bad_request("invalid_feed_change", error.body_text())
-    })
+    Json::from_bytes(body)
+        .map(|Json(v)| v)
+        .map_err(|error| Refusal::bad_request("invalid_feed_change", error.body_text()))
 }
 
 fn unknown_follow() -> Refusal {
@@ -116,7 +116,8 @@ fn shown(follow: &Follow, names: &Names) -> Value {
 
 /// The 409 body also carries the follow as it is now, so the client can show it and try again.
 fn conflict(code: &str, message: &str, current: &Follow, names: &Names) -> Response {
-    let body = json!({"error": {"code": code, "message": message}, "current": shown(current, names)});
+    let body =
+        json!({"error": {"code": code, "message": message}, "current": shown(current, names)});
     (StatusCode::CONFLICT, Json(body)).into_response()
 }
 
@@ -222,12 +223,7 @@ async fn change(
     Ok(follow_answer(done, names))
 }
 
-async fn edit(
-    State(app): AppState,
-    _device: Device,
-    Path(id): Path<String>,
-    body: Bytes,
-) -> Res {
+async fn edit(State(app): AppState, _device: Device, Path(id): Path<String>, body: Bytes) -> Res {
     let edit: FollowEdit = read(&body)?;
     let names = names(&app).await?;
     known(&names, edit.agents.as_deref().unwrap_or_default())?;
@@ -241,15 +237,7 @@ async fn edit(
 async fn pause(State(app): AppState, _device: Device, Path(id): Path<String>, body: Bytes) -> Res {
     let at: FollowAt = read(&body)?;
     let names = names(&app).await?;
-    change(
-        &app,
-        &id,
-        at.request_id,
-        at.revision,
-        Action::Pause,
-        &names,
-    )
-    .await
+    change(&app, &id, at.request_id, at.revision, Action::Pause, &names).await
 }
 
 async fn resume(State(app): AppState, _device: Device, Path(id): Path<String>, body: Bytes) -> Res {
@@ -286,14 +274,7 @@ async fn feedback(State(app): AppState, _device: Device, body: Bytes) -> Res {
     let new: NewFeedback = read(&body)?;
     let done = app
         .shared(async |tx| {
-            feed::signal(
-                tx,
-                new.request_id,
-                new.signal,
-                new.target_kind,
-                &new.target,
-            )
-            .await
+            feed::signal(tx, new.request_id, new.signal, new.target_kind, &new.target).await
         })
         .await?;
     Ok(feedback_answer(done))

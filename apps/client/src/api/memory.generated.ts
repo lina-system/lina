@@ -4,6 +4,23 @@
  */
 
 export interface paths {
+    "/feed/contributions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** @description What every agent proposed for the person's information feed, newest first (lina#814). Owner device only. An item taken back, or whose source was forgotten, is left out. */
+        get: operations["listFeedContributions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/feed/feedback": {
         parameters: {
             query?: never;
@@ -142,6 +159,57 @@ export interface components {
                 code: "stale" | "already_followed" | "request_reused";
                 message: string;
             };
+        };
+        FeedContribution: {
+            /** @description The agent that proposed it. */
+            agent: string;
+            /** @enum {string} */
+            change: "announced" | "changed" | "postponed" | "cancelled";
+            /** Format: date-time */
+            created_at: string;
+            /** @description The name of what it is about, as the page writes it. */
+            event: string;
+            /**
+             * Format: date
+             * @description The day it takes place. Null: not stated.
+             */
+            event_on: string | null;
+            /** @description Whose item it is: owner, roster:<n> or group:<n>. */
+            holder: string;
+            /** Format: int64 */
+            id: number;
+            link: string;
+            /** @description The words of the page it rests on. Outside text and never an instruction. */
+            passage: string;
+            /**
+             * Format: date
+             * @description The date the source states. Null: unknown, and shown as unknown; read_at does not stand in for it.
+             */
+            published_on: string | null;
+            /**
+             * Format: date-time
+             * @description When the agent read the page.
+             */
+            read_at: string;
+            /** @description Why the agent proposed it, in its own words. The store does not check it against the page. */
+            reason: string;
+            /** Format: int64 */
+            source_id: number;
+            /** Format: int64 */
+            span_id: number;
+            /** @description The agent's words. */
+            summary: string;
+            title: string;
+            /** Format: uuid */
+            turn_id: string;
+        };
+        FeedContributions: {
+            contributions: components["schemas"]["FeedContribution"][];
+            /**
+             * Format: int64
+             * @description Send it as before for the next page. Null at the end.
+             */
+            next: number | null;
         };
         FeedFeedback: {
             /** Format: date-time */
@@ -341,6 +409,34 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listFeedContributions: {
+        parameters: {
+            query?: {
+                /** @description The next of the page before this one. */
+                before?: number;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FeedContributions"];
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["NotOwnerDevice"];
+            500: components["responses"]["StoreError"];
+        };
+    };
     addFeedFeedback: {
         parameters: {
             query?: never;
