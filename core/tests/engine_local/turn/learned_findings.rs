@@ -1116,8 +1116,9 @@ async fn store_result(c: &TurnCtx, call: &str, tool: &str, result: &str) {
         .unwrap();
 }
 
-/// Three findings rest on the same three messages, and one of the messages is forgotten. All of them stay. The one that
-/// quotes the message leaves earlier results, and so does a later version that kept only a quoting title (lina#2505).
+/// Four findings rest on the same three messages, and one of the messages is forgotten. All of them stay. The one that
+/// quotes the message leaves earlier results. So does a later version that no longer cites it but kept a quoting title
+/// or repeats its words (lina#2505).
 #[tokio::test]
 async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it_quotes_the_forgotten_text()
  {
@@ -1125,6 +1126,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
     const QUOTES: &str = "Look up QX88214 before a pantry count.";
     const STANDS: &str = "Recount the pantry jars every week.";
     const TITLE: &str = "Pantry shelf QX88214";
+    const REFINED: &str = "Check QX88214 twice a month.";
     let c = TurnCtx::with_env(
         "learned_forget_quote",
         &[],
@@ -1197,6 +1199,24 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
                 learn::EditOutcome::Edited { version: 2 }
             );
             ids.push(titled);
+            // The review saw the old summary and repeats it, but cites only the other two messages.
+            let mut refined = None;
+            for (spans, base) in [(vec![sp3], None), (vec![sp1, sp2], Some(1))] {
+                let passages = json!([
+                    {"id": "summary", "field": "summary", "text": REFINED, "by": "review", "span_ids": spans},
+                    {"id": "step:1", "field": "step", "text": "Write it down.", "by": "review", "span_ids": [sp1, sp2]}
+                ]);
+                let row = tx
+                    .query_one(
+                        "SELECT finding_id, version FROM memory.save_finding('pantry-refined', NULL, 'Pantry month', $1, $2)",
+                        &[&passages, &base],
+                    )
+                    .await?;
+                refined = Some((row.get::<_, Uuid>(0), row.get::<_, i32>(1)));
+            }
+            let (refined, version) = refined.unwrap();
+            assert_eq!(version, 2);
+            ids.push(refined);
             Ok(ids)
         })
         .await
@@ -1207,6 +1227,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("open", "q_quotes"),
         ("open", "q_stands"),
         ("open", "q_title"),
+        ("open", "q_refined"),
     ];
     c.stand_in.next(&[
         tool_call("q_search", "search", json!({"query": "Pantry"})),
@@ -1225,6 +1246,11 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             "open",
             json!({"ref": format!("finding:{}@v2", findings[2])}),
         ),
+        tool_call(
+            "q_refined",
+            "open",
+            json!({"ref": format!("finding:{}@v2", findings[3])}),
+        ),
         answer_frame("a1", Some(1), "Read."),
     ]);
     c.post("Run a routine greeting.").await;
@@ -1234,6 +1260,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             (QUOTES, "q_quotes"),
             (STANDS, "q_stands"),
             (TITLE, "q_title"),
+            (REFINED, "q_refined"),
         ] {
             assert_eq!(
                 result.contains(text),
@@ -1260,7 +1287,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             &[&findings],
         )
         .await;
-    assert_eq!(active, 3, "two sources are enough to keep a finding");
+    assert_eq!(active, 4, "two sources are enough to keep a finding");
     for (_, call) in results {
         let stored: String = c
             .scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])
@@ -1291,6 +1318,19 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ),
         ("보증금 45,000원 준비", "보증금은 45,000원이야.", true),
         ("Pay 45000 on Monday.", "It costs 45,000.", true),
+        ("Set aside 45,000 first.", "It costs 45,000.00 today.", true),
+        ("Set aside 2,000 first.", "The deposit is 2,000 won.", true),
+        ("보증금 1,950원 준비", "보증금은 1,950원이야.", true),
+        ("Use shelf code 4417 first.", "pantry,4417,9023", true),
+        ("Use shelf code QX88214 first.", "codes: QX88214,9023", true),
+        ("Read AB-12 first.", "The code is AB-12 today.", true),
+        ("Allow 1,234 jars.", "Use rooms 1,2,3,4 today.", false),
+        ("Allow 1250 jars.", "It costs 12.50 now.", false),
+        (
+            "Count the jars on 2026-12-24.",
+            "The visit is on 2026.12.24.",
+            true,
+        ),
         (
             "Recount the jars as of 2026.",
             "We moved house in 2026.",

@@ -685,20 +685,33 @@ BEGIN
     RETURN QUERY SELECT 'forgotten'::text, pages;
 END $$;
 
--- Whether *body* repeats *passage*: three words in a row, a shorter passage as a whole, or a number or code of four
--- or more characters that is not just a year. A number counts without its separators: 45,000 is 45000.
+-- Whether *body* repeats *passage*: three words in a row, a shorter passage as a whole, or a number or code of four or
+-- more characters. A code can hold hyphens (AB-12). A number in groups of three counts without its separators: 45,000 is
+-- 45000. Four digits that read as a year on both sides do not count; 2,000 is an amount.
 CREATE FUNCTION memory.quotes(body text, passage text) RETURNS boolean
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    WITH joined AS (
-        SELECT regexp_replace(memory.fold(body), '([0-9])[.,](?=[0-9])', '\1', 'g') AS said,
-            regexp_replace(memory.fold(passage), '([0-9])[.,](?=[0-9])', '\1', 'g') AS heard
+    WITH folded AS (
+        SELECT memory.fold(body) AS said, memory.fold(passage) AS heard
     ), plain AS (
         SELECT ' ' || btrim(regexp_replace(said, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS said,
             ' ' || btrim(regexp_replace(heard, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS heard
-        FROM joined
+        FROM folded
     ), words AS (
         SELECT string_to_array(btrim(said), ' ') AS said, cardinality(string_to_array(btrim(heard), ' ')) AS heard
         FROM plain
+    ), codes AS (
+        SELECT side.is_body, code.value, code.bare
+        FROM folded, LATERAL (VALUES (true, folded.said), (false, folded.heard)) AS side(is_body, line),
+        LATERAL (
+            SELECT m[1], true FROM regexp_matches(side.line, '([a-z0-9]*[0-9][a-z0-9]*)', 'g') AS m
+            UNION ALL
+            SELECT m[1], false FROM regexp_matches(side.line, '([a-z0-9]+(?:-[a-z0-9]+)+)', 'g') AS m
+            WHERE m[1] ~ '[0-9]'
+            UNION ALL
+            SELECT translate(m[1], ',.', ''), false FROM regexp_matches(side.line,
+                '(?<![0-9.,])([0-9]{1,3}(?:(?:,[0-9]{3})+(?![0-9]|,[0-9])|(?:[.][0-9]{3})+(?![0-9]|[.][0-9])))', 'g') AS m
+        ) AS code(value, bare)
+        WHERE length(code.value) >= 4
     )
     SELECT EXISTS (
         SELECT 1 FROM plain, words, generate_series(1, cardinality(words.said) - 2) AS n
@@ -707,15 +720,15 @@ CREATE FUNCTION memory.quotes(body text, passage text) RETURNS boolean
         SELECT 1 FROM plain, words
         WHERE words.heard BETWEEN 1 AND 2 AND strpos(plain.said, plain.heard) > 0
     ) OR EXISTS (
-        SELECT 1 FROM plain, regexp_matches(plain.said, '[a-z0-9]*[0-9][a-z0-9]*', 'g') AS code
-        WHERE length(code[1]) >= 4 AND code[1] !~ '^(19|20)[0-9]{2}$'
-            AND code[1] IN (SELECT m[1] FROM regexp_matches(plain.heard, '[a-z0-9]*[0-9][a-z0-9]*', 'g') AS m)
+        SELECT 1 FROM codes AS kept JOIN codes AS gone USING (value)
+        WHERE kept.is_body AND NOT gone.is_body
+            AND NOT (kept.bare AND gone.bare AND value ~ '^(19|20)[0-9]{2}$')
     );
 $$;
 REVOKE ALL ON FUNCTION memory.quotes(text, text) FROM PUBLIC;
 
 -- Before the passage is gone: a finding that quotes it leaves earlier results, also when it keeps enough other sources.
--- A later version can hold the title of a version that cites the passage without citing it itself.
+-- Every version is compared: a later one can repeat the words, or keep the title, without citing the passage itself.
 CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -732,11 +745,10 @@ BEGIN
         FROM memory.sources AS s WHERE s.source_id = OLD.source_id;
     END IF;
     SELECT array_agg(DISTINCT 'finding:' || v.finding_id || '@v' || v.version) INTO refs
-    FROM (SELECT DISTINCT fvs.finding_id, fvs.version
+    FROM (SELECT DISTINCT fvs.finding_id
           FROM memory.finding_version_spans AS fvs
           WHERE fvs.source_id = OLD.source_id AND (gone_span IS NULL OR fvs.span_id = gone_span)) AS cited
-    JOIN memory.finding_versions AS v
-        ON v.finding_id = cited.finding_id AND cited.version IN (v.version, v.title_origin_version)
+    JOIN memory.finding_versions AS v USING (finding_id)
     WHERE memory.quotes(
             concat_ws(' ', v.title, v.summary, v.when_applies, array_to_string(v.steps, ' '),
                 array_to_string(v.checks, ' '), array_to_string(v.limits, ' '), v.rationale),
