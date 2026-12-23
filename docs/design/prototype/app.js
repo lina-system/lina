@@ -11,6 +11,7 @@ function notify(s) {
   $('#notice').textContent = s
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
 }
+const openTasks = () => tasks.filter((t) => !t.done && t.kind !== 'work').length
 function menu() {
   const top = m4
     ? ['search', 'todo', 'desk', 'feed']
@@ -20,7 +21,7 @@ function menu() {
       'go:' + k,
       icon(k) +
         labels[k] +
-        (k === 'todo' ? `<small>${tasks.filter((t) => !t.done && t.kind !== 'work').length}</small>` : ''),
+        (k === 'todo' ? `<small>${openTasks()}</small>` : ''),
       page === k ? 'active' : '',
     )
   return `<div class="brand"><svg width="28" height="28" viewBox="0 0 28 28" fill="currentColor"><path d="M2 4a3 3 0 0 1 6 0v15h13a3 3 0 1 1 0 6H5q-3 0-3-3zM17 0q0 9 9 9-9 0-9 9 0-9-9-9 9 0 9-9"/></svg>LINA${mobile.matches ? modeButton() : ''}</div>
@@ -153,7 +154,7 @@ function screen(route) {
   if (route.page === 'home' || route.page === 'related') {
     page = route.page
     const list = page === 'home'
-    const title = list ? '목표' : '연결 보기'
+    const title = list ? '홈' : '연결 보기'
     return `<section class="workspace"><header>${list ? phoneMenu() : btn('back', icon('back'), 'square', '뒤로')}<h1 class="grow">${title}</h1></header><main><div class="${list ? 'phone-goals' : 'phone-links'}">${list ? goalSidebar.tree() : goalSidebar.connections(route.id)}</div></main></section>`
   }
   if (route.page === 'goal') {

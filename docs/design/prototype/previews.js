@@ -1,7 +1,7 @@
 const demoAsset = (name) => globalThis.demoAssets?.get(name) ?? name
 const paths = {
   search: 'M16 16l5 5 M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0',
-  todo: 'M20 12v6a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3h9 M8 11l4 4 9-11',
+  todo: 'M5 3h14q2 0 2 2v14q0 2-2 2H5q-2 0-2-2V5q0-2 2-2Z M16 9l-5.5 5.5L8 12',
   desk: 'M2 8V6q0-2 2-2h6l3 3h7q2 0 2 2v9q0 2-2 2H4q-2 0-2-2V8h20',
   scenario: 'M4 3h6v7H3V3h1 M4 14h6v7H3v-7h1 M15 14h6v7h-7v-7h1 M17.5 2v9M13 6.5h9',
   feed: 'M4 4h13v14q0 3 2 3H5q-3 0-3-3V4h2 M17 9h5v9q0 3-3 3M6 8h7M6 12h7M6 16h4',

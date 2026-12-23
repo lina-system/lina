@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
 import { openApp, openProfile } from "./test/helpers";
@@ -106,4 +106,15 @@ test("saving restored hours keeps a manual release made on another device while 
   fireEvent.click(hours.getByRole("button", { name: W.save }));
   await waitFor(() => expect(write).toHaveBeenCalledTimes(1));
   expect(write).toHaveBeenCalledWith(expect.objectContaining(released));
+});
+
+test("the person's dot is lit only while the live connection is open", async () => {
+  const view = await openApp("#/talk", { wide: true });
+  const dot = () => view.getByTestId("tab-presence").getAttribute("data-tone");
+  act(() => view.store.setLive("open"));
+  expect(dot()).toBe("online");
+  act(() => view.store.setLive("connecting"));
+  expect(dot()).toBeNull();
+  act(() => view.store.setLive("down"));
+  expect(dot()).toBeNull();
 });

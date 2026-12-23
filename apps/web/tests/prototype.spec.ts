@@ -57,7 +57,7 @@ test("goal threads keep history and drafts separate from one-shot chat targets",
   await expect(page.locator("#app .gt-new .mine")).toHaveText(["첫차는 몇 시야?", "마지막 문단"]);
 });
 
-test("desktop keeps the goal list through agent switches; only the menu fold hides it", async ({ page }) => {
+test("desktop keeps the goal list through agent switches; its own button folds it to a strip of faces", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) <= 900, "Desktop navigation");
   await page.goto(origin + "#goal/1");
   const board = page.locator("#goal-board");
@@ -75,18 +75,23 @@ test("desktop keeps the goal list through agent switches; only the menu fold hid
   await expect(page).toHaveURL(origin + "#talk/0");
   expect(await page.evaluate(() => history.length)).toBe(visits);
   await button(page, "이든 목표만 보기").click();
-  await button(page, "내 결정 1").click();
+  await expect(board.locator(".g-row")).toHaveCount(1);
   await button(page, "이든 대화").click();
   await expect(button(page, "이든 필터 해제")).toHaveAttribute("aria-pressed", "true");
-  await expect(button(page, "내 결정 1")).toHaveAttribute("aria-pressed", "true");
   await button(page, "전체 에이전트").click();
-  await button(page, "전체 8").click();
   await expect(button(page, "모아 펼치기")).toBeVisible();
-  await button(page, "메뉴 접기").click();
+  await button(page, "목표 목록 접기").click();
   await expect(button(page, proof)).toHaveCount(0);
   await page.reload();
   await expect(button(page, proof)).toHaveCount(0);
-  await button(page, "메뉴 펼치기").click();
+  // The strip still opens each agent's conversation and the to-dos, and opening one keeps it folded.
+  await button(page, "모아 대화 · 목표 2").click();
+  await expect(page).toHaveURL(origin + "#talk/2");
+  await expect(board.locator(".g-cell.active")).toHaveAccessibleName("모아 대화 · 목표 2");
+  await button(page, "내 할 일 5").click();
+  await expect(page).toHaveURL(origin + "#todo");
+  await expect(board.locator(".g-strip")).toBeVisible();
+  await button(page, "목표 목록 펼치기").click();
   await button(page, proof).click();
   await expect(input(page, "겨울호 원고 교정")).toHaveValue("교정 초안");
   const reply = page.locator("#app .turn .reply-mark").first();
@@ -158,7 +163,7 @@ test("phone navigates one page at a time and restores the filtered visit", async
 test("phone Back climbs one level after sibling visits and nothing rises from the bottom", async ({ page }) => {
   test.skip((page.viewportSize()?.width ?? 0) > 900, "Phone navigation");
   await page.setViewportSize({ width: 1280, height: 800 });
-  await page.goto(origin + "#desk");
+  await page.goto(origin + "#todo");
   for (const name of ["리나 대화", "이든 대화", "모아 대화", "하루 대화"]) await button(page, name).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page).toHaveURL(origin + "#talk/3");

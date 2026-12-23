@@ -124,7 +124,7 @@ export const W = {
     const last = name.charCodeAt(name.length - 1) - 0xac00;
     return `${name}${last >= 0 && last < 11172 && last % 28 ? "과" : "와"} 대화 ›`;
   },
-  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", assignee: "담당", quickAddField: "할 일",
+  panelWide: "크게 보기", atLeast: (n: number) => `${n}+`, readMore: "더 보기", quickAdd: "할 일 추가", create: "새로 만들기", newMessage: "새 메시지", newTodo: "새 할 일", assignee: "담당", quickAddField: "할 일",
   save: "저장", errTextMax: (n: number) => `글은 ${n}자까지`, saveFailed: "저장하지 못함 · 다시 시도",
   errGuide: (rules: string, subject: string) => `글쓰기 규칙 · ${rules} 없는 ${subject}만 저장됨`,
   errGuideAny: (subject: string) => `글쓰기 규칙에 맞지 않는 ${subject} · 번호, 명령·옵션, 경로, 내부 이름, 괄호, 앞의 '이름: ' 꼬리표는 뺌`,
@@ -286,5 +286,6 @@ export const THREAD_WORD = {
   list: "목표 목록", showList: "목표 목록 펼치기", hideList: "목표 목록 접기", expand: "메뉴 펼치기", collapse: "메뉴 접기",
   decision: WORK_GROUP.todo, all: "전체", agents: "전체 에이전트", clear: "필터 해제", filter: "목표만 보기",
   solo: "관련 작업 보기", unsolo: "관련 작업 닫기", results: "진행 상황과 결과물", earlier: "이전 목표", later: "후속 목표", fold: "접기", unfold: "펼치기", ordinary: "일반 대화",
+  hidden: (names: readonly string[], count: number) => `${names.join(", ")} 목표 ${count}개 숨김`,
   noGoal: "진행 중인 목표 없음", unavailable: "이 목표에 메시지를 보낼 수 없음",
 };

@@ -251,6 +251,8 @@ function move(tab: Destination, stack: readonly string[], direction: Direction) 
   for (let i = depth + 1; i <= target; ++i) history.pushState({ i }, "", stack[stack.length - 1 - (target - i)]);
   commit(next, target);
 }
+/** Where a tab's kept path starts, once it has been opened. */
+export const tabStart = (tab: Destination) => paths[tab]?.[0];
 export function selectTab(tab: Destination, first?: string) {
   if (!first && active === tab && currentPath().length === 1 && tabRoot(parse(currentHash()))) {
     for (const pane of document.querySelectorAll<HTMLElement>(".phone-main, .goals-body, .list-pane")) pane.scrollTop = 0;
