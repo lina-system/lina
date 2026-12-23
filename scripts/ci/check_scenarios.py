@@ -4,9 +4,10 @@
     python3 scripts/ci/check_scenarios.py [--base HEAD^1] [--head HEAD]
 
 Compared with the base commit, a removed ID must be in retired.txt, a retired ID stays there and names no
-definition again, and a changed definition has a higher version. What one tree alone can show, such as a duplicate
-ID or an unknown kit, is refused by the loader and its tests (core/src/platform/assets/scenarios.rs), which also hold
-that a file is named by its ID.
+definition again, and a changed definition has a higher version. A file the build would leave out, such as a
+definition named .yml, is refused. What else one tree alone can show, such as a duplicate ID or an unknown kit, is
+refused by the loader and its tests (core/src/platform/assets/scenarios.rs), which also hold that a file is named by
+its ID.
 """
 
 from __future__ import annotations
@@ -25,16 +26,18 @@ _VERSION = re.compile(r"^version: *([0-9]+) *$", re.MULTILINE)
 
 @dataclass(frozen=True)
 class Catalog:
-    """The text of each definition by ID, and the retired IDs."""
+    """The text of each definition by ID, the retired IDs, and the names of files that are neither."""
 
     definitions: dict[str, str]
     retired: frozenset[str]
+    others: frozenset[str]
 
 
 def catalog_at(repo: Path, rev: str) -> Catalog:
     commit = _commit(repo, rev)
     definitions: dict[str, str] = {}
     retired: frozenset[str] = frozenset()
+    others: set[str] = set()
     for path in _git(repo, "ls-tree", "--name-only", "-z", commit, "--", f"{DIR}/").split("\0"):
         name = path.rsplit("/", 1)[-1]
         if name.endswith(".yaml"):
@@ -42,7 +45,9 @@ def catalog_at(repo: Path, rev: str) -> Catalog:
         elif name == "retired.txt":
             lines = (line.strip() for line in _git(repo, "show", f"{commit}:{path}").splitlines())
             retired = frozenset(line for line in lines if line and not line.startswith("#"))
-    return Catalog(definitions, retired)
+        elif name and name != "README.md":
+            others.add(name)
+    return Catalog(definitions, retired, frozenset(others))
 
 
 def _version(text: str) -> int | None:
@@ -56,6 +61,8 @@ def judge(base: Catalog, head: Catalog) -> list[str]:
         for name, text in sorted(head.definitions.items())
         if _version(text) is None
     ]
+    for name in sorted(head.others):
+        findings.append(f"{DIR}/{name} is not shipped: name a definition <id>.yaml")
     for name in sorted(base.definitions.keys() - head.definitions.keys() - head.retired):
         findings.append(f"{name} was removed: add it to {DIR}/retired.txt")
     for name in sorted(base.retired - head.retired):

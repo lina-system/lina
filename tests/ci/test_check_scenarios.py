@@ -61,6 +61,7 @@ def test_a_release_that_adds_changes_and_retires_passes(repo: Path):
         **_definition("added", 1),
         **_definition("kept", 2, "Compares more."),
         f"{DIR}/dropped.yaml": None,
+        f"{DIR}/README.md": "# Official scenarios\n",
         RETIRED: "gone\ndropped\n",
     })
     done = _run(repo)
@@ -88,6 +89,7 @@ def test_a_base_without_a_catalog_passes(tmp_path: Path):
         ({RETIRED: "gone\nkept\n"}, "kept.yaml uses a retired ID"),
         (_definition("kept", 1, "Does something else."), "raise its version above 1"),
         ({f"{DIR}/kept.yaml": "id: kept\n"}, "kept.yaml has no line `version: <number>`"),
+        ({f"{DIR}/added.yml": "id: added\nversion: 1\n"}, "added.yml is not shipped"),
     ],
 )
 def test_a_change_that_makes_an_id_or_a_version_mean_two_things_fails(repo: Path, change: dict[str, str | None], finding: str):
