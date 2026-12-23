@@ -34,10 +34,10 @@ export function readField(this: Element): Field {
 const NOT_TYPED = new Set(["hidden", "checkbox", "radio", "button", "submit", "reset", "file", "image", "range", "color"]);
 
 const NAMED_SENSITIVE = [
-  /pass ?(word|code|phrase)|passwd|\bpwd\b|\bpin\b|비밀 ?번호|비번|암호/,
-  /one ?time|\botp\b|\b2fa\b|(verification|authentication|security|auth) ?code|인증 ?(번호|코드)|보안 ?코드|일회용/,
-  /card ?(number|num\b|no\b|#|expir)|(credit|debit) ?card|\bcc ?(number|num|no|exp|csc|cvc|cvv)|\b(cvc|cvv|csc)2?\b|카드 ?번호/,
-  /account ?(number|num\b|no\b|#)|\b(bank )?account( id)?[ :*]*$|\biban\b|routing ?(number|no\b)|sort ?code|계좌/,
+  /pass ?(word|code|phrase)|passwd|pwd|\bpin\b|비밀 ?번호|비번|암호/,
+  /one ?time|\bt?otp(code)?\b|\b[2m]fa\b|(verification|authentication|security|auth|sms) ?code|인증 ?(번호|코드)|보안 ?코드|일회용/,
+  /card ?(number|num\b|no\b|#|expir)|(credit|debit) ?card|\bcc ?(number|num|no|exp|csc|cvc|cvv)|\b(cvc|cvv|csc)(code)?\b|카드 ?번호/,
+  /(account|acct) ?(number|num\b|no\b|#)|\b(account|acct)( id)?[ \d:*]*$|\biban\b|routing ?(number|no\b)|sort ?code|계좌/,
 ];
 
 export function isSensitive(field: Field): boolean {
@@ -45,8 +45,8 @@ export function isSensitive(field: Field): boolean {
   if (NOT_TYPED.has(field.type)) return false;
   if (field.autocomplete.toLowerCase().split(/\s+/).some((token) => token.startsWith("cc-") || /^(current-password|new-password|one-time-code)$/.test(token))) return true;
   return field.hints.some((hint) => {
-    // `cardNumber`, `card_number` and `Card number` are one name.
-    const words = hint.replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[\s_.[\]-]+/g, " ").trim().toLowerCase();
+    // `cardNumber`, `card_number`, `Card number` and `cardNumber1` are one name.
+    const words = hint.replace(/([a-z])([A-Z])|([A-Z])(?=[A-Z][a-z])|([A-Za-z])(?=\d)/g, "$1$3$4 $2").replace(/[\s_.[\]-]+/g, " ").trim().toLowerCase();
     return NAMED_SENSITIVE.some((pattern) => pattern.test(words));
   });
 }

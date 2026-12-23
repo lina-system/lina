@@ -21,15 +21,43 @@ function forms(value: string): string[] {
 /** Below this many characters a field's value is ordinary text (a month, a quantity) wherever else it appears. */
 const MIN_TYPED = 3;
 
+/** What a page puts between groups of one value: spaces, dots and every kind of dash. */
+const SEPARATOR = "[\\s.\\p{Pd}\\u2212]";
+
+const escaped = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** Finds a value typed into a field where the page repeats it. Letters and digits also match in groups (`4242 4242`),
- * except in a short value, which counts only as a whole word. */
+ * except in a short value, which counts only as a whole word. In any other value, white space matches any white space,
+ * because accessible names collapse it. */
 function typedPattern(value: string): string | null {
-  const compact = value.replace(/[\s.-]/g, "");
+  const compact = value.replace(new RegExp(SEPARATOR, "gu"), "");
   if (compact.length < MIN_TYPED) return null;
   const short = compact.length < 8;
-  const body = !short && /^[a-z0-9]+$/i.test(compact) ? [...compact].join("[\\s.-]*") : value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const body = !short && /^[a-z0-9]+$/i.test(compact) ? [...compact].join(`${SEPARATOR}*`) : value.split(/\s+/).map(escaped).join("\\s+");
   const edge = /^\d+$/.test(compact) ? "\\d" : short ? "[\\p{L}\\p{N}]" : null;
   return edge === null ? body : `(?<!${edge})${body}(?!${edge})`;
+}
+
+/** A form can split one value over boxes: a card number over four, a one-time code over one for each digit. */
+const MAX_PARTS = 8;
+const MAX_PART = 6;
+/** The shortest one-time code. */
+const MIN_JOINED = 4;
+
+/** What neighbouring fields hold together, given their values in page order. Where one value ends is unknown (an expiry
+ * date can follow the card number), so every run of short values counts. */
+export function joinedParts(values: string[]): string[] {
+  const all = new Set<string>();
+  values.forEach((_, start) => {
+    let joined = "";
+    for (const [i, value] of values.slice(start, start + MAX_PARTS).entries()) {
+      const part = value.trim();
+      if (part === "" || part.length > MAX_PART) break;
+      joined += part;
+      if (i > 0 && joined.length >= MIN_JOINED) all.add(joined);
+    }
+  });
+  return [...all];
 }
 
 export class Secrets {
@@ -46,8 +74,8 @@ export class Secrets {
     if (value === "") return;
     for (const form of forms(value)) {
       if (this.#patterns.some((p) => p.form === form)) continue;
-      const escaped = form.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      this.#patterns.push({ form, pattern: new RegExp(kind === "code" ? `(?<!\\d)${escaped}(?!\\d)` : escaped, "g") });
+      const body = escaped(form);
+      this.#patterns.push({ form, pattern: new RegExp(kind === "code" ? `(?<!\\d)${body}(?!\\d)` : body, "g") });
     }
     this.#patterns.sort((a, b) => b.form.length - a.form.length);
   }

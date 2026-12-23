@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { after, before, describe, it } from "node:test";
 import { type Browser, type Page, chromium } from "playwright-core";
+import { isSensitive } from "../src/fields.ts";
 import type { Call, Result } from "../src/protocol.ts";
 import { Run } from "../src/run.ts";
 
@@ -22,6 +23,8 @@ const PLAIN: Rgb = [20, 200, 90];
 
 const at = ([x, y, w, h]: Rect, extra = "") => `style="position:absolute;box-sizing:border-box;margin:0;border:0;padding:0;left:${x}px;top:${y}px;width:${w}px;height:${h}px;${extra}"`;
 const field = (rect: Rect) => at(rect, `background:rgb(${FIELD});color:rgb(${FIELD})`);
+const RED: Rgb = [200, 0, 0];
+const red = (rect: Rect) => at(rect, `font:20px monospace;color:rgb(${RED})`);
 const plain = (rect: Rect) => `<div ${at(rect, `background:rgb(${PLAIN})`)}></div>`;
 
 const PW: Rect = [40, 40, 200, 30];
@@ -44,6 +47,22 @@ const PAGES: Record<string, string> = {
     <button aria-label="Pay with 4242 4242 4242 4242" ${field([40, 100, 200, 30])}></button>
     <p ${at([40, 160, 400, 30], "font:20px monospace;color:rgb(200,0,0)")}>4242-4242<b>-4242-4242</b></p>
     <button ${at([40, 220, 200, 30])}>Cancel order 42</button>${plain(ORDINARY)}`,
+  "/parts": `${STYLE}${[0, 1, 2, 3].map((i) => `<input aria-label="Card number part ${i + 1}" value="4242" ${field([40 + 60 * i, 40, 50, 30])}>`).join("")}
+    <input autocomplete="cc-exp" value="1230" ${field([300, 200, 50, 30])}>
+    <select aria-label="Bank account" ${field([40, 100, 200, 30])}><option value="a1">DE89370400440532013000</option></select>
+    <button aria-label="Pay with ${CARD}" ${field([40, 160, 200, 30])}></button>
+    <p ${red([40, 200, 250, 30])}>${CARD}</p><p ${red([40, 260, 400, 30])}>DE89 3704 0044 0532 0130 00</p>${plain(ORDINARY)}`,
+  "/copies": `${STYLE}<style>[data-c]::after{content:attr(data-c);position:absolute;left:0;top:100px;font:20px monospace;color:rgb(${RED})}</style>
+    <input autocomplete="cc-number" value="${CARD}" ${field([40, 40, 200, 30])}><input type="password" value="my  s3cret! pass" ${field([40, 80, 200, 30])}>
+    <div data-c="${CARD}" ${at([40, 120, 10, 10])}></div>
+    <style>#n${CARD}::after{content:attr(id)}.v::before{content:var(--n)}#n${CARD}::after,.v::before{position:absolute;left:600px;font:20px monospace;color:rgb(${RED})}</style>
+    <div id="n${CARD}"></div><div style="--n:'${CARD}'"><p class="v"></p></div>
+    <svg ${at([40, 260, 400, 200])}><text id="t" x="0" y="30" font-size="20" fill="rgb(${RED})">${CARD}</text><use href="#t" y="100"/></svg>
+    <button aria-label="Pay with 4242\u20134242\u20134242\u20134242" ${field([300, 200, 50, 30])}></button>
+    <button aria-label="Use my  s3cret! pass now" ${field([400, 200, 50, 30])}></button>${plain(ORDINARY)}`,
+  "/short": `${STYLE}<input autocomplete="cc-csc" value="100" ${field(PW)}><div class="100" id="100" style="width:100%;height:300px;margin-top:100px"></div>`,
+  "/in-broken": `${STYLE}<script>Object.defineProperty(HTMLInputElement.prototype, "labels", { get() { throw new Error("no labels"); } });</script><input type="password" ${field([20, 20, 100, 30])}>`,
+  "/frame-broken": `${STYLE}<iframe src="/in-broken" ${at(FRAME)}></iframe>${plain([40, 440, 300, 60])}`,
   "/element": `${STYLE}<div style="height:1500px"></div><section aria-label="Payment" style="position:relative;margin-left:70.5px;width:400px;height:200px;background:rgb(${PLAIN})">
     <input type="password" ${field([20, 50, 100, 30])}></section><div style="height:1500px"></div>`,
   "/zoom": `<style>html{zoom:1.5}body{margin:0}</style><input type="password" ${field([40, 40, 200, 30])}>`,
@@ -217,6 +236,64 @@ describe("a screenshot of a page with sensitive fields", () => {
     });
   });
 
+  it("finds a card number typed over four fields, and what a select shows, where the page repeats them", async () => {
+    await withRun("/parts", async (run) => {
+      const shot = await shoot(run, { annotate: true });
+      noCard(run, shot.result);
+      const { legend } = shot.result.value as { legend: { name: string }[] };
+      assert.ok(legend.some((l) => l.name === "Pay with [secret]"), JSON.stringify(legend));
+      assert.equal(shot.count(RED), 0, "a repeated value shows");
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("finds a value that styles or an SVG draw elsewhere, or that is written with other spaces or dashes", async () => {
+    await withRun("/copies", async (run) => {
+      const shot = await shoot(run, { annotate: true });
+      assert.equal(shot.count(RED), 0, "a copy of the card number shows");
+      const { legend } = shot.result.value as { legend: { role: string; name: string }[] };
+      assert.deepEqual(legend.filter((l) => l.role === "button").map((l) => l.name), ["Pay with [secret]", "Use [secret] now"]);
+      shot.filled(ORDINARY, PLAIN, "the ordinary region");
+    });
+  });
+
+  it("paints no element whose class, id or style happens to hold a short value", async () => {
+    await withRun("/short", async (run) => assert.equal((await shoot(run)).count(BLACK), PW[2] * PW[3]));
+  });
+
+  it("knows a sensitive field by a numbered, joined or shortened name", () => {
+    const named = (name: string) => isSensitive({ type: "text", autocomplete: "", hints: [name], value: "", shown: "" });
+    const sensitive = ["otp1", "otp_1", "totpCode", "pin1", "PINCode", "mfaCode", "2fa", "smsCode", "cvv2", "cvvcode", "cardNo1", "cardNumber2", "acctNo", "account1", "IBANNumber", "userpwd"];
+    assert.deepEqual(sensitive.filter((name) => !named(name)), []);
+    const ordinary = ["address1", "line2", "shipping1", "accountHolder", "discountCode", "company", "phone2"];
+    assert.deepEqual(ordinary.filter(named), []);
+  });
+
+  // Playwright's own capture waits for every frame, so a busy frame fails the call there.
+  for (const [what, url, index, reason] of [
+    ["page", "/form", 0, /^Error: screenshot withheld, unreadable: /],
+    ["frame in a process of its own", "/frame", 1, /Timeout 10000ms exceeded/],
+  ] as const) {
+    it(`gives up on a ${what} that does not answer, and serves the next call and the release`, { timeout: 60_000 }, async () => {
+      const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
+      try {
+        await withRun(url, async (run, page) => {
+          page.frames()[index]!.evaluate(() => {
+            for (;;);
+          }).catch(() => {});
+          await assert.rejects(run.call({ action: "screenshot", save: "busy.png" }), reason);
+          assert.equal(await exists("busy.png"), false);
+          await run.call({ action: "open", url: `${base}/short` });
+          assert.equal((await shoot(run)).count(FIELD), 0);
+          await run.release();
+          assert.equal(own.contexts().length, 0, "the run left a context open");
+        }, own);
+      } finally {
+        await own.close();
+      }
+    });
+  }
+
   it("repeats no typed value from a dialog that shows around the capture, returned or withheld", async () => {
     await withRun("/form", async (run, page) => {
       await page.fill("#cc", CARD);
@@ -282,6 +359,11 @@ describe("a screenshot of a page with sensitive fields", () => {
       shot.filled([60, 120, 360, 120], BLACK, "the scaled frame");
       shot.filled([430, 40, 70, 100], PLAIN, "the ordinary region");
     });
+    await withRun("/frame-broken", async (run) => {
+      const shot = await shoot(run);
+      shot.filled(FRAME, BLACK, "the frame in the page's process");
+      shot.filled([40, 440, 300, 60], PLAIN, "the page below the frame");
+    });
     const own = await chromium.launch({ chromiumSandbox: true, args: ["--site-per-process"] });
     try {
       await withRun("/frame", async (run, page) => {
@@ -291,7 +373,9 @@ describe("a screenshot of a page with sensitive fields", () => {
         const shot = await shoot(run);
         shot.filled(FRAME, BLACK, "the frame");
         shot.filled([40, 440, 300, 60], PLAIN, "the page below the frame");
+        await page.evaluate((card) => alert(`Card ${card} was declined`), CARD);
         const annotated = await shoot(run, { annotate: true });
+        assert.match(annotated.result.text, /\ndialog: alert was dismissed$/);
         noCard(run, annotated.result);
         const { legend } = annotated.result.value as { legend: { role: string; name: string }[] };
         assert.deepEqual(legend.filter((l) => l.role === "button").map((l) => l.name), [""]);
@@ -301,10 +385,12 @@ describe("a screenshot of a page with sensitive fields", () => {
     }
   });
 
-  it("withholds the image when a field moves or appears between the capture and the second reading", async () => {
+  it("withholds the image when a field moves, appears or changes, or the page scrolls, between the capture and the second reading", async () => {
     const changes: ((page: Page) => Promise<unknown>)[] = [
       (page) => page.locator("#cc").evaluate((el) => (el.style.top = "500px")),
       (page) => page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<input type="password">')),
+      (page) => page.locator("#cc").evaluate((el) => ((el as HTMLInputElement).value = "5555")),
+      (page) => page.evaluate(() => scrollTo(0, 30)),
     ];
     for (const change of changes) {
       await withRun("/form", async (run, page) => {
