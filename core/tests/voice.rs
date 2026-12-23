@@ -136,6 +136,9 @@ impl Env {
         (e, s)
     }
     fn run_at(&self, flags: &[&str], out: &Path, vars: &[(&str, &str)]) -> Output {
+        self.command_at(flags, out, vars).output().unwrap()
+    }
+    fn command_at(&self, flags: &[&str], out: &Path, vars: &[(&str, &str)]) -> Command {
         let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
         let home = tmp.join(format!("voice-home-{}", process::id()));
         fs::create_dir_all(&home).unwrap();
@@ -306,12 +309,12 @@ fn replies(g: &str) -> Vec<Reply> {
     s.extend(long(false));
     s
 }
-fn voice_check(flags: &[&str], set: &Path, out: &Path, vars: &[(&str, &str)]) -> Output {
+fn voice_check(flags: &[&str], set: &Path, out: &Path, vars: &[(&str, &str)]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_lina-core"));
     cmd.args(["voice", "check", "--engine"])
         .arg(server::engine());
     cmd.args(flags).args([set, out]).envs(vars.iter().copied());
-    cmd.output().unwrap()
+    cmd
 }
 fn dir_names(dir: &Path) -> BTreeSet<String> {
     let rd = fs::read_dir(dir).unwrap();
@@ -971,6 +974,43 @@ fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
     assert_eq!(e.reqs("test-judge").len(), 1);
 }
 
+/// The turn stores the first result while both searches still hold a store connection.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_asks_for_several_tools_at_once_never_runs_out_of_store_connections() {
+    const ANSWER: &str = "Keeper, the lamp is lit.";
+    let ids: Vec<String> = (0..12).map(|i| format!("lamp-{i}")).collect();
+    let mut script = Vec::new();
+    for id in &ids {
+        let search = |n: u8| {
+            let args = json!({"query": format!("lamp {n}")});
+            (format!("call_{id}_{n}"), "search".to_owned(), args)
+        };
+        let kind = json!({"how": "organize", "what": "plan", "reading": "Trim the lamp."});
+        let first = (format!("call_{id}_kind"), "kind".to_owned(), kind);
+        script.extend([
+            Reply::Calls(vec![first, search(1), search(2)]),
+            said(ANSWER),
+            said(VERDICT_OK),
+        ]);
+    }
+    let e = Env::new("voice_parallel_tools", script);
+    let sits: Vec<_> = ids.iter().map(|id| (id.as_str(), ANSWER)).collect();
+    write_tern(&e.set, json!([]), json!([TERN_Q]), tern_sits(&sits));
+
+    let mut check = tokio::process::Command::from(e.command_at(&[], &e.out, &[]));
+    let ran = tokio::time::timeout(
+        std::time::Duration::from_secs(120),
+        check.kill_on_drop(true).output(),
+    );
+    ok(ran.await.expect("the check stopped responding").unwrap());
+    let scores = jp(&e.out.join("tern.json"));
+    let scored = scores["situations"].as_array().unwrap();
+    assert!(
+        scored.len() == ids.len() && scored.iter().all(|s| s["score"].is_f64()),
+        "{scores}"
+    );
+}
+
 #[test]
 fn failed_and_unparsed_replies_retry_once_and_only_fail_when_none_score() {
     let (ans, bad) = ("Keeper, the lamp is lit.", "The lamp is fine.");
@@ -1298,7 +1338,7 @@ fn a_set_folder_or_an_output_folder_inside_a_repository_is_refused() {
         (&e.set, bad_out),
     ];
     for (sd, od) in cases {
-        let refused = voice_check(&[], sd, &od, &vars);
+        let refused = voice_check(&[], sd, &od, &vars).output().unwrap();
         let bad = if sd == &inside { sd } else { &od };
         let err = String::from_utf8_lossy(&refused.stderr);
         let msg = format!(
