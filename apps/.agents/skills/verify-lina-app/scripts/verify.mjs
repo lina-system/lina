@@ -374,16 +374,22 @@ async function serveScene(page, sourceOptions = {}, edit = () => {}) {
     return body === undefined ? route.fulfill({ status: 404, json: { detail: "not found" } }) : route.fulfill({ json: body });
   });
   // `tail(cursor)` sends the stream's next message with no events, as the hub does between changes: the page writes its
-  // kept copy at that cursor.
+  // kept copy at that cursor. `cut(true)` drops the stream and refuses every reconnect until `cut(false)`.
   let stream = null;
+  let down = false;
   await page.routeWebSocket(
     (url) => url.pathname === api.EVENTS_PATH,
     (socket) => {
+      if (down) return void socket.close();
       stream = socket;
       socket.send(JSON.stringify({ cursor: "c1", events: [] }));
     },
   );
-  return { turns: talk.turns, scene, tail: (cursor) => stream?.send(JSON.stringify({ cursor, events: [] })) };
+  const cut = async (lost) => {
+    down = lost;
+    if (lost) await stream.close();
+  };
+  return { turns: talk.turns, scene, cut, tail: (cursor) => stream?.send(JSON.stringify({ cursor, events: [] })) };
 }
 
 // A context like the drive's, with touch, to send the touches a finger would.
@@ -1642,6 +1648,46 @@ const drivers = {
       check(rows.length === 1 && rows[0] === "todo waiting", "the record holds " + JSON.stringify(rows));
       return "row 영수증 정리, record " + rows[0];
     });
+  },
+
+  async connection(page, step) {
+    await openApp(page, "#/todos");
+    // Its own context with the service worker blocked: the app's worker passes reads past page.route.
+    const context = await touchContext(page, { serviceWorkers: "block", storageState: keptTokenAt(page) });
+    try {
+      const own = await context.newPage();
+      const { cut } = await serveScene(own);
+      const banner = own.getByTestId("connection-banner");
+      const said = own.getByTestId("connection-status");
+      const rows = own.getByTestId("todo-row");
+      let count = 0;
+      await step("connected: the to-dos carry no banner", async () => {
+        await own.goto("/app/#/todos");
+        await freshnessReads(own, "");
+        count = await rows.count();
+        check(count > 0, "no to-do row");
+        check((await banner.count()) === 0, "a banner over a live list");
+        check((await text(said)) === "", "an outage is read out over a live list");
+        return count + " rows, no banner";
+      });
+      await step("the stream is lost: the banner says so with the last update, over the same rows", async () => {
+        await cut(true);
+        await waitCheck(banner.waitFor({ timeout: 10_000 }), "no banner");
+        const words = await text(banner);
+        check(/실시간 연결을 다시 잇는 중\s*마지막 갱신 \d{2}:\d{2}$/.test(words), "the banner reads " + words);
+        check((await text(said)) === "연결 끊김", "read out: " + (await text(said)));
+        check((await rows.count()) === count, "the rows changed");
+        return words;
+      });
+      await step("the stream returns: the banner leaves", async () => {
+        await cut(false);
+        await waitCheck(banner.waitFor({ state: "detached", timeout: 40_000 }), "the banner stayed");
+        check((await text(said)) === "", "the outage is still read out");
+        return "no banner";
+      });
+    } finally {
+      await context.close();
+    }
   },
 
   async "phone-nav"(page, step) {
