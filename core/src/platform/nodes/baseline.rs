@@ -1,0 +1,458 @@
+//! What must be on a machine and what must not, as shipped data (docs/core/machines.md, Baseline per role): one list
+//! for every machine, one per role and one per add-on. The conformance checks, the install path and the manual read
+//! these lists. `scripts/ci/check_role_baselines.py` holds the rules between items.
+
+use std::sync::LazyLock;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::Os;
+use super::roster::{AddOn, Role};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum State {
+    /// The probe must find it as described.
+    Required,
+    /// It may be missing. When it is there, it must be as described.
+    Optional,
+    /// The probe must not find it, except where another item of the machine's list names it.
+    Forbidden,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Item {
+    pub id: String,
+    pub why: String,
+    pub state: State,
+    /// Only on a forbidden item: whether removing it can lose data, so that the person has to approve it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holds_data: Option<bool>,
+    pub check: Check,
+    /// The items that must be in place before this one is started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Check {
+    /// The check cannot pass before the machine's node has joined.
+    pub needs_join: bool,
+    pub probe: Probe,
+}
+
+/// What to look at. A service, runtime or container named here also covers the ports its processes listen on.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Probe {
+    Os {
+        any: Vec<Os>,
+    },
+    ClockSynced {},
+    /// The address comes from the installation's settings, or from the join command before the join.
+    Reach {
+        target: Endpoint,
+    },
+    NodePolling {},
+    /// Every port open to other machines belongs to something the machine's list names.
+    InboundPortsDeclared {},
+    /// The floor is the node's own (`--disk-floor`).
+    FreeDiskAboveFloor {},
+    SecretsReadableByRuns {},
+    /// The core takes this machine as one of the person's own devices.
+    OwnerDevice {},
+    Helper {
+        grants: Vec<Grant>,
+    },
+    ServesOtherMachines {},
+    /// Units of the machine's service manager. The first one present must run.
+    Service {
+        units: Vec<String>,
+    },
+    Container {
+        name: String,
+    },
+    /// The runtime answers, and these units belong to it.
+    ContainerRuntime {
+        units: Vec<String>,
+    },
+    /// The base image built from this file of the repository, at the installation's digest. It is never evicted.
+    BaseImage {
+        recipe: String,
+    },
+    SeparateWorkVolume {},
+    /// The cap is the default. One set on the node wins.
+    Cache {
+        store: Store,
+        cap_gib: u64,
+        evict: Evict,
+    },
+    /// Build runs share this parent group and its joint memory and CPU limits.
+    BuildSlice {
+        units: Vec<String>,
+    },
+    LeftByRuns {
+        objects: Vec<RunObject>,
+    },
+    /// Commands on the path of the host's work user.
+    Commands {
+        names: Vec<String>,
+    },
+    /// The installed version is the one the installation pinned.
+    Pinned {
+        what: Tool,
+    },
+    PackagesApplied {},
+    SignsWithoutDialog {},
+    AwakeOnPower {},
+    PersonalAccounts {},
+    /// The driver is the version the passing kit proofs ran on.
+    GpuDriverAsProven {},
+    GpuContainerRuntime {},
+    GpuKitsProven {},
+    /// Each area has a scheduled backup and a restore from it that passed.
+    Backups {
+        areas: Vec<String>,
+    },
+    OwnerSession {},
+    OwnerSessionDrains {},
+    AcceleratorReady {},
+    ExtraService {},
+    ExtraServiceReserved {},
+    ExtraServiceKeyScoped {},
+    NodeMarks {
+        steady: bool,
+        fast_link: bool,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Endpoint {
+    Core,
+    ModelGateway,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Grant {
+    Accessibility,
+    ScreenRecording,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Store {
+    /// The node's `--warm-root`: build folders and package caches.
+    Warm,
+    /// `files/` and `tasks/` in the node's folder.
+    Files,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Evict {
+    OldestUseFirst,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RunObject {
+    Account,
+    Container,
+    Database,
+    Folder,
+    Port,
+    Process,
+    Schedule,
+    Service,
+    Timer,
+    Volume,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tool {
+    Xcode,
+    CommandLineTools,
+    SimulatorRuntimes,
+}
+
+/// One shipped file.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Baseline {
+    /// Roles whose items this one has too.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<Role>,
+    pub items: Vec<Item>,
+}
+
+macro_rules! shipped {
+    ($($name:ident = $path:literal;)*) => {
+        $(pub static $name: LazyLock<Baseline> = LazyLock::new(|| read(include_str!(concat!("baseline/", $path))));)*
+
+        #[cfg(test)]
+        const SHIPPED: &[(&str, &LazyLock<Baseline>)] = &[$(($path, &$name)),*];
+    };
+}
+
+shipped! {
+    COMMON = "common.json";
+    MAIN_CORE = "roles/main_core.json";
+    USER_COMPUTER = "roles/user_computer.json";
+    GPU_SERVER = "roles/gpu_server.json";
+    LINUX_BUILD_SERVER = "roles/linux_build_server.json";
+    MAC_BUILD_MACHINE = "roles/mac_build_machine.json";
+    OWNER_WINDOW = "add_ons/owner_window.json";
+    ATTACHABLE_ACCELERATOR = "add_ons/attachable_accelerator.json";
+    EXTRA_SERVICE = "add_ons/extra_service.json";
+    UNSTEADY_LINK = "add_ons/unsteady_link.json";
+}
+
+/// The list an item of a machine comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Source<'a> {
+    Role(Role),
+    AddOn(&'a AddOn),
+    Common,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Listed<'a> {
+    pub item: &'static Item,
+    pub from: Source<'a>,
+}
+
+/// Highest first. The roster refuses the two build roles together, so neither outranks the other.
+const PRECEDENCE: [Role; 5] = [
+    Role::MainCore,
+    Role::UserComputer,
+    Role::GpuServer,
+    Role::LinuxBuildServer,
+    Role::MacBuildMachine,
+];
+
+fn of_role(role: Role) -> &'static Baseline {
+    match role {
+        Role::MainCore => &MAIN_CORE,
+        Role::UserComputer => &USER_COMPUTER,
+        Role::GpuServer => &GPU_SERVER,
+        Role::LinuxBuildServer => &LINUX_BUILD_SERVER,
+        Role::MacBuildMachine => &MAC_BUILD_MACHINE,
+    }
+}
+
+fn of_add_on(add_on: &AddOn) -> &'static Baseline {
+    match add_on {
+        AddOn::OwnerWindow { .. } => &OWNER_WINDOW,
+        AddOn::AttachableAccelerator { .. } => &ATTACHABLE_ACCELERATOR,
+        AddOn::ExtraService { .. } => &EXTRA_SERVICE,
+        AddOn::UnsteadyLink { .. } => &UNSTEADY_LINK,
+    }
+}
+
+/// The one list of a machine. Of several items with the same `id` the one of the highest role stays, whole, and any
+/// role's outranks the common one. A role also answers for the items it includes. No add-on shares an `id` with a role or the
+/// common list, and each add-on brings its own items, so two extra services are checked one by one.
+pub fn merged<'a>(roles: &[Role], add_ons: &'a [AddOn]) -> Vec<Listed<'a>> {
+    let mut list: Vec<Listed<'a>> = Vec::new();
+    let mut add = |baseline: &'static Baseline, from: Source<'a>| {
+        for item in &baseline.items {
+            if list.iter().all(|listed| listed.item.id != item.id) {
+                list.push(Listed { item, from });
+            }
+        }
+    };
+    for role in PRECEDENCE.into_iter().filter(|role| roles.contains(role)) {
+        let baseline = of_role(role);
+        add(baseline, Source::Role(role));
+        for included in &baseline.includes {
+            add(of_role(*included), Source::Role(role));
+        }
+    }
+    add(&COMMON, Source::Common);
+    for add_on in add_ons {
+        let from = Source::AddOn(add_on);
+        list.extend(
+            of_add_on(add_on)
+                .items
+                .iter()
+                .map(|item| Listed { item, from }),
+        );
+    }
+    list
+}
+
+/// Through a `Value`: serde_json's `arbitrary_precision` breaks the numbers of a tagged enum read from text.
+fn read(text: &str) -> Baseline {
+    let value: Value = serde_json::from_str(text).expect("a shipped baseline is JSON");
+    serde_json::from_value(value).expect("a shipped baseline holds known items")
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// The state of the machine's item `id` and the list it comes from.
+    fn find(roles: &[Role], id: &str) -> Option<(State, Source<'static>)> {
+        let list = merged(roles, &[]);
+        let mut found = list.iter().filter(|listed| listed.item.id == id);
+        let first = found.next().map(|listed| (listed.item.state, listed.from));
+        assert_eq!(found.next(), None, "{id} is listed twice for {roles:?}");
+        first
+    }
+
+    #[test]
+    fn every_baseline_file_is_shipped_and_read_whole() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/platform/nodes/baseline");
+        let mut files = 0;
+        for part in ["", "roles", "add_ons"] {
+            files += std::fs::read_dir(folder.join(part))
+                .unwrap()
+                .filter(|file| file.as_ref().unwrap().path().is_file())
+                .count();
+        }
+        assert_eq!(files, SHIPPED.len());
+        for (path, baseline) in SHIPPED {
+            let text = std::fs::read_to_string(folder.join(path)).unwrap();
+            let written: Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(
+                serde_json::to_value(&***baseline).unwrap(),
+                written,
+                "{path}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_machine_gets_the_items_of_all_its_roles_and_add_ons() {
+        let add_ons: Vec<AddOn> = serde_json::from_value(json!([
+            {"kind": "extra_service", "name": "bot", "reason": "A club", "date": "2026-12-01",
+             "reservation": {"memory_mib": 2048, "cpus": 1}},
+            {"kind": "extra_service", "name": "radio", "reason": "Music", "date": "2026-12-02",
+             "reservation": {"memory_mib": 512, "cpus": 1}},
+            {"kind": "unsteady_link", "reason": "Wireless only", "date": "2026-12-03"}
+        ]))
+        .unwrap();
+        let roles = [Role::GpuServer, Role::LinuxBuildServer, Role::MainCore];
+        let list = merged(&roles, &add_ons);
+        let sources = |id: &str| -> Vec<Source<'_>> {
+            let found = list.iter().filter(|listed| listed.item.id == id);
+            found.map(|listed| listed.from).collect()
+        };
+        for (id, expected) in [
+            ("database", vec![Source::Role(Role::MainCore)]),
+            ("gpu-driver", vec![Source::Role(Role::GpuServer)]),
+            ("clock-sync", vec![Source::Common]),
+            (
+                "extra-service",
+                vec![Source::AddOn(&add_ons[0]), Source::AddOn(&add_ons[1])],
+            ),
+            ("link-marks", vec![Source::AddOn(&add_ons[2])]),
+            ("helper", vec![]),
+            ("xcode", vec![]),
+            ("owner-session", vec![]),
+        ] {
+            assert_eq!(sources(id), expected, "{id}");
+        }
+        let ids: HashSet<&str> = list.iter().map(|listed| listed.item.id.as_str()).collect();
+        for baseline in [
+            &MAIN_CORE,
+            &GPU_SERVER,
+            &LINUX_BUILD_SERVER,
+            &COMMON,
+            &EXTRA_SERVICE,
+            &UNSTEADY_LINK,
+        ] {
+            for item in &baseline.items {
+                assert!(ids.contains(item.id.as_str()), "{} is missing", item.id);
+            }
+        }
+    }
+
+    #[test]
+    fn the_highest_role_wins_a_conflict_and_answers_for_the_item() {
+        use Role::*;
+        use State::*;
+        for (roles, id, state, from) in [
+            (
+                &[LinuxBuildServer][..],
+                "node-polling",
+                Required,
+                Source::Common,
+            ),
+            (
+                &[UserComputer],
+                "node-polling",
+                Forbidden,
+                Source::Role(UserComputer),
+            ),
+            (
+                &[UserComputer, MainCore],
+                "node-polling",
+                Required,
+                Source::Role(MainCore),
+            ),
+            (
+                &[LinuxBuildServer],
+                "build-slice",
+                Optional,
+                Source::Role(LinuxBuildServer),
+            ),
+            (
+                &[LinuxBuildServer, MainCore],
+                "build-slice",
+                Required,
+                Source::Role(MainCore),
+            ),
+            (
+                &[LinuxBuildServer, MainCore],
+                "container-runtime",
+                Required,
+                Source::Role(MainCore),
+            ),
+            (
+                &[GpuServer, MainCore],
+                "container-runtime",
+                Required,
+                Source::Role(MainCore),
+            ),
+            (
+                &[LinuxBuildServer, MainCore],
+                "host-toolchains",
+                Forbidden,
+                Source::Role(MainCore),
+            ),
+            // The GPU server includes the Linux build server's items, with or without that role beside it.
+            (
+                &[GpuServer],
+                "slot-image",
+                Required,
+                Source::Role(GpuServer),
+            ),
+            (
+                &[LinuxBuildServer, GpuServer],
+                "slot-image",
+                Required,
+                Source::Role(GpuServer),
+            ),
+        ] {
+            assert_eq!(find(roles, id), Some((state, from)), "{roles:?} {id}");
+        }
+        // The winner stays whole: the database's runtime does not start after an item of the build server.
+        let list = merged(&[LinuxBuildServer, MainCore], &[]);
+        let runtime = list
+            .iter()
+            .find(|listed| listed.item.id == "container-runtime");
+        assert_eq!(runtime.unwrap().item.after, Vec::<String>::new());
+    }
+}

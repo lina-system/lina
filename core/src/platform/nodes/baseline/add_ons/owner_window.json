@@ -1,0 +1,29 @@
+{
+  "items": [
+    {
+      "id": "owner-session",
+      "why": "The person sometimes uses this machine directly.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "owner_session"
+        }
+      }
+    },
+    {
+      "id": "owner-session-drains",
+      "why": "Runs leave what the add-on names before the person's session needs it.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "owner_session_drains"
+        }
+      },
+      "after": [
+        "node-polling"
+      ]
+    }
+  ]
+}

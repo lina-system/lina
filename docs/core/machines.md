@@ -260,6 +260,10 @@ This was emulated on a 16-CPU build machine, never on a real core (2026-12-14). 
 
 Each role's baseline is a declarative list. Each item has an `id`, a `why`, a state (`required`, `optional` or `forbidden`), a `check` that passes or fails, and an optional `after` for start order. The common items apply to every role.
 
+The lists ship as data in `core/src/platform/nodes/baseline/`: `common.json`, one file per role under `roles/` and one per [add-on](#add-ons) under `add_ons/`. `core/src/platform/nodes/baseline.rs` reads them and defines the kinds of check. Each check says whether it needs a joined node (`needs_join`). A forbidden item says whether it can hold data (`holds_data`), because removing data needs approval. `scripts/ci/check_role_baselines.py` refuses an item without a reason or a check, an unknown `after` target and a circle in the start order.
+
+`baseline::merged` makes the one list of a machine from its roles and add-ons, and names the role, the add-on or the common list each item comes from. When several lists hold the same `id`, the item of the highest role stays as a whole, by the [precedence of roles](#stacking-roles-on-one-machine), and any role's item replaces the common one. The items a GPU server takes from the Linux build server count as the GPU server's. Each add-on brings its own items, so two extra services are checked one by one.
+
 | Role | Required | Forbidden |
 | --- | --- | --- |
 | Common | Supported OS, time sync, outbound reach to the core, `lina-node` polling, checked after join (not on a user computer, which is not a node), inbound ports closed unless declared, free disk above the floor | Secrets readable by runs (slots start with an empty home) |
@@ -393,7 +397,7 @@ The measurements in this note came from the transition tools on real build machi
 | --- | --- | --- |
 | Remove | One owner command and route remove a node or replace its token. [#1019](https://github.com/lina-system/lina/issues/1019) | none |
 | Roster | One roster of machines with roles, add-ons, identity and data. [#1020](https://github.com/lina-system/lina/issues/1020) | none |
-| Baseline | One declarative baseline per role, and the lint. [#1021](https://github.com/lina-system/lina/issues/1021) | Roster |
+| Baseline | One declarative baseline per role, and the lint. Done in [#1021](https://github.com/lina-system/lina/issues/1021). | Roster |
 | Conformance | `lina-node conform` and the upkeep pass run the role's checks. [#1022](https://github.com/lina-system/lina/issues/1022) | Baseline |
 | Converge | Safe differences converge. Others wait for one approval of the plan. [#1023](https://github.com/lina-system/lina/issues/1023) | Conformance |
 | Identity | Rendered places, and rename and reinstall from one roster edit. [#1024](https://github.com/lina-system/lina/issues/1024) | Converge, Remove |

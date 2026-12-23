@@ -1,0 +1,220 @@
+{
+  "items": [
+    {
+      "id": "macos",
+      "why": "Apple platform tools run on macOS only.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "os",
+          "any": [
+            "macos"
+          ]
+        }
+      }
+    },
+    {
+      "id": "remote-access",
+      "why": "The person and the core's approved commands reach the host over SSH.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "com.openssh.sshd"
+          ]
+        }
+      }
+    },
+    {
+      "id": "model-access",
+      "why": "Agents in runs call models through the installation's gateway.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
+      "id": "package-list",
+      "why": "One applied list makes the host the same after a reinstall.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "packages_applied"
+        }
+      },
+      "after": [
+        "macos"
+      ]
+    },
+    {
+      "id": "xcode",
+      "why": "Builds change with the Xcode version, so it is pinned.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "pinned",
+          "what": "xcode"
+        }
+      },
+      "after": [
+        "macos"
+      ]
+    },
+    {
+      "id": "command-line-tools",
+      "why": "Builds outside Xcode use them, so they are pinned with it.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "pinned",
+          "what": "command_line_tools"
+        }
+      },
+      "after": [
+        "xcode"
+      ]
+    },
+    {
+      "id": "simulator-runtimes",
+      "why": "Simulator tests need the runtimes they were written for.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "pinned",
+          "what": "simulator_runtimes"
+        }
+      },
+      "after": [
+        "xcode"
+      ]
+    },
+    {
+      "id": "signing-identity",
+      "why": "Nobody is there to answer a keychain dialog.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "signs_without_dialog"
+        }
+      },
+      "after": [
+        "xcode"
+      ]
+    },
+    {
+      "id": "no-sleep",
+      "why": "A sleeping machine drops its runs.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "awake_on_power"
+        }
+      }
+    },
+    {
+      "id": "fetched-files",
+      "why": "Large inputs are fetched once and reused by later runs, up to a cap.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "cache",
+          "store": "files",
+          "cap_gib": 50,
+          "evict": "oldest_use_first"
+        }
+      }
+    },
+    {
+      "id": "run-databases",
+      "why": "A test database lives in its run's slot. One left behind becomes a dependency nobody owns.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "database"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-services",
+      "why": "Nothing a run starts may outlive it as something else's dependency.",
+      "state": "forbidden",
+      "holds_data": false,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "process",
+            "service",
+            "timer",
+            "schedule",
+            "port",
+            "container"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-files",
+      "why": "Files of finished runs fill the disk and have no owner. Only declared caches outlive a run.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "folder",
+            "volume"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-accounts",
+      "why": "Each run may get its own user account, which ends with the run.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
+            "account"
+          ]
+        }
+      }
+    },
+    {
+      "id": "personal-accounts",
+      "why": "Runs share this host, so the person's own accounts must not be on it.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "personal_accounts"
+        }
+      }
+    }
+  ]
+}

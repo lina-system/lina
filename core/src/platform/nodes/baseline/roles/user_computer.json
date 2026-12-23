@@ -1,0 +1,69 @@
+{
+  "items": [
+    {
+      "id": "owner-client",
+      "why": "The person works with LINA from here.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "owner_device"
+        }
+      },
+      "after": [
+        "core-reach"
+      ]
+    },
+    {
+      "id": "helper",
+      "why": "Only the helper controls the person's screen, with the grants the person gave it.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "helper",
+          "grants": [
+            "accessibility",
+            "screen_recording"
+          ]
+        }
+      }
+    },
+    {
+      "id": "model-access",
+      "why": "Local work the person starts calls models through the gateway.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
+      "id": "node-polling",
+      "why": "A daily device runs no worker, so it is not a node.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "node_polling"
+        }
+      }
+    },
+    {
+      "id": "shared-services",
+      "why": "The person closes, moves and restarts this computer, so no other machine may depend on it.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "serves_other_machines"
+        }
+      }
+    }
+  ]
+}

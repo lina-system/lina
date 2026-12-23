@@ -1,0 +1,137 @@
+{
+  "items": [
+    {
+      "id": "container-runtime",
+      "why": "The database runs in a container.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "container_runtime",
+          "units": [
+            "docker.service",
+            "docker.socket",
+            "containerd.service"
+          ]
+        }
+      }
+    },
+    {
+      "id": "database",
+      "why": "The core keeps its records in it.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "container",
+          "name": "lina-server-db-1"
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "model-gateway",
+      "why": "The core and every run reach models through it.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
+      "id": "core-service",
+      "why": "It is the LINA server.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "lina-server.service"
+          ]
+        }
+      },
+      "after": [
+        "database",
+        "model-gateway"
+      ]
+    },
+    {
+      "id": "node-polling",
+      "why": "The node beside the server reports the machine, and takes runs only when the machine's roles allow it.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "node_polling"
+        }
+      },
+      "after": [
+        "core-service"
+      ]
+    },
+    {
+      "id": "backups",
+      "why": "The database and the Forge hold originals. A backup counts only once a restore from it was tested.",
+      "state": "required",
+      "check": {
+        "needs_join": true,
+        "probe": {
+          "kind": "backups",
+          "areas": [
+            "database",
+            "forge"
+          ]
+        }
+      },
+      "after": [
+        "core-service"
+      ]
+    },
+    {
+      "id": "build-slice",
+      "why": "Its joint limits end a build that grows before a service is hurt.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "build_slice",
+          "units": [
+            "linabuild.slice",
+            "linabuild-limits.service"
+          ]
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
+      "id": "host-toolchains",
+      "why": "Development belongs in slots, so that no tool on the host competes with the services.",
+      "state": "forbidden",
+      "holds_data": false,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "commands",
+          "names": [
+            "rustup",
+            "cargo",
+            "rustc",
+            "node",
+            "npm",
+            "bun",
+            "cmake",
+            "ninja"
+          ]
+        }
+      }
+    }
+  ]
+}
