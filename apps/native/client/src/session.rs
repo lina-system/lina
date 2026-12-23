@@ -4,7 +4,8 @@
 //! Two loops share the state in one task. `follow` holds the events socket and tells the state what changed. `read`
 //! runs the reads the state asks for and keeps what is settled. Neither holds the lock while it waits.
 
-use std::io;
+mod cache_writes;
+
 use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -16,9 +17,10 @@ use tokio::sync::Notify;
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::{Instant, sleep, sleep_until};
 
+use self::cache_writes::{Writes, load};
 use crate::backoff::Backoff;
 use crate::events::{Closed, EventSocket};
-use crate::{Accepted, Api, ApiError, Cache, Generation, OutgoingMessage, Stored, Timing};
+use crate::{Accepted, Api, ApiError, Cache, OutgoingMessage, Timing};
 
 /// A live connection to one core, and the state it keeps. Dropping it ends the connection.
 ///
@@ -49,24 +51,13 @@ struct Shared {
 /// The core refused the token, which ends both loops.
 struct Refused;
 
-/// The writes to the cache, at most one at a time.
-#[derive(Default)]
-struct Writes {
-    running: JoinSet<io::Result<Stored>>,
-    /// The generation and the revision of the state that were written last. A new generation starts with no file.
-    last: Option<(Generation, u64)>,
-}
-
 impl Session {
     /// Starts on `runtime`. With a cache, the state holds what was shown last when this returns.
     pub fn start(runtime: &Handle, api: Api, cache: Option<Cache>, timing: Timing) -> Self {
-        let kept = cache.as_ref().and_then(|cache| {
-            cache.load().unwrap_or_else(|error| {
-                report("reading", &error);
-                None
-            })
-        });
-        let state = kept.map_or_else(ClientState::new, ClientState::restore);
+        let state = cache
+            .as_ref()
+            .and_then(load)
+            .map_or_else(ClientState::new, ClientState::restore);
         let shared = Arc::new(Shared {
             api,
             cache: cache.map(Arc::new),
@@ -99,7 +90,7 @@ impl Session {
 
     /// Waits until everything shown matches the core, which [`changed`](Self::changed) does not tell when a read brought
     /// nothing new. Await it before [`close`](Self::close) to keep the whole screen for the next start, with a time limit,
-    /// since it does not end while the core is away. Only one caller may wait at a time.
+    /// since it does not end while something shown cannot be read. Only one caller may wait at a time.
     pub async fn settled(&self) {
         while !self.read(ClientState::is_settled) {
             self.shared.settled.notified().await;
@@ -239,7 +230,7 @@ impl Shared {
             for read in due {
                 reads.spawn(answer(self.api.clone(), read.id, read.request));
             }
-            if writes.running.is_empty() {
+            if writes.is_idle() {
                 self.keep(writes);
             }
             tokio::select! {
@@ -256,43 +247,12 @@ impl Shared {
                     }
                     Err(_cancelled) => {}
                 },
-                () = writes.finish_one(), if !writes.running.is_empty() => {}
+                () = writes.finish_one(), if !writes.is_idle() => {}
                 () = sleep_until(retry_at.unwrap_or_else(Instant::now)), if retry_at.is_some() => {
                     retry_at = None;
                     self.update(ClientState::retry_failed);
                 }
             }
-        }
-    }
-
-    /// Writes the state to the cache when it is settled and differs from what was written last.
-    fn keep(&self, writes: &mut Writes) {
-        let Some(cache) = &self.cache else {
-            return;
-        };
-        // Before the snapshot: if a resync comes between the two, the write is stale rather than wrong.
-        let generation = cache.generation();
-        let state = self.lock();
-        let current = Some((generation, state.revision()));
-        if writes.last == current {
-            return;
-        }
-        if let Some(snapshot) = state.snapshot() {
-            writes.last = current;
-            let cache = Arc::clone(cache);
-            writes
-                .running
-                .spawn_blocking(move || cache.store(generation, &snapshot));
-        }
-    }
-
-    async fn drop_cache(&self) {
-        if let Some(cache) = self.cache.clone() {
-            let dropped = tokio::task::spawn_blocking(move || cache.invalidate()).await;
-            if let Ok(Err(error)) = dropped.map_err(not_a_panic) {
-                report("deleting", &error);
-            }
-            self.reads.notify_one();
         }
     }
 
@@ -312,16 +272,6 @@ impl Shared {
 
     fn lock(&self) -> MutexGuard<'_, ClientState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-}
-
-impl Writes {
-    async fn finish_one(&mut self) {
-        match self.running.join_next().await.map(|write| write.map_err(not_a_panic)) {
-            // After a stale write the generation is a new one, so the next round writes again.
-            None | Some(Ok(Ok(Stored::Written | Stored::Stale)) | Err(_)) => {}
-            Some(Ok(Err(error))) => report("writing", &error),
-        }
     }
 }
 
@@ -352,9 +302,4 @@ fn not_a_panic(ended: JoinError) -> JoinError {
     } else {
         ended
     }
-}
-
-/// The app works without its cache, so a failure is told and not returned.
-fn report(doing: &str, error: &io::Error) {
-    eprintln!("lina-native-client: {doing} the display cache: {error}");
 }

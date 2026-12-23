@@ -15,6 +15,8 @@ mod conversation;
 mod freshness;
 mod id;
 mod item;
+mod read;
+mod resource;
 mod state;
 mod talk;
 
@@ -26,7 +28,8 @@ pub use item::{
     Agent, AgentList, AnsweredBy, Approval, ApprovalDecision, ApprovalWords, Goal, GoalWait, Item, ItemDetail,
     ItemList, ItemState, OpenedBy, Todo,
 };
-pub use state::{ClientState, Connection, Payload, Read, ReadRequest, Snapshot};
+pub use read::{Payload, Read, ReadRequest};
+pub use state::{ClientState, Connection, Snapshot};
 pub use talk::{
     FailureCause, Message, MessagePart, MessageState, PartialReply, Question, QuestionState, Role, TalkPage,
 };

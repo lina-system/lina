@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! The state a native app draws from.
 
-use serde::{Deserialize, Serialize};
+mod snapshot;
+
+pub use snapshot::Snapshot;
 
 use crate::change::ChangeQueue;
 use crate::freshness::Freshness;
+use crate::resource::Resource;
 use crate::{
-    Agent, AgentId, AgentList, Change, ChangeEvent, ChangeMessage, Conversation, ConversationKey, Cursor, EventSource,
-    Item, ItemList, LoadStatus, MessageId, ReadFailure, ReadId, SavedConversation, TalkPage, Todo,
+    Agent, AgentId, Change, ChangeEvent, ChangeMessage, Conversation, ConversationKey, Cursor, EventSource, Item,
+    LoadStatus, Payload, Read, ReadFailure, ReadId, ReadRequest, TalkPage, Todo,
 };
 
 /// Kinds of `goals` events that change no item. A kind this build does not know counts as one that does.
@@ -24,96 +27,6 @@ pub enum Connection {
     Offline,
     /// The core refused this device's token. Nothing more is tried: the device must be paired again.
     Refused,
-}
-
-/// One read the state needs.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Read {
-    /// What to give back with the answer.
-    pub id: ReadId,
-    /// What to read.
-    pub request: ReadRequest,
-}
-
-/// What to read.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ReadRequest {
-    /// The agents.
-    Agents,
-    /// The items that are not finished.
-    Items,
-    /// A page of a conversation.
-    Talk {
-        /// Which conversation.
-        conversation: ConversationKey,
-        /// The page before this message, or the newest page.
-        before: Option<MessageId>,
-    },
-}
-
-/// The answer to a read.
-#[derive(Clone, Debug, PartialEq)]
-pub enum Payload {
-    /// To [`ReadRequest::Agents`].
-    Agents(AgentList),
-    /// To [`ReadRequest::Items`].
-    Items(ItemList),
-    /// To [`ReadRequest::Talk`].
-    Talk(TalkPage),
-}
-
-/// What is kept for the next start. It holds everything up to its cursor.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Snapshot {
-    cursor: Cursor,
-    agents: Vec<Agent>,
-    items: Vec<Item>,
-    conversation: Option<SavedConversation>,
-}
-
-#[derive(Debug)]
-struct Resource<T> {
-    data: Option<T>,
-    freshness: Freshness,
-}
-
-impl<T: PartialEq> Resource<T> {
-    fn due() -> Self {
-        Self {
-            data: None,
-            freshness: Freshness::due(),
-        }
-    }
-
-    fn restored(data: T) -> Self {
-        Self {
-            data: Some(data),
-            freshness: Freshness::fresh(),
-        }
-    }
-
-    fn status(&self) -> LoadStatus {
-        self.freshness.status(self.data.is_some())
-    }
-
-    /// Ends `read` if this resource waits for it. True means the UI has something to draw again.
-    fn settle(&mut self, read: ReadId, outcome: Result<T, ReadFailure>) -> bool {
-        let before = self.status();
-        if !self
-            .freshness
-            .settle(read, outcome.as_ref().map(|_| ()).map_err(|failure| *failure))
-        {
-            return false;
-        }
-        let new = outcome.ok().filter(|data| self.data.as_ref() != Some(data));
-        let replaced = new.is_some();
-        self.data = new.or(self.data.take());
-        replaced || self.status() != before
-    }
-
-    fn settled(&self) -> Option<&T> {
-        self.data.as_ref().filter(|_| self.freshness.is_fresh())
-    }
 }
 
 /// Everything a conversation list and one open conversation draw from.
@@ -152,31 +65,6 @@ impl ClientState {
             last_read: 0,
             revision: 0,
         }
-    }
-
-    /// The state as it was saved. It reads only what the core says changed since.
-    pub fn restore(snapshot: Snapshot) -> Self {
-        let mut state = Self {
-            cursor: Some(snapshot.cursor),
-            agents: Resource::restored(snapshot.agents),
-            items: Resource::restored(snapshot.items),
-            conversation: snapshot.conversation.map(Conversation::restore),
-            ..Self::new()
-        };
-        for change in [Change::Agents, Change::Items, Change::Conversation] {
-            state.note(change);
-        }
-        state
-    }
-
-    /// What to keep for the next start. None while the lists are behind the cursor.
-    pub fn snapshot(&self) -> Option<Snapshot> {
-        Some(Snapshot {
-            cursor: self.cursor.clone()?,
-            agents: self.agents.settled()?.clone(),
-            items: self.items.settled()?.clone(),
-            conversation: self.conversation.as_ref().and_then(Conversation::save),
-        })
     }
 
     /// Whether everything shown matches the core as of the cursor: no read is due, under way or failed.
