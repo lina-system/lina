@@ -158,6 +158,83 @@ describe("a press on an option", () => {
   });
 });
 
+describe("an answer whose acknowledgement is lost (lina#1683)", () => {
+  type Core = { answer: string | null; reachable: boolean; refuse?: { status: number; detail: string } };
+
+  /** A core that holds one question, whose replies the test can lose before or after the answer is recorded. */
+  function lossy(write: (core: Core, option: string) => unknown) {
+    const core: Core = { answer: null, reachable: true }, sent: string[] = [];
+    const item = () => ({ id: "q1", kind: "todo", title: "언제가 좋아요?", line: "", goal_id: null, state: core.answer === null ? "waiting" : "done", on_person: core.answer === null, todo: { options: ["화요일", "목요일"], answer: core.answer } });
+    const source = {
+      read: async (name: string) => {
+        if (name === "settings") return { kind: "unchanged", at: 0 };
+        if (name === "agents") return data(AGENTS);
+        return core.reachable ? data({ items: [item()] }) : failed;
+      },
+      agentTalkHistory: async () => data({ ...HISTORY, messages: [{ id: "card-q1", role: "assistant", content: "", timestamp: 1, ref: { kind: "item", id: "q1" } }] }),
+      answer: async (_id: string, body: { option: string }) => (sent.push(body.option), write(core, body.option)),
+      changes: () => ({ close() {} }),
+    } as unknown as Source;
+    let touch: (event: unknown) => void = () => {};
+    const drawn: string[] = [];
+    const bridge: LensBridge = {
+      createStartUpPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), 0),
+      rebuildPageContainer: async (page) => (drawn.push(page.textObject?.[0]?.content ?? ""), true),
+      onEvenHubEvent: (callback) => ((touch = callback as typeof touch), () => {}),
+    };
+    new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
+    const press = async (index: number) => {
+      touch({ listEvent: { containerID: 2, containerName: "options", currentSelectItemIndex: index } });
+      await settle();
+    };
+    return { core, sent, drawn, press };
+  }
+  const LOST = { ok: false, status: 0, detail: null };
+
+  test("shows the answer the core recorded once, and sends nothing again", async () => {
+    const { sent, drawn, press } = lossy((core, option) => ((core.answer = option), LOST));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n화요일");
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+  });
+
+  test("while the core cannot be read, a press reads before it writes, and an answer from the phone stands", async () => {
+    const { core, sent, drawn, press } = lossy((held) => ((held.reachable = false), LOST));
+    await settle();
+    await press(0);
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+    // The phone's answer reached the core first.
+    core.answer = "목요일";
+    core.reachable = true;
+    await press(0);
+    expect(sent).toEqual(["화요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("an answer the core never got is sent by the next press, after the read", async () => {
+    let lost = true;
+    const { sent, drawn, press } = lossy((core, option) => (lost ? ((lost = false), LOST) : ((core.answer = option), { ok: true })));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toContain("보내지 못함");
+    await press(1);
+    expect(sent).toEqual(["화요일", "목요일"]);
+    expect(drawn.at(-1)).toBe("언제가 좋아요?\n목요일");
+  });
+
+  test("a refusal for this device stays on the lens with the question, and the core's answer elsewhere replaces it", async () => {
+    const { core, drawn, press } = lossy(() => ({ ok: false, status: 403, detail: "소유자 기기에서만 답할 수 있어요." }));
+    await settle();
+    await press(0);
+    expect(drawn.at(-1)).toContain("소유자 기기에서만 답할 수 있어요.");
+    expect(drawn.at(-1)).toContain("언제가 좋아요?");
+    expect(core.answer).toBeNull();
+  });
+});
+
 describe("the glasses client's source", () => {
   test("a tap on an option goes out as the glasses client", async () => {
     const answers: { path: string; client: string | null; body: unknown }[] = [];

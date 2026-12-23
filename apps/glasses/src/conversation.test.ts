@@ -1,4 +1,4 @@
-import { expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory } from "../../client/src/api/client";
 import { approvalOf } from "../../web/src/fixtures/approvals";
 import { makeGoal, makeTodo } from "../../web/src/test/helpers";
@@ -21,4 +21,44 @@ test("the lens shows each kind label above its reply or card and leaves plain an
     `원인 찾기\n로그를 확인할게요.\n\n공간이 부족해요.\n\nProceed with operations\n사진 백업\n\n${request}`,
   );
   expect(pageOf({ ...view, options: true }, "나")).toEqual({ text: request, options: ["거절", "승인"] });
+});
+
+describe("a to-do a call asked (lina#1683)", () => {
+  type Message = AgentTalkHistory["messages"][number];
+  const RULE = "world/other-writable permissions";
+  const NOTE = "The to-do is done. Say nothing about the to-do itself; act on the answer.";
+  const approval = approvalOf("family-mail");
+  const said = (id: string, role: "user" | "assistant", content: string): Message => ({ id, role, content, timestamp: 1 });
+  const cardOf = (id: string): Message => ({ ...said(`card-${id}`, "assistant", ""), ref: { kind: "item", id } });
+  const entry = (id: string, role: "clarify" | "approval", content: string, options: string[], answer: string | null): Message => ({
+    ...said(id, "assistant", content), role, ...(role === "approval" ? { words: approval.words } : {}),
+    question: { options, recommend: null, state: answer === null ? "open" : "answered", answer, answered_by: answer === null ? null : "person", answered_at: answer === null ? null : 1 },
+  });
+  const answered = (id: string, title: string, answer: string): Message => ({ ...said(`answer-${id}`, "user", `My answer to "${title}": ${answer}\n${NOTE}`), answers: id });
+  const ended = (answer: string | null) => answer === null ? { state: "waiting" as const, on_person: true } : { state: "done" as const, on_person: false };
+  const allow = (answer: string | null) => makeTodo({ id: "allow", title: RULE, ...ended(answer), todo: { approval, options: ["approve", "reject"], answer } });
+  const day = (answer: string | null) => makeTodo({ id: "day", title: "Which day?", ...ended(answer), todo: { options: ["Monday", "Friday"], answer } });
+  // The order a real core keeps: an approval's card and then its call's entry, a question's entry and then its card.
+  const asksToAllow = (answer: string | null) => [said("u1", "user", "Clean up the folder."), cardOf("allow"), entry("c1", "approval", RULE, ["approve", "reject"], answer), said("a1", "assistant", "I asked.")];
+  const asksTheDay = (answer: string | null) => [said("u2", "user", "Book the meeting."), entry("c2", "clarify", "Which day?", ["Monday", "Friday"], answer), cardOf("day"), said("a3", "assistant", "I asked which day.")];
+  const shown = (messages: Message[], items: Parameters<typeof conversationOf>[1]) => {
+    const { lines, question } = conversationOf({ agent: "ag", session_id: "s", messages }, items);
+    return { lines: lines.map((line) => `${line.mine ? "me" : "agent"}: ${line.text}`), question: question?.id };
+  };
+
+  test("is one line while it waits, an approval in the core's words", () => {
+    expect(shown(asksToAllow(null), [allow(null)])).toEqual({ lines: ["me: Clean up the folder.", `agent: ${approval.words.text}`, "agent: I asked."], question: "allow" });
+    expect(shown(asksTheDay(null), [day(null)])).toEqual({ lines: ["me: Book the meeting.", "agent: Which day?", "agent: I asked which day."], question: "day" });
+  });
+
+  test("is one line with its answer afterwards, and the answer turn is not the person's line", () => {
+    const history = [...asksToAllow("approve"), answered("allow", RULE, "approve"), said("a2", "assistant", "Done."), ...asksTheDay("Monday"), answered("day", "Which day?", "Monday"), said("a4", "assistant", "Monday it is.")];
+    const lines = [
+      "me: Clean up the folder.", `agent: ${approval.words.text}\n승인`, "agent: I asked.", "agent: Done.",
+      "me: Book the meeting.", "agent: Which day?\nMonday", "agent: I asked which day.", "agent: Monday it is.",
+    ];
+    expect(shown(history, [allow("approve"), day("Monday")])).toEqual({ lines, question: undefined });
+    // The item list keeps no ended item forever; the history alone says the same.
+    expect(shown(history, [])).toEqual({ lines, question: undefined });
+  });
 });
