@@ -785,7 +785,7 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     let (_, found) = post_json(
         &core,
         "/goals/search",
-        Some(&json!({"query": "locked"})),
+        Some(&json!({"query": "nightly run stays green"})),
         true,
     )
     .await;
@@ -830,6 +830,73 @@ async fn a_shell_check_on_a_node_opens_no_goal_a_person_or_a_model_sees() {
     for opened in &results[1..] {
         assert!(opened.to_string().contains("is not readable"), "{opened}");
     }
+}
+
+/// A goal that carries a check is open until a node has run it. Until then it is no goal to pass words to, to attach
+/// a message to, or to count as running work.
+#[tokio::test]
+async fn an_open_goal_that_carries_a_check_is_offered_to_no_one_and_counts_as_no_work() {
+    use lina_core::intake::{self, IntakeConfig, IntakeRequest, Route, Source};
+    let (db, s) = store("duty_carrier").await;
+    invite_join(&s, "box").await;
+    let now: DateTime<Utc> = SystemTime::now().into();
+    let mut fields = nightly();
+    fields["check"] = json!({"script": "echo checked", "needs": {"os": "linux"}});
+    set_as(&s, "alpha", None, fields, now).await.unwrap();
+    assert!(started(&s, now + TimeDelta::days(1)).await.is_empty());
+    let carrier: Uuid = q1(&s, "SELECT goal_id FROM goals.duty_checks", &[]).await;
+    let carrier = GoalId(carrier);
+    assert_eq!(goal_state(&s, carrier).await, "open");
+
+    // A long reply answered in a few words is a style signal, kept with whether a goal of the agent was running.
+    let m = keyed(vec![
+        ("app", text(&"All is quiet. ".repeat(40))),
+        ("app", goal_tell(carrier)),
+        ("app", text("There is none.")),
+    ]);
+    let core = owner_core(&db, &m, "duty-carrier", false);
+    talk(&core, "How is it going?").await;
+    talk(&core, "Pass that on.").await;
+    let requests = asked(&m, "app");
+    let told: Vec<Value> = requests.iter().flat_map(tool_results).collect();
+    let said = told.first().expect("goal_tell answered").to_string();
+    assert!(said.contains("You have no open or stopped goal."), "{said}");
+    let context = "SELECT DISTINCT context_goal FROM memory.style_lines";
+    let context: Vec<String> = scol1(&s, "alpha", context, &[]).await;
+    assert_eq!(context, ["no_goal"]);
+    drop(core);
+
+    let m = Magpie::start(vec![text(r#"{"route":"pass","reason":"a question"}"#)]);
+    let model = lina_core::model::Magpie::new(&m.base_url(), "test-key").unwrap();
+    let config = IntakeConfig {
+        model_enabled: true,
+        model: Some("test-model".into()),
+        ..IntakeConfig::default()
+    };
+    let request = IntakeRequest {
+        request_key: "carrier".into(),
+        agent: "alpha".into(),
+        source: Source::Owner,
+        sender: "owner".into(),
+        text: "Prepare quarterly budget review".into(),
+        outside: None,
+        reply_to: None,
+        thread_key: None,
+        is_bot: false,
+        kind: None,
+        size: None,
+    };
+    let taken = intake::receive_with_model(&s, &request, &config, Some(&model))
+        .await
+        .unwrap();
+    assert_eq!(taken.route, Route::Pass);
+    let offered = m.requests()[0].body.to_string();
+    assert!(offered.contains("open_goals: none"), "{offered}");
+    assert_eq!(
+        goal_state(&s, carrier).await,
+        "open",
+        "it was open throughout"
+    );
 }
 
 /// The agent's own tool: it sets a duty, and reads what the check returned as quoted data only.
