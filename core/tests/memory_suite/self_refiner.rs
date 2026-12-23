@@ -1142,6 +1142,82 @@ async fn a_message_changed_while_the_model_reads_it_is_read_again() {
 }
 
 #[tokio::test]
+async fn while_world_is_off_no_repeat_of_a_world_label_counts() {
+    let kites = "The kites over my pier made my day";
+    let lanterns = "The lanterns in my town were lovely";
+    let again = "I still love those lanterns";
+    let mut chance = likes("A stranger flew kites today", "topic", "kites", "own");
+    chance.independent = true;
+    let life = Life::start(
+        "self_refiner_off_repeat",
+        &["alpha"],
+        vec![
+            in_world(kites, "kites"),
+            in_world(lanterns, "lanterns"),
+            likes(again, "media", "Lanterns", "own"),
+            chance,
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    life.world(true, "2026-11-30T00:00:00Z").await;
+    for (day, said) in [
+        ("2026-12-01", format!("{kites}. {lanterns}.")),
+        ("2026-12-02", format!("{kites}. {lanterns}.")),
+        ("2026-12-03", format!("{kites}.")),
+    ] {
+        life.turn("alpha", &format!("{day}T20:00:00Z"), "And?", &said)
+            .await;
+    }
+    life.night().await;
+    let before = [
+        life.evidence("alpha", "kites").await,
+        life.evidence("alpha", "lanterns").await,
+    ];
+    eq!(
+        [(before[0].0, before[0].1), (before[1].0, before[1].1)],
+        [(TasteStatus::Adopted, 3), (TasteStatus::Candidate, 2)]
+    );
+
+    // An ordinary line completes no World candidate, and meeting an adopted one by chance adds nothing to it.
+    life.world(false, "2026-12-04T00:00:00Z").await;
+    let said = format!("{again}. A stranger flew kites today.");
+    life.turn("alpha", "2026-12-04T20:00:00Z", "And today?", &said)
+        .await;
+    life.night().await;
+    let after = [
+        life.evidence("alpha", "kites").await,
+        life.evidence("alpha", "lanterns").await,
+    ];
+    eq!(after, before);
+    ok!(life.shown(again));
+}
+
+#[tokio::test]
+async fn the_agents_own_repetition_counts_under_no_other_kind() {
+    let again = "Jazz once more, and I love it";
+    let life = Life::start(
+        "self_refiner_other_kind",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes(again, "topic", "quiet jazz", "own"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    adopt_jazz(&life, ["2026-12-01", "2026-12-02", "2026-12-03"]).await;
+    for day in ["2026-12-04", "2026-12-05", "2026-12-06"] {
+        let at = format!("{day}T20:00:00Z");
+        life.turn("alpha", &at, "What did you put on?", &format!("{again}."))
+            .await;
+    }
+    life.night().await;
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 3);
+}
+
+#[tokio::test]
 async fn a_finding_the_check_does_not_clear_in_full_is_left_out() {
     let rules = [
         likes(JAZZ, "media", "quiet jazz", "own"),

@@ -343,10 +343,10 @@ impl Batch {
         };
         for (cited, item) in items::<Reaction>(&said, found.reactions) {
             let what = (item.kind != TasteKind::Whereabouts)
-                .then(|| self.label(item.kind, &item.label))
+                .then(|| self.named(item.kind, &item.label))
                 .flatten()
-                .map(|label| What::Liking {
-                    kind: item.kind,
+                .map(|(_, kind, label)| What::Liking {
+                    kind,
                     label,
                     feels: item.feels,
                 });
@@ -356,9 +356,9 @@ impl Batch {
             let line = &said[cited.message - 1];
             let what = line
                 .own
-                .then(|| self.label(TasteKind::Whereabouts, &item.place))
+                .then(|| self.named(TasteKind::Whereabouts, &item.place))
                 .flatten()
-                .map(|label| What::Place {
+                .map(|(_, _, label)| What::Place {
                     label,
                     time: Some(
                         item.time
@@ -376,9 +376,9 @@ impl Batch {
         for (cited, item) in items::<Place>(&said, found.stated_places) {
             let line = &said[cited.message - 1];
             let what = (!line.own)
-                .then(|| self.label(TasteKind::Whereabouts, &item.place))
+                .then(|| self.named(TasteKind::Whereabouts, &item.place))
                 .flatten()
-                .map(|label| What::Stated {
+                .map(|(_, _, label)| What::Stated {
                     label,
                     time: item.time.and_then(|t| worded(line.text, &t)),
                     days: item
@@ -403,8 +403,10 @@ impl Batch {
         out
     }
 
-    /// The label as World keeps it: a known record's own spelling, or a new one its rules take.
-    fn label(&self, kind: TasteKind, raw: &str) -> Option<String> {
+    /// The record a label stands for, if any, with the kind and label as World keeps them. A taste on record is the same
+    /// subject whatever kind the model gives it, so its repetition cannot grow a second one: a record the agent spoke
+    /// from comes first, then one of the same kind. Where the agent was is never what it likes.
+    fn named(&self, kind: TasteKind, raw: &str) -> Option<(Option<i64>, TasteKind, String)> {
         let raw = squeezed(raw);
         let label = tastes::validate_label(&raw).ok()?;
         if tastes::is_protected_ground(&label) || redact::would_mask(&label) {
@@ -413,8 +415,15 @@ impl Batch {
         let known = self
             .known
             .iter()
-            .find(|t| t.target_kind == kind && t.label.to_lowercase() == label.to_lowercase());
-        Some(known.map_or(label, |t| t.label.clone()))
+            .filter(|t| {
+                let place = t.target_kind == TasteKind::Whereabouts;
+                place == (kind == TasteKind::Whereabouts) && same(&t.label, &label)
+            })
+            .min_by_key(|t| (!self.read.knew(t), t.target_kind != kind));
+        Some(match known {
+            Some(t) => (Some(t.id), t.target_kind, t.label.clone()),
+            None => (None, kind, label),
+        })
     }
 
     fn fed_by(&self, what: &What) -> Option<i64> {
@@ -444,6 +453,10 @@ fn items<T: DeserializeOwned>(said: &[Said<'_>], found: Vec<Value>) -> Vec<(Cite
                 .flatten()
         })
         .collect()
+}
+
+fn same(label: &str, other: &str) -> bool {
+    label.to_lowercase() == other.to_lowercase()
 }
 
 fn squeezed(text: &str) -> String {
@@ -691,13 +704,13 @@ async fn record(
     Ok(())
 }
 
-/// Whether a conversation's row is of the agent's world, or repeats a taste that came from there.
+/// The one rule for a conversation's row while World is off: it is of the agent's world, or its label is that of a record
+/// that came from there. A candidate counts, and so does a repeat by chance.
 fn rests_on_world(row: &EpisodeEvidenceInput, known: &[TasteRecord]) -> bool {
     row.origin_kind == OriginKind::World
-        || known.iter().any(|t| {
-            t.origin_kind == OriginKind::World
-                && row.made_from_keys.contains(&format!("taste:{}", t.id))
-        })
+        || known
+            .iter()
+            .any(|t| t.origin_kind == OriginKind::World && same(&t.label, &row.label))
 }
 
 fn evidence(batch: &Batch, finding: &Finding, verdict: Verdict, at: Ref) -> EpisodeEvidenceInput {
