@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,30 @@ pub(crate) struct Held {
     /// Known once the core answered. Its words leave the file when the last part was tried.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reply: Option<Delivery>,
+    /// The core stopped the answer for the owner. Its history shows such a turn like one a crash interrupted.
+    #[serde(default)]
+    stopped: bool,
+}
+
+/// The record of one update while its reply is made.
+pub(crate) struct Record<'a> {
+    pub(crate) receipts: &'a Mutex<Receipts>,
+    pub(crate) id: i64,
+    pub(crate) held: &'a Held,
+}
+
+impl Record<'_> {
+    pub(crate) fn save(&self, reply: &Delivery) -> Result<(), Error> {
+        lock(self.receipts).hold(self.id, self.held, reply)
+    }
+
+    pub(crate) fn is_stopped(&self) -> bool {
+        lock(self.receipts).is_stopped(self.id)
+    }
+}
+
+pub(crate) fn lock<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Receipt {
@@ -90,6 +115,7 @@ impl Receipts {
                     taken: now,
                     agent: agent.to_owned(),
                     reply: None,
+                    stopped: false,
                 };
                 self.write(update_id, Receipt::Held(held.clone()))?;
                 Ok(Some(held))
@@ -97,14 +123,21 @@ impl Receipts {
         }
     }
 
-    pub(crate) fn hold(
-        &mut self,
-        update_id: i64,
-        held: &Held,
-        reply: &Delivery,
-    ) -> Result<(), Error> {
+    pub(crate) fn stopped(&mut self, update_id: i64) -> Result<(), Error> {
+        if let Some(Receipt::Held(held)) = self.taken.get_mut(&update_id) {
+            held.stopped = true;
+        }
+        self.store()
+    }
+
+    fn is_stopped(&self, update_id: i64) -> bool {
+        matches!(self.taken.get(&update_id), Some(Receipt::Held(held)) if held.stopped)
+    }
+
+    fn hold(&mut self, update_id: i64, held: &Held, reply: &Delivery) -> Result<(), Error> {
         let held = Held {
             reply: Some(reply.clone()),
+            stopped: self.is_stopped(update_id),
             ..held.clone()
         };
         self.write(update_id, Receipt::Held(held))
@@ -130,6 +163,10 @@ impl Receipts {
 
     fn write(&mut self, update_id: i64, receipt: Receipt) -> Result<(), Error> {
         self.taken.insert(update_id, receipt);
+        self.store()
+    }
+
+    fn store(&self) -> Result<(), Error> {
         replace(
             &self.path,
             &serde_json::to_vec(&self.taken).unwrap_or_default(),
