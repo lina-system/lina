@@ -20,9 +20,29 @@ test("raised lists share a tinted pane and a centered column with room inside ea
     });
     if (layout.centered) expect.soft(Math.abs(layout.left - layout.right), route).toBeLessThanOrEqual(1);
     else expect.soft(layout.left, route).toBe(layout.gutter);
-    expect.soft(layout.width, route).toBe(Math.min(layout.widest, layout.available) - 2 * layout.gutter);
-    expect.soft(layout.inset, route).toBe(layout.gutter === 24 ? "20px" : "16px");
+    expect.soft(layout.width, route).toBe(Math.min(route === "scenarios" ? 552 : layout.widest, layout.available) - 2 * layout.gutter);
+    expect.soft(layout.inset, route).toBe(route === "scenarios" ? "32px" : layout.gutter === 24 ? "20px" : "16px");
     expect.soft(layout.ground, route).toMatch(layout.gutter === 24 ? /^rgb\((239, 244, 241|32, 37, 42)\)$/ : /^rgb\((243, 246, 244|26, 31, 35)\)$/);
+  }
+});
+
+test("a scenario screen fits its pane when an item opens beside it", async ({ page }) => {
+  for (const width of [900, 1024, 1440]) for (const route of ["scenarios", "scenarios/one"]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, `#/${route}`, `&width=${width}`);
+    const card = page.locator(".list-pane .scenario-empty");
+    await expect(card).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const search = page.getByTestId("search-palette");
+    await search.getByRole("textbox").fill("릴리스 변경");
+    await search.getByText("릴리스 변경 목록 정리", { exact: true }).first().click();
+    await expect(page).toHaveURL(/#\/items\/k-101$/);
+    await expect(page.locator(".detail-pane")).toBeVisible();
+    const layout = await card.evaluate(el => {
+      const pane = el.closest(".list-pane")!, p = pane.getBoundingClientRect(), c = el.getBoundingClientRect();
+      return { overflow: pane.scrollWidth - pane.clientWidth, left: c.left - p.left, right: p.left + pane.clientLeft + pane.clientWidth - c.right };
+    });
+    expect.soft(layout, `${width} ${route}`).toEqual({ overflow: 0, left: 16, right: 16 });
   }
 });
 

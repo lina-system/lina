@@ -36,7 +36,7 @@ export const en: WordFile = {
     newPosts: "New posts", since: "Since last time", original: "Open original",
   },
   SCENARIO_WORD: {
-    title: "Scenarios", search: "Search scenarios", mine: "My scenarios", official: "Official",
+    title: "Scenarios", search: "Search scenarios", mine: "My scenarios", official: "Official", none: "No saved scenarios",
     example: "Example result", inputs: "What you need", steps: "Steps", agent: "Suggested agent", start: "Start in a chat",
   },
   W: {

@@ -6,7 +6,8 @@ import type { Store } from "../../../client/src/data/store";
 // quote of a goal's card in the chat sets it: nothing the chat shows, the goal open in the panel, a source quoted into
 // the field or a new question, moves it. One target
 // at a time, for one message; a refused send keeps it, and nothing turns it into another target.
-export type GoalSourceResult = { kind: "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]> };
+/** `listed`: the agent was among those who may use the file when it was chosen. */
+export type GoalSourceResult = { kind: "failed" } | { kind: "ready"; selection: NonNullable<TalkRequest["goal_source"]>; listed: boolean };
 export type TalkTarget = { readonly kind: "goal"; readonly id: string; readonly source?: { kind: "reading"; result: Promise<GoalSourceResult>; read?: GoalSourceResult } | GoalSourceResult };
 
 type Targets = { readonly by: Map<string, TalkTarget>; readonly heard: Set<() => void> };
