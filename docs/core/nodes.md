@@ -197,7 +197,7 @@ A node sends its version as `build` when it joins and on every regular poll. One
 
 A node of the previous release finishes the runs and the check it has, and the core accepts its reports. It takes over no silent run. The owner's tool probe and sign-in still work on it.
 
-A started run resumes only on a node of the version it started on, not necessarily the same node. So a run that waits for a usage limit can still continue on a node of the previous release, but no longer once every node of that version is upgraded.
+A started run resumes only on a node of the version it started on, not necessarily the same node. So a run that waits for a usage limit can still continue on a node of the previous release, but no longer once every node of that version is upgraded. The run then stays queued, without a reason shown, until a node of its version returns or a person stops it. A node two or more releases behind can no longer resume such a run either.
 
 A new run that only such nodes fit shows `no_node`. A run with an approved write waits for the one node the approval names, so it starts after that node's upgrade.
 

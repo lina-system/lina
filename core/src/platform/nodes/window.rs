@@ -84,7 +84,8 @@ fn version(own: &str) -> Version {
 
 /// The newest release that `build` itself proves was made: `0.1.0-alpha.3` for `0.1.0-alpha.3.dev.9`, `0.2.0` for
 /// `0.2.1-dev.9` and for `0.3.0-dev.9`, whatever fix releases came between. A node can be newer than this core's list.
-/// Only a build of `0.1.0` after its alphas does not name one, so it counts as the last alpha of the list.
+/// Only a build of `0.1.0` after its alphas does not name one, so it counts as the last alpha of the list, and every
+/// alpha core accepts it.
 fn last_release(build: &Version, releases: &[&str]) -> Version {
     if build.pre.is_empty() {
         return build.clone();

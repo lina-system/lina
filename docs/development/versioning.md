@@ -188,7 +188,8 @@ newer release of `main`.
   one release ahead a node finishes the work it has and gets no new work until it is upgraded. The core refuses any
   other node and says which side to upgrade ([Versions a core works with](../core/nodes.md#versions-a-core-works-with)).
   A build that is not a release counts as the last release it is built on, so every development build after
-  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. The core counts the releases between the two versions from the files of
+  `0.1.0-alpha.2` counts as `0.1.0-alpha.2`. Builds of `0.1.0` made after its alphas are accepted by every alpha core,
+  because they do not name the alpha they follow. The core counts the releases between the two versions from the files of
   `docs/releases` it was built with, so `0.1.0` works with the last alpha only, and `0.2.0` with the last `0.1.P` only.
 - The app supports a core of its own release, whatever build of it runs: the two ship in one archive. It tells its
   user to update when the core it talks to is of another release.
