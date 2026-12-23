@@ -757,6 +757,7 @@ components:
       properties:
         host: {type: string, description: 'The destination origin: scheme, host and port, such as https://api.example.com:443.'}
         size: {type: integer, minimum: 0, nullable: true, description: 'The bytes of the request body; null when the gate cannot count them before sending.'}
+        page: {type: boolean, default: false, description: 'A page of the run''s browser sends, not the run''s own work (lina#1206). The core then opens at most one question under a claim, and its text names no host. A core that does not read the field refuses the send all the same.'}
     SendAnswer:
       type: object
       required: [answer, reason]
