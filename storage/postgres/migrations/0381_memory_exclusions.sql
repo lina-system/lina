@@ -404,3 +404,14 @@ BEGIN
                            ARRAY[remember_line.source], NULL, '{}', 'used', remember_line.replaces,
                            remember_line.keeps, remember_line.subject_key) AS w;
 END $$;
+
+-- The core calls these five. The others run only inside them, a trigger or a line writer, and check no caller.
+REVOKE ALL ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
+    memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid),
+    memory.value_pattern(text), memory.excluded_values(text, text), memory.states_excluded(text),
+    memory.erase_withheld_sources(bigint[], text[]), talk.erase_in_json(jsonb, text[]),
+    talk.erase_in_text(text, text[]), talk.withhold_on_message(), talk.withhold_open_turns(),
+    talk.erase_withheld(uuid), talk.erase_withheld_on_settle(), talk.keep_from(bigint, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION memory.stated_values(text, text), memory.exclude(text, bigint, text),
+    memory.release_exclusion(text, bigint, text), talk.withhold_named(uuid, text, text[]), talk.withheld_values(uuid)
+    TO lina_app;

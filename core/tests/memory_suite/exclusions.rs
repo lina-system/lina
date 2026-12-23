@@ -6,6 +6,7 @@ use lina_core::memory::forget::{self, ForgetError, Scope, TargetRef};
 use lina_core::store::{AgentId, Store};
 use serde_json::{Value, json};
 use tokio_postgres::Client;
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use super::forget::insert_turn_msg;
@@ -321,6 +322,27 @@ async fn an_unclear_negated_or_quoted_request_excludes_and_erases_nothing() {
         .unwrap();
     t.end(turn, "complete").await;
     eq!(holders(&c, "Dana").await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn the_app_cannot_call_the_functions_that_erase_or_read_without_checking_the_caller() {
+    let db = db_init("exclusion_grants", &["a"]);
+    let app = crate::connect_pg(&db.app_dsn()).await;
+    batch!(app, "SET lina.agent_id = 'a'");
+    for call in [
+        "SELECT talk.erase_withheld(gen_random_uuid())",
+        "SELECT memory.erase_withheld_sources('{1}', '{room}')",
+        "SELECT talk.keep_from(1, 'room')",
+        "SELECT talk.withhold_open_turns()",
+        "SELECT * FROM memory.excluded_values('My room is 12.', 'person:other')",
+    ] {
+        let refused = app.batch_execute(call).await.expect_err(call);
+        eq!(
+            refused.code(),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{call}"
+        );
+    }
 }
 
 /// A backup from before the exclusion holds the older record and no exclusion. Applying the exclusion again, which
