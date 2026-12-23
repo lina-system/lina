@@ -186,8 +186,9 @@ export class HttpSource implements Source {
     if (!response.ok) return { kind: "failed", offline: false, at };
     try {
       const data = (await response.json()) as T, tag = response.headers.get("ETag");
-      // The store leaves out an answer to a read older than the one it shows. Its tag stays out too, or a later 304 would keep the older data.
-      if (tagged && read > (this.newest.get(url) ?? 0)) { this.newest.set(url, read); if (tag) this.etags.set(url, tag); }
+      // A late answer to an older read: one reader leaves it out, another keeps it. With no tag the next read gets a full answer, right for both.
+      if (tagged && read < (this.newest.get(url) ?? 0)) this.etags.delete(url);
+      else if (tagged) { this.newest.set(url, read); if (tag) this.etags.set(url, tag); }
       return { kind: "data", data, at };
     }
     catch { return { kind: "failed", offline: false, at }; }
