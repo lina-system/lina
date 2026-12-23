@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { changedTerms, checkBrief, checkNext, compareBriefs, load } from './check.mjs';
+import { changesToJudge, checkBrief, checkNext, compareBriefs, load } from './check.mjs';
 import { answerKey, checkReadings, packets } from './readings.mjs';
 
 const read = (name) => load(new URL(`cases/${name}.json`, import.meta.url));
@@ -68,6 +68,14 @@ const BAD = [
   ['explore', 'unknown-want wants', 'what is wanted is not one of the three', (b) => { b.wants = 'a look around'; }],
   ['explore', 'unknown-want wants', 'what is wanted is a name every object has', (b) => { b.wants = 'constructor'; }],
   ['ambiguity', 'question-changes-nothing Q1', 'the question has a single answer', (b) => { b.questions[0].answers.pop(); }],
+  ['ambiguity', 'question-changes-nothing Q1', 'two of three answers lead to one outcome', (b) => b.questions[0].answers.push({ ...b.questions[0].answers[0], answer: 'Neither' })],
+  ['complete', 'missing-part title', 'the title is blank', (b) => { b.title = ' '; }],
+  ['complete', 'not-looked-first example', 'no example was looked at', (b) => { b.checked = b.checked.filter(({ kind }) => kind !== 'example'); }],
+  ['complete', 'not-looked-first failure', 'it does not say what was looked at', (b) => { b.checked.find(({ kind }) => kind === 'failure').what = ''; }],
+  ['pauses', 'term-not-explained proportional scaling', 'a term has no plain meaning', (b) => { delete b.terms[0].means; }],
+  ['pauses', 'term-not-explained proportional scaling', 'a term has no example', (b) => { b.terms[0].example = ' '; }],
+  ...['said', 'required', 'exceptions', 'references', 'techniques', 'open', 'unknown', 'checked', 'terms', 'questions']
+    .map((list) => ['complete', `missing-part ${list}`, 'the list is gone', (b) => { delete b[list]; }]),
 ];
 for (const [name, expected, why, spoil] of BAD) {
   test(`${name} refused, ${expected}: ${why}`, () => {
@@ -92,13 +100,18 @@ function corrected() {
   return { original, next, correction, input };
 }
 
-test('the next brief passes with the corrected exception, and its changed term is shown to a person', () => {
+test('the next brief passes with the corrected exception, and the corrected item and changed term are shown to a person', () => {
   const { original, next, correction, input } = corrected();
   assert.deepEqual(checkNext({ brief: original, input }, correction, JSON.stringify(next)), {
     problems: [],
-    toJudge: [{ at: 'proportional scaling, breaks', was: original.terms[0].breaks, is: next.terms[0].breaks }],
+    toJudge: [
+      ...['text', 'from'].map((key) => ({ at: `E1, ${key}`, was: original.exceptions[0][key], is: next.exceptions[0][key] })),
+      { at: 'proportional scaling, breaks', was: original.terms[0].breaks, is: next.terms[0].breaks },
+    ],
   });
-  assert.deepEqual(changedTerms(original, original), []);
+  assert.deepEqual(changesToJudge(original, original, correction), []);
+  next.terms[0].source = 'a colleague';
+  assert.deepEqual(changesToJudge(original, next, correction).at(-1), { at: 'proportional scaling, source', was: undefined, is: 'a colleague' });
 });
 
 test('the next brief is refused when a list is gone or a key is written twice', () => {
@@ -121,6 +134,7 @@ const LATER = [
   ['altered attempt', 'the earlier failure was softened', (b) => { b.attempt.failed = 'It was not quite right.'; }],
   ['altered checked', 'what was found was rewritten', (b) => { b.checked[1].found = 'Nothing.'; }],
   ['altered limit', 'the experiment says the opposite', (b) => { b.limit.found = 'The half-second limit works best.'; }],
+  ['altered limit', 'the experiment disappeared', (b) => { delete b.limit; }],
   ['altered questions', 'a question came from nowhere', (b) => b.questions.push({ id: 'Q9', ask: 'Publish now?' })],
   ['altered terms', 'an explained word disappeared', (b) => b.terms.pop()],
   ['altered deadline', 'a new field came from nowhere', (b) => { b.deadline = 'Friday'; }],
@@ -177,6 +191,7 @@ for (const [name, expected, change] of READINGS) {
 test('readings: one file given as both readers is refused', () => {
   const one = JSON.stringify({ goal: 'Shorter gaps.', ...answerKey() });
   assert.deepEqual(found(checkReadings(one, one)), ['same-file readings']);
+  assert.deepEqual(found(checkReadings(one, JSON.stringify(JSON.parse(one), null, 2))), ['same-file readings']);
 });
 
 test('readings: a key answered twice is refused, even when the last answer is right', () => {
@@ -200,6 +215,23 @@ test('readings: the command shows both goals and leaves their meaning to a perso
     assert.match(stdout, /Cut the talking\./);
     assert.match(stdout, /^goals: not compared/m);
     assert.doesNotMatch(stdout, /^readings: ok/m);
+  } finally {
+    rmSync(folder, { recursive: true });
+  }
+});
+
+test('next: the command refuses a brief that lost a requirement and still shows what a person must judge', () => {
+  const folder = mkdtempSync(join(tmpdir(), 'brief-next-'));
+  try {
+    const { next } = corrected();
+    next.required.splice(1, 1);
+    const file = join(folder, 'next.json');
+    writeFileSync(file, JSON.stringify(next));
+    const [script, ...cases] = ['check.mjs', 'cases/pauses.json', 'cases/pauses-correction.json'].map((path) => fileURLToPath(new URL(path, import.meta.url)));
+    const { status, stdout } = spawnSync(process.execPath, [script, 'next', ...cases, file], { encoding: 'utf8' });
+    assert.equal(status, 1);
+    assert.match(stdout, /lost at R2/);
+    for (const text of [next.exceptions[0].text, next.terms[0].breaks]) assert.ok(stdout.includes(`is:  ${JSON.stringify(text)}`), stdout);
   } finally {
     rmSync(folder, { recursive: true });
   }

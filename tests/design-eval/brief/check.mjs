@@ -1,8 +1,8 @@
 // Checks a brief against what the person said, and the next worker's brief against the original.
 // Usage: node check.mjs brief <case.json>...
 //        node check.mjs next <case.json> <correction.json> <next-brief.json>
-// Prints one line per problem, and each changed term for a person to judge.
-// Exit codes: 0 no problem, though there may be terms to judge; 1 problems; 2 usage.
+// Prints one line per problem, and each corrected item and changed term for a person to judge.
+// Exit codes: 0 no problem, though there may be changes to judge; 1 problems; 2 usage.
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
@@ -104,7 +104,7 @@ export function checkBrief(brief, input) {
 }
 
 // The next worker's brief after a correction: the corrected items cite it, everything else is as it was.
-// A term whose explanation changed is no problem here: changedTerms shows it.
+// A term whose explanation changed is no problem here: changesToJudge shows it.
 export function compareBriefs(original, next, correction) {
   const problems = [];
   const add = (code, at, why) => problems.push({ code, at, why });
@@ -138,19 +138,23 @@ export function compareBriefs(original, next, correction) {
   return problems;
 }
 
-// A correction can make an explanation false, so a changed one may be right. Only a person can tell.
-export const changedTerms = (original, next) => original.terms.flatMap((was) => {
-  const is = next.terms.find(({ word }) => word === was.word);
-  return Object.keys({ ...was, ...is }).filter((key) => is && !isDeepStrictEqual(is[key], was[key]))
-    .map((key) => ({ at: `${was.word}, ${key}`, was: was[key], is: is[key] }));
-});
+// Whether a corrected item says what the person now means, and whether a changed explanation is right, only a person can tell.
+export function changesToJudge(original, next, correction) {
+  const changed = (name, was, is) => Object.keys({ ...was, ...is }).filter((key) => is && !isDeepStrictEqual(is[key], was[key]))
+    .map((key) => ({ at: `${name}, ${key}`, was: was[key], is: is[key] }));
+  const after = new Map(itemsOf(next).map(({ item }) => [item.id, item]));
+  return [
+    ...itemsOf(original).filter(({ item }) => correction.changes.includes(item.id)).flatMap(({ item }) => changed(item.id, item, after.get(item.id))),
+    ...original.terms.flatMap((was) => changed(was.word, was, next.terms.find(({ word }) => word === was.word))),
+  ];
+}
 
 // Takes the text of the next brief, because parsing drops a repeated key.
 export function checkNext({ brief, input }, correction, text) {
   const next = JSON.parse(text);
   const problems = [...repeatedKeys(text), ...checkBrief(next, { ...input, said: [...input.said, correction.said] })];
   if (problems.some(({ code }) => code === 'missing-part')) return { problems, toJudge: [] }; // too little to compare
-  return { problems: [...problems, ...compareBriefs(brief, next, correction)], toJudge: changedTerms(brief, next) };
+  return { problems: [...problems, ...compareBriefs(brief, next, correction)], toJudge: changesToJudge(brief, next, correction) };
 }
 
 export function report(name, problems) {
@@ -167,8 +171,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     }
   } else if (command === 'next' && files.length === 3) {
     const { problems, toJudge } = checkNext(load(files[0]), load(files[1]), readFileSync(files[2], 'utf8'));
-    for (const { at, was, is } of toJudge) console.log(`for a person to judge, changed term ${at}\n  was: ${was}\n  is:  ${is}`);
-    report(toJudge.length ? `${files[2]}, apart from the terms above` : files[2], problems);
+    for (const { at, was, is } of toJudge) console.log(`for a person to judge, ${at}\n  was: ${JSON.stringify(was)}\n  is:  ${JSON.stringify(is)}`);
+    report(toJudge.length ? `${files[2]}, apart from the changes above` : files[2], problems);
   } else {
     console.error('usage: node check.mjs brief <case.json>... | next <case.json> <correction.json> <next-brief.json>');
     process.exitCode = 2;

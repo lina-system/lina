@@ -5,6 +5,7 @@
 // or a form is not filled in as given; 2 usage. The goals are printed for a person to compare, never judged.
 import { readFileSync, writeFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
 import { isBlank, itemsOf, load, repeatedKeys, report } from './check.mjs';
 import { GAPS, SPARED, brokenBy } from './pauses.mjs';
 
@@ -63,8 +64,8 @@ export function checkReadings(...texts) {
   const key = answerKey();
   const readings = texts.map((text) => JSON.parse(text));
   const problems = [];
-  // The two packets list the lines in opposite order, so two forms are never the same text.
-  if (texts[0] === texts[1]) problems.push({ code: 'same-file', at: 'readings', why: 'both readers gave the same text' });
+  // Two readers do not word the goal alike to the letter.
+  if (isDeepStrictEqual(readings[0], readings[1])) problems.push({ code: 'same-file', at: 'readings', why: 'both forms hold the same goal and answers' });
   readings.forEach((reading, at) => {
     const reader = `reader ${'AB'[at]}`;
     problems.push(...repeatedKeys(texts[at]).map((problem) => ({ ...problem, why: `${reader}: ${problem.why}` })));
@@ -205,7 +206,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     for (const [path, text] of Object.entries(packets())) writeFileSync(here(path), text);
   } else if (command === 'check' && files.length === 2) {
     const texts = files.map((file) => readFileSync(file, 'utf8'));
-    texts.forEach((text, at) => console.log(`reader ${'AB'[at]}, goal in their words: ${JSON.parse(text).goal}`));
+    texts.forEach((text, at) => console.log(`reader ${'AB'[at]}, goal in their words: ${JSON.stringify(JSON.parse(text).goal)}`));
     console.log('goals: not compared. A person reads both and judges whether they mean the same.');
     report('listed answers', checkReadings(...texts));
   } else {

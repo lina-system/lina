@@ -33,9 +33,9 @@ node check.mjs next cases/pauses.json cases/pauses-correction.json <next-brief.j
 
 Give one reader the text of `readings/reader-a.md` and another the text of `readings/reader-b.md`, and nothing else. `readings/pauses.json` leads to the answers. A third reader can take `readings/next-worker.md` and return the brief after a correction.
 
-`readings.mjs check` compares the listed answers with each other and with the brief. It refuses a form with a missing goal, an added or repeated key, or the same text as the other form. **It does not compare the goals.** It prints both, and a person judges whether they mean the same.
+`readings.mjs check` compares the listed answers with each other and with the brief. It refuses a form with a missing goal, an added or repeated key, or the same goal and answers as the other form. **It does not compare the goals.** It prints both, and a person judges whether they mean the same.
 
-`check.mjs next` refuses every changed field outside the corrected items, except in how a term is explained. For a corrected item it checks that the text changed and that the quote comes from the new words, not what the new text means. A correction can make an explanation false, so the command shows the old and the new text, and a person judges them.
+`check.mjs next` refuses every changed field outside the corrected items, except in how a term is explained. For a corrected item it checks that the text changed and that the quote comes from the new words, not what the new text means. A correction can make an explanation false, so the command shows the old and the new text of corrected items and explanations, and a person judges them. It does not notice a new order of items.
 
 So far two agents have filled in the forms and a third has applied the correction. They worked from an older text of the brief, before `limit.tried` was corrected. No person has read any version, so nothing here shows that two people understand it the same way.
 
