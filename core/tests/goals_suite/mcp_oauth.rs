@@ -762,12 +762,8 @@ async fn a_provider_that_refuses_the_callback_page_is_told_apart_from_a_wrong_se
     assert_eq!(start(Some("loopback_ip")).await.status(), StatusCode::OK);
 }
 
-/// The core runs in this process, so the test moves its clock past the ten minutes.
-#[tokio::test]
-async fn the_browser_callback_refuses_an_expired_flow() {
-    let (db, dir) = signing_in("mcp_expired");
-    let provider = Provider::start(&dir).await;
-    let magpie = Magpie::start(vec![]);
+/// A core in this process, so a test can move its clock. Returns its origin.
+async fn core_here(db: &Database, magpie: &Magpie, dir: std::path::PathBuf) -> String {
     owner_args(&dir);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -797,29 +793,33 @@ async fn the_browser_callback_refuses_an_expired_flow() {
         secrets: None,
         spool: None,
         stall: lina_core::goals::STALL,
-        store: crate::store(&db, 8).await,
+        store: crate::store(db, 8).await,
         ticket_life: Duration::from_secs(30),
         token: TOKEN.into(),
         tool_limit: Duration::from_secs(60),
         home: dir,
     };
     tokio::spawn(lina_core::serve::serve(listener, core));
-    let start = async |body: Value| {
-        reqwest::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .post(format!("{origin}/api/lina/oauth/flows"))
-            .header("x-lina-token", TOKEN)
-            .header("x-forwarded-for", OWNER_ADDRESS)
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-    };
-    let no_page = start(json!({"agent":"alpha","route":"mail","redirect_mode":"server"})).await;
-    assert_eq!(refusal(no_page).await, (400, "no_public_url".into()));
-    let flow = start(json!({"agent":"alpha","route":"mail"}))
+    origin
+}
+
+async fn start_at(origin: &str, body: Value) -> reqwest::Response {
+    reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .unwrap()
+        .post(format!("{origin}/api/lina/oauth/flows"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .json(&body)
+        .send()
+        .await
+        .unwrap()
+}
+
+/// Starts a sign-in of `alpha` to `mail`, lets it expire and opens the callback the provider sends back too late.
+async fn late_callback(origin: &str) -> reqwest::Response {
+    let flow = start_at(origin, json!({"agent":"alpha","route":"mail"}))
         .await
         .error_for_status()
         .unwrap()
@@ -829,13 +829,52 @@ async fn the_browser_callback_refuses_an_expired_flow() {
     tokio::time::pause();
     tokio::time::advance(Duration::from_secs(601)).await;
     tokio::time::resume();
-    let target = format!(
-        "/oauth/callback?state={}&code=sample-code",
-        flow["state"].as_str().unwrap()
+    let state = flow["state"].as_str().unwrap();
+    let target = format!("/oauth/callback?state={state}&code=sample-code");
+    browser(origin, &target, OWNER_ADDRESS).await
+}
+
+#[tokio::test]
+async fn the_browser_callback_refuses_an_expired_flow() {
+    let (db, dir) = signing_in("mcp_expired");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let origin = core_here(&db, &magpie, dir).await;
+    let no_page = json!({"agent":"alpha","route":"mail","redirect_mode":"server"});
+    assert_eq!(
+        refusal(start_at(&origin, no_page).await).await,
+        (400, "no_public_url".into())
     );
-    let late = browser(&origin, &target, OWNER_ADDRESS).await;
+    let late = late_callback(&origin).await;
     assert_eq!(refusal(late).await, (410, "flow_expired".into()));
     assert!(provider.exchanged().is_empty());
+}
+
+#[tokio::test]
+async fn an_expired_callback_leaves_the_step_waiting() {
+    let (db, dir) = signing_in("mcp_expired_wait");
+    let _provider = Provider::start(&dir).await;
+    let store = crate::store(&db, 2).await;
+    let goal = open_goal(&store, "alpha", "Order chairs", None).await;
+    let agent = lina_core::store::AgentId::new("alpha");
+    let wait = shared(&store, async |tx| {
+        let account = Some("default");
+        lina_core::goals::connection::wait(tx, goal, &agent, "mail", account, None).await
+    })
+    .await
+    .unwrap()
+    .0;
+    let magpie = Magpie::start(vec![]);
+    let origin = core_here(&db, &magpie, dir).await;
+    let late = late_callback(&origin).await;
+    assert_eq!(refusal(late).await, (410, "flow_expired".into()));
+    let state: String = owner(&db)
+        .await
+        .query_one("SELECT state FROM goals.todos WHERE todo_id = $1", &[&wait])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(state, "open");
 }
 
 /// `alpha` and `beta`, each with `servers` on its list.

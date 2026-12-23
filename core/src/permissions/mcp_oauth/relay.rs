@@ -49,6 +49,22 @@ pub enum FlowStatus {
     Failed,
 }
 
+/// Why a sign-in failed, for the app to say it in its own words. An expired or cancelled one has its status instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlowError {
+    /// The provider sent the browser back with an error, as it does when the owner declines.
+    Declined,
+    /// The server is not on the agent's list any more, or its entry changed.
+    ConnectionChanged,
+    /// The account was signed in to or out of since the sign-in began.
+    AccountChanged,
+    /// The provider gave no usable token for the code.
+    ExchangeFailed,
+    /// The core could not store the sign-in.
+    NotSaved,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StartFlowRequest {
@@ -91,6 +107,8 @@ pub struct StatusFlowResponse {
     pub generation: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<FlowError>,
 }
 
 /// Client payload for `complete`. Strictly accepts ONLY query params; client cannot pick host/port/path.
@@ -186,6 +204,7 @@ struct StoredFlow {
     status: FlowStatus,
     generation: Option<u64>,
     error: Option<String>,
+    error_code: Option<FlowError>,
     consumed: bool,
     previous: u64,
 }
@@ -464,6 +483,7 @@ impl OAuthRelay {
             status: FlowStatus::Pending,
             generation: None,
             error: None,
+            error_code: None,
             consumed: false,
         };
         let mut flows = self.flows.lock().expect("flows lock");
@@ -512,6 +532,7 @@ impl OAuthRelay {
             expires_at: flow.expires_at,
             generation: flow.generation,
             error: flow.error.clone(),
+            error_code: flow.error_code,
         })
     }
 
@@ -656,6 +677,7 @@ impl OAuthRelay {
                 flow.status = FlowStatus::Failed;
                 flow.consumed = true;
                 flow.error = Some(masked.clone());
+                flow.error_code = Some(FlowError::Declined);
                 return Err(RelayError::bad_request("oauth_error", masked));
             }
 
@@ -686,7 +708,7 @@ impl OAuthRelay {
             c["url"] == exchange.upstream_url
                 && c["account"].as_str().unwrap_or("default") == exchange.key.account
         }) {
-            self.mark_failed(flow_id, "Connection changed.");
+            self.mark_failed(flow_id, FlowError::ConnectionChanged, "Connection changed.");
             return Err(RelayError::conflict(
                 "account_conflict",
                 "Connection changed.",
@@ -699,7 +721,7 @@ impl OAuthRelay {
             .begin_sign_in(exchange.grant_id, &exchange.key, exchange.previous)
             .await
         else {
-            self.mark_failed(flow_id, "Account changed.");
+            self.mark_failed(flow_id, FlowError::AccountChanged, "Account changed.");
             return Err(RelayError::conflict("account_conflict", "Account changed."));
         };
         if let Some(existing) = &existing {
@@ -717,13 +739,13 @@ impl OAuthRelay {
                 &masker,
                 &format!("token exchange blocked by SSRF policy: {e}"),
             );
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_request("ssrf_blocked", msg)
         })?;
 
         let client = pinned_client(&validated).map_err(|e| {
             let msg = self.record_diagnostic(&masker, &format!("token exchange client error: {e}"));
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_gateway("token_exchange_failed", msg)
         })?;
 
@@ -750,7 +772,7 @@ impl OAuthRelay {
             .map_err(|e| {
                 let msg =
                     self.record_diagnostic(&masker, &format!("token exchange request failed: {e}"));
-                self.mark_failed(flow_id, &msg);
+                self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
                 RelayError::bad_gateway("token_exchange_failed", msg)
             })?;
 
@@ -765,13 +787,13 @@ impl OAuthRelay {
 
         if !status.is_success() {
             let msg = self.record_diagnostic(&masker, &format!("token exchange returned {status}"));
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             return Err(RelayError::bad_gateway("token_exchange_failed", msg));
         }
 
         let val = parsed.ok_or_else(|| {
             let msg = self.record_diagnostic(&masker, "token exchange returned invalid JSON");
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
             RelayError::bad_gateway("token_exchange_failed", msg)
         })?;
 
@@ -781,7 +803,7 @@ impl OAuthRelay {
             .filter(|s| !s.is_empty())
             .ok_or_else(|| {
                 let msg = self.record_diagnostic(&masker, "token exchange missing access_token");
-                self.mark_failed(flow_id, &msg);
+                self.mark_failed(flow_id, FlowError::ExchangeFailed, &msg);
                 RelayError::bad_gateway("token_exchange_failed", msg)
             })?
             .to_owned();
@@ -821,19 +843,28 @@ impl OAuthRelay {
         if let Err(why) = self.proxy.publish(record, replaced).await {
             let left =
                 "The provider can still keep your consent: end it on the provider's own page.";
-            let why = match why {
-                Unpublished::SignedOut { held: true } => {
+            let (code, why) = match why {
+                Unpublished::SignedOut { held: true } => (
+                    FlowError::AccountChanged,
                     "sign-in changed. The new access can be revoked with the ended sign-in."
-                        .to_owned()
-                }
-                Unpublished::SignedOut { held: false } => format!("sign-in changed. {left}"),
-                Unpublished::Disconnected => format!("connection changed. {left}"),
+                        .to_owned(),
+                ),
+                Unpublished::SignedOut { held: false } => (
+                    FlowError::AccountChanged,
+                    format!("sign-in changed. {left}"),
+                ),
+                Unpublished::Disconnected => (
+                    FlowError::ConnectionChanged,
+                    format!("connection changed. {left}"),
+                ),
                 // Only the kind: a parse error may quote the file.
-                Unpublished::NotSaved(error) => format!("{}. {left}", error.kind()),
+                Unpublished::NotSaved(error) => {
+                    (FlowError::NotSaved, format!("{}. {left}", error.kind()))
+                }
             };
             let msg =
                 self.record_diagnostic(&masker, &format!("failed to commit OAuth grant: {why}"));
-            self.mark_failed(flow_id, &msg);
+            self.mark_failed(flow_id, code, &msg);
             return Err(RelayError::bad_gateway("grant_commit_failed", msg));
         }
 
@@ -853,11 +884,12 @@ impl OAuthRelay {
         })
     }
 
-    fn mark_failed(&self, flow_id: Uuid, message: &str) {
+    fn mark_failed(&self, flow_id: Uuid, code: FlowError, message: &str) {
         let mut guard = self.flows.lock().expect("flows lock");
         if let Some(flow) = guard.get_mut(&flow_id) {
             flow.status = FlowStatus::Failed;
             flow.error = Some(message.to_owned());
+            flow.error_code = Some(code);
         }
     }
 

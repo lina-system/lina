@@ -448,6 +448,62 @@ async fn a_refresh_leaves_a_begun_sign_in_valid_but_a_sign_in_or_sign_out_ends_i
 }
 
 #[tokio::test]
+async fn a_failed_sign_in_says_why() {
+    for (case, code) in [
+        ("declined", "declined"),
+        ("removed before", "connection_changed"),
+        ("removed during", "connection_changed"),
+        ("signed out before", "account_changed"),
+        ("signed out during", "account_changed"),
+        ("no token", "exchange_failed"),
+        ("disk full", "not_saved"),
+    ] {
+        let a = Account::start().await;
+        let config = a.home.join("mcp.json");
+        let remove = || fs::write(&config, json!({"mcpServers":{}}).to_string()).unwrap();
+        if case == "no token" {
+            let file = fs::read_to_string(&config).unwrap();
+            fs::write(&config, file.replace("/token", "/nowhere")).unwrap();
+        }
+        let flow = a.begin_sign_in().await;
+        match case {
+            "removed before" => remove(),
+            "signed out before" => {
+                assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+            }
+            "disk full" => {
+                a.rt.store
+                    .set_write_hook(Some(Box::new(|_| Err(std::io::Error::other("disk full")))));
+            }
+            _ => {}
+        }
+        if case == "declined" {
+            let query = format!("state={}&error=access_denied", flow.state);
+            let declined = CompleteFlowRequest { query };
+            let refused = a.rt.relay.complete("owner", flow.flow_id, declined).await;
+            assert_eq!(refused.unwrap_err().code, "oauth_error");
+        } else {
+            let answering = a.provider.held.lock().await;
+            let signing_in = a.finish_sign_in(&flow);
+            if case.ends_with("during") {
+                soon(a.provider.reached.notified()).await;
+                if case == "removed during" {
+                    remove();
+                } else {
+                    assert!(a.rt.proxy.revoke_grant(a.record.grant_id).await.unwrap());
+                }
+            }
+            drop(answering);
+            assert!(soon(signing_in).await.unwrap().is_err(), "{case}");
+        }
+        let status = json!(a.rt.relay.status("owner", flow.flow_id).unwrap());
+        assert_eq!(status["status"], "failed", "{case}");
+        assert_eq!(status["error_code"], code, "{case}");
+        a.end();
+    }
+}
+
+#[tokio::test]
 async fn a_refresh_is_not_sent_while_its_grant_cannot_be_stored() {
     let a = Account::start().await;
     let route = a.route().await.unwrap();

@@ -667,6 +667,11 @@ export interface components {
             account: string;
             agent: string;
             error?: string;
+            /**
+             * @description Why a failed sign-in failed. declined: the provider sent the browser back with an error, as it does when you decline. connection_changed: the server left the agent's list or its entry changed. account_changed: the account was signed in to or out of since the sign-in began. exchange_failed: the provider gave no usable token. not_saved: the core could not store the sign-in. An expired sign-in has the status expired instead.
+             * @enum {string}
+             */
+            error_code?: "declined" | "connection_changed" | "account_changed" | "exchange_failed" | "not_saved";
             expires_at: number;
             flow_id: string;
             generation?: number;

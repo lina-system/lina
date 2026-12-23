@@ -780,6 +780,7 @@ async fn registration_chat(name: &str, reply: RegistrationCase) {
             "alpha만 사용",
             "계정 default",
             "OAuth 로그인 필요",
+            "기능은 로그인 뒤에 확인",
             "신뢰하지 않음",
             "지원 권한 rows.read",
             "요청 권한 미지정",
