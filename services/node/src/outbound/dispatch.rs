@@ -14,10 +14,6 @@ pub(super) async fn unsupported(
     host: &str,
     size: Option<u64>,
 ) -> io::Result<()> {
-    let reason = "no trusted operation matches this write";
-    state
-        .audit
-        .record(state.held.run, host, size, Outcome::Refused, Some(reason));
     // A destination answer cannot approve an unknown operation.
     if let Err(error) = state
         .core
@@ -26,7 +22,36 @@ pub(super) async fn unsupported(
     {
         eprintln!("could not report blocked write: {error}");
     }
+    refused(
+        client,
+        state,
+        host,
+        size,
+        "no trusted operation matches this write",
+    )
+    .await
+}
+
+/// Refuses a write without asking the person: the run can send it in the right form.
+pub(super) async fn refused(
+    client: &mut (impl AsyncWrite + Unpin),
+    state: &GateState,
+    host: &str,
+    size: Option<u64>,
+    reason: &'static str,
+) -> io::Result<()> {
+    state
+        .audit
+        .record(state.held.run, host, size, Outcome::Refused, Some(reason));
     write_error(client, 403, "Forbidden", reason).await
+}
+
+/// What the gate made of a write that a kit declares.
+pub(super) enum Prepared {
+    Act(Act),
+    Unsupported,
+    /// Refused with this reason: an attachment does not carry the file itself.
+    Attachment(&'static str),
 }
 
 pub(super) struct Act {
@@ -41,11 +66,11 @@ pub(super) async fn prepare(
     path: &str,
     size: Option<u64>,
     kind: &str,
-) -> io::Result<Option<Act>> {
+) -> io::Result<Prepared> {
     // Leave room for the envelope in the core's 64 KiB card limit. Never authorize a stream
     // whose remaining bytes the gate has not seen.
     let Some(n @ 1..=32768) = size.and_then(|n| usize::try_from(n).ok()) else {
-        return Ok(None);
+        return Ok(Prepared::Unsupported);
     };
     if req
         .headers
@@ -60,10 +85,16 @@ pub(super) async fn prepare(
     req.body_prefix.resize(n, 0);
     client.read_exact(&mut req.body_prefix[have..]).await?;
     let Ok(body @ Value::Object(_)) = serde_json::from_slice(&req.body_prefix) else {
-        return Ok(None);
+        return Ok(Prepared::Unsupported);
     };
-    let Some(shown) = shown(&body) else {
-        return Ok(None);
+    let shown = if kind == "order_place" {
+        body.clone()
+    } else if let Some(shown) = shown(&body) {
+        shown
+    } else {
+        return Ok(Prepared::Attachment(
+            "list each file under attachments as {name, content} with base64 content",
+        ));
     };
     // Send the body as it was read for the card. A field given twice could reach the receiver with the other value.
     req.body_prefix = body.to_string().into_bytes();
@@ -80,14 +111,25 @@ pub(super) async fn prepare(
         "request_sha256":base16ct::lower::encode_string(&digest.finalize())});
     let begin =
         json!({"call":"begin","kind":kind,"summary":format!("{kind} to {host}"),"content":content});
-    Ok(Some(Act { host, begin }))
+    Ok(Prepared::Act(Act { host, begin }))
 }
 
-/// The body as the card shows it, with each attached file as its name and size. `None` when an attachment does not carry
-/// the file itself (`{name, content}`, base64): an approval of a link or a path would not cover what is behind it.
+/// The body of a message as the card shows it, with each attached file as its quoted name and size. `None` when an
+/// attachment does not carry the file itself (`{name, content}`, base64) or stands under another common name: an approval
+/// of a link or a path would not cover what is behind it.
 fn shown(body: &Value) -> Option<Value> {
     let mut shown = body.clone();
-    if let Some(files) = shown.get_mut("attachments") {
+    for (field, files) in shown.as_object_mut()? {
+        let files_field = matches!(
+            field.to_lowercase().as_str(),
+            "attachments" | "attachment" | "files" | "file"
+        );
+        if !files_field || files.is_null() {
+            continue;
+        }
+        if field != "attachments" {
+            return None;
+        }
         for file in files.as_array_mut()? {
             let fields = file.as_object().filter(|fields| fields.len() == 2)?;
             let name = fields
@@ -95,7 +137,7 @@ fn shown(body: &Value) -> Option<Value> {
                 .as_str()
                 .filter(|name| !name.is_empty())?;
             let bytes = STANDARD.decode(fields.get("content")?.as_str()?).ok()?;
-            *file = json!(format!("{name} ({} bytes)", bytes.len()));
+            *file = json!(format!("{name:?} ({} bytes)", bytes.len()));
         }
     }
     Some(shown)
@@ -162,6 +204,16 @@ mod tests {
     use super::*;
 
     async fn prepared(body: &str) -> (Option<Act>, ParsedRequest) {
+        let (made, req) = prepared_as("mail_send", body).await;
+        let act = match made {
+            Prepared::Act(act) => Some(act),
+            Prepared::Attachment(_) => None,
+            Prepared::Unsupported => panic!("unsupported: {body}"),
+        };
+        (act, req)
+    }
+
+    async fn prepared_as(kind: &str, body: &str) -> (Prepared, ParsedRequest) {
         let mut req = ParsedRequest {
             method: "POST".into(),
             target: "/mail".into(),
@@ -171,10 +223,10 @@ mod tests {
         let origin = Origin::of("https://mail.example").unwrap();
         let (mut client, _peer) = tokio::io::duplex(64);
         let size = u64::try_from(body.len()).ok();
-        let act = prepare(&mut client, &mut req, &origin, "/mail", size, "mail_send")
+        let made = prepare(&mut client, &mut req, &origin, "/mail", size, kind)
             .await
             .unwrap();
-        (act, req)
+        (made, req)
     }
 
     #[tokio::test]
@@ -206,7 +258,10 @@ mod tests {
         let (second, _) = prepared(&mail("dHdv")).await;
         let (first, second) = (first.unwrap().begin, second.unwrap().begin);
         let (first, second) = (&first["content"], &second["content"]);
-        assert_eq!(first["body"]["attachments"], json!(["guide.pdf (3 bytes)"]));
+        assert_eq!(
+            first["body"]["attachments"],
+            json!(["\"guide.pdf\" (3 bytes)"])
+        );
         assert_eq!(first["body"], second["body"]);
         assert_ne!(first["request_sha256"], second["request_sha256"]);
         assert_eq!(req.body_prefix, mail("b25l").into_bytes());
@@ -225,5 +280,51 @@ mod tests {
             let body = json!({"to": "friend@example.com", "attachments": attachments}).to_string();
             assert!(prepared(&body).await.0.is_none(), "{body}");
         }
+        for (field, file) in [
+            ("attachment", json!("https://files.example/guide.pdf")),
+            (
+                "Attachments",
+                json!([{"name": "guide.pdf", "content": "b25l"}]),
+            ),
+            ("files", json!(["guide.pdf (3 bytes)"])),
+        ] {
+            let body = json!({"to": "friend@example.com", field: file}).to_string();
+            assert!(prepared(&body).await.0.is_none(), "{body}");
+        }
+    }
+
+    #[tokio::test]
+    async fn no_attachment_and_an_order_are_held_as_they_are() {
+        for (kind, body) in [
+            (
+                "message_send",
+                json!({"to": "sales", "text": "Hi", "attachments": null}),
+            ),
+            (
+                "message_send",
+                json!({"to": "sales", "text": "Hi", "attachments": []}),
+            ),
+            (
+                "order_place",
+                json!({"to": "sales", "amount_micros": 20, "attachments": ["quote.pdf"]}),
+            ),
+        ] {
+            let Prepared::Act(act) = prepared_as(kind, &body.to_string()).await.0 else {
+                panic!("refused: {body}");
+            };
+            assert_eq!(act.begin["content"]["body"], body);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_name_cannot_pass_for_a_second_file() {
+        let name = "guide.pdf\" (3 bytes), \"terms.pdf";
+        let body =
+            json!({"to": "friend@example.com", "attachments": [{"name": name, "content": "b25l"}]});
+        let act = prepared(&body.to_string()).await.0.unwrap();
+        assert_eq!(
+            act.begin["content"]["body"]["attachments"][0],
+            r#""guide.pdf\" (3 bytes), \"terms.pdf" (3 bytes)"#
+        );
     }
 }

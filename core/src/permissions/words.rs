@@ -70,17 +70,49 @@ const RULES: [(&str, &str); 58] = [
     ("delete_for_good", "되돌릴 수 없게 삭제"),
 ];
 
-/// The fields of an outward act's draft that say where it goes, of which the first one the draft has is its `about`. The
-/// node's gate gives the request it holds under `body`.
-const TO: [&str; 7] = [
-    "to",
-    "recipient",
+/// The fields of an outward act's draft that name who receives it. Its `about` names all of them.
+const RECIPIENTS: [&str; 5] = ["to", "recipient", "recipients", "cc", "bcc"];
+/// The fields that say where a draft without a recipient goes, of which the first one here that the draft has is its
+/// `about`. The node's gate gives the request it holds under `body`, where a `url` is part of the message.
+const PLACES: [&str; 9] = [
     "target",
     "channel",
     "repo",
     "branch",
     "url",
+    "body.target",
+    "body.channel",
+    "body.repo",
+    "body.branch",
 ];
+
+/// Which of the fields the person reads say where the draft goes.
+fn destination(fields: &[(String, String)]) -> Vec<usize> {
+    let named = |wanted: &dyn Fn(&str) -> bool| -> Vec<usize> {
+        let hit = |(at, (name, _)): (usize, &(String, String))| {
+            wanted(&name.to_lowercase()).then_some(at)
+        };
+        fields.iter().enumerate().filter_map(hit).collect()
+    };
+    let recipients: Vec<usize> = ["", "body."]
+        .iter()
+        .flat_map(|under| RECIPIENTS.map(|field| format!("{under}{field}")))
+        .flat_map(|field| {
+            named(&|name| {
+                name.strip_prefix(&field)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+            })
+        })
+        .collect();
+    if !recipients.is_empty() {
+        return recipients;
+    }
+    PLACES
+        .iter()
+        .map(|place| named(&|name| name == *place))
+        .find(|found| !found.is_empty())
+        .unwrap_or_default()
+}
 
 /// An approval in the owner's words.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -192,23 +224,18 @@ pub fn words(code: Option<&str>, target: &str, data: &Value) -> Words {
     // An outward act's card (crate::permissions::outward) shows the masked draft it would send: where it goes, then
     // the rest of its fields.
     let draft = data.get("draft").filter(|d| d.is_object()).map(shown);
-    let to = draft.as_ref().and_then(|fields| {
-        let at = |under: &str| {
-            fields.iter().position(|(name, _)| {
-                name.strip_prefix(under)
-                    .is_some_and(|name| TO.contains(&name))
-            })
-        };
-        at("").or_else(|| at("body."))
-    });
+    let to = draft.as_deref().map(destination).unwrap_or_default();
     let about = match &draft {
-        Some(fields) => to.map(|at| fields[at].1.clone()),
+        Some(fields) => {
+            let named: Vec<&str> = to.iter().map(|at| fields[*at].1.as_str()).collect();
+            (!named.is_empty()).then(|| named.join(", "))
+        }
         None => rule.map(|_| title.unwrap_or(target).to_owned()),
     };
     let command = draft.is_none() && about.is_some() && title.is_none();
     let mut beside: Vec<String> = text("vault").map(str::to_owned).into_iter().collect();
     if let Some(fields) = &draft {
-        let rest = fields.iter().enumerate().filter(|(at, _)| Some(*at) != to);
+        let rest = fields.iter().enumerate().filter(|(at, _)| !to.contains(at));
         beside.extend(rest.map(|(_, (_, value))| value.clone()));
         if data.get("digest").is_some() && data.get("run").is_some() {
             beside.push("실행 전 담당 작업과 승인한 내용 재확인".to_owned());
@@ -352,13 +379,57 @@ mod tests {
     #[test]
     fn a_message_held_by_the_gate_names_its_recipient_text_and_files() {
         let content = json!({"destination": "https://mail.example:443/mail", "body": {"text": "Here is the guide.",
-            "to": "friend@example.com", "attachments": ["guide.pdf (3 bytes)"]}, "request_sha256": "ab"});
+            "to": "friend@example.com", "attachments": ["\"guide.pdf\" (3 bytes)"]}, "request_sha256": "ab"});
         let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
         let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
         let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
         assert_eq!(w.about.as_deref(), Some("friend@example.com"));
-        for shown in ["Here is the guide.", "guide.pdf (3 bytes)"] {
+        for shown in ["Here is the guide.", "\"guide.pdf\" (3 bytes)"] {
             assert!(w.beside.iter().any(|b| b == shown), "{:?}", w.beside);
+        }
+    }
+
+    #[test]
+    fn a_gated_message_names_everyone_who_receives_it_and_nothing_else_as_where_it_goes() {
+        let kind = KINDS.iter().find(|k| k.as_str() == "mail_send").unwrap();
+        for (body, about) in [
+            (
+                r#"{"url": "https://files.example/guide", "text": "Hi", "recipient": "friend@example.com"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"text": "Hi", "channel": "sms", "recipient": "friend@example.com"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"To": "friend@example.com", "text": "Hi", "channel": "mail"}"#,
+                Some("friend@example.com"),
+            ),
+            (
+                r#"{"to": [{"email": "stranger@example.com"}], "text": "Hi", "channel": "mail"}"#,
+                Some("stranger@example.com"),
+            ),
+            (
+                r#"{"to": {"email": "stranger@example.com"}, "text": "Hi", "recipient": "friend@example.com"}"#,
+                Some("stranger@example.com, friend@example.com"),
+            ),
+            (
+                r#"{"cc": "team@example.com", "to": ["friend@example.com", "mira@example.com"], "bcc": ["stranger@example.com"], "text": "Hi"}"#,
+                Some(
+                    "friend@example.com, mira@example.com, team@example.com, stranger@example.com",
+                ),
+            ),
+            (r#"{"channel": "garden", "text": "Hi"}"#, Some("garden")),
+            (
+                r#"{"url": "https://files.example/guide", "text": "Hi"}"#,
+                None,
+            ),
+        ] {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            let content = json!({"destination": "https://mail.example:443/mail", "body": body, "request_sha256": "ab"});
+            let card = Card::new(Uuid::new_v4(), Uuid::new_v4(), 1, *kind, "k", &content);
+            let w = of_approval(&card.approval(Uuid::new_v4(), 1)).unwrap();
+            assert_eq!(w.about.as_deref(), about, "{content}");
         }
     }
 

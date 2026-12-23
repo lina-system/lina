@@ -486,7 +486,7 @@ async fn an_approval_of_a_message_covers_no_other_text_recipient_or_file() {
     let (_, run, claim) = running(&s, task, "Send the guide.").await;
     let held = |to: &str, text: &str, sha: &str| {
         json!({"destination": "https://mail.example:443/messages", "request_sha256": sha,
-            "body": {"to": to, "text": text, "attachments": ["guide.pdf (3 bytes)"]}})
+            "body": {"to": to, "text": text, "attachments": ["\"guide.pdf\" (3 bytes)"]}})
     };
     let approved = held("friend@example.com", "Here is the guide.", "a1");
     let todo = card(ask(&s, run, claim, &approved).await);
