@@ -21,7 +21,8 @@ pub enum LoadStatus {
     Loading,
     /// The last read succeeded.
     Ready,
-    /// A resync said that what is held may be wrong, and it has not been read again yet.
+    /// A resync said that what is held may be wrong, and it has not been read again yet. A conversation that was read
+    /// before the resync and is opened again holds nothing, but the app may still draw what it kept.
     Outdated,
     /// The last read failed.
     Failed(ReadFailure),

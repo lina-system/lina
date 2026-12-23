@@ -30,6 +30,12 @@ pub struct SavedConversation {
     next_before: Option<MessageId>,
 }
 
+impl SavedConversation {
+    pub(crate) fn key(&self) -> &ConversationKey {
+        &self.key
+    }
+}
+
 /// The conversation that is open.
 #[derive(Debug)]
 pub struct Conversation {
@@ -41,6 +47,8 @@ pub struct Conversation {
     next_before: Option<MessageId>,
     /// The next page takes the place of every message: nothing says the ones held are still right.
     replace: bool,
+    /// An app may still draw messages from an earlier visit, which a resync made old.
+    old_on_screen: bool,
     pub(crate) latest: Freshness,
     pub(crate) older: Freshness,
 }
@@ -54,9 +62,18 @@ impl Conversation {
             replies: Vec::new(),
             next_before: None,
             replace: false,
+            old_on_screen: false,
             latest: Freshness::due(),
             older: Freshness::fresh(),
         }
+    }
+
+    /// Opens one that was read before a resync and not since.
+    pub(crate) fn open_outdated(key: ConversationKey) -> Self {
+        let mut conversation = Self::open(key);
+        conversation.old_on_screen = true;
+        conversation.latest.restart();
+        conversation
     }
 
     pub(crate) fn restore(saved: SavedConversation) -> Self {
@@ -121,7 +138,7 @@ impl Conversation {
 
     /// How the last read of the newest messages went.
     pub fn status(&self) -> LoadStatus {
-        self.latest.status(self.agent.is_some())
+        self.latest.status(self.agent.is_some() || self.old_on_screen)
     }
 
     pub(crate) fn next_before(&self) -> Option<&MessageId> {

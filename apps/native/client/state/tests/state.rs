@@ -161,6 +161,29 @@ fn a_resync_keeps_messages_visible_until_the_new_page_replaces_all_of_them() {
 }
 
 #[test]
+fn a_conversation_read_before_a_resync_is_outdated_when_it_is_opened_again() {
+    let beta = || ConversationKey::Agent(AgentId::new("beta"));
+    let status = |state: &ClientState| state.conversation().unwrap().status();
+    let mut state = settled(&[("m1", "hello")], None);
+    state.open_conversation(beta());
+    assert_eq!(status(&state), LoadStatus::Loading);
+    state.ingest_change(resync("d.1"));
+
+    state.open_conversation(alpha());
+    assert_eq!(status(&state), LoadStatus::Outdated);
+    let reads = state.begin_reads();
+    let read = reads.iter().find(|read| read.request == latest_of_alpha()).unwrap();
+    state.ingest(read.id, page(&[("m9", "after")], None));
+    assert_eq!(status(&state), LoadStatus::Ready);
+
+    // Beta was never read, so there is nothing old of it to draw. Alpha was read since the resync.
+    for (key, expected) in [(beta(), LoadStatus::Loading), (alpha(), LoadStatus::Loading)] {
+        state.open_conversation(key);
+        assert_eq!(status(&state), expected);
+    }
+}
+
+#[test]
 fn an_answer_for_a_closed_conversation_changes_nothing() {
     let mut state = settled(&[("m1", "hello")], None);
     state.ingest_change(batch("c.2", &[("talk", "message", "alpha")]));

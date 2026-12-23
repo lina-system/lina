@@ -3,6 +3,8 @@
 
 mod snapshot;
 
+use std::collections::HashMap;
+
 pub use snapshot::Snapshot;
 
 use crate::change::ChangeQueue;
@@ -42,6 +44,8 @@ pub struct ClientState {
     agents: Resource<Vec<Agent>>,
     items: Resource<Vec<Item>>,
     conversation: Option<Conversation>,
+    /// Every conversation that was read, and whether a resync came after its last read.
+    outdated: HashMap<ConversationKey, bool>,
     changes: ChangeQueue,
     last_read: u64,
     revision: u64,
@@ -62,6 +66,7 @@ impl ClientState {
             agents: Resource::due(),
             items: Resource::due(),
             conversation: None,
+            outdated: HashMap::new(),
             changes: ChangeQueue::default(),
             last_read: 0,
             revision: 0,
@@ -128,7 +133,12 @@ impl ClientState {
         if self.conversation.as_ref().is_some_and(|open| *open.key() == key) {
             return;
         }
-        self.switch(Some(Conversation::open(key)));
+        let outdated = self.outdated.get(&key).copied().unwrap_or_default();
+        self.switch(Some(if outdated {
+            Conversation::open_outdated(key)
+        } else {
+            Conversation::open(key)
+        }));
     }
 
     /// Closes the open conversation.
@@ -193,6 +203,7 @@ impl ClientState {
                 if let Some(open) = &mut self.conversation {
                     open.resync();
                 }
+                self.outdated.values_mut().for_each(|outdated| *outdated = true);
                 self.note_all();
             }
             ChangeMessage::Batch { cursor, events } => {
@@ -293,6 +304,7 @@ impl ClientState {
         let was = open.status();
         let mut changes = Vec::new();
         if open.latest.settle(read, Ok(())) {
+            self.outdated.insert(open.key().clone(), false);
             changes = open.commit_latest(page);
             if open.status() != was {
                 changes.push(Change::Conversation);

@@ -19,7 +19,9 @@ pub struct Snapshot {
 impl ClientState {
     /// The state as it was saved. It reads only what the core says changed since.
     pub fn restore(snapshot: Snapshot) -> Self {
+        let read = snapshot.conversation.iter().map(|saved| (saved.key().clone(), false));
         let mut state = Self {
+            outdated: read.collect(),
             cursor: Some(snapshot.cursor),
             agents: Resource::restored(snapshot.agents),
             items: Resource::restored(snapshot.items),
