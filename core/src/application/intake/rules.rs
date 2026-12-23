@@ -513,7 +513,8 @@ fn pattern(text: &str) -> Regex {
 
 /// True when the owner's message is one clear request to check, watch or report again and again, and nothing else.
 /// A message this rule takes never reaches the agent, so any other sentence in it, or any doubt, gives false: a missed
-/// proposal can be asked for again, and a swallowed message is lost.
+/// proposal can be asked for again, and a swallowed message is lost. Only "remind me to" with a cadence counts whatever
+/// else the message says.
 pub fn is_recurring_check(text: &str) -> bool {
     static REMINDER: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
@@ -559,7 +560,7 @@ pub fn is_recurring_check(text: &str) -> bool {
 }
 
 /// An English sentence that starts with the request and says how often outside any clause of its own. To check something
-/// is work each time. To be told something every day is a request only for what changes ([`NEWS`]).
+/// is work each time. To be told something every day is a request only for what changes (`NEWS`).
 fn asks_repeatedly(said: &str, question: bool) -> bool {
     static REQUEST: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
@@ -588,7 +589,7 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
     });
     static NEWS: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
-            r"\b(?:weather|forecast|temperature|news|headlines|(?:exchange )?rates?|prices?|status|summary|",
+            r"\b(?:weather|forecast|temperature|news|headlines|rates?|prices?|status|summary|",
             r"reports?|updates?|digest|briefing|schedule|calendar|agenda|balance|inbox|e?mails?|messages?|",
             r"tickets?|sales|numbers|stocks?|queues?|usage|traffic|errors?|logs?|builds?|deploys?|backups?|",
             r"failed|fails|down|new)\b",
@@ -597,11 +598,11 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
     static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
             r":|\b(?:i|we|but|lol|haha|habit|same|why|how|what|who|which|when|where|if|whether|that|because|",
-            r"about|not|never|out|every|open|running|comes?|goes|gets?)\b|\bto (?:[^m]|m[^e]|me\w)|",
+            r"about|not|never|out|every|open|running|with|for$|(?:on|for|of) [a-z]+ing|comes?|goes|gets?)\b|\bto (?:[^m]|m[^e]|me\w)|",
             r"\S .*\b(?:it|he|she|they|you)\b",
         ))
     });
-    static SPEAKS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:i|we|my)\b"));
+    static SPEAKS: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:i|we|my phone)\b"));
     static OFFHAND: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"\b(?:but|lol|haha|habit|same|(?:and|so) (?:i|we))\b"));
     static TAIL: LazyLock<Regex> = LazyLock::new(|| {
@@ -647,11 +648,11 @@ fn asks_repeatedly(said: &str, question: bool) -> bool {
 
 /// A Korean sentence that ends by asking for something, with a cadence before the check or report it asks for and no
 /// clause between them: "매일 먹는 약" is about the medicine and does not say how often to answer. As in English, "알려 줘"
-/// alone counts only for what changes ([`NEWS`]).
+/// alone counts only for what changes (`NEWS`).
 fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
     static CADENCE: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
-            r"^(?:매일(?:매일|마다|아침|저녁)?|매주(?:마다)?|매시간(?:마다)?|(?:.*(?:아침|저녁|시간)|\d*(?:분|일))마다)$",
+            r"^(?:매일(?:매일|마다|아침|저녁)?|매주(?:마다)?|매시간(?:마다)?|(?:.*(?:아침|저녁|시간)|\d+(?:분|일)|분)마다)$",
         )
     });
     static ASKED: LazyLock<Regex> = LazyLock::new(|| {
@@ -660,8 +661,11 @@ fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
             r"주시면 ?(?:감사하겠|좋겠)(?:습니다|어요)|부탁해요?|부탁드려요|부탁드립니다|바랍니다)$",
         ))
     });
-    static CHECK: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"확인|감시|모니터링|체크|점검|(?:^| )보고 ?(?:[해하]|부탁)"));
+    static CHECK: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?:확인|감시|모니터링|체크|점검)(?:을|를)? ?(?:좀 |한 ?번 )?(?:[해하]|부탁|바랍)|\b보고 ?(?:[해하]|부탁)",
+        )
+    });
     static NEWS: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
             r"날씨|기온|환율|뉴스|일정|할 일|가격|시세|매출|상태|상황|주가|현황|결과|메일|메시지|지연|생일|문제|오류|에러|라고 |(?:생기|깨지|떨어지|오르|죽으|멈추|",
@@ -672,7 +676,7 @@ fn asks_repeatedly_in_korean(said: &str, words: &[&str]) -> bool {
     static DOUBT: LazyLock<Regex> = LazyLock::new(|| {
         pattern(concat!(
             r"(?:^| )(?:나|나는|나도|난|내가|저|저는|저도|제가|(?:우리|저희)[는가]|누가|누구.*|왜|뭐|뭘|무엇.*|얼마나|어떻게|말아|말고|안 [^읽].*|못|어제|",
-            r"지금|이번 달|(?:되는|하는|할)지|(?:방법|이유|효과|효능).*)(?: |$)|^전 ",
+            r"지금|이번 달|몇.*|(?:(?:지난|다음|이번) ?[주달]|\d+월)(?: [^ ]+)*? (?:매일|매주|매시간).*|(?:되는|하는|할)지|(?:방법|이유|효과|효능).*)(?: |$)|^전 ",
         ))
     });
     // "친구가 매일 알려 줘" says what a friend does.
@@ -1489,6 +1493,15 @@ mod tests {
             "남편이 매일 아침 날씨 알려줘",
             "요즘 매일 두통 있어 근처 병원 좀 알려줘",
             "매시간 디스크 확인하는 스크립트 짜줘",
+            "Give me a workout schedule for every day",
+            "Look for a newsletter with tech news every morning",
+            "매일 아침 체크리스트 만들어줘",
+            "매일 체크카드 한도 알려줘",
+            "다음 주 매일 날씨 알려줘",
+            "10월 매주 매출 확인해줘",
+            "매일 메일 몇 통이나 오는지 알려줘",
+            "할 일마다 상태 확인해줘",
+            "매주 야근해서 보고 부탁해",
         ];
         let taken: Vec<_> = told
             .into_iter()
@@ -1518,6 +1531,8 @@ mod tests {
             "매일 중요한 메일 알려줘",
             "매일 문 잠겼는지 확인해줘",
             "매일 아침 날씨 알려줘 ㅎㅎ",
+            "Every morning, check my inbox",
+            "Keep checking my inbox for the visa mail",
         ];
         let missed: Vec<_> = asked
             .into_iter()
