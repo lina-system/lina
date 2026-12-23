@@ -1034,10 +1034,15 @@ async fn forget_obeys_korean_commands_and_ignores_negation_quotes_and_questions(
             vec![format!("line:{line}")]
         );
     }
-    for words in ["방금 말한 거 기억하지 마", "이 메시지 삭제해 주세요"] {
+    for command in [
+        "방금 말한 거 기억하지 마",
+        "이 메시지 삭제해 주세요",
+        "msg:{} 삭제해 주세요",
+    ] {
         say("내 여권 번호는 M123이야.").await;
         let said = format!("a:ko{}", cnt!(c, "talk.messages"));
-        let turn = say(words).await;
+        let words = command.replace("{}", &said);
+        let turn = say(&words).await;
         let result = forget::run(
             &s,
             None,
