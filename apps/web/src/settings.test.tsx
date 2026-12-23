@@ -56,7 +56,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
     expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["기본 모델model-a"]);
-    expect(titles(view.getAllByTestId("choice"))).toEqual(["model-a", "model-b", "model-c"]);
+    expect(titles(view.getAllByTestId("service-quota"))).toEqual(["Claude", "ChatGPT"]);
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
     expect(rulesIn(view)).toEqual(["1. 문서 → model-c", "2. 급함 · S → model-d", "그 외 → model-a"]);
@@ -330,7 +330,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vDown.unmount();
     const vLeft = (await openSet("#/settings/advanced", { source: again(sDown) })).view;
     await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toBe(lineDown));
-    expect(vLeft.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(["확인 못 함", "확인 못 함", "확인 못 함"]);
+    expect(vLeft.getAllByTestId("service-quota").map((r) => [r.querySelector(".settings-value")?.textContent, r.querySelector("progress")])).toEqual([["확인 못 함", null], ["확인 못 함", null]]);
     vLeft.unmount();
 
     const sLive = makeSrc();

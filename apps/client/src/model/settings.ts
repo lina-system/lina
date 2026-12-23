@@ -113,7 +113,6 @@ export function parseModel(value: string | undefined | null, settings: Settings)
 
 export const modelValue = (model: Pick<SettingsModel, "provider" | "id">, effort: string | null) => `${model.provider}/${model.id}${effort ? `:${effort}` : ""}`;
 export const findModel = (ref: ModelRef | null, models: readonly SettingsModel[]) => (ref ? models.find((m) => m.provider === ref.provider && m.id === ref.id) : undefined);
-export const modelName = (model: SettingsModel) => model.id;
 export const modelLabel = (value: string | undefined | null, settings: Settings, models: readonly SettingsModel[]) => {
   if (!value) return W.defaultValue;
   const ref = parseModel(value, settings), model = findModel(ref, models);
@@ -145,10 +144,16 @@ export function quotaWord(model: SettingsModel, now: number, until: (seconds: nu
   return { text: W.quotaLeft(model.left!, model.resetAt === null ? null : until(model.resetAt - now)), tone: "" };
 }
 
-export function modelGroups(models: readonly SettingsModel[]): { service: string; name: string; models: SettingsModel[] }[] {
-  const groups = new Map<string, SettingsModel[]>();
-  for (const m of models) groups.set(m.provider, [...(groups.get(m.provider) ?? []), m]);
-  return [...groups].map(([service, list]) => ({ service, name: serviceName(service), models: list }));
+export interface ServiceQuota { readonly service: string; readonly name: string; readonly limit: SettingsModel | null; readonly several: boolean; readonly noAccount: boolean; }
+/** One line per service. The core reports a limit per model, and models with the same figures may share one, so only different figures count as several. */
+export function serviceQuotas(models: readonly SettingsModel[]): ServiceQuota[] {
+  const amount = (model: SettingsModel) => (model.state === "out_of_quota" ? 0 : model.left!), reset = (model: SettingsModel) => model.resetAt ?? Infinity;
+  return [...new Set(models.map((model) => model.provider))].map((service) => {
+    const own = models.filter((model) => model.provider === service), limits = own.filter((model) => model.state === "out_of_quota" || (model.state === "ok" && model.left !== null));
+    // Of equal amounts the earliest known reset counts, as in the core's own choice among accounts.
+    const [limit = null] = [...limits].sort((a, b) => amount(a) - amount(b) || Number(reset(a) > reset(b)) - Number(reset(a) < reset(b)));
+    return { service, name: serviceName(service), limit, several: new Set(limits.map((model) => `${amount(model)}/${model.resetAt}`)).size > 1, noAccount: own.every((model) => model.state === "no_account") };
+  });
 }
 
 export const rulesOf = (settings: Settings) => settings.worker?.routing ?? [];

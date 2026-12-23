@@ -184,8 +184,6 @@
 .settings-change > del { color: var(--label-2); }
 .settings-change > ins { font-weight: var(--w-strong); text-decoration: none; }
 
-
-.settings .settings-provider { padding-top: 12px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); font-weight: var(--w-strong); }
 .settings.settings-page .group-card > .row:has(> .settings-quota) { box-shadow: none; }
 .settings.settings-page .rows .row > .settings-quota { flex-wrap: wrap; justify-content: space-between; row-gap: 6px; min-height: 0; padding-block: 10px; }
 .settings.settings-page .group-card > .row:has(> .settings-quota) { border-bottom: 0; }

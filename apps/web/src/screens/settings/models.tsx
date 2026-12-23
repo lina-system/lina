@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { defaultRunner, effortOf, effortWord, findModel, modelGroups, modelName, parseModel, quotaWord, runnerName, runnerOn, runnerTable, type ModelRef } from "../../../../client/src/model/settings";
+import { defaultRunner, effortOf, effortWord, findModel, parseModel, quotaWord, runnerName, runnerOn, runnerTable, serviceQuotas, type ModelRef, type ServiceQuota } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
@@ -20,20 +20,23 @@ export function useQuota() {
 
 const LOW = 50;
 export function Remaining() {
-  const { models, now, staleAt } = useSettings();
-  if (!models.length) return <p class="empty">{W.empty}</p>;
+  const { modelsView, models, now, staleAt, store } = useSettings(), status = store.status("settingsModels"), stale = staleAt !== null || status === "failed";
+  const text = ({ limit, several, noAccount }: ServiceQuota) => {
+    if (stale) return W.quotaUnknown;
+    if (!limit) return noAccount ? W.noAccount : S.noLimit;
+    const reset = limit.resetAt === null ? null : until(limit.resetAt - now);
+    return [several && S.lowest, limit.state === "out_of_quota" ? [W.usedUp, reset].filter(Boolean).join(SEP) : W.quotaLeft(limit.left!, reset)].filter(Boolean).join(SEP);
+  };
   return (
     <Group title={S.remaining} testid="settings-remaining">
-      {modelGroups(models).flatMap((group) => [
-        <li key={group.service} class="settings-provider">{group.name}</li>,
-        ...group.models.map((model) => {
-          const quota = quotaWord(model, now, until, staleAt !== null), left = staleAt === null && (model.state === "ok" || model.state === "out_of_quota") ? model.left : null;
-          return <li key={`${group.service}/${model.id}`} class="row settings-row" data-testid="choice"><span class="row-body settings-quota">
-            <Lines title={modelName(model)} /><span class={`settings-value ${quota.tone}`}>{quota.text}</span>
-            {left !== null && <progress class={left < LOW ? "is-low" : undefined} max={100} value={left} aria-label={`${modelName(model)} ${S.remaining}`} />}
-          </span></li>;
-        }),
-      ])}
+      {!models.length && <SettingRow title={modelsView ? W.empty : status === "pending" ? W.loading : W.readFailed()} />}
+      {serviceQuotas(models).map((quota) => {
+        const { service, name, limit } = quota, left = stale ? null : limit && (limit.left ?? 0), tone = stale || !limit ? "is-grey" : limit.state === "out_of_quota" ? "is-red" : "";
+        return <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">
+          <Lines title={name} /><span class={`settings-value ${tone}`}>{text(quota)}</span>
+          {left !== null && <progress class={left < LOW ? "is-low" : undefined} max={100} value={left} aria-label={`${name} ${S.remaining}`} />}
+        </span></li>;
+      })}
     </Group>
   );
 }

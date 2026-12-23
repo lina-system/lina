@@ -11,6 +11,8 @@ export const SETTINGS_WORD = {
   reach: "범위",
   doing: "지금 하는 일",
   remaining: "남은 양",
+  lowest: "가장 적은 한도",
+  noLimit: "한도 정보 없음",
   current: "지금 설정",
   usedBy: "쓰는 곳",
   see: (name: string) => `${name} 보기`,

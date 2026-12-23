@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
-import type { Settings, SettingsChange, SettingsView } from "../../client/src/api/client";
+import type { Settings, SettingsChange, SettingsModel, SettingsView } from "../../client/src/api/client";
 import { Store } from "../../client/src/data/store";
 import { changedValues, diffFields, mergePatch, parseModel, ruleLabel, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
@@ -625,6 +625,56 @@ test("an agent's role saved elsewhere while the save reads the agent again is na
   await act(async () => { gate.open(); });
   await waitFor(() => expect(within(form).getByRole("alert").textContent).toContain("Theirs"));
   expect(save).not.toHaveBeenCalled();
+});
+
+describe("what is left of each service", () => {
+  const HOUR = 3600, DAY = 24 * HOUR;
+  type Limit = [state: SettingsModel["state"], left: number | null, resetIn?: number | null, provider?: string];
+  const shown = async (limits: readonly Limit[], wide = true) => {
+    const source = makeSrc(), at = Math.floor(Date.now() / 1000);
+    source.scene.settings.models.splice(0, Infinity, ...limits.map(([state, left, resetIn = null, provider = "anthropic"], index) => ({ provider, id: `secret-${index}`, state, left, resetAt: resetIn === null ? null : at + resetIn, accounts: 1 })));
+    const view = await openApp("#/settings/advanced", { source, wide });
+    await view.findAllByTestId("service-quota");
+    const list = view.getByTestId("settings-remaining");
+    expect(list.innerHTML).not.toContain("secret");
+    return within(list).getAllByTestId("service-quota").map((row) => [row.querySelector(".title")?.textContent, row.querySelector(".settings-value")?.textContent, row.querySelector("progress")?.value ?? null]);
+  };
+
+  test.each<[string, Limit[], string, number | null]>([
+    ["several limits show the lowest with its own reset", [["ok", 72, 3 * HOUR], ["ok", 40, 2 * DAY], ["ok", 55, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 2일 후", 40],
+    ["one limit is not called the lowest", [["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
+    ["one limit without a reset names none", [["ok", 72]], "남은 양 72%", 72],
+    ["models with the same figures count as one limit", [["ok", 72, 3 * HOUR], ["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
+    ["equal amounts take the earliest reset, as the core does", [["ok", 40, 2 * DAY], ["ok", 40, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 5시간 후", 40],
+    ["equal amounts prefer a known reset", [["ok", 40], ["ok", 40, 5 * HOUR]], "가장 적은 한도 · 남은 양 40% · 5시간 후", 40],
+    ["a limit nobody reports is not counted", [["unknown", null], ["ok", 72, 3 * HOUR]], "남은 양 72% · 3시간 후", 72],
+    ["none reported says so", [["unknown", null], ["ok", null]], "한도 정보 없음", null],
+    ["a zero the core does not vouch for is no number", [["unknown", 0, 5 * HOUR]], "한도 정보 없음", null],
+    ["a used-up limit stands before the others", [["ok", 12, 3 * HOUR], ["out_of_quota", 0, 5 * HOUR]], "가장 적은 한도 · 다 씀 · 5시간 후", 0],
+    ["the only limit used up", [["out_of_quota", 0]], "다 씀", 0],
+    ["no account", [["no_account", null], ["no_account", null]], "계정 없음", null],
+  ])("%s", async (_, limits, text, bar) => {
+    expect(await shown(limits)).toEqual([["Claude", text, bar]]);
+  });
+
+  test.each([true, false])("each service has one line of its own (wide %s)", async (wide) => {
+    expect(await shown([["ok", 72, 3 * HOUR], ["out_of_quota", 0, 5 * HOUR, "openai"], ["ok", 40, 2 * DAY], ["unknown", null, null, "google"]], wide)).toEqual([
+      ["Claude", "가장 적은 한도 · 남은 양 40% · 2일 후", 40], ["ChatGPT", "다 씀 · 5시간 후", 0], ["Gemini", "한도 정보 없음", null],
+    ]);
+  });
+
+  test("a failed read shows no number, with a copy read before and without one", async () => {
+    const source = makeSrc(), view = await open("#/settings/advanced", source), list = () => view.getByTestId("settings-remaining");
+    await waitFor(() => expect(list().querySelector("progress")).not.toBeNull());
+    failReads(source, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    await act(async () => { await view.store.invalidate([["settingsModels"]]); });
+    await waitFor(() => expect([list().querySelector("progress"), list().textContent?.match(/\d+%/), list().textContent?.includes("확인 못 함")]).toEqual([null, null, true]));
+    view.unmount();
+    const unread = makeSrc();
+    failReads(unread, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    const none = await open("#/settings/advanced", unread);
+    await waitFor(() => expect(none.getByTestId("settings-remaining").textContent).toContain(W.readFailed()));
+  });
 });
 
 test("an offline device says that it takes no new work, on the list and on its own page", async () => {
