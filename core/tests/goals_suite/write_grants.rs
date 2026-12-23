@@ -288,6 +288,7 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     assert_eq!(r.reopen(rejected).await, Reopened::Refused);
     assert_eq!(r.state(rejected).await, "done");
     r.answer(other, "approve").await;
+    assert_eq!(reads().await, held, "granted and not taken is pending too");
     assert_eq!(
         r.next_run(task, node).await.1.as_deref(),
         Some("/srv/site/other.html"),
@@ -299,6 +300,11 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     assert_eq!(r.reopen(rejected).await, Reopened::Open);
     r.answer(rejected, "approve").await;
     assert_eq!(r.next_run(task, node).await.1.as_deref(), Some(TARGET));
+
+    // A card whose own write is taken asks for none again, so another pending write does not hold it.
+    r.card(task, "web", "/srv/site/third.html").await.unwrap();
+    assert_eq!(reads().await, may);
+    assert_eq!(r.reopen(rejected).await, Reopened::Open);
 }
 
 #[tokio::test]

@@ -6,7 +6,9 @@ use std::path::Path;
 use std::time::Duration;
 
 use lina_core::goals::spend::Proposal;
-use lina_core::goals::{self as cg, Ending, GoalId, NewTodo, OpenedBy, QuestionCard, TodoId};
+use lina_core::goals::{
+    self as cg, EndedBy, Ending, GoalId, NewTodo, OpenedBy, QuestionCard, TodoId,
+};
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -17,7 +19,7 @@ use crate::events::{Socket, next_json, ws_from};
 use crate::magpie::Magpie;
 use crate::server::{Core, NO_OWNER, OTHER_ADDRESS, OWNER_ADDRESS};
 use crate::spend::propose;
-use crate::{api_json, db_init, new_todo, open_goal, open_todo, start_gated, store};
+use crate::{api_json, close_todo, db_init, new_todo, open_goal, open_todo, start_gated, store};
 
 fn approve_reject() -> Vec<String> {
     ["approve", "reject"].map(str::to_owned).to_vec()
@@ -270,6 +272,9 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
             api_json(&plain, Method::POST, &path, Some(OWNER_ADDRESS), None).await;
         eq! { (status, &refused["error"]["code"]), (403, &none["reason"]), "{refused}" };
     }
+    // No device reopens a connection, so the reason is not the device.
+    assert!(close_todo(&s, gated[1], Some("reject"), EndedBy::Person).await);
+    eq! { reopens(&plain, gated[1], OWNER_ADDRESS).await, no("not_reopenable") };
 }
 
 #[tokio::test]
