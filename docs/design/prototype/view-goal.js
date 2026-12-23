@@ -52,7 +52,7 @@ const goalTalk = (() => {
     if (renaming === g.id)
       return `<header class="gt-header">${back}<form id="goal-rename"><input name="title" aria-label="목표 이름" value="${g.title}" autocomplete="off"><button type="submit" class="gt-save" aria-label="저장" title="저장">${icon('check')}</button><button type="button" class="gt-cancel" data-rename="" aria-label="취소" title="취소">${icon('close')}</button></form></header>`
     const ordinary = names[g.a] + ' 일반 대화'
-    return `<header class="gt-header">${back}<div class="gt-title"><h1>${g.title}</h1><small>${portrait(5)}${portrait(g.a)}<span>2명 참여 · ${goalStatus(g)} · 12월 15일 시작</span></small></div><button type="button" class="square" data-rename="${g.id}" aria-label="목표 이름 바꾸기" title="목표 이름 바꾸기">${icon('pencil')}</button><details class="gt-menu"><summary aria-label="목표 메뉴" title="목표 메뉴">${icon('more')}</summary><div>${btn('talk:' + g.a, portrait(g.a) + ordinary)}</div></details>${btn('talk:' + g.a, portrait(g.a), 'gt-general', ordinary)}</header>`
+    return `<header class="gt-header">${back}<div class="gt-title"><h1>${g.title}</h1><small>${portrait(g.a)}<span>${goalStatus(g)} · 12월 15일 시작</span></small></div><button type="button" class="square" data-rename="${g.id}" aria-label="목표 이름 바꾸기" title="목표 이름 바꾸기">${icon('pencil')}</button><details class="gt-menu"><summary aria-label="목표 메뉴" title="목표 메뉴">${icon('more')}</summary><div>${btn('talk:' + g.a, portrait(g.a) + ordinary)}</div></details>${btn('talk:' + g.a, portrait(g.a), 'gt-general', ordinary)}</header>`
   }
   document.addEventListener('click', (e) => {
     const key = e.target.closest?.('[data-rename]')?.dataset.rename

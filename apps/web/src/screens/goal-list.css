@@ -152,8 +152,7 @@
 .thread-head small { display: flex; align-items: center; gap: 6px; max-width: 100%; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); color: var(--label-2); }
 .thread-head a { flex: none; justify-content: center; }
 .thread-head .tool { width: 36px; height: 36px; color: var(--label-2); }
-.thread-people { display: flex; flex: none; gap: 2px; }
-.thread-people .mark { width: 18px; height: 18px; }
+.thread-title small .mark { flex: none; width: 18px; height: 18px; }
 .thread-keeper { border-radius: var(--r-ctl); }
 @media (hover: hover) { .thread-keeper:hover { background: var(--hover); } }
 .thread-menu { position: relative; display: flex; }

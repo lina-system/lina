@@ -149,8 +149,7 @@ Code and tables keep their own spacing.
 ## Goal thread
 
 - A goal's thread uses the same column, spacing and composer. Its header holds the goal's title over one small line: the
-  faces and number of those who take part, the goal's state and when it started (`2명 참여 · 진행 중 · 2일 전 시작`; the state
-  and the start alone on a phone). On a wide window a pencil renames the goal, and the menu beside it leads to the
+  agent's face, the goal's state and when it started (`진행 중 · 2일 전 시작`; no face there on a phone). On a wide window a pencil renames the goal, and the menu beside it leads to the
   goal's progress and results and to its agent's ordinary chat; following either closes it. A phone keeps those two ways
   as icons in the header.
 - The pencil or a press on the title turns the header into the goal's name field, beside the way back. A check saves and

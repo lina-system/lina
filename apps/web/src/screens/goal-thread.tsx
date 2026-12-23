@@ -11,7 +11,7 @@ import { clockAt, dateClock, duration } from "../../../client/src/time";
 import { href, linkClick, type Route } from "../router";
 import { CardMark, useCards } from "../ui/card";
 import { ActivityIcon, ChevronIcon, DoneIcon, LockIcon } from "../ui/icons";
-import { AgentMark, ErrorLine, PersonMark, useApp, useDismiss } from "../ui/parts";
+import { AgentMark, ErrorLine, useApp, useDismiss } from "../ui/parts";
 import { AUTOMATION, READING_WORD, SEP, STATE_WORD, stateLabel, STOP_WAIT, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalTitle } from "./details";
 import { goalProgress } from "./goal-list";
@@ -29,11 +29,11 @@ export function ThreadHead({ route: { id, agent } }: { route: Address }) {
   const { model, store, wide, now } = useApp(), item = store.item(id) ?? model.items.get(id), rename = useRef<() => void>(null), pencil = useRef<HTMLButtonElement>(null);
   if (item?.kind !== "goal" || item.agent !== agent) return <h1>{W.goals}</h1>;
   const ordinary = `${model.names.get(agent) ?? agent} ${T.ordinary}`, stands = [goalProgress(item), duration(now - item.goal.since)];
-  // The title, which a press renames, over who talks here, the goal's state and its start. The ways to its progress and
+  // The title, which a press renames, over its agent's face, its state and its start. The ways to its progress and
   // results and to its agent's ordinary chat stand in the menu, and on a phone in the header itself.
   return <div class="thread-head">
     <div class="thread-title"><h1><GoalTitle key={id} item={item} shown={item.title} bar opener={rename} returnTo={pencil} /></h1>
-      <small>{wide && <span class="thread-people"><PersonMark /><AgentMark id={agent} /></span>}<span class="one-line">{(wide ? [T.people(2), ...stands] : stands).join(SEP)}</span></small></div>
+      <small>{wide && <AgentMark id={agent} />}<span class="one-line">{stands.join(SEP)}</span></small></div>
     {wide ? <>
       <button type="button" class="tool" ref={pencil} aria-label={T.rename} title={T.rename} onClick={() => rename.current?.()} data-testid="thread-rename"><TalkSvg d={PENCIL} /></button>
       <ThreadMenu id={id} agent={agent} ordinary={ordinary} />

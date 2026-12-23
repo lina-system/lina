@@ -238,10 +238,10 @@ test("a goal thread's header names who talks, the goal's state and its start und
   await page.goto(`${APP}#/threads/ag-1/G1`);
   const thread = page.getByTestId("goal-thread"), head = page.locator(".thread-head");
   await expect(thread.getByTestId("talk-reply")).toBeVisible();
-  // Under the title stand the goal's state and start, after who takes part on a wide window.
+  // Under the title stand the goal's state and start, after its agent's face on a wide window.
   const title = head.getByRole("button", { name: "릴리스 노트 정리 이름 바꾸기" });
-  await expect(head.locator("small .one-line")).toHaveText(phone ? "진행 중 · 2일 전 시작" : "2명 참여 · 진행 중 · 2일 전 시작");
-  await expect(head.locator("small .mark")).toHaveCount(phone ? 0 : 2);
+  await expect(head.locator("small .one-line")).toHaveText("진행 중 · 2일 전 시작");
+  await expect(head.locator("small .mark")).toHaveCount(phone ? 0 : 1);
   if (!phone) {
     const [name, rename, more] = await Promise.all([title, head.getByTestId("thread-rename"), head.getByTestId("thread-menu")].map(async (el) => (await el.boundingBox())!));
     expect(name.x + name.width).toBeLessThanOrEqual(rename.x);
