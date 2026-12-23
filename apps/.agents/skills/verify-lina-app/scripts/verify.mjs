@@ -2818,9 +2818,9 @@ const drivers = {
       await choose("English", "en", "Language");
       return hashOf(page) + ", lang en, English checked";
     });
-    await step("the service worker is registered for English", async () => {
-      await waitCheck(page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL.endsWith("?language=en"), null, { timeout: 15_000 }), "no active worker for English");
-      return page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).active.scriptURL.split("/").at(-1));
+    await step("the service worker keeps its address and is told English", async () => {
+      await waitCheck(page.waitForFunction(async () => (await navigator.serviceWorker.getRegistration())?.active?.scriptURL.endsWith("/sw.js") && (await (await caches.match("/app/language"))?.text()) === "en", null, { timeout: 15_000 }), "no active worker told English");
+      return "sw.js, en";
     });
     await step("the draft is still in Pesk's chat", async () => {
       await page.evaluate(() => { location.hash = "#/talk/ag-1"; });

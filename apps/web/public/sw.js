@@ -7,9 +7,14 @@ const WORDS = {
   ko: { line: { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" }, recommend: "추천" },
   en: { line: { ask: "Needs decision", reply: "Reply", blocked: "Stopped · Needs approval", question: "Stopped · Needs approval" }, recommend: "Recommended" },
 };
-// The app registers this worker at an address that names the language it is shown in (src/pwa.ts).
-const asked = new URL(self.location.href).searchParams.get("language");
-const LANGUAGE = Object.hasOwn(WORDS, asked) ? asked : "ko";
+// The app keeps the language it is shown in at this address (src/pwa.ts).
+const LANGUAGE_URL = new URL("language", self.registration.scope).href;
+
+async function keptLanguage() {
+  const kept = await caches.match(LANGUAGE_URL).catch(() => undefined);
+  const language = kept && (await kept.text());
+  return Object.hasOwn(WORDS, language) ? language : "ko";
+}
 
 // A copy of foldReason in src/model/fold.ts (src/sw.test.ts runs both on the same sentences): a sentence that shows a
 // path, a command, a hash, an issue number, an address, a cut-off fragment or an English word is not shown.
@@ -23,11 +28,11 @@ const FOLD_RULES = [
   /(?:…|\.\.\.)\s*$/,
 ];
 
-function readable(text) {
+function readable(text, language) {
   const body = String(text || "").trim();
   if (!body || FOLD_RULES.some((rule) => rule.test(body))) return false;
   // An English word is out of place only among Korean ones.
-  if (LANGUAGE !== "ko") return true;
+  if (language !== "ko") return true;
   const latin = (body.match(/[A-Za-z][A-Za-z0-9]*/g) || []).filter((word) => (word.match(/[A-Za-z]/g) || []).length >= 3 && !ALLOWED_LATIN.has(word));
   return latin.length === 0;
 }
@@ -55,16 +60,16 @@ function isDigestTag(tag) {
 // their title and item lines intact so mixed agent names and titles are not dropped. Anything else an agent wrote
 // passes the readable filter, as does a question's recommended option, which shows under the line so the question
 // can be judged from the lock screen.
-function notificationOf(message) {
-  const line = WORDS[LANGUAGE].line[message.kind] || "";
-  const recommend = readable(message.recommend) ? `${WORDS[LANGUAGE].recommend} · ${message.recommend}` : "";
+function notificationOf(message, language) {
+  const line = WORDS[language].line[message.kind] || "";
+  const recommend = readable(message.recommend, language) ? `${WORDS[language].recommend} · ${message.recommend}` : "";
   const digest = isDigestTag(message.tag);
-  const body = digest ? String(message.body || "").trim() : readable(message.body) ? message.body : "";
+  const body = digest ? String(message.body || "").trim() : readable(message.body, language) ? message.body : "";
   const rawTitle = String(message.title || "").trim();
   const options = {
     tag: message.tag,
     body: [line, recommend, body].filter(Boolean).join("\n"),
-    lang: LANGUAGE,
+    lang: language,
     icon: new URL("icons/icon-192.png", self.registration.scope).href,
     timestamp: message.at ? message.at * 1000 : undefined,
     navigate: absolute(addressOf(message)),
@@ -74,7 +79,7 @@ function notificationOf(message) {
     options.silent = true;
   }
   return {
-    title: (message.worded === true || digest || readable(rawTitle)) && rawTitle ? rawTitle : "LINA",
+    title: (message.worded === true || digest || readable(rawTitle, language)) && rawTitle ? rawTitle : "LINA",
     options,
   };
 }
@@ -92,7 +97,7 @@ async function onPush(data) {
     return;
   }
   if (message.type === "show") {
-    const { title, options } = notificationOf(message);
+    const { title, options } = notificationOf(message, await keptLanguage());
     await self.registration.showNotification(title, options);
     return;
   }

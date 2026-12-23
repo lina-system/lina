@@ -14,7 +14,7 @@ The app speaks Korean or English. It follows the browser's language until the pe
 - `언어` stands under `사용 환경` in the settings menu and index, and its index row names the current language. The page lists `한국어` and `English`, each in its own words, with the current one checked. A choice reloads the page in place and holds after later reloads, whatever the browser's language is.
 - It is this device's own choice: it stays open on a read-only device and while the core's settings cannot be read.
 - `설정 검색` finds it as `언어`, `영어`, `language` or `English` in either language. In English every setting is still found by its Korean names too.
-- The page's `lang`, its dates and its numbers follow the language. So do the words of a notification: the service worker is registered at an address that names the language.
+- The page's `lang`, its dates and its numbers follow the language. So do the words of a notification: the app keeps the language in a cache that the service worker reads.
 - The reload is the one the [new version offer](./install.md) uses: a draft, its attachments and a message that was not sent are still in their chat after the change. While something is being sent, a text or a setting is not saved, or the drafts cannot be kept, the language stays as it was and one line under the choices says why.
 - Names, titles, messages and any other text that the core or an agent wrote stay as written.
 
@@ -33,7 +33,7 @@ Choose `나` on the wide rail or the phone's floating tab bar, open the owner's 
 Preconditions: `verify.mjs doctor` reports `"healthy": true` for this run. The instance serves the production build, since the worker registers only in production.
 
 - **Draft.** Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive language`. It writes a draft in Pesk's chat and leaves it unsent.
-- **Choice.** Search `설정` for `영어`, open the result and choose `English`. The page reloads on the same screen, its `lang` is `en`, its title is `Language`, and `English` is checked. The active service worker's address ends with `language=en`.
+- **Choice.** Search `설정` for `영어`, open the result and choose `English`. The page reloads on the same screen, its `lang` is `en`, its title is `Language`, and `English` is checked. The active service worker's address is still `sw.js`, and the language kept for it is `en`.
 - **Draft kept.** Open Pesk's chat. The field holds the draft.
 - **Hold.** Reload. The page is still English. Search for `알람` and check that it finds `Notifications`. Choose `한국어`. The title is `언어` again.
 - **Browser.** Open the app in a new `en-US` browser, then in a new `fr-FR` one. The first is in English, the second in Korean.

@@ -290,7 +290,7 @@ describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
   interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly lang?: string; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, query = "") {
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, language?: string) {
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -311,8 +311,9 @@ describe("service worker & PWA manifest", () => {
       async openWindow(u: string) { opened.push(u); return null; },
       async claim() {},
     };
-    const self = { registration, clients, location: { href: `${SCOPE}sw.js${query}` }, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
+    const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
+    const caches = { match: async (url: string) => (language && url === `${scope}language` ? new Response(language) : undefined) };
+    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch, caches });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
   }
@@ -329,7 +330,7 @@ describe("service worker & PWA manifest", () => {
     const network = vi.fn().mockResolvedValueOnce(new Response(null, { status: 404 }))
       .mockResolvedValueOnce(new Response("subset")).mockRejectedValue(new Error("offline"));
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), {
-      self: { registration: { scope }, location: { href: `${scope}sw.js` }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
+      self: { registration: { scope }, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) },
       URL, console, fetch: network, caches: { open: async () => cache },
     });
     function get(url: string) {
@@ -351,7 +352,7 @@ describe("service worker & PWA manifest", () => {
   test("sw.js network fetch, push deduplication, close, readable filter, client close & focus", async () => {
     const listeners = new Map<string, (e: object) => void>();
     const requested: unknown[] = [];
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self: { registration: { scope: SCOPE }, location: { href: `${SCOPE}sw.js` }, clients: {}, skipWaiting() {}, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) }, URL, console, fetch: async (req: unknown) => { requested.push(req); return "from the network"; } });
+    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self: { registration: { scope: SCOPE }, clients: {}, skipWaiting() {}, addEventListener: (t: string, l: (e: object) => void) => listeners.set(t, l) }, URL, console, fetch: async (req: unknown) => { requested.push(req); return "from the network"; } });
     const req = { method: "GET", url: `${SCOPE}index.html` };
     let ans: Promise<unknown> | undefined;
     listeners.get("fetch")?.({ request: req, respondWith: (p: Promise<unknown>) => (ans = p) });
@@ -447,15 +448,33 @@ describe("service worker & PWA manifest", () => {
   });
 
   test.each([
-    ["", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=ko", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=xx", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["?language=en", "en", en],
-  ] as const)("the worker registered at sw.js%s speaks %s", async (query, lang, words) => {
-    const sw = worker([], SCOPE, query);
+    [undefined, "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["ko", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["xx", "ko", { PUSH_LINE, PUSH_RECOMMEND }], ["en", "en", en],
+  ] as const)("with %s kept by the page, the worker speaks %s", async (kept, lang, words) => {
+    const sw = worker([], SCOPE, kept);
     for (const kind of Object.keys(words.PUSH_LINE) as (keyof typeof PUSH_LINE)[]) await sw.push(show({ kind, tag: kind, recommend: "90일", body: "" }));
     expect(sw.shown().map((n) => [n.tag, n.body, n.lang])).toEqual(Object.entries(words.PUSH_LINE).map(([kind, line]) => [kind, `${line}\n${words.PUSH_RECOMMEND}${SEP}90일`, lang]));
   });
 
+  // A new address replaces the worker, and a reload that meets the replacement may never be answered.
+  test("a new language is kept for the worker and leaves its address as it is", async () => {
+    const register = vi.fn(async () => {}), kept = new Map<string, string>();
+    vi.stubEnv("PROD", true);
+    vi.stubGlobal("navigator", { language: "ko-KR", languages: ["ko-KR"], serviceWorker: { register } });
+    vi.stubGlobal("caches", { open: async () => ({ put: async (url: string, response: Response) => kept.set(url, await response.text()) }) });
+    try {
+      for (const language of ["ko", "en"]) {
+        localStorage.setItem("lina-app:language", language);
+        vi.resetModules();
+        (await import("./pwa")).registerServiceWorker();
+        window.dispatchEvent(new Event("load"));
+        await waitFor(() => expect([...kept.values()]).toEqual([language]));
+      }
+      expect(new Set(register.mock.calls.map(([address]: unknown[]) => address)).size).toBe(1);
+    } finally { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); localStorage.removeItem("lina-app:language"); }
+  });
+
   test("an English notification shows English words and still folds a path", async () => {
-    const sw = worker([], SCOPE, "?language=en");
+    const sw = worker([], SCOPE, "en");
     await sw.push(show({ tag: "a", title: "Pick a release day", body: "Ship it this evening?" }));
     await sw.push(show({ tag: "b", title: "src/app.tsx changed", body: "" }));
     expect(sw.shown().map((n) => [n.title, n.body])).toEqual([["Pick a release day", "Needs decision\nShip it this evening?"], ["LINA", "Needs decision"]]);
