@@ -301,6 +301,13 @@ fn start_tg(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
     )
 }
 
+/// Like `start_tg`, but shows an answer while it is written.
+fn start_previewing(bot_api: &str, core: &Core, dir: &Path) -> TgClient {
+    let bot = ["--agent", "alpha", "--preview-after", "1"];
+    let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
+    start_bridge(bot_api, &api(core), dir, &bot, &token)
+}
+
 fn start_bridge(
     bot_api: &str,
     core: &str,
@@ -318,7 +325,9 @@ fn start_bridge(
         .unwrap();
     let child = Command::new(crate::support::sibling_bin("lina-telegram"))
         .args(["--core", core, "--owner", &OWNER.to_string()])
-        .args(["--bot-api", bot_api, "--preview-after", "1"])
+        .args(["--bot-api", bot_api])
+        // No test sees a partial answer unless it asks for one, however slow the machine is.
+        .args(["--preview-after", "3600"])
         .args(bots)
         .arg("--receipts")
         .arg(dir.join("receipts.json"))
@@ -963,7 +972,7 @@ enum Gap {
 struct Hop {
     core: String,
     gap: Gap,
-    /// The requests under `/agents/`, each once it got as far as it will.
+    /// The requests under `/agents/`, each once it got as far as it will, or once the core took it when nothing is lost.
     seen: Mutex<Vec<(Method, String)>>,
 }
 
@@ -1015,6 +1024,11 @@ async fn pass(
         see();
         let cut = futures_util::stream::iter([Ok(start), Err(std::io::Error::other("cut"))]);
         return Response::new(Body::from_stream(cut));
+    }
+    if message && matches!(hop.gap, Gap::Nowhere) {
+        see();
+        let body = Body::from_stream(answer.bytes_stream());
+        return Response::builder().status(status).body(body).unwrap();
     }
     let whole = answer.bytes().await.unwrap();
     if talk {
@@ -1287,10 +1301,14 @@ async fn telegram_a_correction_reaches_the_turn_that_is_still_running() {
     for agent in ["alpha", "beta"] {
         db.lina_core(&["agent", "set", agent, "--model", "test-model"]);
     }
-    let (m, core) = run(
-        &db,
-        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("The beta plan."), says("Booked for Tuesday.") },
-    );
+    let mut first = Some(Reply::Gated(vec!["Looking at Monday.".into()], gate));
+    let m = Magpie::concurrent(move |req| {
+        if req.body.to_string().contains("Plan the week.") {
+            return says("The beta plan.");
+        }
+        first.take().unwrap_or_else(|| says("Booked for Tuesday."))
+    });
+    let core = Core::start(&db, &m);
     let (url, [bot, other]) = start_bots([BOT_TOKEN, BETA_TOKEN]).await;
     let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
     let _cl = start_bridge(
@@ -1308,7 +1326,7 @@ async fn telegram_a_correction_reaches_the_turn_that_is_still_running() {
     deliver(&bot, 2, OWNER, "Make it Tuesday.");
     // The core answers a steered message at once, and the first one only when its turn ends.
     until("the correction to reach the running turn", || async {
-        (hop.count(&Method::POST) == 2).then_some(())
+        (hop.count(&Method::POST) == 3).then_some(())
     })
     .await;
     release.send(()).unwrap();
@@ -1339,19 +1357,20 @@ async fn telegram_a_corrected_turn_is_answered_once_after_both_answers_are_lost(
     );
     let dir = scratch("telegram_correction_lost");
     let (url, bot) = start_bot().await;
-    let (lossy, hop) = Hop::start(&core, Gap::AfterTheAnswer).await;
+    let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
     let start = |core: &str| {
         let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
         start_bridge(&url, core, &dir, &["--agent", "alpha"], &token)
     };
-    let cl = start(&lossy);
+    let cl = start(&through);
     deliver(&bot, 1, OWNER, "Book it for Monday.");
     until_requests(&m, 1).await;
     deliver(&bot, 2, OWNER, "Make it Tuesday.");
     until("the correction to reach the running turn", || async {
-        (hop.count(&Method::POST) == 1).then_some(())
+        (hop.count(&Method::POST) == 2).then_some(())
     })
     .await;
+    // The bridge stops before the core has answered either.
     drop(cl);
     release.send(()).unwrap();
     ended_turns(&db, 1).await;
@@ -1390,7 +1409,7 @@ async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
         let (db, m, core) = start_alpha(&name, rs! { Reply::Stepped(chunks.to_vec(), gate) });
         let dir = scratch(&name);
         let (url, bot) = start_bot().await;
-        let cl = start_tg(&url, &core, &dir);
+        let cl = start_previewing(&url, &core, &dir);
         deliver(&bot, 1, OWNER, "When is the hall free?");
         shows(&bot, "The hall \u{2026}").await;
         bot.lock().unwrap().lose_edit = Some(Lost::Held);
@@ -1406,7 +1425,7 @@ async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
         let polls = bot.lock().unwrap().offsets.len();
         // The final edit takes effect and its answer is lost.
         bot.lock().unwrap().lose_edit = Some(Lost::ServerError);
-        let _cl = start_tg(&url, &core, &dir);
+        let _cl = start_previewing(&url, &core, &dir);
         shows(&bot, "The hall is free on Friday.").await;
         if late_after_final {
             land(&bot);
@@ -1431,7 +1450,7 @@ async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
     );
     let dir = scratch("telegram_stop");
     let (url, bot) = start_bot().await;
-    let cl = start_tg(&url, &core, &dir);
+    let cl = start_previewing(&url, &core, &dir);
     deliver(&bot, 1, OWNER, "When is the hall free?");
     shows(&bot, "The hall \u{2026}").await;
     bot.lock().unwrap().lose_edit = Some(Lost::Held);
@@ -1445,7 +1464,7 @@ async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
     drop(cl);
 
     let polls = bot.lock().unwrap().offsets.len();
-    let _cl = start_tg(&url, &core, &dir);
+    let _cl = start_previewing(&url, &core, &dir);
     deliver(&bot, 2, OWNER, "/stop");
     confirmed(&bot, polls, 2).await;
     let cut = "The hall is free";
