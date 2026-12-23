@@ -6,7 +6,8 @@ import { nowSeconds, type Source, type WriteResult } from "./source";
 import type { StoredCopy, StoredRoute, StoredSnapshot } from "./stored";
 
 type Status = "pending" | "ok" | "missing" | "failed";
-interface Entry { data?: unknown; receivedAt?: number; status: Status; }
+/** `asked` is the place in the order of reads of the one that gave this answer. */
+interface Entry { data?: unknown; receivedAt?: number; status: Status; asked?: number; }
 export type Want = readonly (readonly [RouteName, string?])[];
 export type LiveState = "connecting" | "open" | "down";
 export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]];
@@ -72,6 +73,7 @@ export class Store {
   private reading: Promise<void> = Promise.resolve();
   private noticeRun: NoticeRun | null = null; private readonly noticeMarks: NoticeMark[] = [];
   private readonly olderNotices = new Map<string, { readonly page: Promise<Routes["notices"] | undefined>; again: boolean }>();
+  private asked = 0;
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
@@ -99,7 +101,8 @@ export class Store {
     for (const [name, id] of this.lists()) if (this.entries.get(this.key(name, id))?.data === undefined) return;
     const routes: Record<string, StoredRoute> = {};
     for (const [name, id] of [...this.lists(), ["notices"] as const, ...SLOW_ROUTES, ...this.wanted]) {
-      if (name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
+      // A kept `status` would name the version of a core that may have been updated since.
+      if (name === "status" || name === "settings" || name === "settingsHistory" || name === "modelUses" || name === "agentUsage" || name === "connections") continue;
       const key = this.key(name, id), entry = this.entries.get(key);
       if (entry?.data !== undefined) routes[key] = { data: entry.data, receivedAt: entry.receivedAt };
     }
@@ -117,18 +120,20 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), marked = this.noticeMarks.length, result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), marked = this.noticeMarks.length, asked = ++this.asked, result = await this.source.read(name, id), before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
       this.offline = result.kind === "failed" && result.offline; this.boardFailed = result.kind === "failed";
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
+    // `readCore` runs beside the queue, so an answer to an older read can arrive last.
+    if (name === "status" && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
       case "data": {
         // A read can still hold as unread what was marked after it set out, so every marking confirmed since then is applied.
         const data = name === "notices" ? this.noticeMarks.slice(marked).reduce(readThrough, result.data as Routes["notices"]) : result.data;
-        this.entries.set(key, { data, receivedAt: result.at, status: "ok" });
+        this.entries.set(key, { data, receivedAt: result.at, status: "ok", asked });
         return true;
       }
       case "unchanged":
@@ -183,6 +188,23 @@ export class Store {
       }
       await this.fetchRoutes([...keys.values()]);
     });
+  }
+
+  /**
+   * The version of the core on the other end of a stream that has just opened. It waits for the first paint only and
+   * holds no other read back. A failure keeps what is known: no screen but the settings shows this route. A refresh
+   * that follows reads the route itself while a screen shows it. True when the read failed and is to be asked again.
+   */
+  async readCore(refreshing: boolean): Promise<boolean> {
+    if (refreshing && hasRoute(this.wanted, ["status"])) return false;
+    await this.painted;
+    const asked = ++this.asked, result = await this.source.read("status"), before = this.entries.get("status");
+    if ((before?.asked ?? 0) > asked) return false;
+    if (result.kind === "data") this.entries.set("status", { data: result.data, receivedAt: result.at, status: "ok", asked });
+    else if (result.kind === "unchanged" && before?.status === "failed" && before.data !== undefined) this.entries.set("status", { ...before, status: "ok" });
+    else return result.kind === "failed" && !result.denied;
+    this.changed();
+    return false;
   }
 
   caughtUp(cursor: string): Promise<void> {

@@ -54,7 +54,7 @@ Keep the leading prompt stable within a version. Record the needed parts once on
 
 ## Start playbooks with seven targets and nine methods
 
-The **target** sets the conditions the result must meet. The app or channel that received the request does not determine the target. Use the method alone when no target has distinct criteria. Still resolve any missing information necessary to act.
+The **target** sets the conditions the result must meet. The app or messenger that received the request does not determine the target. Use the method alone when no target has distinct criteria. Still resolve any missing information necessary to act.
 
 | Target | Preserve or check | A result to reject |
 |---|---|---|
@@ -84,7 +84,7 @@ The **method** sets the decisions to make and where to stop. Each row below is o
 
 - "Is anything wrong?" asks for review. "Are there zero missing entries?" asks for verification. "Why is one missing?" asks for diagnosis. "Fill in the gaps" asks for a change. Checking the fix stays within the same goal.
 - For "Organize this," look at the outcome. Recover the main points for a recap, transform the data for a table, or change the source to move files. "Review and fix it" asks for a revision. If records cannot resolve whether to suggest changes or apply them, ask only about that difference.
-- "Check every week" adds recurrence to a method. Record when and where to check, which changes warrant a notification, and when to stop. Reuse the goal and method across runs and channels.
+- "Check every week" adds recurrence to a method. Record when and where to check, which changes warrant a notification, and when to stop. Reuse the goal and method across runs and messengers.
 - For "How is it going?" read the current results and outstanding conditions. For "Continue," check the reason for stopping and which evidence still holds. Greetings, short replies, corrections, approval responses, and status requests need no forced classification.
 
 ### Interpret short requests
