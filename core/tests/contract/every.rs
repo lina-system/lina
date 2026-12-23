@@ -573,7 +573,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
                 &[&todo_id.0, &approval_once],
             )
             .await?;
-            goals::todo_approval(tx, todo_id, &approval_json).await?;
+            goals::todo_approval(tx, todo_id, permissions::floor::Code::listed("world_writable"), &approval_json).await?;
             assert!(
                 goals::todo_close(tx, todo_id, Some("approve"), EndedBy::Person, None).await?
             );

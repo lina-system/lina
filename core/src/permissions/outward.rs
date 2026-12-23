@@ -70,6 +70,10 @@ impl Kind {
     pub fn as_str(self) -> &'static str {
         self.code
     }
+
+    pub fn code(self) -> floor::Code {
+        floor::Code::listed(self.code)
+    }
 }
 
 /// The card of one act under one claim: what it asks, the draft it shows, and what the person's approval is held to.

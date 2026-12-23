@@ -238,6 +238,7 @@ async fn the_write_card_and_the_owners_decision_name_the_same_node_and_page() {
         &[&todo, &task.0],
     )
     .await;
+    assert_eq!(card["code"], "run_write");
     assert_eq!(
         card["data"]["write"],
         json!({"node":"page-node", "target": target, "task": 1})

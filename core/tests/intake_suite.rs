@@ -3639,6 +3639,7 @@ async fn routine_proposal_shows_check_and_cadence_and_accept_schedules_once() {
         .expect("approval words text");
     assert!(words.contains("build queue"), "words={words}");
     assert!(words.contains("every hour"), "words={words}");
+    assert_eq!(card["todo"]["approval"]["code"], "routine_proposal");
     assert_eq!(
         card["todo"]["approval"]["data"]["cadence"].as_str(),
         Some("every hour")

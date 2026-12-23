@@ -16,7 +16,7 @@ use crate::goals::session;
 use crate::goals::{self, AskedIn, GoalId, NewTodo, OpenedBy, Same, TodoId};
 use crate::nodes;
 use crate::permissions::ask::todo::{APPROVE, REJECT};
-use crate::permissions::write_grant;
+use crate::permissions::{floor, write_grant};
 use crate::store::{AgentId, Transaction};
 use crate::talk::point::{self, Pointer, PointerKind};
 use crate::talk::{self, Kind};
@@ -409,7 +409,7 @@ async fn ask_write(
         .await?
         .expect("a to-do with no once key always opens");
     let approval = json!({"target": shown, "data": {"write": {"target": write.target, "node": asked.node.trim(), "task": n}}});
-    goals::todo_approval(tx, todo, &approval).await?;
+    goals::todo_approval(tx, todo, floor::RUN_WRITE, &approval).await?;
     write_grant::ask(tx, &ctx.agent, todo.0, task.0, &write).await?;
     card_res(tx, chat, ctx.conv, todo, None).await
 }

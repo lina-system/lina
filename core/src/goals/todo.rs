@@ -13,6 +13,7 @@ use super::{
 };
 use crate::outgoing::{self, Attention, NewOutgoing, OutgoingError, OutgoingSync};
 use crate::permissions::ask::todo::{Key, Kind as QuestionKind, prefix as question_prefix};
+use crate::permissions::floor::Code;
 use crate::store::{AgentId, StoreError, Transaction};
 
 const OPEN: &str = "INSERT INTO goals.todos (todo_id, keeper, goal_id, task_id, what, why, recommend, material,
@@ -319,7 +320,19 @@ impl EndedBy {
     }
 }
 
+/// Makes a to-do an approval card for the act `code` names, with what else the card shows in `approval`.
 pub async fn todo_approval(
+    tx: &Transaction<'_>,
+    todo: TodoId,
+    code: Code,
+    approval: &Value,
+) -> Result<(), StoreError> {
+    let mut approval = approval.clone();
+    approval["code"] = code.as_str().into();
+    store_approval(tx, todo, &approval).await
+}
+
+async fn store_approval(
     tx: &Transaction<'_>,
     todo: TodoId,
     approval: &Value,
@@ -337,6 +350,7 @@ pub struct QuestionCard<'a> {
     pub options: &'a [String],
     pub recommend: &'a str,
     pub judgement: bool,
+    /// As [`crate::permissions::ask::todo::Todo`] makes it from an approval question, which always has a code.
     pub approval: Option<&'a Value>,
     pub asking: bool,
     pub secret: bool,
@@ -395,7 +409,7 @@ pub async fn question_open(
         return Ok(None);
     };
     if let Some(approval) = card.approval {
-        todo_approval(tx, todo, approval).await?;
+        store_approval(tx, todo, approval).await?;
     }
     if held {
         return Ok(None);

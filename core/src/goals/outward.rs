@@ -292,7 +292,7 @@ async fn decide(
     {
         approval["decision"] = decision;
     }
-    todo_approval(tx, todo, &approval).await?;
+    todo_approval(tx, todo, card.kind.code(), &approval).await?;
     drive::point_card(tx, &holder.agent, todo).await?;
     Ok(Standing::Wait { todo })
 }

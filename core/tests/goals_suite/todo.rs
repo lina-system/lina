@@ -1,4 +1,5 @@
 use lina_core::goals::{self as cg, EndedBy, NewTodo, OpenedBy, Prepared, Source, TodoId};
+use lina_core::permissions::floor::Code;
 use lina_core::store::{AgentId, Store};
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -435,11 +436,16 @@ async fn expired_approval_from_an_open_view_cannot_authorize_work() {
     )
     .await
     .unwrap();
-    let approval = json!({"target":"two pages", "code":"delete_for_good", "data":{
+    let approval = json!({"target":"two pages", "data":{
         "valid_until": 1, "scope":"page_and_history", "refs":["page:a", "page:b"]
     }});
-    sc!(&s, "alpha", |tx| cg::todo_approval(tx, todo, &approval)
-        .await);
+    sc!(&s, "alpha", |tx| cg::todo_approval(
+        tx,
+        todo,
+        Code::listed("delete_for_good"),
+        &approval
+    )
+    .await);
     let path = format!("/goals/items/{}/answer", todo.0);
     let (status, _) = api_json(
         &core,

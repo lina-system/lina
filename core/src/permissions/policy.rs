@@ -13,10 +13,11 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
-use serde_json::Value;
+use serde_json::{Value, json};
 use url::{Host, Url};
 
 use crate::permissions::ask::Question;
+use crate::permissions::floor::{self, Code};
 use crate::permissions::redact;
 use crate::skills;
 use crate::wire::frame::{Ask, Tier};
@@ -111,13 +112,14 @@ const FREE: [&str; 4] = ["task", "wait", "todo", "web_search"];
 pub(crate) const TREE: &str = "tree\0";
 const SHOWN_ARGUMENTS: usize = 1_200;
 
-fn card_of(target: String, summary: String) -> Rule {
-    Rule::Card(Question::Approval {
+/// The card of a call of `tool`. The tool stays the approval's `action`, which a check of the approval names.
+fn card_of(tool: &str, code: Code, target: String, summary: String) -> Question {
+    Question::Approval {
         target,
         summary,
-        code: None,
-        data: None,
-    })
+        code,
+        data: Some(json!({"action": tool})),
+    }
 }
 
 /// Verdict on one call of the engine's own tools, based on tool-reported `tier` and `targets`.
@@ -166,13 +168,15 @@ pub fn served(ask: &Ask, server: &str, given: &BTreeMap<String, Access>) -> Rule
     if shown.len() < masked.len() {
         shown.push_str("... [arguments truncated]");
     }
-    card_of(
+    Rule::Card(card_of(
+        &ask.tool,
+        floor::MCP_WRITE,
         access.card(&format!("MCP server '{server}'")),
         format!(
             "{} on the untrusted MCP server '{server}' with {shown}",
             ask.tool
         ),
-    )
+    ))
 }
 
 /// Checks whether a model-free `shell` command is allowed under the workspace-held command policy.
@@ -615,7 +619,7 @@ pub(crate) fn unkept_card(command: &str, why: &str) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: format!("{why}, so it could not be undone"),
-        code: Some("unkept"),
+        code: floor::UNKEPT,
         data: None,
     }
 }
@@ -626,7 +630,7 @@ pub(crate) fn command_card(command: &str, hit: command::Hit) -> Question {
     Question::Approval {
         target: command.to_owned(),
         summary: hit.why.to_owned(),
-        code: Some(hit.code),
+        code: Code::listed(hit.code),
         data: None,
     }
 }
@@ -636,6 +640,7 @@ pub(crate) fn write_card(
     raw: &str,
     workdir: Option<&Path>,
     bytes: Option<usize>,
+    code: Code,
 ) -> Question {
     let target = redact::file_content(raw, false);
     let verb = match read::resolve(raw, workdir) {
@@ -643,12 +648,8 @@ pub(crate) fn write_card(
         _ => "create",
     };
     let size = bytes.map(|b| format!(" ({b} bytes)")).unwrap_or_default();
-    Question::Approval {
-        summary: format!("{tool}: {verb} {target}{size}"),
-        target,
-        code: None,
-        data: None,
-    }
+    let summary = format!("{tool}: {verb} {target}{size}");
+    card_of(tool, code, target, summary)
 }
 
 fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
@@ -660,10 +661,12 @@ fn readable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         .find(|t| private_address(t))
         .map_or(Rule::Allow(AllowRule::ReadAllowed), |t| {
             let target = redact::url_credentials(t);
-            card_of(
+            Rule::Card(card_of(
+                tool,
+                floor::PRIVATE_READ,
                 target.clone(),
                 format!("{tool}: {target} is on this machine or its private network"),
-            )
+            ))
         })
 }
 
@@ -761,10 +764,10 @@ fn writable(tool: &str, targets: &[String], roots: &Roots) -> Rule {
         if let Err(refusal) = write::authorize(target, Some(roots.workdir), roots.home) {
             return Rule::Block(error(&refusal));
         }
-        let card = || Some(write_card(tool, target, Some(roots.workdir), None));
+        let card = |code| Some(write_card(tool, target, Some(roots.workdir), None, code));
         match write::gate(target, Some(roots.workdir)) {
-            Some(write::Gate::Asks) if asks.is_none() => asks = card(),
-            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(),
+            Some(write::Gate::Asks) if asks.is_none() => asks = card(floor::GIT_CONFIG_WRITE),
+            Some(write::Gate::Kept(_)) if kept.is_none() => kept = card(floor::WRITE_UNKEPT),
             _ => {}
         }
     }
@@ -997,6 +1000,27 @@ mod tests {
         for tool in FREE { assert!(matches!(p.ruled(&asked(tool, json!({}), Tier::Read, None)), Rule::Allow(AllowRule::FreeTool)), "{tool}"); }
         assert_eq!(blocked(p.ruled(&asked("edit", json!({"input": "PUT 1:\n+x"}), Tier::Write, None))), "The tool edit is not available here: it did not say which files this call touches.");
         blocked(p.ruled(&asked("read", json!({}), Tier::Exec, Some(&[p.workdir.to_str().unwrap().into()]))));
+    }
+
+    /// Each card of an engine or MCP tool names its act and the tool, and a yes to an agent's question about the act
+    /// grants it as it did before the card had a code.
+    #[test]
+    fn each_tool_card_names_its_code_and_its_tool_and_still_takes_a_yes_to_a_question() {
+        let p = Place::new("codes");
+        let at = |name: &str| [p.workdir.join(name).display().to_string()];
+        let servers = BTreeMap::from([("shut".into(), Access { session: None, secrets: vec![] })]);
+        for (ruled, code, tool, ground) in [
+            (served(&asked("mcp__shut_send", json!({}), Tier::Write, None), "shut", &servers), "mcp_write", "mcp__shut_send", Some(floor::Ground::Delivery)),
+            (p.wr("write", &at(".git/config")), "git_config_write", "write", Some(floor::Ground::Irreversible)),
+            (p.wr("edit", &at("AGENTS.md")), "write_unkept", "edit", Some(floor::Ground::Irreversible)),
+            (p.rd(&["http://192.168.1.1/x".into()]), "private_read", "read", None),
+        ] {
+            let (Rule::Card(q) | Rule::Keep(q)) = ruled else { panic!("no card: {code}") };
+            let shown = q.asked();
+            assert_eq!((shown.code, shown.data), (Some(code), Some(json!({"action": tool}))));
+            assert_eq!(floor::ground(code), ground, "{code}");
+            assert!(!floor::on_floor(&q, None), "{code}");
+        }
     }
 
     #[test]

@@ -40,6 +40,7 @@ use server::{Core, GOAL_DRIVER_ON, TOKEN};
 use support::Database;
 
 const AGENT: &str = "alpha";
+const FORCE_PUSH: permissions::floor::Code = permissions::floor::Code::listed("git_force_push");
 const GPU_TOOL: &str = "gpu-stand-in";
 const LEASE: Duration = Duration::from_secs(600);
 const PURPOSE: &str = "의자를 살 곳을 고른다";
@@ -2346,7 +2347,13 @@ async fn a_question_nobody_answers_goes_ahead_once_on_its_recommendation_and_the
                     .await?
                     .unwrap();
                 if approval {
-                    goals::todo_approval(tx, todo, &json!({"target": "git push --force"})).await?;
+                    goals::todo_approval(
+                        tx,
+                        todo,
+                        FORCE_PUSH,
+                        &json!({"target": "git push --force"}),
+                    )
+                    .await?;
                 }
                 goals::todo_wait(tx, todo, SystemTime::now()).await
             })
@@ -3027,7 +3034,13 @@ async fn an_approval_card_or_a_matching_ended_on_its_recommendation_never_reads_
                     .await?
                     .unwrap();
                 if approval {
-                    goals::todo_approval(tx, todo, &json!({"target": "git push --force"})).await?;
+                    goals::todo_approval(
+                        tx,
+                        todo,
+                        FORCE_PUSH,
+                        &json!({"target": "git push --force"}),
+                    )
+                    .await?;
                 }
                 if let Some(by) = by {
                     goals::todo_close(tx, todo, Some(new.recommend), by, None).await?;
@@ -3132,7 +3145,13 @@ async fn a_goal_question_that_went_ahead_is_not_among_what_waits_and_its_push_is
     insert_todo(&s, new_todo(Some(goal), None, all[2], &woods)).await;
     let approval = insert_todo(&s, new_todo(None, None, all[3], &none)).await;
     shared(&s, async |tx| {
-        goals::todo_approval(tx, approval, &json!({"target": "git push --force"})).await
+        goals::todo_approval(
+            tx,
+            approval,
+            FORCE_PUSH,
+            &json!({"target": "git push --force"}),
+        )
+        .await
     })
     .await;
     let linking = NewTodo {
