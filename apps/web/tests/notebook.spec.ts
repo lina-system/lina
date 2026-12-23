@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { findClippedText, gotoSynthetic, phoneViewport } from "./helpers";
+import { routePath } from "../../client/src/api/client";
+import { findClippedText, gotoSynthetic, phoneViewport, serveCore } from "./helpers";
 
 test("an agent's notebook shares the detail frame and prepares a request in the same chat", async ({ page }) => {
   await gotoSynthetic(page, "#/talk/ag-1");
@@ -37,6 +38,35 @@ test("an agent's faces in its activity are rounded squares", async ({ page }) =>
     expect(radius).toBeGreaterThan(0);
     expect(radius).toBeLessThan(half);
   }
+});
+
+test.describe("a goal in the activity", () => {
+  test.use({ serviceWorkers: "block" });
+
+  test("a long goal title in the activity keeps to one line beside its time, and its button and its goal give it whole", async ({ page }) => {
+    const name = "분기별 고객 문의 답변 품질 확인";
+    await serveCore(page, { prepare: (source) => {
+      const goal = source.scene.rows.find((row) => row.id === "G1")!;
+      Object.assign(goal, { title: name, since: goal.since - 3 * 86_400 });
+    }, onApi: async (route, url, source) => {
+      if (url.pathname !== routePath("item", "G1")) return false;
+      const goal = await source.read("item", "G1");
+      if (goal.kind !== "data") throw new Error("no synthetic goal");
+      await route.fulfill({ json: goal.data });
+      return true;
+    } });
+    await page.goto("/app/#/talk/ag-1/activity");
+    const goal = page.getByTestId("side-activity").getByRole("button", { name }), title = goal.locator(".title"), time = goal.locator(".activity-when");
+    await expect(time).toHaveText(/^\d{1,2}월 \d{1,2}일 \d{2}:\d{2}$/);
+    const [shown, when] = [(await title.boundingBox())!, (await time.boundingBox())!];
+    expect([shown.y, shown.height]).toEqual([when.y, when.height]);
+    expect(when.x).toBeGreaterThanOrEqual(shown.x + shown.width);
+    await expect(title).toHaveCSS("text-overflow", "ellipsis");
+    await goal.click();
+    const whole = page.getByTestId("side-panel").locator(".detail-title");
+    await expect(whole).toHaveText(name);
+    expect(await findClippedText(whole.locator(".."))).toEqual([]);
+  });
 });
 
 test("a note's heading stands a line above its text and further from the section before it", async ({ page }) => {
