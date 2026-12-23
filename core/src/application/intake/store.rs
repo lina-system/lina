@@ -309,11 +309,14 @@ pub(crate) async fn list_open_goals(
     let limit = limit.clamp(1, 100);
     let rows = tx
         .query(
-            "SELECT goal_id, title
-             FROM goals.goals
-             WHERE agent = $1 AND state = 'open'
-             ORDER BY changed_at DESC, goal_id DESC
-             LIMIT $2",
+            concat!(
+                "SELECT goal_id, title
+             FROM goals.goals g
+             WHERE agent = $1 AND state = 'open' AND NOT ",
+                crate::goals::carries_check!("g.goal_id"),
+                " ORDER BY changed_at DESC, goal_id DESC
+             LIMIT $2"
+            ),
             &[&agent_str, &limit],
         )
         .await?;

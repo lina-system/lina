@@ -65,7 +65,7 @@ pub fn register(tools: &mut Tools, needs: &Needs) {
             "title": {"type": "string", "description": "The goal's new title. The earlier title stays."},
             "area": {"type": "string", "description": "One of the person's areas, by its exact name. Leave it out when you do not know one: the goal stays in the inbox. It sets or changes this open goal's area."},
             "why": {"type": "string", "description": "For stopped: why the goal stops"},
-            "line": {"type": "string", "description": "For done: one sentence for the person on what now stands"},
+            "line": {"type": "string", "description": "For done: one sentence for the person on what now stands. For a stopped goal of a standing duty: one sentence on what you checked or changed, kept as the duty's receipt"},
             "worked": {"type": "array", "items": {"type": "string"}, "description": "For done: what worked in how the goal went, one line each"},
             "failed": {"type": "array", "items": {"type": "string"}, "description": "For done: what failed or cost a redo, one line each"}
         }, []),
@@ -240,7 +240,7 @@ async fn set(
     match &args.state {
         Some(State::Stopped) => {
             let why = args.why.as_deref().unwrap_or_default().trim();
-            if !goals::goal_stop(tx, goal.id, why).await? {
+            if !goals::goal_stop_with_line(tx, goal.id, why, args.line.as_deref()).await? {
                 return state_refusal(&goal);
             }
             answer["goal"] = json!("stopped");

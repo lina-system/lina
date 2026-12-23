@@ -6,11 +6,16 @@ use uuid::Uuid;
 use super::{Ctx, Needs, Step, Tools, arg_str, refuse};
 
 const BUDGET: usize = 4_000;
-const GOAL: &str =
-    "SELECT title FROM goals.goals WHERE goal_id = $1 AND agent = $2 AND state <> 'done'";
-const GOALS: &str = "SELECT goal_id::text || ' ' || title FROM goals.goals
-    WHERE agent = $1 AND state <> 'done'
-    ORDER BY created_at, goal_id";
+const GOAL: &str = concat!(
+    "SELECT title FROM goals.goals g WHERE goal_id = $1 AND agent = $2 AND state <> 'done' AND NOT ",
+    crate::goals::carries_check!("g.goal_id")
+);
+const GOALS: &str = concat!(
+    "SELECT goal_id::text || ' ' || title FROM goals.goals g
+    WHERE agent = $1 AND state <> 'done' AND NOT ",
+    crate::goals::carries_check!("g.goal_id"),
+    " ORDER BY created_at, goal_id"
+);
 
 pub fn register(tools: &mut Tools, needs: &Needs) {
     tools.add(

@@ -875,7 +875,11 @@ pub(crate) async fn has_running_goal(
 ) -> Result<bool, StoreError> {
     Ok(tx
         .query_one(
-            "SELECT EXISTS (SELECT FROM goals.goals WHERE agent = $1 AND state NOT IN ('done', 'stopped'))",
+            concat!(
+                "SELECT EXISTS (SELECT FROM goals.goals g WHERE agent = $1 AND state NOT IN ('done', 'stopped') AND NOT ",
+                super::duty::carries_check!("g.goal_id"),
+                ")"
+            ),
             &[&agent.as_str()],
         )
         .await?

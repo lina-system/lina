@@ -723,6 +723,8 @@ async fn digest(
         .collect();
     let ledger_lines = super::ledger::digest_lines(tx, goal.id).await?;
     let (tasks, results) = plan(&tasks);
+    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
+    lines.extend(super::duty::digest_lines(tx, goal.id, runs, wakes).await?);
     let start = lines.join("\n");
     lines.clear();
     section_bullets(&mut lines, "Request ledger:", &ledger_lines);
@@ -735,7 +737,6 @@ async fn digest(
         "Answered by the person since your last turn:",
         &texts(&answered),
     );
-    let (runs, wakes): (i64, i32) = (record.get(5), record.get(6));
     lines.push(format!(
         "Limits used: {runs} of {} runs, {wakes} of {} wakes.",
         LIMITS.runs, LIMITS.wakes

@@ -10,11 +10,12 @@ use tokio_postgres::Row;
 use super::{AppState, Refusal, Res, json_field};
 use crate::{artifacts, goals::run_result::RunResult, permissions::redact::stored};
 
-const CANDIDATES: &str = "WITH work(kind, title, context, target, at, result) AS (
+const CANDIDATES: &str = concat!(
+    "WITH work(kind, title, context, target, at, result, goal) AS (
     SELECT CASE WHEN i.kind = 'todo' AND w.opened_by = 'agent' THEN 'card' ELSE i.kind END,
         i.title, concat_ws(E'\\n', i.line, g.direction, g.purpose, t.purpose, t.done_when,
             w.why, w.note, w.answer, parent.title, keeper.name),
-        jsonb_build_object('id', i.item_id, 'agent', coalesce(i.doer, i.agent)), i.since, NULL::text
+        jsonb_build_object('id', i.item_id, 'agent', coalesce(i.doer, i.agent)), i.since, NULL::text, NULL::uuid
     FROM goals.items i
     LEFT JOIN world.agent_list keeper ON keeper.id = coalesce(i.doer, i.agent)
     LEFT JOIN goals.todos w ON i.kind = 'todo' AND i.item_id = w.todo_id
@@ -24,25 +25,27 @@ const CANDIDATES: &str = "WITH work(kind, title, context, target, at, result) AS
     WHERE i.kind <> 'todo' OR w.shown_at IS NOT NULL
     UNION ALL
     SELECT 'run', r.line, concat_ws(E'\\n', r.pull_request, t.title, g.title),
-        jsonb_build_object('run', r.run_id, 'task', t.task_id), r.state_at, r.result
+        jsonb_build_object('run', r.run_id, 'task', t.task_id), r.state_at, r.result, g.goal_id
     FROM goals.runs r JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     WHERE r.result IS NOT NULL OR r.pull_request IS NOT NULL OR nullif(r.line, '') IS NOT NULL
     UNION ALL
     SELECT 'file', a.name, concat_ws(E'\\n', g.title, t.title, '#' || r.attempt),
-        jsonb_build_object('run', r.run_id, 'path', a.name), r.state_at, NULL
+        jsonb_build_object('run', r.run_id, 'path', a.name), r.state_at, NULL, g.goal_id
     FROM goals.artifacts a JOIN goals.runs r USING (run_id)
     JOIN goals.tasks t USING (task_id) JOIN goals.goals g USING (goal_id)
     UNION ALL
     SELECT 'report', title, concat_ws(E'\\n', summary, body),
-        jsonb_build_object('id', report_id, 'agent', agent), updated_at, NULL
+        jsonb_build_object('id', report_id, 'agent', agent), updated_at, NULL, NULL
     FROM goals.report_items WHERE version = newest
     UNION ALL
-    SELECT 'idea', title, compiled_truth, jsonb_build_object('path', path), compiled_at, NULL
+    SELECT 'idea', title, compiled_truth, jsonb_build_object('path', path), compiled_at, NULL, NULL
     FROM memory.pages WHERE $2 AND agent_id = '*' AND type = 'idea' AND path IS NOT NULL
 )
 SELECT kind, title, context, target, result FROM work
-WHERE strpos(lower(concat_ws(E'\\n', title, context, result)), lower($1)) > 0
-ORDER BY at DESC, kind, target";
+WHERE strpos(lower(concat_ws(E'\\n', title, context, result)), lower($1)) > 0 AND NOT ",
+    crate::goals::carries_check!("work.goal"),
+    " ORDER BY at DESC, kind, target"
+);
 
 fn hit<'a>(row: &'a Row, query: &str) -> Option<(u8, &'a str, Value)> {
     let kind: &str = row.get("kind");
