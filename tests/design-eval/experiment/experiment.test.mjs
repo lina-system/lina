@@ -319,6 +319,15 @@ test('a choice made while the chosen version is replayed is not worked around', 
   assert.equal(readAccount(project).attempts.length, 1);
 });
 
+test('nothing new starts when the chosen version changes while it is replayed', () => {
+  const project = copy(example);
+  const edited = interrupt(project, 'as-used', `append_(${JSON.stringify(artifact(project, 'as-used'))}, '\\n// edited');`);
+  start(project, json(project, 'experiment.json'));
+  edited();
+  assert.throws(() => tryVersion(project, step('wait-600')), /the chosen version changed while it was replayed/);
+  assert.deepEqual(readAccount(project).attempts, []);
+});
+
 test('a version that changes while it is replayed gives no result', () => {
   const project = fresh();
   const edit = (version) => `append_(${JSON.stringify(artifact(project, version))}, '\\n// edited');`;
@@ -361,6 +370,36 @@ test('permission to go on counts only when the result was known', () => {
   assert.equal(open(project).decisions.filter(({ continues }) => continues).length, 1);
   assert.equal(open(project).standing.state, 'reached');
   assert.throws(() => tryVersion(project, step('lift-line')), /ask the person whether more work still helps/);
+});
+
+test('permission given while an attempt runs does not cover what that attempt reaches', () => {
+  const project = copy(afterFirst);
+  const goOn = { by: 'Odile Brandt', continues: true, says: 'Yes, go on.' };
+  decide(project, goOn);
+  // The person says it again, and then changes what is wanted so that the running version becomes the best.
+  interrupt(project, 'lift-line', `${command(project, 'decide', goOn)} ${command(project, 'correct', correction)}`)();
+  tryVersion(project, step('lift-line'));
+  learn(project, { by: 'worker-1', says: 'Nothing flashes any more.', next: 'Ask.' });
+  assert.deepEqual([open(project).standing.state, open(project).standing.best.version], ['reached', 'lift-line']);
+  cpSync(join(project, 'versions/lift-line'), join(project, 'versions/lift-late'), { recursive: true });
+  writeFileSync(artifact(project, 'lift-late'), `${read(artifact(project, 'lift-late'))}\n// Another shade of the line.\n`);
+  assert.throws(() => tryVersion(project, { ...step('lift-line'), version: 'lift-late', path: 'versions/lift-late' }), /ask the person whether more work still helps/);
+});
+
+test('permission given before a correction makes the outcome reached does not count', () => {
+  const goOn = { by: 'Odile Brandt', continues: true, says: 'It is still wrong, go on.' };
+  const back = { by: 'Odile Brandt', instruction: 'Let it flash after all.', choices: json(example, 'experiment.json').choices.filter(({ id }) => id === 'finish-signal') };
+  // Once for a finished attempt, and once for the version that was there from the start.
+  const tried = copy(afterFirst);
+  const baseline = fresh({ baseline: { id: 'as-used', path: 'versions/lift-flash' } });
+  for (const [project, premise] of [[tried, 'drips-are-short'], [baseline, 'drips-come-soon']]) {
+    correct(project, correction);
+    assert.notEqual(open(project).standing.state, 'reached');
+    decide(project, goOn);
+    correct(project, back);
+    assert.equal(open(project).standing.state, 'reached');
+    assert.throws(() => tryVersion(project, { ...step('lift-line'), premise }), /ask the person whether more work still helps/);
+  }
 });
 
 test('a correction that arrives while a version is replayed is kept and judged', () => {
