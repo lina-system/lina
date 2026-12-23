@@ -1068,7 +1068,8 @@ async fn answer_todo(
             if proposal.is_some() && device.is_none() {
                 return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
             }
-            let pre_told = goals::todo_told(tx, todo).await?;
+            // Any to-do, since a goal's card that asks for a write in a folder has no once key.
+            let pre_told = goals::todo_went(tx, todo).await?;
             let is_approval = pre_told.as_ref().is_some_and(|told| {
                 told.approval.is_some()
                     || told.once_key.as_deref().is_some_and(|k| {
