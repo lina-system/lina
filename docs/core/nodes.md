@@ -169,8 +169,10 @@ cannot enforce the sandbox, it does not start the command.
 
 macOS has no private loopback, and `sandbox-exec` can filter a loopback address only by its port. For each command,
 including each `then` step, the node leases 16 random TCP ports from 32768 to 49151 that nothing on the machine uses.
-It holds them until the command ends, and the sandbox profile allows TCP on those ports only. Other host listeners,
-Unix service sockets, UDP and outside addresses stay unreachable, including a host listener that starts later.
+It holds them until the command ends, and the sandbox profile allows TCP on those ports only. Unix service sockets, UDP
+and outside addresses stay unreachable. So do other host listeners, with one exception: a process of the node's own user,
+or of root, that joins a leased port during the check (see the limits below). This is weaker than the private loopback
+of a Linux check.
 
 A TCP socket that binds `127.0.0.1` or `::1` with port zero gets a free leased port. A library the node loads into the
 command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: without it, the sandbox refuses the bind.
