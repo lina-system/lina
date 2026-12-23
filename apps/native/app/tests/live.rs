@@ -219,12 +219,14 @@ fn a_saved_conversation_is_shown_with_a_notice_before_the_token_is_checked() {
     let mut source = LiveSource::start(core.api(), cache("second.json"), QUICK).unwrap();
     source.open(&alpha());
     assert_eq!((texts(&source), notice(&source)), (vec!["hello".into()], fetching));
+    assert!(!source.removed());
     core.revoke();
     let mut changes = source.changes();
     core.hold_tickets(false);
     runtime.block_on(until(&source, &mut changes, "the refusal", |source| {
         source.conversations().is_empty() && source.messages(&alpha()).is_none()
     }));
+    assert!(source.removed());
     assert!(notice(&source).is_some_and(|notice| notice.contains("해제")));
 }
 

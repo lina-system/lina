@@ -64,6 +64,10 @@ impl ConversationSource for LiveSource {
         text.map(Into::into)
     }
 
+    fn removed(&self) -> bool {
+        self.session.read(|state| state.connection() == Connection::Refused)
+    }
+
     fn conversations(&self) -> Vec<Conversation> {
         let now = Zoned::now();
         self.session.read(|state| {

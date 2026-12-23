@@ -4,10 +4,12 @@
 //! `core/src/platform/events.rs`, `core/src/talk/history.rs`).
 
 use std::collections::{HashMap, HashSet};
+use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use axum::body::Body;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, WebSocketUpgrade, close_code};
 use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode, header};
@@ -16,6 +18,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::serve::ListenerExt;
 use axum::{Json, Router};
+use futures_util::{StreamExt, stream};
 use lina_native_client::{Api, ClientName, ClientState, ServerUrl, Session, Timing, Token};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
@@ -49,12 +52,19 @@ struct Records {
     lose_answers: bool,
     route_sends: bool,
     give_up_sends: bool,
+    /// Messages that wait for the running turn, with their agent.
+    steers: Vec<(String, Value)>,
     requests: Vec<String>,
 }
 
 impl Records {
     fn cursor(&self, seq: usize) -> String {
         format!("boot{}.{seq}", self.boot)
+    }
+
+    fn store(&mut self, agent: &str, message: Value) {
+        self.talk.entry(agent.to_owned()).or_default().push(message);
+        self.event("talk", "message", agent);
     }
 
     fn event(&mut self, source: &str, kind: &str, id: &str) {
@@ -76,6 +86,7 @@ struct Core {
     reads_held: watch::Sender<bool>,
     sends_held: watch::Sender<bool>,
     tickets_held: watch::Sender<bool>,
+    turn_runs: watch::Sender<bool>,
     /// How many messages reached the core.
     sends: watch::Sender<u32>,
     opened: mpsc::UnboundedSender<Option<String>>,
@@ -103,6 +114,7 @@ impl FakeCore {
             reads_held: watch::Sender::default(),
             sends_held: watch::Sender::default(),
             tickets_held: watch::Sender::default(),
+            turn_runs: watch::Sender::default(),
             sends: watch::Sender::default(),
             opened: sender,
         });
@@ -138,8 +150,7 @@ impl FakeCore {
     pub fn write(&self, conversation: &str, id: &str, text: &str) {
         self.commit(|records| {
             let message = json!({"id": id, "role": "assistant", "content": text, "timestamp": 1.0});
-            records.talk.entry(conversation.to_owned()).or_default().push(message);
-            records.event("talk", "message", conversation);
+            records.store(conversation, message);
         });
     }
 
@@ -173,6 +184,22 @@ impl FakeCore {
     /// From now on a message is let in, and then the turn it was to join is stopped.
     pub fn give_up_sends(&self) {
         self.core.records().give_up_sends = true;
+    }
+
+    /// From now on a turn runs. A message waits for it in line, and its sender is only told that the core is there
+    /// (`core/src/talk/steer.rs`).
+    pub fn start_turn(&self) {
+        self.core.turn_runs.send_replace(true);
+    }
+
+    /// The turn takes the messages that wait, in the order they came.
+    pub fn end_turn(&self) {
+        self.commit(|records| {
+            for (agent, message) in std::mem::take(&mut records.steers) {
+                records.store(&agent, message);
+            }
+            self.core.turn_runs.send_replace(false);
+        });
     }
 
     /// While set, a message that reached the core is not stored. The core forgets it when its sender goes away.
@@ -413,6 +440,22 @@ async fn talk(
     names_client(&headers)?;
     let id = format!("agent:{agent}:{}", sent["id"].as_str().unwrap().replace('-', ""));
     let mut started = json!({"agent": agent, "session_id": "s1", "message_id": id});
+    let is_it = |message: &Value| message["id"] == id.as_str();
+    let text = &sent["parts"][0]["text"];
+    let message = json!({"id": id, "role": "user", "content": text, "text": text, "timestamp": 2.0});
+    if *core.turn_runs.borrow() {
+        let waits_already = {
+            let mut records = core.records();
+            let waits = records.steers.iter().any(|(_, message)| is_it(message));
+            if !waits {
+                records.steers.push((agent, message));
+            }
+            waits
+        };
+        started["delivery"] = json!(if waits_already { "duplicate" } else { "steered" });
+        core.sends.send_modify(|sends| *sends += 1);
+        return Ok(waits_for_the_turn(&core, started));
+    }
     core.sends.send_modify(|sends| *sends += 1);
     let mut held = core.sends_held.subscribe();
     held.wait_for(|held| !held).await.unwrap();
@@ -427,13 +470,10 @@ async fn talk(
         started["delivery"] = json!("routed");
         return Ok(event_stream(format!("event: talk.started\ndata: {started}\n\n")));
     }
-    let messages = records.talk.entry(agent.clone()).or_default();
-    if messages.iter().any(|message| message["id"] == id.as_str()) {
+    if records.talk.get(&agent).is_some_and(|held| held.iter().any(is_it)) {
         started["delivery"] = json!("duplicate");
     } else {
-        let text = &sent["parts"][0]["text"];
-        messages.push(json!({"id": id, "role": "user", "content": text, "text": text, "timestamp": 2.0}));
-        records.event("talk", "message", &agent);
+        records.store(&agent, message);
     }
     let lost = records.lose_answers;
     drop(records);
@@ -446,8 +486,18 @@ async fn talk(
     )))
 }
 
-fn event_stream(events: String) -> Response {
+fn event_stream(events: impl IntoResponse) -> Response {
     ([(header::CONTENT_TYPE, "text/event-stream")], events).into_response()
+}
+
+fn waits_for_the_turn(core: &Core, started: Value) -> Response {
+    let mut turn_runs = core.turn_runs.subscribe();
+    let taken = stream::once(async move {
+        turn_runs.wait_for(|runs| !runs).await.unwrap();
+        format!("event: talk.started\ndata: {started}\n\n")
+    });
+    let events = stream::iter([": keepalive\n\n".to_owned()]).chain(taken);
+    event_stream(Body::from_stream(events.map(Ok::<_, Infallible>)))
 }
 
 async fn pair(Json(body): Json<Value>) -> Response {

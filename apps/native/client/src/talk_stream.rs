@@ -109,7 +109,8 @@ impl TalkStream {
         }
     }
 
-    /// Waits as long as the core says it is there: a message for a running turn is accepted when that turn takes it.
+    /// Waits as long as the core says it is there, so the caller sets the limit: a message for a running turn is accepted
+    /// when that turn takes it.
     pub(crate) async fn accepted(mut self) -> Result<Accepted, ApiError> {
         while let Some(event) = self.next().await? {
             match event {

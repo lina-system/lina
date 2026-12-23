@@ -13,7 +13,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::runtime::{Builder, Handle};
 use tokio::sync::oneshot;
-use tokio::time::{pause, timeout};
+use tokio::time::{interval, pause, resume, timeout};
 
 fn alpha() -> ConversationKey {
     ConversationKey::Agent(AgentId::new("alpha"))
@@ -278,7 +278,7 @@ async fn an_answer_that_does_not_come_or_stops_half_way_is_given_up() {
         pause();
         let ended = timeout(Duration::from_secs(31), sent).await.expect("given up").unwrap();
         assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
-        tokio::time::resume();
+        resume();
     }
 }
 
@@ -290,6 +290,66 @@ async fn a_stream_that_falls_silent_is_given_up() {
     pause();
     let ended = timeout(Duration::from_secs(31), stream.next()).await.expect("given up");
     assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+}
+
+#[tokio::test]
+async fn a_core_that_only_says_it_is_there_does_not_hold_a_message_up() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let server = ServerUrl::parse(&format!("http://{}", listener.local_addr().unwrap())).unwrap();
+    tokio::spawn(async move {
+        loop {
+            let (mut connection, _) = listener.accept().await.unwrap();
+            tokio::spawn(async move {
+                let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\n";
+                connection.write_all(head.as_bytes()).await.unwrap();
+                let mut every = interval(Duration::from_secs(10));
+                loop {
+                    every.tick().await;
+                    if connection.write_all(b": keepalive\n\n").await.is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    let api = Api::new(server, ClientName::Desktop, Token::new(TOKEN).unwrap()).unwrap();
+    let rarely = Duration::from_secs(600);
+    let timing = Timing {
+        first_retry: rarely,
+        longest_retry: rarely,
+        silence: rarely,
+    };
+    let session = Session::start(&Handle::current(), api, None, timing);
+    pause();
+    let sent = session.send(alpha(), OutgoingMessage::new("hi"));
+    let ended = timeout(Duration::from_secs(45), sent).await.expect("given up");
+    assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+    timeout(Duration::from_secs(1), session.all_sent())
+        .await
+        .expect("nothing is on its way");
+}
+
+#[tokio::test]
+async fn a_message_that_waits_for_a_turn_is_posted_once_and_in_order_when_it_is_sent_again() {
+    let mut core = FakeCore::start().await;
+    let session = on_screen(&mut core, None).await;
+    core.start_turn();
+    let first = OutgoingMessage::new("first");
+    let sent = session.send(alpha(), first.clone());
+    core.reached(1).await;
+    pause();
+    let ended = timeout(Duration::from_secs(45), sent).await.expect("given up");
+    assert!(matches!(ended, Err(ApiError::Unreachable(_))), "{ended:?}");
+    resume();
+
+    let second = session.send(alpha(), OutgoingMessage::new("second"));
+    core.reached(2).await;
+    let again = session.send(alpha(), first);
+    core.reached(3).await;
+    core.end_turn();
+    assert_eq!(second.await.unwrap().delivery, Some(Delivery::Steered));
+    assert_eq!(again.await.unwrap().delivery, Some(Delivery::Duplicate));
+    assert_eq!(core.texts("alpha"), ["hello", "first", "second"]);
 }
 
 #[tokio::test]

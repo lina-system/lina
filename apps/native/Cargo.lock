@@ -2997,6 +2997,7 @@ name = "lina-native-fake-core"
 version = "0.0.1"
 dependencies = [
  "axum",
+ "futures-util",
  "lina-native-client",
  "serde_json",
  "tokio",

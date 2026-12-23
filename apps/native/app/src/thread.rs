@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-Sustainable-Use-1.0
 //! One conversation: its messages and the composer under them (docs/design/chat.md).
 
-use std::time::Duration;
-
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable, FollowMode, FontWeight, ListAlignment, ListState, Role, SharedString,
-    Stateful, Subscription, Task, Window, div, list, prelude::*, px, relative,
+    Stateful, Subscription, Window, div, list, prelude::*, px, relative,
 };
 
 use crate::{
@@ -21,9 +19,6 @@ const WAITING: f32 = 0.5;
 /// How strongly a message is drawn on its way, and when nobody answered. The web app uses the same.
 const ON_ITS_WAY: f32 = 0.6;
 const NOT_SENT: f32 = 0.88;
-/// The longest a message makes the next one wait. A core that has it this long without an answer keeps it in line
-/// behind a running turn, so the next one still arrives after it.
-const LONGEST_HOLD: Duration = Duration::from_secs(30);
 
 /// Words the core refused while newer ones were in the field.
 struct Refused {
@@ -44,8 +39,8 @@ pub struct Thread {
     list: ListState,
     /// Messages that arrived while the reader was further up.
     unseen: usize,
-    /// The message the next one waits for, so they arrive in the order they were written, and the end of that wait.
-    held_by: Option<(MessageId, Task<()>)>,
+    /// A message is on its way. The next one waits for its answer, so they arrive in the order they were written.
+    sending: bool,
     /// They wait above the composer until the field is free.
     refused: Vec<Refused>,
     /// Why the words that are back in the field were refused.
@@ -87,7 +82,7 @@ impl Thread {
             rows,
             list,
             unseen: 0,
-            held_by: None,
+            sending: false,
             refused: Vec::new(),
             refusal: None,
             _subscriptions,
@@ -102,7 +97,7 @@ impl Thread {
         let id = message.id.clone();
         let answer = (message.post)();
         self.refusal = None;
-        self.hold(id.clone(), cx);
+        self.hold(true, cx);
         self.outbox.send(message);
         self.update_rows(cx);
         self.back_to_latest(cx);
@@ -116,7 +111,7 @@ impl Thread {
     }
 
     fn send_again(&mut self, id: &MessageId, window: &Window, cx: &mut Context<Self>) {
-        if self.held_by.is_none()
+        if !self.sending
             && let Some(message) = self.outbox.not_sent(id)
         {
             self.send(message, window, cx);
@@ -124,7 +119,7 @@ impl Thread {
     }
 
     fn settle(&mut self, id: &MessageId, answer: Result<Taken, NotSent>, window: &mut Window, cx: &mut Context<Self>) {
-        self.release(id, cx);
+        self.hold(false, cx);
         if let Some((words, reason)) = self.outbox.settle(id, answer, self.history.as_deref()) {
             self.refused.push(Refused { words, reason });
             if self.field.read(cx).text().is_empty() {
@@ -142,23 +137,9 @@ impl Thread {
         cx.notify();
     }
 
-    fn hold(&mut self, id: MessageId, cx: &mut Context<Self>) {
-        let limit = cx.background_executor().timer(LONGEST_HOLD);
-        let held_by = id.clone();
-        let release = cx.spawn(async move |this, cx| {
-            limit.await;
-            this.update(cx, |this, cx| this.release(&held_by, cx)).ok();
-        });
-        self.held_by = Some((id, release));
-        self.field.update(cx, |field, _| field.hold(true));
-    }
-
-    fn release(&mut self, id: &MessageId, cx: &mut Context<Self>) {
-        if self.held_by.as_ref().is_some_and(|(held_by, _)| held_by == id) {
-            self.held_by = None;
-            self.field.update(cx, |field, _| field.hold(false));
-            cx.notify();
-        }
+    fn hold(&mut self, sending: bool, cx: &mut Context<Self>) {
+        self.sending = sending;
+        self.field.update(cx, |field, _| field.hold(sending));
     }
 
     fn show(&mut self, history: Vec<Message>, cx: &mut Context<Self>) {
@@ -328,7 +309,7 @@ impl Thread {
             .child(div().text_color(theme.color.muted).child("보내지 못함"))
             .child(
                 text_button("send-again", "다시 보내기", &message.text, theme)
-                    .when(self.held_by.is_some(), |button| button.opacity(WAITING))
+                    .when(self.sending, |button| button.opacity(WAITING))
                     .on_click(cx.listener(move |this, _, window, cx| this.send_again(&id, window, cx))),
             )
     }
@@ -406,7 +387,7 @@ impl Thread {
                     .bg(color.accent_fill)
                     .text_color(color.on_accent)
                     .cursor_pointer()
-                    .when(self.held_by.is_some(), |button| button.opacity(WAITING))
+                    .when(self.sending, |button| button.opacity(WAITING))
                     .child("↑")
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.field.update(cx, |field, cx| field.submit(window, cx));
@@ -485,14 +466,12 @@ impl Render for Thread {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use gpui::{
         Bounds, Entity, EntityInputHandler, KeyDownEvent, Keystroke, Modifiers, Pixels, ScrollDelta, ScrollEvent,
         TestAppContext, VisualTestContext, point, px,
     };
 
-    use super::{LONGEST_HOLD, Thread};
+    use super::Thread;
     use crate::{
         outbox::{Row, Stage},
         root::{Root, tests::open_window},
@@ -660,30 +639,6 @@ mod tests {
         let second = source.take_posted().pop().expect("the second is posted");
         assert_eq!(second.text, "second");
         assert_eq!(written(&thread, &cx), "");
-        second.answer.send(Ok(Taken::InHistory)).unwrap();
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn a_core_that_keeps_a_message_in_line_holds_the_next_one_up_for_a_limited_time(cx: &mut TestAppContext) {
-        let (source, _, thread, mut cx) = write_with_held_posts(cx);
-        let first = post(&source, &mut cx, "first");
-        cx.simulate_input("second");
-        cx.executor().advance_clock(LONGEST_HOLD - Duration::from_secs(1));
-        cx.simulate_keystrokes("enter");
-        assert!(source.take_posted().is_empty());
-
-        cx.executor().advance_clock(Duration::from_secs(1));
-        cx.simulate_keystrokes("enter");
-        let second = source.take_posted().pop().expect("the second is posted");
-        let both = [("first", Some(Stage::OnItsWay)), ("second", Some(Stage::OnItsWay))];
-        assert_eq!(end_of(&thread, &cx, 2), both);
-        // The late answer to the first does not free the field from the second.
-        first.answer.send(Ok(Taken::InHistory)).unwrap();
-        cx.run_until_parked();
-        cx.simulate_input("third");
-        cx.simulate_keystrokes("enter");
-        assert!(source.take_posted().is_empty());
         second.answer.send(Ok(Taken::InHistory)).unwrap();
         cx.run_until_parked();
     }
@@ -900,6 +855,40 @@ mod tests {
             assert_eq!(written(&thread, &cx), "draft");
             cx.simulate_keystrokes("backspace backspace backspace backspace backspace");
             assert_eq!(written(&thread, &cx), "");
+        }
+    }
+
+    #[gpui::test]
+    fn an_agent_that_leaves_the_list_and_returns_still_has_the_messages_sent_to_it(cx: &mut TestAppContext) {
+        let (source, id, root, mut cx) = open_long_window(cx);
+        let thread = root.read_with(&cx, |root, _| root.shown_thread(&id));
+        source.hold_posts();
+        cx.update(|window, cx| thread.update(cx, |thread, cx| thread.focus_field(window, cx)));
+        let routed = post(&source, &mut cx, "remind me");
+        answer(routed, Ok(Taken::Elsewhere), &mut cx);
+        // Two of them, so each button must act on its own message.
+        let [first, second] = ["first", "second"].map(|text| {
+            let lost = post(&source, &mut cx, text);
+            let id = lost.id.clone();
+            answer(lost, Err(NotSent::Unanswered), &mut cx);
+            id
+        });
+        source.swap_away();
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("conversation").is_none());
+        source.swap_away();
+        cx.run_until_parked();
+
+        let thread = root.read_with(&cx, |root, _| root.shown_thread(&id));
+        let lost = Some(Stage::NotSent);
+        let all = [("remind me", Some(Stage::Kept)), ("first", lost), ("second", lost)];
+        assert_eq!(end_of(&thread, &cx, 3), all);
+        for (message, text) in [(second, "second"), (first, "first")] {
+            // The button drawn last under this name is the one of the last message that nobody answered.
+            press(&mut cx, "send-again");
+            let again = source.take_posted().pop().expect("it is posted again");
+            assert_eq!((again.id.clone(), &*again.text), (message, text));
+            answer(again, Ok(Taken::InHistory), &mut cx);
         }
     }
 

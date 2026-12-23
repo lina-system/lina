@@ -8,6 +8,7 @@ mod cache_writes;
 
 use std::panic::resume_unwind;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use lina_native_state::{
     Change, ChangeMessage, ClientState, Connection, ConversationKey, Payload, ReadFailure, ReadId, ReadRequest,
@@ -15,7 +16,7 @@ use lina_native_state::{
 use tokio::runtime::Handle;
 use tokio::sync::{Notify, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
-use tokio::time::{Instant, sleep, sleep_until};
+use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use self::cache_writes::{Writes, load};
 use crate::backoff::Backoff;
@@ -49,6 +50,10 @@ struct Shared {
     /// How many messages are on their way.
     sending: watch::Sender<usize>,
 }
+
+/// The longest from the first byte sent until the core takes a message. That the core says it is still there does not
+/// extend it: a message for a running turn waits until that turn takes it, which can take any time.
+const TAKEN: Duration = Duration::from_secs(30);
 
 /// Counts one message as on its way while it lives.
 struct OnItsWay(Arc<Shared>);
@@ -136,14 +141,14 @@ impl Session {
         self.shared.update(ClientState::request_older);
     }
 
-    /// Sends a message. The future ends once the core has it, which can take as long as a running turn does. The reply
-    /// arrives in the conversation.
+    /// Sends a message. The future ends once the core has it, or after 30 seconds. The reply arrives in the conversation.
     ///
     /// The message is on its way when this returns, and dropping the future does not take it back.
     ///
     /// # Errors
     /// Any [`ApiError`]. Keep the message then. When it does not say that the core refused the message or gave it up,
-    /// send the same value again: the core takes it once.
+    /// send the same value again: the core takes it once. One that still waits for a running turn keeps its place there,
+    /// in front of what was sent after it.
     pub fn send(
         &self,
         to: ConversationKey,
@@ -152,7 +157,8 @@ impl Session {
         let api = self.shared.api.clone();
         let on_its_way = OnItsWay::new(&self.shared);
         self.spawn(async move {
-            let accepted = api.send(&to, &message).await?.accepted().await?;
+            let taken = timeout(TAKEN, async { api.send(&to, &message).await?.accepted().await }).await;
+            let accepted = taken.map_err(|silence| ApiError::Unreachable(Box::new(silence)))??;
             on_its_way.0.update(|state| state.refresh_conversation(&to));
             Ok(accepted)
         })

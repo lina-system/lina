@@ -59,7 +59,11 @@ pub fn launch(cx: &mut App, options: LaunchOptions) {
     let feed = cx.new(|cx| Feed::new(options.source, cx));
     cx.on_action({
         let feed = feed.clone();
-        move |_: &Quit, cx| quit(&feed, cx)
+        move |_: &Quit, cx| {
+            // Later, because the window that passes this on cannot be closed meanwhile.
+            let feed = feed.clone();
+            cx.defer(move |cx| close(&feed, cx));
+        }
     });
     cx.set_menus([Menu::new("LINA").items([MenuItem::action("LINA 종료", Quit)])]);
     cx.on_window_closed({
@@ -96,6 +100,18 @@ pub fn launch(cx: &mut App, options: LaunchOptions) {
     .detach_and_log_err(cx);
 }
 
+/// Closes the windows, so nothing new is written while the last message goes out. The app quits after the last one.
+fn close(feed: &Entity<Feed>, cx: &mut App) {
+    let windows = cx.windows();
+    if windows.is_empty() {
+        quit(feed, cx);
+    }
+    for window in windows {
+        // An error means that it is closed already.
+        window.update(cx, |_, window, _| window.remove_window()).ok();
+    }
+}
+
 fn quit(feed: &Entity<Feed>, cx: &mut App) {
     let sent = all_sent(feed, cx);
     cx.spawn(async move |cx| {
@@ -125,6 +141,25 @@ mod tests {
 
     use super::*;
     use crate::{source::Taken, synthetic::SyntheticSource};
+
+    #[gpui::test]
+    fn quitting_takes_no_new_input_while_a_message_is_on_its_way(cx: &mut TestAppContext) {
+        let source = SyntheticSource::default();
+        source.hold_posts();
+        let options = LaunchOptions {
+            source: Box::new(source.clone()),
+            open: None,
+            window_size: None,
+            font_family: None,
+        };
+        cx.update(|cx| launch(cx, options));
+        cx.run_until_parked();
+        assert_eq!(cx.windows().len(), 1);
+        let _answer = (source.compose(&ConversationId("garden".into()), "goodbye".into()).post)();
+        cx.update(|cx| cx.dispatch_action(&Quit));
+        cx.run_until_parked();
+        assert!(cx.windows().is_empty());
+    }
 
     #[gpui::test]
     fn quitting_waits_for_a_message_on_its_way_but_not_for_long(cx: &mut TestAppContext) {

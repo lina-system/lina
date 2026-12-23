@@ -38,6 +38,11 @@ pub struct SyntheticSource(Rc<RefCell<State>>);
 
 struct State {
     threads: Vec<Thread>,
+    /// Conversations whose agent left the list.
+    #[cfg(test)]
+    away: Vec<Thread>,
+    #[cfg(test)]
+    removed: bool,
     next_id: usize,
     /// While set, posted messages wait here and nothing takes them.
     #[cfg(test)]
@@ -62,6 +67,10 @@ impl Default for SyntheticSource {
         let (changed, changes) = unbounded();
         let source = Self(Rc::new(RefCell::new(State {
             threads: Vec::new(),
+            #[cfg(test)]
+            away: Vec::new(),
+            #[cfg(test)]
+            removed: false,
             next_id: 0,
             #[cfg(test)]
             posted: None,
@@ -111,7 +120,18 @@ impl SyntheticSource {
     pub fn forget_all(&self) {
         let mut state = self.0.borrow_mut();
         state.threads.clear();
+        state.removed = true;
         state.changed.unbounded_send(()).ok();
+    }
+
+    /// The agents leave the list, or return to it.
+    #[cfg(test)]
+    pub fn swap_away(&self) {
+        let State {
+            threads, away, changed, ..
+        } = &mut *self.0.borrow_mut();
+        std::mem::swap(threads, away);
+        changed.unbounded_send(()).ok();
     }
 
     /// From now on a posted message waits until the test answers it.
@@ -230,6 +250,11 @@ impl SyntheticSource {
 impl ConversationSource for SyntheticSource {
     fn notice(&self) -> Option<SharedString> {
         None
+    }
+
+    #[cfg(test)]
+    fn removed(&self) -> bool {
+        self.0.borrow().removed
     }
 
     fn conversations(&self) -> Vec<Conversation> {

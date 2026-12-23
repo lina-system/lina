@@ -59,7 +59,7 @@ pub enum NotSent {
     Refused(SharedString),
 }
 
-/// Ends once the message was answered, or once nobody will.
+/// Ends once the message was answered, or after a limited time without an answer.
 pub type Sent = LocalBoxFuture<'static, Result<Taken, NotSent>>;
 
 /// One message of the owner. Posting it again after a failure never adds a second one, while the same
@@ -77,6 +77,11 @@ pub struct Outgoing {
 pub trait ConversationSource {
     /// What the owner must know about everything shown, such as a core that does not answer.
     fn notice(&self) -> Option<SharedString>;
+
+    /// Whether this device was removed, so nothing of the owner's may stay on it.
+    fn removed(&self) -> bool {
+        false
+    }
 
     /// The conversations in the order the list shows them.
     fn conversations(&self) -> Vec<Conversation>;
@@ -158,6 +163,10 @@ impl Feed {
 
     pub fn notice(&self) -> Option<SharedString> {
         self.source.notice()
+    }
+
+    pub fn removed(&self) -> bool {
+        self.source.removed()
     }
 
     pub fn open(&mut self, conversation: &ConversationId) {

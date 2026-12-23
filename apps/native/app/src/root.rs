@@ -18,7 +18,7 @@ pub struct Root {
     open: Option<ConversationId>,
     /// What was shown last. A wide window stays on it, also when a new agent becomes the first.
     last_shown: Option<ConversationId>,
-    /// Kept while its conversation is in the list, so each keeps its draft and reading position.
+    /// Each keeps its draft, its reading position and its sent messages, also while its agent is not in the list.
     threads: HashMap<ConversationId, Entity<Thread>>,
     font_family: Option<SharedString>,
     _feed_changes: Subscription,
@@ -32,10 +32,9 @@ impl Root {
         cx: &mut Context<Self>,
     ) -> Self {
         let _feed_changes = cx.observe(&feed, |this, feed, cx| {
-            // Once this device was removed the list is empty, and no message or draft may stay either.
-            let conversations = feed.read(cx).conversations();
-            this.threads
-                .retain(|id, _| conversations.iter().any(|conversation| conversation.id == *id));
+            if feed.read(cx).removed() {
+                this.threads.clear();
+            }
             cx.notify();
         });
         Self {
