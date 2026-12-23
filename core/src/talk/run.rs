@@ -7,9 +7,7 @@ use std::time::{Duration, SystemTime};
 use std::{fs, future, iter, mem};
 
 use chrono::NaiveDate;
-use futures_util::StreamExt as _;
-use futures_util::future::BoxFuture;
-use futures_util::stream::FuturesUnordered;
+use futures_util::future::{BoxFuture, maybe_done};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -18,6 +16,7 @@ use tokio_postgres::Row;
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
+use super::calls::Calls;
 use super::point::{self, Pointer, PointerKind};
 use super::presend::{CheckOutcome, DraftReply, HeldOutputs, SafePath, TakenOutputs, TurnContext};
 use super::repeats::{self, Repeats};
@@ -134,8 +133,15 @@ type PendingAnswer = (
     Heard,
     Result<Option<(HashMap<String, String>, ForgetMark)>, Failure>,
     Result<bool, Failure>,
-    Option<(String, ForgetMark)>,
+    Option<Validated>,
 );
+
+/// A search/open result as its last check found it.
+struct Validated {
+    call: String,
+    mark: ForgetMark,
+    subagent: bool,
+}
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
 
@@ -329,6 +335,21 @@ enum Answer {
         verdict: frame::Verdict,
         note: Option<String>,
     },
+}
+
+impl Answer {
+    /// Takes the place of a search/open result that a forget overtook.
+    fn racy(id: String, note: Option<String>) -> Self {
+        Self::Result {
+            hold: true,
+            hard_hold: true,
+            gate: false,
+            id,
+            text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
+            is_error: true,
+            note,
+        }
+    }
 }
 
 /// What the count of repeats lets a call do.
@@ -2049,6 +2070,33 @@ async fn load_tool_digests_and_mark(
     .map_err(Failure::store)
 }
 
+/// Makes the checks of an answer again that had to wait for the loop, so what changed meanwhile counts too.
+async fn check_again(
+    services: &Services,
+    turn: &Turn,
+    world: WorldRecheck,
+    (answer, heard, digests, stale_world, validated): PendingAnswer,
+) -> PendingAnswer {
+    let stale_world = match stale_world {
+        Ok(false) => world.check(services, turn).await,
+        known => known,
+    };
+    let digests = match digests {
+        Ok(Some(_)) => load_tool_digests_and_mark(&services.store, turn)
+            .await
+            .map(Some),
+        known => known,
+    };
+    let overtaken = matches!((&digests, &validated),
+        (Ok(Some((_, now))), Some(checked)) if *now != checked.mark);
+    match answer {
+        Answer::Result { id, note, .. } if overtaken => {
+            (Answer::racy(id, note), heard, digests, stale_world, None)
+        }
+        answer => (answer, heard, digests, stale_world, validated),
+    }
+}
+
 async fn load_tool_digests(
     store: &crate::store::Store,
     turn: &Turn,
@@ -2369,6 +2417,14 @@ struct Conversing<'a, 's> {
     racy_held_tools: Vec<RacyHeldTool>,
 }
 
+/// When a wait of the loop ends the turn's calls: at the person's stop, or once a stopping engine's time is over.
+async fn calls_end(stop: impl Future<Output = ()>, course: Course) {
+    match course {
+        Course::Running => stop.await,
+        Course::Stopping(by) => tokio::time::sleep_until(by).await,
+    }
+}
+
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -2382,11 +2438,9 @@ fn line_is_user_message(line: &str) -> bool {
 }
 
 impl<'a> Conversing<'a, '_> {
-    async fn converse(
-        &mut self,
-        host: &Host<'_>,
-        mut stop: impl Future<Output = ()> + Unpin,
-    ) -> Ended {
+    async fn converse(&mut self, host: &Host<'_>, stop: impl Future<Output = ()> + Unpin) -> Ended {
+        // Stays ready once it is, so a stop during a wait of the loop is still there for the loop's next round.
+        let mut stop = maybe_done(stop);
         let (mut course, mut pending) = (Course::Running, 1u32);
         let mut pushes = self.services.steers.pushes();
         let mut bg_pushes = self.services.background.subscribe();
@@ -2394,7 +2448,7 @@ impl<'a> Conversing<'a, '_> {
             self.sent_background
                 .extend(self.setup.background_ids.iter().copied());
         }
-        let mut answers: FuturesUnordered<BoxFuture<'_, PendingAnswer>> = FuturesUnordered::new();
+        let mut answers: Calls<'_, PendingAnswer> = Calls::new();
         let mut init_length = Length::Idle;
         match self.steers(&host.tools, false, &mut init_length).await {
             Ok(Steered { count, reopened }) => {
@@ -2416,17 +2470,21 @@ impl<'a> Conversing<'a, '_> {
                     self.handle.ender().end(End::Unsettled);
                     return Ended::Stopped;
                 }
-                Ok(()) = pushes.changed(), if course == Course::Running => match self.steers(&host.tools, !answers.is_empty(), &mut length).await {
-                    Ok(Steered { count, reopened }) if count > 0 => {
-                        self.stream.end_drafts(DraftEnd::Steered);
-                        pending = if reopened { count } else { pending + count };
-                        let refused = matches!(length, Length::Refused { .. });
-                        if refused { length = Length::Idle; }
-                        if again.take().is_some() || refused { retries.tried = 0; }
+                Ok(()) = pushes.changed(), if course == Course::Running => {
+                    let in_flight = !answers.is_empty();
+                    let steers = self.steers(&host.tools, in_flight, &mut length);
+                    match answers.during(&mut stop, steers).await {
+                        Ok(Steered { count, reopened }) if count > 0 => {
+                            self.stream.end_drafts(DraftEnd::Steered);
+                            pending = if reopened { count } else { pending + count };
+                            let refused = matches!(length, Length::Refused { .. });
+                            if refused { length = Length::Idle; }
+                            if again.take().is_some() || refused { retries.tried = 0; }
+                        }
+                        Ok(_) => {}
+                        Err(failure) => return Ended::Failed(failure),
                     }
-                    Ok(_) => {}
-                    Err(failure) => return Ended::Failed(failure),
-                },
+                }
                 Ok(()) = bg_pushes.changed(), if course == Course::Running && self.setup.kind == Kind::App => {
                     self.push_background().await;
                 }
@@ -2454,10 +2512,18 @@ impl<'a> Conversing<'a, '_> {
                         Length::Idle | Length::Long | Length::Holding => unreachable!("only a cover ends"),
                     }
                 }
-                Some((mut answer, heard, digests, stale_world, validated_mark)) = answers.next() => {
+                Some((answer, waited)) = answers.next() => {
+                    let answer = if waited {
+                        let again = check_again(self.services, self.turn, self.world_recheck(), answer);
+                        answers.during(calls_end(&mut stop, course), again).await
+                    } else {
+                        answer
+                    };
                     // All store checks (steers, World slot, tool digests, and final forget_mark
-                    // for search/open) completed inside the answer future so no DB await occurs
-                    // between the final freshness validation and `deliver`.
+                    // for search/open) completed inside the answer future, or above for an answer
+                    // that waited, so no DB await occurs between the final freshness validation
+                    // and `deliver`.
+                    let (mut answer, heard, digests, stale_world, validated) = answer;
                     let stale_tools = match digests {
                         Ok(Some((current, mark))) => {
                             self.check_tool_digests(current) || self.held_marks_stale(mark)
@@ -2498,7 +2564,7 @@ impl<'a> Conversing<'a, '_> {
                         Ok(_) => {}
                         Err(e) => return Ended::Failed(Failure::store(e)),
                     }
-                    if let Some((call_id, mark)) = validated_mark {
+                    if let Some(Validated { call: call_id, mark, subagent: false }) = validated {
                         let gated = matches!(&answer, Answer::Result { hold: false, .. });
                         if gated
                             && let Answer::Result { gate, .. } = &mut answer
@@ -2676,16 +2742,16 @@ impl<'a> Conversing<'a, '_> {
                                     racy_scrubbed = true;
                                 }
                             } else if !fresh {
-                                if let Err(failure) = scrub_racy_tool_result(
+                                let scrub = scrub_racy_tool_result(
                                     &self.services.store,
                                     self.turn,
                                     &uid,
                                     &entry_id,
                                     &call_id,
                                     self.setup.kind == Kind::App,
-                                )
-                                .await
-                                {
+                                );
+                                let calls_end = calls_end(&mut stop, course);
+                                if let Err(failure) = answers.during(calls_end, scrub).await {
                                     return Ended::Failed(failure);
                                 }
                                 if let Some(scrubbed) = scrub_tool_line_json(&line, RACY_TOOL_NOTE)
@@ -3020,7 +3086,7 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_answer(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'a, PendingAnswer>>,
+        answers: &mut Calls<'a, PendingAnswer>,
         length: &mut Length<'a>,
         fut: impl Future<Output = Answer> + Send + 'a,
     ) {
@@ -3049,7 +3115,7 @@ impl<'a> Conversing<'a, '_> {
 
     fn push_revalidated_answer<'h>(
         &self,
-        answers: &mut FuturesUnordered<BoxFuture<'h, PendingAnswer>>,
+        answers: &mut Calls<'h, PendingAnswer>,
         length: &mut Length<'a>,
         host: &'h Host<'h>,
         call: frame::Call,
@@ -3109,7 +3175,11 @@ impl<'a> Conversing<'a, '_> {
                     if !is_error {
                         pending.commit();
                     }
-                    let validated = (!is_error && !call.subagent).then_some((call.call, after));
+                    let validated = (!is_error).then_some(Validated {
+                        call: call.call,
+                        mark: after,
+                        subagent: call.subagent,
+                    });
                     let answer = Answer::Result {
                         hold: false,
                         hard_hold: false,
@@ -3133,15 +3203,7 @@ impl<'a> Conversing<'a, '_> {
                 before = after;
                 (text, is_error) = host.tool_call(&call).await;
             }
-            let answer = Answer::Result {
-                hold: true,
-                hard_hold: true,
-                gate: false,
-                id: call.id,
-                text: format!(r#"{{"error":"{RACY_TOOL_NOTE}"}}"#),
-                is_error: true,
-                note,
-            };
+            let answer = Answer::racy(call.id, note);
             (answer, heard, Ok(last_digests), last_stale_world, None)
         }));
     }
