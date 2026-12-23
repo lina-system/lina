@@ -162,7 +162,10 @@ for (const phone of [false, true]) {
   const profile = run('profileRows()')
   check('profile', profile)
   assert.match(profile, /data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*data-do="theme:light" aria-pressed="true"[^]*data-do="theme:dark" aria-pressed="false"[^]*data-do="theme:system" aria-pressed="false"[^]*data-do="go:settings"/)
-  assert.match(run(`notifyAll=false;profileRows()`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
+  // Me draws the switch as its second quick setting, with the value of the menu.
+  assert.match(run('meView()'), /빠른 설정[^]*data-do="notices"[^]*role="switch" aria-checked="true" data-do="notifyAll"[^]*켜짐[^]*화면 모드/)
+  for (const view of ['profileRows()', 'meView()'])
+    assert.match(run(`notifyAll=false;${view}`), /aria-checked="false" data-do="notifyAll"[^]*꺼짐/)
   run('notifyAll=true')
   if (phone) {
     for (const path of ['home', 'related/1', 'profile']) check(path, run(`current=parse('${path}');screen(current)`))

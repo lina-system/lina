@@ -33,6 +33,9 @@ function profileButton(label, cls = '') {
 }
 const meRow = (key, glyph, title, line = '') =>
   `<button type="button" data-do="${key}" class="me-row"><span class="me-icon">${icon(glyph)}</span><span class="me-lines">${title}${line ? `<small>${line}</small>` : ''}</span>${icon('next')}</button>`
+// The one notification setting for every device, on Me and in the profile menu.
+const notifySwitch = (body, cls = '') =>
+  `<button type="button" role="switch" aria-checked="${notifyAll}" data-do="notifyAll" class="${cls}">${body('모든 기기 알림', `<small>${notifyAll ? '켜짐' : '꺼짐'}</small>`)}<i class="switch ${notifyAll ? 'on' : ''}"></i></button>`
 const meGroup = (title, rows) => `<section><h3>${title}</h3><div class="me-card">${rows.join('')}</div></section>`
 const mini = (kind) =>
   `<span class="scheme-mini" data-kind="${kind}"><span class="mini-rail"><i></i><i></i><i></i></span><span class="mini-page"><i></i><span><i></i><i></i><b></b></span></span></span>`
@@ -46,7 +49,10 @@ function meView() {
   return `<div class="page me">
     <div class="me-column">
       <button type="button" class="me-card me-head" data-do="profile" aria-haspopup="dialog" aria-label="${profileLabel}"><span class="me-face">${portrait(5)}</span><span class="me-lines"><strong>${profileName}</strong>에이전트 ${agents.length}명</span><span class="me-open">${icon('down')}</span></button>
-      ${meGroup('빠른 설정', [meRow('notices', 'bell', '알림', `읽지 않음 ${unreadNotices()}`)])}
+      ${meGroup('빠른 설정', [
+        meRow('notices', 'bell', '알림', `읽지 않음 ${unreadNotices()}`),
+        notifySwitch((title, state) => `<span class="me-icon">${icon('bell')}</span><span class="me-lines">${title}${state}</span>`, 'me-row'),
+      ])}
     </div>
     <div class="me-column">
       ${appearance()}
@@ -61,7 +67,7 @@ function meView() {
 function profileRows(page = false) {
   const unread = unreadNotices()
   return `${btn('notices', icon('bell') + `<span>알림${unread ? ` · 읽지 않음 ${unread}` : ''}</span>` + icon('next'))}
-    <button type="button" role="switch" aria-checked="${notifyAll}" data-do="notifyAll">${icon('bell')}<span>모든 기기 알림</span><small>${notifyAll ? '켜짐' : '꺼짐'}</small><i class="switch ${notifyAll ? 'on' : ''}"></i></button>
+    ${notifySwitch((title, state) => `${icon('bell')}<span>${title}</span>${state}`)}
     <div class="pm-mode">${icon('eye')}<span>화면 모드</span><div role="group" aria-label="화면 모드">${schemes.map(([k, name]) => `<button type="button" data-do="theme:${k}" aria-pressed="${scheme === k}">${name}</button>`).join('')}</div></div>
     <hr>
     ${btn('go:settings', icon('gear') + '<span>설정</span>' + icon('next'))}
