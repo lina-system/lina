@@ -10,7 +10,7 @@ See also [Shared core platform](README.md#shared-core-platform). Committed state
 - A client connecting without a cursor receives an empty batch with the current cursor.
 - A client whose cursor matches the current `<boot>` and trails by at most 500 events receives the missed `ChangeEvent` rows in `seq` order.
 - A client with an unknown boot, malformed cursor, or gap above 500 events receives `{"cursor": "...", "resync": true}` and reloads its snapshots.
-- A device that became an owner device, or stopped being one, gets the same `resync`, so the answers its open cards accept (`todo.accepts`) follow without a reload (lina#1770). A new connection compares its cursor. A connection that stays open is checked again every 15 seconds with one `tailscale whois`; with no owner devices set nothing is run.
+- A device that became an owner device, or stopped being one, gets the same `resync`, so what it may do with its cards (`todo.accepts`, `todo.reopen`) follows without a reload (lina#1770). A new connection compares its cursor. A connection that stays open is checked again every 15 seconds with one `tailscale whois`; with no owner devices set nothing is run.
 - A device whose lookup failed gets the same `resync` at the first check that works, because what it read meanwhile kept its cards closed. Failures count per address until the core restarts. A failed check itself sends nothing. While a lookup hangs, the first frame and each check wait up to 5 seconds.
 
 ## Talk message changes and out-of-window references

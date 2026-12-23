@@ -582,7 +582,7 @@ export class SyntheticSource implements Source {
     const id = `T${Math.max(0, ...this.scene.rows.flatMap((r) => (/^T\d+$/.test(r.id) ? [Number(r.id.slice(1))] : []))) + 1}`;
     const row: TodoItem = {
       id, kind: "todo", title: text, state: "waiting", detail: [], since: Math.floor(nowSeconds()), line: "", agent: keeper, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: body.due ?? null,
-      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null } },
+      todo: { options: [], reason: "", material: "", answer: null, note: null, answered_by: null, answer_source: null, opened_by: "person", judgement: false, shown: true, went_ahead: false, endable: true, assignedAgent: null, prepared: null, accepts: { options: [], reason: null }, reopen: { allowed: false, reason: "not_reopenable" } },
     };
     this.scene.rows.push(row); this.changed(work("created", id));
     return okData(row);

@@ -47,6 +47,7 @@ use crate::{
 const FINISHED: i64 = 50;
 const NOT_OPEN: &str = "not_open";
 const NO_ANSWER: &str = "no_answer";
+const NOT_REOPENABLE: &str = "not_reopenable";
 
 macro_rules! report_summary {
     () => {
@@ -188,26 +189,31 @@ async fn for_the_person(app: &App, items: &mut [Item]) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// Says on each to-do which answers the device that asks may give (lina#1770).
+/// Says on each to-do which answers the device that asks may give, and whether it may open the to-do again (lina#1770).
 fn accepts(asking: &Lookup, items: &mut [Item]) {
     for item in items {
         let Some(card) = item.card() else { continue };
+        let device = refusal(card.gate, asking).and(asking.reason());
         item.set_accepts(if !card.open {
             Some(NOT_OPEN)
         } else if !card.answerable {
             Some(NO_ANSWER)
         } else {
-            refusal(card.gate, asking).and(asking.reason())
+            device
+        });
+        item.set_reopen(if card.reopenable {
+            device
+        } else {
+            Some(NOT_REOPENABLE)
         });
     }
 }
 
-/// [`accepts`] for a request that has not named its device yet: whois runs once, and only when an open card needs it.
+/// [`accepts`] for a request that has not named its device yet: whois runs once, and only when a card needs it.
 async fn accepts_from(app: &App, asker: &Asker, items: &mut [Item]) {
-    let gated = items
-        .iter()
-        .filter_map(Item::card)
-        .any(|card| card.open && card.answerable && card.gate != AnswerGate::Anyone);
+    let gated = items.iter().filter_map(Item::card).any(|card| {
+        card.gate != AnswerGate::Anyone && (card.open && card.answerable || card.reopenable)
+    });
     let asking = if gated {
         asker.device(&app.owner).await
     } else {
@@ -742,7 +748,7 @@ async fn reopen(State(app): AppState, asker: Asker, Path(id): Path<String>) -> J
                 }
                 Reopened::Unknown => Err(unknown("to-do")),
                 Reopened::Refused => Err(Refusal::conflict(
-                    "not_reopenable",
+                    NOT_REOPENABLE,
                     "the to-do is open, or an answer or the core ended it",
                 )),
             })

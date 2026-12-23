@@ -374,7 +374,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. */
+        /** @description Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. `todo.reopen` says so before a request is sent. */
         post: operations["reopenItem"];
         delete?: never;
         options?: never;
@@ -1533,6 +1533,16 @@ export interface components {
             /** Format: uuid */
             run: string;
         };
+        /** @description Specific to the device that asks, and follows a change of its rights as `AcceptedAnswers` does. */
+        Reopening: {
+            /** @description Whether this device may open the to-do again now. True exactly when `reason` is null. */
+            allowed: boolean;
+            /**
+             * @description Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has a newer open card, or its task has another write pending.
+             * @enum {string|null}
+             */
+            reason: "not_owner_device" | "device_unknown" | "not_reopenable" | null;
+        };
         ReportVersion: {
             at: number;
             summary: string;
@@ -1820,6 +1830,7 @@ export interface components {
                 prepared: (components["schemas"]["Prepared"] | null) | null;
                 reason: string;
                 recommend?: string;
+                reopen: components["schemas"]["Reopening"];
                 /** @description The core has shown this to-do to the person. A recommendation can take effect before this happens. */
                 shown: boolean;
                 /** @description It went ahead on its recommendation and no answer of the person replaced that yet (lina#709): in its goal's session it stays open; in a conversation the core ended it. Never on an approval or a matching of accounts. */

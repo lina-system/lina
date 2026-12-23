@@ -77,6 +77,14 @@ async fn accepts(core: &Core, todo: TodoId, from: &str) -> Value {
     item["todo"]["accepts"].clone()
 }
 
+async fn reopens(core: &Core, todo: TodoId, from: &str) -> Value {
+    let path = format!("/goals/items/{}", todo.0);
+    let (status, item) = api_json(core, Method::GET, &path, Some(from), None).await;
+    eq! { status, 200, "{item}" };
+    assert_item_schema("TodoItem", &item);
+    item["todo"]["reopen"].clone()
+}
+
 async fn answer(core: &Core, todo: TodoId, from: &str, option: &str) -> (u16, Value) {
     send(core, todo, from, &json!({"option": option})).await
 }
@@ -225,9 +233,26 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
         let over = json!({"options": [], "reason": "not_open"});
         eq! { ended["items"][0]["todo"]["accepts"], over, "{ended}" };
     }
+    // Who may open them again: anyone the question, an owner device the approval, nobody a spending or an open card.
+    let may = json!({"allowed": true, "reason": null});
+    let no = |reason: &str| json!({"allowed": false, "reason": reason});
+    for (card, owner, other, lookups) in [
+        (question, may.clone(), may.clone(), 0),
+        (gated[3], may.clone(), no("not_owner_device"), 1),
+        (gated[0], no("not_reopenable"), no("not_reopenable"), 0),
+        (gated[2], no("not_reopenable"), no("not_reopenable"), 1),
+    ] {
+        for (from, want) in [(OWNER_ADDRESS, owner), (OTHER_ADDRESS, other)] {
+            let before = asked_times();
+            eq! { reopens(&core, card, from).await, want, "{from}" };
+            eq! { asked_times() - before, lookups, "only a card that a device can still change asks" };
+        }
+    }
     let path = format!("/goals/items/{}/reopen", gated[3].0);
     let (_, again) = api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), None).await;
     eq! { again["todo"]["accepts"], every, "opened again: {again}" };
+    eq! { again["todo"]["reopen"], no("not_reopenable"), "opened again: {again}" };
+    eq! { answer(&core, gated[3], OWNER_ADDRESS, "reject").await.0, 200 };
     let new = json!({"agent": "alpha", "text": "Buy stamps"});
     let path = "/goals/items";
     let (_, added) = api_json(&core, Method::POST, path, Some(OTHER_ADDRESS), Some(&new)).await;
@@ -236,6 +261,8 @@ async fn a_card_reads_the_answers_the_route_takes_from_the_device_that_asks() {
     // With no owner devices set no device answers or reopens a gated card.
     drop(core);
     let plain = Core::start_with_args(&db, &m, NO_OWNER);
+    eq! { reopens(&plain, gated[3], OWNER_ADDRESS).await, no("not_owner_device") };
+    eq! { reopens(&plain, question, OTHER_ADDRESS).await, may };
     for card in [gated[1], gated[2]] {
         eq! { accepts(&plain, card, OWNER_ADDRESS).await, none };
         let path = format!("/goals/items/{}/reopen", card.0);

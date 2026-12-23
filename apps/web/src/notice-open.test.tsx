@@ -24,7 +24,7 @@ function screen(wide: boolean): void {
 
 const todo = (id: string, agent: string, extra: Partial<TodoItem["todo"]> = {}): TodoItem => ({
   id, kind: "todo", title: "이사 날짜 정하기", state: "not_started", detail: [], since: 1, line: "", agent, doer: null, on_person: true, goal_id: null, task_id: null, conversation_id: null, due: null,
-  todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: false, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["토요일", "일요일"], accepts: { options: extra.options ?? ["토요일", "일요일"], reason: null }, reason: "", recommend: "토요일", ...extra },
+  todo: { answer: null, answered_by: null, answer_source: null, note: null, opened_by: "agent", judgement: false, shown: true, went_ahead: false, endable: false, assignedAgent: null, prepared: null, material: "", options: ["토요일", "일요일"], accepts: { options: extra.options ?? ["토요일", "일요일"], reason: null }, reopen: { allowed: false, reason: "not_reopenable" }, reason: "", recommend: "토요일", ...extra },
 });
 
 // The open app has loaded the lists, and the item of the notice is in none of them: only its own read finds it. Its card

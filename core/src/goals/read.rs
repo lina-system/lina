@@ -243,7 +243,8 @@ macro_rules! item_select {
                               'approval', ", super::todo::approval!("w."), ",
                               'spending', EXISTS (SELECT FROM goals.spend_cards c WHERE c.todo_id = w.todo_id),
                               'open', w.state = 'open' OR ", super::todo::defaulted!("w."), ",
-                              'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0)))
+                              'answerable', NOT (", super::todo::approval!("w."), " AND cardinality(w.options) = 0),
+                              'reopenable', ", super::todo::reopenable!("w."), "))
                           || coalesce((SELECT jsonb_build_object('evidence',
                                            jsonb_build_object('kind', e.kind, 'line', e.line))
                                        FROM goals.todo_evidence_shown(w.todo_id) e), '{}'::jsonb))::json
@@ -379,6 +380,8 @@ pub(crate) struct Card {
     pub open: bool,
     /// False for an approval without options: it ends only on one of them, so nobody can answer it.
     pub answerable: bool,
+    /// The person ended it and may take that back.
+    pub reopenable: bool,
 }
 
 impl Item {
@@ -428,6 +431,12 @@ impl Item {
             None => todo["options"].clone(),
         };
         todo["accepts"] = serde_json::json!({"options": options, "reason": refused});
+    }
+
+    /// Says whether the device that asks may open the to-do again.
+    pub(crate) fn set_reopen(&mut self, refused: Option<&'static str>) {
+        self.row["todo"]["reopen"] =
+            serde_json::json!({"allowed": refused.is_none(), "reason": refused});
     }
 
     /// The runs of the goal's workers, none for a task or a to-do.
@@ -533,6 +542,7 @@ impl Item {
                     ),
                     open: gate["open"] == true,
                     answerable: gate["answerable"] == true,
+                    reopenable: gate["reopenable"] == true,
                 })
             });
         // An approval to-do carries its words, so every client shows the same line (lina#323).

@@ -121,7 +121,7 @@ paths:
   /goals/items/{id}/reopen:
     post:
       operationId: reopenItem
-      description: 'Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened.'
+      description: 'Opens a to-do the person ended and takes their answer back. A spending, connection or approval card is reopened only from an owner device, else 403 `not_owner_device`, by the rule of its answer; any other to-do from every device. 409 `not_reopenable` when the to-do is open, the person did not end it, or its kind of card is never reopened. `todo.reopen` says so before a request is sent.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/undo:
@@ -889,10 +889,11 @@ components:
         todo:
           type: object
           additionalProperties: false
-          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared, accepts]
+          required: [options, reason, material, answer, note, answered_by, answer_source, opened_by, judgement, shown, went_ahead, endable, assignedAgent, prepared, accepts, reopen]
           properties:
             options: {type: array, items: {type: string}}
             accepts: {$ref: '#/components/schemas/AcceptedAnswers'}
+            reopen: {$ref: '#/components/schemas/Reopening'}
             recommend: {type: string}
             reason: {type: string}
             material: {type: string}
@@ -921,6 +922,16 @@ components:
       properties:
         options: {type: array, items: {type: string}, description: 'The entries of `todo.options` this device may answer with: all of them when `reason` is null, else none.'}
         reason: {type: string, nullable: true, enum: [not_owner_device, device_unknown, no_answer, not_open, null], description: 'Why the core takes no answer to this to-do, typed text included. `not_owner_device`: only an owner device answers it, and the answer route refuses with 403 and the same code. `device_unknown`: only an owner device answers it, and the core could not find out whether this is one; the answer route refuses with 403 `not_owner_device` while that lasts. `no_answer`: an approval that offers no options, which no device can answer. `not_open`: it has ended. Null when the device may answer, also when an ordinary to-do has no options. It does not follow `approval.data.valid_until`: after that time an approve is refused with 409.'}
+    # Whether the device that asked for this item may open it again (lina#1770), by the rule that
+    # `POST /goals/items/{id}/reopen` enforces.
+    Reopening:
+      type: object
+      additionalProperties: false
+      required: [allowed, reason]
+      description: 'Specific to the device that asks, and follows a change of its rights as `AcceptedAnswers` does.'
+      properties:
+        allowed: {type: boolean, description: 'Whether this device may open the to-do again now. True exactly when `reason` is null.'}
+        reason: {type: string, nullable: true, enum: [not_owner_device, device_unknown, not_reopenable, null], description: 'Why this device cannot open it again. `not_owner_device`: only an owner device does, and the reopen route refuses with 403 and the same code. `device_unknown`: only an owner device does, and the core could not find out whether this is one; the route refuses with 403 `not_owner_device` while that lasts. `not_reopenable`: no device can, because it is open, the person did not end it, its kind of card is never reopened, the same question has a newer open card, or its task has another write pending.'}
     # What the agent assigned to a to-do prepared for the person (lina#60). `results` is where the file is: on the Desk once
     # its commit is there, else the run's own file. It is null when the record names no file.
     Prepared: {type: object, additionalProperties: false, required: [line, results, needs, by, at], properties: {line: {type: string}, results: {nullable: true, oneOf: [{$ref: '#/components/schemas/PreparedArtifact'}, {$ref: '#/components/schemas/PreparedDesk'}, {enum: [null]}]}, needs: {type: string, nullable: true}, by: {type: string}, at: {type: integer}}}

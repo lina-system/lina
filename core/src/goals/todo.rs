@@ -141,12 +141,37 @@ pub(super) use asked_again;
 /// The earlier cards of the same question that went ahead: whether they take an answer depends on this one.
 const EARLIER: &str = "SELECT todo_id FROM goals.todos WHERE once_key = $1 AND todo_id <> $2
     AND state = 'done' AND ended_by = 'core' AND answer = recommend AND recommend <> ''";
+/// The person ended the to-do and may take that back. Item reads and the reopening both ask here. A task asks for one
+/// write at a time (lina#403), so a write card is not reopened beside another pending write.
+macro_rules! reopenable {
+    ($row:literal) => {
+        concat!(
+            "(",
+            $row,
+            "state = 'done' AND ",
+            $row,
+            "ended_by = 'person'
+                AND NOT starts_with(coalesce(",
+            $row,
+            "once_key, ''), 'spend:')
+                AND NOT starts_with(coalesce(",
+            $row,
+            "once_key, ''), 'intake:routine_proposal:')
+                AND ",
+            $row,
+            "approval->>'code' IS DISTINCT FROM 'mcp_connect'
+                AND NOT ",
+            $crate::goals::todo::asked_again!($row),
+            "
+                AND NOT ",
+            $crate::permissions::write_grant::reopen_held!($row),
+            ")"
+        )
+    };
+}
+pub(super) use reopenable;
 const REOPEN: &str = concat!("UPDATE goals.todos SET state = 'open', answer = NULL, note = NULL, ended_by = NULL, answer_source = NULL, auto_at = NULL, state_at = now()
-    WHERE todo_id = $1 AND state = 'done' AND ended_by = 'person'
-        AND NOT starts_with(coalesce(once_key, ''), 'spend:')
-        AND NOT starts_with(coalesce(once_key, ''), 'intake:routine_proposal:')
-        AND approval->>'code' IS DISTINCT FROM 'mcp_connect'
-        AND NOT ", asked_again!("goals.todos."), "
+    WHERE todo_id = $1 AND ", reopenable!("goals.todos."), "
     RETURNING goal_id, CASE WHEN once_key LIKE 'question:%:approval:%' OR once_key LIKE 'outward:%' THEN keeper END, once_key, what");
 const ROW: &str = "SELECT state FROM goals.todos WHERE todo_id = $1";
 const PLANNED: &str = "SELECT EXISTS (SELECT FROM goals.todos w JOIN goals.tasks t USING (task_id)
@@ -786,10 +811,6 @@ pub enum Reopened {
 
 pub async fn todo_reopen(tx: &Transaction<'_>, todo: TodoId) -> Result<Reopened, StoreError> {
     lock(tx).await?;
-    // A task asks for one write at a time (lina#403): a write card is not reopened beside another pending write.
-    if crate::permissions::write_grant::reopen_held(tx, todo.0).await? {
-        return Ok(Reopened::Refused);
-    }
     let Some(row) = tx.query_opt(REOPEN, &[&todo.0]).await? else {
         return Ok(if exists(tx, ROW, &[&todo.0]).await? {
             Reopened::Refused

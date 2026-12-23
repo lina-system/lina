@@ -197,7 +197,13 @@ async fn only_an_owner_device_reopens_an_answered_write_card() {
             (r.state(card).await, granted)
         };
         assert_eq!(stands().await, ("done".to_owned(), allowed), "{option}");
-        for from in [Some(OTHER_ADDRESS), None] {
+        for (from, reason) in [
+            (Some(OTHER_ADDRESS), "not_owner_device"),
+            (None, "device_unknown"),
+        ] {
+            let (_, item) = api_json(&core, Method::GET, &path, from, None).await;
+            let no = json!({"allowed": false, "reason": reason});
+            assert_eq!(item["todo"]["reopen"], no, "{option}, {from:?}");
             let (status, said) = api_json(&core, Method::POST, &reopen, from, None).await;
             assert_eq!(
                 (status, &said["error"]["code"], stands().await),
@@ -266,8 +272,19 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     let (task, node) = (r.task("publish").await, r.node("web").await);
     let rejected = r.card(task, "web", TARGET).await.unwrap();
     r.answer(rejected, "reject").await;
+    let magpie = Magpie::start(Vec::new());
+    let (core, _folder) = start_gated(&r.db, &magpie, "write-grant-reopen-held");
+    let path = format!("/goals/items/{}", rejected.0);
+    let reads = async || {
+        let (_, item) = api_json(&core, Method::GET, &path, Some(OWNER_ADDRESS), None).await;
+        item["todo"]["reopen"].clone()
+    };
+    let may = json!({"allowed": true, "reason": null});
+    assert_eq!(reads().await, may, "nothing else is pending yet");
     let other = r.card(task, "web", "/srv/site/other.html").await.unwrap();
 
+    let held = json!({"allowed": false, "reason": "not_reopenable"});
+    assert_eq!(reads().await, held);
     assert_eq!(r.reopen(rejected).await, Reopened::Refused);
     assert_eq!(r.state(rejected).await, "done");
     r.answer(other, "approve").await;
@@ -278,6 +295,7 @@ async fn a_rejected_write_card_is_not_reopened_beside_another_pending_write_of_i
     );
 
     // Once that write is taken, nothing else is pending, and the rejected card reopens and can be approved.
+    assert_eq!(reads().await, may);
     assert_eq!(r.reopen(rejected).await, Reopened::Open);
     r.answer(rejected, "approve").await;
     assert_eq!(r.next_run(task, node).await.1.as_deref(), Some(TARGET));
