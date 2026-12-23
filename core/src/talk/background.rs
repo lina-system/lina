@@ -478,6 +478,7 @@ pub async fn replace_session(
 /// - `observed`/`queued` jobs whose `session_epoch` no longer matches or whose origin message was
 ///   forgotten become `stale`;
 /// - remaining `observed` jobs promote to `queued`;
+/// - `queued` jobs whose wake completed become `delivered`, and the others may wake once more;
 ///
 /// Returns conversations with eligible `queued` notifications to wake once.
 pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
@@ -515,6 +516,21 @@ pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> 
                     &[&agent.as_str()],
                 )
                 .await?;
+                tx.execute(
+                    "UPDATE talk.background_jobs j
+                     SET state = 'delivered', delivered_at = GREATEST(j.queued_at, clock_timestamp())
+                     FROM talk.turns t
+                     WHERE t.turn_id = j.delivery_turn_id AND t.state = 'complete'
+                       AND j.agent_id = $1 AND j.state = 'queued'",
+                    &[&agent.as_str()],
+                )
+                .await?;
+                tx.execute(
+                    "UPDATE talk.background_jobs SET delivery_turn_id = NULL
+                     WHERE agent_id = $1 AND state = 'queued' AND delivery_turn_id IS NOT NULL",
+                    &[&agent.as_str()],
+                )
+                .await?;
                 let sql = format!(
                     "SELECT DISTINCT j.conversation_id
                      FROM talk.background_jobs j
@@ -534,7 +550,8 @@ pub async fn recover(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> 
     Ok(ready)
 }
 
-/// Lists all `(agent_id, conversation_id)` pairs that currently hold eligible queued notifications.
+/// Lists all `(agent_id, conversation_id)` pairs with an eligible queued notification that no wake has
+/// carried yet.
 pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>, StoreError> {
     let agents = agent_ids(store).await?;
     let mut ready = Vec::new();
@@ -546,7 +563,8 @@ pub async fn pending_conversations(store: &Store) -> Result<Vec<(AgentId, Uuid)>
                      FROM talk.background_jobs j
                      JOIN talk.conversations c
                        ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
-                     WHERE j.agent_id = $1 AND j.state = 'queued' AND {ELIGIBLE_PREDICATE}"
+                     WHERE j.agent_id = $1 AND j.state = 'queued'
+                       AND j.delivery_turn_id IS NULL AND {ELIGIBLE_PREDICATE}"
                 );
                 let rows = tx.query(&sql, &[&agent.as_str()]).await?;
                 Ok(rows
@@ -694,7 +712,8 @@ fn format_wake_text(items: &[BackgroundItem]) -> String {
 }
 
 /// Queues a single quiet wake turn coalescing all eligible queued notifications for an idle
-/// conversation. Returns `None` if a turn is already queued/running or nothing is eligible.
+/// conversation. Returns `None` if a turn is already queued/running, nothing is eligible, or an earlier wake carried
+/// every eligible notification: what failed would most likely fail again, so the next ordinary turn delivers those.
 pub(crate) async fn wake_turn(
     services: &Services,
     agent: &AgentId,
@@ -719,7 +738,8 @@ pub(crate) async fn wake_turn(
                 return Ok(None);
             };
             let sql = format!(
-                "SELECT j.job_id, j.label, j.result_text, j.error_text, j.observed_at, j.queued_at
+                "SELECT j.job_id, j.label, j.result_text, j.error_text, j.observed_at, j.queued_at,
+                        j.delivery_turn_id
                  FROM talk.background_jobs j
                  JOIN talk.conversations c
                    ON c.conversation_id = j.conversation_id AND c.agent_id = j.agent_id
@@ -728,7 +748,10 @@ pub(crate) async fn wake_turn(
                  ORDER BY j.queued_at, j.created_at, j.job_id"
             );
             let rows = tx.query(&sql, &[&conversation_id, &agent.as_str()]).await?;
-            if rows.is_empty() {
+            if rows
+                .iter()
+                .all(|row| row.get::<_, Option<Uuid>>("delivery_turn_id").is_some())
+            {
                 return Ok(None);
             }
             let items: Vec<BackgroundItem> = rows
@@ -751,7 +774,7 @@ pub(crate) async fn wake_turn(
                     }
                 })
                 .collect();
-            let ids: Vec<String> = items.iter().map(|i| i.id.to_string()).collect();
+            let ids: Vec<Uuid> = items.iter().map(|i| i.id).collect();
             let text = format_wake_text(&items);
             let native = json!({
                 "note": {},
@@ -765,6 +788,11 @@ pub(crate) async fn wake_turn(
                 Uuid::new_v4(),
                 Said::Core(Opener::Note, &text),
                 Some(native),
+            )
+            .await?;
+            tx.execute(
+                "UPDATE talk.background_jobs SET delivery_turn_id = $1 WHERE job_id = ANY($2)",
+                &[&turn.id, &ids],
             )
             .await?;
             Ok(Some(turn))

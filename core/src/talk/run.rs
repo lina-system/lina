@@ -883,6 +883,7 @@ pub async fn run(
     }
     let mut stream = Stream::new(&frames, &services.running, &turn);
     let (mut usage, mut stderr, mut said, mut kept) = (None, String::new(), None, None);
+    let mut carried_background = Vec::new();
     let (
         mut held,
         mut held_outputs,
@@ -973,9 +974,9 @@ pub async fn run(
                 held_outputs: initial_outputs,
                 deferred_read_lines: Vec::new(),
                 held_background: Vec::new(),
+                carried_background: Vec::new(),
                 replacement: None,
                 sent_background: HashSet::new(),
-                wake_delivered: false,
                 server_access: host.servers.clone(),
                 pending_tool_marks: HashMap::new(),
                 held_tool_marks: Vec::new(),
@@ -1006,6 +1007,10 @@ pub async fn run(
             }
             held = c.held.clone();
             held_outputs = c.held_outputs.clone();
+            carried_background = mem::take(&mut c.carried_background);
+            if !c.setup.background_ids.is_empty() {
+                carried_background.push((c.setup.background_ids.clone(), now_millis()));
+            }
             if matches!(ended, Ended::Completed | Ended::RoundLimit)
                 && (c.held.is_some() || c.held_outputs.is_some() || c.replacement.is_some())
             {
@@ -1127,8 +1132,11 @@ pub async fn run(
                 stream.scope,
             )
             .await;
-            if commit_ok && !replaced {
-                for (ids, delivered_at) in held_background {
+            if commit_ok {
+                if !replaced {
+                    carried_background.append(&mut held_background);
+                }
+                for (ids, delivered_at) in carried_background {
                     if let Err(err) = super::background::mark_delivered(
                         &services.store,
                         &turn.agent,
@@ -2357,9 +2365,10 @@ struct Conversing<'a, 's> {
     deferred_read_lines: Vec<String>,
     /// Delivery receipts whose engine lines are buffered in `held` until the pre-send check commits them.
     held_background: Vec<(Vec<Uuid>, u64)>,
+    /// Delivery receipts whose lines are in the session. They count once the turn completes: a failed reply told nobody.
+    carried_background: Vec<(Vec<Uuid>, u64)>,
     replacement: Option<String>,
     sent_background: HashSet<Uuid>,
-    wake_delivered: bool,
     server_access: BTreeMap<String, Access>,
     /// Validated forget marks (frame_id, mark, gated) for in-flight search/open results awaiting `Event::Line`.
     pending_tool_marks: HashMap<String, PendingToolMark>,
@@ -2373,12 +2382,6 @@ fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-fn line_is_user_message(line: &str) -> bool {
-    serde_json::from_str::<Value>(line)
-        .ok()
-        .is_some_and(|v| v["type"] == "message" && v["message"]["role"] == "user")
 }
 
 impl<'a> Conversing<'a, '_> {
@@ -2617,24 +2620,6 @@ impl<'a> Conversing<'a, '_> {
                         self.stream.piece(answer, &text);
                     }
                     Some(Report::Event(Event::Line(line))) => {
-                        if !self.setup.background_ids.is_empty()
-                            && !self.wake_delivered
-                            && line_is_user_message(&line)
-                        {
-                            self.wake_delivered = true;
-                            if let Err(err) = super::background::mark_delivered(
-                                &self.services.store,
-                                &self.turn.agent,
-                                self.turn.conversation,
-                                self.turn.id,
-                                &self.setup.background_ids,
-                                now_millis(),
-                            )
-                            .await
-                            {
-                                crate::store::report(&err);
-                            }
-                        }
                         let scope = (self.setup.kind == Kind::Goal).then_some(self.turn.id);
                         let mut line = line;
                         let mut racy_scrubbed = false;
@@ -2847,17 +2832,9 @@ impl<'a> Conversing<'a, '_> {
                         if self.held.as_ref().is_some_and(kept::Held::is_holding) {
                             self.held_background
                                 .push((delivered.ids, delivered.delivered_at));
-                        } else if let Err(err) = super::background::mark_delivered(
-                            &self.services.store,
-                            &self.turn.agent,
-                            self.turn.conversation,
-                            self.turn.id,
-                            &delivered.ids,
-                            delivered.delivered_at,
-                        )
-                        .await
-                        {
-                            crate::store::report(&err);
+                        } else {
+                            self.carried_background
+                                .push((delivered.ids, delivered.delivered_at));
                         }
                     }
                     // A turn opens without `worker_activity`: the node is what keeps a part's moves (lina#166).
@@ -3606,10 +3583,10 @@ impl<'a> Conversing<'a, '_> {
             }
         }
         self.sent_background.clear();
-        if !self.setup.background_ids.is_empty() {
-            self.sent_background
-                .extend(self.setup.background_ids.iter().copied());
-        }
+        self.sent_background
+            .extend(self.setup.background_ids.iter().copied());
+        self.sent_background
+            .extend(self.carried_background.iter().flat_map(|(ids, _)| ids));
         if self.setup.kind == Kind::App {
             self.push_background().await;
         }
