@@ -236,7 +236,7 @@ fn goal_rule_line(statement: &str, date: &str) -> String {
 }
 
 pub(crate) fn rule_fits(statement: &str) -> bool {
-    listed(&[goal_rule_line(statement, "YYYY-MM-DD")]).1 == 1
+    listed_rules(&[goal_rule_line(statement, "YYYY-MM-DD")]).1 == 1
 }
 
 #[derive(Clone, Debug)]
@@ -319,7 +319,7 @@ pub async fn rules_with_receipts(
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
     let items = query_rules(tx, agent, &["active"]).await?;
     let lines: Vec<String> = items.iter().map(|(line, _)| line.clone()).collect();
-    let (text, kept) = listed(&lines);
+    let (text, kept) = listed_rules(&lines);
     Ok((text, items.into_iter().take(kept).map(|(_, r)| r).collect()))
 }
 
@@ -330,7 +330,7 @@ pub async fn rules_with_receipts_for_goal(
 ) -> Result<(String, Vec<RuleReceipt>), StoreError> {
     let items = settle_rules(query_rules_for_goal(tx, agent, goal, &["active"]).await?);
     let lines: Vec<String> = items.iter().map(|entry| entry.rendered.clone()).collect();
-    let (text, kept) = listed(&lines);
+    let (text, kept) = listed_rules(&lines);
     Ok((
         text,
         items.into_iter().take(kept).map(|e| e.receipt).collect(),
@@ -583,17 +583,22 @@ pub fn holds_rules(stored: &str, rules: &str) -> bool {
     stored.contains(&pat) == want
 }
 
-fn listed(lines: &[String]) -> (String, usize) {
+fn listed_rules(lines: &[String]) -> (String, usize) {
+    listed(RULES_HEADING, lines, RULES_CAP, "fixed rule")
+}
+
+/// The first `lines` that fit in `cap` characters below `head`, and how many. A last line counts the others, each a `what`.
+pub(crate) fn listed(head: &str, lines: &[String], cap: usize, what: &str) -> (String, usize) {
     if lines.is_empty() {
         return (String::new(), 0);
     }
-    let all = format!("{RULES_HEADING}\n{}", lines.join("\n"));
-    if all.chars().count() <= RULES_CAP {
+    let all = format!("{head}\n{}", lines.join("\n"));
+    if all.chars().count() <= cap {
         return (all, lines.len());
     }
     // Reserve space for the longest possible count line.
-    let room = RULES_CAP - left_out(lines.len()).chars().count() - 1;
-    let mut section = RULES_HEADING.to_owned();
+    let room = cap - left_out(lines.len(), what).chars().count() - 1;
+    let mut section = head.to_owned();
     let (mut size, mut kept) = (section.chars().count(), 0);
     for line in lines {
         size += 1 + line.chars().count();
@@ -604,14 +609,17 @@ fn listed(lines: &[String]) -> (String, usize) {
         section.push_str(line);
         kept += 1;
     }
-    (format!("{section}\n{}", left_out(lines.len() - kept)), kept)
+    (
+        format!("{section}\n{}", left_out(lines.len() - kept, what)),
+        kept,
+    )
 }
 
-fn left_out(count: usize) -> String {
+fn left_out(count: usize, what: &str) -> String {
     if count == 1 {
-        "1 more fixed rule does not fit here and is not shown.".to_owned()
+        format!("1 more {what} does not fit here and is not shown.")
     } else {
-        format!("{count} more fixed rules do not fit here and are not shown.")
+        format!("{count} more {what}s do not fit here and are not shown.")
     }
 }
 

@@ -1,22 +1,22 @@
 //! Habits an agent keeps after the person made the same correction of its work twice (`docs/core/pages.md`, lina#2573).
 //!
 //! The agent says which earlier correction the new one repeats, and `memory.keep_habit` checks the claim. A habit is
-//! derived data: its words and its reach are read from its source corrections every time, it stands below the
-//! person's fixed rules, and it never touches `memory.standing_rules`.
+//! derived data: its words and its reach (`memory.correction_reach`) are read from its source corrections every time, it
+//! stands below the person's fixed rules, and it never touches `memory.standing_rules`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio_postgres::types::Json;
 use uuid::Uuid;
 
-use crate::memory::briefing::{RuleReceipt, rule_beats};
-use crate::memory::own_words::sentences;
+use crate::memory::briefing::{RuleReceipt, listed, rule_beats};
+use crate::memory::own_words::{sentences, strip_quoted_lines};
 use crate::store::{StoreError, Transaction};
 use crate::text::one_line;
 
 pub const HEADING: &str = "## Habits from repeated corrections";
 
-const INTRO: &str = "The person asked for each change below at least twice, in the words quoted. The fixed rules and what the person says now win over these lines. Each reaches only the kind of work its words are about: a line for every recipient holds whoever that work is for and in every goal, and a line that names a recipient or a goal holds only there. When you are unsure whether a line applies, it does not. When the person objects to one, end it with `rule`:";
+const INTRO: &str = "The person asked for each change below at least twice, in the words quoted. The fixed rules and what the person says now win over it. It reaches only work of the kind its words are about: for every recipient and goal, only for the recipient or goal it names, or, where its reach is unclear, only for work like the one corrected. If unsure whether a line applies, it does not. If the person objects to one, end it with `rule`:";
 
 /// Provisional: how many characters of one correction are quoted.
 const QUOTE_CAP: usize = 160;
@@ -29,30 +29,22 @@ const RECIPIENT_CAP: usize = 80;
 
 const EARLIER: &str =
     "SELECT jsonb_build_object('id', c.correction_id, 'said', c.said, 'on', c.at::date,
-        'recipient', c.detail #> '{reach,recipient}', 'reach', c.detail #> '{reach,kind}')
+        'recipient', c.detail #> '{reach,recipient}', 'reach', c.detail #> '{reach,kind}', 'habit', h.habit_id)
     FROM memory.corrections AS c
-    WHERE c.about = 'work' AND c.detail ? 'reach' AND c.correction_id <> $1
-      AND NOT EXISTS (SELECT FROM memory.habit_sources AS s JOIN memory.habits AS h USING (habit_id)
-                      WHERE s.correction_id = c.correction_id AND h.ended_at IS NOT NULL)
+        LEFT JOIN memory.habit_sources AS s USING (correction_id) LEFT JOIN memory.habits AS h USING (habit_id)
+    WHERE c.about = 'work' AND c.detail ? 'reach' AND c.correction_id <> $1 AND h.ended_at IS NULL
     ORDER BY c.at DESC, c.correction_id DESC LIMIT $2";
 
-// Only sources that are all general reach every recipient and goal. Otherwise a goal bounds the habit while every source
-// was made in it, and sources that name two recipients agree on no reach.
-const ACTIVE: &str = "SELECT habit_id, general, CASE WHEN NOT general THEN recipient END, CASE WHEN NOT general THEN goal END, sources
-    FROM (SELECT h.habit_id, bool_and(c.detail #>> '{reach,kind}' IS NOT DISTINCT FROM 'general') AS general,
-            max(c.detail #>> '{reach,recipient}') AS recipient,
-            count(DISTINCT memory.name_key(c.detail #>> '{reach,recipient}')) AS recipients,
-            CASE WHEN count(c.detail #>> '{reach,goal}') = count(*) AND count(DISTINCT c.detail #>> '{reach,goal}') = 1
-                 THEN min(c.detail #>> '{reach,goal}')::uuid END AS goal,
+const ACTIVE: &str = "SELECT habit.habit_id, r.general, r.recipient, r.goal, r.recipient_missing, habit.sources
+    FROM (SELECT h.habit_id, array_agg(c.correction_id) AS corrections,
             jsonb_agg(jsonb_build_object('id', c.correction_id, 'message', c.message_uid, 'said', c.said)
                       ORDER BY c.at DESC, c.correction_id DESC) AS sources,
             max(c.at) AS newest
         FROM memory.habits AS h JOIN memory.habit_sources AS s USING (habit_id) JOIN memory.corrections AS c USING (correction_id)
         WHERE h.ended_at IS NULL
-        GROUP BY h.habit_id
-        HAVING count(*) >= 2) AS habit
-    WHERE general OR recipients <= 1
-    ORDER BY newest DESC, habit_id";
+        GROUP BY h.habit_id) AS habit
+        CROSS JOIN LATERAL memory.correction_reach(habit.corrections) AS r
+    ORDER BY habit.newest DESC, habit.habit_id";
 
 #[derive(Debug, Deserialize)]
 pub struct Source {
@@ -64,10 +56,12 @@ pub struct Source {
 #[derive(Debug)]
 pub struct Habit {
     pub id: Uuid,
-    /// Every source is about how the person works, so no recipient and no goal bounds it.
+    /// It is about how the person works, so no recipient and no goal bounds it.
     pub general: bool,
     pub recipient: Option<String>,
     pub goal: Option<Uuid>,
+    /// It depends on a recipient that no source names, so no prompt shows it.
+    pub recipient_missing: bool,
     /// Newest first.
     pub sources: Vec<Source>,
 }
@@ -81,7 +75,7 @@ pub(crate) fn recipient(raw: &str) -> Result<String, &'static str> {
     Ok(name)
 }
 
-/// Taken before the turn's message is locked, by a call that will join two corrections.
+/// Taken before the turn's message is locked, by a call that records a correction, joins two or ends a habit.
 pub(crate) async fn lock(tx: &Transaction<'_>) -> Result<(), StoreError> {
     tx.execute("SELECT memory.lock_habits()", &[]).await?;
     Ok(())
@@ -103,20 +97,28 @@ pub(crate) async fn earlier(
         .collect())
 }
 
-/// Joins two corrections of the same work in one habit, or says why they make none.
-pub async fn keep(
+pub(crate) struct Kept {
+    pub habit: Uuid,
+    pub recipient_missing: bool,
+}
+
+/// Joins two corrections of the same work, and the habits they belong to, in one habit, or says why they make none.
+pub(crate) async fn keep(
     tx: &Transaction<'_>,
     correction: Uuid,
     earlier: Uuid,
-) -> Result<Result<Uuid, &'static str>, StoreError> {
+) -> Result<Result<Kept, &'static str>, StoreError> {
     let row = tx
         .query_one(
             "SELECT outcome, habit FROM memory.keep_habit($1, $2)",
             &[&correction, &earlier],
         )
         .await?;
-    Ok(match row.get(0) {
-        "kept" => Ok(row.get(1)),
+    Ok(match row.get::<_, &str>(0) {
+        outcome @ ("kept" | "recipient_missing") => Ok(Kept {
+            habit: row.get(1),
+            recipient_missing: outcome == "recipient_missing",
+        }),
         "same_message" => Err("That is this same message, which counts once."),
         "other_recipient" => Err(
             "They were for different recipients and not all are general, so each stays with its own.",
@@ -124,7 +126,6 @@ pub async fn keep(
         "objected" => Err(
             "The person ended the habit from that correction. This one counts as a first correction.",
         ),
-        "other_habit" => Err("The two already belong to different habits."),
         _ => Err("No such earlier work correction. Take the id from `earlier`."),
     })
 }
@@ -143,12 +144,13 @@ pub async fn active(tx: &Transaction<'_>) -> Result<Vec<Habit>, StoreError> {
     Ok(rows
         .iter()
         .map(|row| {
-            let Json(sources) = row.get(4);
+            let Json(sources) = row.get(5);
             Habit {
                 id: row.get(0),
                 general: row.get(1),
                 recipient: row.get(2),
                 goal: row.get(3),
+                recipient_missing: row.get(4),
                 sources,
             }
         })
@@ -161,7 +163,7 @@ pub(crate) async fn list(tx: &Transaction<'_>) -> Result<Vec<Value>, StoreError>
             .sources
             .iter()
             .map(|s| json!({"correction": s.id, "message": s.message, "said": quote(&s.said)}));
-        json!({"id": habit.id, "general": habit.general, "recipient": habit.recipient, "goal": habit.goal, "sources": sources.collect::<Vec<_>>()})
+        json!({"id": habit.id, "general": habit.general, "recipient": habit.recipient, "recipient_missing": habit.recipient_missing, "goal": habit.goal, "sources": sources.collect::<Vec<_>>()})
     };
     Ok(active(tx).await?.into_iter().map(shown).collect())
 }
@@ -172,18 +174,8 @@ pub(crate) async fn section(
     goal: Option<Uuid>,
     rules: &[RuleReceipt],
 ) -> Result<String, StoreError> {
-    let mut section = format!("{HEADING}\n{INTRO}");
-    let (mut size, mut kept) = (section.chars().count(), 0);
-    for line in lines(tx, goal, rules).await? {
-        size += 1 + line.chars().count();
-        if size > SECTION_CAP {
-            break;
-        }
-        section.push('\n');
-        section.push_str(&line);
-        kept += 1;
-    }
-    Ok(if kept == 0 { String::new() } else { section })
+    let lines = lines(tx, goal, rules).await?;
+    Ok(listed(&format!("{HEADING}\n{INTRO}"), &lines, SECTION_CAP, "habit").0)
 }
 
 /// Whether every habit in a stored prompt still applies. A new one waits for the next render, as a fixed rule does.
@@ -205,7 +197,8 @@ async fn lines(
     goal: Option<Uuid>,
     rules: &[RuleReceipt],
 ) -> Result<Vec<String>, StoreError> {
-    let reaches = |habit: &Habit| habit.goal.is_none() || habit.goal == goal;
+    let reaches =
+        |habit: &Habit| !habit.recipient_missing && (habit.goal.is_none() || habit.goal == goal);
     let beaten = |habit: &Habit| {
         habit.sources.iter().any(|s| {
             sentences(&s.said)
@@ -217,30 +210,34 @@ async fn lines(
         .await?
         .iter()
         .filter(|habit| reaches(habit) && !beaten(habit))
-        .map(line)
+        .filter_map(line)
         .collect())
 }
 
-/// Quotes the two newest corrections, so a line stays short however often the person repeats one.
-fn line(habit: &Habit) -> String {
+/// Quotes the two newest corrections, so a line stays short however often the person repeats one. None when the person
+/// only quoted someone else in them.
+fn line(habit: &Habit) -> Option<String> {
     let words: Vec<String> = habit
         .sources
         .iter()
+        .map(|s| quote(&s.said))
+        .filter(|own| !own.is_empty())
         .take(2)
-        .map(|s| format!("\"{}\"", quote(&s.said)))
+        .map(|own| format!("\"{own}\""))
         .collect();
     let reach = match (&habit.recipient, habit.goal) {
         _ if habit.general => "For every recipient: ".to_owned(),
         (Some(name), Some(_)) => format!("For {name}, in this goal: "),
         (Some(name), None) => format!("For {name}: "),
         (None, Some(_)) => "In this goal: ".to_owned(),
-        (None, None) => String::new(),
+        (None, None) => "Reach unclear: ".to_owned(),
     };
-    format!("- {reach}{}", words.join("; "))
+    (!words.is_empty()).then(|| format!("- {reach}{}", words.join("; ")))
 }
 
+/// The person's own words in a message, without the lines they quoted.
 fn quote(said: &str) -> String {
-    let line = one_line(said);
+    let line = one_line(&strip_quoted_lines(said));
     if line.chars().count() <= QUOTE_CAP {
         return line;
     }

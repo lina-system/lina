@@ -11,6 +11,12 @@ use uuid::Uuid;
 use crate::*;
 
 const KEEP: &str = "SELECT outcome, habit FROM memory.keep_habit($1, $2)";
+/// What withdraws a message: `$1` is its uid.
+const WITHDRAWALS: [&str; 3] = [
+    "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1",
+    "DELETE FROM talk.messages WHERE uid = $1",
+    "UPDATE talk.messages SET content = 'Never mind.' WHERE uid = $1",
+];
 const RULES: &str = "SELECT coalesce(jsonb_agg(to_jsonb(r) ORDER BY rule_id), '[]') FROM memory.standing_rules AS r";
 
 struct World {
@@ -102,6 +108,14 @@ impl World {
             .unwrap()
     }
 
+    async fn end(&self, habit: Uuid) -> bool {
+        let (store, a) = self.store().await;
+        store
+            .scoped(&a, async |tx| habits::end(tx, habit, "a:end").await)
+            .await
+            .unwrap()
+    }
+
     async fn briefing(&self, goal: Option<Uuid>) -> String {
         let (store, a) = self.store().await;
         let shown: Briefing = store
@@ -130,6 +144,9 @@ fn any() -> serde_json::Value {
 }
 fn to(recipient: &str) -> serde_json::Value {
     serde_json::json!({"recipient": recipient})
+}
+fn dependent() -> serde_json::Value {
+    serde_json::json!({"kind": "recipient"})
 }
 fn made(kind: &str, recipient: &str, goal: Uuid) -> serde_json::Value {
     serde_json::json!({"kind": kind, "recipient": recipient, "goal": goal})
@@ -178,7 +195,7 @@ async fn two_corrections_stored_at_the_same_time_keep_one_habit() {
     };
     let (kept, ()) = tokio::time::timeout(Duration::from_secs(30), async {
         tokio::join!(
-            r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]),
+            async { r2::<String, Option<Uuid>>(&other, KEEP, &[&third, &first]).await },
             release
         )
     })
@@ -314,6 +331,129 @@ async fn one_source_of_unknown_reach_keeps_the_narrower_reach_and_refuses_a_seco
 }
 
 #[tokio::test]
+async fn a_general_habit_stays_general_when_a_narrower_correction_joins() {
+    let w = World::new("habit_general_stays").await;
+    let (goal, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+    let first = w
+        .correction(1, "Date first.", made("general", "Mina", goal))
+        .await;
+    let second = w
+        .correction(2, "The date first.", made("general", "Mina", goal))
+        .await;
+    let habit = w.kept(second, first).await;
+    let silent = w.correction(3, "Date first again.", to("Mina")).await;
+    assert_eq!(w.kept(silent, second).await, habit);
+    let active = w.active().await;
+    assert_eq!(ids(&active[0]), [silent, second, first]);
+    assert!(active[0].general, "two general sources still stand");
+    let line = "- For every recipient: \"Date first again.\"";
+    assert!(w.briefing(Some(elsewhere)).await.contains(line));
+    // What is shown as general also takes a general correction for someone else.
+    let juno = w
+        .correction(
+            4,
+            "Date first here too.",
+            made("general", "Juno", elsewhere),
+        )
+        .await;
+    assert_eq!(w.kept(juno, first).await, habit);
+}
+
+#[tokio::test]
+async fn a_recipient_dependent_habit_without_a_name_is_listed_and_shown_nowhere() {
+    let w = World::new("habit_unnamed").await;
+    let goal = Uuid::new_v4();
+    let first = w.correction(1, "Warmer, please.", dependent()).await;
+    let second = w.correction(2, "Warmer again.", any()).await;
+    let (outcome, habit) = w.keep(second, first).await;
+    assert_eq!(outcome, "recipient_missing");
+    let active = w.active().await;
+    assert_eq!(
+        (Some(active[0].id), ids(&active[0])),
+        (habit, vec![second, first])
+    );
+    assert!(active[0].recipient_missing);
+    for place in [None, Some(goal)] {
+        let shown = w.briefing(place).await;
+        assert!(!shown.contains(habits::HEADING), "shown to all: {shown}");
+    }
+
+    let third = w.correction(3, "Warmer for Mina.", to("Mina")).await;
+    assert_eq!(Some(w.kept(third, first).await), habit);
+    let line = "- For Mina: \"Warmer for Mina.\"; \"Warmer again.\"";
+    assert!(w.briefing(None).await.contains(line));
+}
+
+#[tokio::test]
+async fn a_habit_of_unknown_reach_is_marked_and_quotes_only_the_persons_own_words() {
+    let w = World::new("habit_unclear").await;
+    let said = "> The whole story from the start.\nShorter, please.";
+    let first = w
+        .correction(1, said, serde_json::json!({"kind": "unknown"}))
+        .await;
+    let second = w.correction(2, "Shorter again.", any()).await;
+    w.kept(second, first).await;
+    let line = "- Reach unclear: \"Shorter again.\"; \"Shorter, please.\"";
+    for place in [None, Some(Uuid::new_v4())] {
+        let shown = w.briefing(place).await;
+        assert!(shown.contains(line), "unmarked: {shown}");
+    }
+}
+
+#[tokio::test]
+async fn two_live_habits_for_the_same_change_become_the_older_one() {
+    let w = World::new("habit_merge").await;
+    let mut habits = Vec::new();
+    for (n, reach) in [(1, any()), (3, any()), (5, to("Mina")), (7, to("Juno"))] {
+        let first = w.correction(n, "Put the total first.", reach.clone()).await;
+        let second = w.correction(n + 1, "The total goes first.", reach).await;
+        habits.push((w.kept(second, first).await, first, second));
+    }
+    let [older, younger, mina, juno] = habits[..] else {
+        panic!("four habits")
+    };
+    // Habits of different recipients stay apart.
+    w.refused(juno.2, mina.1, "other_recipient").await;
+    assert_eq!(w.active().await.len(), 4);
+
+    assert_eq!(
+        w.keep(younger.2, older.1).await,
+        ("kept".to_owned(), Some(older.0))
+    );
+    let active = w.active().await;
+    assert_eq!(active.len(), 3);
+    let one = active.iter().find(|h| h.id == older.0).unwrap();
+    assert_eq!(ids(one), [younger.2, younger.1, older.2, older.1]);
+    // One objection ends the change.
+    assert!(w.end(older.0).await);
+    let left: Vec<Uuid> = w.active().await.iter().map(|h| h.id).collect();
+    assert_eq!(left, [juno.0, mina.0]);
+}
+
+#[tokio::test]
+async fn the_section_counts_the_habits_that_do_not_fit() {
+    let w = World::new("habit_section").await;
+    let total = 4;
+    for n in 0..total {
+        let said = format!("Part {n} goes first{}", " and stays there".repeat(12));
+        let first = w.correction(2 * n + 1, &said, any()).await;
+        let second = w.correction(2 * n + 2, &said, any()).await;
+        w.kept(second, first).await;
+    }
+    let shown = w.briefing(None).await;
+    let section = shown.split(habits::HEADING).nth(1).unwrap();
+    let section = section.split("\n\n").next().unwrap();
+    let lines = section.lines().filter(|l| l.starts_with("- ")).count();
+    let left_out = usize::try_from(total).unwrap() - lines;
+    assert!(lines > 0 && left_out > 0, "{section}");
+    let last = section.lines().last().unwrap();
+    assert!(
+        last.starts_with(&format!("{left_out} more ")),
+        "not counted: {last}"
+    );
+}
+
+#[tokio::test]
 async fn a_habit_stands_after_the_fixed_rules_and_gives_way_to_one_that_contradicts_it() {
     let w = World::new("habit_yields").await;
     w.rule("Keep numbers exact.").await;
@@ -358,14 +498,7 @@ async fn one_objection_ends_a_habit_for_good_and_keeps_its_corrections() {
     let first = w.correction(1, "Put the total first.", any()).await;
     let second = w.correction(2, "The total goes first.", any()).await;
     let habit = w.kept(second, first).await;
-    let (store, a) = w.store().await;
-    let end = async || {
-        store
-            .scoped(&a, async |tx| habits::end(tx, habit, "a:3").await)
-            .await
-            .unwrap()
-    };
-    assert!(end().await && !end().await);
+    assert!(w.end(habit).await && !w.end(habit).await);
     assert!(w.active().await.is_empty());
     assert_eq!(
         count_of(&w.a, "SELECT count(*) FROM memory.corrections", &[]).await,
@@ -382,25 +515,18 @@ async fn one_objection_ends_a_habit_for_good_and_keeps_its_corrections() {
 
 #[tokio::test]
 async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_than_two() {
-    for (at, change) in [
-        "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:1'",
-        "DELETE FROM talk.messages WHERE uid = 'a:1'",
-        "UPDATE talk.messages SET content = 'Never mind.' WHERE uid = 'a:1'",
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (at, change) in WITHDRAWALS.into_iter().enumerate() {
         let w = World::new(&format!("habit_forget_{at}")).await;
         let first = w.correction(1, "Shorter for Mina.", to("Mina")).await;
-        let second = w.correction(2, "Shorter again.", any()).await;
+        let second = w.correction(2, "Shorter again.", to("Mina")).await;
         let third = w.correction(3, "Still too long.", any()).await;
         w.kept(second, first).await;
         w.kept(third, first).await;
-        exec(&w.owner, change).await;
-        // Two are left, and the recipient that only the first one named is gone with it.
+        run(&w.owner, change, &[&"a:1"]).await;
+        // Two are left, and one of them still names the recipient.
         let active = w.active().await;
         assert_eq!(ids(&active[0]), [third, second], "{change}");
-        assert_eq!(active[0].recipient, None, "{change}");
+        assert_eq!(active[0].recipient.as_deref(), Some("Mina"), "{change}");
         assert!(
             !one::<bool>(
                 &w.a,
@@ -411,11 +537,7 @@ async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_th
             "{change}"
         );
 
-        exec(
-            &w.owner,
-            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = 'a:2'",
-        )
-        .await;
+        run(&w.owner, WITHDRAWALS[0], &[&"a:3"]).await;
         assert!(w.active().await.is_empty(), "{change}");
         assert!(
             !w.briefing(None).await.contains(habits::HEADING),
@@ -424,8 +546,33 @@ async fn a_forgotten_deleted_or_rewritten_source_ends_a_habit_left_with_fewer_th
         // The source that is left still counts when the person makes the correction again.
         let fourth = w.correction(4, "Too long.", any()).await;
         w.refused(fourth, first, "missing").await;
-        w.kept(fourth, third).await;
-        assert_eq!(ids(&w.active().await[0]), [fourth, third], "{change}");
+        w.kept(fourth, second).await;
+        assert_eq!(ids(&w.active().await[0]), [fourth, second], "{change}");
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_source_ends_a_habit_that_would_reach_further_without_it() {
+    for (at, change) in WITHDRAWALS.into_iter().enumerate() {
+        let w = World::new(&format!("habit_widen_{at}")).await;
+        // Only the first one names the recipient, or says that the change depends on one.
+        for (n, bound) in [(1, to("Mina")), (11, dependent())] {
+            let first = w.correction(n, "Shorter for this one.", bound).await;
+            let second = w.correction(n + 1, "Shorter again.", any()).await;
+            let third = w.correction(n + 2, "Still too long.", any()).await;
+            let (_, habit) = w.keep(second, first).await;
+            assert_eq!(w.keep(third, first).await.1, habit);
+            run(&w.owner, change, &[&format!("a:{n}")]).await;
+            let live: Vec<Uuid> = w.active().await.iter().map(|h| h.id).collect();
+            assert!(!live.contains(&habit.unwrap()), "{change} widened {n}");
+            // What is left stays recorded and may count toward a new habit.
+            let again = w.kept(third, second).await;
+            let active = w.active().await;
+            let kept = active.iter().find(|h| h.id == again).unwrap();
+            assert_eq!(ids(kept), [third, second], "{change}");
+        }
+        let recorded = "SELECT count(*) FROM memory.corrections";
+        assert_eq!(count_of(&w.a, recorded, &[]).await, 6);
     }
 }
 

@@ -98,7 +98,7 @@ async fn explain(tx: &Transaction<'_>, args: &Args, uid: &str) -> Result<(), Too
 }
 
 async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value, ToolErr> {
-    if matches!(args.action, Action::Correct) && args.same_as.is_some() {
+    if matches!(args.action, Action::Correct | Action::End) {
         habits::lock(tx).await?;
     }
     let missing = || err("This turn has no message from the person.");
@@ -298,25 +298,31 @@ async fn apply(tx: &Transaction<'_>, ctx: &Ctx, mut args: Args) -> Result<Value,
             .map(habits::recipient)
             .transpose()
             .map_err(err)?;
-        let id = corrections::add_work(
-            tx,
-            ctx.conv,
-            &uid,
-            words,
-            &args.reason,
-            &Reach {
-                kind: args.reach,
-                recipient,
-                goal: conv_goal.as_ref().map(|g| g.id.0),
-            },
-        )
-        .await?;
+        let told = Reach {
+            kind: args.reach,
+            recipient,
+            goal: conv_goal.as_ref().map(|g| g.id.0),
+        };
+        let (id, stored) =
+            corrections::add_work(tx, ctx.conv, &uid, words, &args.reason, &told).await?;
         let mut out = json!({"corrected":true,"id":id});
+        if stored.refused(&told) {
+            out["reach_kept"] = json!(
+                "This correction already counts toward a habit, so its reach and recipient stay as they were."
+            );
+        }
         match args.same_as {
             None => out["earlier"] = Value::Array(habits::earlier(tx, id).await?),
             // The correction stays recorded when it makes no habit.
             Some(earlier) => match habits::keep(tx, id, earlier).await? {
-                Ok(habit) => out["habit"] = json!(habit),
+                Ok(kept) => {
+                    out["habit"] = json!(kept.habit);
+                    if kept.recipient_missing {
+                        out["recipient_missing"] = json!(
+                            "The habit depends on the recipient and no correction names one, so no prompt shows it yet. When you know whom this work was for, call correct again with recipient."
+                        );
+                    }
+                }
                 Err(why) => out["no_habit"] = json!(why),
             },
         }

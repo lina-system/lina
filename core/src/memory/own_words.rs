@@ -39,7 +39,7 @@ pub(crate) fn sentences(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn strip_quoted_lines(text: &str) -> String {
+pub(crate) fn strip_quoted_lines(text: &str) -> String {
     text.split('\n')
         .filter(|line| !line.trim_start().starts_with('>'))
         .collect::<Vec<_>>()
