@@ -1,7 +1,11 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/preact";
+import { createElement } from "preact";
 import { afterEach, expect, test, vi } from "vitest";
-import { THREAD_WORD as T, SEP } from "../../client/src/words";
-import { openApp } from "./test/helpers";
+import { App } from "./app";
+import { SyntheticSource } from "./data/synthetic-source";
+import { Store } from "../../client/src/data/store";
+import { THREAD_WORD as T, SEP, W } from "../../client/src/words";
+import { openApp, setWide } from "./test/helpers";
 
 afterEach(async () => { await act(async () => cleanup()); vi.unstubAllGlobals(); });
 
@@ -44,4 +48,48 @@ test("the address alone shows the connection view: a page whose rows open what t
   expect(wide.queryByTestId("goal-related")).toBeNull();
   await act(async () => { fireEvent.click(within(wide.getByTestId("goal-solo")).getByRole("button", { name: T.unsolo })); });
   await waitFor(() => expect(wide.queryByTestId("goal-solo")).toBeNull());
+});
+
+test("a goal chosen with its button in a wide window stays in view when the window narrows", async () => {
+  const view = await openApp("#/talk"), listeners = new Set<() => void>();
+  await act(async () => cleanup());
+  let wide = true;
+  vi.stubGlobal("matchMedia", (media: string) => ({ get matches() { return wide; }, media, addEventListener: (_: string, run: () => void) => listeners.add(run), removeEventListener: (_: string, run: () => void) => listeners.delete(run) }));
+  render(createElement(App, { store: view.store }));
+  const resize = (to: boolean) => act(async () => { wide = to; for (const run of [...listeners]) run(); });
+  await act(async () => { fireEvent.click(await screen.findByRole("button", { name: `${TITLE}${SEP}${T.solo}` })); });
+  await screen.findByTestId("goal-solo");
+  await resize(false);
+  expect(within(await screen.findByTestId("goal-related")).getByText(TITLE, { selector: "b" })).toBeTruthy();
+  expect(window.location.hash).toBe(ADDRESS);
+  await resize(true);
+  expect(within(await screen.findByTestId("goal-solo")).getByText(TITLE, { selector: "b" })).toBeTruthy();
+});
+
+test("the connection page says when its goal does not exist, and offers a retry when the goals cannot be read", async () => {
+  const missing = await openApp("#/talk?goal=NOPE&page=related", { wide: false });
+  expect(within(await missing.findByTestId("goal-related")).getByText(W.notFound)).toBeTruthy();
+  await act(async () => cleanup());
+  const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+  let down = true;
+  source.read = (async (name, id) => name === "items" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  setWide(false);
+  window.history.replaceState(null, "", `/app/${ADDRESS}`);
+  render(createElement(App, { store: new Store(source) }));
+  const page = within(await screen.findByTestId("goal-related"));
+  const retry = await page.findByRole("button", { name: W.retry });
+  expect(page.getByRole("status").textContent).toContain(W.readFailed());
+  down = false;
+  await act(async () => { fireEvent.click(retry); });
+  await page.findByText(TITLE, { selector: "b" });
+});
+
+test("a file row of the connection page opens the file it names", async () => {
+  const view = await openApp("#/talk?goal=G3&page=related", { wide: false }), page = await view.findByTestId("goal-related");
+  const isFile = (link: HTMLElement) => /^#\/(?:runs|reports)\//.test(link.getAttribute("href") ?? "");
+  await waitFor(() => expect(within(page).getAllByRole("link").some(isFile)).toBe(true));
+  const file = within(page).getAllByRole("link").find(isFile)!, address = file.getAttribute("href")!;
+  await act(async () => { fireEvent.click(file); });
+  await waitFor(() => expect(window.location.hash).toBe(address));
+  expect(view.queryByTestId("goal-related")).toBeNull();
 });

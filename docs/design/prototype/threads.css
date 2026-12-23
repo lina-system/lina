@@ -797,6 +797,9 @@ body:has(#goal-board) .workspace > header {
   }
 }
 @media (max-width: 900px) {
+  button:is(.g-step, .g-connection) {
+    min-height: 44px;
+  }
   .workspace header.gt-header {
     min-height: calc(62px + var(--safe-top));
     gap: 2px;

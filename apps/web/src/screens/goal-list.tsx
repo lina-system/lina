@@ -5,7 +5,7 @@ import { readJson, writeJson } from "../../../client/src/data/storage";
 import { sidebarAgents, type Model } from "../../../client/src/model";
 import { goalCounts } from "../../../client/src/model/card";
 import { readingOf, type GoalLine } from "../../../client/src/model/items";
-import { back, currentPath, href, homeAgent, linkClick, navigate, relatedGoal, relatedHref, selectTab, type Route } from "../router";
+import { back, currentPath, href, homeAgent, homeList, linkClick, navigate, parse, relatedGoal, relatedHref, selectTab, type Route } from "../router";
 import { ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, LinkIcon, MoreIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, useApp } from "../ui/parts";
@@ -28,7 +28,11 @@ export function useGoalNavigation(wide: boolean) {
   const [kept, setKept] = useState<string | null>(null), [fold, setFold] = useState(false);
   const address = currentPath().at(-1)!, related = relatedGoal(address), solo = related ?? kept;
   // A phone's page is its address alone. A wide window keeps the goal, so its card stays while the address moves on.
-  useEffect(() => { if (related) setKept(wide ? related : null); }, [related, wide]);
+  // A list that narrows with its card open gives that goal the phone's address.
+  useEffect(() => {
+    if (related) setKept(wide ? related : null);
+    else if (!wide && kept && homeList(parse(address))) navigate(relatedHref(kept));
+  }, [related, wide]);
   const setSolo = (id: string | null) => {
     if (id && (related || !wide)) return navigate(relatedHref(id), { replace: !!related });
     setKept(id);
@@ -188,6 +192,9 @@ export function GoalList({ route }: { route: Route }) {
     </section>;
   };
   const nothing = <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>;
+  const unread = store.status("items") === "pending" ? <p class="empty">{W.loading}</p>
+    : store.status("items") === "ok" ? <p class="empty">{W.notFound}</p>
+    : <p class="empty" role="status">{W.readFailed()} <button type="button" class="text-button" onClick={() => void store.invalidate([["items"]])}>{W.retry}</button></p>;
   const count = waitingCount(model);
   const faces = <div class="goal-filters">
       <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><MoreIcon /></button>
@@ -229,6 +236,6 @@ export function GoalList({ route }: { route: Route }) {
         <button type="button" onClick={e => { e.currentTarget.closest(".goal-list")?.querySelector<HTMLElement>(".goal-everyone")?.focus(); nav.filter(null); }}>{T.clear}</button>
       </div>}
     </div>
-    {!wide && page === "related" && <PhonePage title={T.related} testid="goal-related" onBack={() => nav.setSolo(null)}><div class="goal-related">{chosen ? connections(chosen) : nothing}</div></PhonePage>}
+    {!wide && page === "related" && <PhonePage title={T.related} testid="goal-related" onBack={() => nav.setSolo(null)}><div class="goal-related">{chosen ? connections(chosen) : unread}</div></PhonePage>}
   </nav>;
 }

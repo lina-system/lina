@@ -677,6 +677,8 @@ test("a phone's connection view has its own address and keeps the list, the goal
   await expect(page).toHaveURL(address);
   await expect(view).toContainText("릴리스 노트 정리");
   await expect(view.locator("summary")).toHaveText("계획");
+  await expect(view.locator("header").getByRole("button")).toHaveCount(1);
+  expect(await back.boundingBox()).toMatchObject({ width: 44, height: 44 });
   for (const target of await view.locator(".goal-related :is(a, summary)").filter({ visible: true }).all()) expect((await target.boundingBox())!.height, (await target.textContent())!).toBeGreaterThanOrEqual(44);
   await back.click();
   await expect(view).toHaveCount(0);
@@ -699,7 +701,14 @@ test("a phone's connection view has its own address and keeps the list, the goal
   await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
   await expect(field).toHaveValue("보내지 않은 글");
 
+  // A card opened with its button has no address of its own until the window narrows.
+  await list(page).getByRole("button", { name: "관련 작업 닫기" }).click();
+  await expect(list(page).getByTestId("goal-solo")).toHaveCount(0);
+  await (await related(page, "G1")).click();
+  await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
+
   await page.setViewportSize({ width, height: 844 });
+  await expect(page).toHaveURL(address);
   await view.getByRole("link", { name: "진행 상황과 결과물" }).click();
   await expect(page).toHaveURL(/#\/goals\/G1$/);
   await expect(page.getByTestId("screen-goal")).toBeVisible();
