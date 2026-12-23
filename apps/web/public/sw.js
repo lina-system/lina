@@ -1,6 +1,7 @@
 // The app's service worker: only bundled font subsets are cached. The core's Web Push messages (lina#244,
-// contracts/openapi/platform.yaml PushMessage) show and close notifications. One notification per item: its tag is the
-// item's key, so a later message for the same item replaces it, and a `close` message takes it away.
+// contracts/openapi/platform.yaml PushMessage) show and close notifications. A push says nothing of its item (lina#2146):
+// the worker reads that from the core with the app's session. One notification per item: its tag is the push's id, so a
+// later message for the same item replaces it, and a `close` message takes it away.
 
 // Copies of PUSH_LINE and PUSH_RECOMMEND in src/words.ts; src/push-sw.test.tsx holds them equal.
 const PUSH_LINE = { ask: "결정 필요", reply: "답글", blocked: "중단됨 · 승인 필요", question: "중단됨 · 승인 필요" };
@@ -72,6 +73,39 @@ function notificationOf(message) {
   };
 }
 
+// The app keeps its session here for the worker (src/pwa.ts), which cannot read the page's localStorage.
+const SESSION_CACHE = "lina-session";
+// A network that never answers must not keep the browser waiting for the notification each push owes.
+const READ_LIMIT_MS = 10_000;
+
+// What a wake-up is about, or null when it cannot be read now: offline, signed out, revoked, or no longer waiting.
+async function contentOf(wake) {
+  try {
+    const cache = await caches.open(SESSION_CACHE);
+    const kept = await cache.match(absolute("session"));
+    const token = kept ? await kept.text() : "";
+    const response = await fetch(new URL(`/api/lina/push/messages/${encodeURIComponent(wake.tag)}`, self.registration.scope), {
+      headers: token ? { "X-Lina-Token": token } : {},
+      credentials: "same-origin",
+      cache: "no-store",
+      signal: AbortSignal.timeout(READ_LIMIT_MS),
+    });
+    // The core refused the session this device holds, so the device was removed: it asks for no more pushes.
+    if (response.status === 401 && token) {
+      await cache.delete(absolute("session"));
+      await (await self.registration.pushManager.getSubscription())?.unsubscribe();
+    }
+    return response.ok ? await response.json() : null;
+  } catch (error) {
+    console.warn("push: the message was not read", error.name);
+    return null;
+  }
+}
+
+// Reads run side by side, but notifications change in the order the pushes came, so a `close` never overtakes the
+// slower read of the `show` before it.
+let settled = Promise.resolve();
+
 async function onPush(data) {
   let message = null;
   try {
@@ -84,9 +118,16 @@ async function onPush(data) {
     console.error("push: not a PushMessage", message);
     return;
   }
+  const content = message.wake ? contentOf(message) : null;
+  const turn = settled.then(async () => apply(message, await content));
+  settled = turn.catch(() => {});
+  await turn;
+}
+
+async function apply(message, content) {
   if (message.type === "show") {
-    const { title, options } = notificationOf(message);
-    await self.registration.showNotification(title, options);
+    const { title, options } = notificationOf(content || message);
+    await self.registration.showNotification(title, { ...options, tag: message.tag });
     return;
   }
   // close: a tag with nothing open on this device (already dismissed, or never shown here) shows nothing.

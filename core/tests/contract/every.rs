@@ -430,6 +430,11 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         .await
         .unwrap();
     let push_key = get(&core, "GET /push/key", "/push/key").await.json();
+    // Nothing listens at the endpoint, so the sender reaches no push service.
+    let wake: String = sh! { store, |tx| {
+        lina_core::push::push_subscribe(tx, "http://127.0.0.1:9/synthetic", &[4; 65], &[7; 16], None, None).await?;
+        Ok(tx.query_one("SELECT wake_id FROM public.pushes WHERE tag = $1", &[&format!("todo:{}", open_todo.0)]).await?.get(0))
+    } };
     // The node lens waits for its run's preview requests for as long as the rows run, which is what offers it.
     let offering = {
         let (next, claim) = (
@@ -642,6 +647,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");
         "world" "GET /person/avatar" => to("/person/avatar");
         "platform" "GET /push/key" => to("/push/key");
+        "platform" "GET /push/messages/{wake}" => to(format!("/push/messages/{wake}")), to("/push/messages/none");
         "talk" "POST /agents/{agent}/talk" => with("/agents/alpha/talk", hi.clone()), with("/agents/nobody/talk", hi.clone());
         "talk" "GET /agents/{agent}/talk" => to("/agents/alpha/talk"), to("/agents/nobody/talk");
         "talk" "POST /goals/items/{item_id}/talk" => with(format!("/goals/items/{g}/talk"), hi.clone()), with(format!("/goals/items/{z}/talk"), hi);

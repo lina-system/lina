@@ -11,6 +11,7 @@ import { SYNTHETIC_PUSH_KEY, SyntheticPushManager, SyntheticSource } from "./dat
 import { foldReason } from "../../client/src/model/fold";
 import { APP_NAME, stampManifest, WORK_ONLY } from "./mode";
 import { base64UrlBytes, subscriptionBody, type CloseMatch, type OpenRequest, type PushHost, type PushManagerLike, type Shown } from "./push";
+import { shareSession } from "./pwa";
 import { openProfile } from "./test/helpers";
 import { clock } from "../../client/src/time";
 import { Actions } from "./ui/actions";
@@ -20,6 +21,7 @@ import { PUSH_LINE, PUSH_RECOMMEND, SEP } from "../../client/src/words";
 afterEach(async () => {
   await act(async () => cleanup());
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   document.body.innerHTML = "";
 });
@@ -289,7 +291,21 @@ describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
   interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE) {
+  // The page's and the worker's one cache storage, keyed by path: the app keeps its session there for the worker.
+  function sessionCaches() {
+    const kept = new Map<string, string>();
+    const path = (key: string) => new URL(key, SCOPE).pathname;
+    const cache = {
+      match: async (key: string) => (kept.has(path(key)) ? new Response(kept.get(path(key))) : undefined),
+      put: async (key: string, response: Response) => void kept.set(path(key), await response.text()),
+      delete: async (key: string) => kept.delete(path(key)),
+    };
+    return { kept, open: async () => cache };
+  }
+
+  interface CoreSide { readonly fetch?: typeof fetch; readonly caches?: { open(): Promise<unknown> }; readonly script?: string; }
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, core: CoreSide = {}) {
+    let unsubscribed = 0;
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -298,6 +314,7 @@ describe("service worker & PWA manifest", () => {
     let shows = 0;
     const registration = {
       scope,
+      pushManager: { getSubscription: async () => ({ unsubscribe: async () => { unsubscribed += 1; return true; } }) },
       async showNotification(title: string, opts: { tag: string; body: string; silent?: boolean; navigate?: string; data: SwShown["data"] }) {
         shows += 1;
         const note: SwShown = { title, tag: opts.tag, body: opts.body, silent: opts.silent, navigate: opts.navigate, data: opts.data, close: () => (shown = shown.filter((e) => e !== note)) };
@@ -311,9 +328,9 @@ describe("service worker & PWA manifest", () => {
       async claim() {},
     };
     const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
-    runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch });
+    runInNewContext(readFileSync(core.script ?? "web/public/sw.js", "utf8"), { self, URL, console, AbortSignal, fetch: core.fetch ?? fetch, caches: core.caches ?? sessionCaches() });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
-    return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
+    return { unsubscribed: () => unsubscribed, push: (m: PushMessage | PushShowMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
   }
   const show = (o: Partial<PushShowMessage> = {}): PushShowMessage => ({ v: 1, type: "show", tag: "ask:T2:1700000000", kind: "ask", target: "T2", at: 1700000000, title: "배포 순서 정하기", body: "오늘 저녁에 배포할까요?", navigate: "#/talk/ag-1?card=T2", ...o });
 
@@ -467,6 +484,77 @@ describe("service worker & PWA manifest", () => {
     const page = worker([{ url: `${SCOPE}#/talk/ag-1`, focused: true }]);
     await page.click({ title: "LINA", tag: "notice:G2:n1", body: "", navigate: `${SCOPE}#/talk?card=G2`, data: { kind: "notice", target: "G2", navigate: `${SCOPE}#/talk?card=G2` }, close() {} });
     expect(page.posted).toEqual([{ type: "lina-open", kind: "notice", target: "G2", hash: "#/talk?card=G2", tag: "notice:G2:n1" }]);
+  });
+
+  const ID = "6f1d2c3a-0000-4000-8000-000000000001";
+  const wake: PushMessage = { v: 1, type: "show", kind: "ask", tag: ID, wake: 2 };
+  const generic = [["LINA", ID, PUSH_LINE.ask, `${SCOPE}#/todos?at=first`]];
+  const drawn = (sw: ReturnType<typeof worker>) => sw.shown().map((n) => [n.title, n.tag, n.body, n.navigate]);
+
+  // lina#2146: a push says nothing of its item; the worker reads it from the core with the session the app shares.
+  test("a wake-up shows what the core answers over the app's session, and its close takes it away", async () => {
+    const caches = sessionCaches();
+    vi.stubGlobal("caches", caches);
+    vi.stubEnv("BASE_URL", "/app/");
+    await shareSession("token-a");
+    const asked: unknown[] = [];
+    const core = (async (url: URL, init: RequestInit) => {
+      asked.push([url.href, new Headers(init.headers).get("X-Lina-Token")]);
+      return Response.json(show({ tag: "todo:T5", target: "T5", navigate: "#/talk/ag-3?card=T5" }));
+    }) as typeof fetch;
+    const sw = worker([], SCOPE, { caches, fetch: core });
+    await sw.push(wake);
+    expect(asked).toEqual([[`https://hub.example/api/lina/push/messages/${ID}`, "token-a"]]);
+    expect(drawn(sw)).toEqual([["배포 순서 정하기", ID, `${PUSH_LINE.ask}\n오늘 저녁에 배포할까요?`, `${SCOPE}#/talk/ag-3?card=T5`]]);
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.shown()).toEqual([]);
+    await shareSession(null);
+    expect(caches.kept.size).toBe(0);
+  });
+
+  test.each<[string, string | null, () => Promise<Response>, number]>([
+    ["offline", "token-a", async () => { throw new TypeError("network"); }, 0],
+    ["signed out", null, async () => new Response(null, { status: 401 }), 0],
+    ["revoked", "token-a", async () => new Response(null, { status: 401 }), 1],
+    ["no longer waiting", "token-a", async () => new Response(null, { status: 404 }), 0],
+    ["behind a sign-in page", "token-a", async () => new Response("<html>sign in</html>"), 0],
+  ])("a wake-up the device cannot read (%s) shows the generic line, and only a refused session ends the subscription", async (_, token, answer, ended) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const caches = sessionCaches();
+    if (token) caches.kept.set("/app/session", token);
+    const sw = worker([], SCOPE, { caches, fetch: answer as typeof fetch });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(sw.unsubscribed()).toBe(ended);
+    expect(caches.kept.size).toBe(token && !ended ? 1 : 0);
+  });
+
+  test("a locked device whose storage cannot be opened shows the generic line and keeps its subscription", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const sw = worker([], SCOPE, { caches: { open: async () => { throw new DOMException("locked", "InvalidStateError"); } } });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(sw.unsubscribed()).toBe(0);
+  });
+
+  test("a close that comes while its wake-up is still being read leaves nothing shown", async () => {
+    let answer = (_: Response) => {};
+    const sw = worker([], SCOPE, { fetch: (() => new Promise<Response>((resolve) => (answer = resolve))) as typeof fetch });
+    const showing = sw.push(wake), closing = sw.push({ v: 1, type: "close", tag: ID });
+    await vi.waitFor(() => { answer(Response.json(show())); expect(sw.shows()).toBe(1); });
+    await Promise.all([showing, closing]);
+    expect(sw.shown()).toEqual([]);
+  });
+
+  // The worker a device still runs until it next updates, as it shipped before lina#2146.
+  test("a worker from before the wake-up shows it as the generic line, asks the core nothing and closes it", async () => {
+    const network = vi.fn();
+    const sw = worker([], SCOPE, { script: "web/src/fixtures/sw-before-2146.js", fetch: network });
+    await sw.push(wake);
+    expect(drawn(sw)).toEqual(generic);
+    expect(network).not.toHaveBeenCalled();
+    await sw.push({ v: 1, type: "close", tag: ID });
+    expect(sw.shown()).toEqual([]);
   });
 
   test("manifest & icons install as PWA and stampManifest updates only for work mode", () => {

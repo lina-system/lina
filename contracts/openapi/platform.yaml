@@ -300,6 +300,15 @@ paths:
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SeenResult'}}}}, '400': {$ref: '#/components/responses/CoreRefused'}, '401': {$ref: '#/components/responses/Unauthorized'}, '500': {$ref: '#/components/responses/StoreError'}}
   /push/key:
     get: {operationId: getPushKey, parameters: [{$ref: '#/components/parameters/IfNoneMatch'}], responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/PushKey'}}}}, '304': {}, '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}}}
+  /push/messages/{wake}:
+    get:
+      operationId: getPushMessage
+      parameters: [{name: wake, in: path, required: true, description: The `tag` of the WakeMessage the device received., schema: {type: string}}]
+      responses:
+        '200': {description: 'What the push says now. Never cached.', content: {application/json: {schema: {$ref: '#/components/schemas/ShowMessage'}}}}
+        '401': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+        '404': {description: 'The item no longer waits, or the push went to a device of another pairing.', content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
+        '500': {content: {application/json: {schema: {$ref: '#/components/schemas/CoreError'}}}}
   /push/subscriptions:
     post:
       operationId: savePushSubscription
@@ -919,7 +928,12 @@ components:
     SubscriptionResult: {type: object, additionalProperties: false, required: [ok, id, created], properties: {ok: {type: boolean, enum: [true]}, id: {type: string, pattern: '^[0-9a-f]{32}$'}, created: {type: boolean}}}
     RemoveRequest: {type: object, additionalProperties: false, required: [endpoint], properties: {endpoint: {type: string}}}
     RemoveResult: {type: object, additionalProperties: false, required: [ok, removed], properties: {ok: {type: boolean, enum: [true]}, removed: {type: boolean}}}
-    PushMessage: {oneOf: [{$ref: '#/components/schemas/ShowMessage'}, {$ref: '#/components/schemas/CloseMessage'}]}
+    # All that a push service carries (lina#2146): no title, body, item, agent or address. `tag` is a random id of this push
+    # on this device. `wake` is the version of the wake-up. `v`, `type` and the fixed `kind` never change: a service worker
+    # installed before lina#2146 drops any other `v` and shows nothing, and shows this one as a line that opens the list.
+    PushMessage: {oneOf: [{$ref: '#/components/schemas/WakeMessage'}, {$ref: '#/components/schemas/CloseMessage'}]}
+    WakeMessage: {type: object, additionalProperties: false, required: [v, type, kind, tag, wake], properties: {v: {type: integer, enum: [1]}, type: {type: string, enum: [show]}, kind: {type: string, enum: [ask]}, tag: {type: string}, wake: {type: integer, enum: [2]}}}
+    # What the device reads with GET /push/messages/{wake}, over its own session.
     ShowMessage:
       type: object
       additionalProperties: false

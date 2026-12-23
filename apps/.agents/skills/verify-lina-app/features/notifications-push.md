@@ -1,6 +1,6 @@
 # Notifications open where they point
 
-A pushed notice opens the app at what it is about (lina#33): the character's chat, scrolled to the card the notice is about, with the write field ready. A notice with no item of its own, such as the digest at a set time, opens the list of what waits on the person at its first row. The address rides in the notice itself, so the page opens it when it loads, whether or not the service worker saw the tap.
+A pushed notice opens the app at what it is about (lina#33): the character's chat, scrolled to the card the notice is about, with the write field ready. A notice with no item of its own, such as the digest at a set time, opens the list of what waits on the person at its first row. The push itself says nothing of its item (lina#2146): the service worker reads the words and the address from the core with the app's session and puts them in the notice, so the page opens the address when it loads, whether or not the worker saw the tap.
 
 ## Platforms
 
@@ -10,9 +10,12 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 
 ## Intended behavior
 
-- Every push the core sends carries `navigate`, the app's address of what it is about, relative to the app's scope: `#/talk/<agent>?card=<id>` for a to-do's or a goal's card, `#/talk/<agent>/reports/<id>` for a report, and `#/todos?at=first` for a push with no item of its own. The worker resolves it against its scope into the absolute address and gives it to the notification (`navigate`, and in its data), so a browser that opens the notification itself lands at the same place.
+- A push carries only a version and a random id, the same for every kind. The worker reads the message with `GET /api/lina/push/messages/{id}`. The app keeps the worker a copy of its session token in the `lina-session` cache and removes it when the device is forgotten.
+- When the worker cannot read the message (offline, locked before its storage opens, signed out, removed, or the item no longer waits), the notice is titled `LINA`, says `결정 필요` and opens `#/todos?at=first`. A worker from before lina#2146 shows the same notice for every push.
+- When the core refuses the session the device holds (`401`), the worker removes its copy of the token and ends the push subscription.
+- The message the worker reads carries `navigate`, the app's address of what it is about, relative to the app's scope: `#/talk/<agent>?card=<id>` for a to-do's or a goal's card, `#/talk/<agent>/reports/<id>` for a report, and `#/todos?at=first` for a push with no item of its own. The worker resolves it against its scope into the absolute address and gives it to the notification (`navigate`, and in its data), so a browser that opens the notification itself lands at the same place.
 - Loaded at `#/talk/<agent>?card=<id>`, the app shows that agent's chat with the card scrolled into view and marked, and the write field editable; on a wide window the field has the focus. This holds for an item the open app has not loaded in its lists.
-- Loaded at `#/talk?card=<id>` (a notice the page showed itself, or a push from a core that sends no address), the app finds the chat that holds the card, reading the item when its lists do not hold it, and replaces the address with `#/talk/<agent>?card=<id>`. It never opens the front agent's chat instead, unless no chat holds the item.
+- Loaded at `#/talk?card=<id>` (a notice the page showed itself, or a message with no address), the app finds the chat that holds the card, reading the item when its lists do not hold it, and replaces the address with `#/talk/<agent>?card=<id>`. It never opens the front agent's chat instead, unless no chat holds the item.
 - Loaded at `#/todos?at=first`, the list of what waits starts at its top with its first row focused, and the address becomes `#/todos`.
 - With the app already open, tapping a notice moves that window to the notice's address.
 - A floor approval card is never answered by a reply typed to its notice or by chat text: the notice opens the card, and only `승인` or `거절` on the card ends it. Words sent to it are refused (`400 not_an_option`); a reply to a to-do that has closed meanwhile is refused (`409 not_open`).

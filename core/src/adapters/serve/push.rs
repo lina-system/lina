@@ -1,4 +1,4 @@
-//! Web Push: VAPID key, subscriptions, encrypted message sender (RFC 8291/8292).
+//! Web Push: VAPID key, subscriptions, encrypted wake-up sender (RFC 8291/8292), and the read of what a wake-up is about.
 
 use std::env;
 use std::sync::Arc;
@@ -7,10 +7,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use aes_gcm::aead::{Aead as _, Nonce};
 use aes_gcm::{Aes128Gcm, Key, KeyInit as _};
 use axum::body::Bytes;
-use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
+use axum::extract::{Path, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use base64::Engine as _;
@@ -21,7 +21,7 @@ use p256::ecdsa::{Signature, SigningKey};
 use p256::elliptic_curve::Generate as _;
 use p256::elliptic_curve::sec1::ToSec1Point as _;
 use p256::{PublicKey, SecretKey};
-use reqwest::header::{AUTHORIZATION, CONTENT_ENCODING, CONTENT_TYPE};
+use reqwest::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_ENCODING, CONTENT_TYPE};
 use reqwest::{Client, StatusCode};
 use serde::Deserialize;
 use serde_json::json;
@@ -61,6 +61,7 @@ const CACHE_ALERT_EVERY: Duration = Duration::from_secs(60);
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/push/key", get(push_key))
+        .route("/push/messages/{wake}", get(message))
         .route("/push/subscriptions", post(subscribe))
         .route("/push/subscriptions/remove", post(unsubscribe))
 }
@@ -97,6 +98,29 @@ async fn push_key(State(app): AppState, headers: HeaderMap) -> Response {
         &headers,
         &json!({"version": 1, "enabled": app.push_key.is_some(), "publicKey": app.push_key}),
     )
+}
+
+async fn message(
+    State(app): AppState,
+    Extension(caller): Extension<Caller>,
+    Path(wake): Path<String>,
+) -> Result<Response, Refusal> {
+    let message = app
+        .shared(async |tx| push::push_message(tx, &wake, pairing_of(caller)).await)
+        .await?
+        .ok_or_else(|| Refusal::not_found("unknown_push", "nothing waits under this push"))?;
+    let headers = [
+        (CONTENT_TYPE, "application/json"),
+        (CACHE_CONTROL, "no-store"),
+    ];
+    Ok((headers, message).into_response())
+}
+
+fn pairing_of(caller: Caller) -> Option<permissions::PairingId> {
+    match caller {
+        Caller::App => None,
+        Caller::Paired(id) => Some(id),
+    }
 }
 
 #[derive(Deserialize)]
@@ -168,10 +192,7 @@ async fn subscribe(
         Some(ms) if ms <= LATEST_EXPIRY_MS => Some(UNIX_EPOCH + Duration::from_millis(ms)),
         Some(_) => return Err(invalid_subscription("expirationTime is not a time")),
     };
-    let pairing = match caller {
-        Caller::App => None,
-        Caller::Paired(id) => Some(id),
-    };
+    let pairing = pairing_of(caller);
     let Some((id, created)) = app
         .shared(async |tx| {
             if let Some(pairing) = pairing
@@ -388,7 +409,7 @@ async fn post_message(
     let mut salt = [0u8; 16];
     getrandom::fill(&mut salt).expect("the system random source");
     let body = encrypt(
-        owed.message.as_bytes(),
+        owed.wake_up().as_bytes(),
         &device,
         &owed.subscription.auth,
         &SecretKey::generate(),
@@ -404,7 +425,7 @@ async fn post_message(
     let signed = format!("{header}.{}", URL_SAFE_NO_PAD.encode(claims.to_string()));
     let sig: Signature = SigningKey::from(&vapid.key).sign(signed.as_bytes());
     let token = format!("{signed}.{}", URL_SAFE_NO_PAD.encode(sig.to_bytes()));
-    let topic = URL_SAFE_NO_PAD.encode(&Sha256::digest(owed.tag.as_bytes())[..24]);
+    let topic = URL_SAFE_NO_PAD.encode(&Sha256::digest(owed.wake.as_bytes())[..24]);
     client
         .post(endpoint)
         .header(

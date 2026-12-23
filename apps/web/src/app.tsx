@@ -12,6 +12,7 @@ import { buildModel, firstChat, type Model } from "../../client/src/model";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
+import { shareSession } from "./pwa";
 import { ReportView, useInspectorWidth } from "./report/viewer";
 import { activeTab, back, baseOf, defaultListFor, href, isFrame, isHiddenInWork, isList, currentPath, homeList, tabRoot, navigate, onSaveScroll, onStackMotion, pageOf, parse, tabOf, useNav, type Route, type Tab } from "./router";
 import { Bell } from "./screens/bell";
@@ -387,6 +388,7 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   const push = usePushFor(store.source, host, store.painted, (req) => navigate(pushHref(latest.current, req), { again: true })), notices = store.get("notices")?.notices;
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
+  useEffect(() => { if (store.source instanceof HttpSource) void shareSession(kept); }, [store, kept]);
   useLayoutEffect(() => {
     if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
     else return startLive(store);
