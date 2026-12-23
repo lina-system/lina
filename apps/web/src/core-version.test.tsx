@@ -1,5 +1,6 @@
 import { cleanup, waitFor } from "@testing-library/preact";
 import { afterEach, describe, expect, test, vi } from "vitest";
+import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import type { StoredSnapshot } from "../../client/src/data/stored";
 import { sideToUpdate } from "../../client/src/model/core-version";
@@ -92,6 +93,28 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
       await first;
       expect([older, store.get("status")?.core_version]).toEqual([older, APP_VERSION]);
     }
+  });
+
+  test("a version answer the core has already given is not lost when the newer read fails and the retry finds it unchanged", async () => {
+    const status = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }).read("status");
+    const body = await status.then((result) => (result.kind === "data" ? result.data : null));
+    let release = () => {}, asked = 0, opened = false;
+    const source = new HttpSource("web", { fetch: async (_url, init) => {
+      if (!opened) return new Response(null, { status: 404 });
+      const turn = (asked += 1);
+      if (turn === 1) await new Promise<void>((resolve) => { release = resolve; });
+      if (turn === 2) return new Response(null, { status: 500 });
+      return new Headers(init?.headers).get("If-None-Match") === '"one"' ? new Response(null, { status: 304 }) : Response.json(body, { headers: { ETag: '"one"' } });
+    } }), store = new Store(source);
+    await store.refresh();
+    opened = true;
+    const slow = store.readCore(false);
+    await waitFor(() => expect(asked).toBe(1));
+    expect(await store.readCore(false)).toBe(true);
+    release();
+    await slow;
+    await store.readCore(false);
+    expect([asked, store.get("status")]).toEqual([3, body]);
   });
 
   test("the kept copy holds no core version, also when a screen shows it", async () => {
