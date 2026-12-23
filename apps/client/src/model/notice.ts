@@ -16,19 +16,19 @@ export function mergeNotices(shown: readonly Notice[], page: readonly Notice[]):
   return [...byId.values()].sort(compareNotices);
 }
 
-/** What happened and, when the core sent no sentence, the thing it happened to. */
-export function noticeParts(notice: Notice): { what: string; object: string } {
-  if (notice.sentence) return { what: notice.sentence, object: "" };
-  const data = notice.data ?? {};
-  if (notice.kind === "secret_write") return { what: SECRET_WRITE[String(data.action)] ?? SECRET_WRITE.change, object: String(data.title ?? "") };
+/** What happened, the machine it happened on and, when the core sent no sentence, the thing it happened to. */
+export function noticeParts(notice: Notice): { what: string; object: string; machine: string } {
+  const data = notice.data ?? {}, machine = String(data.machine ?? "");
+  if (notice.sentence) return { what: notice.sentence, object: "", machine };
+  if (notice.kind === "secret_write") return { what: SECRET_WRITE[String(data.action)] ?? SECRET_WRITE.change, object: String(data.title ?? ""), machine };
   if (notice.kind === "tool_failing") {
     const tools = Array.isArray(data.tools) ? data.tools.map((each: { tool?: unknown }) => String(each.tool)) : [];
-    return { what: W.toolFailing(tools.join(", ")), object: String(data.machine ?? "") };
+    return { what: W.toolFailing(tools.join(", ")), object: "", machine };
   }
-  return { what: "", object: "" };
+  return { what: "", object: "", machine };
 }
 
 export function noticeLine(notice: Notice): string {
-  const { what, object } = noticeParts(notice);
-  return (notice.kind === "tool_failing" ? [object, what] : [what, object]).filter(Boolean).join(SEP);
+  const { what, object, machine } = noticeParts(notice);
+  return notice.sentence || [machine, what, object].filter(Boolean).join(SEP);
 }

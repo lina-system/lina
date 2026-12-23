@@ -29,6 +29,7 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 - Tap a LINA notification on the lock screen, in the notification center or in the browser's notification list.
 - Choose a row in the profile menu's `알림` list: it closes the menu, marks the notice read and opens the same address by link, so Enter and a tap both work and Back returns to the previous screen. A notice with no item stays text. An item the core no longer shows says `삭제됐거나 볼 수 없는 항목` and leaves the chat list.
 - Opening the list marks its notices read, and the rows unread at that moment keep their tint and dot while it is open. `안 읽음` holds those rows and any that arrive meanwhile. `모두 읽음` shows only while a listed notice is still unread in the core: one that arrived with the list open, or one whose marking failed.
+- A finished sentence from the core stands as sent, with the agent's name on the last line. A notice sent as an action and its object starts with the name instead. The last line also carries the item's title or the machine, and the time.
 - A count shows only when the list holds every row it counts, so a list with older pages left to read shows no total. A list that could not be read says so with `다시 시도`; only a list that was read says `없음`.
 - Open the address of a notice in the browser (the same address the notification carries).
 

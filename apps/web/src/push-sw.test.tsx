@@ -320,6 +320,18 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
   });
 
+  test("the agent's name leads a notice sent in parts and follows a finished sentence", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openList(source);
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(3));
+    const title = (id: string) => source.scene.rows.find((r) => r.id === id)!.title;
+    const rows = view.getAllByTestId("notice").map((row) => [within(row).queryByTestId("notice-agent")?.textContent, within(row).getByTestId("notice-context").textContent]);
+    expect(rows).toEqual([
+      [undefined, `Pesk · ${title("G1")}`],
+      ["Mirel", title("G2")],
+      [undefined, "Quenna · 기기 · 솔방울"],
+    ]);
+  });
+
   test("the unread tab holds what was unread at opening and what came since; mark all is offered only while a notice is left to mark", async () => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openList(source);
     const tab = (which: "all" | "unread") => view.getByTestId(`notice-tab-${which}`);

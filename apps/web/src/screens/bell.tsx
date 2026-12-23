@@ -66,14 +66,16 @@ export function useNotices() {
 }
 
 function NoticeRow({ notice, unread, onOpen }: { notice: Notice; unread: boolean; onOpen?: () => void }) {
-  const { model, now, store } = useApp(), { what, object } = noticeParts(notice), name = agentName(model, notice.agent);
-  const context = [name, notice.item_id && store.item(notice.item_id)?.title].filter(Boolean).join(SEP);
+  const { model, now, store } = useApp(), { what, object, machine } = noticeParts(notice), name = agentName(model, notice.agent);
+  // A sentence from the core is finished without the agent's name, so the name leads only a line drawn from separate parts.
+  const leads = !notice.sentence && name !== "";
+  const context = [leads ? "" : name, notice.item_id && store.item(notice.item_id)?.title, machine && `${W.machine}${SEP}${machine}`].filter(Boolean).join(SEP);
   const body = <>
     {name ? <AgentMark id={notice.agent} /> : null}
     <span class="notice-lines">
-      <span data-testid="notice-line">{what}</span>
+      <span>{leads ? <><strong data-testid="notice-agent">{name}</strong>{" "}</> : null}<span data-testid="notice-line">{what}</span></span>
       {object ? <span class="notice-object one-line" data-testid="notice-object">{object}</span> : null}
-      <span class="notice-meta"><span class="one-line">{context}</span><span>{`${context ? SEP : ""}${clockAt(notice.at, now)}`}</span></span>
+      <span class="notice-meta"><span class="one-line" data-testid="notice-context">{context}</span><span>{`${context ? SEP : ""}${clockAt(notice.at, now)}`}</span></span>
     </span>
     {unread ? <span class="notice-dot is-unread" role="img" aria-label={W.noticesUnread} /> : null}
   </>;
