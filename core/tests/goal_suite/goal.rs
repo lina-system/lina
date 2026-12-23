@@ -129,7 +129,7 @@ async fn finish_two_tells(
         .collect();
     assert_eq!(told, [json!(last), json!(last)]);
 }
-async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
+pub async fn stopped_setup(name: &str) -> (Database, Store, GoalId, Uuid) {
     let (db, s) = store(name).await;
     let (goal, conv, _) = one_task(&s).await;
     assert!(
@@ -1019,12 +1019,20 @@ async fn the_persons_answer_wakes_a_goal_stopped_at_a_limit() {
     let todo = open_todo(&s, "alpha", nt).await;
     let m = keyed(vec![
         ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("The person is asked.")),
         ("goal", text("It goes on.")),
     ]);
-    let core = driver(&db, &m);
+    let core = owner_core(&db, &m, "goal-limit-answer", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
     answer_item(&core, todo.0, "Go on.").await;
 
+    wait_asked(&m, "goal", 2).await;
+    assert_eq!(goal_state(&s, goal).await, "stopped");
+    let [card] = resume_cards(&s, goal).await[..] else {
+        panic!("the person is not asked on one card")
+    };
+    let (status, said) = tap(&core, card, "approve", Some(OWNER_ADDRESS)).await;
+    assert_eq!(status, 200, "{said}");
     reads(&s, goal, Reading::Waiting, &[QUEUED_VENDORS]).await;
     let exp = [
         "-> Go on. (person)",
@@ -1726,7 +1734,7 @@ async fn an_answer_that_says_no_leaves_a_goal_stopped() {
 }
 
 #[tokio::test]
-async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_owner_message() {
+async fn goal_set_asks_on_one_card_and_no_words_resume_the_goal() {
     let why = "it used its 40 runs";
     let (db, s, goal, gconv) = stopped_setup("goal_resume_owner_only").await;
     let todo = open_todo(
@@ -1740,36 +1748,20 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         },
     )
     .await;
-    // Close the to-do as the agent (not the person) and wake the goal session via that answer.
     let m = keyed(vec![
         ("goal", call("goal_set", json!({"state": "open"}))),
-        ("goal", text("I could not resume without the owner.")),
+        ("goal", text("The person is asked.")),
         ("goal", call("goal_set", json!({"state": "open"}))),
-        ("goal", text("Resumed on the owner's word.")),
+        ("goal", text("The card still asks.")),
+        ("goal", text("It goes on.")),
     ]);
-    let _core = driver(&db, &m);
+    let core = owner_core(&db, &m, "goal-resume-owner-only", true);
     reads(&s, goal, Reading::Stopped, &[why]).await;
-    // Seed an owner message from BEFORE the stop so stale words never authorize resume.
-    shared(&s, async |tx| {
-        tx.execute(
-            "UPDATE goals.goals SET state_at = now() + interval '1 second' WHERE goal_id = $1",
-            &[&goal.0],
-        )
-        .await?;
-        Ok(())
-    })
-    .await;
+    // Words from before the stop, then a to-do the agent closes itself, which wakes the goal session.
     scoped(&s, "alpha", async |tx| {
-        let gconv: Uuid = tx
-            .query_one(
-                "SELECT conversation_id FROM goals.goals WHERE goal_id = $1",
-                &[&goal.0],
-            )
-            .await?
-            .get(0);
         tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts)
-             VALUES ('pre-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'keep going', 'sha', now() - interval '10 seconds')",
+             VALUES ('pre-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'keep going', 'sha', now() - interval '1 hour')",
             &[&gconv.to_string()],
         )
         .await?;
@@ -1786,17 +1778,19 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
     .await;
 
     wait_asked(&m, "goal", 2).await;
-    let refusal = content(messages(&asked(&m, "goal")[1]).last().unwrap());
-    assert!(
-        refusal.contains("only the person can resume a stopped goal"),
-        "{refusal}"
+    let answer: Value =
+        serde_json::from_str(&content(messages(&asked(&m, "goal")[1]).last().unwrap())).unwrap();
+    let [card] = resume_cards(&s, goal).await[..] else {
+        panic!("the person is not asked on one card: {answer}")
+    };
+    assert_eq!(
+        (&answer["goal"], &answer["asked"]),
+        (&json!("stopped"), &json!(card.0))
     );
     assert_eq!(goal_state(&s, goal).await, "stopped");
 
-    // Wait for the refused turn to finish before delivering the owner's resume message.
+    // The first turn ends before the owner's words are delivered (`native.told`).
     wait_settled(&s, gconv).await;
-    // Once the owner writes about the stopped goal after state_at, drive delivers it (`native.told`)
-    // and goal_set(state="open") succeeds.
     scoped(&s, "alpha", async |tx| {
         let app_conv: Uuid = Uuid::new_v4();
         tx.execute(
@@ -1814,11 +1808,6 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
             .await?
             .get(0);
         tx.execute(
-            "UPDATE goals.goals SET state_at = now() - interval '1 second' WHERE goal_id = $1",
-            &[&goal.0],
-        )
-        .await?;
-        tx.execute(
             "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, role, speaker, scope, content, content_sha256, ts, native)
              VALUES ('post-stop-owner', 'app', 'alpha', $1, $1, 'user', 'owner', 'agent', 'Please resume now.', 'sha', now(), $2)",
             &[&conv_id.to_string(), &json!({"ref": {"id": goal.0.to_string()}})],
@@ -1827,8 +1816,13 @@ async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_
         Ok(())
     })
     .await;
-    until("goal did not resume after owner message", async || {
-        goal_state(&s, goal).await == "open"
-    })
-    .await;
+    wait_asked(&m, "goal", 4).await;
+    let woken = wake_msg(&m, 2);
+    assert!(woken.contains("Please resume now."), "{woken}");
+    assert_eq!(goal_state(&s, goal).await, "stopped");
+    assert_eq!(resume_cards(&s, goal).await, [card]);
+
+    let (status, said) = tap(&core, card, "approve", Some(OWNER_ADDRESS)).await;
+    assert_eq!(status, 200, "{said}");
+    assert_eq!(goal_state(&s, goal).await, "open");
 }
