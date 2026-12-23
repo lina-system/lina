@@ -15,7 +15,15 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 use std::time::Duration;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpStream,
+    sync::Notify,
+    time::timeout,
+};
 
+/// Bounds each wait for a signal. It is shorter than the core's own limit on a token request.
+const WAIT: Duration = Duration::from_secs(10);
 const PUBLIC: &str = "https://core.example.org";
 /// Whois names another person's device at this address.
 const FOREIGN_ADDRESS: &str = "100.64.0.3";
@@ -245,6 +253,10 @@ async fn only_the_initiating_device_can_confirm_a_lost_cancellation_reply() {
 struct Provider {
     registered: Arc<Mutex<Vec<Value>>>,
     exchanged: Arc<Mutex<Vec<String>>>,
+    /// Told of each token request.
+    asked: Arc<Notify>,
+    /// A test that locks this holds back the answer to a token request.
+    held: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl Provider {
@@ -261,7 +273,7 @@ impl Provider {
         });
         let mut own = endpoints.clone();
         own["client_id"] = "own".into();
-        let (registered, exchanged) = (asked.registered.clone(), asked.exchanged.clone());
+        let (registered, tokens) = (asked.registered.clone(), asked.clone());
         let mock = Router::new()
             .route(
                 "/metadata",
@@ -280,7 +292,9 @@ impl Provider {
             .route(
                 "/token",
                 post(move |body: String| async move {
-                    exchanged.lock().unwrap().push(body);
+                    tokens.exchanged.lock().unwrap().push(body);
+                    tokens.asked.notify_one();
+                    let _answering = tokens.held.lock().await;
                     Json(json!({"access_token":"sample-access","refresh_token":"sample-refresh"}))
                 }),
             );
@@ -461,12 +475,19 @@ async fn the_owner_browser_callback_finishes_sign_in_without_a_paste() {
         "/oauth/flows/{}/complete",
         pasted["flow_id"].as_str().unwrap()
     );
-    let query = answer(&pasted, "pasted-code");
-    let reply = call(Method::POST, path)
-        .json(&json!({"query":query.split_once('?').unwrap().1}))
-        .send()
-        .await
-        .unwrap();
+    let target = answer(&pasted, "pasted-code");
+    let paste = async |query: &str| {
+        call(Method::POST, path.clone())
+            .json(&json!({"query":query}))
+            .send()
+            .await
+            .unwrap()
+    };
+    assert_eq!(
+        refusal(paste(&format!("{PUBLIC}{target}")).await).await,
+        (400, "invalid_callback_query".into())
+    );
+    let reply = paste(target.split_once('?').unwrap().1).await;
     assert_eq!(reply.status(), StatusCode::OK);
 
     let shown = format!("{finished} {:?}", core.stop_reading());
@@ -479,6 +500,82 @@ async fn the_owner_browser_callback_finishes_sign_in_without_a_paste() {
     ] {
         assert!(!shown.contains(secret), "{secret}");
     }
+}
+
+/// Sends `request` and closes the page once the provider has been asked for the tokens. Returns when the core has
+/// ended that connection, and the request with it.
+async fn close_during_exchange(host: &str, provider: &Provider, request: &str) {
+    let mut page = TcpStream::connect(host).await.unwrap();
+    page.write_all(request.as_bytes()).await.unwrap();
+    timeout(WAIT, provider.asked.notified())
+        .await
+        .expect("the core asks for the tokens");
+    page.shutdown().await.unwrap();
+    let mut answer = Vec::new();
+    timeout(WAIT, page.read_to_end(&mut answer))
+        .await
+        .expect("the core ends a closed page's connection")
+        .unwrap();
+    assert!(answer.is_empty(), "the closed page got an answer");
+}
+
+#[tokio::test]
+async fn a_page_closed_during_the_exchange_still_finishes_the_sign_in() {
+    let (db, dir) = signing_in("mcp_closed_page");
+    let provider = Provider::start(&dir).await;
+    let magpie = Magpie::start(vec![]);
+    let core = public_core(&db, &magpie, &dir);
+    let origin = core.agents.strip_suffix("/api/lina/agents").unwrap();
+    let host = origin.strip_prefix("http://").unwrap();
+    let call = |method, path: &str| api_req(method, &core, path, Some(TOKEN), Some(OWNER_ADDRESS));
+    for pasted in [false, true] {
+        let flow = call(Method::POST, "/oauth/flows")
+            .json(&json!({"agent":"alpha","route":"mail"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let path = format!("/oauth/flows/{}", flow["flow_id"].as_str().unwrap());
+        let query = format!("state={}&code=sample-code", flow["state"].as_str().unwrap());
+        let callback = format!("/oauth/callback?{query}");
+        let (line, body) = if pasted {
+            let body = json!({"query":query}).to_string();
+            (format!("POST /api/lina{path}/complete"), body)
+        } else {
+            (format!("GET {callback}"), String::new())
+        };
+        let request = format!(
+            "{line} HTTP/1.1\r\nhost: {host}\r\nx-forwarded-for: {OWNER_ADDRESS}\r\nx-lina-client: web\r\n\
+             x-lina-token: {TOKEN}\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let answering = provider.held.lock().await;
+        close_during_exchange(host, &provider, &request).await;
+        let reloaded = browser(origin, &callback, OWNER_ADDRESS).await;
+        assert_eq!(
+            refusal(reloaded).await,
+            (409, "flow_already_used".into()),
+            "{line}"
+        );
+        drop(answering);
+        let ended = timeout(WAIT, async {
+            loop {
+                let reply = call(Method::GET, &path).send().await.unwrap();
+                let status = reply.json::<Value>().await.unwrap()["status"].take();
+                if status != "pending" {
+                    break status;
+                }
+            }
+        })
+        .await
+        .expect("the flow ends after its page closed");
+        assert_eq!(ended, "completed", "{line}");
+    }
+    assert_eq!(provider.exchanged().len(), 2);
 }
 
 #[tokio::test]

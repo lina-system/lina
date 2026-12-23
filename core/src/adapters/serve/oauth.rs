@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, Res};
 use crate::permissions::mcp_oauth::relay::{
-    CompleteFlowRequest, RelayError, SERVER_CALLBACK, StartFlowRequest,
+    CompleteFlowRequest, CompleteFlowResponse, RelayError, SERVER_CALLBACK, StartFlowRequest,
 };
 use crate::services::mcp::Installation;
 
@@ -44,12 +44,33 @@ async fn unkept(mut res: Response) -> Response {
 
 /// Redirects to a page without a query, so the browser's history does not keep the code.
 async fn callback(State(app): AppState, device: Device, uri: Uri) -> Res<Redirect> {
-    runtime(&app)?
-        .relay
-        .complete_by_state(&device.owner_identity(), uri.query().unwrap_or_default())
-        .await
-        .map_err(relay_err)?;
+    let relay = Arc::clone(&runtime(&app)?.relay);
+    finish(async move {
+        let query = uri.query().unwrap_or_default();
+        relay
+            .complete_by_state(&device.owner_identity(), query)
+            .await
+    })
+    .await?;
     Ok(Redirect::to(DONE))
+}
+
+/// Runs a completion on a task of its own. A reloaded or closed page drops its request, and the code it brought is
+/// already spent: the exchange must still end the flow.
+async fn finish(
+    completion: impl Future<Output = Result<CompleteFlowResponse, RelayError>> + Send + 'static,
+) -> Res<CompleteFlowResponse> {
+    tokio::spawn(completion)
+        .await
+        .map_err(|error| {
+            eprintln!("lina-core: MCP sign-in completion failed: {error}");
+            Refusal::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "oauth_completion_failed",
+                "The sign-in did not finish.",
+            )
+        })?
+        .map_err(relay_err)
 }
 
 pub(super) fn routes() -> Router<Arc<App>> {
@@ -132,12 +153,9 @@ async fn complete_flow(
 ) -> JsonRes {
     let id = parse_id(&flow_id, "unknown_flow")?;
     let Json(req) = body.map_err(|e| bad_json(&e))?;
-    let rt = runtime(&app)?;
-    let completed = rt
-        .relay
-        .complete(&device.owner_identity(), id, req)
-        .await
-        .map_err(relay_err)?;
+    let relay = Arc::clone(&runtime(&app)?.relay);
+    let completed =
+        finish(async move { relay.complete(&device.owner_identity(), id, req).await }).await?;
     Ok(Json(serde_json::to_value(completed).unwrap_or(Value::Null)))
 }
 
