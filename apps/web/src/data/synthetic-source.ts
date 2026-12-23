@@ -23,7 +23,9 @@ import { currentSettings, historyView, invalidDetail, modelsView, revisionOf, se
 
 import { agentFinalOf, FINAL_LIMIT, newMessageId, type Automation, type AutomationAction } from "../../../client/src/api/client";
 
-export const SYNTHETIC_CORE_VERSION = "0.1.0-alpha.0.dev.0+synthetic", SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
+/** The scene has no core, so its version is no LINA version unless a check names one. */
+const SYNTHETIC_CORE_VERSION = "synthetic";
+export const SETTINGS_WRITER = { principal: SYNTHETIC_OWNER.id, device: "나침반", other: "먹물" } as const;
 export const TALK_FRAME_MS = 400, AGENT_REPLY_DELTAS = ["네, 보고 있어요. ", "지금 하는 일을 ", "정리해서 바로 ", "알려 드릴게요."] as const, APP_FIRST_LINE = "[LINA app]";
 export const NODE_INVITE_CODE = "k7m2-p9x4", NODE_INVITE_S = 600, NODE_JOIN_MS = 2_500;
 /** A run that still holds the task: a take-over cancels these, and a hand-back waits for none (lina#600). */
@@ -114,7 +116,6 @@ function bodyOf(scene: Scene, name: RouteName, id?: string): unknown {
     }
     case "connections": return { connections: [] };
     case "devices": return scene.devices;
-    case "status": return { version: 1, at: nowSeconds(), core_version: SYNTHETIC_CORE_VERSION, engines: { running: 0, waiting: 0 }, checks: [] };
     case "report": { const [report, version] = (id ?? "").split("@"), found = scene.reports[report]; return found ? reportOf(found, version ? Number(version) : undefined) : undefined; }
     case "reports": return { reports: Object.values(scene.reports).filter((r) => r.summary.item_id === id).map(summaryOf) };
     case "desk": return DESK;
@@ -341,12 +342,14 @@ export class SyntheticSource implements Source {
   private raceNext: boolean;
   get agentTalks() { return sceneMap(agentTalksOf, this.scene); }
   readonly stream: StreamConnection[] = [];
+  core: string;
   reads = 0;
   readonly push: SyntheticPush;
   readonly pushManager = new SyntheticPushManager();
   readonly settingsWrites: { kind: "patch" | "rollback"; ifMatch: string | null; status: number }[] = [];
 
-  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean } = {}) {
+  constructor(options: { seed?: number; now?: number; manyTodos?: boolean; delegatedTodos?: boolean; preparedTodos?: boolean; manyFinished?: boolean; todoList?: boolean; scene?: Scene; talk?: TalkScript | null; live?: StreamScript; pushOff?: boolean; settings?: SettingsScript | null; reports?: boolean; cards?: boolean; chats?: boolean; attached?: boolean; layout?: boolean; long?: boolean; deskVersions?: boolean; newPosts?: boolean; core?: string } = {}) {
+    this.core = options.core ?? SYNTHETIC_CORE_VERSION;
     if (options.deskVersions) this.deskVersions = this.versionDemo = new SyntheticVersions(DESK_VERSIONS, nowSeconds);
     this.reportsDemo = options.reports ?? false; this.todoCards = Boolean(options.todoList || options.preparedTodos); this.cardsDemo = options.cards ?? false; this.chatsDemo = options.chats ?? false; this.attachedDemo = options.attached ?? false;
     this.layoutDemo = options.layout ?? false;
@@ -515,9 +518,9 @@ export class SyntheticSource implements Source {
     const at = nowSeconds();
     this.reads += 1;
     if (this.tokenRefused) return { kind: "failed", offline: false, at, denied: true };
-    const body = bodyOf(this.scene, name, id);
+    const body = name === "status" ? { version: 1, at, core_version: this.core, engines: { running: 0, waiting: 0 }, checks: [] } satisfies Routes["status"] : bodyOf(this.scene, name, id);
     if (body === undefined) return { kind: "missing", at };
-    const key = `${name}:${id ?? ""}`, version = versions.get(this.scene) ?? 0;
+    const key = `${name}:${id ?? (name === "status" ? this.core : "")}`, version = versions.get(this.scene) ?? 0;
     if (name === "settings") this.settingsRead = revisionOf(this.scene.settings).id;
     if (this.served.get(key) === version) return { kind: "unchanged", at };
     this.served.set(key, version);

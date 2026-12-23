@@ -136,6 +136,8 @@ fn blocked(rule: BlockRule) -> &'static str {
         BlockRule::NoTargets => "대상 파일을 알 수 없는 도구",
         BlockRule::RunsProgram => "파일로 프로그램을 실행하는 호출",
         BlockRule::McpNotGiven => "이 턴에 없는 MCP 서버",
+        BlockRule::McpRemoved => "담당에게서 뺀 MCP 서버",
+        BlockRule::McpUnread => "MCP 서버 권한을 확인하지 못함",
         BlockRule::NodeStore => "노드의 사본 보호",
         BlockRule::HardLine => "항상 막는 명령",
         BlockRule::ReadRefused => "읽을 수 없는 대상",
