@@ -10,6 +10,7 @@ use lina_core::memory::feed::{self, Change, Contributed, Error, Proposal};
 use lina_core::store::{AgentId, Store, StoreError, Transaction};
 use serde::Deserialize;
 use tokio::sync::Barrier;
+use tokio_postgres::Client;
 use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
@@ -855,6 +856,13 @@ async fn a_pair_shares_a_card_only_where_one_report_says_less_and_neither_says_o
                 other => panic!("{}: {other:?}", pair.id),
             }
         }
+        // Which report comes first is up to their keys, so the quote rule must answer the same both ways.
+        let quotes = r2::<bool, bool>(&w.o, "SELECT memory.feed_same_quote(a.span_id, b.span_id), memory.feed_same_quote(b.span_id, a.span_id)
+            FROM memory.feed_contributions AS a, memory.feed_contributions AS b WHERE a.contribution_id = $1 AND b.contribution_id = $2",
+            &[&made[0], &made[1]]).await;
+        if quotes.0 != quotes.1 || (quotes.0 && !pair.one_card) {
+            wrong.push(format!("{}: the same quote {quotes:?}", pair.id));
+        }
         let cards = w.cards(&holder, false).await;
         if (cards.len() == 1) != pair.one_card {
             wrong.push(format!("{}: {} cards", pair.id, cards.len()));
@@ -1187,10 +1195,8 @@ async fn of_two_conflicting_reports_at_once_only_one_joins_a_hidden_card() {
     assert_eq!(w.shown().await, BTreeSet::from([dearer.unwrap()]));
 }
 
-#[tokio::test]
-async fn a_group_s_report_by_another_person_keeps_what_the_owner_said() {
-    let w = World::new("feed_cards_group").await;
-    let second = second_person(&w).await;
+/// A group of everyone there is.
+async fn club(w: &World) -> String {
     let group: i64 = one(
         &w.o,
         "INSERT INTO memory.groups (name) VALUES ('Harbor club') RETURNING group_id",
@@ -1198,6 +1204,41 @@ async fn a_group_s_report_by_another_person_keeps_what_the_owner_said() {
     )
     .await;
     run(&w.o, "INSERT INTO memory.group_members (group_id, person_id) SELECT $1, person_id FROM memory.people", &[&group]).await;
+    format!("group:{group}")
+}
+
+/// Nothing writes a group's row yet, so the store's owner does, as an agent of *holder* would.
+async fn group_writer(w: &World, holder: Option<&str>) -> Client {
+    let writer = connect(&w.db.owner_dsn()).await;
+    act_as(&writer, "beta").await;
+    if let Some(holder) = holder {
+        run(
+            &writer,
+            "SELECT set_config('lina.holder', $1, false)",
+            &[&holder],
+        )
+        .await;
+    }
+    writer
+}
+
+/// Gives *group* a report like *report*.
+async fn share(writer: &Client, group: &str, report: i64) -> Result<i64, tokio_postgres::Error> {
+    let row = writer
+        .query_one("INSERT INTO memory.feed_contributions (agent_id, holder, turn_id, source_id, span_id, link, title,
+                event, change, summary, reason, event_on, read_at, announcement_key)
+            SELECT agent_id, $1, turn_id, source_id, span_id, link, title, event, change, summary, reason, event_on, read_at,
+                encode(sha256(gen_random_uuid()::text::bytea), 'hex')
+            FROM memory.feed_contributions WHERE contribution_id = $2 RETURNING contribution_id", &[&group, &report])
+        .await?;
+    Ok(row.get(0))
+}
+
+#[tokio::test]
+async fn a_group_s_report_by_another_person_keeps_what_the_owner_said() {
+    let w = World::new("feed_cards_group").await;
+    let second = second_person(&w).await;
+    let group = club(&w).await;
     let short = w.harbor("alpha", "short", SHORT).await;
     let id = w.card_of(short).await.id;
     for signal in [Signal::Read, Signal::Save, Signal::Hide] {
@@ -1206,24 +1247,8 @@ async fn a_group_s_report_by_another_person_keeps_what_the_owner_said() {
     let theirs = w
         .reported_for(&second, &harbor("beta", "priced", PRICED))
         .await;
-    // Nothing writes a group's row yet, so the store's owner does, as the second person's agent would.
-    let writer = connect(&w.db.owner_dsn()).await;
-    act_as(&writer, "beta").await;
-    run(
-        &writer,
-        "SELECT set_config('lina.holder', $1, false)",
-        &[&second],
-    )
-    .await;
-    let shared: i64 = one(&writer, "INSERT INTO memory.feed_contributions (agent_id, holder, turn_id, source_id, span_id, link, title,
-            event, change, summary, reason, event_on, read_at, announcement_key)
-        SELECT agent_id, $1, turn_id, source_id, span_id, link, title, event, change, summary, reason, event_on, read_at, announcement_key
-        FROM memory.feed_contributions WHERE contribution_id = $2 RETURNING contribution_id",
-        &[&format!("group:{group}"), &theirs]).await;
-    assert_eq!(
-        one::<String>(&writer, "SELECT current_setting('lina.holder')", &[]).await,
-        second
-    );
+    let writer = group_writer(&w, Some(&second)).await;
+    let shared = share(&writer, &group, theirs).await.unwrap();
     let card = w.card(&id).await.unwrap();
     assert_eq!(reports(&card), BTreeSet::from([short, shared]));
     assert!(card.state.read && card.state.saved && card.state.hidden);
@@ -1306,4 +1331,103 @@ async fn the_id_a_split_card_had_opens_what_stayed_whichever_report_moved() {
             BTreeSet::from([short, priced])
         );
     }
+}
+
+#[tokio::test]
+async fn a_group_s_report_leaves_its_writer_who_they_were() {
+    let w = World::new("feed_cards_writer").await;
+    let second = second_person(&w).await;
+    let group = club(&w).await;
+    // Comes last among the persons with signals, and is in no group.
+    let outsider = second_person(&w).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let id = w.card_of(short).await.id;
+    w.say(Signal::Hide, Target::Item, &id).await;
+    w.reported_for(&outsider, &harbor("alpha", "short", SHORT))
+        .await;
+    w.as_reader(&outsider, async |tx| {
+        preferences::signal(tx, Uuid::new_v4(), Signal::Save, Target::Item, &id).await
+    })
+    .await
+    .unwrap();
+    let theirs = w
+        .reported_for(&second, &harbor("beta", "priced", PRICED))
+        .await;
+    const WHO: &str = "SELECT coalesce(current_setting('lina.holder', true), ''), public.lina_current_person() || ' ' || public.lina_current_agent()";
+
+    for (holder, setting, who) in [
+        (
+            Some(second.as_str()),
+            second.clone(),
+            format!("{second} beta"),
+        ),
+        (None, String::new(), "owner beta".to_owned()),
+    ] {
+        let writer = group_writer(&w, holder).await;
+        let expected = (setting, who);
+        exec(&writer, "BEGIN").await;
+        share(&writer, &group, theirs).await.unwrap();
+        assert_eq!(r2::<String, String>(&writer, WHO, &[]).await, expected);
+
+        // It fails while it acts for the owner, whose turn another session holds, and the transaction goes on.
+        exec(
+            &writer,
+            "ROLLBACK; BEGIN; SAVEPOINT before; SET LOCAL lock_timeout = '50ms'",
+        )
+        .await;
+        let other = connect(&w.db.owner_dsn()).await;
+        exec(&other, "BEGIN; SELECT pg_advisory_xact_lock(hashtextextended('memory.feed_signal_parts owner', 0))").await;
+        let failed = share(&writer, &group, theirs).await.unwrap_err();
+        assert_eq!(failed.code(), Some(&SqlState::LOCK_NOT_AVAILABLE));
+        exec(&writer, "ROLLBACK TO before").await;
+        exec(&other, "COMMIT").await;
+        assert_eq!(r2::<String, String>(&writer, WHO, &[]).await, expected);
+        share(&writer, &group, theirs).await.unwrap();
+        exec(&writer, "COMMIT").await;
+        assert_eq!(r2::<String, String>(&writer, WHO, &[]).await, expected);
+    }
+    assert_eq!(w.shown().await, BTreeSet::new());
+}
+
+#[tokio::test]
+async fn group_reports_and_the_owner_s_own_signal_at_once_take_turns() {
+    let w = World::new("feed_cards_group_turns").await;
+    let second = second_person(&w).await;
+    let group = club(&w).await;
+    let short = w.harbor("alpha", "short", SHORT).await;
+    let id = w.card_of(short).await.id;
+    w.say(Signal::Save, Target::Item, &id).await;
+    let theirs = w
+        .reported_for(&second, &harbor("beta", "priced", PRICED))
+        .await;
+    w.as_reader(&second, async |tx| {
+        preferences::signal(tx, Uuid::new_v4(), Signal::Save, Target::Item, &id).await
+    })
+    .await
+    .unwrap();
+    let (one_writer, other_writer) = (
+        group_writer(&w, Some(&second)).await,
+        group_writer(&w, None).await,
+    );
+    exec(&one_writer, "BEGIN").await;
+    let first = share(&one_writer, &group, theirs).await.unwrap();
+    let (other, hide, ()) = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        tokio::join!(
+            share(&other_writer, &group, theirs),
+            w.say(Signal::Hide, Target::Item, &id),
+            async {
+                w.waiting(2).await;
+                exec(&one_writer, "COMMIT").await;
+            }
+        )
+    })
+    .await
+    .expect("nobody waits for ever");
+    assert!(hide.state.hidden);
+    assert_eq!(w.shown().await, BTreeSet::new());
+    let card = w.card(&id).await.unwrap();
+    assert_eq!(
+        reports(&card),
+        BTreeSet::from([short, first, other.unwrap()])
+    );
 }

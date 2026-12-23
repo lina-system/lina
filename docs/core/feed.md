@@ -95,18 +95,58 @@ It also refuses some true summaries: a day in `event_on` when a count from 1900 
 
 The agent, the holder, the page's address, the event and the passage identify a contribution. The address is the one passed to `read`, compared in one form, which `normal_address` in `core/src/memory/feed.rs` makes. It parses the address as a reader does, so a Korean path counts the same raw and percent-encoded. It drops user info, the dot after the host, the default port, an empty query, slashes at the end of the path, and a fragment, unless the fragment starts with `/` or `!` and so names a route. Other differences, such as upper case in the path or the order of the query, make another address. Case and spacing in the event and the passage do not matter, and another `change` label is still the same item. Proposing it again returns the first row, in the same turn or in a later turn that read the page again. The first wording and label stay.
 
-The agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it or with another filter in `?q=`, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [#818](https://github.com/lina-system/lina/issues/818) groups items.
+The agent chooses the passage, so quoting a longer or shorter part of the same announcement, naming the event differently, or reading the page through another address that redirects to it or with another filter in `?q=`, still adds a row. The store does not guess that two passages mean the same item. [#816](https://github.com/lina-system/lina/issues/816) adds a stable entry key and revision, and [cards](#cards) group the rows.
 
 Two agents that cite the same announcement keep a row each. `memory.feed_withdraw` takes one back. An agent can take back its own. The person, outside an agent scope, can take back any row they hold. The row is then hidden from every read, and a replay does not bring it back.
 
 Forgetting the source, its message or the passage deletes the contributions that rest on it. If an MCP tool answered a page before `read` brought it, forgetting the last `read` of it deletes them too. The row that [forgetting](pages.md#scopes-rls-and-trust-grades) removes leaves no mark in the feed, so an agent that reads the page anew can propose it again.
+
+## Cards
+
+A card is one announcement and its change, with every report of it that the reader may read. A report is one row of `memory.feed_contributions`. A cancellation, a new day or a correction is a card of its own, linked with the first, also when its page has the same address. Cards are computed at each read (`memory.feed_cards`, migration `0387`) and `core/src/memory/feed/cards.rs` puts them together. No model is called. There is no route for them yet.
+
+A card shows the title, summary and day of its latest report, the earliest known publication date, the latest read, each agent once and all its reports. All of these are computed again when a report is removed.
+
+### Which reports share a card
+
+`memory.feed_card_facts` gives each report a key when it is added, from the event's name, its day or year, the change, and every further time, day and number in the passage. Without a further figure the passage's words count instead. Reports with one key share a card. So does a pair with the same event name, year, day and change where one of these holds:
+
+- **Same quote:** one passage holds the other's words, and the longer passage stands on the page of the shorter report. What a page added since is news.
+- **Fewer figures:** the event has a day, and the further figures of one report are all among the other's. They must include a time or a day, because two events may share a price. The fuller report may add no other day, and no time if the other states one: an extra show is news.
+
+A figure that each has and the other lacks is a conflict. **A report that fits two others which do not fit each other is uncertain and stays alone.** The whole set decides, so the order of arrival does not matter. A linked card of the same change and day is marked `unsure`, because it may be the same announcement.
+
+How far two reports may differ is provisional. It is set in `memory.feed_fewer_figures` and `memory.feed_same_quote`. That a minor edit updates its card with the latest words is provisional too, and is set in `memory.feed_minor_edit_in_place()`.
+
+Known limits:
+
+- Two sites that share only a price or a count stay apart, and so do two sites that name the event differently. Of ten pairs of ordinary reports in `core/tests/fixtures/feed_card_pairs.json`, eight share a card.
+- "19:00" and "19:00, 55,000 won" share a card until a third site reports "19:00, 800 seats". Then all three stand alone, because the first fits both others.
+- The rules compare figures and names, not meaning. Two events of one name on one day at one time are one card if neither report has a figure that conflicts, also in two cities.
+- A page that states a price beside the same time as before, but gave none then, updates its card. Leaving it out was no conflict.
+
+### Ids
+
+A card's id is the least key of its reports, so the same reports have the same id for every reader and in any order. It can change when a report comes or goes. Every key of a card opens it, so an id seen before stays good, also when its report was taken back and one card still fits it. After a split it opens what stayed. An id whose reports were all forgotten opens nothing. After a join the card has the id of the card joined into.
+
+### What the person said
+
+A signal on a card covers the keys of all its reports (`memory.feed_signal_parts`), and a later report that joins a covered card is covered too. When a conflicting report takes a hidden card apart, only the conflicting report appears. A card is hidden only if every report in its group is covered, so no news is hidden with an old report. A person who joins a group later can see an uncovered report of that group on a card they had hidden.
+
+`cards::join` records that two cards are one, `cards::split` that some reports are another announcement, and `cards::undo` takes either back. A correction is a row of `memory.feed_card_corrections`. It holds for that person only, wins over the rules above and changes no report. In a joined card, one hidden part hides the card. A split card starts unread, not saved and not hidden.
+
+### Exclusions
+
+An excluded topic takes the whole card away, whichever agent named the topic, and also when an event has that name. An excluded source, as an address or in words, takes its own reports away, and the card keeps the others. `memory.feed_item_labels` holds the topics and the publisher of a report, and only `cards::label` writes it.
+
+**Not covered yet:** no agent tool calls `cards::label`. Until [#816](https://github.com/lina-system/lina/issues/816) is connected, an excluded topic acts on cards only through the event's name, and a source excluded in words does not act on them. `memory.feed_owner_contributions` lists reports, not cards, and applies neither topics nor hiding.
 
 ## Who reads what
 
 | Reader | Sees |
 | --- | --- |
 | An agent | Its own rows for the current person and their groups (`lina_agent_rows`, `public.lina_apply_holder_rls`) |
-| The person | `memory.feed_owner_contributions`: the rows of every agent held by the person or a group they belong to, with the passage |
+| The person | `memory.feed_cards`, and `memory.feed_owner_contributions`: the rows of every agent held by the person or a group they belong to, with the passage |
 | Another person, or a group's nonmember | Nothing |
 
 `memory.feed_owner_contributions` raises `insufficient_privilege` in an agent scope, so listing every agent's items for the person gives no agent access to another's page or passage. It leaves out a row whose passage no longer matches its digest.
@@ -126,7 +166,7 @@ The person chooses the topics and sources their agents follow, and says what the
 
 These choices affect the feed alone. They never create a [standing rule](pages.md), a permission, a goal, a to-do, a notice or a message.
 
-Item ids are opaque text until [#818](https://github.com/lina-system/lina/issues/818) defines cards.
+An item is a [card](#cards), and its id is the card's.
 
 ### Check interval
 
@@ -138,9 +178,9 @@ A follow with no chosen interval is checked every 6 hours, at any hour. That def
 | --- | --- | --- |
 | `read` | item | Marks it as read. No preference, no permission |
 | `save` | item | Keeps it as saved |
-| `hide` | item | Marks this one item as hidden, after a refresh too |
+| `hide` | item | Hides this card, after a refresh and a new report of the same too. A later change to the event still appears |
 | `fewer` | item, topic, source | Asks for fewer like it. Blocks nothing |
-| `exclude` | topic | No agent checks it. Items already proposed or found another way can still appear |
+| `exclude` | topic | No agent checks it, and its cards leave the feed as far as [reports name topics](#exclusions) |
 | `exclude` | source | Keeps everything from its address out, whichever agent finds it |
 
 One rule resolves contradictory signals. **A signal stands until it is undone, and among standing signals the most restrictive wins, whatever their order.** Excluding wins over following and over `fewer`. Hiding wins over saving. A signal that already stands is not recorded again, so one undo restores exactly what held before. An explicit signal is never replaced by an inference.
@@ -156,7 +196,7 @@ A source named in words, such as a newspaper's title, keeps every word, also aft
 - A read of several addresses in one call keeps no address after a redirect, so an exclusion of the page a redirect led to does not apply there.
 - A row from before migration `0381` gets its addresses when the person next excludes a source, or when its agent next adds an item. A person who joins a group after excluding a source can see such a row of the group until then.
 
-A contribution names no topic and no item id yet. Until [#818](https://github.com/lina-system/lina/issues/818) defines cards, an excluded topic, or a source excluded in words, acts only on what `feed_checks`, `feed_excluded` and `feed_publish_check` answer, and hiding acts only on what `feed_item_states` answers. The explanation of each signal says so.
+That list of contributions applies no excluded topic, no source excluded in words and no hiding. [Cards](#exclusions) do.
 
 ## What an agent can learn
 
