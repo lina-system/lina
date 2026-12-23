@@ -66,6 +66,22 @@ test("neither a late older answer nor a read that never ends brings a withdrawn 
   expect(view.queryByText(TEXT)).toBeNull();
 });
 
+test("a read from before the text was closed never fills the reopened one", async () => {
+  const { view, core, button } = await openSource();
+  const late = openGate();
+  core.gate = late.promise;
+  laterBatch(view.store);
+  fireEvent.blur(window);
+  await waitFor(() => expect(view.queryByText(TEXT)).toBeNull());
+  core.answer = "withdrawn";
+  core.gate = Promise.resolve();
+  fireEvent.click(button);
+  await view.findByText(W.sourceHidden);
+  late.open();
+  await act(() => settle());
+  expect(view.queryByText(TEXT)).toBeNull();
+});
+
 test("a slow core still shows the text when a second read has started meanwhile", async () => {
   const { view, core } = await openSource();
   act(() => view.store.setLive("down"));
