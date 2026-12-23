@@ -20,7 +20,9 @@ REVOKE ALL ON memory.relationship_lines FROM PUBLIC, lina_app;
 GRANT SELECT ON memory.relationship_lines TO lina_app;
 
 -- Keeps the calling agent's page about the person and its lines from changing until the transaction ends. False when
--- another transaction is changing them: it never waits, so it cannot deadlock with a forget.
+-- another transaction is changing them: it never waits, so it cannot deadlock with a forget. FOR UPDATE on the page also
+-- stops a new line, whose foreign key locks the page: one not committed yet makes this false, and a later one waits for
+-- the sentence and then erases it.
 CREATE FUNCTION memory.hold_relationship_memory() RETURNS boolean
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -28,7 +30,7 @@ DECLARE
 BEGIN
     SELECT p.slug INTO v_page FROM memory.pages AS p
     WHERE p.person = 'owner' AND p.agent_id = public.lina_current_agent() AND p.holder = public.lina_current_person()
-    FOR SHARE NOWAIT;
+    FOR UPDATE NOWAIT;
     PERFORM FROM memory.lines AS l WHERE l.page_slug = v_page FOR SHARE NOWAIT;
     RETURN true;
 EXCEPTION WHEN lock_not_available THEN
