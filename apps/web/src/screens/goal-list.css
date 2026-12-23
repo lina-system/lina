@@ -116,6 +116,7 @@
 .goal-filters .mark { width: 26px; height: 26px; font-size: var(--t-meta); line-height: var(--lh-meta); letter-spacing: var(--ls-small); }
 .goal-filters .goal-everyone { width: 28px; min-width: 28px; min-height: 28px; color: var(--label-2); }
 .goal-everyone > .icon { width: 16px; height: 16px; }
+.split .goal-everyone[aria-pressed=true] { box-shadow: var(--shadow-pressed); }
 .goal-filters [aria-pressed=true] { color: var(--flat-ink); background: var(--flat-select); }
 .goal-filters [aria-pressed=true]:not(.goal-everyone) { box-shadow: inset 0 0 0 var(--line) var(--ring); }
 .goals-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; padding: 8px 8px 22px; overscroll-behavior: contain; }

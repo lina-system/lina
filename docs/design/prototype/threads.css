@@ -270,6 +270,11 @@ body:has(#goal-board) .workspace > header {
   width: 28px;
   min-height: 28px;
 }
+@media (min-width: 901px) {
+  #goal-board .g-all[aria-pressed='true'] {
+    box-shadow: var(--shadow-pressed);
+  }
+}
 .goal-people .face {
   width: 26px;
   height: 26px;
