@@ -118,6 +118,13 @@ test.describe("a comparison over HTTP", () => {
       return Math.max(outer.left - inner.left, inner.right - outer.right, outer.top - inner.top, inner.bottom - outer.bottom);
     }));
     expect(Math.max(...spill)).toBeLessThanOrEqual(0);
+    // Text over a rounded corner still hits the chip, so each line's ends are measured against the corner's curve.
+    const past = await chips.evaluateAll((all) => all.flatMap((chip) => {
+      const text = document.createRange(), box = chip.getBoundingClientRect(), radius = Math.min(parseFloat(getComputedStyle(chip).borderTopLeftRadius), box.height / 2, box.width / 2);
+      text.selectNodeContents(chip);
+      return [...text.getClientRects()].flatMap((line) => [line.left - box.left, box.right - line.right].flatMap((x) => [line.top - box.top, box.bottom - line.bottom].map((y) => (x < radius && y < radius ? Math.hypot(radius - x, radius - y) - radius : 0))));
+    }));
+    expect(Math.max(...past)).toBeLessThanOrEqual(0);
   });
 
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
