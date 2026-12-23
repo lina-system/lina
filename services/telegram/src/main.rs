@@ -753,7 +753,7 @@ impl Client {
     }
 
     /// Reads only rows already released by the core's single outgoing dispatcher (`state = 'sent'`),
-    /// so Telegram obeys the same notification switch and pacing as every other channel.
+    /// so Telegram obeys the same notification switch and pacing as every other delivery.
     /// Tracks and persists `(sent_at_rfc3339, id)` at microsecond precision after each delivery.
     /// Asks the core again before every message, because the person may have turned notifications off, or seen or
     /// answered the item, while the one before it was on its way.

@@ -1,4 +1,4 @@
-//! Single notification classification table, upgrade-only ordering, and channel presentation rules.
+//! Single notification classification table, upgrade-only ordering, and presentation rules.
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
