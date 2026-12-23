@@ -199,7 +199,8 @@
 /* A held row's menu on a wide window stands over the list's edge. */
 .goal-list > .action-menu { left: calc(var(--rail) + var(--goals) - 20px); width: 248px; }
 .goal-row.is-renaming { flex-wrap: wrap; padding: 3px 8px 3px calc(var(--row-start) - 10px); }
-.is-renaming > .write-error { flex-basis: 100%; margin: 4px 0; }
+.goal-row.is-renaming > :is(.note, .write-error) { flex-basis: 100%; }
+.is-renaming > .write-error { margin: 4px 0; }
 
 /* On a phone the panel stands in the list, and a held row shows it as a sheet until release. */
 .goal-solo { position: relative; display: grid; gap: 6px; padding: 12px 12px 14px; border: var(--line) solid var(--edge); border-radius: var(--r-bubble); background: var(--raised); overflow-wrap: anywhere; }

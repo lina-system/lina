@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { agentTalkPath, sentMessageId, talkPath, talkText, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
+import { agentTalkPath, sentMessageId, talkPath, talkText, titlePath, type AgentTalkHistory, type TalkRequest } from "../../client/src/api/client";
 import { APP, findClippedText, LIST_ROUTES, phoneViewport, serveCore } from "./helpers";
 import { longTalk } from "./long-talk";
 
@@ -660,6 +660,166 @@ test("on a wide window holding a goal or Shift+F10 opens its menu, whose entries
   await expect(page).toHaveURL(/#\/talk\/ag-1$/);
   await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리 2");
   await expect(page.getByRole("textbox", { name: "메시지" })).toBeFocused();
+});
+
+// A chat that opens takes the cursor, so a test that moves the focus waits for that first.
+const chatReady = (page: Page) => expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+const openMenu = async (page: Page, id: string) => {
+  await goal(page, id).focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByTestId("goal-menu")).toBeVisible();
+};
+
+test("a refused rename keeps its field, the typed name and the reason in the row, also after its group is folded or filtered out", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  let refuse = true;
+  const sent: string[] = [];
+  await serveCore(page, { routes: LIST_ROUTES, onApi: async (route, url, source) => {
+    if (route.request().method() !== "POST" || url.pathname !== titlePath("G1")) return false;
+    sent.push(route.request().postDataJSON().title);
+    if (refuse) await route.fulfill({ status: 403, json: { error: { code: "not_owner_device", message: "refused" } } });
+    else {
+      const item = await source.read("item", "G1");
+      await route.fulfill({ json: item.kind === "data" ? item.data : null });
+    }
+    return true;
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  await chatReady(page);
+  const row = goal(page, "G1"), name = list(page).getByRole("textbox", { name: "목표 이름" }), error = list(page).getByRole("alert");
+  const box = async (of: typeof name) => (await of.boundingBox())!;
+  const rename = async (text: string) => {
+    await openMenu(page, "G1");
+    await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+    await expect(name).toBeFocused();
+    const { width } = await box(name);
+    await name.fill(text);
+    return width;
+  };
+  const width = await rename("거절될 이름");
+  await name.press("Enter");
+  await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+  await expect(name).toHaveValue("거절될 이름");
+  await expect(name).toBeFocused();
+  const field = await box(name);
+  expect(field.width).toBeCloseTo(width, 0);
+  expect((await box(error)).y).toBeGreaterThanOrEqual(field.y + field.height);
+  await name.press("Escape");
+  await expect(row).toContainText("릴리스 노트 정리");
+  await expect(error).toHaveCount(0);
+  await expect(row).toBeFocused();
+
+  await rename("다시 거절될 이름");
+  await name.press("Enter");
+  await expect(error).toBeVisible();
+  refuse = false;
+  await name.fill("받아들일 이름");
+  await name.press("Enter");
+  await expect(name).toHaveCount(0);
+  await expect(row).toBeFocused();
+  expect(sent).toEqual(["거절될 이름", "다시 거절될 이름", "받아들일 이름"]);
+
+  refuse = true;
+  await rename("접어 둔 이름");
+  const group = list(page).locator(".goal-group", { has: page.getByTestId("goal-talk-0") }).locator(".goal-fold");
+  await group.click();
+  await expect(group).toHaveAttribute("aria-expanded", "false");
+  await expect.poll(() => sent.at(-1)).toBe("접어 둔 이름");
+  await group.click();
+  await expect(name).toHaveValue("접어 둔 이름");
+  await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+  await list(page).locator(".goal-filters button").nth(2).click();
+  await expect(name).toHaveCount(0);
+  await list(page).locator(".goal-everyone").click();
+  await expect(name).toHaveValue("접어 둔 이름");
+  await expect(error).toHaveText("이 기기에서는 바꿀 수 없음");
+});
+
+test("Search opened by its shortcut closes a held goal's menu for good", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  await page.goto(`${APP}#/talk/ag-1`);
+  await chatReady(page);
+  await openMenu(page, "G1");
+  await page.keyboard.press("Control+k");
+  await expect(page.getByTestId("search-palette")).toBeVisible();
+  await expect(page.getByTestId("goal-menu")).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(page.getByTestId("search-palette")).toHaveCount(0);
+  await expect(page.getByTestId("goal-menu")).toHaveCount(0);
+});
+
+for (const [width, from, form] of [[1440, "#/talk/ag-1", null], [1440, "#/talk/ag-1/items/G1", "aside"], [1024, "#/talk/ag-1/items/G1", "page"], [900, "#/talk/ag-1/items/G1", "page"]] as const) {
+  test(`quoting a goal at ${width}px on ${from} shows its agent's chat with the cursor in the field`, async ({ page }) => {
+    test.skip(phoneViewport(page), "wide layout only");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${APP}${from}`);
+    const panel = page.getByTestId("side-panel");
+    if (form) await expect(panel).toBeVisible();
+    if (form === "page") await page.getByTestId("toggle-goals").click();
+    if (form) await expect(panel).toHaveAttribute("data-form", form);
+    if (form !== "page") await chatReady(page);
+    await openMenu(page, "G1");
+    await page.getByRole("menuitem", { name: "대화에 인용" }).click();
+    await expect(page.getByTestId("agent-talk").getByTestId("talk-target")).toContainText("릴리스 노트 정리");
+    await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+    // Only a panel that covers the chat gives way.
+    await expect(panel).toHaveCount(form === "aside" ? 1 : 0);
+  });
+}
+
+for (const [width, unfolded] of [[1440, false], [1024, false], [1024, true]] as const) {
+  test(`quoting another agent's goal at ${width}px ${unfolded ? "beside an unfolded list leaves out" : "brings back"} the panel that chat had open`, async ({ page }) => {
+    test.skip(phoneViewport(page), "wide layout only");
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(`${APP}#/talk/ag-1/items/G1`);
+    const panel = page.getByTestId("side-panel");
+    await expect(panel).toBeVisible();
+    await page.locator('a[href$="#/talk/ag-2"]').first().click();
+    await expect(page).toHaveURL(/#\/talk\/ag-2$/);
+    await expect(panel).toHaveCount(0);
+    await chatReady(page);
+    if (unfolded) {
+      await page.getByTestId("talk-panel").click();
+      await page.getByTestId("toggle-goals").click();
+      await expect(panel).toHaveAttribute("data-form", "page");
+    }
+    await openMenu(page, "G1");
+    await page.getByRole("menuitem", { name: "대화에 인용" }).click();
+    await expect(page.getByTestId("agent-talk").getByTestId("talk-target")).toContainText("릴리스 노트 정리");
+    await expect(page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" })).toBeFocused();
+    await expect(page).toHaveURL(unfolded ? /#\/talk\/ag-1$/ : /#\/talk\/ag-1\/items\/G1$/);
+    if (unfolded) await expect(panel).toHaveCount(0);
+    else await expect(panel).toHaveAttribute("data-form", "aside");
+  });
+}
+
+test("quoting a goal from its row sends a draft that was left without its destination", async ({ page }) => {
+  test.skip(phoneViewport(page), "wide layout only");
+  const posts: string[] = [];
+  await serveCore(page, { routes: [...LIST_ROUTES, ["item", "G1"]], onApi: async (route, url) => {
+    if (route.request().method() !== "POST" || ![talkPath("G1"), agentTalkPath("ag-1")].includes(url.pathname)) return false;
+    posts.push(url.pathname);
+    await route.fulfill({ contentType: "text/event-stream", body: "event: done\ndata: {}\n\n" });
+    return true;
+  } });
+  await page.goto("/app/#/talk/ag-1");
+  const field = page.getByTestId("agent-talk").getByRole("textbox", { name: "메시지" }), quote = async () => {
+    await openMenu(page, "G1");
+    await page.getByRole("menuitem", { name: "대화에 인용" }).click();
+    await expect(page.getByTestId("talk-target")).toContainText("릴리스 노트 정리");
+  };
+  await chatReady(page);
+  await quote();
+  await field.fill("남겨 둔 말");
+  await list(page).getByTestId("goal-talk-1").locator("a").click();
+  await expect(page).toHaveURL(/#\/talk\/ag-2$/);
+  await list(page).getByTestId("goal-talk-0").locator("a").click();
+  await expect(page.getByText("보낼 곳 다시 선택")).toBeVisible();
+  await expect(field).toHaveValue("남겨 둔 말");
+  await chatReady(page);
+  await quote();
+  await page.getByRole("button", { name: "보내기", exact: true }).click();
+  await expect.poll(() => posts).toEqual([talkPath("G1")]);
 });
 
 test("holding a goal on a phone or Space previews links until release and restores a previous solo", async ({ page }) => {

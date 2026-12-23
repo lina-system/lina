@@ -1,4 +1,4 @@
-import { createContext, type ComponentChildren } from "preact";
+import { createContext } from "preact";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
 import { conversationItems } from "../../../client/src/api/client";
 import { readJson, writeJson } from "../../../client/src/data/storage";
@@ -9,6 +9,7 @@ import { openTodos, todoTitle } from "../../../client/src/model/todos";
 import { clockAt } from "../../../client/src/time";
 import { KoreanInput } from "../korean-input";
 import { href, linkClick, navigate, selectTab, homeAgent, type Route } from "../router";
+import { ActionMenu, MenuEntry } from "../ui/action-menu";
 import { useActions } from "../ui/actions";
 import { askFocus } from "../ui/ask-focus";
 import { BookmarkIcon, ChartIcon, ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, HelpIcon, LinkIcon, MoreIcon, PencilIcon } from "../ui/icons";
@@ -16,10 +17,9 @@ import { waitingCount } from "../ui/list-filters";
 import { AgentMark, agentName, ErrorLine, useApp, useResize } from "../ui/parts";
 import { PageHeader } from "../ui/page-header";
 import { useSideNav } from "../ui/side-nav";
-import { setTalkTarget } from "../ui/talk-target";
 import { READING_WORD, SEP, stateLabel, STATE_WORD, THREAD_WORD as T, W } from "../../../client/src/words";
 import { GoalPlan, useGoalSteps } from "./goal-plan";
-import { goalStatus, TalkPreview } from "./talk";
+import { goalStatus, pointAtGoal, TalkPreview } from "./talk";
 import "./goal-list.css";
 
 const key = "lina-app:goal-list";
@@ -105,10 +105,10 @@ function Row({ goal, decision, active, related, preview, openMenu }: { goal: Goa
   </div>;
 }
 
-/** A goal's name field in its row: Enter saves, Escape cancels, and leaving it saves a changed name. */
-function RenameRow({ goal: { id, title, item }, onClose }: { goal: GoalLine; onClose: (refocus: boolean) => void }) {
-  const actions = useActions(), key = `title:${id}`, from = storedTitle(item.title) ?? title;
-  const [text, setText] = useState(from), [holdFocus, setHoldFocus] = useState(true), done = useRef(false);
+/** A goal's name field in its row: Enter saves, Escape cancels, and leaving it saves a changed name. `typed` outlives the row, which a fold or a filter takes away. */
+function RenameRow({ goal: { id, title, item }, typed, onText, onClose }: { goal: GoalLine; typed: string | null; onText: (text: string) => void; onClose: (refocus: boolean) => void }) {
+  const actions = useActions(), key = `title:${id}`, from = storedTitle(item.title) ?? title, text = typed ?? from;
+  const [holdFocus, setHoldFocus] = useState(true), done = useRef(false);
   const close = (refocus: boolean) => { done.current = true; actions.dismiss(key); onClose(refocus); };
   const save = async (fromEnter: boolean) => {
     if (done.current || actions.busy(key)) return;
@@ -118,7 +118,7 @@ function RenameRow({ goal: { id, title, item }, onClose }: { goal: GoalLine; onC
     if (await actions.rename(id, text)) close(fromEnter);
   };
   return <div class="goal-row is-renaming" data-goal={id}>
-    <KoreanInput label={W.goalTitle} value={text} onValue={setText} onEnter={() => void save(true)} onEscape={() => close(true)} onBlur={() => void save(false)} autoFocus={holdFocus} disabled={actions.busy(key)} inline />
+    <KoreanInput label={W.goalTitle} value={text} onValue={onText} onEnter={() => void save(true)} onEscape={() => close(true)} onBlur={() => void save(false)} autoFocus={holdFocus} disabled={actions.busy(key)} inline />
     <ErrorLine line={actions.error(key)?.line} />
   </div>;
 }
@@ -173,44 +173,34 @@ function GoalMenu({ goal, onClose, onRename }: { goal: GoalLine; onClose: () => 
   useLayoutEffect(() => {
     const el = menu.current!, body = list().querySelector(".goals-body")!, at = row()?.getBoundingClientRect().top ?? 0;
     el.style.top = `${Math.max(PANEL_INSET_PX, Math.min(at + MENU_DROP_PX, window.innerHeight - el.offsetHeight - PANEL_INSET_PX))}px`;
-    el.querySelector("button")!.focus({ preventScroll: true });
-    const dismiss = () => close.current(), outside = (e: Event) => { if (!el.contains(e.target as Node)) dismiss(); };
-    window.addEventListener("pointerdown", outside, true);
+    const dismiss = () => close.current();
     window.addEventListener("blur", dismiss);
     window.addEventListener("resize", dismiss);
     body.addEventListener("scroll", dismiss);
     return () => {
-      window.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("blur", dismiss);
       window.removeEventListener("resize", dismiss);
       body.removeEventListener("scroll", dismiss);
     };
   }, [id]);
-  const onKeyDown = (e: KeyboardEvent) => {
-    // Escape closes this menu alone: related work that is open beside the list stays.
-    if (e.key === "Escape") { e.preventDefault(); toRow(); return; }
-    if (e.key === "Tab") { toRow(); return; }
-    const items = [...menu.current!.querySelectorAll("button")], now = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = e.key === "ArrowDown" ? now + 1 : e.key === "ArrowUp" ? now - 1 : e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : null;
-    if (next === null) return;
-    e.preventDefault();
-    items.at(next % items.length)!.focus({ preventScroll: true });
-  };
   const quote = () => {
     onClose();
-    setTalkTarget(store, agent, { kind: "goal", id });
+    pointAtGoal(store, agent, id);
     navigate({ name: "talk", id: agent, side: side.stackOf(agent).at(-1) }, { pick: "home" });
-    // Asked once the old screen is gone, so its field does not take the cursor meant for this chat's.
-    window.setTimeout(() => askFocus("message", true));
+    // Asked once the old screen is gone and the panel has its form: opening one can fold the list, which makes room a frame later.
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      // A side panel without room beside the chat covers it, so the quote needs the chat on its own.
+      const covered = !!document.querySelector("[inert] .agent-talk-form");
+      askFocus("message", !covered);
+      if (covered) navigate({ name: "talk", id: agent }, { pick: "home" });
+    }));
   };
-  const entry = (icon: ComponentChildren, name: string, act: () => void) =>
-    <button type="button" role="menuitem" tabIndex={-1} onPointerMove={e => e.currentTarget.focus({ preventScroll: true })} onClick={act}>{icon}<span>{name}</span></button>;
-  return <div ref={menu} class="action-menu" role="menu" aria-label={title} data-testid="goal-menu" onKeyDown={onKeyDown} onContextMenu={e => e.preventDefault()}>
+  return <ActionMenu box={menu} label={title} testid="goal-menu" onClose={key => { if (key) toRow(); else onClose(); }} onContextMenu={e => e.preventDefault()}>
     <b class="one-line" aria-hidden="true">{title}</b>
-    {entry(<LinkIcon />, linked ? T.unsolo : T.solo, () => { setSolo(linked ? null : id); toRow(); })}
-    {goalStatus(store, agent, id) === "open" && entry(<BookmarkIcon />, T.quoteInChat, quote)}
-    {entry(<PencilIcon />, T.rename, onRename)}
-  </div>;
+    <MenuEntry icon={<LinkIcon />} name={linked ? T.unsolo : T.solo} act={() => { setSolo(linked ? null : id); toRow(); }} />
+    {goalStatus(store, agent, id) === "open" && <MenuEntry icon={<BookmarkIcon />} name={T.quoteInChat} act={quote} />}
+    <MenuEntry icon={<PencilIcon />} name={T.rename} act={onRename} />
+  </ActionMenu>;
 }
 
 // How far below its row's top the menu starts.
@@ -283,7 +273,7 @@ export function GoalList({ route }: { route: Route }) {
   const side = useSideNav();
   // A held row temporarily overrides the solo button without changing its saved selection.
   const [preview, setPreview] = useState<Held | null>(null);
-  const [menu, setMenu] = useState<string | null>(null), [renaming, setRenaming] = useState<string | null>(null), renamed = useRef<string | null>(null);
+  const [menu, setMenu] = useState<string | null>(null), [renaming, setRenaming] = useState<{ readonly id: string; readonly text: string | null } | null>(null), renamed = useRef<string | null>(null);
   const scroll = useRef<HTMLDivElement>(null);
   // The field gives its row back, and the focus with it.
   useLayoutEffect(() => {
@@ -334,7 +324,7 @@ export function GoalList({ route }: { route: Route }) {
     {wide && <PageHeader kind="goals-head"><h2>{W.home}</h2><FoldButton open /></PageHeader>}
     {faces}
     <TodoLink route={route} count={count} />
-    {menuGoal && <GoalMenu key={menuGoal.id} goal={menuGoal} onClose={() => setMenu(null)} onRename={() => { setMenu(null); setRenaming(menuGoal.id); }} />}
+    {menuGoal && <GoalMenu key={menuGoal.id} goal={menuGoal} onClose={() => setMenu(null)} onRename={() => { setMenu(null); setRenaming({ id: menuGoal.id, text: null }); }} />}
     <div class="goals-body" ref={scroll} onScroll={e => { if (wide) nav.top.current = e.currentTarget.scrollTop; }}>
       {pinned && panel(pinned, false)}
       {held && panel(held, true)}
@@ -358,7 +348,7 @@ export function GoalList({ route }: { route: Route }) {
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />
             </a>
           </div>
-          {!folded && <div class="goal-branch">{rows.map(goal => goal.id === renaming ? <RenameRow key={goal.id} goal={goal} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(null); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
+          {!folded && <div class="goal-branch">{rows.map(goal => goal.id === renaming?.id ? <RenameRow key={goal.id} goal={goal} typed={renaming.text} onText={text => setRenaming({ id: goal.id, text })} onClose={refocus => { if (refocus) renamed.current = goal.id; setRenaming(null); }} /> : <Row key={goal.id} goal={goal} preview={setPreview} openMenu={setMenu} related={!!links && links.has(goal.id)} decision={decision(goal)} active={route.name === "thread" && route.id === goal.id && route.agent === id} />)}</div>}
         </section>;
       })}
       {!shown.length && <p class="empty">{store.status("items") === "pending" ? W.loading : store.status("items") !== "ok" ? W.historyFailed : T.noGoal}</p>}
