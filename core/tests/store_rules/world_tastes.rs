@@ -2046,6 +2046,63 @@ async fn frozen_context_at_creation_and_compaction_worker_exclusion_and_summary_
     assert!(goal_sys.contains("- Dislikes method: loud alerts."));
     assert!(!goal_sys.contains("paper lanterns"));
     assert!(!goal_sys.contains("tidy ledgers"));
+
+    // Rendered again in the running session, the prompt keeps the same rule. A goal received in a handoff has none of it.
+    let goal_conv = Uuid::new_v4();
+    let goal = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt)
+             VALUES ($1, 'alpha', 'goal', $2)",
+            &[&goal_conv, &goal_sys],
+        )
+        .await
+        .unwrap();
+    owner
+        .execute(
+            "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+             VALUES ($1, 'alpha', $2, 'Sort the maps', 'Sort them by year', 'open')",
+            &[&goal, &goal_conv],
+        )
+        .await
+        .unwrap();
+    let goal_turn = insert_turn(&owner, "alpha", goal_conv, "complete").await;
+    let again = async |truth: &str| {
+        owner
+            .execute(
+                "UPDATE memory.pages SET compiled_truth = $1 WHERE slug = 'person:owner@alpha'",
+                &[&truth],
+            )
+            .await
+            .unwrap();
+        store
+            .scoped(&alpha, async |tx| {
+                talk::test_refresh_goal_prompt_if_stale(tx, &alpha, goal_conv, goal_turn, &goal_sys)
+                    .await
+            })
+            .await
+            .unwrap()
+            .expect("a stale briefing renders the goal prompt again")
+    };
+    let rendered = again("Owner prefers evening updates.").await;
+    assert!(rendered.contains("Owner prefers evening updates."));
+    assert!(rendered.contains("- Likes media: quiet jazz."));
+    assert!(!rendered.contains("paper lanterns"));
+    assert!(!rendered.contains("tidy ledgers"));
+    owner
+        .batch_execute(&format!(
+            "INSERT INTO goals.handoff_requests
+                 (recipient_turn, goal_id, scope, sender, recipient, message_id, instruction_hash)
+             VALUES ('{goal_turn}', '{goal}', '{goal}', 'beta', 'alpha', 1, '');
+             INSERT INTO goals.handoff_receipts
+                 (goal_id, scope, recipient_turn, display, old_conversation, new_conversation, response_id, outstanding)
+             VALUES ('{goal}', '{goal}', '{goal_turn}', '{goal}', '{app_conv}', '{goal_conv}', 1, '{{}}')"
+        ))
+        .await
+        .unwrap();
+    let received = again("Owner prefers noon updates.").await;
+    assert!(!received.contains(FROZEN_INTRO));
+
     let (worker_brief, worker_sys, worker_payload) =
         goals::test_render_worker("Check the report.", &["research".to_owned()]);
     for text in [worker_brief, worker_sys, worker_payload] {

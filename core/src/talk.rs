@@ -1806,6 +1806,27 @@ pub async fn test_refresh_prompt_if_stale(
     )
 }
 
+/// Test seam for a goal session's prompt rendered again, or `None` while `stored` is fresh.
+#[cfg(feature = "test-tools")]
+pub async fn test_refresh_goal_prompt_if_stale(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    conversation: Uuid,
+    turn_id: Uuid,
+    stored: &str,
+) -> Result<Option<String>, StoreError> {
+    let turn = Turn::test_new(
+        agent.clone(),
+        conversation,
+        turn_id,
+        String::new(),
+        String::new(),
+        false,
+    );
+    let rendered = crate::goals::session::refresh_prompt_if_stale(tx, &turn, stored).await?;
+    Ok(rendered.map(|(prompt, _)| prompt))
+}
+
 #[cfg(feature = "test-tools")]
 pub async fn test_goal_system_prompt(
     tx: &Transaction<'_>,

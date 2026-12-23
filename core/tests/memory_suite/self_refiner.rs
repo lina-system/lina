@@ -64,7 +64,8 @@ fn dislikes(says: &'static str, kind: &str, label: &str) -> Rule {
     rule(says, "reactions", finding, "own")
 }
 
-/// `label` names the known taste the person speaks about; the model answers with its number in the input.
+/// `label` names what the person speaks about; the model answers with its number in the input, or with the label when
+/// nothing is on record.
 fn about(says: &'static str, label: &str, event: &str) -> Rule {
     let finding = json!({"label": label, "event": event});
     rule(says, "about", finding, "stated")
@@ -94,10 +95,10 @@ fn extracted(rules: &[Rule], input: &Value) -> Value {
             finding["quote"] = json!(rule.says);
             if rule.list == "about" {
                 let known = input["known"].as_array().unwrap();
-                let Some(taste) = known.iter().find(|k| k["label"] == finding["label"]) else {
-                    continue;
-                };
-                finding["taste"] = taste["n"].clone();
+                match known.iter().find(|k| k["label"] == finding["label"]) {
+                    Some(taste) => finding["taste"] = taste["n"].clone(),
+                    None => finding["kind"] = json!("media"),
+                }
             }
             out[rule.list].as_array_mut().unwrap().push(finding);
         }
@@ -366,8 +367,9 @@ impl Life {
         );
     }
 
-    async fn forget(&self, agent: &str, uid: &str) {
-        let order = format!("Delete msg:{uid} from memory.");
+    async fn forget(&self, agent: &str, uids: &[&str]) {
+        let named: Vec<String> = uids.iter().map(|uid| format!("msg:{uid}")).collect();
+        let order = format!("Delete {} from memory.", named.join(" and "));
         let (order, _) = self.turn(agent, "2026-12-20T09:00:00Z", &order, "").await;
         let turn: Uuid = q1!(
             self.owner,
@@ -376,8 +378,11 @@ impl Life {
             order
         );
         let id = AgentId::new(agent);
-        let target = [TargetRef::Message(uid.to_owned())];
-        forget::run(&self.store, None, &id, turn, &target, Scope::Item)
+        let targets: Vec<_> = uids
+            .iter()
+            .map(|uid| TargetRef::Message((*uid).to_owned()))
+            .collect();
+        forget::run(&self.store, None, &id, turn, &targets, Scope::Item)
             .await
             .unwrap();
         ex!(
@@ -523,7 +528,7 @@ async fn a_taste_grows_from_dated_conversations_and_every_surface_follows_its_ev
     eq!(life.block("alpha").await, [JAZZ_LINE]);
 
     // A forgotten source takes its evidence with it, and a later night does not bring the taste back.
-    life.forget("alpha", &replies[0]).await;
+    life.forget("alpha", &[&replies[0]]).await;
     for _ in 0..2 {
         let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
         eq!((status, episodes), (TasteStatus::Candidate, 2));
@@ -995,8 +1000,13 @@ async fn a_finding_that_rests_on_world_is_left_out_while_world_is_off() {
     eq!(life.asked(EXTRACT).len(), asked);
 }
 
-/// Starts a life whose model waits in its first reading, runs a night, and turns World off during that wait.
-async fn off_while_reading(name: &str, rules: Vec<Rule>, live: impl AsyncFnOnce(&Life)) -> Life {
+/// Starts a life whose model waits in its first reading, and runs a night with `meanwhile` during that wait.
+async fn while_reading(
+    name: &str,
+    rules: Vec<Rule>,
+    live: impl AsyncFnOnce(&Life),
+    meanwhile: impl AsyncFnOnce(&Life),
+) -> Life {
     let (asked, was_asked) = mpsc::channel();
     let (go, may_go) = mpsc::channel::<()>();
     let mut first = true;
@@ -1016,17 +1026,26 @@ async fn off_while_reading(name: &str, rules: Vec<Rule>, live: impl AsyncFnOnce(
     });
     let life = Life::on(name, &["alpha"], magpie).await;
     life.switch("alpha", "on");
-    life.world(true, "2026-11-30T00:00:00Z").await;
     live(&life).await;
-    let off = async {
+    let during = async {
         let heard =
             tokio::task::spawn_blocking(move || was_asked.recv_timeout(Duration::from_secs(60)));
         heard.await.unwrap().unwrap();
-        life.world(false, "2026-12-10T00:00:00Z").await;
+        meanwhile(&life).await;
         go.send(()).unwrap();
     };
-    tokio::join!(life.night(), off);
+    tokio::join!(life.night(), during);
     life
+}
+
+/// Turns World off during the first reading of a night that began with it on.
+async fn off_while_reading(name: &str, rules: Vec<Rule>, live: impl AsyncFnOnce(&Life)) -> Life {
+    let on = async |life: &Life| {
+        life.world(true, "2026-11-30T00:00:00Z").await;
+        live(life).await;
+    };
+    let off = async |life: &Life| life.world(false, "2026-12-10T00:00:00Z").await;
+    while_reading(name, rules, on, off).await
 }
 
 #[tokio::test]
@@ -1070,46 +1089,21 @@ async fn world_turned_off_while_a_goal_is_read_leaves_the_goal_for_later() {
 
 #[tokio::test]
 async fn a_message_forgotten_while_the_model_reads_it_leaves_nothing() {
-    let (asked, was_asked) = mpsc::channel();
-    let (go, may_go) = mpsc::channel::<()>();
-    let rules = [likes(JAZZ, "media", "quiet jazz", "own")];
-    let mut first = true;
-    let magpie = Magpie::answering(move |request| {
-        let system = system(request);
-        if system.starts_with(EXTRACT) {
-            if std::mem::take(&mut first) {
-                asked.send(()).unwrap();
-                may_go.recv_timeout(Duration::from_secs(60)).unwrap();
-            }
-            says(&extracted(&rules, &input(request)))
-        } else if system.starts_with(CHECK) {
-            says(&checked(&rules, &input(request)))
-        } else {
-            says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
-        }
-    });
-    let life = Life::on("self_refiner_forgotten_midway", &["alpha"], magpie).await;
-    life.switch("alpha", "on");
-    let (_, reply) = life
-        .turn(
-            "alpha",
-            "2026-12-01T20:00:00Z",
-            "How were the maps?",
-            &format!("Fine. {JAZZ}."),
-        )
-        .await;
-    let forget = async {
-        let heard =
-            tokio::task::spawn_blocking(move || was_asked.recv_timeout(Duration::from_secs(60)));
-        heard.await.unwrap().unwrap();
-        ex!(
-            life.owner,
-            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1",
-            reply
-        );
-        go.send(()).unwrap();
-    };
-    tokio::join!(life.night(), forget);
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let life = while_reading(
+        "self_refiner_forgotten_midway",
+        rules,
+        async |life| {
+            let said = format!("Fine. {JAZZ}.");
+            life.turn("alpha", "2026-12-01T20:00:00Z", "How were the maps?", &said)
+                .await;
+        },
+        async |life| {
+            let sql = "UPDATE talk.messages SET forgotten_at = now() WHERE strpos(content, $1) > 0";
+            eq!(ex!(life.owner, sql, JAZZ), 1);
+        },
+    )
+    .await;
     ok!(life.taste("alpha", "quiet jazz").await.is_none());
     // The rest of that day is read on a later night, without the forgotten line.
     life.night().await;
@@ -1121,6 +1115,30 @@ async fn a_message_forgotten_while_the_model_reads_it_leaves_nothing() {
         .body
         .to_string()
         .contains(JAZZ));
+}
+
+#[tokio::test]
+async fn a_message_changed_while_the_model_reads_it_is_read_again() {
+    let rules = vec![likes(JAZZ, "media", "quiet jazz", "own")];
+    let life = while_reading(
+        "self_refiner_changed_midway",
+        rules,
+        async |life| {
+            life.turn("alpha", "2026-12-01T20:00:00Z", "Music?", "Fine.")
+                .await;
+        },
+        async |life| {
+            let sql = "UPDATE talk.messages SET content = $1,
+                     content_sha256 = encode(sha256(convert_to($1, 'UTF8')), 'hex') WHERE content = 'Fine.'";
+            eq!(ex!(life.owner, sql, JAZZ), 1);
+        },
+    )
+    .await;
+    life.night().await;
+    ok!(
+        life.taste("alpha", "quiet jazz").await.is_some(),
+        "the text that stands now was never read"
+    );
 }
 
 #[tokio::test]
