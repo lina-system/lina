@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test } from "vitest";
 import { openApp, openProfile } from "./test/helpers";
+import { bindTheme } from "./theme";
 import { W } from "../../client/src/words";
 
 afterEach(() => { cleanup(); localStorage.clear(); delete document.documentElement.dataset.theme; });
@@ -9,6 +10,7 @@ test("the profile menu opens on its notices row, sets the scheme Me shows and cl
   const view = await openApp("#/me"), person = view.getByTestId("person");
   const menu = within(openProfile(view));
   expect(document.activeElement).toBe(menu.getByTestId("bell"));
+  expect(menu.getByTestId("bell-unread").textContent).toContain(W.unread(2));
   expect(menu.queryByRole("switch")).toBeNull();
 
   const scheme = within(menu.getByRole("group", { name: W.theme }));
@@ -23,6 +25,15 @@ test("the profile menu opens on its notices row, sets the scheme Me shows and cl
   fireEvent.click(menu.getByRole("button", { name: `${W.profile} ${W.close}` }));
   expect(view.queryByTestId("profile-menu")).toBeNull();
   expect(document.activeElement).toBe(person);
+});
+
+test("a scheme chosen in another window is taken over here", async () => {
+  bindTheme();
+  const view = await openApp("#/me");
+  localStorage.setItem("lina-app:theme", "dark");
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: "lina-app:theme", newValue: "dark" })); });
+  expect(document.documentElement.dataset.theme).toBe("dark");
+  expect(view.getByTestId("me-theme-dark").getAttribute("aria-pressed")).toBe("true");
 });
 
 test("the notices opened from Me close back to their row, which then counts none, and those opened from the menu go back to it", async () => {

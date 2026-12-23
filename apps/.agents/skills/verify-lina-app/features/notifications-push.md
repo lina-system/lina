@@ -16,7 +16,7 @@ A pushed notice opens the app at what it is about (lina#33): the character's cha
 - Loaded at `#/todos?at=first`, the list of what waits starts at its top with its first row focused, and the address becomes `#/todos`.
 - With the app already open, tapping a notice moves that window to the notice's address.
 - A floor approval card is never answered by a reply typed to its notice or by chat text: the notice opens the card, and only `승인` or `거절` on the card ends it. Words sent to it are refused (`400 not_an_option`); a reply to a to-do that has closed meanwhile is refused (`409 not_open`).
-- `알림` opens from its row on `나` or from the profile menu. Closing it returns the focus to where it was opened; Back in a list opened from the menu goes to the menu.
+- `알림` opens from its row on `나` or from the profile menu. Closing it returns the focus to where it was opened; Back in a list opened from the menu goes to the menu. On a phone, a list opened from the profile page closes to that page with the focus on its Back button.
 
 ## Sub-features
 

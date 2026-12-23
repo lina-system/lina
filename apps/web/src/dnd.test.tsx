@@ -1,10 +1,10 @@
 import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
 import { afterEach, expect, test, vi } from "vitest";
 import { SyntheticSource } from "./data/synthetic-source";
-import { openApp } from "./test/helpers";
+import { FAKE_TIMERS, openApp, openFakeApp } from "./test/helpers";
 import { W } from "../../client/src/words";
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); localStorage.clear(); });
 
 test("editing the hours keeps a timed state that arrived while typing", async () => {
   const source = new SyntheticSource(), write = vi.spyOn(source, "putDnd");
@@ -71,6 +71,23 @@ test("a refused save of the hours says so in the form and keeps what was typed",
   fireEvent.click(hours.getByRole("button", { name: W.save }));
   await hours.findByText(W.saveFailed);
   expect(start.value).toBe("21:00");
+});
+
+test("the quiet mark goes when a timed do-not-disturb ends, without word from the core", async () => {
+  vi.useFakeTimers(FAKE_TIMERS);
+  // The state is also read at each full minute, so the end stands clear of one.
+  vi.setSystemTime(new Date("2026-12-24T03:00:10Z"));
+  const until = Date.now() + 20_000, source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source);
+  vi.spyOn(source, "read").mockImplementation((async (...args: Parameters<typeof read>) => {
+    if (args[0] !== "dnd") return read(...args);
+    const active = Date.now() < until, end = new Date(until).toISOString();
+    return { kind: "data", at: Date.now() / 1000, data: active ? { enabled: true, active, until: end, ends_at: end, zone: "UTC" } : { enabled: false, active, zone: "UTC" } };
+  }) as typeof read);
+  const view = await openFakeApp("#/talk", source), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  await pass(5_000);
+  expect(view.queryByTestId("tab-quiet")).not.toBeNull();
+  await pass(17_000);
+  expect(view.queryByTestId("tab-quiet")).toBeNull();
 });
 
 test("the person's portrait carries the quiet mark only while do-not-disturb is on", async () => {
