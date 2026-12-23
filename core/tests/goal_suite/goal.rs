@@ -1672,6 +1672,51 @@ async fn goal_end_skips_goal_no_longer_done_or_stopped() {
     server.abort();
 }
 
+/// The agent tries to reopen its goal in the turn that the person's words woke.
+async fn stays_stopped(s: &Store, m: &Magpie, goal: GoalId) {
+    wait_asked(m, "goal", 2).await;
+    let told = content(messages(&asked(m, "goal")[1]).last().unwrap());
+    assert_eq!(
+        goal_state(s, goal).await,
+        "stopped",
+        "words that do not ask for it reopened a stopped goal: {told}"
+    );
+}
+
+#[tokio::test]
+async fn a_message_that_does_not_ask_for_it_leaves_a_goal_stopped() {
+    let (db, s, goal, _) = stopped_setup("goal_resume_other_words").await;
+    let m = keyed(vec![
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Noted.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &["it used its 40 runs"]).await;
+    talk_item(&core, goal.0, "What did it cost so far? Leave it stopped.").await;
+    stays_stopped(&s, &m, goal).await;
+}
+
+#[tokio::test]
+async fn an_answer_that_says_no_leaves_a_goal_stopped() {
+    let why = "it used its 40 runs";
+    let (db, s, goal, _) = stopped_setup("goal_resume_answer_no").await;
+    let nt = NewTodo {
+        why,
+        recommend: "Say whether it should go on",
+        once_key: Some("limit"),
+        ..new_todo(Some(goal), "Find chair vendors stopped")
+    };
+    let todo = open_todo(&s, "alpha", nt).await;
+    let m = keyed(vec![
+        ("goal", call("goal_set", json!({"state": "open"}))),
+        ("goal", text("Noted.")),
+    ]);
+    let core = driver(&db, &m);
+    reads(&s, goal, Reading::Stopped, &[why]).await;
+    answer_item(&core, todo.0, "No, leave it stopped.").await;
+    stays_stopped(&s, &m, goal).await;
+}
+
 #[tokio::test]
 async fn goal_set_refuses_to_resume_without_the_owners_word_and_allows_it_after_owner_message() {
     let why = "it used its 40 runs";
