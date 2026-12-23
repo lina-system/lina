@@ -217,6 +217,8 @@ function deskDiff(name, old, now, from, to) {
     `<div class="${line?.[2] === '-' ? 'isGone' : line?.[2] ? 'isNew' : line ? '' : 'isNone'}">${line ? `<small>${line[0]}</small><b>${line[2] === '-' ? '−' : line[2]}</b><span>${esc(line[1])}</span>` : ''}</div>`
   return `<p class="deskSum">${icon('commit')}<b>v${from} → v${to}</b>추가 ${count(1)}줄 · 삭제 ${count(0)}줄</p><div class="deskDiff"><header>${icon('deskCode')}<span class="grow">${esc(name)}</span>${deskCounts(count(1), count(0))}</header><strong>변경 전</strong><strong>변경 후</strong>${pairs.map((p) => cell(p[0]) + cell(p[1])).join('')}</div>`
 }
+const draftLines = (text) => text.split('\n').map((line) => `<li>${esc(line)}</li>`).join('')
+const draftSize = (text) => `UTF-8 · ${text.split('\n').length}줄 · ${new TextEncoder().encode(text).length} B`
 const deskSheet = (f, text) =>
   `<div class="deskSheet"><header><span class="deskMark">${icon('deskCode')}</span><span class="grow"><b>${esc(f.name)}</b><small>${esc(f.name)} · ${names[f.a]} · ${f.date} 수정</small></span><div class="deskSegments" role="group" aria-label="미리보기">${deskBtn('read', icon('eye') + '미리보기', asCode ? '' : 'isOpen', `aria-pressed="${!asCode}"`)}${deskBtn('code', icon('source') + '코드', asCode ? 'isOpen' : '', `aria-pressed="${asCode}"`)}</div>${deskBtn('copy:' + f.id, icon('copy'), 'square', 'aria-label="복사"')}</header>${asCode ? `<pre>${esc(text)}</pre>` : `<div>${preview(f, text)}</div>`}</div>`
 function inspector(f) {
@@ -232,7 +234,7 @@ function inspector(f) {
     ? ''
     : `${texts ? deskBtn('edit', icon('pencil') + '편집', 'primary') : ''}${f.preview === 'page' ? `<a href="${demoAsset(`snow${f.versions.indexOf(now)}.pdf`)}" target="_blank">PDF 열기</a>` : ''}${tool ? btn('calc', '웹 앱 실행') : ''}${f.preview === 'grid' ? btn('useCSV', '계산기로 열기') : ''}`
   const body = editing
-    ? `<div class="deskEdit"><label>내 초안<textarea data-desk-draft>${esc(now)}</textarea></label><div class="actions">${deskBtn('save:' + f.id, icon('check') + '저장', 'primary')}${deskBtn('cancel', '취소')}</div></div>`
+    ? `<div class="deskEdit"><div class="deskDraft"><label for="deskDraft">텍스트 편집</label><small>${draftSize(now)}</small><div class="deskLines"><ol aria-hidden="true">${draftLines(now)}</ol><textarea id="deskDraft" data-desk-draft spellcheck="false">${esc(now)}</textarea></div></div><div class="actions">${deskBtn('save:' + f.id, icon('check') + '저장', 'primary')}${deskBtn('cancel', '취소')}</div></div>`
     : old && !opened
       ? (texts ? deskDiff(f.name, old, now, +compare + 1, n) : `<div class="deskPair"><div><small>v${+compare + 1}</small>${preview(f, old)}</div><div><small>v${n} 현재</small>${preview(f, now)}</div></div>`) +
         `<div class="actions deskCompare">${versionActions(f, icon('restore'))}</div>`
@@ -302,6 +304,10 @@ document.addEventListener('click', (e) => {
   refresh()
 })
 document.addEventListener('input', ({ target: t }) => {
+  if (t.matches('[data-desk-draft]')) {
+    t.previousElementSibling.innerHTML = draftLines(t.value)
+    document.querySelector('.deskDraft > small').textContent = draftSize(t.value)
+  }
   if (!t.matches('[data-desk-find]')) return
   deskFind = t.value
   const table = document.querySelector('#deskTable')
