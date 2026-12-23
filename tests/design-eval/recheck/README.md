@@ -1,6 +1,6 @@
 # Recheck a choice of model or tool
 
-A design trial for lina#1243. When a model or tool changes, it names the recommendations to test again and says whether
+A design trial for lina#1243. When a model or work kit changes, it names the recommendations to test again and says whether
 the new results justify another choice. It is no product feature.
 
 **All results here are synthetic.** `alder`, `birch` and `cedar` are invented and no model ran. The grades were written by
@@ -39,7 +39,9 @@ alternatives of its cases. The change then sets `"available": true`.
    case needs. If the current choice is affected, every candidate of that case is compared again.
 2. **What counts.** A run counts only with the present versions, input and test. A run counts for the model that was asked only
    if that model made the last attempt of every part. A run without recorded routing counts for no model.
-   A pass with two runs of one setup on a case does not count.
+   A pass with two runs of one setup on a case does not count, and neither does one without a run of the current choice.
+   Every run of such a pass is listed under `ignored` with its verdict. Read that list before you apply a `switch`: a failure
+   of the candidate can be in it, and it does not change the outcome.
 3. **Same tools.** Every field of `started_runtime` is compared, and `changed` lists those that differ. If anything but `kit`
    or `setup` differs between the two sides, the case is `unverified`, because the model may not be the cause. The kit is part
    of the choice. `setup` is a hash of the tool's name, repository, base, branch and kit, so it is shown and does not decide.
@@ -49,7 +51,7 @@ alternatives of its cases. The change then sets `"available": true`.
 
 | Outcome | When |
 | --- | --- |
-| `switch` | The candidate is better in every needed pass, or the current choice cannot run and the candidate passes |
+| `switch` | The candidate is better in every pass that counts, and enough do, or the current choice cannot run and the candidate passes |
 | `keep` | The candidate is worse, equal or mixed, or a dismissed approach fails its trial again |
 | `unverified` | A capability, a result or enough passes are missing, the tools differ, or two candidates both win. The current choice stays named. |
 
@@ -94,4 +96,8 @@ These follow from the synthetic cases above. Check them against real runs before
 - The reviewer has no version in `set.json`, and the grades do not name it. A new version under the same name goes unseen.
 - A capability is compared by name. A misspelled one in a change reads as one that no case needs.
 - If only `setup` differs, the hash does not tell whether the tool, the repository or the branch did.
+- The tools are compared between the two sides of a pass, not between a small trial and its full comparison.
+- A new version of the tool that runs the work (`engine`, `node` and so on) is no change you can plan for. It shows only in the
+  runs. `plan` does not say when no setup uses the item that changed.
+- `since` compares with the last earlier run in the order in which `choices.json` names the batches, not by date.
 - The blindness check finds only the names of setups, models and kits in a review.

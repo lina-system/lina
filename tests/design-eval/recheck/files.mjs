@@ -73,6 +73,7 @@ export function readResults(root, batch, { cases, inventory, setups }) {
       const { run, review, verdict, checks } = graded;
       const side = runs[run];
       need(side, `run ${run} is graded and not in runs.json`);
+      need(Object.hasOwn(setups, side.setup), `run ${run} names the setup ${side.setup}, which is not in choices.json`);
       need(!seen.has(run), `run ${run} is graded twice`);
       seen.add(run);
       const kase = cases[goal.goal];
@@ -81,8 +82,12 @@ export function readResults(root, batch, { cases, inventory, setups }) {
       need(version <= kase.version, `run ${run} is of version ${version} of ${goal.goal}, which is at version ${kase.version}`);
       need(version < kase.version || (input === kase.input && test === kase.test),
         `${goal.goal} changed since run ${run} of the same version: raise its version`);
-      need(verdict !== 'pass' || (review && checks.every((c) => c.outcome === 'pass') && review.items.every((i) => i.met)),
-        `run ${run} says pass with a failed check or an unmet item`);
+      need(['pass', 'product_failure', 'scenario_fault'].includes(verdict), `run ${run} has the unknown verdict ${verdict}`);
+      need(!review || [1, 2, 3, 4].includes(review.grade), `run ${run} has a grade outside 1 to 4`);
+      const met = review && checks.every((c) => c.outcome === 'pass') && review.items.every((i) => i.met);
+      need(verdict !== 'pass' || met, `run ${run} says pass with a failed check or an unmet item`);
+      need(verdict !== 'product_failure' || !met, `run ${run} says product_failure with every check passed and every item met`);
+      need(verdict !== 'pass' || side.artifacts.length > 0, `run ${run} says pass and delivered no file`);
       need(verdict !== 'pass' || (checks.length > 0 && review.items.length === kase.items),
         `run ${run} says pass without a check, or without a mark for each done-when item`);
       const said = JSON.stringify(review ?? '');

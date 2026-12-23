@@ -95,19 +95,26 @@ function refusal(run, setup, kase, inventory) {
 /** A failed run is worth nothing however good it reads. Time and tokens are never looked at. */
 const worth = ({ graded }) => (graded.verdict === 'pass' ? graded.review.grade : 0);
 
-/** The runs of `names` on a case, side by side in one blind pass, for each pass where all of them count. */
+/**
+ * The runs of `names` on a case, side by side in one blind pass, for each pass where all of them count. The first name is
+ * the candidate. Where its run does not count, every run of the pass is listed with its verdict, so a failure stays visible.
+ */
 function evidence(caseId, names, { setups, cases }, inventory, results) {
   const counted = [];
   const ignored = [];
   for (const pass of results.passes) {
     const runs = names.map((name) => pass.filter((run) => run.graded_case === caseId && run.side.setup === name));
-    if (runs.some((same) => same.length === 0)) continue;
-    const refused = runs.flatMap((same, i) => same.flatMap((run) => {
-      const why = same.length > 1 ? `${names[i]} ran more than once in this pass` : refusal(run, setups[names[i]], cases[caseId], inventory);
-      return why ? [{ run: run.graded.run, why }] : [];
-    }));
-    if (refused.length) ignored.push(...refused);
-    else counted.push(runs.flat());
+    if (runs[0].length === 0) continue;
+    const absent = names.find((_, i) => runs[i].length === 0);
+    const judged = runs.flatMap((same, i) => same.map((run) => [run, same.length > 1
+      ? `${names[i]} ran more than once in this pass`
+      : refusal(run, setups[names[i]], cases[caseId], inventory)]));
+    if (!absent && judged.every(([, why]) => why === null)) {
+      counted.push(runs.flat());
+      continue;
+    }
+    const beside = absent ? `${absent} has no run in this pass` : 'the run beside it does not count';
+    ignored.push(...judged.map(([{ graded }, why]) => ({ run: graded.run, verdict: graded.verdict, why: why ?? beside })));
   }
   return { counted, ignored };
 }
@@ -122,14 +129,17 @@ function judge(entry, data, inventory, results) {
   if (entry.missing.length) return say('unverified', entry.missing.join(', '));
 
   let tried = [];
+  const ignored = [];
   if (entry.trial) {
     const trial = evidence(entry.trial, [setup], data, inventory, results);
     tried = trial.counted.flat();
-    if (!tried.length) return say('unverified', `dismissed before, and its small trial ${entry.trial} has no result`, [], trial.ignored);
-    if (tried.some((run) => worth(run) === 0)) return say(stay, `the small trial ${entry.trial} failed again`, tried, trial.ignored);
+    ignored.push(...trial.ignored);
+    if (!tried.length) return say('unverified', `dismissed before, and its small trial ${entry.trial} has no result`, [], ignored);
+    if (tried.some((run) => worth(run) === 0)) return say(stay, `the small trial ${entry.trial} failed again`, tried, ignored);
   }
 
-  const { counted, ignored } = evidence(entry.case, against ? [setup, against] : [setup], data, inventory, results);
+  const { counted, ignored: uncounted } = evidence(entry.case, against ? [setup, against] : [setup], data, inventory, results);
+  ignored.push(...uncounted);
   const runs = [...tried, ...counted.flat()];
   if (counted.length < entry.passes) {
     return say('unverified', `${counted.length} of ${entry.passes} needed passes count`, runs, ignored);
@@ -144,8 +154,8 @@ function judge(entry, data, inventory, results) {
   if (tools.length) return { ...say('unverified', `the tools differ too: ${tools.join(', ')}`, runs, ignored), changed };
   const gains = counted.map(([run, current]) => Math.sign(worth(run) - worth(current)));
   const result = { ...say('keep', 'inconclusive', runs, ignored), changed };
-  if (gains.every((gain) => gain > 0)) return { ...result, outcome: 'switch', because: 'better in every pass' };
-  if (gains.every((gain) => gain < 0)) return { ...result, because: 'worse in every pass' };
+  if (gains.every((gain) => gain > 0)) return { ...result, outcome: 'switch', because: 'better in every pass that counts' };
+  if (gains.every((gain) => gain < 0)) return { ...result, because: 'worse in every pass that counts' };
   if (counted.flat().every((run) => worth(run) === 0)) return { ...result, because: 'inconclusive: both fail' };
   return result;
 }

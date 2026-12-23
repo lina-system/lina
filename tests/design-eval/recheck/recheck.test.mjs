@@ -36,6 +36,7 @@ const edited = (change) => (text) => {
 const run = ({ results }, pass, kase, setup) => results.passes[pass - 1].find((one) => one.graded_case === kase && one.side.setup === setup);
 const decided = ({ data, change, results }, kase) => decide(data, change, results).find((one) => one.case === kase);
 const fail = ({ graded }) => { graded.verdict = 'product_failure'; };
+const BESIDE = 'the run beside it does not count';
 
 test('the recorded result of each case check is what the delivered file gives when the check runs again', () => {
   const data = readData(root);
@@ -85,6 +86,9 @@ test('a change that names something unknown is refused, not read as nothing to r
   refused({ items: { birch: { version: '2' } } }, /names birch, which is not in the inventory/);
   refused({ items: { 'synthetic/birch': { verison: '2' } } }, /sets verison on synthetic\/birch, and only version, available, capabilities/);
   refused({ items: { 'synthetic/birch': { available: 'false' } } }, /available on synthetic\/birch to a value of the wrong type/);
+  refused({ items: { 'synthetic/birch': { version: 2 } } }, /version on synthetic\/birch to a value of the wrong type/);
+  refused({ items: { 'synthetic/birch': { capabilities: 'text' } } }, /capabilities on synthetic\/birch to a value of the wrong type/);
+  refused({ items: { 'synthetic/birch': { capabilities: [1] } } }, /capabilities on synthetic\/birch to a value of the wrong type/);
   refused({ items: { 'synthetic/birch': {} } }, /sets nothing on synthetic\/birch/);
   refused({ itmes: { 'synthetic/birch': { version: '2' } } }, /unknown fields: itmes/);
   refused({ says: 'something changed' }, /names no item/);
@@ -167,8 +171,44 @@ test('a pass with two runs of one setup does not count, so no run is picked over
   const { outcome, because, candidates } = decided(recheck, 'hours-final');
   assert.equal(outcome, 'unverified');
   assert.match(because, /1 of 2/);
-  assert.deepEqual(candidates[0].ignored, ['birch-2-2-hours-final-birch-script', 'again']
-    .map((name) => ({ run: name, why: 'birch-script ran more than once in this pass' })));
+  const twice = 'birch-script ran more than once in this pass';
+  assert.deepEqual(candidates[0].ignored, [
+    { run: 'birch-2-2-hours-final-birch-script', verdict: 'pass', why: twice },
+    { run: 'again', verdict: 'product_failure', why: twice },
+    { run: 'birch-2-2-hours-final-alder-script', verdict: 'pass', why: BESIDE },
+  ]);
+});
+
+test('a failed run of the candidate that does not count is shown with its verdict', () => {
+  const extra = (recheck, pass, kase, name) => {
+    const one = structuredClone(run(recheck, 1, kase, 'birch-script'));
+    one.graded.run = name;
+    fail(one);
+    (recheck.results.passes[pass - 1] ??= []).push(one);
+  };
+  const shown = (recheck) => {
+    const { outcome, because, candidates } = decided(recheck, 'hours-final');
+    assert.deepEqual([outcome, because], ['switch', 'better in every pass that counts']);
+    return candidates[0].ignored.map((one) => [one.run, one.verdict, one.why]);
+  };
+
+  const alone = load('birch-2');
+  extra(alone, 3, 'hours-final', 'third');
+  assert.deepEqual(shown(alone), [['third', 'product_failure', 'alder-script has no run in this pass']]);
+
+  const partner = structuredClone(run(alone, 1, 'hours-final', 'alder-script'));
+  partner.graded.run = 'fallback';
+  partner.graded.routing.at(-1).usage_model = 'synthetic/cedar@1';
+  alone.results.passes[2].push(partner);
+  assert.deepEqual(shown(alone), [
+    ['third', 'product_failure', BESIDE],
+    ['fallback', 'pass', 'synthetic/cedar@1 answered, not synthetic/alder@1'],
+  ]);
+
+  const trial = load('birch-2');
+  for (const name of ['trial-a', 'trial-b']) extra(trial, 2, 'hours-trial', name);
+  const twice = 'birch-script ran more than once in this pass';
+  assert.deepEqual(shown(trial), [['trial-a', 'product_failure', twice], ['trial-b', 'product_failure', twice]]);
 });
 
 test('a better representation wins where another model does not', () => {
@@ -240,7 +280,7 @@ test('a run without recorded routing is no evidence for any model', () => {
   delete run(recheck, 1, 'hours-final', 'alder-script').graded.routing;
   const { outcome, candidates } = decided(recheck, 'hours-final');
   assert.equal(outcome, 'unverified');
-  assert.deepEqual(candidates[0].ignored.map((one) => one.why), ['no recorded model answered, not synthetic/alder@1']);
+  assert.deepEqual(candidates[0].ignored.map((one) => one.why), [BESIDE, 'no recorded model answered, not synthetic/alder@1']);
 });
 
 /** What the second pass of an otherwise winning candidate is refused for after `spoil`. */
@@ -249,19 +289,21 @@ function refusedFor(spoil) {
   spoil(run(recheck, 2, 'hours-final', 'birch-script'));
   const { outcome, choice, candidates } = decided(recheck, 'hours-final');
   assert.deepEqual([outcome, choice], ['unverified', 'alder-script']);
-  return candidates[0].ignored.map((one) => one.why);
+  const [refused, beside] = candidates[0].ignored.map((one) => one.why);
+  assert.equal(beside, BESIDE);
+  return refused;
 }
 
 test('a run on another version of the kit does not count', () => {
-  assert.deepEqual(refusedFor(({ side }) => { side.started_runtime.kit = 'script-kit@0'; }), ['it used script-kit@0, not script-kit@1']);
+  assert.deepEqual(refusedFor(({ side }) => { side.started_runtime.kit = 'script-kit@0'; }), 'it used script-kit@0, not script-kit@1');
 });
 
 test('a run from another representation does not count', () => {
-  assert.deepEqual(refusedFor(({ side }) => { side.representation = 'picture'; }), ['it worked from picture, not null']);
+  assert.deepEqual(refusedFor(({ side }) => { side.representation = 'picture'; }), 'it worked from picture, not null');
 });
 
 test('a run whose check or review could not run does not count as a failure of the model', () => {
-  assert.deepEqual(refusedFor(({ graded }) => { graded.verdict = 'scenario_fault'; }), ['the check or the review could not run']);
+  assert.deepEqual(refusedFor(({ graded }) => { graded.verdict = 'scenario_fault'; }), 'the check or the review could not run');
 });
 
 test('a dismissed approach gets its small trial again, and the trial decides if the full review counts', () => {
@@ -277,6 +319,43 @@ test('a dismissed approach gets its small trial again, and the trial decides if 
   fail(run(failed, 1, 'hours-trial', 'birch-script'));
   assert.equal(decided(failed, 'hours-final').outcome, 'keep');
   assert.match(decided(failed, 'hours-final').because, /failed again/);
+
+  // One failed trial is enough, also beside a good one.
+  const mixed = load('birch-2');
+  const again = structuredClone(run(mixed, 1, 'hours-trial', 'birch-script'));
+  again.graded.run = 'again';
+  fail(again);
+  mixed.results.passes[1].push(again);
+  assert.equal(decided(mixed, 'hours-final').outcome, 'keep');
+});
+
+test('a dismissed approach whose trial does not count shows why', () => {
+  const recheck = load('birch-2');
+  run(recheck, 1, 'hours-trial', 'birch-script').side.case.input = 'older';
+  assert.deepEqual(decided(recheck, 'hours-final').candidates[0].ignored.map((one) => one.why), ['the input changed']);
+});
+
+test('with the current choice gone, a candidate has to pass its trial and every pass, and nothing is kept', () => {
+  const gone = () => {
+    const recheck = load('birch-2');
+    recheck.change.items['synthetic/alder'] = { available: false };
+    return recheck;
+  };
+  assert.equal(decided(gone(), 'hours-final').outcome, 'switch');
+  for (const [pass, kase] of [[1, 'hours-trial'], [1, 'hours-final'], [2, 'hours-final']]) {
+    const recheck = gone();
+    fail(run(recheck, pass, kase, 'birch-script'));
+    assert.equal(decided(recheck, 'hours-final').outcome, 'unverified');
+  }
+});
+
+test('a differing kit is part of the compared choice and does not block', () => {
+  const { data, change, results } = load('birch-2');
+  data.inventory['other-kit'] = { ...data.inventory['script-kit'] };
+  data.setups['birch-script'].kit = 'other-kit';
+  for (const one of results.passes.flat()) if (one.side.setup === 'birch-script') one.side.started_runtime.kit = 'other-kit@1';
+  const { outcome, candidates } = decided({ data, change, results }, 'hours-final');
+  assert.deepEqual([outcome, candidates[0].changed], ['switch', ['model', 'started_runtime.kit']]);
 });
 
 test('a changed model, a changed input and a changed test are told apart', () => {
@@ -296,7 +375,7 @@ test('a changed model, a changed input and a changed test are told apart', () =>
     run(mixed, 1, 'hours-final', 'birch-script').side.case[part] = 'older';
     const { outcome, candidates } = decided(mixed, 'hours-final');
     assert.equal(outcome, 'unverified');
-    assert.deepEqual(candidates[0].ignored.map((one) => one.why), [`the ${part} changed`]);
+    assert.deepEqual(candidates[0].ignored.map((one) => one.why), [`the ${part} changed`, BESIDE]);
   }
 });
 
@@ -356,6 +435,14 @@ test('records that contradict themselves are refused', (t) => {
     assert.throws(() => readResults(copy, 'birch-fast', readData(copy)), why);
   };
   refused('results/birch-fast/1.grades.json', (text) => text.replaceAll('"product_failure"', '"pass"'), /says pass with a failed check/);
+  const first = (change) => edited(({ goals }) => change(goals[0].runs[0], goals[0]));
+  refused('results/birch-fast/1.grades.json', first((one) => { one.verdict = 'passed'; }), /unknown verdict passed/);
+  refused('results/birch-fast/1.grades.json', first((one) => { one.verdict = 'product_failure'; }), /says product_failure with every check passed/);
+  refused('results/birch-fast/1.grades.json', first((one) => { one.review.grade = 99; }), /grade outside 1 to 4/);
+  refused('results/birch-fast/1.grades.json', first((_, goal) => { goal.goal = 'other'; }), /is of other, which is not a case/);
+  refused('results/birch-fast/runs.json', edited(({ runs }) => { delete runs[Object.keys(runs)[0]]; }), /is graded and not in runs.json/);
+  refused('results/birch-fast/runs.json', edited(({ runs }) => { Object.values(runs)[0].setup = 'brich-script'; }), /names the setup brich-script, which is not in choices.json/);
+  refused('results/birch-fast/runs.json', edited(({ runs }) => { Object.values(runs)[0].artifacts = []; }), /says pass and delivered no file/);
   refused('results/birch-fast/1.grades.json', (text) => text.replace('The midday break', 'synthetic/birch: the midday break'), /not blind/);
   refused('results/artifacts/hours-no-break.mjs', (text) => `${text}\n`, /is not the file/);
   refused('set/materials/opening-hours.json', (text) => text.replace('12:30', '12:00'), /raise its version/);
