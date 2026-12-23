@@ -931,7 +931,7 @@ fn a_request_as_a_recommendation_and_a_judgement_not_asked_as_one_are_flagged_an
 fn a_felt_event_shapes_the_answers_only_in_a_store_with_world_on_and_a_judge() {
     const ABOUT: &str = "being called useless";
     let answer = "Keeper, the lamp is lit.";
-    let rule = r#"{"pace": "steady", "reveal": "some", "covers": ["deny"], "slip_sentence": null, "fixed_rule": null}"#;
+    let rule = r#"{"pace": "steady", "reveal": "some", "covers": ["deny"], "slip_sentence": null, "minds_unanswered": "no", "fixed_rule": null}"#;
     let ruled = r#"{"answer": "ok", "reason": "It stays calm."}"#;
     let e = Env::new("voice_felt", saids(&[rule, answer, ruled, VERDICT_OK]));
     write_tern(

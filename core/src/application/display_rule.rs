@@ -1,5 +1,5 @@
-//! The `self` reading (lina#179): one tool-free call reads how an agent shows a held feeling from its own persona and
-//! from the fixed rules the person gave that agent (lina#89). It runs again only when either text changes.
+//! The `self` reading (lina#179): one tool-free call reads how an agent shows a held feeling, and whether silence after
+//! a message it sent first bothers it, from its own persona and from the fixed rules the person gave that agent (lina#89). It runs again only when either text changes.
 
 use serde::Deserialize;
 
@@ -23,11 +23,14 @@ Answer with raw JSON only, with exactly these keys:
 \"play_it_down\", \"show_it\"
 - \"slip_sentence\": the one sentence of the persona that says how a held feeling slips out, copied exactly, or null \
 when the persona has none
+- \"minds_unanswered\": \"yes\" only when the persona gives a clear sign that it bothers this agent when a message it \
+sent first gets no answer, otherwise \"no\"
 - \"fixed_rule\": null, unless a line under <rules> is about how strongly this agent feels or how much it shows. Then \
 an object with \"reveal\" (as above, or null when the rules leave it alone), \"covers\" (as above, or null) and \
 \"strength_cap\" (the strongest a mood may start: \"mild\", \"moderate\" or \"strong\", or null)
 
-Read pace, reveal, covers and slip_sentence from the persona alone. Put what the rules change only in fixed_rule.";
+Read pace, reveal, covers, slip_sentence and minds_unanswered from the persona alone. Put what the rules change only \
+in fixed_rule.";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -36,7 +39,15 @@ struct Answer {
     reveal: DisplayReveal,
     covers: Vec<CoverWay>,
     slip_sentence: Option<String>,
+    minds_unanswered: YesNo,
     fixed_rule: Option<FixedRule>,
+}
+
+#[derive(Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum YesNo {
+    Yes,
+    No,
 }
 
 #[derive(Deserialize)]
@@ -88,7 +99,14 @@ async fn input(store: &Store, agent: &AgentId) -> Result<Option<Input>, StoreErr
         .await
 }
 
-fn effective(raw: &str, input: &Input) -> Result<(DisplayRule, Option<MoodStrength>), String> {
+/// What one accepted answer sets.
+struct Effective {
+    rule: DisplayRule,
+    strength_cap: Option<MoodStrength>,
+    minds_unanswered_first: bool,
+}
+
+fn effective(raw: &str, input: &Input) -> Result<Effective, String> {
     let answer: Answer = serde_json::from_str(raw.trim()).map_err(|e| e.to_string())?;
     let slip_sentence = answer.slip_sentence.filter(|s| !s.trim().is_empty());
     if let Some(slip) = &slip_sentence
@@ -116,7 +134,11 @@ fn effective(raw: &str, input: &Input) -> Result<(DisplayRule, Option<MoodStreng
         slip_sentence,
         source,
     };
-    Ok((rule, fixed.strength_cap))
+    Ok(Effective {
+        rule,
+        strength_cap: fixed.strength_cap,
+        minds_unanswered_first: answer.minds_unanswered == YesNo::Yes,
+    })
 }
 
 /// Reads `agent`'s display rule again when its persona or its own fixed rules changed since the last reading.
@@ -146,7 +168,7 @@ pub async fn read(
         Ok(done) => done.text,
         Err(error) => return Ok(Reading::Refused(error.into_message())),
     };
-    let (rule, cap) = match effective(&text, &asked) {
+    let read = match effective(&text, &asked) {
         Ok(read) => read,
         Err(reason) => {
             refusals.count(agent, &asked.source.model, &asked.digest);
@@ -160,7 +182,14 @@ pub async fn read(
     }
     store
         .scoped(agent, async |tx| {
-            bonds::set_reading(tx, &asked.digest, &rule, cap).await
+            bonds::set_reading(
+                tx,
+                &asked.digest,
+                &read.rule,
+                read.strength_cap,
+                read.minds_unanswered_first,
+            )
+            .await
         })
         .await?;
     Ok(Reading::Stored)
