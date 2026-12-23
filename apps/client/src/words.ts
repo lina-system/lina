@@ -36,7 +36,7 @@ export const FEED_WORD = {
 } as const;
 
 export const SCENARIO_WORD = {
-  title: "시나리오", search: "시나리오 검색", mine: "내 시나리오", official: "공식",
+  title: "시나리오", search: "시나리오 검색", mine: "내 시나리오", official: "공식", none: "저장한 시나리오 없음",
   example: "결과 예시", inputs: "필요한 재료", steps: "실행 단계", agent: "추천 에이전트", start: "대화로 시작",
 } as const;
 const JUST_NOW = "방금";
