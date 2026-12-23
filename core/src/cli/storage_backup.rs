@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{File, TryLockError};
-use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::SystemTime;
@@ -11,6 +11,7 @@ use lina_core::backup::{LOST, REPLACED, days};
 use lina_core::forge::{self, ForgeError};
 use lina_core::large_files::Address;
 use lina_core::withdrawals;
+use tokio::process::Command;
 use tokio_postgres::{Config, GenericClient, IsolationLevel, Transaction};
 use uuid::Uuid;
 
@@ -65,6 +66,10 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
         region,
     };
     let folder = Path::new(folder);
+    // The dump holds the whole store without its row security, so nothing here or from pg_dump and git is ever open to
+    // others. The umask is the process's own, and this command is all it runs. A default ACL on the folder replaces the
+    // umask, so what stands in the folder itself asks for its mode as well.
+    rustix::process::umask(rustix::fs::Mode::from_raw_mode(0o077));
     fs::create_dir_all(folder)?;
     let _alone = alone(folder)?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
@@ -97,8 +102,12 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     Ok(())
 }
 
+fn private(options: &mut fs::OpenOptions, file: &Path) -> io::Result<File> {
+    options.mode(0o600).open(file)
+}
+
 fn alone(folder: &Path) -> io::Result<File> {
-    let lock = File::create(folder.join(LOCK))?;
+    let lock = private(File::options().write(true).create(true), &folder.join(LOCK))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => {
@@ -140,7 +149,7 @@ fn publish(partial: &Path, day: &Path) -> io::Result<()> {
 
 fn empty(partial: &Path) -> io::Result<()> {
     absent_is_removed(fs::remove_dir_all(partial))?;
-    fs::create_dir_all(partial)
+    fs::DirBuilder::new().mode(0o700).create(partial)
 }
 
 impl Source<'_> {
@@ -169,7 +178,6 @@ impl Source<'_> {
         let mut before = None;
         for _ in 0..ATTEMPTS {
             empty(partial)?;
-            fs::set_permissions(partial, fs::Permissions::from_mode(0o700))?;
             let tx = client
                 .build_transaction()
                 .isolation_level(IsolationLevel::RepeatableRead)
@@ -269,8 +277,11 @@ impl Source<'_> {
         if let Some(snapshot) = snapshot {
             cmd.args(["--snapshot", snapshot]);
         }
-        cmd.stdin(Stdio::null())
-            .stdout(fs::File::create(into.join("db.dump"))?);
+        let dump = private(
+            File::options().write(true).create_new(true),
+            &into.join("db.dump"),
+        )?;
+        cmd.stdin(Stdio::null()).stdout(dump);
         run_postgres(cmd, "pg_dump", self.container, "take the dump there").await
     }
 
@@ -294,6 +305,13 @@ impl Source<'_> {
     }
 }
 
+/// The person's own setting could open the clones and the bundles to a group.
+fn private_git() -> Command {
+    let mut c = git();
+    c.args(["-c", "core.sharedRepository=umask"]);
+    c
+}
+
 async fn bundle(
     url: &str,
     repo: &str,
@@ -308,7 +326,7 @@ async fn bundle(
     let clone = into.join(CLONES).join(format!("{repo}.git"));
     fs::create_dir_all(into.join(CLONES))?;
     let url = url.replace("{repo}", repo);
-    let mut c = git();
+    let mut c = private_git();
     c.args(["clone", "--quiet", "--mirror", "--", &url])
         .arg(&clone);
     if let Err(stderr) = finish(&mut c).await {
@@ -331,7 +349,7 @@ async fn bundle(
         .collect();
     let file = into.join(format!("{repo}.bundle"));
     if !refs.is_empty() {
-        let mut b = git();
+        let mut b = private_git();
         b.arg("--git-dir")
             .arg(&clone)
             .args(["bundle", "create"])
