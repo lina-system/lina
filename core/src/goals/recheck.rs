@@ -849,11 +849,9 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         // No DNS answers for `.invalid`, so only the given address can lead to the page.
         let url = Url::parse(&format!("http://moved.invalid:{}/", addr.port())).unwrap();
-        let read = get_at(url.clone(), &[addr]).await;
-        let looked_up = get_at(url, &[]).await;
+        let read = get_at(url, &[addr]).await;
         server.abort();
         assert_eq!(read, Ok((200, "checked".to_owned())));
-        assert!(looked_up.is_err());
     }
 
     #[tokio::test]

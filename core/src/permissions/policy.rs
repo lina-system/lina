@@ -687,12 +687,12 @@ pub(crate) fn private_host(host: &Host<&str>) -> bool {
 }
 
 /// Whether an address is loopback, private, shared, link-local, unspecified or reserved. An IPv6 address that carries an
-/// IPv4 address (mapped, compatible, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
+/// IPv4 address (mapped, translated, compatible, NAT64, 6to4) is also judged by the one it carries, where a gateway would take it.
 #[rustfmt::skip]
 pub(crate) fn private_ip(ip: IpAddr) -> bool {
     fn v4(ip: Ipv4Addr) -> bool {
         let [a, b, ..] = ip.octets();
-        ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+        a == 0 || ip.is_loopback() || ip.is_private() || ip.is_link_local()
             || (a == 100 && b & 0xc0 == 64) || a >= 224
     }
     match ip {
@@ -700,7 +700,7 @@ pub(crate) fn private_ip(ip: IpAddr) -> bool {
         IpAddr::V6(ip) => {
             let f = ip.segments()[0];
             let carried = match ip.segments() {
-                [0, 0, 0, 0, 0, 0 | 0xffff, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
+                [0, 0, 0, 0, 0, 0 | 0xffff, hi, lo] | [0, 0, 0, 0, 0xffff, 0, hi, lo] | [0x64, 0xff9b, 0, 0, 0, 0, hi, lo] | [0x2002, hi, lo, ..] => {
                     v4(Ipv4Addr::from(u32::from(hi) << 16 | u32::from(lo)))
                 }
                 // The NAT64 prefix for use inside one network (RFC 8215).
@@ -1017,7 +1017,7 @@ mod tests {
             "http://127.1/x", "http://2130706433/x", "https://10.1.2.3/x", "http://172.16.0.1/x",
             "http://172.31.255.255/x", "http://192.168.1.1/x", "http://169.254.169.254/latest/meta-data",
             "http://0.0.0.0/x", "http://[::1]/x", "http://[::]/x", "http://[fe80::1]/x", "http://[fd00::1]/x",
-            "http://[::ffff:127.0.0.1]/x", "http://[::127.0.0.1]/x", "http://[64:ff9b::a00:1]/x", "http://[64:ff9b:1::808:808]/x",
+            "http://[::ffff:127.0.0.1]/x", "http://[::127.0.0.1]/x", "http://[::ffff:0:10.0.0.1]/x", "http://0.1.2.3/x", "http://[64:ff9b::a00:1]/x", "http://[64:ff9b:1::808:808]/x",
             "http://[2002:c0a8:101::1]/x", "http://metadata.google.internal/x", "http://100.100.100.200/x",
             "http://224.0.0.1/x", "http://255.255.255.255/x", "http://nas.local/", "http://printer.home.arpa/", "http://router/",
         ] { assert!(card(rd(addr)).contains("private network"), "{addr}"); }
