@@ -29,6 +29,8 @@ test("the Desk lists views by name, and both views draw from the shared examples
   await expect(part(page, "listen").getByRole("tab")).toHaveText(["1", "2", "3"]);
   await expect(part(page, "pick").getByRole("button", { name: "2" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator("body")).not.toContainText("mix-b");
+  await expect(part(page, "all_notes").getByRole("cell", { name: "2", exact: true })).toHaveCSS("text-align", "right");
+  await expect(part(page, "all_notes").getByRole("cell", { name: "the vocal sits better" })).toHaveCSS("text-align", "left");
   await shot(page, "compare", info);
   await gotoSynthetic(page, QUEUE);
   await expect(part(page, "queue")).toHaveAttribute("data-state", "empty");

@@ -61,6 +61,21 @@ test("a window's bar says where the compared files are and closes the view, and 
   expect((await waitFor(() => hidden.getByRole("heading", { name: "Mix comparison" }))).closest("header")!.textContent).not.toContain("album");
 });
 
+test("Escape closes the sharing panel first and gives its button the focus, and only then the view", async () => {
+  const app = await openApp("#/views/view_7c2e91a04b6d");
+  const panel = await waitFor(() => app.getByTestId("view-sharing")) as HTMLDetailsElement, button = panel.querySelector("summary")!;
+  fireEvent.click(button);
+  expect(panel.open).toBe(true);
+  const agent = within(panel).getByRole("combobox");
+  agent.focus();
+  fireEvent.keyDown(agent, { key: "Escape" });
+  expect(panel.open).toBe(false);
+  expect(document.activeElement).toBe(button);
+  expect(app.getByRole("heading", { name: "Review queue" })).toBeTruthy();
+  fireEvent.keyDown(button, { key: "Escape" });
+  await waitFor(() => expect(app.queryByRole("heading", { name: "Review queue" })).toBeNull());
+});
+
 test("a goal lists its own views among its results and opens them by id", async () => {
   const source = new SyntheticSource({ now: now() });
   source.viewCore.put({ ...VIEW_EXAMPLES.queue, id: "view_00000000000a", title: "G2 checks", goal: "G2" });
