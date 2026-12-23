@@ -1087,3 +1087,113 @@ async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgo
     assert_eq!(dir_digest(&toolbox_dir), toolbox_before);
     assert_eq!(dir_digest(&prompts_dir), prompts_before);
 }
+
+#[tokio::test]
+async fn forgetting_a_message_scrubs_it_and_its_finding_from_earlier_results() {
+    let left =
+        quotes_left_after_forget("learned_forget_msg", |_| "msg:alpha:gone-note-1".to_owned())
+            .await;
+    assert_eq!(left, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn forgetting_a_span_scrubs_its_finding_from_earlier_results() {
+    let left = quotes_left_after_forget("learned_forget_span", |span| format!("span:{span}")).await;
+    assert_eq!(left, Vec::<String>::new());
+}
+
+/// Stores real `search` and `open` results that quote two findings, forgets one source of the first, and lists what
+/// the stored results still quote of it.
+async fn quotes_left_after_forget(name: &str, target: impl Fn(i64) -> String) -> Vec<String> {
+    const SECRET: &str = "Totals 4417 came from the withdrawn note.";
+    const KEPT: &str = "Totals 9023 came from the standing note.";
+    let c = TurnCtx::with_env(
+        name,
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (gone, span, _) = seed_finding_with(&c, "gone-note", "Withdrawn totals", SECRET).await;
+    let (kept, ..) = seed_finding_with(&c, "kept-note", "Standing totals", KEPT).await;
+    c.stand_in.next(&[
+        tool_call("q_search", "search", json!({"query": "Totals"})),
+        tool_call(
+            "q_gone",
+            "open",
+            json!({"ref": format!("finding:{gone}@v1")}),
+        ),
+        tool_call(
+            "q_kept",
+            "open",
+            json!({"ref": format!("finding:{kept}@v1")}),
+        ),
+        answer_frame("a1", Some(1), "Read."),
+    ]);
+    c.post("Run a routine greeting.").await;
+    let results = [
+        ("search", "q_search"),
+        ("open", "q_gone"),
+        ("open", "q_kept"),
+    ];
+    for (tool, call) in results {
+        let result = c.answer(call)["text"].as_str().unwrap().to_owned();
+        assert_eq!(
+            result.contains(SECRET),
+            call != "q_kept",
+            "{call}: {result}"
+        );
+        assert_eq!(result.contains(KEPT), call != "q_gone", "{call}: {result}");
+        c.owner
+            .execute(
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role, tool_call_id, tool_name, grade, content, content_sha256, ts)
+                 SELECT $1, 'agent', 'alpha', conversation_id::text, conversation_id::text, turn_id, 'tool', $1, $2, 'agent', $3, encode(sha256(convert_to($3, 'UTF8')), 'hex'), now()
+                 FROM talk.turns WHERE agent_id = 'alpha' ORDER BY seq DESC LIMIT 1",
+                &[&call, &tool, &result],
+            )
+            .await
+            .unwrap();
+    }
+
+    let source = target(span);
+    c.stand_in.next(&[
+        tool_call("q_forget", "forget", json!({"refs": [source]})),
+        answer_frame("a2", Some(2), "Forgotten."),
+    ]);
+    c.post(&format!("Forget {source}.")).await;
+    let forgotten: Value =
+        serde_json::from_str(c.answer("q_forget")["text"].as_str().unwrap()).unwrap();
+    assert_eq!(forgotten["forgotten"], json!([source]), "{forgotten}");
+
+    let mut left = Vec::new();
+    for (_, call) in results {
+        let stored: String = c
+            .scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])
+            .await;
+        if stored.contains(SECRET) {
+            left.push(format!("{call} quotes the finding"));
+        }
+        let result: Value = serde_json::from_str(&stored).unwrap();
+        let excerpt = |uid: &str| {
+            result["hits"].as_array().and_then(|hits| {
+                hits.iter()
+                    .find(|hit| hit["ref"] == format!("msg:alpha:{uid}"))
+                    .map(|hit| hit["excerpt"].clone())
+            })
+        };
+        if source.starts_with("msg:")
+            && excerpt("gone-note-1") == Some(json!("invoice totals check"))
+        {
+            left.push(format!("{call} quotes the message"));
+        }
+        if call == "q_search" {
+            assert_eq!(
+                excerpt("kept-note-1"),
+                Some(json!("invoice totals check")),
+                "{stored}"
+            );
+        }
+        assert_eq!(stored.contains(KEPT), call != "q_gone", "{call}: {stored}");
+    }
+    left
+}

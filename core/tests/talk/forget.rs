@@ -5155,3 +5155,166 @@ async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     );
     has! { vs(paired_tool_result(last, "call_open_live"), "content"); OTHER };
 }
+
+/// Forgetting a kept channel message must reach every earlier result that quotes it or a line drawn from it.
+#[tokio::test]
+async fn forget_channel_message_reaches_earlier_search_open_ask_and_expand_results() {
+    const GONE: &str = "Bring a warm jacket, it gets cold up there.";
+    let db = alpha_db("talk_forget_channel_results");
+    page(&db, PAGE, "*", "").await;
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    db.lina_core(&[
+        "keep",
+        "channels",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/channels/two-channels.jsonl"
+        ),
+    ]);
+    let id: i64 = q1(
+        &db,
+        "SELECT message_id FROM memory.channel_messages WHERE text = $1",
+        &[&GONE],
+    )
+    .await;
+    let gone_ref = format!("chan:{id}");
+    let drawn = line(&db, PAGE, "external", GONE).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES ($1, $2)",
+        &[&drawn, &id],
+    )
+    .await;
+    let (_, core) = run(
+        &db,
+        rs! {
+            rcall!("call_first", search {"channel": "talk", "query": "jacket"}),
+            says("Found."),
+        },
+    );
+    say_ok(&core, "Check the talk messages.").await;
+    drop(core);
+    let sum = summarize_turn_of(&db, GONE, "A look through messages.").await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"channel": "talk", "query": "jacket"}),
+            rcall!("call_open", open {"ref": &gone_ref}),
+            rcall!("call_ask", ask {"question": "warm jacket"}),
+            answered(GONE, &format!("line:{drawn}")),
+            rcall!("call_expand", expand {"ref": &sum}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through it again.").await;
+    let calls = ["call_search", "call_open", "call_ask", "call_expand"];
+    let before = m.requests().last().unwrap().clone();
+    for call in calls {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(GONE), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    let kept: i64 = q1(
+        &db,
+        "SELECT (SELECT count(*) FROM memory.channel_messages WHERE message_id = $1)
+              + (SELECT count(*) FROM memory.lines WHERE line_id = $2 AND state IN ('current', 'contested'))",
+        &[&id, &drawn],
+    )
+    .await;
+    assert_eq!(kept, 0, "the message and the line drawn from it are gone");
+    let left: Vec<&str> = calls
+        .into_iter()
+        .filter(|call| paired_tool_result(&next, call).to_string().contains(GONE))
+        .collect();
+    assert_eq!(
+        (left, copies_left(&db, GONE, &next).await),
+        (Vec::new(), (0, 0, false))
+    );
+}
+
+/// Forgetting a kept channel message must reach earlier results that quote it, a line drawn from it or the page
+/// text written with it, and leave the rest of those results alone.
+#[tokio::test]
+async fn forget_channel_message_scrubs_earlier_search_and_open_results() {
+    const GONE: &str = "Bring a warm jacket, it gets cold up there.";
+    const COMPILED: &str = "Mira advises woollen layers for the hike.";
+    const KEPT: &str = "I'll bring snacks.";
+    let db = alpha_db("talk_forget_channel_quotes");
+    page(&db, PAGE, "*", COMPILED).await;
+    db.lina_core(&["person", "set", "--lina-agent", "alpha"]);
+    db.lina_core(&[
+        "keep",
+        "channels",
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/channels/two-channels.jsonl"
+        ),
+    ]);
+    let id: i64 = q1(
+        &db,
+        "SELECT message_id FROM memory.channel_messages WHERE text = $1",
+        &[&GONE],
+    )
+    .await;
+    let gone_ref = format!("chan:{id}");
+    let drawn = line(&db, PAGE, "external", GONE).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_channel_sources (line_id, message_id) VALUES ($1, $2)",
+        &[&drawn, &id],
+    )
+    .await;
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"channel": "talk", "query": "jacket snacks"}),
+            rcall!("call_open", open {"ref": &gone_ref}),
+            rcall!("call_line", open {"ref": format!("line:{drawn}")}),
+            rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through the messages.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, quoted) in [
+        ("call_search", GONE),
+        ("call_search", KEPT),
+        ("call_open", GONE),
+        ("call_line", GONE),
+        ("call_page", COMPILED),
+    ] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(quoted), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    let mut left = Vec::new();
+    for call in ["call_search", "call_open", "call_line", "call_page"] {
+        let sent = paired_tool_result(&next, call).to_string();
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+            &[&call],
+        )
+        .await;
+        for text in [GONE, COMPILED] {
+            if sent.contains(text) || stored.contains(text) {
+                left.push((call, text));
+            }
+        }
+    }
+    assert_eq!(left, Vec::new());
+    assert!(paired_tool_result(&next, "call_search").to_string().contains(KEPT));
+}
