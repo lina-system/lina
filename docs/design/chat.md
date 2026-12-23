@@ -182,7 +182,9 @@ Sections stand in this order, each under a small heading on the one card surface
 - A schedule is said in plain words (`평일 09:00`). One that has no plain words shows its next run instead.
 - A routine or watch is the same record as in the full list. A pause or resume in either place changes that record, and both
   places show it. Who created it is information and does not decide who may change it.
+- The panel pauses and resumes a routine. It has no control that ends one.
 - Ended watches and one-time follow-ups stay in the full list.
+- The tastes sentence is shown as the core sends it. The settings page keeps its own tastes and relationship lines.
 
 ### Rooms with several agents
 
