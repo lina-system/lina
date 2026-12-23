@@ -67,7 +67,7 @@ const agentPanel = (() => {
     const n = notes[id]
     return `<article class="note-page">
       <h3>${esc(n.idea)}</h3><p class="note-meta">${pill(n)}<span class="note-times">${times(n)} · ${names[n.a]}</span></p>
-      <h4>기대 결과</h4><p>${esc(n.expected)}</p>
+      <h4>기대 결과</h4><p><strong>${esc(n.expected)}</strong></p>
       <h4>시도</h4>${n.tries.length ? `<ol aria-label="시도">${n.tries.map((t) => `<li><span class="note-times">${t.at}</span><strong>${esc(t.method)}</strong>${t.changed ? `<span>재시도 이유 · ${esc(t.changed)}</span>` : ''}<span>${esc(t.measured)}</span><span class="note-times">${esc(t.source)}</span></li>`).join('')}</ol>` : '<p class="note-none">시도 없음</p>'}
       <div class="note-actions">${n.verdict === 'open' ? '' : press('ask:다시 열어 줘', '다시 열기', 'note-reopen')}${n.verdict === 'dropped' ? '' : press('ask:버려 줘', '버리기', 'note-drop')}</div>
     </article>`
