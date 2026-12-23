@@ -1,5 +1,5 @@
 import { useEffect, useState } from "preact/hooks";
-import { agentFinalOf, FINAL_LIMIT, finalItems, noticesBefore, type RouteName, type Routes } from "../api/client";
+import { agentFinalOf, FINAL_LIMIT, finalItems, NOTICE_PAGE, noticesBefore, type Notice, type NoticeUnread, type RouteName, type Routes } from "../api/client";
 import { WORK_ONLY } from "../../../web/src/mode";
 import type { ModelInput } from "../model";
 import { nowSeconds, type Source, type WriteResult } from "./source";
@@ -13,6 +13,25 @@ export const LIST_ROUTES: Want = [["items"], ["items", finalItems()], ["agents"]
 export const AGENT_OPS_ROUTES: ReadonlySet<RouteName> = new Set(["devices", "status", "dnd", "modelUses", "agentUsage", "connections", "settings", "settingsHistory", "settingsModels", "report", "reports", "desk", "automations"]);
 export const SLOW_ROUTES: Want = WORK_ONLY ? [] : [["settingsModels"]];
 export const SLOW_REFRESH_S = 60;
+/** One marking of the opened notice list. The mark takes in every older notice, so the unread ones on older pages are noted before it is sent. */
+export interface NoticeRun {
+  readonly newest?: Notice;
+  /** How many the core called unread when the list was opened, and the ones found so far. */
+  readonly count: number; readonly unread: Set<string>;
+  /** The cursors of the older pages read, and the last page read. */
+  readonly pages: string[]; last: readonly Notice[];
+  failed: boolean; noted: boolean;
+  /** The ones found are as many as the core counted; another device can mark some before their page is read. */
+  whole: boolean;
+  missed: boolean;
+}
+interface NoticeMark extends NoticeUnread { readonly through: Notice; }
+/** The page as the core holds it after the mark. The app knows times by the second, so within one second the page's order tells which notice is newer. */
+function readThrough(page: Routes["notices"], { through, unread }: NoticeMark): Routes["notices"] {
+  const from = page.notices.findIndex((n) => n.id === through.id);
+  const notices = page.notices.map((n, i) => (!n.read && (n.at < through.at || (from >= 0 && i >= from)) ? { ...n, read: true } : n));
+  return { ...page, notices, unread: Math.max(unread, notices.filter((n) => !n.read).length) };
+}
 export interface StoreOptions { readonly afterPaint?: () => Promise<void>; readonly stored?: StoredCopy | null; }
 
 const agentList = ([name, id]: Want[number]) => name === "automations" || (name === "items" && id !== undefined && agentFinalOf(id) !== null);
@@ -51,6 +70,8 @@ export class Store {
   private readonly reportEvents = new Map<string, number>();
   private reportResyncs = 0; private talkResyncs = 0; private talkTails = 0;
   private reading: Promise<void> = Promise.resolve();
+  private noticeRun: NoticeRun | null = null; private noticeMark: NoticeMark | null = null;
+  private readonly olderNotices = new Map<string, Promise<Routes["notices"] | undefined>>();
 
   constructor(readonly source: Source, options: StoreOptions = {}) {
     this.afterPaint = options.afterPaint ?? (() => Promise.resolve());
@@ -96,7 +117,7 @@ export class Store {
 
   private async load(name: RouteName, id?: string): Promise<boolean> {
     if (WORK_ONLY && AGENT_OPS_ROUTES.has(name)) return false;
-    const key = this.key(name, id), result = await this.source.read(name, id), before = this.entries.get(key);
+    const key = this.key(name, id), marked = this.noticeMark, result = await this.source.read(name, id), before = this.entries.get(key);
     if (result.kind === "data" || result.kind === "unchanged") { this.refused = false; this.setDenied(false); }
     else if (result.kind === "failed" && result.denied) this.credentialRefused();
     if (name === "items" && id === undefined) {
@@ -104,7 +125,12 @@ export class Store {
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
     switch (result.kind) {
-      case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok" }); return true;
+      case "data": {
+        // A read that set out before a marking was confirmed can still hold the notices as unread.
+        const late = name === "notices" && this.noticeMark !== null && this.noticeMark !== marked;
+        this.entries.set(key, { data: late ? readThrough(result.data as Routes["notices"], this.noticeMark!) : result.data, receivedAt: result.at, status: "ok" });
+        return true;
+      }
       case "unchanged":
         if (before?.status === "ok") return false;
         this.entries.set(key, { ...before, status: before?.data === undefined ? "pending" : "ok" });
@@ -223,7 +249,48 @@ export class Store {
       this.changed(); this.keep();
     }).then(() => read);
   }
-  readOlderNotices = (before: string) => { const id = noticesBefore(before); return this.queue(() => this.load("notices", id).then(() => undefined)).then(() => this.get("notices", id)); };
+  readOlderNotices(before: string): Promise<Routes["notices"] | undefined> {
+    const id = noticesBefore(before), going = this.olderNotices.get(id);
+    if (going) return going;
+    const read = this.queue(() => this.load("notices", id).then(() => undefined)).then(() => (this.status("notices", id) === "ok" ? this.get("notices", id) : undefined)).finally(() => this.olderNotices.delete(id));
+    this.olderNotices.set(id, read);
+    return read;
+  }
+
+  /** Marks every notice up to this one read. What the app holds follows as soon as the core confirms it, without waiting for the change stream. */
+  async markNoticesRead(through: Notice): Promise<WriteResult<NoticeUnread>> {
+    const result = await this.source.markNoticesRead(through.id);
+    if (!result.ok) return result;
+    const mark = this.noticeMark = { through, unread: result.data.unread };
+    for (const [key, entry] of this.entries) if ((key === "notices" || key.startsWith("notices:")) && entry.data !== undefined) this.entries.set(key, { ...entry, data: readThrough(entry.data as Routes["notices"], mark) });
+    this.changed();
+    return result;
+  }
+
+  /** Marks the notices of the opened list. An opening, a retry or a scroll while a marking is going joins it; `failed` goes on from the page it could not read. */
+  openNotices(failed?: NoticeRun): NoticeRun {
+    if (this.noticeRun) return this.noticeRun;
+    const list = this.get("notices"), notices = list?.notices ?? [];
+    const run = failed ?? { newest: notices[0], count: list?.unread ?? 0, unread: new Set(notices.filter((n) => !n.read).map((n) => n.id)), pages: [], last: notices, failed: false, noted: false, whole: false, missed: false };
+    this.noticeRun = run;
+    void this.markOpened(run).finally(() => { this.noticeRun = null; });
+    return run;
+  }
+
+  private async markOpened(run: NoticeRun): Promise<void> {
+    while (run.unread.size < run.count && run.last.length === NOTICE_PAGE) {
+      const cursor = run.last[run.last.length - 1].id, page = await this.readOlderNotices(cursor);
+      run.failed = !page;
+      if (!page) return this.notify();
+      run.pages.push(cursor); run.last = page.notices;
+      for (const n of page.notices) if (!n.read) run.unread.add(n.id);
+      this.notify();
+    }
+    run.noted = true; run.whole = run.unread.size >= run.count;
+    this.notify();
+    if (!run.newest || (await this.markNoticesRead(run.newest)).ok) return;
+    run.missed = true; this.notify();
+  }
 
   private loadMissing(routes: Want, keepAfter: boolean): void {
     const missing = routes.filter(([n, id]) => !this.entries.has(this.key(n, id)));

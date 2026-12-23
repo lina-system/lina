@@ -371,10 +371,10 @@ describe("push notifications and bell notices", () => {
     expect(view.queryByTestId("notices-older-retry")).toBeNull();
   });
 
-  /** 150 notices, the newest `readFirst` of them read; the first page holds 100. */
-  const longList = (readFirst = 0) => {
+  /** `length` notices, the newest `readFirst` of them read; a page holds 100. */
+  const longList = (readFirst = 0, length = 150) => {
     const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), now = Math.floor(Date.now() / 1000);
-    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length: 150 }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(200 - i).padStart(12, "0")}`, at: now - i, read: i < readFirst })));
+    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(900 - i).padStart(12, "0")}`, at: now - i, read: i < readFirst })));
     return source;
   };
 
@@ -415,6 +415,127 @@ describe("push notifications and bell notices", () => {
     await waitFor(() => expect(view.queryByTestId("notices-older-retry")).toBeNull());
     await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
     expect(noticeLines(view)).toHaveLength(50);
+  });
+
+  /** Holds the reads of older pages until the gate opens, or fails them while `failing`. */
+  const olderPages = (source: SyntheticSource) => {
+    const read = source.read.bind(source), older = { failing: false, reads: 0, gate: null as ReturnType<typeof openGate> | null };
+    source.read = (async (name, id) => {
+      if (name !== "notices" || !id) return read(name, id);
+      older.reads += 1;
+      await older.gate?.promise;
+      return older.failing ? { kind: "failed", offline: false, at: 0 } : read(name, id);
+    }) as typeof source.read;
+    return older;
+  };
+  const unreadTab = (view: { getByTestId(id: string): HTMLElement }) => view.getByTestId("notice-tab-unread");
+  const reopen = (view: { getByTestId(id: string): HTMLElement }) => { fireEvent.click(view.getByTestId("close-notices")); fireEvent.click(view.getByTestId("bell")); };
+
+  test("after a failed older page, a scroll to the list's end goes on with the marking as the retry does", async () => {
+    const source = longList(), older = olderPages(source);
+    older.failing = true;
+    const view = await openList(source);
+    fireEvent.click(unreadTab(view));
+    await view.findByTestId("notices-older-retry");
+    older.failing = false;
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}150`));
+    expect(within(view.getByTestId("notices")).queryByText(W.loading)).toBeNull();
+    expect(view.queryByTestId("notices-older-retry")).toBeNull();
+    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+  });
+
+  test("a list opened again while older pages are read joins the marking that is going", async () => {
+    const source = longList(0, 350), older = olderPages(source), marked = vi.spyOn(source, "markNoticesRead");
+    older.gate = openGate();
+    const view = await openList(source);
+    await waitFor(() => expect(older.reads).toBe(1));
+    reopen(view);
+    older.gate.open();
+    await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}350`));
+    await act(async () => view.store.refresh());
+    expect([unreadTab(view).textContent, marked.mock.calls.length]).toEqual([`${W.noticesUnread}350`, 1]);
+  });
+
+  test("a retry pressed twice reads on once and marks once", async () => {
+    const source = longList(0, 350), older = olderPages(source), marked = vi.spyOn(source, "markNoticesRead");
+    older.failing = true;
+    const view = await openList(source), retry = await view.findByTestId("notices-older-retry");
+    older.failing = false;
+    older.reads = 0;
+    fireEvent.click(retry);
+    fireEvent.click(retry);
+    await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}350`));
+    await act(async () => view.store.refresh());
+    expect([older.reads, marked.mock.calls.length]).toEqual([3, 1]);
+  });
+
+  test("another device marks the notices while older pages are read: the unread tab shows no count and stops loading", async () => {
+    const source = longList(), older = olderPages(source), marked = vi.spyOn(source, "markNoticesRead");
+    older.gate = openGate();
+    const view = await openList(source);
+    await waitFor(() => expect(older.reads).toBe(1));
+    source.scene.notices.forEach((n) => { n.read = true; });
+    older.gate.open();
+    await waitFor(() => expect(marked).toHaveBeenCalledTimes(1));
+    await act(async () => { await marked.mock.results[0].value; });
+    fireEvent.click(unreadTab(view));
+    expect([unreadTab(view).textContent, noticeLines(view).length]).toEqual([W.noticesUnread, 100]);
+    expect(within(view.getByTestId("notices")).queryByText(W.loading)).toBeNull();
+  });
+
+  for (const down of [false, true]) {
+    test(`a list opened again as soon as its marking is confirmed shows nothing unread${down ? ", with the change stream down" : ""}`, async () => {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), marked = vi.spyOn(source, "markNoticesRead"), view = await openApp("#/me", { source });
+      if (down) act(() => { source.setStreamDown(true); source.dropStreams(); });
+      fireEvent.click(within(openProfile(view)).getByTestId("bell"));
+      await act(async () => { await marked.mock.results[0].value; });
+      expect([unreadTab(view).textContent, view.container.querySelectorAll(".notice-item.is-unread").length]).toEqual([`${W.noticesUnread}2`, 2]);
+      reopen(view);
+      expect([unreadTab(view).textContent, view.container.querySelectorAll(".notice-item.is-unread").length]).toEqual([`${W.noticesUnread}0`, 0]);
+      expect(view.queryByTestId("bell-dot")).toBeNull();
+    });
+  }
+
+  test("a confirmed marking leaves a newer notice of the same second unread, and a refused one changes nothing", async () => {
+    for (const [answer, read, unread] of [[{ ok: true, data: { unread: 1 } }, [false, true, true, true], 1], [{ ok: false, status: 500, detail: "" }, [false, false, false, true], 3]] as const) {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), gate = openGate();
+      const marked = vi.spyOn(source, "markNoticesRead").mockImplementation(async () => { await gate.promise; return answer as Awaited<ReturnType<typeof source.markNoticesRead>>; });
+      const view = await openList(source);
+      act(() => source.noticeArrives({ ...arrival("ff"), id: "ffffffff-0000-4000-8000-000000000000", at: source.scene.notices[0].at }));
+      await waitFor(() => expect(noticeLines(view)).toHaveLength(4));
+      gate.open();
+      await act(async () => { await marked.mock.results[0].value; });
+      const held = view.store.get("notices")!;
+      expect([held.notices.map((n) => n.read), held.unread]).toEqual([read, unread]);
+      expect(view.getByTestId("bell-dot")).toBeTruthy();
+      view.unmount();
+    }
+  });
+
+  test("a list read that was on its way when the marking was confirmed does not bring the marked notices back", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), marked = vi.spyOn(source, "markNoticesRead"), view = await openApp("#/me", { source });
+    const read = source.read.bind(source), gate = openGate(), answered = openGate();
+    act(() => { source.setStreamDown(true); source.dropStreams(); source.noticeArrives(arrival("c3")); });
+    source.read = (async (name, id) => { const result = await read(name, id); if (name === "notices") { answered.open(); await gate.promise; } return result; }) as typeof source.read;
+    const late = view.store.invalidate([["notices"]]);
+    await answered.promise;
+    fireEvent.click(within(openProfile(view)).getByTestId("bell"));
+    await act(async () => { await marked.mock.results[0].value; gate.open(); await late; });
+    reopen(view);
+    expect([noticeLines(view).length, unreadTab(view).textContent]).toEqual([4, `${W.noticesUnread}1`]);
+  });
+
+  test("mark all after a failed older page leaves the failure and its retry, and no word that the tab is empty", async () => {
+    const source = longList(), older = olderPages(source);
+    older.failing = true;
+    const view = await openList(source);
+    await view.findByTestId("notices-older-retry");
+    fireEvent.click(unreadTab(view));
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await waitFor(() => expect(unreadTab(view).textContent).toBe(`${W.noticesUnread}0`));
+    expect(view.getByTestId("notices-older-retry")).toBeTruthy();
+    expect(view.queryByTestId("notice-none")).toBeNull();
   });
 
   test("mark all hands its focus to the chosen tab when it goes", async () => {
