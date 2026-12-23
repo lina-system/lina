@@ -2544,6 +2544,72 @@ async fn a_question_merged_into_a_judgement_loses_its_recommendation_its_wait_an
     );
 }
 
+/// A question that went ahead and was then asked as a judgement stays one when it is asked as an ordinary question
+/// again (lina#2033): its old default does not come back, so it waits on the person and holds its task.
+#[tokio::test]
+async fn a_judgement_asked_again_with_a_recommendation_does_not_go_ahead_on_its_old_default() {
+    let (db, s) = store("todo_judgement_old_default").await;
+    // Both later tasks become ready at once when the first is done; only the second waits on the question.
+    let after_first = |title: &str| NewTask {
+        after: vec![1],
+        ..one_task(title)
+    };
+    let plan = [
+        one_task("Measure the room"),
+        after_first("Cut the top"),
+        after_first("Sand the legs"),
+    ];
+    let (goal, _, tasks) = desk(&s, &plan).await;
+    let ask = |id: &str, options: &[&str], recommend: Option<&str>| {
+        let mut args = json!({"what": "Which wood?", "why": "The cut waits on it.", "task": 2,
+            "options": options, "judgement": recommend.is_none()});
+        if let Some(recommend) = recommend {
+            args["recommend"] = json!(recommend);
+        }
+        ("goal", call(id, "todo_open", args))
+    };
+    let replies = vec![
+        ask("call-first", &["Oak", "Pine"], Some("Oak")),
+        ask("call-judged", &["Oak", "Pine", "Ash"], None),
+        ask("call-again", &["Oak", "Pine", "Birch"], Some("Oak")),
+        says("Asked again."),
+    ];
+    let m = Magpie::keyed(session, replies);
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    post_goal(&c, goal, "Ask me which wood the desk gets.").await;
+    asked_count(&s, 1).await;
+    drop(c);
+    let told = asked(&m, "goal").pop().unwrap();
+    assert_eq!(tool_result(&told, "call-first")["go_on_with"], "Oak");
+    let todo = todo_by_what(&s, "Which wood?").await;
+    let again = tool_result(&told, "call-again");
+    assert_eq!(again["todo"], todo.to_string(), "{again}");
+    assert!(again.get("go_on_with").is_none(), "{again}");
+    let origins: Vec<String> = decided(&s, TodoId(todo))
+        .await
+        .into_iter()
+        .map(|d| d.0)
+        .collect();
+    assert_eq!(origins, ["default"]);
+
+    let done = "UPDATE goals.tasks SET state = 'done' WHERE task_id = $1";
+    exec(&s, done, &[&tasks[0].0]).await;
+    let c = Core::start_with_args(&db, &m, GOAL_DRIVER_ON);
+    // One pass queues every ready task in one transaction, so the held task had its chance once the other started.
+    until("the other task", async || runs(&s, tasks[2]).await == 1).await;
+    let item = read_item(&c, todo).await;
+    let read = json!({
+        "judgement": item["todo"]["judgement"],
+        "went_ahead": item["todo"]["went_ahead"],
+        "on_person": item["on_person"],
+        "listed": listed(&s).await,
+        "held_task_runs": runs(&s, tasks[1]).await,
+    });
+    let waits = json!({"judgement": true, "went_ahead": false, "on_person": true,
+        "listed": ["Which wood?"], "held_task_runs": 0});
+    assert_eq!(read, waits, "{item}");
+}
+
 #[tokio::test]
 async fn silence_never_settles_a_judgement_even_one_that_carries_a_recommendation_and_a_wait() {
     let (_db, s) = store("todo_default_tier").await;
