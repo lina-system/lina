@@ -678,6 +678,7 @@ describe("a remote tool call that fails", () => {
 		["http", 502, "the upstream session expired"],
 		["http", 502, "connect ECONNREFUSED 192.0.2.1:443"],
 		["http", 503, '{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"unavailable"}}'],
+		...[408, 500, 504].map((status): [RemoteKind, number, string] => ["http", status, "upstream unavailable"]),
 		// No session was ever issued, or the status is not the one that refuses a lost session.
 		["http", 404, "Session not found"],
 		["modern", 404, "Session not found"],
