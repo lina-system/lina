@@ -136,6 +136,38 @@ async fn an_act_waits_on_its_own_card_and_one_approval_lets_it_run_once() {
 }
 
 #[tokio::test]
+async fn an_outward_answer_names_its_device_and_the_grant_it_made() {
+    let (db, s) = store("outward_answer_device").await;
+    let (_, _, task) = one_task(&s).await;
+    let (_, run, claim) = running(&s, task, "Tell the vendor.").await;
+    let m = keyed(vec![]);
+    let core = owner_core(&db, &m, "outward-answer-device", false);
+    let answered = "SELECT choice, evidence FROM permissions.decisions WHERE kind = 'approval_answer' AND evidence->>'card' = $1::uuid::text";
+    let bound = "SELECT count(*) FROM permissions.call_grants g JOIN permissions.decisions d ON d.decision_id = g.answer_id
+        WHERE g.content_version LIKE 'outward:%' AND d.evidence->>'card' = $1::uuid::text";
+    for (content, choice, grants) in [(draft(), "approve", 1), (red(), "reject", 0)] {
+        let todo = card(ask(&s, run, claim, &content).await);
+        let path = format!("/goals/items/{todo}/answer");
+        let (status, body) = post_json(&core, &path, Some(&json!({"option": choice})), true).await;
+        assert_eq!(status, 200, "{body}");
+        let rows = scoped(&s, "alpha", async |tx| {
+            Ok(tx.query(answered, &[&todo]).await?)
+        })
+        .await;
+        assert_eq!(rows.len(), 1, "one answer for the card");
+        assert_eq!(rows[0].get::<_, String>(0), choice);
+        let evidence: Value = rows[0].get(1);
+        assert_eq!(evidence["by"]["device"], "phone", "{evidence}");
+        assert_eq!(evidence["method"], "button");
+        assert_eq!(sq1::<i64>(&s, "alpha", bound, &[&todo]).await, grants);
+        if choice == "approve" {
+            assert_eq!(ask(&s, run, claim, &content).await, Some(Begun::Go));
+        }
+    }
+    assert_eq!(spent(&s).await, 1);
+}
+
+#[tokio::test]
 async fn an_approval_holds_for_its_draft_key_and_claim_alone() {
     let (_db, s) = store("outward_bound").await;
     let (_, _, task) = one_task(&s).await;

@@ -613,8 +613,8 @@ async fn answer(
             "Only an owner device can answer a spending request.",
         ));
     }
-    if let Some(keeper) = keeper.filter(|_| !spend) {
-        return answer_todo(&app, todo, given, expected, &keeper, client, device).await;
+    if let Some(keeper) = keeper.as_ref().filter(|_| !spend) {
+        return answer_todo(&app, todo, given, expected, keeper, client, device).await;
     }
     if expected.any() {
         return Err(Refusal::conflict(
@@ -630,6 +630,15 @@ async fn answer(
             };
             if spend && todos.contains(&todo) {
                 goals::spend::answered(tx, todo).await?;
+                if let (Some(keeper), Answer::Option(choice @ (APPROVE | REJECT))) =
+                    (&keeper, given.kept)
+                {
+                    let by = device.as_ref().map(Device::by);
+                    crate::store::within(tx, keeper, async || {
+                        grant::record_card(tx, keeper, todo.0, None, choice, by.as_ref()).await
+                    })
+                    .await?;
+                }
             }
             Ok(Ok(load_items(tx, &todos, app.hold).await?))
         })
@@ -1164,6 +1173,16 @@ async fn answer_todo(
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
                 let Some(told) = goals::todo_told(tx, ended).await? else { continue };
+                if let (true, true, Answer::Option(choice @ (APPROVE | REJECT))) =
+                    (ended == todo, told.approval.is_some(), answer)
+                    && !matches!(
+                        told.once_key.as_deref().and_then(Key::parse),
+                        Some(Key::Question { .. })
+                    )
+                {
+                    let by = device.as_ref().map(Device::by);
+                    grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref()).await?;
+                }
                 // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,

@@ -1,5 +1,5 @@
 use crate::helpers::{
-    api_get, api_json, close_todo, db_init, open_goal, shared, start_gated, store,
+    api_get, api_json, close_todo, db_init, open_goal, scoped, shared, start_gated, store,
 };
 use crate::magpie::Magpie;
 use crate::server::{Core, OTHER_ADDRESS, OWNER_ADDRESS};
@@ -217,6 +217,13 @@ async fn only_the_person_can_raise_a_budget_and_an_approved_call_runs_once_acros
         Outcome::Waiting(t)
     );
     answer(&core, t, "approve").await;
+    let recorded = "SELECT concat_ws('|', count(*), min(choice), min(evidence #>> '{by,device}'), min(evidence->>'method'))
+        FROM permissions.decisions WHERE kind = 'approval_answer' AND evidence->>'card' = $1::uuid::text";
+    let record: String = scoped(&s, "alpha", async |tx| {
+        Ok(tx.query_one(recorded, &[&t.0]).await?.get(0))
+    })
+    .await;
+    assert_eq!(record, "1|approve|phone|button");
     let a = call(g, "image", 5);
     let (x, y) = tokio::join!(execute(&s, &a, &fake), execute(&s, &a, &fake));
     assert!(matches!(

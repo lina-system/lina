@@ -63,6 +63,36 @@ pub async fn record(
         &[&conv, &choice, &Json(evidence)]).await?.get(0))
 }
 
+/// Records the owner's answer on an approval card outside a chat, and names it on the grant the answer made, if any.
+pub(crate) async fn record_card(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    card: Uuid,
+    once_key: Option<&str>,
+    choice: &str,
+    by: Option<&Value>,
+) -> Result<(), StoreError> {
+    let evidence =
+        json!({"card": card, "version": once_key, "by": by, "method": "button", "forget": false});
+    let id: i64 = tx
+        .query_one(
+            "INSERT INTO permissions.decisions (agent_id, conversation_id, kind, what, choice, evidence)
+             VALUES ($1, (SELECT conversation_id FROM permissions.call_grants
+                 WHERE content_version = $2 AND used_at IS NULL AND revoked_at IS NULL),
+                 'approval_answer', 'card', $3, $4) RETURNING decision_id",
+            &[&agent.as_str(), &once_key, &choice, &Json(evidence)],
+        )
+        .await?
+        .get(0);
+    tx.execute(
+        "UPDATE permissions.call_grants SET answer_id = $2
+         WHERE content_version = $1 AND used_at IS NULL AND revoked_at IS NULL",
+        &[&once_key, &id],
+    )
+    .await?;
+    Ok(())
+}
+
 const GRANT: &str = "INSERT INTO permissions.call_grants (agent_id, conversation_id, content_version, summary, answer_id)
     VALUES ($1, $2, $3, CASE WHEN EXISTS (
         SELECT FROM permissions.decisions d WHERE d.decision_id=$5 AND d.kind='approval_answer'
