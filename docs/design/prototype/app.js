@@ -11,6 +11,15 @@ function notify(s) {
   $('#notice').textContent = s
   noticeTimer = setTimeout(() => ($('#notice').textContent = ''), 1800)
 }
+// `?update=1` shows what an open tab offers after a deploy. A notice covers it, and unsaved text holds the reload.
+function offerUpdate() {
+  if (options.has('update')) $('#update').innerHTML = '새 버전' + btn('update', '새로고침')
+}
+function update() {
+  if ($('#add input')?.value.trim()) return notify('저장하지 않은 글 있음')
+  options.delete('update')
+  location.search = options
+}
 function menu() {
   const top = m4
     ? ['search', 'todo', 'desk', 'feed']
@@ -357,6 +366,7 @@ document.addEventListener('click', (e) => {
     input.focus()
     return
   }
+  if (k === 'update') return update()
   const before = current
   actions[k](i, j)
   if (current.sub === 'share' && ['copy', 'store', 'todoLink'].includes(k)) return back()

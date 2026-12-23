@@ -87,7 +87,7 @@ function Editor({ card, settings, page }: { card: AgentCard; settings: AgentSett
   }
   const edit = (change: Partial<typeof draft>) => { setDraft({ ...draft, ...change }); setSave({ kind: "idle" }); };
   const field = (key: keyof AgentChange, choices?: readonly string[], placeholder?: string) => (
-    <label>{FIELDS[key]}{choices ? <datalist id={`agent-${key}`}>{choices.map((choice) => <option key={choice} value={choice} />)}</datalist> : null}<input name={key} list={choices && `agent-${key}`} value={draft[key]} placeholder={placeholder} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
+    <label>{FIELDS[key]}{choices ? <datalist id={`agent-${key}`}>{choices.map((choice) => <option key={choice} value={choice} />)}</datalist> : null}<input name={key} list={choices && `agent-${key}`} value={draft[key]} data-saved={saved[key]} placeholder={placeholder} spellcheck={false} onInput={(event) => edit({ [key]: event.currentTarget.value })} /></label>
   );
   const zone = field("timezone", Intl.supportedValuesOf("timeZone")), role = field("specialty", undefined, S.example.specialty), goals = model.agentGoals.find((each) => each.agent.id === card.id)?.goals.filter(({ item }) => item.state === "running").length ?? 0;
   const about = [card.specialty, goals > 0 && S.goals(goals)].filter(Boolean).join(SEP);
