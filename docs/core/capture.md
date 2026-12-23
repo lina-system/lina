@@ -4,7 +4,7 @@
 
 `capture` is the core domain for what the owner's devices collect outside a conversation. This page is its source contract ([#1965](https://github.com/lina-system/lina/issues/1965)). It says which domain keeps an original, how an original is named, who may call whom, and when an original goes.
 
-**Nothing of `capture` is built.** The core has no `capture` module, schema, API file or route, and no source writes to it. Every rule below is a requirement on the code that will be written. Only two parts describe running code: [What exists today](#what-exists-today), and the current script in [Edits the boundary check needs](#edits-the-boundary-check-needs).
+**The base is built and no device source uses it yet.** [Registry, writers and coverage](#registry-writers-and-coverage) describes running code ([#1966](https://github.com/lina-system/lina/issues/1966)), and so does [What exists today](#what-exists-today). Every other rule is a requirement on code that will be written.
 
 ## What `capture` owns
 
@@ -29,6 +29,76 @@ The owner chose a new domain on 2026-12-18 (D1 in #1965).
 | Widen `channels` and change the naming rule of [#1916](https://github.com/lina-system/lina/issues/1916) | A messenger has accounts, rooms, senders and delivery. A screen or a microphone has none of them, and needs sessions, never-capture rules and an expiry. "Channel" would stop naming one thing. |
 | Keep the originals in `memory` | `memory` would own both the source and what is refined from it. Its role is refined data only, and a withdrawal has to start with the owner of the original. |
 | Make everything a `talk` turn | A turn is something said to an agent. A screen read or overheard speech is addressed to nobody, would fill the conversation, and must expire while the conversation stays. |
+
+## Registry, writers and coverage
+
+The code is in `core/src/capture`, the tables are in the `capture` schema, and the routes are in [capture.yaml](../../contracts/openapi/capture.yaml). Every route needs an owner device. Capture has no agent tool.
+
+### The source registry
+
+A source is one row of `capture.sources`. A new source of an existing kind needs a row and no code in the core.
+
+| Column | Meaning |
+| --- | --- |
+| `instance` | The source instance of the [reference](#one-reference-for-every-original), unique for its holder |
+| `kind` | `submission` (one item handed over on purpose), `periodic` (a reader that looks again every so often) or `stream` (a reader that hands over what it observes as it happens) |
+| `observes` | What it observes, such as `screen`, `speech` or `typed_text` |
+| `device`, `description` | Where it runs, and what the owner should know about it |
+| `grade` | Always `external`. The store sets it, and a client cannot name one. |
+| `raw_retention_days` | How long an original stays. Null keeps it until the owner deletes it. The expiry itself belongs to [#1967](https://github.com/lina-system/lina/issues/1967). |
+| `never_capture` | The name of the never-capture rule set that applies. [#1969](https://github.com/lina-system/lina/issues/1969) adds the rules under that name. Until then it has no effect. |
+| `stall_after_seconds` | How long a live source may go without a good read |
+| `enabled` | The switch. A source that is off keeps nothing. |
+| `first_read_at` | The earliest time it read. It outlives the originals. |
+
+`GET /capture/sources` lists capture sources beside the messenger readers and conversations. The application layer (`core/src/application/capture.rs`) composes it: `memory` and `talk` each project their own state, and `capture` calls neither. Their entries have no `id`, so no capture route can name one.
+
+### One writer for each kind
+
+`capture::writer` has `submission`, `periodic` and `stream`. Each masks the text and every field once through `permissions::redact::captured`, checks the whole batch, and only then calls `capture.keep_original`. `lina_app` has no other way to write an original. An event id or revision that carries a secret is refused, because two masked ids could become one.
+
+The mask covers passwords and credentials, card numbers, bank account numbers and national ID numbers (Korean resident and foreigner registration numbers, US social security numbers). Names and phone numbers stay. An account number is recognized by its label, a bank's name or the IBAN check digits. One that stands alone without any of them is not recognized.
+
+| Outcome | When |
+| --- | --- |
+| `kept` | A new original |
+| `repeated` | This revision of the event is already kept. The answer has the first reference. |
+| `conflict` | This revision is kept with other content, which stays |
+| `cut` | LINA's own screen reading covers what an outside summary describes |
+| `off` | The source is switched off |
+
+A source that names no revision gets one from the content, so an edit is a new original. Text is stored once in `capture.payloads` by the SHA-256 of its masked form, also across holders. Row-level security shows a payload only to a holder with an original that points at it.
+
+### Coverage
+
+A periodic pass and a stream each report the interval since their last report: the switch, a reason when a grant or provider blocked them, the last good read, the oldest observation still waiting for extraction, and how many were dropped. `capture.record_coverage` appends it to `capture.coverage` and adds the last keep from the originals. A trigger refuses every later change, for the owner role too. A submission source has no coverage.
+
+The state of a time is computed from the interval that covers it and is never stored. Where two intervals overlap, the later record counts.
+
+| State | Meaning |
+| --- | --- |
+| `not_recorded` | No interval covers the time, as when the machine slept or the reader did not run |
+| `off` | The switch was off |
+| `blocked` | A grant or a provider refused, named in `reason` |
+| `stalled` | The process reported, but its last good read or its oldest waiting observation is older than `stall_after_seconds` |
+| `covered` | Reads came through. With nothing kept, the time was quiet. |
+
+The current state is `not_recorded` once the last report is older than `stall_after_seconds`.
+
+### Another tool's screen summaries
+
+`lina-core serve --screen-summaries <program>` adds one periodic source, `outside-screen-summary`. Every ten minutes the core runs `<program> <from> <until>` with two RFC 3339 times. The program wraps the tool's own command and prints one JSON object a line:
+
+```json
+{"id": "summary-1", "from": "2026-12-01T09:00:00Z", "until": "2026-12-01T09:10:00Z", "text": "Wrote a letter.", "title": "Editor"}
+```
+
+- `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
+- The program gets `HOME` and `PATH` and no other variable of the core.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers.
+- **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`, which is what readers of originals must use.
+- **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. Expiry of the screen originals does not bring it back.
+- Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.
 
 ## Which domain keeps an original
 
@@ -172,11 +242,11 @@ No other domain call to or from `capture` is allowed.
 | --- | --- |
 | Messenger originals | The `channels` module and schema are empty. Reader messages are in `memory.channel_messages`, and spool messages are in `talk.messages` ([channels.md](channels.md)). |
 | Owner messages from Telegram | The bridge posts to the `talk` route, so the only original is the `talk` row. Question 1 above holds after #1912. |
-| Reference | No shared shape exists. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
+| Reference | Capture originals have the shape above. `talk` and `channels` originals do not yet. A spool message has a `uid` hashed from source, room and native id, and an edit adds a digest suffix. A reader message is unique by room and key. |
 | Holder | `talk.messages` and `memory` rows carry `holder`. |
 | Grades | The store allows `owner`, `agent` and `external`. A trigger on `talk.messages` sets the grade from the speaker, and a writer can only lower it. |
 | Masking | `permissions::redact` masks text in owner input and imported messages. Pictures and files that are not text are not masked. |
-| Coverage | `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
+| Coverage | Capture sources have [intervals](#coverage). For messengers, `memory.channel_passes` keeps the last good and the last failed pass for each messenger and machine. It keeps no history. |
 | Quoted block | `core/src/platform/quoted.rs` treats only the kinds `msg`, `line` and `chan` as external. A capture kind has to be added. |
 | Bytes | The large-file store names objects by SHA-256. The app's upload route refuses a file of 8 MiB or less, and a picture in a conversation is stored in its message row. |
 | Cleanup and backup | The daily sweep knows Forge pointers, run artifacts and conversation files, so it would remove an object that only a capture original names. `storage backup` does not copy the large-file store ([storage.md](storage.md)). |
@@ -188,5 +258,4 @@ No other domain call to or from `capture` is allowed.
 The owner has not decided these points. Code that depends on one waits for the decision.
 
 - Which capture steps may use the model gateway, and the retention terms of each route ([#1971](https://github.com/lina-system/lina/issues/1971)).
-- Whether masking also covers names and phone numbers ([#2035](https://github.com/lina-system/lina/issues/2035)). Secrets are masked before an original is kept in either case.
 - When the glasses may listen ([#1970](https://github.com/lina-system/lina/issues/1970)).

@@ -8,6 +8,10 @@ use std::sync::LazyLock;
 use regex::{Captures, Regex, bytes};
 use serde_json::Value;
 
+mod numbers;
+
+pub(crate) use numbers::luhn;
+
 pub const SECRET: &str = "«redacted-secret»";
 
 /// `text` with every occurrence of each of `values`, in the order given, as [`SECRET`]; an empty value masks nothing.
@@ -706,20 +710,54 @@ pub fn stored(text: &str) -> String {
     mask_fields(&text, &INLINE_PASSWORD, true).into_owned()
 }
 
+/// Masks what [`stored`] does and also card, bank account and national ID numbers, for text a device collected.
+/// Names and phone numbers stay. Other callers keep [`stored`]: some refuse a text that it changes.
+pub(crate) fn captured(text: &str) -> String {
+    numbers::mask(&stored(text))
+}
+
 pub(crate) fn stored_json(content: &Value) -> Value {
+    json(content, stored, |name, text| conceal(name, text, false))
+}
+
+/// [`captured`] for a JSON value. A number written as a JSON number is masked too.
+pub(crate) fn captured_json(content: &Value) -> Value {
+    fn digits(content: Value) -> Value {
+        match content {
+            Value::Number(n) if captured(&n.to_string()) != n.to_string() => {
+                Value::String(SECRET.into())
+            }
+            Value::Array(items) => Value::Array(items.into_iter().map(digits).collect()),
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(name, value)| match value {
+                        Value::Number(n) if numbers::named(&name, &n.to_string()) => {
+                            (name, Value::String(SECRET.into()))
+                        }
+                        value => (name, digits(value)),
+                    })
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+    digits(json(content, captured, |name, text| {
+        conceal(name, text, false) || numbers::named(name, text)
+    }))
+}
+
+fn json(content: &Value, mask: fn(&str) -> String, hides: fn(&str, &str) -> bool) -> Value {
     match content {
-        Value::String(text) => Value::String(stored(text)),
-        Value::Array(items) => Value::Array(items.iter().map(stored_json).collect()),
+        Value::String(text) => Value::String(mask(text)),
+        Value::Array(items) => Value::Array(items.iter().map(|v| json(v, mask, hides)).collect()),
         Value::Object(map) => Value::Object(
             map.iter()
                 .map(|(name, value)| {
                     let protected = match value {
-                        Value::String(text) if conceal(name, text, false) => {
-                            Value::String(SECRET.into())
-                        }
-                        _ => stored_json(value),
+                        Value::String(text) if hides(name, text) => Value::String(SECRET.into()),
+                        _ => json(value, mask, hides),
                     };
-                    (stored(name), protected)
+                    (mask(name), protected)
                 })
                 .collect(),
         ),

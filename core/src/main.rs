@@ -97,7 +97,7 @@ const USAGE: &str = "usage: lina-core --version
                        [--forge-sync <outside git url with {repo}>] [--forge-sync-repos <a,b>] [--goal-driver on|off] [--hold <seconds>] [--large-files <S3 endpoint url>/<bucket>]
                        [--large-files-app <url>/<bucket>] [--large-files-region <name>] [--lease <seconds>]
                        [--owner-devices <a,b>] [--owner-login <login>]
-                       [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
+                       [--screen-summaries <program>] [--secrets <vault>] [--spool <spool file>] [--stall-wake <seconds>] [--stall-stop <seconds>]
                        [--tailscale <command>]
                        [--ticket-life <seconds>] [--tool-limit <seconds>] [--cache-life <model>=<seconds>]...
        lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
@@ -376,6 +376,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     let (mut cors, mut engine, mut forge, mut lf_addr, mut lf_app) = (None, None, None, None, None);
     let mut app = None;
     let (mut listen, mut secrets, mut spool) = (None, None, None);
+    let mut screen_summaries = None;
     let (mut goal_driver, mut region) = (true, DEFAULT_LARGE_FILES_REGION);
     let (mut hold, mut lease) = (Duration::from_secs(1800), Duration::from_secs(90));
     let (mut ticket_life, mut tool_limit) = (Duration::from_secs(30), DEFAULT_TOOL_LIMIT);
@@ -423,6 +424,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
             "--owner-devices" => owner_devices = names(value),
             "--owner-login" => value.clone_into(&mut owner_login),
             "--preview-life" => preview_life = secs(value)?,
+            "--screen-summaries" => screen_summaries = Some(value),
             "--secrets" => secrets = Some(value),
             "--spool" => spool = Some(value),
             "--stall-stop" => stall.stop = secs(value)?,
@@ -561,6 +563,7 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
         owner,
         owner_store,
         preview_life,
+        screen_summaries: screen_summaries.map(PathBuf::from),
         secrets,
         spool: spool.map(PathBuf::from),
         stall,

@@ -1,6 +1,8 @@
 //! `lina-core keep channels pass|failed|held|lift` (lina#1876).
 
-use chrono::DateTime;
+use std::time::SystemTime;
+
+use chrono::{DateTime, Utc};
 use tokio_postgres::Client;
 
 use super::KeepError;
@@ -38,6 +40,44 @@ const LIFT: &str = "UPDATE memory.channel_passes SET held_at = NULL, told = true
 
 const HELD: &str =
     "SELECT held_at IS NOT NULL FROM memory.channel_passes WHERE channel = $1 AND node = $2";
+
+const READERS: &str = "WITH switches AS (
+        SELECT w.key AS channel, w.value = 'true'::jsonb AS enabled
+        FROM (SELECT settings FROM public.settings ORDER BY rev DESC LIMIT 1) AS s, jsonb_each(s.settings->'channels') AS w
+    )
+    SELECT coalesce(p.channel, w.channel), p.node, w.enabled, p.good_at, p.failed_at, p.failed_code,
+        p.held_at IS NOT NULL
+    FROM memory.channel_passes AS p FULL JOIN switches AS w ON w.channel = p.channel
+    WHERE p.channel IS NOT NULL OR w.enabled ORDER BY 1, 2";
+
+/// A messenger reader's own state, for the list of sources.
+pub struct Reader {
+    pub channel: String,
+    /// `None` before the first pass.
+    pub node: Option<String>,
+    /// `None` when the settings say nothing about the channel.
+    pub enabled: Option<bool>,
+    pub good_at: Option<DateTime<Utc>>,
+    pub failed_at: Option<DateTime<Utc>>,
+    pub failed_code: Option<String>,
+    pub held: bool,
+}
+
+pub async fn readers(client: &Client) -> Result<Vec<Reader>, tokio_postgres::Error> {
+    let rows = client.query(READERS, &[]).await?;
+    Ok(rows
+        .iter()
+        .map(|r| Reader {
+            channel: r.get(0),
+            node: r.get(1),
+            enabled: r.get(2),
+            good_at: r.get::<_, Option<SystemTime>>(3).map(Into::into),
+            failed_at: r.get::<_, Option<SystemTime>>(4).map(Into::into),
+            failed_code: r.get(5),
+            held: r.get(6),
+        })
+        .collect())
+}
 
 pub async fn is_held(client: &Client, channel: &str, machine: &str) -> Result<bool, KeepError> {
     Ok(client

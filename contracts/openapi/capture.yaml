@@ -1,0 +1,182 @@
+openapi: 3.0.3
+info: {title: LINA capture API, version: 0.1.0, description: "Capture sources, the originals they keep, and when they collected. Every operation needs an owner device. None of them sends, replies or marks anything read."}
+servers: [{url: /api/lina}]
+paths:
+  /capture/sources:
+    get:
+      operationId: listCaptureSources
+      description: Every capture source with its current state, beside the messenger readers and conversations. The entries of `channels` and `talk` are a projection. No capture operation changes them.
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/SourceList'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    post:
+      operationId: registerCaptureSource
+      description: Adds a source. Registering the same source again returns the existing one with its switch unchanged. An instance registered with other values returns 409 capture_source_exists. The store sets the grade.
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/NewSource'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Source'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /capture/sources/{id}:
+    patch:
+      operationId: switchCaptureSource
+      parameters: [{$ref: '#/components/parameters/SourceId'}]
+      requestBody: {required: true, content: {application/json: {schema: {type: object, additionalProperties: false, required: [enabled], properties: {enabled: {type: boolean}}}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Source'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /capture/sources/{id}/originals:
+    post:
+      operationId: keepCaptureOriginals
+      description: Masks and keeps what the source observed. A submission sends one item. A periodic reader sends one pass with its coverage, also when it found nothing or failed. A stream sends what it observed since its last call. One invalid item refuses the whole batch.
+      parameters: [{$ref: '#/components/parameters/SourceId'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/Batch'}}}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/BatchResult'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /capture/sources/{id}/coverage:
+    get:
+      operationId: getCaptureCoverage
+      description: The state of every moment of a range of at most 31 days.
+      parameters:
+        - {$ref: '#/components/parameters/SourceId'}
+        - {name: from, in: query, required: true, schema: {type: string, format: date-time}}
+        - {name: until, in: query, required: true, schema: {type: string, format: date-time}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Coverage'}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+    post:
+      operationId: reportCaptureCoverage
+      description: Appends the interval since the source's last report. A submission source has no coverage.
+      parameters: [{$ref: '#/components/parameters/SourceId'}]
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/CoverageReport'}}}}
+      responses: {'200': {content: {application/json: {schema: {type: object, additionalProperties: false, required: [coverage], properties: {coverage: {$ref: '#/components/schemas/Recorded'}}}}}}, '400': {$ref: '#/components/responses/ErrorResponse'}, '401': {$ref: '#/components/responses/ErrorResponse'}, '403': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+components:
+  parameters:
+    SourceId: {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+  responses:
+    ErrorResponse: {description: Error, content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Error: {type: object, additionalProperties: false, required: [error], properties: {error: {type: object, additionalProperties: false, required: [code, message], properties: {code: {type: string}, message: {type: string}}}}}
+    Kind: {type: string, enum: [submission, periodic, stream]}
+    Grade: {type: string, enum: [owner, agent, external]}
+    State: {type: string, enum: [not_recorded, 'off', blocked, stalled, covered], description: "`not_recorded`: no report covers the time. `stalled`: the process was alive but its reads or the extraction behind them stood still. `blocked`: a grant or a provider refused, named in `reason`. `covered`: reads came through, whether or not there was something to keep."}
+    Recorded: {type: string, enum: [recorded, repeated, conflict], description: "`conflict`: the interval is recorded with other facts, which stay."}
+    NewSource:
+      type: object
+      additionalProperties: false
+      required: [instance, kind, observes, device, description, stall_after_seconds, enabled]
+      properties:
+        instance: {type: string, pattern: '^[a-z0-9][a-z0-9._-]{0,63}$'}
+        kind: {$ref: '#/components/schemas/Kind'}
+        observes: {type: string, pattern: '^[a-z][a-z_]{0,39}$', description: "What the source observes, such as screen, speech or typed_text."}
+        device: {type: string, minLength: 1}
+        description: {type: string, minLength: 1}
+        raw_retention_days: {type: integer, minimum: 1, nullable: true, description: "Null keeps an original until the owner deletes it."}
+        never_capture: {type: string, pattern: '^[a-z][a-z0-9_-]{0,63}$', default: default, description: The name of the never-capture rule set that applies.}
+        stall_after_seconds: {type: integer, minimum: 1}
+        enabled: {type: boolean}
+    Source:
+      type: object
+      additionalProperties: false
+      required: [owner, id, instance, kind, observes, device, description, grade, raw_retention_days, never_capture, stall_after_seconds, enabled]
+      properties:
+        owner: {type: string, enum: [capture]}
+        id: {type: string, format: uuid}
+        instance: {type: string}
+        kind: {$ref: '#/components/schemas/Kind'}
+        observes: {type: string}
+        device: {type: string}
+        description: {type: string}
+        grade: {$ref: '#/components/schemas/Grade'}
+        raw_retention_days: {type: integer, nullable: true}
+        never_capture: {type: string}
+        stall_after_seconds: {type: integer}
+        enabled: {type: boolean}
+    SourceList:
+      type: object
+      additionalProperties: false
+      required: [sources]
+      properties:
+        sources: {type: array, items: {$ref: '#/components/schemas/ListedSource'}}
+    ListedSource:
+      type: object
+      additionalProperties: false
+      required: [owner, instance, kind, observes, grade]
+      properties:
+        owner: {type: string, enum: [capture, channels, talk], description: The domain that keeps the originals.}
+        id: {type: string, format: uuid, description: Only a capture source has one.}
+        instance: {type: string}
+        kind: {$ref: '#/components/schemas/Kind'}
+        observes: {type: string}
+        device: {type: string, nullable: true}
+        description: {type: string}
+        grade: {$ref: '#/components/schemas/Grade'}
+        raw_retention_days: {type: integer, nullable: true}
+        never_capture: {type: string}
+        stall_after_seconds: {type: integer}
+        enabled: {type: boolean, nullable: true}
+        state: {type: string, nullable: true, enum: [not_recorded, 'off', blocked, stalled, covered, null], description: Null for a submission source.}
+        reason: {type: string, nullable: true}
+        last_read_at: {type: string, format: date-time, nullable: true}
+        last_keep_at: {type: string, format: date-time, nullable: true}
+        pending_seconds: {type: integer, nullable: true, description: The age of the oldest observation still waiting for extraction.}
+        dropped: {type: integer, nullable: true, description: Observations dropped in the latest interval.}
+        originals: {type: integer, description: "Counted originals. An outside summary of a screen LINA read itself is left out."}
+    Observation:
+      type: object
+      additionalProperties: false
+      required: [native_event_id, text, observed_at]
+      properties:
+        native_event_id: {type: string, minLength: 1, maxLength: 512}
+        revision: {type: string, minLength: 1, maxLength: 512, nullable: true, description: "The source's name for this version. Without one, the content names it."}
+        text: {type: string, minLength: 1}
+        fields: {type: object, additionalProperties: true, description: "What else describes it, such as the app, the window title or the site. Masked like the text."}
+        observed_at: {type: string, format: date-time}
+        observed_until: {type: string, format: date-time, nullable: true}
+    CoverageReport:
+      type: object
+      additionalProperties: false
+      required: [from, until, switch]
+      properties:
+        from: {type: string, format: date-time}
+        until: {type: string, format: date-time}
+        switch: {type: string, enum: ['on', 'off']}
+        blocked: {type: string, pattern: '^[a-z][a-z0-9_]{0,39}$', nullable: true, description: "Why a switched-on source could not collect, such as grant_revoked or provider_blocked."}
+        last_read_at: {type: string, format: date-time, nullable: true}
+        oldest_pending_at: {type: string, format: date-time, nullable: true}
+        dropped: {type: integer, minimum: 0, default: 0}
+    Batch:
+      type: object
+      additionalProperties: false
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Observation'}}
+        coverage: {$ref: '#/components/schemas/CoverageReport'}
+    BatchResult:
+      type: object
+      additionalProperties: false
+      required: [items, coverage]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/Kept'}}
+        coverage: {type: string, nullable: true, enum: [recorded, repeated, conflict, null]}
+    Kept:
+      type: object
+      additionalProperties: false
+      required: [native_event_id, outcome, original]
+      properties:
+        native_event_id: {type: string}
+        outcome: {type: string, enum: [kept, repeated, conflict, cut, 'off'], description: "`repeated`: this revision is already kept. `conflict`: it is kept with other content, which stays. `cut`: LINA's own screen reading covers it. `off`: the source is switched off."}
+        original: {type: object, nullable: true, additionalProperties: false, required: [reference, grade, payload_sha256], properties: {reference: {$ref: '#/components/schemas/Reference'}, grade: {$ref: '#/components/schemas/Grade'}, payload_sha256: {type: string}}}
+    Reference:
+      type: object
+      additionalProperties: false
+      required: [source_owner, source_instance, native_event_id, revision, observed_at, received_at, holder]
+      properties:
+        source_owner: {type: string, enum: [capture]}
+        source_instance: {type: string}
+        native_event_id: {type: string}
+        revision: {type: string}
+        observed_at: {type: string, format: date-time}
+        received_at: {type: string, format: date-time}
+        holder: {type: string}
+    Coverage:
+      type: object
+      additionalProperties: false
+      required: [instance, device, segments, dropped]
+      properties:
+        instance: {type: string}
+        device: {type: string}
+        segments:
+          type: array
+          items: {type: object, additionalProperties: false, required: [from, until, state, reason], properties: {from: {type: string, format: date-time}, until: {type: string, format: date-time}, state: {$ref: '#/components/schemas/State'}, reason: {type: string, nullable: true}}}
+        dropped: {type: integer, description: Observations dropped in the intervals that touch the range.}

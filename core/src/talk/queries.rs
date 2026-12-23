@@ -551,6 +551,17 @@ pub(crate) async fn latest_owner_message(
         .map(|r| (r.get(0), r.get(1))))
 }
 
+/// When the owner last said something in any conversation, for the list of sources.
+pub(crate) async fn last_owner_message_at(
+    client: &tokio_postgres::Client,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, tokio_postgres::Error> {
+    let sql = "SELECT coalesce(ts, observed_at) FROM talk.messages
+        WHERE source = 'agent' AND role = 'user' AND speaker = 'owner' AND holder = 'owner' AND forgotten_at IS NULL
+        ORDER BY message_id DESC LIMIT 1";
+    let row = client.query_opt(sql, &[]).await?;
+    Ok(row.map(|r| r.get::<_, std::time::SystemTime>(0).into()))
+}
+
 pub(crate) async fn has_owner_message_since(
     tx: &Transaction<'_>,
     conversations: &[Uuid],

@@ -4,6 +4,7 @@
 mod access;
 mod agent_skills;
 mod app;
+mod capture;
 mod channels;
 mod decisions;
 mod desk;
@@ -109,6 +110,8 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// How long an address of a run's preview answers (docs/core/preview.md).
     pub preview_life: Duration,
+    /// The program that prints another tool's screen summaries (crate::capture::outside). Unset imports none.
+    pub screen_summaries: Option<PathBuf>,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,
     /// When a quiet running run wakes its goal session, and when the core stops it (crate::goals::stall).
@@ -292,6 +295,7 @@ pub async fn serve_with_routine_clock(
         eprintln!("lina-core: emptying the unfinished uploads: {error}");
     }
     let (cors, goal_driver, forge_sync) = (core.cors, core.goal_driver, core.forge_sync);
+    let screen_summaries = core.screen_summaries;
     let app_folder = core.app;
     let vapid = push::Vapid::from_env();
     let model = core.model.recording(core.store.clone());
@@ -364,6 +368,7 @@ pub async fn serve_with_routine_clock(
     items::recover_registrations(&app).await;
     // One token layer over `/api/lina` so a route added later cannot miss the token check.
     let mut api = Router::new()
+        .merge(capture::routes())
         .merge(channels::routes())
         .merge(mail_recovery::routes())
         .merge(decisions::routes())
@@ -461,6 +466,7 @@ pub async fn serve_with_routine_clock(
         interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let state_path = reading.services.home.join("channel-readers-state.json");
         let mut state = crate::memory::readers::ReaderState::load(&state_path);
+        let mut imported = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
         loop {
             interval.tick().await;
             let now = chrono::DateTime::<chrono::Utc>::from(SystemTime::now());
@@ -492,6 +498,24 @@ pub async fn serve_with_routine_clock(
             }
             if reports.iter().any(|r| r.written > 0) {
                 reading.services.refine.notify_one();
+            }
+            if let Some(program) = &screen_summaries {
+                let now = SystemTime::now().into();
+                let pass = crate::capture::outside::import(
+                    &reading.services.store,
+                    program,
+                    crate::capture::outside::LIMIT,
+                    crate::memory::readers::NODE,
+                    imported,
+                    now,
+                )
+                .await;
+                match pass {
+                    Ok(_) => imported = now,
+                    Err(error) => {
+                        eprintln!("lina-core: importing screen summaries failed: {error}")
+                    }
+                }
             }
         }
     });

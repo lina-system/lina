@@ -12,6 +12,7 @@ export const SCHEMAS = [
   { source: path.join(API_DIR, "world.yaml"), output: path.join(root, "client", "src", "api", "world.generated.ts") },
   { source: path.join(API_DIR, "permissions.yaml"), output: path.join(root, "client", "src", "api", "permissions.generated.ts") },
   { source: path.join(API_DIR, "platform.yaml"), output: path.join(root, "client", "src", "api", "platform.generated.ts") },
+  { source: path.join(API_DIR, "capture.yaml"), output: path.join(root, "client", "src", "api", "capture.generated.ts") },
 ];
 
 const cli = path.join(root, "node_modules", "openapi-typescript", "bin", "cli.js");

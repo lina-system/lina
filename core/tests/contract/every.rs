@@ -196,6 +196,10 @@ async fn picture_message(store: &Store, conversation: Uuid, uid: &str) {
         .unwrap();
 }
 
+fn capture_new(instance: &str) -> Value {
+    json!({"instance": instance, "kind": "stream", "observes": "screen", "device": "laptop", "description": "The text of the screen.", "stall_after_seconds": 300, "enabled": true})
+}
+
 async fn notebook_entries(store: &Store) -> (Uuid, Uuid) {
     let q = "INSERT INTO memory.notebook (agent_id, idea, expected) VALUES ($1, 'Warm the pan first', 'sear: even') RETURNING id";
     let mut ids = Vec::new();
@@ -235,6 +239,9 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
     let picture = "msg_picture_000001";
     picture_message(&store, conv, picture).await;
     let (note, foreign_note) = notebook_entries(&store).await;
+    let new = serde_json::from_value(capture_new("contract-screen")).unwrap();
+    let seen =
+        sh! { store, |tx| Ok(lina_core::capture::sources::register(tx, &new).await.unwrap().id) };
     let alpha_skill = store
         .scoped(&AgentId::new("alpha"), async |tx| {
             let files = [goals::run_skills::SkillFile {
@@ -636,6 +643,12 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/cache-breaks" => to("/usage/cache-breaks?date=2032-01-02"), to("/usage/cache-breaks?date=tomorrow");
         "platform" "GET /usage/world" => to("/usage/world"), to("/usage/world?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
+        "capture" "GET /capture/sources" => to("/capture/sources"), to("/capture/sources").other_device();
+        "capture" "POST /capture/sources" => with("/capture/sources", capture_new("contract-import")), with("/capture/sources", capture_new("Not a name"));
+        "capture" "PATCH /capture/sources/{id}" => with(format!("/capture/sources/{seen}"), json!({"enabled": true})), with(format!("/capture/sources/{z}"), json!({"enabled": true}));
+        "capture" "POST /capture/sources/{id}/originals" => with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1", "text": "A window.", "observed_at": "2026-12-14T11:00:00Z"}]})), with(format!("/capture/sources/{seen}/originals"), json!({"items": [{"native_event_id": "e1"}]}));
+        "capture" "POST /capture/sources/{id}/coverage" => with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:00:00Z", "until": "2026-12-14T11:05:00Z", "switch": "on"})), with(format!("/capture/sources/{seen}/coverage"), json!({"from": "2026-12-14T11:05:00Z", "until": "2026-12-14T11:00:00Z", "switch": "on"}));
+        "capture" "GET /capture/sources/{id}/coverage" => to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z&until=2026-12-14T12:00:00Z")), to(format!("/capture/sources/{seen}/coverage?from=2026-12-14T11:00:00Z"));
         "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
