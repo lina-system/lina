@@ -1,0 +1,21 @@
+{
+  "by": "Odile Brandt",
+  "instruction": "The flash made my neighbour jump. No flashing after all, a quiet line is enough.",
+  "choices": [
+    {
+      "id": "finish-signal",
+      "kind": "change",
+      "says": "Nothing flashes when the round is finished. A quiet line says so.",
+      "measure": {
+        "path": "flashing",
+        "as": "time",
+        "from": "last",
+        "to": "round-end"
+      },
+      "relation": "below",
+      "to": {
+        "value": 1
+      }
+    }
+  ]
+}
