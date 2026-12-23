@@ -1,9 +1,9 @@
 -- Forgetting a message, or a kept channel message, also clears it, its lines and its passages from earlier search and
--- open results. A learned finding leaves them when it is withdrawn or quotes the forgotten text (lina#2505).
+-- open results. A learned finding leaves them when the forget removes it or it quotes the forgotten text (lina#2505).
 -- Rollback: DROP TRIGGER forget_withdrawn_finding ON memory.findings; DROP TRIGGER forget_quoting_findings ON
 --     memory.spans; DROP TRIGGER forget_quoting_findings ON memory.sources; DROP FUNCTION
---     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(), memory.quotes(text, text); restore memory.forget_channel from 0321_forget_source.sql, and
---     memory.forget_message_results and talk.forget_quoted_results from 0381_forget_call_arguments.sql; then
+--     memory.forget_withdrawn_finding(), memory.forget_quoting_findings(), memory.quotes(text, text); restore
+--     memory.forget_channel from 0321_forget_source.sql, and memory.forget_message_results and talk.forget_quoted_results from 0381_forget_call_arguments.sql; then
 --     DROP FUNCTION memory.source_quotes(bigint, bigint).
 
 -- From 0381: p_gone_refs now also count for search and open results.
@@ -686,30 +686,36 @@ BEGIN
 END $$;
 
 -- Whether *body* repeats *passage*: three words in a row, a shorter passage as a whole, or a number or code of four
--- or more characters.
+-- or more characters that is not just a year. A number counts without its separators: 45,000 is 45000.
 CREATE FUNCTION memory.quotes(body text, passage text) RETURNS boolean
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    WITH plain AS (
-        SELECT btrim(regexp_replace(memory.fold(body), '[^[:alnum:]]+', ' ', 'g')) AS said,
-            btrim(regexp_replace(memory.fold(passage), '[^[:alnum:]]+', ' ', 'g')) AS heard
+    WITH joined AS (
+        SELECT regexp_replace(memory.fold(body), '([0-9])[.,](?=[0-9])', '\1', 'g') AS said,
+            regexp_replace(memory.fold(passage), '([0-9])[.,](?=[0-9])', '\1', 'g') AS heard
+    ), plain AS (
+        SELECT ' ' || btrim(regexp_replace(said, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS said,
+            ' ' || btrim(regexp_replace(heard, '[^[:alnum:]]+', ' ', 'g')) || ' ' AS heard
+        FROM joined
     ), words AS (
-        SELECT string_to_array(said, ' ') AS said, cardinality(string_to_array(heard, ' ')) AS heard FROM plain
+        SELECT string_to_array(btrim(said), ' ') AS said, cardinality(string_to_array(btrim(heard), ' ')) AS heard
+        FROM plain
     )
     SELECT EXISTS (
         SELECT 1 FROM plain, words, generate_series(1, cardinality(words.said) - 2) AS n
-        WHERE strpos(' ' || plain.heard || ' ', ' ' || array_to_string(words.said[n:n + 2], ' ') || ' ') > 0
+        WHERE strpos(plain.heard, ' ' || array_to_string(words.said[n:n + 2], ' ') || ' ') > 0
     ) OR EXISTS (
         SELECT 1 FROM plain, words
-        WHERE words.heard BETWEEN 1 AND 2 AND strpos(' ' || plain.said || ' ', ' ' || plain.heard || ' ') > 0
+        WHERE words.heard BETWEEN 1 AND 2 AND strpos(plain.said, plain.heard) > 0
     ) OR EXISTS (
         SELECT 1 FROM plain, regexp_matches(plain.said, '[a-z0-9]*[0-9][a-z0-9]*', 'g') AS code
-        WHERE length(code[1]) >= 4
+        WHERE length(code[1]) >= 4 AND code[1] !~ '^(19|20)[0-9]{2}$'
             AND code[1] IN (SELECT m[1] FROM regexp_matches(plain.heard, '[a-z0-9]*[0-9][a-z0-9]*', 'g') AS m)
     );
 $$;
 REVOKE ALL ON FUNCTION memory.quotes(text, text) FROM PUBLIC;
 
 -- Before the passage is gone: a finding that quotes it leaves earlier results, also when it keeps enough other sources.
+-- A later version can hold the title of a version that cites the passage without citing it itself.
 CREATE FUNCTION memory.forget_quoting_findings() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -726,11 +732,12 @@ BEGIN
         FROM memory.sources AS s WHERE s.source_id = OLD.source_id;
     END IF;
     SELECT array_agg(DISTINCT 'finding:' || v.finding_id || '@v' || v.version) INTO refs
-    FROM memory.finding_version_spans AS fvs
-    JOIN memory.finding_versions AS v USING (finding_id, version)
-    WHERE fvs.source_id = OLD.source_id
-        AND (gone_span IS NULL OR fvs.span_id = gone_span)
-        AND memory.quotes(
+    FROM (SELECT DISTINCT fvs.finding_id, fvs.version
+          FROM memory.finding_version_spans AS fvs
+          WHERE fvs.source_id = OLD.source_id AND (gone_span IS NULL OR fvs.span_id = gone_span)) AS cited
+    JOIN memory.finding_versions AS v
+        ON v.finding_id = cited.finding_id AND cited.version IN (v.version, v.title_origin_version)
+    WHERE memory.quotes(
             concat_ws(' ', v.title, v.summary, v.when_applies, array_to_string(v.steps, ' '),
                 array_to_string(v.checks, ' '), array_to_string(v.limits, ' '), v.rationale),
             passage);
@@ -746,7 +753,9 @@ CREATE TRIGGER forget_quoting_findings BEFORE DELETE ON memory.sources
 CREATE TRIGGER forget_quoting_findings BEFORE DELETE ON memory.spans
     FOR EACH ROW EXECUTE FUNCTION memory.forget_quoting_findings();
 
--- A finding that lost too many sources is removed, so every version of it leaves earlier results.
+-- A finding that lost too many sources to a forget is removed, so every version of it leaves earlier results. That
+-- status is set inside the trigger on its deleted passages (memory.withdraw_finding_spans); an owner's edit or revert
+-- sets it directly, forgets nothing and leaves the results alone.
 CREATE FUNCTION memory.forget_withdrawn_finding() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
@@ -757,5 +766,5 @@ BEGIN
 END $$;
 REVOKE ALL ON FUNCTION memory.forget_withdrawn_finding() FROM PUBLIC;
 CREATE TRIGGER forget_withdrawn_finding AFTER UPDATE OF status ON memory.findings
-    FOR EACH ROW WHEN (NEW.status = 'withdrawn' AND OLD.status <> 'withdrawn')
+    FOR EACH ROW WHEN (NEW.status = 'withdrawn' AND OLD.status <> 'withdrawn' AND pg_trigger_depth() > 0)
     EXECUTE FUNCTION memory.forget_withdrawn_finding();

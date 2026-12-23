@@ -5048,6 +5048,108 @@ async fn forget_message_reaches_ask_and_expand_results_that_rest_on_it() {
     }
 }
 
+/// Forgetting a message must reach earlier `search` and `open` results that quote it, a line drawn from it, the page
+/// text written with that line, or a passage of its source, and leave the unrelated hit alone (lina#2505).
+#[tokio::test]
+async fn forget_message_scrubs_earlier_search_and_open_results() {
+    const GONE: &str = "The locker code is tangerine-4417.";
+    const LOOSE: &str = "Owner opens the locker with tangerine-4417.";
+    const COMPILED: &str = "Owner relies on a citrus word for the locker.";
+    const PASSAGE: &str = "tangerine-4417 opens locker nine";
+    const KEPT: &str = "The bicycle stands behind the bakery.";
+    let db = alpha_db("talk_forget_message_quotes");
+    page(&db, PAGE, "*", COMPILED).await;
+    let (_, core) = run(&db, rs! { says("Noted.") });
+    say_ok(&core, GONE).await;
+    drop(core);
+    let row = qrow(
+        &db,
+        "SELECT message_id, uid, turn_id FROM talk.messages WHERE role = 'user' AND strpos(content, $1) > 0",
+        &[&GONE],
+    )
+    .await;
+    let (id, turn): (i64, uuid::Uuid) = (row.get(0), row.get(2));
+    let gone_ref = format!("msg:{}", row.get::<_, &str>(1));
+    let (_, span) = insert_source_span(
+        &db,
+        "alpha",
+        turn,
+        id,
+        "https://example.org/locker",
+        PASSAGE,
+        (0, PASSAGE.len() as i32),
+    )
+    .await;
+    let on_page = line(&db, PAGE, "agent", GONE).await;
+    let loose: i64 = q1(
+        &db,
+        "INSERT INTO memory.lines (agent_id, who, at, grade, text)
+         VALUES ('*', 'owner', '2026-11-20', 'agent', $1) RETURNING line_id",
+        &[&LOOSE],
+    )
+    .await;
+    line(&db, PAGE, "agent", KEPT).await;
+    db_exec(
+        &db,
+        "INSERT INTO memory.line_sources (line_id, message_id, agent_id) SELECT unnest($1::bigint[]), $2, '*'",
+        &[&vec![on_page, loose], &id],
+    )
+    .await;
+
+    let (m, core) = run(
+        &db,
+        rs! {
+            rcall!("call_search", search {"query": "locker tangerine bicycle"}),
+            rcall!("call_msg", open {"ref": &gone_ref}),
+            rcall!("call_line", open {"ref": format!("line:{on_page}")}),
+            rcall!("call_loose", open {"ref": format!("line:{loose}")}),
+            rcall!("call_page", open {"ref": format!("page:{PAGE}")}),
+            rcall!("call_span", open {"ref": format!("span:{span}")}),
+            says("Read all."),
+            rcall!("call_forget", forget {"refs": [&gone_ref]}),
+            says("Forgotten."),
+        },
+    );
+    say_ok(&core, "Go through the notes.").await;
+    let before = m.requests().last().unwrap().clone();
+    for (call, quoted) in [
+        ("call_search", GONE),
+        ("call_search", LOOSE),
+        ("call_search", KEPT),
+        ("call_msg", GONE),
+        ("call_line", GONE),
+        ("call_loose", LOOSE),
+        ("call_page", COMPILED),
+        ("call_span", PASSAGE),
+    ] {
+        let result = paired_tool_result(&before, call).to_string();
+        assert!(result.contains(quoted), "{call}: {result}");
+    }
+
+    say_ok(&core, &format!("Forget {gone_ref}.")).await;
+    let next = m.requests().last().unwrap().clone();
+    let forgot = paired_tool_result(&next, "call_forget").to_string();
+    assert!(forgot.contains("forgotten"), "{forgot}");
+    let mut left = Vec::new();
+    for call in ["call_search", "call_msg", "call_line", "call_loose", "call_page", "call_span"] {
+        let sent = paired_tool_result(&next, call).to_string();
+        let stored: String = q1(
+            &db,
+            "SELECT content FROM talk.messages WHERE role = 'tool' AND tool_call_id = $1",
+            &[&call],
+        )
+        .await;
+        for text in ["tangerine-4417", COMPILED] {
+            if sent.contains(text) || stored.contains(text) {
+                left.push((call, text));
+            }
+        }
+    }
+    assert_eq!(left, Vec::new());
+    let search = paired_tool_result(&next, "call_search").to_string();
+    assert!(search.contains(KEPT), "{search}");
+}
+
 #[tokio::test]
 async fn forget_in_alpha_rebuilds_running_beta_engine_holding_an_ask_result() {
     const GONE: &str = "Rowan hides opal tokens in the cistern.";

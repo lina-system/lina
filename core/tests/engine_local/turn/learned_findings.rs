@@ -1,5 +1,7 @@
 //! End-to-end learned-finding delivery through `lina-core serve` and the stand-in engine (lina#156).
 
+use lina_core::memory::learn;
+
 use super::*;
 use crate::{AgentId, Store};
 
@@ -675,7 +677,7 @@ fn dir_digest(dir: &Path) -> String {
 async fn full_multi_session_learning_loop_delivers_cites_and_never_revives_forgotten_fact() {
     use lina_core::memory::briefing;
     use lina_core::memory::forget::{self, Scope, TargetRef};
-    use lina_core::memory::learn::{self, EvidenceInput, ReviewStatus, StepOutcome};
+    use lina_core::memory::learn::{EvidenceInput, ReviewStatus, StepOutcome};
     use sha2::{Digest as _, Sha256};
     use std::time::{Duration, SystemTime};
 
@@ -1114,14 +1116,15 @@ async fn store_result(c: &TurnCtx, call: &str, tool: &str, result: &str) {
         .unwrap();
 }
 
-/// Two findings rest on the same three messages, and one of the messages is forgotten. Both findings stay, and only
-/// the one that quotes the message leaves earlier results (lina#2505).
+/// Three findings rest on the same three messages, and one of the messages is forgotten. All of them stay. The one that
+/// quotes the message leaves earlier results, and so does a later version that kept only a quoting title (lina#2505).
 #[tokio::test]
 async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it_quotes_the_forgotten_text()
  {
     const NOTE: &str = "The pantry shelf code is QX88214 today.";
     const QUOTES: &str = "Look up QX88214 before a pantry count.";
     const STANDS: &str = "Recount the pantry jars every week.";
+    const TITLE: &str = "Pantry shelf QX88214";
     let c = TurnCtx::with_env(
         "learned_forget_quote",
         &[],
@@ -1176,6 +1179,24 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
                     .get(0);
                 ids.push(id);
             }
+            let passages = json!([
+                {"id": "summary", "field": "summary", "text": "Read the shelf label.", "by": "review", "span_ids": [sp3]},
+                {"id": "step:1", "field": "step", "text": "Count from the left.", "by": "review", "span_ids": [sp1, sp2]}
+            ]);
+            let titled: Uuid = tx
+                .query_one(
+                    "SELECT finding_id FROM memory.save_finding('pantry-title', NULL, $1, $2, NULL)",
+                    &[&TITLE, &passages],
+                )
+                .await?
+                .get(0);
+            // The owner's summary cites nothing, so version 2 keeps the title but no link to the note.
+            assert_eq!(
+                learn::findings::edit_passage(tx, titled, 1, "summary", "summary", "Look at the label.")
+                    .await?,
+                learn::EditOutcome::Edited { version: 2 }
+            );
+            ids.push(titled);
             Ok(ids)
         })
         .await
@@ -1185,6 +1206,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("search", "q_search"),
         ("open", "q_quotes"),
         ("open", "q_stands"),
+        ("open", "q_title"),
     ];
     c.stand_in.next(&[
         tool_call("q_search", "search", json!({"query": "Pantry"})),
@@ -1198,21 +1220,27 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             "open",
             json!({"ref": format!("finding:{}@v1", findings[1])}),
         ),
+        tool_call(
+            "q_title",
+            "open",
+            json!({"ref": format!("finding:{}@v2", findings[2])}),
+        ),
         answer_frame("a1", Some(1), "Read."),
     ]);
     c.post("Run a routine greeting.").await;
     for (tool, call) in results {
         let result = c.answer(call)["text"].as_str().unwrap().to_owned();
-        assert_eq!(
-            result.contains(QUOTES),
-            call != "q_stands",
-            "{call}: {result}"
-        );
-        assert_eq!(
-            result.contains(STANDS),
-            call != "q_quotes",
-            "{call}: {result}"
-        );
+        for (text, opened) in [
+            (QUOTES, "q_quotes"),
+            (STANDS, "q_stands"),
+            (TITLE, "q_title"),
+        ] {
+            assert_eq!(
+                result.contains(text),
+                call == "q_search" || call == opened,
+                "{call}: {result}"
+            );
+        }
         store_result(&c, call, tool, &result).await;
     }
 
@@ -1232,7 +1260,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
             &[&findings],
         )
         .await;
-    assert_eq!(active, 2, "two sources are enough to keep a finding");
+    assert_eq!(active, 3, "two sources are enough to keep a finding");
     for (_, call) in results {
         let stored: String = c
             .scalar("SELECT content FROM talk.messages WHERE uid = $1", &[&call])
@@ -1240,7 +1268,7 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         assert!(!stored.contains("QX88214"), "{call}: {stored}");
         assert_eq!(
             stored.contains(STANDS),
-            call != "q_quotes",
+            call == "q_search" || call == "q_stands",
             "{call}: {stored}"
         );
     }
@@ -1256,12 +1284,73 @@ async fn a_finding_that_keeps_enough_sources_leaves_earlier_results_only_when_it
         ("여권을 서랍에 둔다.", "서랍에 여권이 있다.", false),
         ("Water the blue orchid weekly.", "blue orchid", true),
         ("Call after 9.", "It rang 9 times.", false),
+        (
+            "Set aside 45,000 before a pantry count.",
+            "The deposit is 45,000 won today.",
+            true,
+        ),
+        ("보증금 45,000원 준비", "보증금은 45,000원이야.", true),
+        ("Pay 45000 on Monday.", "It costs 45,000.", true),
+        (
+            "Recount the jars as of 2026.",
+            "We moved house in 2026.",
+            false,
+        ),
     ] {
         let found: bool = c
             .scalar("SELECT memory.quotes($1, $2)", &[&body, &passage])
             .await;
         assert_eq!(found, quoted, "{body} / {passage}");
     }
+}
+
+/// An owner's edit can leave a finding with too few sources. Nothing was forgotten, so earlier results stay (lina#2505).
+#[tokio::test]
+async fn an_owner_edit_that_withdraws_a_finding_leaves_earlier_results() {
+    const SUMMARY: &str = "Count the crates twice.";
+    let c = TurnCtx::with_env(
+        "learned_edit_results",
+        &[],
+        |_| Vec::new(),
+        &[("LINA_LEARNED_FINDINGS", "on")],
+    )
+    .await;
+    let (finding, ..) = seed_finding_with(&c, "crate-note", "Crate totals", SUMMARY).await;
+    c.stand_in.next(&[
+        tool_call(
+            "q_open",
+            "open",
+            json!({"ref": format!("finding:{finding}@v1")}),
+        ),
+        answer_frame("a1", Some(1), "Read."),
+    ]);
+    c.post("Run a routine greeting.").await;
+    let result = c.answer("q_open")["text"].as_str().unwrap().to_owned();
+    assert!(result.contains(SUMMARY), "{result}");
+    store_result(&c, "q_open", "open", &result).await;
+
+    let store = Store::connect(&c.database.app_dsn(), 1).await.unwrap();
+    let edited = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            learn::findings::edit_passage(tx, finding, 1, "summary", "summary", "Count once.").await
+        })
+        .await
+        .unwrap();
+    assert_eq!(edited, learn::EditOutcome::Edited { version: 2 });
+    let status: String = c
+        .scalar(
+            "SELECT status FROM memory.findings WHERE finding_id = $1",
+            &[&finding],
+        )
+        .await;
+    assert_eq!(status, "withdrawn");
+    let stored: String = c
+        .scalar(
+            "SELECT content FROM talk.messages WHERE uid = 'q_open'",
+            &[],
+        )
+        .await;
+    assert_eq!(stored, result);
 }
 
 /// Stores real `search` and `open` results that quote two findings, forgets one source of the first, and lists what
