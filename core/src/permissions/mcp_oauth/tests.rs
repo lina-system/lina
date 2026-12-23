@@ -492,5 +492,66 @@ async fn large_tool_arguments_reach_the_server_and_replay_once() {
     fs::remove_dir_all(home).unwrap();
 }
 
+#[tokio::test]
+async fn disabling_or_removing_a_server_stops_its_open_route() {
+    let home = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+    fs::create_dir_all(&home).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/mcp", listener.local_addr().unwrap());
+    let mock = Router::new().route("/mcp", post(|| async { Json(json!({"result":{}})) }));
+    tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+    let rt = McpOAuthRuntime::new(home.clone());
+    rt.proxy.start().await.unwrap();
+    let configure = |servers: Value| {
+        fs::write(
+            home.join("mcp.json"),
+            json!({"mcpServers":servers}).to_string(),
+        )
+        .unwrap();
+    };
+    let enabled = json!({"mail":{"url":url,"auth":"oauth"}});
+    configure(enabled.clone());
+    let key = GrantKey::new("alpha", "mail", "default");
+    let record = GrantRecord {
+        grant_id: rt.store.ensure_grant_id(&key).unwrap(),
+        key,
+        upstream_url: url.clone(),
+        token_endpoint: None,
+        client_id: None,
+        client_secret: None,
+        generation: 1,
+        active: true,
+        tokens: TokenPair {
+            access_token: "initial-access".into(),
+            refresh_token: None,
+            expires_at: None,
+        },
+    };
+    rt.store.commit(&record).unwrap();
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    for stopped in [
+        json!({"mail":{"url":url,"auth":"oauth","disabled":true}}),
+        json!({}),
+    ] {
+        let route = rt.proxy.issue_session_route_async(&record).await.unwrap();
+        let call = async || {
+            client
+                .post(&route.proxy_url)
+                .bearer_auth(&route.bearer)
+                .json(&json!({"jsonrpc":"2.0","id":7,"method":"ping"}))
+                .send()
+                .await
+                .unwrap()
+                .status()
+        };
+        assert_eq!(call().await, 200);
+        configure(stopped.clone());
+        assert_eq!(call().await, 403, "{stopped}");
+        configure(enabled.clone());
+        assert_eq!(call().await, 403, "{stopped}, then enabled again");
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
 #[path = "renewal.rs"]
 mod renewal;
