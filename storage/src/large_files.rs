@@ -30,6 +30,8 @@ use uuid::Uuid;
 pub const POINTER_LIMIT: u64 = 8 * 1024 * 1024;
 pub const LARGEST: u64 = 5 * 1024 * 1024 * 1024;
 pub const ADDRESS_LIFE: Duration = Duration::from_secs(3600);
+/// What the built-in store signs its addresses for. lina-core lists it with LINA's other domain strings.
+pub const ADDRESS_DOMAIN: &str = "lina.large-file-address.v1";
 pub const FOLDER: &str = "large-files";
 pub const STREAMED: &str = "/api/lina/large-files/";
 const API: &str = "/api/lina";
@@ -577,7 +579,10 @@ impl BuiltIn {
     }
 
     fn signature(&self, method: &str, bucket: Bucket, sha256: &Sha256, query: &str) -> String {
-        let signed = format!("{method}\n{}\n{sha256}\n{query}", bucket.folder());
+        let signed = format!(
+            "{ADDRESS_DOMAIN}\0{method}\n{}\n{sha256}\n{query}",
+            bucket.folder()
+        );
         hex(&hmac(&self.key, &signed))
     }
 
@@ -1124,6 +1129,16 @@ mod tests {
             assert_eq!(store.admits(method, bucket, hash, query), Err(Denied::Signature), "{why}");
         }
         assert_eq!(other.store().admits("GET", Bucket::Files, &sha, query(&get)), Err(Denied::Signature), "another core's key");
+
+        let unsigned = query(&get).rsplit_once("&signature=").unwrap().0;
+        for (prefix, want) in [
+            ("lina.large-file-address.v1\0", Ok(film())),
+            ("lina.mcp-bearer.v1\0", Err(Denied::Signature)),
+            ("", Err(Denied::Signature)),
+        ] {
+            let signature = hex(&hmac(&store.key, &format!("{prefix}GET\nfiles\n{SHA}\n{unsigned}")));
+            assert_eq!(store.admits("GET", Bucket::Files, &sha, &format!("{unsigned}&signature={signature}")), want, "{prefix:?}");
+        }
 
         let (hour_ago, long_ago) = (now - ADDRESS_LIFE, now - ADDRESS_LIFE * 2);
         for signed_at in [hour_ago, long_ago] {

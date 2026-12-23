@@ -28,6 +28,7 @@ use super::redact::SecretMasker;
 use super::replay::{Budget, Replay};
 use super::ssrf::{DnsResolver, SystemDnsResolver, check_oauth_endpoint, pinned_client};
 use super::store::{GrantId, GrantKey, GrantRecord, GrantStore, TokenPair};
+use crate::crypto::domain::Domain;
 
 const UPSTREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_READY_BYTES: usize = 64 * 1024;
@@ -249,6 +250,8 @@ impl McpOAuthProxy {
     fn mint_bearer(&self, grant_id: GrantId, key: &GrantKey, nonce: &[u8; 16]) -> String {
         let mut mac = Hmac::<sha2::Sha256>::new_from_slice(&self.hmac_key)
             .expect("HMAC accepts any key length");
+        mac.update(Domain::McpBearer.as_bytes());
+        mac.update(b"\0");
         mac.update(grant_id.as_bytes());
         mac.update(b"\0");
         mac.update(key.agent.as_bytes());

@@ -86,7 +86,7 @@ Larnax is the module for reusable methods. Its source directory is `toolbox/`.
 
 ## Authority and recovery
 
-- **Primary:** [Grants](core/permissions.md) · [Budgets](core/spend.md) · [Secrets](core/secrets.md) · [Recovery](core/README.md) · [Backup](core/storage.md)
+- **Primary:** [Grants](core/permissions.md) · [Budgets](core/spend.md) · [Secrets](core/secrets.md) · [Domain strings](core/crypto.md) · [Recovery](core/README.md) · [Backup](core/storage.md)
 - [Architecture](ARCHITECTURE.md#authority-and-recovery) · [Approval cards](design/cards.md#questions-and-approvals) · [Permission API](../contracts/openapi/permissions.yaml) · [Recovery](core/talk.md)
 
 ## Development and evaluation tools
