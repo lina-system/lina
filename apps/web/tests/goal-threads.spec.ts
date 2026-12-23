@@ -702,7 +702,7 @@ test("a phone's connection view has its own address and keeps the list, the goal
   await expect(field).toHaveValue("보내지 않은 글");
 
   // A card opened with its button has no address of its own until the window narrows.
-  await list(page).getByRole("button", { name: "관련 작업 닫기" }).click();
+  await list(page).getByRole("button", { name: "관련 작업 닫기", exact: true }).click();
   await expect(list(page).getByTestId("goal-solo")).toHaveCount(0);
   await (await related(page, "G1")).click();
   await expect(list(page).getByTestId("goal-solo")).toContainText("릴리스 노트 정리");
