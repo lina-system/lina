@@ -5,6 +5,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::permissions::outward::shown;
+use crate::wire::recipients::recipient_rank;
 
 const SEP: &str = " · ";
 
@@ -70,18 +71,6 @@ const RULES: [(&str, &str); 58] = [
     ("delete_for_good", "되돌릴 수 없게 삭제"),
 ];
 
-/// The names of a field that says who receives an outward act, in lower case without `_` and `-`. The `about` of its card
-/// names all of them, also those inside another field.
-const RECIPIENTS: [&str; 8] = [
-    "to",
-    "torecipients",
-    "recipient",
-    "recipients",
-    "cc",
-    "ccrecipients",
-    "bcc",
-    "bccrecipients",
-];
 /// The fields that say where a draft without a recipient goes, of which the first one here that the draft has is its
 /// `about`. The node's gate gives the request it holds under `body`, where a `url` is part of the message.
 const PLACES: [&str; 11] = [
@@ -97,20 +86,6 @@ const PLACES: [&str; 11] = [
     "body.repo",
     "body.branch",
 ];
-
-fn recipient_rank(field: &str) -> Option<usize> {
-    let name: String = field
-        .chars()
-        .filter(|c| !matches!(c, '_' | '-'))
-        .flat_map(char::to_lowercase)
-        .collect();
-    RECIPIENTS.iter().position(|known| *known == name)
-}
-
-/// Whether a field of this name says who receives a message.
-pub fn names_recipient(field: &str) -> bool {
-    recipient_rank(field).is_some()
-}
 
 /// Which of the fields the person reads say where the draft goes.
 fn destination(fields: &[(String, String)]) -> Vec<usize> {
