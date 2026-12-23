@@ -1,9 +1,15 @@
-import type { GoalItem, Item, Run, TaskItem } from "../api/client";
+import type { Answer, GoalItem, Item, Run, TaskItem } from "../api/client";
 import { imagesOnly } from "../../../web/src/markdown";
 import { dayLabel } from "../time";
 import { READING_WORD, SEP, W } from "../words";
 import { endable, ownTodo } from "./items";
 import { answerLabel, choices, goalAsk, todoTitle } from "./todos";
+
+/** An approval names the request it was read on, so the core refuses it once the card asks for something else. */
+export function optionAnswer(item: Item, option: string): Answer {
+  const revision = item.kind === "todo" ? item.todo.approval?.revision : undefined;
+  return option === "approve" && revision ? { option, revision } : { option };
+}
 
 export interface Spend { readonly budget: string; readonly used: string; readonly left: string; readonly results: readonly { readonly label: string; readonly href: string }[] }
 

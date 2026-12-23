@@ -616,14 +616,12 @@ async fn answer(
     if let Some(keeper) = keeper.as_ref().filter(|_| !spend) {
         return answer_todo(&app, todo, given, expected, keeper, client, device).await;
     }
-    if expected.any() {
-        return Err(Refusal::conflict(
-            "approval_mismatch",
-            "The item does not match the expected approval binding.",
-        ));
-    }
     let items = app
         .shared(async |tx| {
+            let told = goals::todo_went(tx, todo).await?;
+            if let Some(refusal) = misbound(tx, told.as_ref(), &expected, given.kept).await? {
+                return Ok(Err(refusal));
+            }
             let todos = match goals::todo_answer(tx, todo, given.kept).await? {
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
@@ -1050,6 +1048,64 @@ async fn queue_answer(
     }
 }
 
+/// Why an answer does not fit the approval the card asks for now, if it does not: it names another action, target,
+/// decision or revision, or approves under a decision withdrawn since.
+async fn misbound(
+    tx: &Transaction<'_>,
+    told: Option<&goals::Told>,
+    expected: &ExpectedBinding,
+    answer: Answer<'_>,
+) -> Result<Option<Refusal>, StoreError> {
+    let approves = matches!(answer, Answer::Option(APPROVE));
+    if !expected.any() && !approves {
+        return Ok(None);
+    }
+    let binding = told.and_then(|told| {
+        crate::permissions::ask::todo::approval_binding(
+            told.approval.as_ref(),
+            told.once_key.as_deref(),
+        )
+    });
+    let differs = |want: &Option<String>, is: &str| want.as_deref().is_some_and(|want| want != is);
+    if expected.any() {
+        let Some(binding) = &binding else {
+            return Ok(Some(Refusal::conflict(
+                "approval_mismatch",
+                "The item carries no matching approval request.",
+            )));
+        };
+        if differs(&expected.action, &binding.action)
+            || differs(&expected.target, &binding.target)
+            || expected
+                .decision_id
+                .is_some_and(|want| Some(want) != binding.decision_id)
+        {
+            return Ok(Some(Refusal::conflict(
+                "approval_mismatch",
+                "The approval request does not match the expected action, target, or decision.",
+            )));
+        }
+        if differs(&expected.revision, &binding.revision) {
+            return Ok(Some(Refusal::conflict(
+                "approval_stale",
+                "The approval request revision does not match the current request.",
+            )));
+        }
+    }
+    if approves
+        && let Some(decision_id) = expected
+            .decision_id
+            .or_else(|| binding.and_then(|b| b.decision_id))
+        && !crate::permissions::decision::standing_exists(tx, decision_id).await?
+    {
+        return Ok(Some(Refusal::conflict(
+            "decision_withdrawn",
+            "The decision referenced by this approval request is no longer standing.",
+        )));
+    }
+    Ok(None)
+}
+
 /// Answers a to-do in its keeper's scope; ended questions, decisions, or keeper-opened to-dos get a follow-up turn
 /// (`keep` on a decision and empty text on an outside-goal to-do start no turn).
 async fn answer_todo(
@@ -1077,7 +1133,8 @@ async fn answer_todo(
             if proposal.is_some() && device.is_none() {
                 return Ok(Err(Refusal::new(StatusCode::FORBIDDEN,"not_owner_device","Only an owner device can answer a connection request.")));
             }
-            let pre_told = goals::todo_told(tx, todo).await?;
+            // Any to-do, since a goal's card that asks for a write in a folder has no once key.
+            let pre_told = goals::todo_went(tx, todo).await?;
             let is_approval = pre_told.as_ref().is_some_and(|told| {
                 told.approval.is_some()
                     || told.once_key.as_deref().is_some_and(|k| {
@@ -1098,58 +1155,8 @@ async fn answer_todo(
                     "Only an owner device can answer an approval request.",
                 )));
             }
-            if expected.any() || matches!(answer, Answer::Option(APPROVE)) {
-                let binding = pre_told.as_ref().and_then(|told| {
-                    crate::permissions::ask::todo::approval_binding(
-                        told.approval.as_ref(),
-                        told.once_key.as_deref(),
-                    )
-                });
-                if expected.any() {
-                    let Some(binding) = &binding else {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_mismatch",
-                            "The item carries no matching approval request.",
-                        )));
-                    };
-                    if expected
-                        .action
-                        .as_deref()
-                        .is_some_and(|want| want != binding.action)
-                        || expected
-                            .target
-                            .as_deref()
-                            .is_some_and(|want| want != binding.target)
-                        || expected
-                            .decision_id
-                            .is_some_and(|want| Some(want) != binding.decision_id)
-                    {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_mismatch",
-                            "The approval request does not match the expected action, target, or decision.",
-                        )));
-                    }
-                    if expected
-                        .revision
-                        .as_deref()
-                        .is_some_and(|want| want != binding.revision)
-                    {
-                        return Ok(Err(Refusal::conflict(
-                            "approval_stale",
-                            "The approval request revision does not match the current request.",
-                        )));
-                    }
-                }
-                if matches!(answer, Answer::Option(APPROVE))
-                    && let Some(decision_id) =
-                        expected.decision_id.or_else(|| binding.and_then(|b| b.decision_id))
-                    && !crate::permissions::decision::standing_exists(tx, decision_id).await?
-                {
-                    return Ok(Err(Refusal::conflict(
-                        "decision_withdrawn",
-                        "The decision referenced by this approval request is no longer standing.",
-                    )));
-                }
+            if let Some(refusal) = misbound(tx, pre_told.as_ref(), &expected, answer).await? {
+                return Ok(Err(refusal));
             }
             let mut registration = None;
             if let Answer::Text(_) = answer
@@ -1170,19 +1177,17 @@ async fn answer_todo(
                 Answered::Ended(todos) => todos,
                 r => return Ok(Err(refused(r))),
             };
+            // A chat's approval is recorded below with the turn that asked for it.
+            if let (Some(told), Answer::Option(choice @ (APPROVE | REJECT))) = (&pre_told, answer)
+                && told.approval.is_some()
+                && !matches!(told.once_key.as_deref().and_then(Key::parse), Some(Key::Question { .. }))
+            {
+                let by = device.as_ref().map(Device::by);
+                grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref()).await?;
+            }
             let (mut turns, mut settings) = (Vec::new(), Vec::new());
             for &ended in &todos {
                 let Some(told) = goals::todo_told(tx, ended).await? else { continue };
-                if let (true, true, Answer::Option(choice @ (APPROVE | REJECT))) =
-                    (ended == todo, told.approval.is_some(), answer)
-                    && !matches!(
-                        told.once_key.as_deref().and_then(Key::parse),
-                        Some(Key::Question { .. })
-                    )
-                {
-                    let by = device.as_ref().map(Device::by);
-                    grant::record_card(tx, keeper, todo.0, told.once_key.as_deref(), choice, by.as_ref()).await?;
-                }
                 // A once_key that names no question and no decision is the core's own raise, which no agent waits on.
                 let key = match told.once_key.as_deref().map(Key::parse) {
                     None => None,

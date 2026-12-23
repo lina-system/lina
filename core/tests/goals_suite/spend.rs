@@ -216,7 +216,13 @@ async fn only_the_person_can_raise_a_budget_and_an_approved_call_runs_once_acros
         execute(&s, &call(g, "image", 1), &fake).await,
         Outcome::Waiting(t)
     );
-    answer(&core, t, "approve").await;
+    let revision = card["todo"]["approval"]["revision"].as_str().unwrap();
+    for (revision, status) in [("an older card", 409), (revision, 200)] {
+        let body = json!({"option":"approve","revision":revision});
+        let (got, said) =
+            api_json(&core, Method::POST, &path, Some(OWNER_ADDRESS), Some(&body)).await;
+        assert_eq!(got, status, "{said}");
+    }
     let recorded = "SELECT concat_ws('|', count(*), min(choice), min(evidence #>> '{by,device}'), min(evidence->>'method'))
         FROM permissions.decisions WHERE kind = 'approval_answer' AND evidence->>'card' = $1::uuid::text";
     let record: String = scoped(&s, "alpha", async |tx| {
