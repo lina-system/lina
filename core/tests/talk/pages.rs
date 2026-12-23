@@ -811,7 +811,16 @@ async fn area_page_records_owner_words_once_refuses_agent_writes_allows_desk_and
     const SCALE: &str = "The only scale is large.";
 
     let (db, _, _) = start_agents("area_page_e2e", &["alpha", "beta"], vec![]);
-    db.lina_core(&["person", "set", "--watch-agent", "alpha"]);
+    // The agent's zone and the person's are 25 hours apart, so they never share a date.
+    db.lina_core(&["agent", "set", "beta", "--timezone", "Pacific/Pago_Pago"]);
+    db.lina_core(&[
+        "person",
+        "set",
+        "--watch-agent",
+        "alpha",
+        "--timezone",
+        "Pacific/Kiritimati",
+    ]);
 
     let conv_goal = Uuid::new_v4();
     let conv_aligned = Uuid::new_v4();
@@ -955,6 +964,21 @@ async fn area_page_records_owner_words_once_refuses_agent_writes_allows_desk_and
     assert_eq!(indexed[0].2, FIRST);
     assert_eq!(indexed[1].1, "owner");
     assert_eq!(indexed[1].2, SECOND);
+    let days: Vec<(String, String)> = q2(
+        &db,
+        "SELECT l.at::text, to_char(m.ts AT TIME ZONE 'Pacific/Kiritimati', 'YYYY-MM-DD')
+         FROM memory.pages p
+         JOIN memory.lines l ON l.page_slug = p.slug AND l.in_file
+         JOIN memory.line_sources ls ON ls.line_id = l.line_id
+         JOIN talk.messages m ON m.message_id = ls.message_id
+         WHERE p.path = $1",
+        &[&path],
+    )
+    .await;
+    assert!(
+        days.len() == 2 && days.iter().all(|(kept, told)| kept == told),
+        "(kept, told): {days:?}"
+    );
 
     // Confirm `memory.corrections` recorded both owner messages with `about = 'work'` and metadata.
     let corr: Vec<(String, String, String, String)> = db_rows(

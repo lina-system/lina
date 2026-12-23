@@ -140,7 +140,7 @@ Who leads, who keeps the person's to-dos, who watches progress and which time zo
 | `lead` | `lina_agent` | Who answers [words that name no agent](goals.md#unified-intake) and takes a shell run that names none. The settings read shows the same agent as `lina_agent`. | Such words are refused. |
 | `todo_agent` | `todo_agent` | Who keeps a to-do added without naming an agent, the account matching card, channel notices and a node invited from the app. | The first lead (`first_lead`), also after the lead changes. |
 | `watch_agent` | `watch_agent` | Who is told of every goal that stalls. | Nobody. |
-| `timezone` | `timezone` | The person's days, due dates, quiet hours, the zone of a schedule that names none, and the date and time every agent's turn is told. | The lead's time zone; each agent's turn is told its own. |
+| `timezone` | `timezone` | The person's days, due dates, quiet hours, the zone of a schedule that names none, the date and time every agent's turn is told, and the day under which what the person says is kept. | The lead's time zone; each agent's turn is told its own. |
 
 - **A change of lead moves nothing else.** The first change saves the earlier lead in `first_lead` and its time zone in `timezone`, in the same transaction. Open goals, to-dos, routines and conversations keep their agent, and each routine keeps its zone and next time.
 - **All or nothing.** Each named agent must be served and its model listed by the gateway. The core refuses an unknown agent (`404 unknown_agent`), an unlisted model (`409 agent_unreachable`) and any change of agent while the gateway does not answer (`503 models_unreachable`). A refused or failed change leaves every assignment as it was.

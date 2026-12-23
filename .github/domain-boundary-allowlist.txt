@@ -175,7 +175,6 @@ core/src/adapters/tools/plan.rs read public.nodes
 core/src/adapters/tools/remember.rs call memory.page_of
 core/src/adapters/tools/remember.rs call memory.remember_line
 core/src/adapters/tools/remember.rs read memory.lines
-core/src/adapters/tools/remember.rs read world.agents
 core/src/adapters/tools/rule.rs call memory.record_standing_rule
 core/src/adapters/tools/rule.rs call memory.rule_reason
 core/src/adapters/tools/rule.rs read memory.corrections

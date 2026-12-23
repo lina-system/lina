@@ -56,6 +56,31 @@ impl Team {
         }
     }
 
+    /// Starts the core again with the stand-in engine, whose record goes in `dir`.
+    fn with_engine(&mut self, dir: &Path) {
+        self.core.terminate();
+        let args = stand_in(dir);
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.core = Core::start_with_args(&self.db, &self.gateway, &args);
+    }
+
+    /// The person's `words` to `agent` in its own chat, once its turn is over.
+    async fn told(&self, agent: &str, words: &str) {
+        let turn = api_req(
+            Method::POST,
+            &self.core,
+            &format!("/agents/{agent}/talk"),
+            Some(TOKEN),
+            Some(OWNER_ADDRESS),
+        )
+        .json(&json!({"parts": [{"type": "text", "text": words}]}))
+        .send()
+        .await
+        .unwrap();
+        let events = turn.text().await.unwrap();
+        ok! { events.contains("event: done"), "{events}" };
+    }
+
     /// Starts the core again on the same store, with `gateway` behind it.
     fn restart(&mut self, gateway: Magpie) {
         self.core.terminate();
@@ -409,6 +434,16 @@ fn stand_in(dir: &Path) -> Vec<String> {
     args
 }
 
+/// Words that state `fact` and have the stand-in keep it with `remember` under the topic `trip`.
+fn kept_by_stand_in(fact: &str) -> String {
+    let answer = json!({"type": "message", "id": "noted", "message": {"role": "assistant", "content": [{"type": "text", "text": "Noted."}]}});
+    let frames = json!([
+        {"type": "tool_call", "id": "keep", "call": "keep", "tool": "remember", "arguments": {"text": fact, "subject_key": "trip"}},
+        {"type": "line", "line": answer.to_string()},
+    ]);
+    format!("await:{frames}")
+}
+
 const EAST: &str = "Pacific/Kiritimati";
 const WEST: &str = "Pacific/Pago_Pago";
 
@@ -477,6 +512,13 @@ async fn a_change_across_a_local_midnight_keeps_the_persons_days_and_every_sched
     };
     ne! { today(EAST), today(WEST) };
 
+    let (friday, saturday) = ("The trip starts on Friday.", "The trip starts on Saturday.");
+    team.with_engine(&tmp_dir("lead_midnight_first"));
+    team.told("alpha", &kept_by_stand_in(friday)).await;
+    let gateway = Magpie::start(Vec::new());
+    gateway.models(["test-model"]);
+    team.restart(gateway);
+
     let lease = open_goal(&team.s, "gamma", "Renew the lease", None).await;
     let sign = NewTodo {
         due: today(EAST).checked_sub_days(Days::new(1)),
@@ -500,29 +542,39 @@ async fn a_change_across_a_local_midnight_keeps_the_persons_days_and_every_sched
 
     // The new lead is told the person's day and hour, not those of its own zone.
     let dir = tmp_dir("lead_midnight_engine");
-    let args = stand_in(&dir);
-    team.core.terminate();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    team.core = Core::start_with_args(&team.db, &team.gateway, &args);
+    team.with_engine(&dir);
     let day = today(EAST);
-    let turn = api_req(
-        Method::POST,
-        &team.core,
-        "/agents/beta/talk",
-        Some(TOKEN),
-        Some(OWNER_ADDRESS),
-    )
-    .json(&json!({"parts": [{"type": "text", "text": "Which day is tomorrow?"}]}))
-    .send()
-    .await
-    .unwrap();
-    let events = turn.text().await.unwrap();
-    ok! { events.contains("event: done"), "{events}" };
+    team.told("beta", "Which day is tomorrow?").await;
     let days = [day, today(EAST)];
     let sent = fs::read_to_string(dir.join("record.sent")).unwrap();
     ok! { days.iter().any(|d| sent.contains(&format!("Today is {} ({EAST})", d.format("%A %Y-%m-%d")))), "{sent}" };
     let first: String = sc! { &team.s, "beta", |tx| Ok(tx.query_one("SELECT split_part(content, E'\\n', 1) FROM talk.messages WHERE speaker = 'owner' AND content LIKE '%Which day is tomorrow?'", &[]).await?.get(0)) };
     ok! { first.ends_with(EAST) && days.iter().any(|d| first.contains(&d.to_string())), "{first}" };
+
+    // A correction told to the new lead is kept under the person's day, so it stands beside what the earlier lead kept.
+    team.told("beta", &kept_by_stand_in(saturday)).await;
+    let sql =
+        "SELECT l.text, l.at::text, to_char(m.ts AT TIME ZONE $1::text, 'YYYY-MM-DD'), l.state
+        FROM memory.lines AS l JOIN memory.line_sources AS s ON s.line_id = l.line_id
+        JOIN talk.messages AS m ON m.message_id = s.message_id
+        WHERE l.subject_key = 'trip' ORDER BY l.line_id";
+    let kept: Vec<[String; 4]> = owner(&team.db)
+        .await
+        .query(sql, &[&EAST])
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| [r.get(0), r.get(1), r.get(2), r.get(3)])
+        .collect();
+    eq! { kept.len(), 2, "{kept:?}" };
+    let (first, second) = (kept[0][2].as_str(), kept[1][2].as_str());
+    // Only a midnight of the person's between the two turns may end the earlier line.
+    let states = if first == second {
+        ["contested", "contested"]
+    } else {
+        ["ended", "current"]
+    };
+    eq! { kept, [[friday, first, first, states[0]], [saturday, second, second, states[1]]] };
 
     let reminders = saved(&team).await;
     let gateway = Magpie::start(Vec::new());
