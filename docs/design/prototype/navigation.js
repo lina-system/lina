@@ -23,6 +23,11 @@ function parse(route) {
   if (p === 'home') return m4 ? parse('menu') : { page: p, key: p, route: p }
   if (['goal', 'related'].includes(p) && /^\d+$/.test(n) && goals[+n])
     return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
+  if (p === 'report' && /^\d+$/.test(n) && reports[+n]) return { page: p, id: +n, key: `${p}/${+n}`, route: `${p}/${+n}` }
+  if (p === 'picture' && /^\d+$/.test(n) && pictureRuns[+n]) {
+    const at = pictureRuns[+n].files[sub] ? +sub : 0
+    return { page: p, id: +n, at, key: `${p}/${+n}`, route: `${p}/${+n}/${at}` }
+  }
   const pages = { settings: settingPages, nodes: machines }[p]
   if (pages && Object.keys(pages).includes(n)) return { page: p, id: n, key: `${p}/${n}`, route: `${p}/${n}` }
   if (!Object.hasOwn(labels, p) && !['menu', 'original'].includes(p))
@@ -95,6 +100,7 @@ function draw(route, state = {}) {
   )
     main.scrollTop = main.scrollHeight
   if (route.page === 'goal' && !state.scroll?.main) goalTalk.restore(route.id, main)
+  pictureFocus(route)
   if (state.title) {
     const anchor = host
       .querySelector(`[data-item="${state.key}"]`)
@@ -150,12 +156,15 @@ function transition(route, state, backwards = false, still = false) {
 }
 // History holds the way up, not the visit order. A page's ancestors sit below it, a sibling replaces it.
 // On a phone, conversations, goals and the menu sit under home; the menu's destinations sit under the menu.
-const listed = ['home', 'menu', 'talk', 'goal', 'related']
+const listed = ['home', 'menu', 'talk', 'goal', 'related', 'report', 'picture']
 function ancestors(route) {
   const up = []
   const root = mobile.matches ? (m4 ? 'menu' : 'home') : null
   if (root && route.page !== root) up.push(root)
   if (root === 'home' && !listed.includes(route.page)) up.push('menu')
+  // A report and a run's pictures sit under the conversation of the agent that made them.
+  if (route.page === 'report' || route.page === 'picture')
+    up.push('talk/' + (route.page === 'report' ? reports : pictureRuns)[route.id].a)
   if (route.page === 'original') up.push('feed/' + route.id)
   else if (route.id != null && !listed.includes(route.page)) up.push(route.page)
   if (route.sub) up.push(route.key)

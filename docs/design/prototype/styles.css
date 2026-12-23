@@ -2535,3 +2535,318 @@ aside h4 {
   margin: auto;
   padding: 12px;
 }
+
+/* A report: one bar for its title, text size and versions, then the document in a reading column. */
+.reportBar {
+  flex-wrap: wrap;
+}
+.reportTools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.segment {
+  display: flex;
+  padding: 2px;
+  border-radius: var(--r-ctl);
+  background: var(--tab-track);
+}
+.segment button {
+  min-height: 28px;
+  padding: 0 12px;
+  border-radius: var(--r-row);
+  color: var(--label-2);
+  font-size: var(--t-sub);
+  white-space: nowrap;
+}
+.segment button[aria-pressed='true'] {
+  background: var(--tab-current);
+  box-shadow: var(--shadow-raise);
+  color: var(--label);
+  font-weight: var(--w-strong);
+}
+.report {
+  width: min(100%, 744px);
+  margin: auto;
+  padding: 28px 32px 48px;
+}
+.report[data-size='s'] {
+  font-size: var(--t-sub);
+}
+.report[data-size='l'] {
+  font-size: var(--t-title);
+}
+.reportHead {
+  padding-bottom: 20px;
+  border-bottom: var(--border);
+}
+.report h2 {
+  font-size: var(--t-large-title);
+  line-height: 1.3;
+  font-weight: 700;
+}
+.reportPath {
+  min-height: 24px;
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+}
+.reportMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin-top: 12px;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+}
+.reportMeta .face {
+  width: 24px;
+  height: 24px;
+}
+.reportMeta b {
+  color: var(--label);
+}
+.report h3 {
+  margin: 32px 0 12px;
+}
+.callout {
+  margin: 20px 0;
+  padding: 14px 16px;
+  border: 1px solid color-mix(in srgb, var(--orange-text) 24%, transparent);
+  border-radius: var(--r-box);
+  background: color-mix(in srgb, var(--orange) 12%, var(--bg));
+}
+.callout strong {
+  color: var(--orange-text);
+}
+.callout p {
+  margin: 4px 0 0;
+}
+.reportTable {
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  margin: 12px 0;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  box-shadow: var(--card-shadow);
+}
+.reportTable :is(th, td) {
+  padding: 12px 16px;
+  border: 0;
+  border-top: var(--border);
+  text-align: left;
+  white-space: nowrap;
+}
+.reportTable th {
+  border: 0;
+  color: var(--label-2);
+  font-size: var(--t-sub);
+}
+.reportTable .num {
+  text-align: right;
+}
+.reportTable td.num {
+  font-weight: var(--w-strong);
+}
+.reportTable td:first-child {
+  color: var(--label-2);
+}
+.reportTable td {
+  background: var(--card-raised);
+  font-weight: 400;
+}
+.report blockquote {
+  margin: 20px 0;
+  padding-left: 16px;
+  border-left: 2px solid var(--separator);
+}
+.codeBlock {
+  margin: 12px 0;
+  border: var(--border);
+  border-radius: var(--r-box);
+  background: var(--bg-2);
+}
+.codeBlock small {
+  padding: 10px 14px;
+  border-bottom: var(--border);
+}
+.codeBlock pre {
+  margin: 0;
+  padding: 14px;
+  overflow-x: auto;
+  font: 13px/1.5 var(--font-mono);
+}
+.report ol {
+  padding-left: 24px;
+}
+.report li {
+  margin: 6px 0;
+}
+/* A run's pictures, dark in both schemes so the picture and not the page sets the contrast. */
+.pictureHead h1 {
+  overflow-wrap: anywhere;
+}
+.pictureSave {
+  display: inline-flex;
+  align-items: center;
+  min-height: 40px;
+  margin-left: 12px;
+  padding: 0 16px;
+  border: 1px solid var(--field-line);
+  border-radius: var(--r-ctl);
+  color: var(--label);
+  font-size: var(--t-label);
+  font-weight: var(--w-strong);
+}
+.pictureMain {
+  padding: 28px;
+  background: var(--bg-2);
+}
+.pictureStage {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  width: min(100%, 760px);
+  margin: auto;
+  padding: 16px;
+  border: 1px solid var(--edge);
+  border-radius: var(--r-item);
+  background: var(--toast-bg);
+  color: var(--on-toast);
+  touch-action: pan-y pinch-zoom;
+}
+.pictureStage:focus-visible {
+  outline: 0;
+  box-shadow: none;
+}
+.pictureStage button:focus-visible {
+  outline-color: var(--on-toast);
+}
+.pictureBar {
+  display: flex;
+  gap: 12px;
+  font-size: var(--t-sub);
+}
+.pictureView {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: center;
+  gap: 16px;
+}
+.picturePaper {
+  display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+  place-items: center;
+  height: min(52dvh, 440px);
+}
+.picturePaper > img {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: var(--r-row);
+  background: var(--on-fill);
+}
+.pictureStep {
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--on-toast) 16%, transparent);
+  color: var(--on-toast);
+}
+.pictureStep:disabled {
+  opacity: 0.35;
+}
+.pictureStrip {
+  display: flex;
+  justify-content: safe center;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px;
+}
+.pictureStrip button {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  padding: 0;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--on-toast) 16%, transparent);
+  color: var(--on-toast);
+  opacity: 0.6;
+}
+.pictureStrip button[aria-current] {
+  box-shadow: 0 0 0 2px var(--on-toast);
+  opacity: 1;
+}
+.pictureStrip img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.pictureLost {
+  display: grid;
+  justify-items: center;
+  gap: 8px;
+  width: min(100%, 420px);
+  padding: 28px 20px;
+  border-radius: var(--r-item);
+  background: var(--card-raised);
+  color: var(--label);
+  text-align: center;
+}
+.pictureLost > .icon {
+  width: 32px;
+  height: 32px;
+  color: var(--red-text);
+}
+.pictureLost > span {
+  color: var(--label-2);
+}
+.pictureLost > div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.pictureLost button {
+  min-height: 40px;
+  padding: 0 16px;
+}
+@media (max-width: 900px) {
+  .reportTools {
+    width: 100%;
+    justify-content: space-between;
+  }
+  .segment button {
+    min-width: 44px;
+    min-height: 40px;
+  }
+  .report {
+    padding: 20px 18px 48px;
+  }
+  .pictureHead > small {
+    display: none;
+  }
+  .pictureMain {
+    padding: 12px;
+  }
+  /* The picture takes the full width and the two steps stand under it. */
+  .pictureView {
+    grid-template: 'paper paper' auto 'back next' auto / 1fr 1fr;
+    gap: 12px;
+  }
+  .picturePaper {
+    grid-area: paper;
+    height: min(48dvh, 440px);
+  }
+  .pictureStep[data-step='next'] {
+    justify-self: end;
+  }
+}

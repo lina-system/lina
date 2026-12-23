@@ -21,6 +21,10 @@ const views = {
     'scenario-detail': 'scenario/0',
     'studio-a': 'scenario/studio',
     'talk-ref': 'feed/0',
+    report: 'report/0',
+    'report-long': 'report/1',
+    picture: 'picture/0/0',
+    'picture-lost': 'picture/0/2',
   },
   phone: {
     'menu-desk': 'menu',
@@ -33,6 +37,10 @@ const views = {
     settings: 'settings',
     nodes: 'nodes',
     timeline: 'world/0',
+    report: 'report/0',
+    'report-long': 'report/1',
+    picture: 'picture/0/0',
+    'picture-lost': 'picture/0/2',
   },
 }
 try {

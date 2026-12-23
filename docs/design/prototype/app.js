@@ -160,6 +160,10 @@ function screen(route) {
     page = 'goal'
     return goalTalk.conversation(route.id)
   }
+  if (route.page === 'report' || route.page === 'picture') {
+    page = route.page
+    return page === 'report' ? reportScreen(route) : pictureScreen(route)
+  }
   const { page: p, id, sub, pick, key } = route
   const talkPick = pick || (['assign', 'attach'].includes(sub) ? sub : undefined)
   page = p
@@ -206,6 +210,13 @@ const actions = {
   ...common,
   go: (i) => go(i),
   goal: (i) => go('goal/' + i),
+  reportSize: (k) => (reportSize = k),
+  reportVersion: (n, i) => reportShown.set(+i, +n),
+  picture: (i) => {
+    pictureStep = { [current.at - 1]: 'back', [current.at + 1]: 'next' }[i] ?? ''
+    movePicture(+i)
+  },
+  retryPicture: () => notify('그림을 찾을 수 없음'),
   back: () => back(),
   talk,
   mode: () => {
