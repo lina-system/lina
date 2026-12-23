@@ -9,14 +9,20 @@ use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use lina_core::artifacts;
-use lina_core::store::Store;
+use lina_core::forge::{Author, BRAIN, Change, Forge as _, Git};
+use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::memory::keep::channels::{self, ChannelMessage};
+use lina_core::memory::pages;
+use lina_core::store::{AgentId, Store};
 use sha2::{Digest as _, Sha256};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
+use crate::forget::insert_turn_msg;
 use crate::storage_check::run_in_films;
 use crate::{
-    cli_err, cli_ok, connect_pg, db_init, git_cfg, lina_cli, open_conv, owner, support, tmp_dir,
+    cli_err, cli_ok, connect_pg, db_init, git_cfg, lina_cli, open_conv, owner, store, support,
+    tmp_dir,
 };
 
 pub(super) const FILM: &[u8] = b"a film too large for git";
@@ -199,6 +205,18 @@ fn head(repos: &Path, repo: &str) -> String {
 #[tokio::test]
 async fn a_restore_into_a_clean_cluster_brings_the_whole_installation_back() {
     let r = Rig::new("restore_whole").await;
+    let inside = r.dir.join("home/skills/sets");
+    let forge = r.new_forge();
+    let args = [
+        "storage",
+        "backup",
+        inside.to_str().unwrap(),
+        "--forge",
+        &forge,
+    ];
+    let said = cli_err(&r.storage(&args));
+    ok! { said.contains("choose another folder"), "{said}" };
+    fs::remove_dir(&inside).unwrap();
     cli_ok(&r.backup());
     let listed = cli_ok(&r.storage(&["storage", "list", r.backups().to_str().unwrap()]));
     ok! { listed.starts_with(&format!("{}\twhole: ", today())) && listed.lines().count() == 1, "{listed}" };
@@ -266,6 +284,120 @@ async fn a_reference_the_backup_could_not_find_is_named_and_does_not_hide_a_new_
     ok! { String::from_utf8_lossy(&out.stderr).contains(&format!("pointer\ttalk\t{}", sha(FILM))), "{out:?}" };
     let said = cli_ok(&r.restore());
     ok! { said.contains(&format!("already lost before the backup: pointer\ttalk\t{}", sha(FILM))), "{said}" };
+}
+
+#[tokio::test]
+async fn what_was_withdrawn_after_the_backup_is_gone_when_the_restored_store_opens() {
+    let mut r = Rig::new("restore_withdrawn").await;
+    let s = store(&r.db, 2).await;
+    let alpha = AgentId::new("alpha");
+    let brain = Git::new(
+        &format!("file://{}/repos/{{repo}}.git", r.dir.display()),
+        &r.dir,
+    );
+    let page = |title: &str| {
+        format!("---\ntype: person\ntitle: {title}\n---\n\nWhat {title} said.\n").into_bytes()
+    };
+    brain
+        .commit(
+            BRAIN,
+            Change::Write(&[
+                ("people/ivy.md".into(), page("Ivy")),
+                ("people/oak.md".into(), page("Oak")),
+            ]),
+            &Author::core(),
+            "Two people",
+        )
+        .await
+        .unwrap();
+    pages::sync(&s, &brain).await.unwrap();
+    for (uid, said) in [
+        ("alpha:tea", "I hide the tea."),
+        ("alpha:jam", "I like jam."),
+    ] {
+        let by = Some("person:owner");
+        insert_turn_msg(&r.c, r.conversation, "alpha", "complete", uid, by, said).await;
+    }
+    let message = |room: &str| ChannelMessage {
+        channel: "slack".into(),
+        account: "account".into(),
+        room: room.into(),
+        room_name: None,
+        id: "first".into(),
+        sender: "ivy".into(),
+        sender_name: None,
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-11-01T10:00:00Z".into(),
+        text: format!("Hello from {room}."),
+        attachments: Vec::new(),
+    };
+    channels::ingest(&mut r.c, &[message("left"), message("kept")])
+        .await
+        .unwrap();
+    ex! { r.c, "INSERT INTO permissions.pairings (pairing_id, name, token_sha256, paired_at) VALUES (gen_random_uuid(), 'phone', '\\x01', now()), (gen_random_uuid(), 'tablet', '\\x02', now())" };
+    cli_ok(&r.backup());
+
+    for (target, reach, order) in [
+        (
+            TargetRef::Message("alpha:tea".into()),
+            Scope::Item,
+            "Forget msg:alpha:tea.",
+        ),
+        (
+            TargetRef::Page("ivy".into()),
+            Scope::PageAndHistory,
+            "Delete page:ivy and all its history.",
+        ),
+    ] {
+        let (turn, ..) = insert_turn_msg(
+            &r.c,
+            r.conversation,
+            "alpha",
+            "running",
+            order,
+            Some("person:owner"),
+            order,
+        )
+        .await;
+        let out = forget::run(&s, Some(&brain), &alpha, turn, &[target], reach).await;
+        eq! { out.unwrap().forgotten.len(), 1 };
+        ex! { r.c, "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1", turn };
+    }
+    channels::leave_out(&mut r.c, "slack", "account", "left")
+        .await
+        .unwrap();
+    ex! { r.c, "UPDATE permissions.pairings SET removed_at = now(), token_sha256 = NULL WHERE name = 'phone'" };
+    let folder = r.backups();
+    cli_ok(&r.storage(&["storage", "withdrawals", folder.to_str().unwrap()]));
+
+    // Without the list nobody could know what must not come back.
+    let (list, aside) = (folder.join("withdrawals.json"), folder.join("aside"));
+    ok! { !fs::read_to_string(&list).unwrap().contains("hide the tea") };
+    fs::rename(&list, &aside).unwrap();
+    let said = cli_err(&r.restore());
+    ok! { said.contains("withdrawals.json is not beside the set") && !r.opened().await, "{said}" };
+    fs::rename(&aside, &list).unwrap();
+
+    let said = cli_ok(&r.restore());
+    ok! { said.contains(" 1 rooms left out, 1 access revoked"), "{said}" };
+    let c = r.restored().await;
+    let messages: Vec<String> =
+        rows! { c, "SELECT content FROM talk.messages WHERE forgotten_at IS NULL ORDER BY 1" };
+    eq! { messages, ["I like jam.", "see the film"] };
+    eq! { cnt!(c, "talk.messages WHERE content LIKE '%tea%'"), 0 };
+    let slugs: Vec<String> =
+        rows! { c, "SELECT slug FROM memory.pages WHERE slug IN ('ivy', 'oak')" };
+    eq! { slugs, ["oak"] };
+    let texts: Vec<String> = rows! { c, "SELECT text FROM memory.channel_messages" };
+    eq! { texts, ["Hello from kept."] };
+    let paired: Vec<String> = rows! { c, "SELECT name FROM permissions.pairings WHERE removed_at IS NULL AND token_sha256 IS NOT NULL" };
+    eq! { paired, ["tablet"] };
+    let history = |path: &str| {
+        let bare = r.dir.join("new-repos/brain.git");
+        git_cfg(&bare, &[], &["log", "--all", "--format=%H", "--", path])
+    };
+    ok! { history("people/ivy.md").is_empty() && !history("people/oak.md").is_empty() };
 }
 
 #[tokio::test]

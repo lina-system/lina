@@ -766,15 +766,20 @@ async fn a_restored_alpha_1_dump_keeps_every_row_in_its_tables_new_place_and_los
         .map(|(table, rows)| (moved(&table), rows))
         .collect();
     // A table made by a migration after alpha.1 has nothing to carry: it starts empty, except
-    // world.engine_state (0345 control row) and world.bond_kinds (0358 closed-list reference rows).
+    // world.engine_state (0345 control row), world.bond_kinds (0358 closed-list reference rows) and
+    // public.installation (0390 the id of this store).
     let (after, made): (BTreeMap<String, i64>, BTreeMap<String, i64>) = rest(after)
         .into_iter()
         .partition(|(table, _)| stays.contains_key(table));
     ok! {
         made.get("world.engine_state") == Some(&1)
             && made.get("world.bond_kinds") == Some(&16)
+            && made.get("public.installation") == Some(&1)
             && made.iter().all(|(table, &rows)| {
-                matches!(table.as_str(), "world.engine_state" | "world.bond_kinds") || rows == 0
+                matches!(
+                    table.as_str(),
+                    "world.engine_state" | "world.bond_kinds" | "public.installation"
+                ) || rows == 0
             }),
         "{made:?}"
     };
