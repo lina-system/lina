@@ -824,6 +824,19 @@ describe.each([true, false])("a tool that is on says nothing of its saved model'
   });
 });
 
+test.each([["dsh", true], ["dsh", false], ["lina-engine", true], ["lina-engine", false]] as const)("%s without a saved model can be switched off and on (wide %s)", async (name, wide) => {
+  const source = makeSrc(), saved = () => currentSettings(source.scene.settings).worker!.runners![name];
+  delete currentSettings(source.scene.settings).worker!.runners!.dsh.model;
+  const view = await openApp("#/settings/runner/" + name, { source, wide }), toggle = () => view.getByRole("switch", { name: `${name === "dsh" ? name : W.wordmark} ${W.turnOn}` });
+  await view.findByTestId("runner-access");
+  for (const on of [false, true]) {
+    fireEvent.click(toggle());
+    await waitFor(() => expect(saved()?.on).toBe(on));
+    await waitFor(() => expect(toggle().getAttribute("aria-checked")).toBe(String(on)));
+  }
+  expect(saved()).not.toHaveProperty("model");
+});
+
 describe("what is left of each service", () => {
   const HOUR = 3600, DAY = 24 * HOUR;
   type Limit = [state: SettingsModel["state"], left: number | null, resetIn?: number | null, provider?: string];

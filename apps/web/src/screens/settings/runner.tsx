@@ -38,7 +38,7 @@ export function RunnerPage({ name, field }: { name: string; field?: string }) {
     return beside(<>
       {refused && <Notice tone="error" title={S.notTurnedOff(title)} detail={S.isDefault} to={pageHref("default-runner")} action={W.defaultRunner} onDismiss={() => edits.dismiss(key("on"))} testid="runner-refused" />}
       <Group title={W.runner} error={refused}>
-        {runner.model ? <SwitchRow title={W.turnOn} label={`${title} ${W.turnOn}`} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={refused ? undefined : error} /> : null}
+        <SwitchRow title={W.turnOn} label={`${title} ${W.turnOn}`} on={runnerOn(runner)} disabled={locked} onChange={(on) => edits.change(key("on"), runnerPatch(settings, name, { on }))} error={refused ? undefined : error} />
         <SettingRow to={pageHref(`runner/${name}/effort`)} title={W.effort} value={effortLine(runner.model, settings)} error={edits.error(key("effort"))} locked={locked} />
         <AccessRow name={name} runner={runner} title={W.access} />
       </Group>
