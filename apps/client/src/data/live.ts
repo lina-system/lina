@@ -143,9 +143,10 @@ export class Live {
       const runs = new Set(message.events.filter((e) => e.source === "goals" && e.kind === "run").map((e) => e.id));
       if (runs.size) this.store.runsChanged(runs);
     }
+    const refreshing = "resync" in message || fromTail;
     // The core may have been replaced while the stream was down.
-    if (opened) void this.store.readCore();
-    if ("resync" in message || fromTail) void this.store.refresh();
+    if (opened) void this.store.readCore(refreshing);
+    if (refreshing) void this.store.refresh();
     else {
       const routes = routesFor(message.events, this.store), agents = talkAgents(message.events);
       const reports = [...new Set(message.events.filter((e) => e.source === "reports").map((e) => e.id))];

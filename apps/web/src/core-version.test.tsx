@@ -56,4 +56,35 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     await view.store.refresh();
     expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")]).toEqual([null, null]);
   });
+
+  test("a reconnect that finds the version unchanged brings the notice back after a failed read in settings", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    let answer: "read" | "failed" | "unchanged" = "read";
+    source.read = (async (name, id) => (name !== "status" || answer === "read" ? read(name, id) : answer === "failed" ? { kind: "failed", offline: false, at: 0 } : { kind: "unchanged", at: 0 })) as SyntheticSource["read"];
+    const view = await openApp("#/settings/advanced", { source });
+    await waitFor(() => expect(view.getByTestId("version-notice")).toBeTruthy());
+    answer = "failed";
+    await view.store.refresh();
+    await waitFor(() => expect(view.getByTestId("read-failed")).toBeTruthy());
+    answer = "unchanged";
+    source.dropStreams();
+    await waitFor(() => expect([view.queryByTestId("read-failed"), view.queryByTestId("version-notice")?.textContent]).toEqual([null, "코어 업데이트 필요"]), { timeout: 4000 });
+  });
+
+  test("a reconnect that starts over reads the version once, also in settings", async () => {
+    for (const hash of ["#/todos", "#/settings/advanced"]) {
+      const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), read = source.read.bind(source), changes = source.changes.bind(source);
+      const view = await openApp(hash, { source });
+      await waitFor(() => expect(view.store.status("status")).toBe("ok"));
+      await view.store.refresh();
+      let asked = 0;
+      source.read = ((name, id) => { if (name === "status") asked += 1; return read(name, id); }) as SyntheticSource["read"];
+      source.changes = (_, handlers) => changes("s.999.4", handlers);
+      const before = view.store.refreshes;
+      source.dropStreams();
+      await waitFor(() => expect(view.store.refreshes).toBeGreaterThan(before), { timeout: 4000 });
+      expect([hash, source.stream.at(-1)?.first, asked]).toEqual([hash, "resync", 1]);
+      view.unmount();
+    }
+  });
 });
