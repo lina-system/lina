@@ -453,6 +453,11 @@ pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, 
     for grant in &grants {
         runtime.proxy.stands(grant.grant_id).await;
     }
+    // A new sign-in can have replaced the ending meanwhile.
+    let grants = grants_of(runtime, id)?;
+    if grants.is_empty() {
+        return Err(NotEnded::UnknownEnding);
+    }
     let checks: Vec<_> = grants
         .iter()
         .filter(|grant| {
