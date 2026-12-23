@@ -353,6 +353,8 @@ test("forked children print beside their cell, and only the kernel reports it", 
 	expect(pool!.details.cells).toMatchObject([{ execution: "completed", generation: 1 }]);
 	expect(forked!.text).toContain("from the child");
 	expect(forked!.text).toContain("child gave 0");
+	// Newer Pythons warn about every fork of a process with threads, which a kernel always is.
+	expect(forked!.text).not.toContain("DeprecationWarning");
 	expect(next!.first).toBe("[0, 1, 2, 3, 4, 5, 6, 7]");
 }, 90_000);
 

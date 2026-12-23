@@ -9,6 +9,8 @@ import ast, asyncio, ctypes, inspect, io, json, linecache, os, select, signal, s
 import traceback, types
 
 sys.path[:] = path
+# Python shows a deprecation warning only for code of `__main__`, which is the cells and not this file.
+__name__ = "lina_kernel"
 
 FRAME_CHARS = 32_768
 
