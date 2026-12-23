@@ -26,6 +26,8 @@ pub enum Reply {
     HoldNamed(String, Vec<String>),
     Gated(Vec<String>, Receiver<()>),
     BetweenDeltas(String, Receiver<()>, String),
+    /// Every chunk after the first waits for one message on the gate.
+    Stepped(Vec<String>, Receiver<()>),
     Slow(Vec<String>, Duration),
     Calls(Vec<(String, String, Value)>),
     Asked(Vec<(String, String, Value)>, Value),
@@ -449,6 +451,17 @@ fn write_reply(mut socket: TcpStream, reply: Reply) -> io::Result<Option<TcpStre
             send_parts(&mut socket, &parts[..1])?;
             let _ = gate.recv();
             send_parts(&mut socket, &parts[1..])?;
+            return Ok(None);
+        }
+        Reply::Stepped(chunks, gate) => {
+            socket.write_all(SSE_HDR)?;
+            let parts = sse_events(&text(&chunks, None), true);
+            send_parts(&mut socket, &parts[..1])?;
+            for part in &parts[1..chunks.len()] {
+                let _ = gate.recv();
+                send_parts(&mut socket, std::slice::from_ref(part))?;
+            }
+            send_parts(&mut socket, &parts[chunks.len()..])?;
             return Ok(None);
         }
         Reply::Slow(chunks, pause) => {

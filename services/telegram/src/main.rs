@@ -5,12 +5,18 @@
 
 use std::collections::BTreeSet;
 use std::convert::Infallible;
+use std::num::NonZeroU64;
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::ExitCode;
+use std::sync::Mutex;
 use std::time::Duration;
-use std::{env, panic};
+use std::{env, mem, panic};
 
+use futures_util::StreamExt;
+use futures_util::stream::FuturesUnordered;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
 mod client;
@@ -27,17 +33,20 @@ use outgoing::ReleasedCursor;
 use receipts::Receipts;
 
 const USAGE: &str = "usage: lina-telegram --core <url of /api/lina> --owner <telegram user id> \
---receipts <file> [--bot-api <url>] \
+--receipts <file> [--bot-api <url>] [--preview-after <seconds>] \
 (--agent <agent> | --bot <agent>=<environment variable with its bot token> [--bot ...])";
 const DEFAULT_BOT_API: &str = "https://api.telegram.org";
 const POLL_SECONDS: u64 = 30;
 const RETRY: Duration = Duration::from_secs(1);
+/// The owner reads finished messages. Only an answer slower than this is shown while it is written (lina#1820).
+const PREVIEW_AFTER: NonZeroU64 = NonZeroU64::new(45).unwrap();
 
 struct Config {
     bot_api: String,
     bots: Bots,
     core: String,
     owner: i64,
+    preview_after: Duration,
     receipts: PathBuf,
 }
 
@@ -52,6 +61,7 @@ fn parse_config(args: &[String]) -> Result<Config, Error> {
     let (mut agent, mut bot_api, mut core, mut owner, mut receipts) =
         (None, None, None, None, None);
     let mut each = Vec::new();
+    let mut preview_after = PREVIEW_AFTER;
     for pair in args.chunks(2) {
         let [flag, val] = pair else {
             return Err(Error::Usage);
@@ -65,6 +75,7 @@ fn parse_config(args: &[String]) -> Result<Config, Error> {
             "--bot-api" => bot_api = Some(val.as_str()),
             "--core" => core = Some(val.as_str()),
             "--owner" => owner = Some(val.as_str()),
+            "--preview-after" => preview_after = val.parse().map_err(|_| Error::Usage)?,
             "--receipts" => receipts = Some(val.as_str()),
             _ => return Err(Error::Usage),
         }
@@ -82,6 +93,7 @@ fn parse_config(args: &[String]) -> Result<Config, Error> {
             .ok_or(Error::Usage)?
             .parse()
             .map_err(|_| Error::Usage)?,
+        preview_after: Duration::from_secs(preview_after.get()),
         receipts: receipts.ok_or(Error::Usage)?.into(),
     })
 }
@@ -119,6 +131,7 @@ fn clients(config: Config) -> Result<Vec<(Client, PathBuf)>, Error> {
             core: config.core.clone(),
             agent,
             owner: config.owner,
+            preview_after: config.preview_after,
         })
     };
     let each = match config.bots {
@@ -154,42 +167,89 @@ async fn run(config: Config) -> Result<Infallible, Error> {
 }
 
 /// One bot's loop. It ends only when its files cannot be written, and that stops the whole bridge.
+/// It goes on polling while a reply is on its way, so a correction reaches the turn it is about. Telegram hears that an
+/// update is done only once it and every earlier one are, and until then sends it again.
 async fn serve(client: Client, receipts: PathBuf) -> Result<Infallible, Error> {
     let mut released_cursor = ReleasedCursor::load_or_init(&receipts)?;
-    let mut receipts = Receipts::load(&receipts)?;
+    let receipts = Mutex::new(Receipts::load(&receipts)?);
     client.log("polling");
-    let mut offset = None;
+    let waiting = Mutex::default();
+    let mut next = None;
+    let mut open = BTreeSet::new();
+    let mut running = FuturesUnordered::new();
+    let mut ahead = oneshot::channel().1;
     loop {
         match client.deliver_released(&mut released_cursor).await {
             Err(error @ Error::Receipts(_)) => return Err(error),
             Err(error) => client.log(format_args!("outgoing sync failed: {error}")),
             Ok(()) => {}
         }
+        // Telegram answers at once while an update is open, so a wait there would never happen.
+        let wait = if open.is_empty() { POLL_SECONDS } else { 0 };
         let poll = json!({
-            "offset": offset, "timeout": POLL_SECONDS, "allowed_updates": ["message"],
+            "offset": open.first().copied().or(next), "timeout": wait, "allowed_updates": ["message"],
         });
         let timeout = Duration::from_secs(POLL_SECONDS + 10);
-        let updates = match client.bot_api("getUpdates", poll, timeout).await {
-            Ok(Value::Array(list)) => list,
-            Ok(_) => Vec::new(),
+        let mut polled = pin!(client.bot_api("getUpdates", poll, timeout));
+        let updates = loop {
+            tokio::select! {
+                updates = &mut polled => break updates,
+                Some((id, done)) = running.next() => finish(&client, &mut open, id, done)?,
+            }
+        };
+        match updates {
+            Ok(Value::Array(updates)) => {
+                for update in updates {
+                    let Some(id) = update["update_id"].as_i64() else {
+                        continue;
+                    };
+                    if !open.insert(id) {
+                        continue;
+                    }
+                    next = Some(id + 1);
+                    let (accepted, behind) = oneshot::channel();
+                    let ahead = mem::replace(&mut ahead, behind);
+                    let (client, receipts, waiting) = (&client, &receipts, &waiting);
+                    running.push(async move {
+                        (
+                            id,
+                            client
+                                .take(receipts, id, &update, ahead, accepted, waiting)
+                                .await,
+                        )
+                    });
+                }
+            }
+            Ok(_) => {}
             Err(error) => {
                 client.log(error);
                 tokio::time::sleep(RETRY).await;
-                continue;
             }
-        };
-        for update in &updates {
-            if let Some(id) = update["update_id"].as_i64() {
-                offset = Some(id + 1);
-            }
-            match client.take(&mut receipts, update).await {
-                // Next poll would confirm an update that ran no turn, so stop before polling again.
-                Err(error @ Error::Receipts(_)) => return Err(error),
-                Err(error) => client.log(error),
-                Ok(()) => {}
+        }
+        let mut pause = pin!(tokio::time::sleep(RETRY));
+        while !open.is_empty() {
+            tokio::select! {
+                () = &mut pause => break,
+                Some((id, done)) = running.next() => finish(&client, &mut open, id, done)?,
             }
         }
     }
+}
+
+/// An update that ran no turn must not be confirmed, so files that cannot be written end the loop before it polls again.
+fn finish(
+    client: &Client,
+    open: &mut BTreeSet<i64>,
+    id: i64,
+    done: Result<(), Error>,
+) -> Result<(), Error> {
+    open.remove(&id);
+    match done {
+        Err(error @ Error::Receipts(_)) => return Err(error),
+        Err(error) => client.log(error),
+        Ok(()) => {}
+    }
+    Ok(())
 }
 
 #[tokio::main]

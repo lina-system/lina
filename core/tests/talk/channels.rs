@@ -134,6 +134,9 @@ struct Bot {
     downloads: Vec<String>,
     /// What becomes of the answer to the next `sendMessage`, which the chat shows all the same.
     lose: Option<Lost>,
+    /// What becomes of the next `editMessageText`: a held one changes the chat and answers only once the test lets it.
+    lose_edit: Option<Lost>,
+    late_edit: Option<Value>,
 }
 
 #[derive(Clone, Copy)]
@@ -151,21 +154,55 @@ async fn bot_method(
     Json(body): Json<Value>,
 ) -> (StatusCode, Json<Value>) {
     let mut lost = None;
-    let res = {
+    let mut res = {
         let mut b = bots[&path].lock().unwrap();
         if method == "sendMessage" {
             lost = b.lose.take();
         }
-        bot_answer(&mut b, &method, &body)
+        if method == "editMessageText" {
+            lost = b.lose_edit.take();
+        }
+        if method == "editMessageText" && matches!(lost, Some(Lost::Held)) {
+            b.late_edit = Some(body.clone());
+            Value::Null
+        } else {
+            bot_answer(&mut b, &method, &body)
+        }
     };
+    if res.is_null() && lost.is_some() {
+        lost = None;
+        until("the delayed edit to arrive", || async {
+            bots[&path]
+                .lock()
+                .unwrap()
+                .late_edit
+                .is_none()
+                .then_some(())
+        })
+        .await;
+        res = json!(true);
+    }
     match lost {
         Some(Lost::Held) => std::future::pending().await,
         Some(Lost::ServerError) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({"ok": false, "error_code": 500, "description": "Internal Server Error"})),
         ),
+        None if res.is_null() => (
+            StatusCode::BAD_REQUEST,
+            Json(
+                json!({"ok": false, "error_code": 400, "description": "Bad Request: message is not modified"}),
+            ),
+        ),
         None => (StatusCode::OK, Json(json!({"ok": true, "result": res}))),
     }
+}
+
+/// The delayed edit reaches the chat now.
+fn land(bot: &Arc<Mutex<Bot>>) {
+    let mut b = bot.lock().unwrap();
+    let late = b.late_edit.take().expect("an edit is on its way");
+    bot_answer(&mut b, "editMessageText", &late);
 }
 
 fn bot_answer(b: &mut Bot, method: &str, body: &Value) -> Value {
@@ -181,6 +218,16 @@ fn bot_answer(b: &mut Bot, method: &str, body: &Value) -> Value {
             b.sent
                 .push((body["chat_id"].as_i64().unwrap(), vs(body, "text").into()));
             json!({"message_id": b.sent.len()})
+        }
+        // `sent` is what the chat shows, so an edit changes it in place.
+        "editMessageText" => {
+            let shown = &mut b.sent[body["message_id"].as_u64().unwrap() as usize - 1];
+            assert_eq!(shown.0, body["chat_id"].as_i64().unwrap());
+            if shown.1 == vs(body, "text") {
+                return Value::Null;
+            }
+            shown.1 = vs(body, "text").into();
+            json!(true)
         }
         "getFile" => {
             let id = vs(body, "file_id");
@@ -271,7 +318,7 @@ fn start_bridge(
         .unwrap();
     let child = Command::new(crate::support::sibling_bin("lina-telegram"))
         .args(["--core", core, "--owner", &OWNER.to_string()])
-        .args(["--bot-api", bot_api])
+        .args(["--bot-api", bot_api, "--preview-after", "1"])
         .args(bots)
         .arg("--receipts")
         .arg(dir.join("receipts.json"))
@@ -1236,37 +1283,174 @@ async fn telegram_prints_no_token_named_by_mistake_as_a_variable() {
 #[tokio::test]
 async fn telegram_a_correction_reaches_the_turn_that_is_still_running() {
     let (release, gate) = mpsc::channel();
-    let (db, m, core) = start_alpha(
-        "telegram_correction",
-        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("Booked for Tuesday.") },
+    let db = database("telegram_correction");
+    for agent in ["alpha", "beta"] {
+        db.lina_core(&["agent", "set", agent, "--model", "test-model"]);
+    }
+    let (m, core) = run(
+        &db,
+        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("The beta plan."), says("Booked for Tuesday.") },
     );
-    let (url, bot) = start_bot().await;
+    let (url, [bot, other]) = start_bots([BOT_TOKEN, BETA_TOKEN]).await;
     let (through, hop) = Hop::start(&core, Gap::Nowhere).await;
     let _cl = start_bridge(
         &url,
         &through,
         &scratch("telegram_correction"),
-        &["--agent", "alpha"],
-        &[("TELEGRAM_BOT_TOKEN", BOT_TOKEN)],
+        &["--bot", "alpha=ALPHA_BOT", "--bot", "beta=BETA_BOT"],
+        &[("ALPHA_BOT", BOT_TOKEN), ("BETA_BOT", BETA_TOKEN)],
     );
     deliver(&bot, 1, OWNER, "Book it for Monday.");
     until_requests(&m, 1).await;
+    // Another agent's conversation goes on while the turn waits.
+    deliver(&other, 1, OWNER, "Plan the week.");
+    confirmed(&other, 0, 1).await;
     deliver(&bot, 2, OWNER, "Make it Tuesday.");
     // The core answers a steered message at once, and the first one only when its turn ends.
     until("the correction to reach the running turn", || async {
-        (hop.count(&Method::POST) == 1).then_some(())
+        (hop.count(&Method::POST) == 2).then_some(())
     })
     .await;
     release.send(()).unwrap();
 
     confirmed(&bot, 0, 2).await;
     let asked = m.requests();
-    assert_eq!(asked.len(), 2);
-    let corrected = asked[1].body.to_string();
+    assert_eq!(asked.len(), 3);
+    let corrected = asked[2].body.to_string();
     assert_eq!(corrected.matches("Make it Tuesday.").count(), 1);
-    assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (2, 1));
+    assert_eq!((owner_rows(&db).await, turns(&db).await.len()), (3, 2));
     let sent = bot.lock().unwrap().sent.clone();
     let last = (CHAT, "Booked for Tuesday.".to_owned());
     assert_eq!(sent.last(), Some(&last));
     assert_eq!(sent.iter().filter(|s| **s == last).count(), 1);
+    assert_eq!(
+        other.lock().unwrap().sent,
+        [(CHAT, "The beta plan.".into())]
+    );
+    lacks! { &history(&core, "beta").await.to_string(); "Monday", "Tuesday" };
+}
+
+#[tokio::test]
+async fn telegram_a_corrected_turn_is_answered_once_after_both_answers_are_lost() {
+    let (release, gate) = mpsc::channel();
+    let (db, m, core) = start_alpha(
+        "telegram_correction_lost",
+        rs! { Reply::Gated(vec!["Looking at Monday.".into()], gate), says("Booked for Tuesday.") },
+    );
+    let dir = scratch("telegram_correction_lost");
+    let (url, bot) = start_bot().await;
+    let (lossy, hop) = Hop::start(&core, Gap::AfterTheAnswer).await;
+    let start = |core: &str| {
+        let token = [("TELEGRAM_BOT_TOKEN", BOT_TOKEN)];
+        start_bridge(&url, core, &dir, &["--agent", "alpha"], &token)
+    };
+    let cl = start(&lossy);
+    deliver(&bot, 1, OWNER, "Book it for Monday.");
+    until_requests(&m, 1).await;
+    deliver(&bot, 2, OWNER, "Make it Tuesday.");
+    until("the correction to reach the running turn", || async {
+        (hop.count(&Method::POST) == 1).then_some(())
+    })
+    .await;
+    drop(cl);
+    release.send(()).unwrap();
+    ended_turns(&db, 1).await;
+    assert!(bot.lock().unwrap().sent.is_empty());
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start(&api(&core));
+    confirmed(&bot, polls, 2).await;
+    let sent = bot.lock().unwrap().sent.clone();
+    let last = (CHAT, "Booked for Tuesday.".to_owned());
+    assert_eq!(sent.last(), Some(&last));
+    assert_eq!(sent.iter().filter(|s| **s == last).count(), 1);
+    assert_eq!((owner_rows(&db).await, m.requests().len()), (2, 2));
+}
+
+async fn shows(bot: &Arc<Mutex<Bot>>, text: &str) {
+    until(&format!("the chat to show {text:?}"), || async {
+        (bot.lock().unwrap().sent == [(CHAT, text.to_owned())]).then_some(())
+    })
+    .await;
+}
+
+async fn delayed_edit(bot: &Arc<Mutex<Bot>>) {
+    until("a partial edit on its way", || async {
+        bot.lock().unwrap().late_edit.is_some().then_some(())
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn telegram_a_late_partial_edit_never_replaces_the_final_answer() {
+    for late_after_final in [false, true] {
+        let name = format!("telegram_late_edit_{late_after_final}");
+        let (release, gate) = mpsc::channel();
+        let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
+        let (db, m, core) = start_alpha(&name, rs! { Reply::Stepped(chunks.to_vec(), gate) });
+        let dir = scratch(&name);
+        let (url, bot) = start_bot().await;
+        let cl = start_tg(&url, &core, &dir);
+        deliver(&bot, 1, OWNER, "When is the hall free?");
+        shows(&bot, "The hall \u{2026}").await;
+        bot.lock().unwrap().lose_edit = Some(Lost::Held);
+        release.send(()).unwrap();
+        delayed_edit(&bot).await;
+        release.send(()).unwrap();
+        ended_turns(&db, 1).await;
+        drop(cl);
+
+        if !late_after_final {
+            land(&bot);
+        }
+        let polls = bot.lock().unwrap().offsets.len();
+        // The final edit takes effect and its answer is lost.
+        bot.lock().unwrap().lose_edit = Some(Lost::ServerError);
+        let _cl = start_tg(&url, &core, &dir);
+        shows(&bot, "The hall is free on Friday.").await;
+        if late_after_final {
+            land(&bot);
+            shows(&bot, "The hall is free \u{2026}").await;
+        }
+        confirmed(&bot, polls, 1).await;
+        let answer = "The hall is free on Friday.";
+        assert_eq!(bot.lock().unwrap().sent, [(CHAT, answer.to_owned())]);
+        let kept = said(&hist(&core).await);
+        assert_eq!((kept.len(), &kept[1].2), (2, &json!(answer)));
+        assert_eq!(m.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn telegram_stop_leaves_the_answer_at_its_cutoff() {
+    let (release, gate) = mpsc::channel();
+    let chunks = ["The hall", " is free", " on Friday."].map(str::to_owned);
+    let (db, m, core) = start_alpha(
+        "telegram_stop",
+        rs! { Reply::Stepped(chunks.to_vec(), gate) },
+    );
+    let dir = scratch("telegram_stop");
+    let (url, bot) = start_bot().await;
+    let cl = start_tg(&url, &core, &dir);
+    deliver(&bot, 1, OWNER, "When is the hall free?");
+    shows(&bot, "The hall \u{2026}").await;
+    bot.lock().unwrap().lose_edit = Some(Lost::Held);
+    release.send(()).unwrap();
+    delayed_edit(&bot).await;
+    deliver(&bot, 2, OWNER, "/stop");
+    assert_eq!(ended_turns(&db, 1).await, ["interrupted"]);
+    let _ = release.send(());
+    land(&bot);
+    confirmed(&bot, 0, 2).await;
+    drop(cl);
+
+    let polls = bot.lock().unwrap().offsets.len();
+    let _cl = start_tg(&url, &core, &dir);
+    deliver(&bot, 2, OWNER, "/stop");
+    confirmed(&bot, polls, 2).await;
+    let cut = "The hall is free";
+    assert_eq!(bot.lock().unwrap().sent, [(CHAT, cut.to_owned())]);
+    let kept = said(&hist(&core).await);
+    assert_eq!((kept.len(), &kept[1].2), (2, &json!(cut)));
+    assert_eq!((owner_rows(&db).await, m.requests().len()), (1, 1));
 }

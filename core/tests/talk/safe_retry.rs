@@ -163,7 +163,14 @@ async fn a_repeat_of_a_steered_message_that_still_waits_posts_it_once() {
         "a repeat after the turn took it posts nothing either"
     );
     assert_eq!(steered[0].data["message_id"], json!(own_id()));
-    assert_owner_entry(&hist(&core).await);
+    let history = hist(&core).await;
+    assert_owner_entry(&history);
+    let joined: Vec<&Value> = arr(&history["messages"])
+        .iter()
+        .filter(|entry| entry["role"] == "user")
+        .map(|entry| &entry["steered_into"])
+        .collect();
+    assert_eq!(joined, [&Value::Null, &frames(&b1)[0].data["message_id"]]);
 }
 
 #[tokio::test]

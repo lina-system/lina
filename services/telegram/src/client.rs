@@ -1,8 +1,13 @@
+use std::collections::BTreeSet;
 use std::fmt::Display;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::oneshot;
+use tokio::time::{Instant, MissedTickBehavior};
 use uuid::Uuid;
 
 use crate::RETRY;
@@ -13,6 +18,12 @@ use crate::inbound::{Inbound, Origin};
 use crate::receipts::Receipts;
 
 const MAX_MESSAGE_UTF16: usize = 4096;
+/// How often at most the chat is brought up to date once it shows an unfinished message.
+const REFRESH: Duration = Duration::from_secs(5);
+/// The message that stops the replies the bridge is waiting for.
+const STOP: &str = "/stop";
+
+type Save<'a> = &'a (dyn Fn(&Delivery) -> Result<(), Error> + Sync);
 
 pub(crate) struct Client {
     pub(crate) http: reqwest::Client,
@@ -26,6 +37,8 @@ pub(crate) struct Client {
     pub(crate) core: String,
     pub(crate) agent: String,
     pub(crate) owner: i64,
+    /// How long an answer may take before the chat shows its unfinished message.
+    pub(crate) preview_after: Duration,
 }
 
 impl Client {
@@ -128,10 +141,22 @@ impl Client {
     }
 
     /// Asks until the core answers: a lost answer does not say whether it took the message, and `id` makes asking
-    /// again safe.
-    async fn talk(&self, agent: &str, id: Uuid, parts: &[Value]) -> Result<Vec<String>, Error> {
+    /// again safe. `accepted` is dropped once the core has the message in its place, or will not take it.
+    async fn talk(
+        &self,
+        agent: &str,
+        id: Uuid,
+        parts: &[Value],
+        accepted: oneshot::Sender<()>,
+        reply: &mut Delivery,
+        save: Save<'_>,
+    ) -> Result<Vec<String>, Error> {
+        let mut accepted = Some(accepted);
         loop {
-            match self.ask_core(agent, id, parts).await {
+            match self
+                .ask_core(agent, id, parts, &mut accepted, reply, save)
+                .await
+            {
                 Err(error @ (Error::Http(_) | Error::CutOff)) => self.log(&error),
                 answered => return answered,
             }
@@ -139,7 +164,15 @@ impl Client {
         }
     }
 
-    async fn ask_core(&self, agent: &str, id: Uuid, parts: &[Value]) -> Result<Vec<String>, Error> {
+    async fn ask_core(
+        &self,
+        agent: &str,
+        id: Uuid,
+        parts: &[Value],
+        accepted: &mut Option<oneshot::Sender<()>>,
+        reply: &mut Delivery,
+        save: Save<'_>,
+    ) -> Result<Vec<String>, Error> {
         let resp = self
             .core_post(&format!("agents/{agent}/talk"))
             .json(&json!({"id": id.to_string(), "parts": parts}))
@@ -149,16 +182,62 @@ impl Client {
         if !resp.status().is_success() {
             return Err(refusal(resp).await);
         }
-        let events = events(&resp.text().await.map_err(Error::http)?);
-        if !events.iter().any(|(name, _)| name == "done") {
-            return Err(Error::CutOff);
-        }
-        let taken_before = events.iter().find_map(|(_, data)| {
-            (data["delivery"] == "duplicate").then(|| data["message_id"].as_str())?
-        });
-        match taken_before {
-            Some(message) => self.answered_before(agent, message).await,
-            None => Ok(answers(&events)),
+        // The core orders a message before it starts to answer.
+        drop(accepted.take());
+        let mut body = resp.bytes_stream();
+        let mut tick = tokio::time::interval_at(
+            Instant::now() + self.preview_after,
+            self.preview_after.min(REFRESH),
+        );
+        tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let (mut unread, mut texts, mut written) = (Vec::new(), Vec::new(), String::new());
+        loop {
+            let chunk = tokio::select! {
+                chunk = body.next() => chunk,
+                _ = tick.tick() => {
+                    self.preview(reply, &written, save).await?;
+                    continue;
+                }
+            };
+            unread.extend_from_slice(&chunk.ok_or(Error::CutOff)?.map_err(Error::http)?);
+            while let Some(end) = unread.windows(2).position(|w| w == b"\n\n") {
+                let block: Vec<u8> = unread.drain(..end + 2).collect();
+                let Some((name, data)) = event(&String::from_utf8_lossy(&block)) else {
+                    continue;
+                };
+                match name.as_str() {
+                    "talk.started" if data["delivery"] == "duplicate" => {
+                        let message = data["message_id"].as_str().unwrap_or_default();
+                        return self.answered_before(agent, message).await;
+                    }
+                    "message.started" => written.clear(),
+                    "assistant.delta" => {
+                        written.push_str(data["delta"].as_str().unwrap_or_default());
+                    }
+                    "assistant.completed" => {
+                        written.clear();
+                        if let Some(text) = words(&data["content"]) {
+                            reply.push(&text);
+                            texts.push(text);
+                            match self.send(reply, save).await {
+                                Err(error @ Error::Receipts(_)) => return Err(error),
+                                // What is left goes out with the rest of the answer.
+                                Err(error) => self.log(error),
+                                Ok(()) => {}
+                            }
+                        }
+                    }
+                    "error" => texts.extend(words(&data["message"])),
+                    "done" => {
+                        // A stopped or failed answer keeps what it had said.
+                        if !written.trim().is_empty() {
+                            texts.push(written);
+                        }
+                        return Ok(texts);
+                    }
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -176,32 +255,71 @@ impl Client {
             let history: Value = resp.json().await.map_err(Error::http)?;
             let mut entries = history["messages"].as_array().into_iter().flatten();
             // A message the core sent on to a goal is not among them and gets no reply here.
-            let state = entries
-                .find(|entry| entry["id"] == message)
-                .and_then(|entry| entry["state"].as_str());
+            let own = entries.find(|entry| entry["id"] == message);
+            // The message that opened the turn gets the reply to both.
+            if own.is_some_and(|entry| !entry["steered_into"].is_null()) {
+                return Ok(Vec::new());
+            }
+            let state = own.and_then(|entry| entry["state"].as_str());
             match state {
                 Some("queued" | "running") => tokio::time::sleep(RETRY).await,
-                Some("complete") => {
-                    // A message's forwarded text is a user entry of its own, right after the message.
-                    return Ok(entries
+                Some(ended @ ("complete" | "interrupted")) => {
+                    // Forwarded text and a correction are user entries of their own inside the turn.
+                    let mut texts: Vec<String> = entries
                         .take_while(|entry| {
-                            entry["role"] != "user" || !entry["forwarded"].is_null()
+                            entry["role"] != "user"
+                                || !entry["forwarded"].is_null()
+                                || !entry["steered_into"].is_null()
                         })
                         .filter(|entry| entry["role"] == "assistant")
                         .filter_map(|entry| words(&entry["content"]))
-                        .collect());
+                        .collect();
+                    // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
+                    if ended == "interrupted" {
+                        texts.push(Error::Unanswered.to_string());
+                    }
+                    return Ok(texts);
                 }
-                // A core that stopped with the turn running leaves it interrupted, and no one else tells the owner.
                 Some(_) => return Err(Error::Unanswered),
                 None => return Ok(Vec::new()),
             }
         }
     }
 
-    pub(crate) async fn take(&self, receipts: &mut Receipts, update: &Value) -> Result<(), Error> {
-        let Some(id) = update["update_id"].as_i64() else {
-            return Ok(());
-        };
+    /// Stops the turns that `messages` opened, and what waits behind them. One that ended or opened none is unaffected.
+    async fn stop(&self, agent: &str, messages: &[Uuid]) -> Result<(), Error> {
+        for message in messages {
+            let target = format!("agent:{agent}:{}", message.simple());
+            loop {
+                let asked = self
+                    .core_post(&format!("agents/{agent}/talk/stop"))
+                    .query(&[("message_id", &target)])
+                    .send()
+                    .await;
+                match asked {
+                    Ok(resp) if resp.status().is_success() => break,
+                    Ok(resp) => return Err(refusal(resp).await),
+                    Err(error) => self.log(Error::http(error)),
+                }
+                tokio::time::sleep(RETRY).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Waits for the message `ahead` to be accepted by the core, so messages reach a turn in the order they were sent.
+    pub(crate) async fn take(
+        &self,
+        receipts: &Mutex<Receipts>,
+        id: i64,
+        update: &Value,
+        ahead: oneshot::Receiver<()>,
+        accepted: oneshot::Sender<()>,
+        waiting: &Mutex<BTreeSet<Uuid>>,
+    ) -> Result<(), Error> {
+        // Nothing is ever sent: the other end is dropped.
+        let _ = ahead.await;
+        let receipts = || receipts.lock().unwrap_or_else(PoisonError::into_inner);
         let msg = &update["message"];
         if msg["from"]["id"].as_i64() != Some(self.owner) {
             return Ok(());
@@ -209,25 +327,41 @@ impl Client {
         let Some(inbound) = Inbound::from_message(msg) else {
             return Ok(());
         };
-        let Some(mut held) = receipts.take(id, &self.agent)? else {
+        let Some(mut held) = receipts().take(id, &self.agent)? else {
             return Ok(());
         };
         let mut reply = match held.reply.take() {
-            Some(reply) => reply,
-            None => {
-                let answered = match self.parts(&inbound).await {
+            Some(reply) => reply.resumed(),
+            None => Delivery::begin(inbound.chat),
+        };
+        if reply.is_open() {
+            let waiting = || waiting.lock().unwrap_or_else(PoisonError::into_inner);
+            let answered = if inbound.is_only(STOP) {
+                let messages: Vec<Uuid> = waiting().iter().copied().collect();
+                self.stop(&held.agent, &messages).await.map(|()| Vec::new())
+            } else {
+                match self.parts(&inbound).await {
                     Ok(parts) => {
                         let message = self.message_id(id, &inbound);
-                        self.talk(&held.agent, message, &parts).await
+                        waiting().insert(message);
+                        let save = |now: &Delivery| receipts().hold(id, &held, now);
+                        let answered = self
+                            .talk(&held.agent, message, &parts, accepted, &mut reply, &save)
+                            .await;
+                        waiting().remove(&message);
+                        answered
                     }
                     Err(error) => Err(error),
-                };
-                let texts = answered.unwrap_or_else(|e| vec![e.to_string()]);
-                Delivery::new(inbound.chat, &texts, false)
+                }
+            };
+            match answered {
+                Ok(texts) => reply.finish(&texts),
+                Err(error @ Error::Receipts(_)) => return Err(error),
+                Err(error) => reply.fail(&error),
             }
-        };
+        }
         let sent = loop {
-            let save = |now: &Delivery| receipts.hold(id, &held, now);
+            let save = |now: &Delivery| receipts().hold(id, &held, now);
             match self.send(&mut reply, save).await {
                 Err(Error::Http(error)) => self.log(error),
                 done => break done,
@@ -237,7 +371,7 @@ impl Client {
         if let Err(error @ Error::Receipts(_)) = sent {
             return Err(error);
         }
-        receipts.settle(id, held, &reply)?;
+        receipts().settle(id, held, &reply)?;
         sent
     }
 }
@@ -250,25 +384,10 @@ pub(crate) async fn refusal(resp: reqwest::Response) -> Error {
     Error::Core(msg.to_owned())
 }
 
-fn events(body: &str) -> Vec<(String, Value)> {
-    body.split("\n\n")
-        .filter_map(|block| {
-            let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));
-            let data = serde_json::from_str(field("data: ")?).unwrap_or_default();
-            Some((field("event: ")?.to_owned(), data))
-        })
-        .collect()
-}
-
-fn answers(events: &[(String, Value)]) -> Vec<String> {
-    events
-        .iter()
-        .filter_map(|(name, data)| match name.as_str() {
-            "assistant.completed" => words(&data["content"]),
-            "error" => words(&data["message"]),
-            _ => None,
-        })
-        .collect()
+fn event(block: &str) -> Option<(String, Value)> {
+    let field = |name: &str| block.lines().find_map(|l| l.strip_prefix(name));
+    let data = serde_json::from_str(field("data: ")?).unwrap_or_default();
+    Some((field("event: ")?.to_owned(), data))
 }
 
 fn words(text: &Value) -> Option<String> {
