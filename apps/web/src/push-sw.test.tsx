@@ -370,6 +370,52 @@ describe("push notifications and bell notices", () => {
     expect(all()).toBe(`${W.noticesAll}120`);
     expect(view.queryByTestId("notices-older-retry")).toBeNull();
   });
+
+  const allUnread = () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), now = Math.floor(Date.now() / 1000);
+    source.scene.notices.splice(0, source.scene.notices.length, ...Array.from({ length: 150 }, (_, i) => ({ ...arrival("00"), id: `6f1d2c3a-0000-4000-8000-${String(200 - i).padStart(12, "0")}`, at: now - i, read: false })));
+    return source;
+  };
+
+  test("more unread than one page holds: the unread tab keeps those on older pages and counts them once it holds them all", async () => {
+    const source = allUnread(), view = await openList(source), unread = () => view.getByTestId("notice-tab-unread").textContent;
+    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+    fireEvent.click(view.getByTestId("notice-tab-unread"));
+    expect([noticeLines(view).length, unread()]).toEqual([100, W.noticesUnread]);
+    fireEvent.scroll(view.getByTestId("notices"));
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
+    expect(unread()).toBe(`${W.noticesUnread}150`);
+    expect(view.getAllByTestId("notice").every((row) => row.classList.contains("is-unread"))).toBe(true);
+  });
+
+  test("an older page that fails while unread notices are left on it is said in the unread tab, and they stay unread", async () => {
+    const source = allUnread(), read = source.read.bind(source), marked = vi.spyOn(source, "markNoticesRead");
+    let failing = true;
+    source.read = ((name, id) => (failing && name === "notices" && id ? Promise.resolve({ kind: "failed", offline: false, at: 0 }) : read(name, id))) as typeof source.read;
+    const view = await openList(source);
+    fireEvent.click(await view.findByTestId("notice-tab-unread"));
+    fireEvent.scroll(view.getByTestId("notices"));
+    const again = await view.findByTestId("notices-older-retry");
+    expect(marked).not.toHaveBeenCalled();
+    failing = false;
+    fireEvent.click(again);
+    await waitFor(() => expect(noticeLines(view)).toHaveLength(150));
+    expect(view.queryByTestId("notices-older-retry")).toBeNull();
+    fireEvent.click(view.getByTestId("notices-mark-all"));
+    await waitFor(() => expect(view.getByTestId("notice-none").textContent).toBe(W.empty));
+    expect(source.scene.notices.every((n) => n.read)).toBe(true);
+  });
+
+  test("mark all hands its focus to the chosen tab when it goes", async () => {
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000) }), view = await openList(source);
+    await waitFor(() => expect(source.scene.notices.every((n) => n.read)).toBe(true));
+    act(() => source.noticeArrives(arrival("c2")));
+    const markAll = await view.findByTestId("notices-mark-all");
+    markAll.focus();
+    fireEvent.click(markAll);
+    await waitFor(() => expect(view.queryByTestId("notices-mark-all")).toBeNull());
+    expect(document.activeElement).toBe(view.getByTestId("notice-tab-all"));
+  });
 });
 
 describe("service worker & PWA manifest", () => {
