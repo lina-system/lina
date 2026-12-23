@@ -10,7 +10,7 @@ The agent's page, at the bottom of the chat's sidebar, says how the agent is: it
 
 ## Intended behavior
 
-- The card holds the face, the name and the role, and says what the agent does now: the running goal, which it opens. An agent with no running goal shows the step of the turn that is going, else `쉬는 중`. The status is absent until the goals and the chat's history are read. `메시지` closes the page and puts the cursor in the composer.
+- The card holds the face, the name and the role, and says what the agent does now: the running goal, which it opens. An agent with no running goal shows the step of the turn that is going, else `쉬는 중`. The status is absent until the goals and the chat's history are read.
 - `취향` holds one sentence about the agent's tastes. It is absent until the core has one, and on a device that may not read the agent's settings.
 - `반복 작업` groups the routines and watches by kind, each with its state, its next run, a switch, and its schedule in plain words or its condition. A schedule with no plain words shows only its next run. One that is neither on nor paused has no switch.
 - The switch changes the same record the routine's own page shows. A refused change says so in the row, and the switch stays.

@@ -8,7 +8,7 @@ import { plainSchedule } from "../../../client/src/model/schedule";
 import type { SideItem } from "../side";
 import { clock, dateClock } from "../../../client/src/time";
 import { CardMark, useCards } from "../ui/card";
-import { ActivityIcon, ChatIcon, NoteIcon, SlidersIcon } from "../ui/icons";
+import { ActivityIcon, NoteIcon, SlidersIcon } from "../ui/icons";
 import { AgentMark, agentName, Disclosure, itemTime, useApp } from "../ui/parts";
 import { useOpen, useSideNav } from "../ui/side-nav";
 import { AUTOMATION, SEP, STATE_WORD, W } from "../../../client/src/words";
@@ -84,7 +84,7 @@ function useAutomationChange(agent: string, id: string) {
 
 /** The agent's card: who it is and what it does now. The status waits for the goals and the chat's history, so it never says resting too early. */
 function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | undefined; ready: boolean }) {
-  const { model, store } = useApp(), open = useOpen(), side = useSideNav(), turn = useTurnWord(agent);
+  const { model, store } = useApp(), open = useOpen(), turn = useTurnWord(agent);
   const role = store.get("agents")?.agents.find((each) => each.id === agent)?.specialty;
   return (
     <section class="group-card agent-person" data-testid="agent-person">
@@ -98,7 +98,6 @@ function AgentCard({ agent, goal, ready }: { agent: string; goal: GoalItem | und
             : <span class={`agent-now${turn ? " is-going" : ""}`}><span class="wrap-line">{turn ?? W.resting}</span></span>}
         </div>
       )}
-      <button type="button" class="agent-button is-soft" onClick={() => side.close(agent, true)}><ChatIcon />{W.talkField}</button>
     </section>
   );
 }

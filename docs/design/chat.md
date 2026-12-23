@@ -185,7 +185,7 @@ The agent's card comes first, then the sections in this order, each under a smal
 
 | Part | Content |
 | --- | --- |
-| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. Nothing stands there until the goals and the chat's history are read. `메시지` closes the panel and puts the cursor in the composer. |
+| The agent's card | The face, the name and the role. Under them, what it does now: the running goal, which opens the goal. With several, the one that changed last. With none, the step of the turn that is going, else `쉬는 중`. Nothing stands there until the goals and the chat's history are read. |
 | `오늘 World에서` | One line about the agent's day in World. |
 | `요즘 우리` | One line about how things are lately with the owner, from work done together, in the agent's own voice. |
 | `취향` | A few of the agent's tastes in one sentence. |

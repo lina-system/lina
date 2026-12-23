@@ -10,7 +10,7 @@ const routinesOf = (a) => routines.filter((r) => r.a === a)
 function personCard(a) {
   const doing = agents[a][3] === '작업 중' && goals.find((g) => g.a === a)
   const now = doing ? btn('goal:' + doing.id, '진행 중 · ' + doing.title, 'state-now going') : '<div class="state-now">쉬는 중</div>'
-  return `<section class="person-card"><div class="inline">${portrait(a)}<span class="grow"><strong>${names[a]}</strong><small>${agents[a][1]}</small></span></div>${now}${btn('talk:' + a, icon('chat') + '메시지', 'person-talk')}</section>`
+  return `<section class="person-card"><div class="inline">${portrait(a)}<span class="grow"><strong>${names[a]}</strong><small>${agents[a][1]}</small></span></div>${now}</section>`
 }
 // One agent's state. A section without data is not drawn (docs/design/chat.md, Right panel).
 function agentState(a) {

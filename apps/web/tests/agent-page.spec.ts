@@ -45,6 +45,8 @@ test("the agent page keeps running goals ahead of recent completions and opens t
   });
   expect(list.rows).toHaveLength(3);
   expect(new Set([...list.rows, ...list.labels]).size).toBe(1);
+  // A routine closes with its own line, so the shared line between rows is not drawn as well.
+  expect(await side.locator(".routine + .routine .lines").evaluateAll((all) => all.map((lines) => getComputedStyle(lines, "::before").content))).toEqual(["none"]);
   // The mark of a failed last run stays on the name's line.
   expect(list.names[1]).toBeLessThan(list.names[0] * 1.5);
   await side.getByTestId("side-back").click();
