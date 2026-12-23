@@ -62,7 +62,7 @@ export function FailedLine({ failure, what, busy, retry }: { failure: ReadFailur
     return () => {
       if (!panel || !el.contains(document.activeElement)) return;
       queueMicrotask(() => {
-        const shown = panel.querySelector<HTMLElement>(".version-row [aria-pressed=true]");
+        const shown = panel.querySelector<HTMLElement>(".version-row [aria-pressed=true]:not(:disabled)");
         if (!shown) panel.tabIndex = -1;
         (shown ?? panel).focus({ preventScroll: true });
       });
