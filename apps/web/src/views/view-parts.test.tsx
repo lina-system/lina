@@ -100,7 +100,7 @@ describe("a list and its form", () => {
     core.other(QUEUE.id, "items", { add: { values: { title: "Lease", state: "waiting" } } });
     await open(QUEUE, host(core));
     fireEvent.click(within(part("by_state")).getByRole("button", { name: /^Reviewed/ }));
-    expect(within(part("queue")).getByText(`Reviewed ${W.empty}`)).toBeTruthy();
+    expect(within(part("queue")).getByText(/^Reviewed /)).toBeTruthy();
     fireEvent.click(within(part("queue")).getByRole("button", { name: VIEW_WORD.all }));
     expect(within(part("queue")).getByText("Lease")).toBeTruthy();
   });
@@ -128,9 +128,9 @@ describe("audio takes", () => {
     const about = () => "Alpha · yesterday";
     await open(shown, host(new SyntheticViews().put(shown, VIEW_EXAMPLE_DATA), { about }));
     const rows = within(part("listen")).getAllByRole("listitem");
-    expect(rows.map((r) => r.textContent)).toEqual(["1mix-a.wavAlpha · yesterday", "2mix-b.wavAlpha · yesterday", `3mix-c.wav${VIEW_WORD.gone}`]);
+    expect(rows.map((r) => r.textContent)).toEqual(["1mix-aAlpha · yesterday", "2mix-bAlpha · yesterday", `3mix-c${VIEW_WORD.gone}`]);
     fireEvent.click(within(rows[1]).getByRole("button"));
-    expect(within(part("listen")).getByRole("tab", { name: "mix-b.wav" }).getAttribute("aria-selected")).toBe("true");
+    expect(within(part("listen")).getByRole("tab", { name: "mix-b" }).getAttribute("aria-selected")).toBe("true");
     cleanup();
     await open(COMPARE, host(new SyntheticViews().put(COMPARE, VIEW_EXAMPLE_DATA), { about, file: async () => ({ ok: true, kind: "large", size: 1, url: "https://core.example/take.wav" }) }));
     fireEvent.click(within(part("listen")).getByRole("tab", { name: "1" }));

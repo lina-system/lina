@@ -1,5 +1,6 @@
 // lina#25: one renderer for every view an agent makes. It knows the six kinds of part and nothing about any one kind of
 // work. A write shows only after the core confirms it; a refused write keeps what the person typed and shows the latest.
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import type { DeskFile } from "../../../client/src/data/source";
 import { previewOf } from "../../../client/src/model/desk";
@@ -8,8 +9,9 @@ import { PreviewStatus, readFailure, RetryPreview } from "../screens/desk-media"
 import { href, linkClick } from "../router";
 import { CheckIcon, PlusIcon } from "../ui/icons";
 import type { AccessIO } from "../../../client/src/views/access-model";
+import { HEAD_WORD, lacking, matching } from "../../../client/src/views/view-words";
 import { AudioTake, length } from "./view-audio";
-import { ListIcon, PauseIcon, WaveIcon } from "./view-icons";
+import { AgainIcon, AlertIcon, GoneIcon, ListIcon, LockIcon, PauseIcon, UnreadIcon, WaveIcon } from "./view-icons";
 import { Sharing, type Agent } from "./view-sharing";
 import "../ui/list-filters.css";
 import { SEP, VIEW_WORD, W } from "../../../client/src/words";
@@ -44,7 +46,16 @@ export interface ViewHost extends ViewIO {
 const OWN_LABEL: ReadonlySet<string> = new Set(["choice", "collection"]);
 type Filter = { readonly key: string; readonly value: string } | null;
 
-export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
+/** A window's bar over the view: where it is, and the button that closes it. A phone has its own bar. */
+export interface ViewFrame { readonly place: (view: ViewRead | null) => string; readonly close: ComponentChildren }
+
+/** How much the first list or preview holds; nothing when it cannot be read. */
+function headLine(def: ViewDefinition, view: ViewRead): string {
+  const main = def.layout.find((p: LayoutPart) => p.kind === "preview" || p.kind === "collection") as LayoutPart | undefined, data = view.sources[(main?.kind === "preview" ? main.of : main?.source) ?? ""];
+  return [HEAD_WORD.kind, data?.state === "ok" ? (data.files ? HEAD_WORD.files : HEAD_WORD.records)(rowsOf(data).length) : null].filter(Boolean).join(SEP);
+}
+
+export function ViewScreen({ id, io, frame }: { id: string; io: ViewHost; frame?: ViewFrame }) {
   const [view, setView] = useState<ViewRead | null>(null), [gone, setGone] = useState<string | null>(null);
   const [unread, setUnread] = useState(false), shownOnce = useRef(false);
   const [filters, setFilters] = useState<Readonly<Record<string, Filter>>>({});
@@ -83,9 +94,16 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
     });
     return () => { sequence.current++; stop?.(); };
   }, [id, io]);
-  const failure = unread ? <div class="view-unread" role="status" data-testid="view-unread"><RetryPreview.Provider value={() => void refresh()}><PreviewStatus state="failed" /></RetryPreview.Provider></div> : null;
-  if (gone) return <p class="empty" data-testid="view-gone">{gone}</p>;
-  if (!view) return failure ?? <p class="empty">{W.loading}</p>;
+  if (gone || !view) {
+    const state = !gone && !unread ? <p class="empty">{W.loading}</p> : (
+      <div class="view-lost" role="status" data-testid={gone ? undefined : "view-unread"}>
+        <span class="view-lost-mark">{!gone ? <UnreadIcon /> : gone === VIEW_WORD.noAccess ? <LockIcon /> : <GoneIcon />}</span>
+        <p data-testid={gone ? "view-gone" : undefined}>{gone ?? W.readFailed()}</p>
+        {gone ? null : <button type="button" class="view-button" onClick={() => void refresh()}><AgainIcon />{W.retry}</button>}
+      </div>
+    );
+    return frame ? <article class="detail view is-framed"><header class="view-head view-bar"><p class="view-place">{frame.place(null)}</p>{frame.close}</header>{state}</article> : state;
+  }
   const def = view.definition, hidden = hiddenSources(def);
   const setData = (name: string, data: SourceData) => setView((v) => (v ? { ...v, sources: { ...v.sources, [name]: data } } : v));
   const draft = (slot: string) => DRAFTS.get(`${id}/${slot}`);
@@ -132,23 +150,28 @@ export function ViewScreen({ id, io }: { id: string; io: ViewHost }) {
 
   const ctx: Ctx = { io, view, def, hidden, filters, current, busy, draft, setDraft, edit, setFilters, setCurrent };
   return (
-    <article class="detail view" data-testid="view">
-      <header class="view-head">
+    <article class={`detail view${frame ? " is-framed" : ""}`} data-testid="view">
+      <header class={`view-head${frame ? " view-bar" : ""}`}>
+        {frame ? <p class="view-place">{frame.place(view)}</p> : null}
         <h2 class="view-title">{def.title}</h2>
+        {frame ? <p class="view-meta">{headLine(def, view)}</p> : null}
         {io.access && io.agents ? <Sharing def={def} view={view} hidden={hidden} io={io.access} agents={io.agents} /> : null}
+        {frame?.close}
       </header>
-      {failure}
-      {def.layout.map((part) => {
-        const state = partState(part, view), notice = notices[part.id], drawn = state === "ready" || state === "empty" || state === "read-only";
-        return (
-          <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
-            {part.label && !(drawn && OWN_LABEL.has(part.kind)) ? <h3 class="view-label">{part.label}</h3> : null}
-            {drawn ? <Part part={part} state={state} ctx={ctx} /> : <p class="view-state">{STATE_WORD[state]}</p>}
-            {notice ? <p class="write-error" role="alert" data-testid="view-notice">{NOTICE_WORD[notice]}</p> : null}
-          </section>
-        );
-      })}
-      <Originals ctx={{ def, hidden, view }} />
+      <div class="view-body">
+        {unread ? <div class="view-banner" role="status" data-testid="view-unread"><AlertIcon /><span>{W.readFailed()}</span><button type="button" class="view-button is-quiet" onClick={() => void refresh()}>{W.retry}</button></div> : null}
+        {def.layout.map((part) => {
+          const state = partState(part, view), notice = notices[part.id], drawn = state === "ready" || state === "empty" || state === "read-only";
+          return (
+            <section key={part.id} class={`view-part is-${state}`} data-testid="view-part" data-part={part.id} data-state={state}>
+              {part.label && !(drawn && OWN_LABEL.has(part.kind)) ? <h3 class="view-label">{part.label}</h3> : null}
+              {drawn ? <Part part={part} state={state} ctx={ctx} /> : <p class="view-state">{STATE_WORD[state]}</p>}
+              {notice ? <div class="view-banner" role="alert" data-testid="view-notice"><AlertIcon /><span>{NOTICE_WORD[notice]}</span></div> : null}
+            </section>
+          );
+        })}
+        <Originals ctx={{ def, hidden, view }} />
+      </div>
     </article>
   );
 }
@@ -209,7 +232,7 @@ function Collection({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
 /** A list with nothing to show: what is absent, and the way on. A filter that hides every row is undone here; an empty
  *  source points to the view's own form for it, when the person may add. */
 function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx: Ctx }) {
-  const source = part.source ?? "", name = filter ? shown(ctx.def, ctx.hidden, fieldOf(ctx.def, source, filter.key), filter.value) : part.label;
+  const source = part.source ?? "", name = filter ? shown(ctx.def, ctx.hidden, fieldOf(ctx.def, source, filter.key), filter.value) : part.label || undefined;
   const form = ctx.def.layout.find((p: LayoutPart) => p.kind === "input" && p.source === source && partState(p, ctx.view) === "ready") as LayoutPart | undefined, first = form?.fields?.[0];
   const toForm = (e: MouseEvent) => {
     const parts = (e.currentTarget as HTMLElement).closest(".view")?.querySelectorAll<HTMLElement>("[data-part]") ?? [];
@@ -218,7 +241,7 @@ function Nothing({ part, filter, ctx }: { part: LayoutPart; filter: Filter; ctx:
   return (
     <div class="view-empty">
       <span class="view-empty-mark"><ListIcon /></span>
-      <p>{[name, W.empty].filter(Boolean).join(" ")}</p>
+      <p>{lacking(filter && name ? matching(name) : name)}</p>
       {filter ? <button type="button" class="view-button is-quiet" onClick={() => ctx.setFilters((f) => ({ ...f, [part.id]: null }))}>{VIEW_WORD.all}</button>
         : first ? <button type="button" class="view-button is-quiet" onClick={toForm}><PlusIcon />{first.label} {VIEW_WORD.add}</button> : null}
     </div>

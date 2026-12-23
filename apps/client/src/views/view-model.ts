@@ -3,6 +3,7 @@
 // answers what the person may do with each source (`can`, from Permissions), and takes every write as one edit over the
 // version the screen showed. Shapes follow the #26 contract v0.1; nothing here decides access or where a source lives.
 
+import { previewOf } from "../model/desk";
 import type { DeskViewEditBody, DeskViewRead, DeskViewsList, ViewChangeBody, ViewDefinitionDoc, ViewRecordBody, ViewShownSource } from "../api/client";
 
 export const PART_KINDS = ["collection", "input", "choice", "preview", "memo", "status"] as const;
@@ -104,12 +105,16 @@ export const fieldOf = (def: ViewDefinition, source: string, key: string): Field
 export const hiddenSources = (def: ViewDefinition): ReadonlySet<string> =>
   new Set(partsOf(def).filter((p) => p.labels === "hidden" || p.hide?.includes("name")).flatMap(readsOf).filter((s) => def.sources[s]?.kind === "files"));
 
-/** A file's name, or its place in its source when the view hides names. The file is known by its id, not its path. */
+const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1), formatOf = (path: string) => path.slice(path.lastIndexOf("."));
+/** A file's name, or its place in its source when the view hides names. The file is known by its id, not its path.
+ *  Takes of one sound format go by their names alone: the format would only repeat on each. */
 export function itemLabel(def: ViewDefinition, hidden: ReadonlySet<string>, source: string, id: string, data?: SourceData): string {
   const declared = sourceOf(def, source), files = (data?.state === "ok" ? data.files : undefined) ?? (declared?.kind === "files" ? declared.files : []);
   const at = files.findIndex((f) => f.id === id);
   if (at < 0) return "";
-  return hidden.has(source) ? String(at + 1) : files[at].path.slice(files[at].path.lastIndexOf("/") + 1);
+  if (hidden.has(source)) return String(at + 1);
+  const name = nameOf(files[at].path), format = formatOf(name);
+  return files.every((f) => previewOf(nameOf(f.path)) === "audio" && formatOf(f.path) === format) ? name.slice(0, -format.length) : name;
 }
 
 /** The records field that ties a record to an item of `of`. */

@@ -2,13 +2,14 @@
 import { useEffect, useMemo, useState } from "preact/hooks";
 import type { Source } from "../../../client/src/data/source";
 import { href, linkClick } from "../router";
+import { FrameClose } from "../screens/details";
 import { agentName, Box, useApp } from "../ui/parts";
 import { PanelIcon } from "../ui/icons";
 import type { Agent } from "./view-sharing";
-import { SEP, VIEW_WORD } from "../../../client/src/words";
-import { dateClock } from "../../../client/src/time";
+import { SEP, VIEW_WORD, W } from "../../../client/src/words";
+import { dateLabel } from "../../../client/src/time";
 import type { DeskTree } from "../../../client/src/api/client";
-import type { ViewSummary } from "../../../client/src/views/view-model";
+import { hiddenSources, sourceFiles, type ViewRead, type ViewSummary } from "../../../client/src/views/view-model";
 import { ViewScreen, type ViewHost } from "./view";
 
 export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost => ({
@@ -17,19 +18,35 @@ export const viewHost = (source: Source, agents?: readonly Agent[]): ViewHost =>
   ...(agents ? { agents } : {}),
 });
 
+const entriesOf = (tree: DeskTree | undefined, repo: string) => tree && [tree.inbox, ...tree.areas.flatMap((a) => a.repos)].find((r) => r.repo === repo)?.entries;
+
 function fileLine(tree: DeskTree | undefined, repo: string, path: string): string | null {
-  const held = tree && [tree.inbox, ...tree.areas.flatMap((a) => a.repos)].find((r) => r.repo === repo)?.entries.find((e) => e.kind === "file" && e.path === path);
-  return held?.kind === "file" ? [held.changed_by?.name, dateClock(held.changed_at)].filter(Boolean).join(SEP) : null;
+  const held = entriesOf(tree, repo)?.find((e) => e.kind === "file" && e.path === path);
+  return held?.kind === "file" ? [held.changed_by?.name, dateLabel(held.changed_at)].filter(Boolean).join(SEP) : null;
+}
+
+/** The one folder that holds every file a view compares, by the names the Desk shows. Null when the view hides a file's name, or has none or several. */
+function folderOf(tree: DeskTree | undefined, { definition }: ViewRead): string | null {
+  const files = sourceFiles(definition).filter((s) => s.item !== null).map((s) => s.file), first = files[0];
+  if (!first || hiddenSources(definition).size) return null;
+  const up = (path: string) => path.split("/").slice(0, -1), folders = up(first.path);
+  if (files.some((f) => f.repo !== first.repo || up(f.path).join("/") !== folders.join("/"))) return null;
+  const entries = entriesOf(tree, first.repo);
+  return [first.repo === tree?.inbox.repo ? W.deskInbox : first.repo, ...folders.map((name, i) => {
+    const at = folders.slice(0, i + 1).join("/"), held = entries?.find((e) => e.kind === "folder" && e.path === at);
+    return (held?.kind === "folder" && held.goal?.title) || name;
+  })].join("/");
 }
 
 export function ViewRoute({ id }: { id: string }) {
-  const { store, model } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
+  const { store, model, wide } = useApp(), names = model.agents.map((a) => `${a.id}\0${agentName(model, a.id)}`).join("\n");
   const host = useMemo<ViewHost>(() => ({
     ...viewHost(store.source, model.agents.map((a) => ({ id: a.id, name: agentName(model, a.id) || a.id }))),
     watch: listener => store.watchView(listener),
     about: ({ repo, path }) => fileLine(store.get("desk"), repo, path),
   }), [store, names]);
-  return <ViewScreen id={id} io={host} />;
+  const frame = wide ? { place: (view: ViewRead | null) => [VIEW_WORD.view, view && folderOf(store.get("desk"), view)].filter(Boolean).join(SEP), close: <FrameClose /> } : undefined;
+  return <ViewScreen id={id} io={host} frame={frame} />;
 }
 
 /** Every view the person may know of, from the core's list; `null` while it is read or when it cannot be. */

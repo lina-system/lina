@@ -11,6 +11,14 @@ const fileKey = (f: { repo: string; path: string }) => `${f.repo}/${f.path}`;
 const CAN_WORD: Readonly<Record<AccessCan, string>> = { read: VIEW_WORD.canRead, edit: VIEW_WORD.canEdit };
 const SUMMARY_WORD = { all: VIEW_WORD.shareAll, some: VIEW_WORD.shareSome, none: VIEW_WORD.shareNone } as const;
 
+/** Escape closes this panel first, and only then the view behind it. */
+function closeOnEscape(e: KeyboardEvent & { currentTarget: HTMLDetailsElement }) {
+  if (e.key !== "Escape" || e.isComposing || !e.currentTarget.open) return;
+  e.preventDefault();
+  e.currentTarget.open = false;
+  e.currentTarget.querySelector("summary")?.focus();
+}
+
 function resultWord(r: FileResult): string | null {
   if (r.outcome.kind === "applied" || r.outcome.kind === "already") return null;
   if (r.outcome.kind === "unknown") return VIEW_WORD.unchecked;
@@ -53,8 +61,9 @@ export function Sharing({ def, view, hidden, io, agents }: { def: ViewDefinition
   // Nothing is sent before each file was read: an allowance names the file this screen showed.
   const none = chosen.size === 0 || busy || files.some((s) => !reads[fileKey(s.file)]);
   return (
-    <details class="view-sharing" data-testid="view-sharing">
+    <details class="view-sharing" data-testid="view-sharing" onKeyDown={closeOnEscape}>
       <summary><PeopleIcon />{VIEW_WORD.share}</summary>
+      <div class="view-share-panel">
       <label class="view-field"><span>{VIEW_WORD.agent}</span>
         <select value={agent} disabled={busy} onChange={(e) => { setAgent(e.currentTarget.value); setChosen(new Set()); }}>{others.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}</select>
       </label>
@@ -80,6 +89,7 @@ export function Sharing({ def, view, hidden, io, agents }: { def: ViewDefinition
         <button type="button" class="view-button is-quiet" disabled={none} onClick={() => void apply(null)}>{VIEW_WORD.revoke}</button>
       </div>
       {results ? <p class="sub" role="status" data-testid="share-summary">{SUMMARY_WORD[summary(results)]}</p> : null}
+      </div>
     </details>
   );
 }

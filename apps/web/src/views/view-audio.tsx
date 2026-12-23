@@ -38,7 +38,7 @@ export function AudioTake({ content, name, about, onRead }: { content: Content; 
         <span class="view-take-name"><b>{name}</b>{about ? <small>{about}</small> : null}</span>
       </div>
       <div class="view-wave" ref={box} style={{ "--played": duration ? time / duration : 0 }}>
-        <AudioPreview content={content} />
+        <AudioPreview content={content} bars={60} />
         {broken ? null : <input type="range" aria-label={name} aria-valuetext={length(time)} min={0} max={duration ?? 0} step={1} value={time} disabled={duration === null} onInput={(e) => seek(Number(e.currentTarget.value))} />}
       </div>
       {broken ? null : (
@@ -47,7 +47,7 @@ export function AudioTake({ content, name, about, onRead }: { content: Content; 
           <span class="view-player-keys">
             <button type="button" class="view-back" aria-label={PLAYER_WORD.back} title={PLAYER_WORD.back} disabled={duration === null} onClick={() => seek(time - 15)}><RewindIcon /><span>15</span></button>
             <button type="button" class="view-play" aria-label={playing ? AUTOMATION.pause : PLAYER_WORD.play} title={playing ? AUTOMATION.pause : PLAYER_WORD.play} onClick={toggle}>{playing ? <PauseIcon /> : <PlayIcon />}</button>
-            <button type="button" class="view-rate" aria-label={PLAYER_WORD.rate(rate)} title={PLAYER_WORD.rate(rate)} onClick={faster}><span>{rate}×</span></button>
+            <button type="button" class={`view-rate${rate === 1 ? "" : " is-set"}`} aria-label={PLAYER_WORD.rate(rate)} title={PLAYER_WORD.rate(rate)} onClick={faster}><span>{rate}×</span></button>
           </span>
           <span data-testid="view-player-left">{duration === null ? "" : `-${length((duration - time) / rate)}`}</span>
         </div>
