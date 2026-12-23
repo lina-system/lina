@@ -240,13 +240,10 @@ async fn turn_prompts_session_header_and_retries() {
                 .unwrap()
                 .0
                 .to_owned();
-            let effort = vs(&req.body, "reasoning_effort");
-            let exp_end =
-                format!("\nModel: test-model. Reasoning effort: {effort}. The person: Mira.");
             assert!(
                 cal.starts_with("Today is ")
                     && cal.contains(".\nThe next 14 days: ")
-                    && cal.ends_with(&exp_end)
+                    && cal.ends_with(".\nThe person: Mira.")
             );
         }
     }
@@ -294,5 +291,28 @@ async fn turn_prompts_session_header_and_retries() {
         ev_is(&f, "talk.started run.started error done");
         assert!(turns(&db).await == ["failed"]);
         sent_ok(&m, 3, "high");
+    }
+}
+
+/// The person is not shown which model answers, so the agent is not told either (lina#2293). The turn records it.
+#[tokio::test]
+async fn the_first_text_names_neither_the_model_nor_the_effort() {
+    let (db, m, core) = start_alpha("talk_unnamed_model", rs! { says("Hi."), says("Again.") });
+    say(&core, "Hello.").await;
+    say(&core, "Hello again.").await;
+    let reqs = m.requests();
+    assert_eq!(reqs.len(), 2);
+    for req in &reqs {
+        let (model, effort) = (vs(&req.body, "model"), vs(&req.body, "reasoning_effort"));
+        let sent = req.body["messages"].to_string();
+        has! { &sent; "Today is " };
+        lacks! { &sent; model, "Model: ", "Reasoning effort" };
+        lacks! { &text_of(&req.body["messages"][1]); effort };
+        let kept: i64 = db_one(
+            &db,
+            &format!("SELECT count(*) FROM talk.turns WHERE model = '{model}' AND reasoning_effort = '{effort}'"),
+        )
+        .await;
+        assert_eq!(kept, 2);
     }
 }
