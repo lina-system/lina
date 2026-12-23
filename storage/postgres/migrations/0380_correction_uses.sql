@@ -7,8 +7,9 @@
 -- A scope is one agent and one holder (lina#144), so a sequence number reveals nothing about another person's records.
 -- Lock order: source rows, graph_scopes, claims, dependencies, captures. Goals writers take the event lock first. A
 -- forget takes that lock too, after its source rows, so it reaches for the scope only when it commits. A transaction
--- that calls several writers therefore locks all their pages and lines before the first call: from then on it holds
--- the scope, and waiting for a row that a forget holds would deadlock.
+-- therefore makes at most one call that locks a page or a line (milestone_for, correct_milestone, support_claim), and
+-- makes it before any other call that takes the scope: waiting for such a row while holding the scope can deadlock
+-- with a forget.
 
 CREATE TABLE memory.graph_scopes (
     agent_id text NOT NULL,
