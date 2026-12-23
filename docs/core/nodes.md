@@ -165,6 +165,28 @@ or output check and names the failed step and errno. For `unshare` check contain
 For `lo SIOCSIFFLAGS` check the running executable path and AppArmor audit log. If the node
 cannot enforce the sandbox, it does not start the command.
 
+## macOS command checks and leased loopback ports
+
+macOS has no private loopback, and `sandbox-exec` can filter a loopback address only by its port. For each command,
+including each `then` step, the node leases 16 random TCP ports from 32768 to 49151 that nothing on the machine uses.
+It holds them until the command ends, and the sandbox profile allows TCP on those ports only. Other host listeners,
+Unix service sockets, UDP and outside addresses stay unreachable, including a host listener that starts later.
+
+A TCP socket that binds `127.0.0.1` or `::1` with port zero gets a free leased port. A library the node loads into the
+command through `DYLD_INSERT_LIBRARIES` picks it. The library confines nothing: without it, the sandbox refuses the bind.
+macOS removes that variable when it starts a system program, such as `/bin/sh`, `/usr/bin/env` or `/usr/bin/python3`,
+and everything started from one lacks the library. Name the runtime itself (`node --test`, not `npm test` or a shell
+script), or bind a port listed in `LINA_LOOPBACK_PORTS` with `SO_REUSEADDR` set.
+
+Limits:
+
+- A listener on all addresses (`0.0.0.0` or `::`), a fixed port outside the lease, an IPv4 address written as IPv6
+  (`::ffff:127.0.0.1`) and a 17th open listener are refused.
+- The port is the whole boundary. A process of the node's own user, or of root, can still join a leased port if it binds
+  that exact number on one address with `SO_REUSEADDR` during the check. macOS never assigns such a port by itself and
+  refuses it to other users.
+- Host processes can connect to the check's listeners while they are open.
+
 ## Joining and polling
 
 1. Create a 10-minute single-use invite code, in either of two ways. Both mint the code and open the invite through the same function, and both keep the node under an agent.
