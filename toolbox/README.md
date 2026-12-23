@@ -16,6 +16,7 @@ A conversation workflow and a work kit are one category, certified workflows. An
 | [`workflows/index.yaml`](workflows/index.yaml), [`workflows/how/`](workflows/how/), [`workflows/what/`](workflows/what/) | The methods and targets a request is sorted by (#522, #537): one table of each key, its wording, and its label pieces, and a file of text for each method and each target. `lina-core` compiles them in at build time; the `kind` tool of a conversation turn names a method (required) and a target (optional) and hands back the composed playbook. |
 | [`skills/`](skills/) | Flat skill folders (`SKILL.md`, `scripts/`, `references/`) holding role-scoped skills, worker skills, and the thinking skills translated into `toolbox/workflows/`; sibling links use `../<name>/SKILL.md`. |
 | [`kits/`](kits/) | One folder per kind of work, holding the kit's manifest and sample config ([format](kits/README.md)). A kit's skills and code stay in `skills/`. |
+| [`reviews/`](reviews/) | One record for each action on an outside service: its source, licence, terms, recipients and why it is on or off ([format](reviews/README.md)). |
 | [`../agents/prompts/workers/`](../agents/prompts/workers/) | The rules of a lead that gives parts to workers, the shape of a worker's result, and the `research` and `browser` worker definitions. |
 | [`NOTICES.md`](NOTICES.md) | Pinned upstream commits and full MIT notices (mirrored in `LICENSES/`). |
 
@@ -35,7 +36,7 @@ An official entry needs a stable ID, a name in the person's language, input cons
 
 ### Evidence for each service
 
-Review one action at a time. Include the following evidence in the pull request that adds or changes it.
+Review one action at a time. Include the following evidence in the pull request that adds or changes it, and keep it as a [service review](reviews/README.md).
 
 1. Pin the source, revision, skill path, and dependency versions. Check the license, required notices, service terms, and permitted access. Record which steps LINA will maintain. Never install or update upstream skills at runtime.
 2. List each recipient, including any proxy, and the fields it receives. Check retention, redaction, agent access, allowed destinations, charges, and the approval floor. Treat service responses as external data. Keep credentials outside the definition. Refuse undeclared transfers.
@@ -57,7 +58,7 @@ The following links pin each candidate to [one source revision](https://github.c
 
 ### Korail acceptance example
 
-The [timetable lookup](https://github.com/lina-system/lina/issues/873) and [booking integration](https://github.com/lina-system/lina/issues/874) have separate acceptance criteria.
+The [timetable lookup](https://github.com/lina-system/lina/issues/873) and [booking integration](https://github.com/lina-system/lina/issues/874) have separate acceptance criteria. The [timetable kit](kits/timetable/manifest.yaml) holds the lookup. It is unavailable until KORAIL's permission is confirmed ([review](reviews/korail-timetable.md)).
 
 Use a synthetic workbook with two Seoul to Busan trains departing at 08:10 and 10:20 on a covered date. A request for departures between 08:00 and 09:00 returns only the first train, with the source and effective dates. A valid empty window, an uncovered date, and an unreadable workbook produce three distinct results. None establishes a cancellation, delay, fare, or seat count.
 
