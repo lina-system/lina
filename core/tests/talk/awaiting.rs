@@ -450,6 +450,42 @@ async fn what_a_withheld_turn_carried_comes_with_the_next_message() {
     }
 }
 
+/// The part was carried before, by a turn that ended well. A withheld turn that completes it still leaves it to the next.
+#[tokio::test]
+async fn a_part_carried_before_comes_again_when_the_turn_that_completed_it_is_withheld() {
+    let db = alpha_db("talk_awaiting_withheld_later");
+    db_batch(&db, NO_TEXT).await;
+    db_batch(&db, FEELING_LIVE).await;
+    let mut replies = leaves_a_part();
+    replies.extend(rs! {
+        says("B takes longer."),
+        part("c_done", json!({"action": "complete", "key": "b", "expected_revision": 1})),
+        says("Here is B."),
+        says("All of it."),
+    });
+    let mut checks =
+        rs! { ruling("ok"), ruling("ok"), says("Hard to say."), ruling("ok") }.into_iter();
+    let m = judged_by(replies, move |point| match point {
+        "bond_reply" => checks.next().expect("no check beyond the scripted ones"),
+        _ => ruling("settled"),
+    });
+    let core = Core::start(&db, &m);
+    done(&say(&core, "Do A and B.").await);
+    until("the extra turn to end", || async {
+        (turns(&db).await == ["complete"; 2]).then_some(())
+    })
+    .await;
+    say(&core, "And B?").await;
+    let mut states = vec!["complete", "complete", "interrupted"];
+    assert_eq!(stored(&db).await.0, states);
+    done(&say(&core, "Well?").await);
+    states.push("complete");
+    assert_eq!(stored(&db).await.0, states);
+    let told = told_in_turns(&m);
+    let last = told.last().unwrap();
+    assert!(last.contains(PART), "carried before: {PART} is not owed in {last}");
+}
+
 #[tokio::test]
 async fn what_a_turn_the_person_stopped_carried_does_not_come_again() {
     for (name, first, carried) in [
