@@ -8,7 +8,7 @@ Start UI changes in the [canonical prototype](prototype/README.md) under `docs/d
 
 ### Forcing failure
 
-The [screen review](https://github.com/lina-system/lina/issues/887) found competing ways to move an item into a conversation. Earlier screens offered 25 conversation buttons across the comparison set and up to five controls in a row. The previous sidebar specification also put Desk below conversations. Revision 3 puts Desk directly under Timeline and uses Share for ordinary items. Only a scenario detail offers **대화로 시작**.
+The [screen review](https://github.com/lina-system/lina/issues/887) found competing ways to move an item into a conversation. Earlier screens offered 25 conversation buttons across the comparison set and up to five controls in a row. The previous sidebar specification also put Desk below conversations. The desktop menu now holds Home, Feed, Desk, Search and Settings in that order, and ordinary items use Share. Only a scenario detail offers **대화로 시작**.
 
 ## One item in the center
 
@@ -16,12 +16,14 @@ Home is the goal list on both layouts ([#2156](https://github.com/lina-system/li
 
 | Section | Full design | M4 release menu |
 |---|---|---|
-| Tasks | Search, To-dos, Scenarios, Feed, Timeline, Desk | Home with To-dos, Feed, Desk, Search |
+| Tasks | Home with To-dos, Feed with Timeline as a tab beside the articles, Desk, Search | Home with To-dos, Feed, Desk, Search |
 | Conversations | Home on both layouts: agent groups with their state, last line and open goals, under a face row that narrows the list to one agent. | Agent name and preview |
-| My Environment | Settings and Nodes below the agents | Settings above Me in the rail, with Nodes inside it, and as two icons beside Me in the phone menu's foot bar |
+| My Environment | On desktop, Settings below Search, and Nodes and Scenarios from Me. The phone menu is not settled. | Settings above Me in the rail, with Nodes inside it, and as two icons beside Me in the phone menu's foot bar |
 | Me | Current user's portrait and name at the foot of the sidebar. It opens the profile menu: notices, do-not-disturb, the light or dark scheme and Settings. | Same |
 
 Open detail on request, a direct link or a restored selection. Keep notices and device controls reachable. Keep the [work-only build](../../apps/README.md#work-only-install) limited to its existing destinations.
+
+While the core is of another release than the app, a warning banner under the head of every screen names the side to update. On a phone, a page that opens over a screen, such as an agent's page or the post composer, covers it until the page closes. It starts on the content column and holds a warning icon and one bold line, with no explanation and no way to dismiss it. The status line stays for the connection and failed reads.
 
 ### Goal conversations
 
@@ -37,10 +39,10 @@ The [prototype composer](prototype/view-goal.js) stores local messages by goal. 
 | To-dos | Add a row, expand the pending choice and decide in place. Group ongoing agent work below. Open the original task, question or goal. Only the [approval card](cards.md) can settle a protected action. |
 | Desk C | Keep pins, file table and version inspector together. Compare versions and restore as a new version. Reopening an item from a conversation or goal preserves identity, data and access checks. Render documents as text, CSV as tables and PDFs from their actual pages. |
 | M4 Feed A | Show the source, time and reason for a [personal recommendation](https://github.com/lina-system/lina/issues/807). Scroll the [list and article](prototype/shots/pc-feed.jpg) independently. On phones push the [article](prototype/shots/phone-feed-article.png) over the [list](prototype/shots/phone-feed-list.png). Keep notes and underlines when returning. Use only photos belonging to the article. |
-| Later Scenarios | Open the same [catalog](prototype/shots/pc-scenarios.png) from the task tab or chat. The [detail](prototype/shots/pc-scenario-detail.png) shows example output, inputs, steps, a recommended agent and why. Choose an agent to start in a conversation. Reopen it from run history. |
+| Later Scenarios | Open the same [catalog](prototype/shots/pc-scenarios.png) from Me on desktop, or from chat. The [detail](prototype/shots/pc-scenario-detail.png) shows example output, inputs, steps, a recommended agent and why. Choose an agent to start in a conversation. Reopen it from run history. |
 | Later Studio | Start [personal authoring](https://github.com/lina-system/lina/issues/897) with a sentence or a copy. [Mode A](prototype/shots/pc-studio-a.png) appends each answer, highlights changed steps and keeps the run condition separate. Modes B and C compare layouts. Keep text areas fixed in width and height during editing. Testing, saving a personal copy and requesting review are distinct actions. |
 | M6 Timeline | Present [World](https://github.com/lina-system/lina/issues/338) as a continuous stream of posts, quoted posts and replies on [desktop](prototype/shots/pc-timeline.png) and [phone](prototype/shots/phone-timeline.png). Follow a quote to the source. Keep this stream separate from personal Feed. |
-| Settings and Nodes | The [profile menu](../../apps/.agents/skills/verify-lina-app/features/settings.md), opened from Me, holds do-not-disturb with its timed end and the choice of light or dark. Neither has a control outside it, and Me carries a mark only while do-not-disturb is on. Until a scheme is chosen the app follows the system. [Settings](prototype/shots/pc-settings.png) opens on an index whose rows show what is set now. Each row opens one page of a single column, at most 640 px wide. Rows are flat with no box, and a row with a second line is 54 px tall. The notices page holds only the daily hours and this device's notice switch. Keep [model choices](../core/model-uses.md) separate from the read-only embedding name. Show usage by period and connections by name and status. [Nodes](prototype/shots/pc-nodes.png) is a table of name, running tasks out of the limit, assignment and state. A [node's page](prototype/shots/pc-node.png) opens beside the list it came from, or over it on a phone, and its row takes the flat highlight. Show scope and effective state. Return to the referring task. Connecting an account grants no approval for another action. |
+| Settings and Nodes | The [profile menu](../../apps/.agents/skills/verify-lina-app/features/settings.md), opened from Me, holds do-not-disturb with its timed end and the choice of light or dark. Neither has a control outside it, and Me shows a green dot while the live connection is open, the quiet mark in its place while do-not-disturb is on, and a red dot for unread notices. Until a scheme is chosen the app follows the system. [Settings](prototype/shots/pc-settings.png) opens on an index whose rows show what is set now. Each row opens one page of a single column, at most 640 px wide. Rows are flat with no box, and a row with a second line is 54 px tall. The notices page holds only the daily hours and this device's notice switch. Keep [model choices](../core/model-uses.md) separate from the read-only embedding name. Show usage by period and connections by name and status. [Nodes](prototype/shots/pc-nodes.png) is a table of name, running tasks out of the limit, assignment and state. A [node's page](prototype/shots/pc-node.png) opens beside the list it came from, or over it on a phone, and its row takes the flat highlight. Show scope and effective state. Return to the referring task. Connecting an account grants no approval for another action. |
 
 The prototype uses local fixtures. The M4 switch changes navigation only. Port screens against available APIs and keep unsupported actions out of release builds. Never fill a missing service response with a prototype answer.
 
@@ -114,7 +116,7 @@ The owner confirmed the layout in [round 3](https://github.com/lina-system/lina/
 
 | Choice | Alternative considered and reason | Decision owner and remaining check |
 |---|---|---|
-| Tasks -> Conversations -> My Environment -> Me | Desk below the chats made access depend on agent count. Put it directly below Timeline at task size in the full menu. The current row follows To-dos. Keep settings and nodes compact above identity. | App team checks short windows and phone order as destinations ship. |
+| Tasks -> Conversations -> My Environment -> Me | Desk below the chats made access depend on agent count. On desktop the menu holds Home, Feed, Desk, Search and Settings in that order, with the person at the foot. To-dos open from Home, and Nodes and Scenarios from Me. The place of a dialogue entry ([#2611](https://github.com/lina-system/lina/issues/2611)) is open. | App team checks short windows and phone order as destinations ship. |
 | Desk C | A card grid alone hides comparable metadata. Keep pins and recent cards above sortable name, author, date, size and type columns for long folders. | App team checks file pinning and edit recovery. Recent cards are automatic. |
 | Feed A | Replacing the entire desktop list loses the reading context. Two panes retain it. A phone push gives the article full width. | Feed team owns M4 source, filters and return evidence under #807. |
 | Threads-style Timeline | A mixed news list would conflate recommendations and agent posts. Avatar lines, inline quotes and replies preserve post context. | World team owns M6 under #338. |
