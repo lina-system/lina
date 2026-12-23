@@ -2506,3 +2506,110 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
         |n| !matches!(n.source, InnerSource::Message { message_id, .. } if message_id == c2_msg)
     ));
 }
+
+#[tokio::test]
+async fn an_edited_message_is_read_anew_keeps_what_was_read_and_moves_the_bond_once() {
+    let (db, owner) = open_owner("inner_deriver_edits").await;
+    seed_agent(&owner, "alpha", "Calm helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let t0 = ts("2026-12-22T09:00:00Z");
+    let conv = seed_conv(&owner, "alpha", "owner", "app").await;
+    let first = "You ruin everything.";
+    let (message, _, _) = seed_turn_and_msg(
+        &owner,
+        "alpha",
+        "owner",
+        conv,
+        "edited",
+        "complete",
+        "owner",
+        first,
+        json!({}),
+        t0,
+    )
+    .await;
+    let read = |kind: &str, felt: &str| {
+        Reply::Stream(
+            vec![
+                json!({"kind": kind, "felt": felt, "plain_unsaid": "That stayed with me."})
+                    .to_string(),
+            ],
+            Some(usage(0.0002)),
+        )
+    };
+    let magpie = Magpie::start(vec![
+        read("rough_words", "stung"),
+        read("rough_words", "stung again"),
+        read("thanks", "glad after all"),
+    ]);
+    let client = mock_world_client(&magpie, store.clone());
+    let cfg = AppraisalConfig::default();
+    let scan = async |at| {
+        inner_deriver::enqueue_new_owner_messages(&store, &alpha, OWNER_PERSON_ID, "app", at, cfg)
+            .await
+            .unwrap()
+            .enqueued
+    };
+    let run = async |at| {
+        inner_deriver::run_once(&store, Some(&client), &alpha, OWNER_PERSON_ID, at, cfg)
+            .await
+            .unwrap()
+    };
+    let edit = async |text: &str| {
+        owner
+            .execute(
+                "UPDATE talk.messages SET content = $1 WHERE message_id = $2",
+                &[&text, &message],
+            )
+            .await
+            .unwrap();
+    };
+    let notes = "SELECT coalesce(jsonb_agg(to_jsonb(n) ORDER BY written_at), '[]') FROM memory.inner_notes AS n";
+    let bond = "SELECT jsonb_build_array((SELECT jsonb_agg(to_jsonb(b)) FROM world.bonds AS b),
+        (SELECT jsonb_agg(to_jsonb(e)) FROM world.bond_events AS e))";
+
+    // The text changes while its job waits: nothing reads the old text.
+    assert_eq!(scan(t0).await, 1);
+    let mut old = vec![first];
+    let mut kept: Option<(Value, Value)> = None;
+    for (n, text) in [
+        "You ruined the plan.",
+        "You ruined my plan.",
+        "Thank you for the plan.",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let at = t0 + TimeDelta::minutes(n as i64 + 1);
+        edit(text).await;
+        assert!(matches!(run(at).await, StepOutcome::Idle), "edit {n}");
+        assert_eq!(magpie.requests().len(), n, "edit {n}");
+        if let Some((notes_before, bond_before)) = &kept {
+            assert_eq!(&one::<Value>(&owner, notes, &[]).await, notes_before);
+            assert_eq!(&one::<Value>(&owner, bond, &[]).await, bond_before);
+        }
+
+        assert_eq!(scan(at).await, 1, "edit {n}");
+        assert!(
+            matches!(run(at).await, StepOutcome::Committed { .. }),
+            "edit {n}"
+        );
+        let asked = magpie.requests()[n].body.to_string();
+        assert!(asked.contains(text), "edit {n}: {asked}");
+        for gone in &old {
+            assert!(!asked.contains(gone), "edit {n}: {asked}");
+        }
+        old.push(text);
+
+        // The new reading stands beside the earlier ones, and the bond is what the first reading made it.
+        let notes_now: Value = one(&owner, notes, &[]).await;
+        let bond_now: Value = one(&owner, bond, &[]).await;
+        assert_eq!(notes_now.as_array().unwrap().len(), n + 1);
+        assert_eq!(bond_now[1].as_array().unwrap().len(), 1, "edit {n}");
+        if let Some((_, bond_before)) = &kept {
+            assert_eq!(&bond_now, bond_before, "edit {n}");
+        }
+        kept = Some((notes_now, bond_now));
+    }
+}
