@@ -129,15 +129,19 @@ function useReadingPlace(report: { current: HTMLElement | null }, key: string, d
     };
     const scrolled = (event: Event) => { if ((event.target as Node).contains(report.current)) moved(); };
     // What is drawn late is settled at once: a scroll before it was made in the layout before it, and one after it in the new one.
-    const drew = new MutationObserver(() => {
+    const drew = () => {
       if (!report.current || sizeNow() === size.current) return;
       if (read().scroller.scrollTop !== seen.current) moved();
       hold();
-    });
-    drew.observe(report.current!, { childList: true, subtree: true });
+    };
+    const el = report.current!, added = new MutationObserver(drew);
+    added.observe(el, { childList: true, subtree: true });
+    // An image gets its height when it loads, which changes no element.
+    el.addEventListener("load", drew, true);
     document.addEventListener("scroll", scrolled, true);
     return () => {
-      drew.disconnect();
+      added.disconnect();
+      el.removeEventListener("load", drew, true);
       document.removeEventListener("scroll", scrolled, true);
       left = { key, place: place.current };
       queueMicrotask(() => { left = null; });
