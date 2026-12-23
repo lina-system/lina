@@ -98,7 +98,7 @@ const INBOX = "group:inbox", AREAS = "group:areas";
 function useListPlace(beside: boolean, ready: boolean) {
   const root = useRef<HTMLDivElement>(null), place = useRef(0), was = useRef(beside);
   useLayoutEffect(() => {
-    const pane = root.current?.closest<HTMLElement>(".list-pane"), opened = beside && !was.current;
+    const pane = root.current?.closest<HTMLElement>(".list-pane"), opened = beside && !was.current, closed = !beside && was.current;
     was.current = beside;
     if (!pane) return;
     if (beside) {
@@ -108,11 +108,13 @@ function useListPlace(beside: boolean, ready: boolean) {
       return;
     }
     const restore = () => { pane.scrollTop = place.current; }, keep = () => { place.current = pane.scrollTop; };
+    // Closing a file scrolls the pane to where the column stood and then focuses the file's row. A press focuses too, on a row the reader can see.
+    const settle = () => pane.removeEventListener("focusin", restore);
     restore();
-    // Closing a file scrolls the pane to where the column stood and then focuses the file's row.
-    pane.addEventListener("focusin", restore, { once: true });
+    if (closed) pane.addEventListener("focusin", restore, { once: true });
+    pane.addEventListener("pointerdown", settle);
     pane.addEventListener("scroll", keep);
-    return () => { pane.removeEventListener("focusin", restore); pane.removeEventListener("scroll", keep); };
+    return () => { settle(); pane.removeEventListener("pointerdown", settle); pane.removeEventListener("scroll", keep); };
   }, [beside, ready]);
   return root;
 }

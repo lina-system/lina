@@ -14,6 +14,15 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+test("a press on a row further down keeps the list where it was scrolled", async () => {
+  const app = await openApp("#/desk"), row = await app.findByRole("link", { name: "quote.pdf" });
+  const pane = row.closest<HTMLElement>(".list-pane")!;
+  pane.scrollTop = 200;
+  fireEvent.pointerDown(row);
+  fireEvent.focusIn(row);
+  expect(pane.scrollTop).toBe(200);
+});
+
 test("recent files open the same tree entry without preloading other files", async () => {
   const source = new SyntheticSource();
   const read = vi.spyOn(source, "deskFile");
