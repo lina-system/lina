@@ -210,7 +210,7 @@ async fn file_refuses_links_directories_pipes_and_oversized_files() {
 #[tokio::test]
 async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let port = listener.local_addr().unwrap().port();
     let app = Router::new()
         .route(
             "/limit",
@@ -229,7 +229,7 @@ async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let spec = |path: &str, body: &str| {
         json!({"url": {
-            "url": format!("http://{address}/{path}"), "status": 200, "body": body
+            "url": format!("http://page.lina.test:{port}/{path}"), "status": 200, "body": body
         }})
     };
     assert_eq!(
@@ -257,11 +257,31 @@ async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
 
 #[tokio::test]
 async fn an_unreachable_url_returns_a_reason_without_the_address() {
-    let spec = json!({"url": {"url": "http://127.0.0.1:0/hidden", "status": 200}});
+    let spec = json!({"url": {"url": "http://page.lina.test:0/hidden", "status": 200}});
     assert!(
         matches!(check(Path::new("."), spec).await, Reading::Unavailable { reason }
-        if !reason.is_empty() && !reason.contains("hidden") && !reason.contains("127.0.0.1"))
+        if reason.contains("reached") && !reason.contains("hidden") && !reason.contains("lina.test"))
     );
+}
+
+#[tokio::test]
+async fn a_page_served_inside_the_nodes_network_is_not_read() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let app = Router::new().route("/hidden", axum::routing::get(|| async { "inside" }));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    for host in ["127.0.0.1", "localhost", "[::ffff:127.0.0.1]"] {
+        let spec = json!({"url": {
+            "url": format!("http://{host}:{port}/hidden"), "status": 200, "body": "inside"
+        }});
+        let reading = check(Path::new("."), spec).await;
+        assert!(
+            matches!(&reading, Reading::Unavailable { reason }
+            if reason.contains("private or local") && !reason.contains(host)),
+            "{host}: {reading:?}"
+        );
+    }
+    server.abort();
 }
 
 #[tokio::test]
@@ -1271,7 +1291,7 @@ async fn all_check_submits_each_slot_and_resumes_from_saved_file_observation() {
     write(&folder.work.join("report.json"), r#"{"ready":true}"#);
 
     let status_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let status_addr = status_listener.local_addr().unwrap();
+    let status_port = status_listener.local_addr().unwrap().port();
     let status_app = Router::new().route("/status", axum::routing::get(|| async { "ready" }));
     let status_server =
         tokio::spawn(async move { axum::serve(status_listener, status_app).await.unwrap() });
@@ -1297,7 +1317,7 @@ async fn all_check_submits_each_slot_and_resumes_from_saved_file_observation() {
     let spec = json!({
         "all": [
             {"file": {"path": "report.json", "json": {"field": "ready", "value": true}}},
-            {"url": {"url": format!("http://{status_addr}/status"), "status": 200, "body": "ready"}}
+            {"url": {"url": format!("http://page.lina.test:{status_port}/status"), "status": 200, "body": "ready"}}
         ]
     })
     .to_string();
