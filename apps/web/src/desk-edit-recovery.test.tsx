@@ -1,0 +1,109 @@
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { expect, test, vi } from "vitest";
+import { SyntheticSource } from "./data/synthetic-source";
+import { navigate } from "./router";
+import { clearFileEdits, VersionPanel } from "./screens/desk-versions";
+import { openApp } from "./test/helpers";
+
+const take = { repo: "studio", path: "notes/mix/take-1.txt" }, address = "#/desk/studio/notes/mix/take-1.txt";
+const button = (name: string) => ({ name, exact: true });
+const go = (to: string) => act(async () => { navigate(to); });
+const head = async (source: SyntheticSource) => {
+  const history = await source.deskVersions!.history(take);
+  if (history.kind !== "data") throw new Error("no history");
+  return history.data.versions;
+};
+
+async function editing(wide: boolean) {
+  const source = new SyntheticSource({ deskVersions: true }), save = vi.spyOn(source.deskVersions!, "save");
+  const app = await openApp(address, { source, wide }), file = async () => within(await app.findByTestId("screen-file"));
+  fireEvent.click(await (await file()).findByRole("button", button("편집")));
+  fireEvent.input(await (await file()).findByLabelText("내 초안"), { target: { value: "my own line" } });
+  const visitGoal = async () => {
+    await go("#/goals/G1");
+    await waitFor(() => expect(app.queryByTestId("screen-file")).toBeNull());
+  };
+  return { source, save, app, file, visitGoal };
+}
+
+test.each([["desktop", true], ["phone", false]])("an unsaved edit survives a visit to a goal at %s width, saves once, and a cancel writes nothing", async (_, wide) => {
+  const { source, save, app, file, visitGoal } = await editing(wide);
+  await visitGoal();
+  await go(address);
+  const back = await file();
+  expect((await back.findByLabelText<HTMLTextAreaElement>("내 초안")).value).toBe("my own line");
+  expect(back.queryByText("새 버전 있음")).toBeNull();
+  fireEvent.click(back.getByRole("button", button("취소")));
+  await visitGoal();
+  await go(address);
+  fireEvent.click(await (await file()).findByRole("button", button("편집")));
+  const again = await (await file()).findByLabelText<HTMLTextAreaElement>("내 초안");
+  expect(again.value).toContain("drums +1 dB");
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.input(again, { target: { value: "saved line" } });
+  fireEvent.click((await file()).getByRole("button", button("저장")));
+  await app.findByRole("button", button("v4 현재"));
+  expect(save).toHaveBeenCalledOnce();
+  expect(await head(source)).toHaveLength(4);
+  await visitGoal();
+  await go(address);
+  await (await file()).findByRole("button", button("편집"));
+  expect((await file()).queryByLabelText("내 초안")).toBeNull();
+});
+
+test("a file changed while the edit was away shows both texts and is written only when the reader says so", async () => {
+  const { source, save, file, visitGoal } = await editing(true);
+  await visitGoal();
+  const [{ commit }] = await head(source);
+  await source.deskVersions!.save(take, new Blob(["their line"]), { kind: "edit", etag: commit });
+  save.mockClear();
+  await go(address);
+  const back = await file();
+  await back.findByText("새 버전 있음");
+  await back.findByText("their line");
+  expect(back.getByLabelText<HTMLTextAreaElement>("내 초안").value).toBe("my own line");
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.click(back.getByRole("button", button("최신 버전 위에 저장")));
+  await waitFor(async () => expect(await head(source)).toHaveLength(5));
+});
+
+test("the version being compared is still compared after a visit to a goal", async () => {
+  const source = new SyntheticSource({ deskVersions: true });
+  const app = await openApp(address, { source }), file = async () => within(await app.findByTestId("screen-file"));
+  fireEvent.click(await (await file()).findByRole("button", button("v1")));
+  await (await file()).findByTestId("version-diff");
+  await go("#/goals/G1");
+  await waitFor(() => expect(app.queryByTestId("screen-file")).toBeNull());
+  await go(address);
+  await (await file()).findByTestId("version-diff");
+  expect((await file()).getByRole("button", button("v1")).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("closing the page warns only while an unsaved edit would be lost", async () => {
+  const { file, visitGoal } = await editing(true);
+  const warned = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+  expect(warned()).toBe(true);
+  await visitGoal();
+  expect(warned()).toBe(true);
+  await go(address);
+  fireEvent.click(await (await file()).findByRole("button", button("취소")));
+  expect(warned()).toBe(false);
+});
+
+test("another sign-in never sees the edit, not even from an answer that arrives after access ended", async () => {
+  const source = new SyntheticSource({ deskVersions: true }), api = source.deskVersions!, opened = await source.deskFile(take.repo, take.path);
+  if (!opened.ok || !opened.etag) throw new Error("no file");
+  const panel = () => render(<VersionPanel {...take} file={opened} etag={opened.etag!} source={source} api={api} onChanged={vi.fn()} />);
+  let answer: (value: Awaited<ReturnType<typeof api.save>>) => void = () => {};
+  vi.spyOn(api, "save").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
+  const first = panel();
+  fireEvent.click(first.getByRole("button", button("편집")));
+  fireEvent.input(await first.findByLabelText("내 초안"), { target: { value: "private line" } });
+  fireEvent.click(first.getByRole("button", button("저장")));
+  clearFileEdits(source);
+  cleanup();
+  await act(async () => { answer({ ok: false, status: 412, detail: null }); });
+  const next = panel();
+  await next.findByRole("button", button("편집"));
+  expect(next.queryByDisplayValue("private line")).toBeNull();
+});

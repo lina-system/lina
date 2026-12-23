@@ -23,6 +23,7 @@ import { ScenarioCatalog, ScenarioDetail } from "./screens/scenarios";
 import { MeScreen } from "./screens/destinations";
 import { DeskScreen } from "./screens/desk";
 import { DeskFileScreen } from "./screens/desk-file";
+import { clearFileEdits, hasUnsavedEdit } from "./screens/desk-versions";
 import { ViewRoute } from "./views/view-route";
 import { FrameClose, ItemScreen } from "./screens/details";
 import { ResultScreen } from "./screens/results";
@@ -392,9 +393,14 @@ export function App({ store, pushHost, label = null }: { store: Store; pushHost?
   useEffect(() => push.tell(notices), [notices]);
   const [kept, setKept] = useState<string | null>(() => (store.source instanceof HttpSource ? readToken() : null)), entry = store.source instanceof HttpSource && (kept === null || store.denied);
   useLayoutEffect(() => {
-    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); }
+    if (entry) { clearPreviews(store.source); clearGoalDrafts(store); clearFileEdits(store.source); }
     else return startLive(store);
   }, [store, entry]);
+  useEffect(() => {
+    const warn = (event: Event) => { if (hasUnsavedEdit(store.source)) event.preventDefault(); };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [store]);
   useLayoutEffect(() => { if (!entry) store.want(wantsFor(nav.route, store)); }, [nav.hash, version, entry]);
   useEffect(() => { if (!entry && push.state === "unknown") void push.start(); }, [entry, push]);
   const sought = nav.route.name === "talks" ? nav.route.card : undefined;
