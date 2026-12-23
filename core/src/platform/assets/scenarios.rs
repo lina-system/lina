@@ -356,10 +356,19 @@ pub enum Fault {
 }
 
 /// Shapes of a person's data a definition has no use for: a mail address outside the reserved example domains, a
-/// resident or account number, a phone or card number, and any run of nine digits.
+/// resident or account number, a phone or card number, and any run of nine digits. Spaces, dots, dashes and a closing
+/// bracket part their digits. A date written year first is none of them: a day, a
+/// time or another year follows its two-digit month, never five digits.
 static PERSONAL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)(?P<mail>[a-z0-9._%+-]+@(?P<domain>[a-z0-9.-]+\.[a-z]{2,}))|\d{2,6}-\d{2,6}-\d{4,}|\d{6}-\d{7}|\d{4}(?:[ -]\d{4}){2,}|\d{9,}",
+        r"(?ix)
+        (?P<mail>[a-z0-9._%+-]+@(?P<domain>[a-z0-9.-]+\.[a-z]{2,}))
+        | \d{2,6}-\d{2,6}-\d{4,}
+        | \d{2,6}[\p{Pd}\p{Zs}.)]{1,3}\d{3,6}[\p{Pd}\p{Zs}.)]{1,3}\d{4,}
+        | \d{3,6}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{5,}
+        | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{2}[\p{Pd}\p{Zs}.)]{1,3}\d{3,}
+        | \d{6}[\p{Pd}\p{Zs}.)]{1,3}\d{7}
+        | \d{9,}",
     )
     .unwrap()
 });
@@ -731,14 +740,35 @@ mod tests {
         for data in [
             "someone@shop.invalid",
             "010-1234-5678",
+            "010 1234 5678",
+            "010.1234.5678",
+            "02)123-4567",
+            "010 - 1234 - 5678",
             "110-123-456789",
+            "110 123 456789",
+            "1002.123.456789",
+            "123 45 67890",
+            "123456-78-901-234",
             "900101-1234567",
+            "900101 1234567",
+            "900101.1234567",
             "1234 5678 9012 3456",
+            "1234.5678.9012.3456",
             "예약 1234567890",
         ] {
             assert!(refused(example, data).contains("a real account"), "{data}");
         }
-        for invented in ["owner@example.com", "2032-01-02 08:10", "18,000원"] {
+        for invented in [
+            "owner@example.com",
+            "2032-01-02 08:10",
+            "2032.01.02 08:10",
+            "2032. 1. 2. - 2032. 1. 5.",
+            "2032-01-02 2032-01-05",
+            "2031.12 - 2032.01",
+            "08:10 - 09:30",
+            "18,000원 + 3,000원 = 21,000원",
+            "18000원 3000원",
+        ] {
             let text = shipped(ID).replace(example, invented);
             Catalog::parse(&[(ID, &text)], "").unwrap();
         }
