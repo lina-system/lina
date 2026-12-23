@@ -481,7 +481,7 @@ fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> 
 static CLAIMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static RELEASED: Condvar = Condvar::new();
 
-/// The only right to create or remove one run folder, until it is dropped.
+/// The right to create or remove one run's folder, until it is dropped.
 pub struct FolderClaim(PathBuf);
 
 impl FolderClaim {
@@ -556,9 +556,10 @@ pub fn prepare_run_temp_with_hook(
     owner: &Owner,
     after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
 ) -> Result<RunTemp, OwnerError> {
-    fs::create_dir_all(node_folder).map_err(OwnerError::Ledger)?;
+    fs::create_dir_all(node_folder.join(RUNS_DIR)).map_err(OwnerError::Ledger)?;
     let abs_node = fs::canonicalize(node_folder).map_err(OwnerError::Ledger)?;
-    let runs_dir = abs_node.join(RUNS_DIR);
+    // Canonical like the path a sweep claims, also when `runs` is a link to another disk.
+    let runs_dir = fs::canonicalize(abs_node.join(RUNS_DIR)).map_err(OwnerError::Ledger)?;
     let root = runs_dir.join(owner.run.to_string());
     let owner_file = root.join(OWNER_FILE);
     let tmp = root.join(TEMP_SUBDIR);
@@ -2288,13 +2289,16 @@ pub(crate) mod tests {
     }
 
     /// Sweeps an ended generation's folder again and again, each time starting the run's next
-    /// generation on the same path at a later one of the sweep's liveness checks.
+    /// generation on the same path at a later one of the sweep's liveness checks. `runs` is a link to another folder.
     pub(crate) fn reassign_at_every_check(
         base: &Path,
         sweep: impl Fn(&Path, &dyn Fn(Uuid, i64) -> bool),
     ) {
         for at in 0.. {
-            let node = base.join(at.to_string());
+            let (node, runs) = (base.join(at.to_string()), base.join(format!("{at}-runs")));
+            fs::create_dir_all(&node).unwrap();
+            fs::create_dir_all(&runs).unwrap();
+            std::os::unix::fs::symlink(&runs, node.join(RUNS_DIR)).unwrap();
             let run = Uuid::new_v4();
             let owner = |claim_generation| {
                 Owner::new(run, Some(run), unix_now() + 3600)
