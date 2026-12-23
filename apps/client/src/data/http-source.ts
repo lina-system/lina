@@ -88,7 +88,8 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; asking.abort(); socket?.close(); } };
   }
 
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS));
+  // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS), name !== "status");
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (!token) return headers;

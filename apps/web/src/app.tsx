@@ -9,6 +9,7 @@ import { useClock, useStore, type Store, type Want } from "../../client/src/data
 import { forgetToken, readToken } from "../../client/src/data/token";
 import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
+import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
@@ -34,8 +35,9 @@ import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-lis
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
 import { TokenEntry } from "./token-entry";
+import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
-import { BackIcon } from "./ui/icons";
+import { BackIcon, WarningIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
 import { InstallLabel } from "./ui/install-label";
 import { Ctx, SeenCtx, useApp, useMedia, type AppContext } from "./ui/parts";
@@ -173,6 +175,11 @@ export function Freshness() {
   );
 }
 
+function VersionNotice() {
+  const { store } = useApp(), update = sideToUpdate(APP_VERSION, store.get("status")?.core_version);
+  return update ? <div class="version-notice" role="status" data-testid="version-notice"><p class="notice-banner"><WarningIcon /><span>{W.updateNeeded[update]}</span></p></div> : null;
+}
+
 export function pushHref(model: Model, request: OpenRequest): string {
   if (!WORK_ONLY) return request.hash;
   if (request.kind === "reply") { const item = model.items.get(request.target); return item ? href({ name: item.kind === "goal" ? "goal" : "item", id: request.target }) : href({ name: "todos" }); }
@@ -276,6 +283,7 @@ function WideFrame({ route, tab, title, titleNode, tools, stack, beside = false,
           {stack && <PageBack stack={stack} />}
           <div class="toolbar-title">{titleNode ?? <ToolbarName title={String(title ?? "")} />}<Freshness /></div>
         </PageHeader>
+        <VersionNotice />
         <div class={panesClass} data-testid="panes" ref={panesRef} style={panesStyle}>{children}</div>
       </div>
       {after}
@@ -354,6 +362,7 @@ function PhoneShell({ route, stack, scroll }: { route: Route; stack: readonly st
           : talkAgent ? <TalkHead agent={talkAgent} />
           : <h1 class="toolbar-name one-line" data-testid="screen-title">{goalList ? W.home : titleOf(route, model, store)}</h1>}
       </PageHeader>
+      <VersionNotice />
       <main class="phone-main" ref={mainRef} inert={sideOpen || !!page} data-testid={frame ? "detail-frame" : undefined} data-frame={frame ? "page" : undefined}>
         {frame ? <FrameBody key={href(route)} route={route} /> : panel ? <TodoPanelBody panel={panel} /> : <Screen route={route} />}
       </main>
