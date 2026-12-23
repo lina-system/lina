@@ -1,7 +1,11 @@
-import { act, cleanup, fireEvent, waitFor, within } from "@testing-library/preact";
+import { act, cleanup, fireEvent, render, waitFor, within } from "@testing-library/preact";
+import { createElement } from "preact";
 import { afterEach, expect, test, vi } from "vitest";
+import { Store } from "../../client/src/data/store";
+import { App } from "./app";
 import { SyntheticSource } from "./data/synthetic-source";
-import { openApp, openProfile } from "./test/helpers";
+import { openApp, openProfile, setWide } from "./test/helpers";
+import { SettingsEdits } from "./ui/settings-edits";
 import { W } from "../../client/src/words";
 
 afterEach(() => { cleanup(); vi.restoreAllMocks(); localStorage.clear(); delete document.documentElement.dataset.theme; });
@@ -27,6 +31,22 @@ test("a setting that was never read is neither on nor off", async () => {
   expectUnknown(view, view.getByTestId("notification-switch"));
 });
 
+test("a setting still loading is neither on nor off", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source);
+  let answer = () => {};
+  const late = new Promise<void>((resolve) => { answer = resolve; });
+  source.read = (async (name, id) => { if (name === "settings") await late; return read(name, id); }) as SyntheticSource["read"];
+  setWide();
+  history.replaceState(null, "", "/app/#/me");
+  const view = render(createElement(App, { store: new Store(source) }));
+  openProfile(view);
+  const toggle = view.getByTestId("notification-switch") as HTMLButtonElement;
+  expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), toggle.disabled]).toEqual([null, null, true]);
+  expect(toggle.textContent).toBe(W.notifyAll + W.loading);
+  answer();
+  await waitFor(() => expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), toggle.disabled]).toEqual(["switch", "true", false]));
+});
+
 test("one tap turns notifications off for every client, and a reload keeps the choice", async () => {
   const source = new SyntheticSource(), write = vi.spyOn(source, "patchSettings");
   const { toggle } = await openSwitch(source);
@@ -50,6 +70,61 @@ test("a refused save returns to the confirmed setting, and a change made elsewhe
   expect(toggle.getAttribute("aria-checked")).toBe("true");
   source.settingsPatchedElsewhere({ notifications: { enabled: false } });
   await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("false"));
+  expect(view.queryByText(W.writeFailed)).toBeNull();
+  expect(toggle.textContent).toContain(W.switchOff);
+});
+
+test("a refusal's reason outlives this app's other saves and ends with a change made elsewhere", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note: () => {} }, () => {}), write = vi.spyOn(source, "patchSettings");
+  write.mockResolvedValueOnce({ ok: false, status: 422, detail: "refused" });
+  edits.change("notifications", { notifications: { enabled: false } });
+  await waitFor(() => expect(edits.error("notifications")).toBe("refused"));
+  const before = edits.view!.revision.id;
+  edits.change("other", { devices: { nodes: { "모래톱": { cap: 3 } } } });
+  await waitFor(() => expect(edits.view!.revision.id).not.toBe(before));
+  expect([edits.error("other"), edits.error("notifications")]).toEqual([undefined, "refused"]);
+  source.settingsPatchedElsewhere({ notifications: { enabled: false } });
+  await waitFor(() => expect(edits.settings().notifications?.enabled).toBe(false));
+  expect(edits.error("notifications")).toBeUndefined();
+});
+
+test("after a refusal whose read failed too, a press shows its choice while it saves and a second press undoes it", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source), send = source.patchSettings.bind(source);
+  let down = true, save = () => {};
+  const saving = new Promise<void>((resolve) => { save = resolve; });
+  const write = vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null })
+    .mockImplementationOnce(async (...args) => { await saving; return send(...args); });
+  const { view, toggle } = await openSwitch(source), menu = within(view.getByTestId("profile-menu"));
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  fireEvent.click(toggle);
+  await menu.findByText(W.writeFailed);
+  await waitFor(() => expect(view.store.status("settings")).toBe("failed"));
+  fireEvent.click(toggle);
+  await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+  expect([toggle.getAttribute("role"), toggle.getAttribute("aria-checked"), menu.queryByText(W.readFailed())]).toEqual(["switch", "false", null]);
+  fireEvent.click(toggle);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  down = false;
+  save();
+  await waitFor(() => expect(write.mock.calls.map(([patch]) => patch)).toEqual([false, false, true].map((enabled) => ({ notifications: { enabled } }))));
+  await waitFor(() => expect(view.store.get("settings")?.settings.notifications?.enabled).toBe(true));
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
+});
+
+test("a refusal is announced where it was pressed, and not again when the menu opens anew", async () => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "patchSettings").mockResolvedValueOnce({ ok: false, status: 0, detail: null });
+  const { view, toggle } = await openSwitch(source);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  fireEvent.click(toggle);
+  expect((await within(view.getByTestId("profile-menu")).findByRole("alert")).textContent).toBe(W.writeFailed);
+  fireEvent.click(view.getByTestId("profile-close"));
+  const again = within(openProfile(view));
+  expect(await again.findByText(W.writeFailed)).toBeTruthy();
+  expect(again.queryByRole("alert")).toBeNull();
 });
 
 test("a saved choice whose new setting cannot be read shows neither on nor off, and a retry reads it again", async () => {

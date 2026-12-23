@@ -14,10 +14,12 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
 interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
+/** Why a save was refused, and the revisions it still speaks of: the one it was sent on and those this app wrote after it. */
+interface Refusal { readonly text: string; readonly revisions: Set<string>; }
 
 export class SettingsEdits {
   private edits: Edit[] = [];
-  private readonly errors = new Map<string, string>();
+  private readonly errors = new Map<string, Refusal>();
   private sending: Promise<void> = Promise.resolve();
   private generation = 0;
   private nextId = 1;
@@ -33,7 +35,9 @@ export class SettingsEdits {
   get rollingBack() { return this.rolling; }
 
   settings(): Settings { return this.edits.reduce<Settings>((s, e) => mergePatch(s, e.patch), this.view?.settings ?? {}); }
-  error(key: string) { return this.errors.get(key); }
+  /** A change made elsewhere is a newer state, so an older refusal says nothing about it. */
+  error(key: string) { const refusal = this.errors.get(key); return refusal && this.view && refusal.revisions.has(this.view.revision.id) ? refusal.text : undefined; }
+  saving(key: string) { return this.edits.some((e) => e.key === key); }
 
   change(key: string, patch: SettingsPatch): void {
     if (!this.writable) return;
@@ -60,17 +64,21 @@ export class SettingsEdits {
         if (generation !== this.generation) return;
         const revision = this.basis;
         if (revision === null || this.view?.revision.id !== revision) await this.stale();
-        else await this.settle(key, await send(revision), sent);
+        else await this.settle(key, revision, await send(revision), sent);
         this.notify();
       } finally { this.pending -= 1; }
     };
     return (this.sending = this.sending.then(run, run));
   }
 
-  private async settle(key: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
-    if (result.ok) { this.basis = result.data.revision.id; await this.store.invalidate(SETTINGS_REVISED); sent(); }
+  private async settle(key: string, revision: string, result: WriteResult<SettingsWritten>, sent: () => void): Promise<void> {
+    if (result.ok) {
+      const written = this.basis = result.data.revision.id;
+      for (const { revisions } of this.errors.values()) if (revisions.has(revision)) revisions.add(written);
+      await this.store.invalidate(SETTINGS_REVISED); sent();
+    }
     else if (result.status === 412) await this.stale();
-    else { this.errors.set(key, settingsError(result)); await this.dropQueued(); }
+    else { this.errors.set(key, { text: settingsError(result), revisions: new Set([revision]) }); await this.dropQueued(); }
   }
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }
