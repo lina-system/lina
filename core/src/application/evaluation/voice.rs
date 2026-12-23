@@ -20,6 +20,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio_postgres::{Client, Config, NoTls};
 use uuid::Uuid;
 
+use crate::goals;
 use crate::memory::briefing;
 use crate::model::{Magpie, ModelError, Purpose, Request};
 use crate::permissions::ask::todo;
@@ -45,16 +46,7 @@ const ANSWERS: usize = 8;
 const AGENT_SQL: &str =
     "INSERT INTO world.agents (agent_id, model, reasoning_effort, persona, display_name, specialty)
     VALUES ($1, $2, $3, $4, $5, $6)";
-// `memory.search` finds the work records of every agent, so a retired agent's keep no words for a later situation to
-// find. The rows stay, since others refer to them; a blank stands where the store refuses an empty text.
-const RETIRE_SQL: &str = "WITH goal AS (
-        UPDATE goals.goals SET title = ' ', direction = '', line = '' WHERE agent = $1
-    ), todo AS (
-        UPDATE goals.todos SET what = ' ', why = '', line = '', note = NULL, answer = NULL WHERE keeper = $1
-    ), decision AS (
-        UPDATE goals.decisions SET sentence = ' ', data = NULL WHERE agent = $1
-    )
-    UPDATE world.agents SET model = NULL WHERE agent_id = $1";
+const RETIRE_SQL: &str = "UPDATE world.agents SET model = NULL WHERE agent_id = $1";
 const PAGE_SQL: &str =
     "INSERT INTO memory.pages (slug, agent_id, type, title, compiled_truth, person)
     VALUES ($1, $2, 'person', $1, '', 'owner')
@@ -985,6 +977,7 @@ impl LongRunner<'_> {
 }
 
 async fn retire_agent(owner: &Client, id: &AgentId) -> Result<(), tokio_postgres::Error> {
+    goals::blank_records(owner, id).await?;
     owner.execute(RETIRE_SQL, &[&id.as_str()]).await?;
     Ok(())
 }
