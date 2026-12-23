@@ -493,6 +493,8 @@ interface RemoteServerOptions {
 	/** The answer to the nth tool call, which has run by then: HTTP, or a JSON-RPC error; the tool's result when undefined. */
 	answer?: (call: number) => Response | JsonRpcError | undefined | Promise<Response | JsonRpcError | undefined>;
 	/** The tool's result, instead of the usual one. Over HTTP+SSE the stream carries it also when `answer` is HTTP. */
+	/** Error that an SSE stream gives after `answer` replied to the POST. */
+	streamed?: JsonRpcError;
 	result?: () => MCPToolCallResult;
 	/** Redirect every POST to `/mcp` to the address that serves it, as a server does that wants a trailing slash. */
 	redirects?: boolean;
@@ -584,8 +586,10 @@ function startRemoteServer(kind: RemoteKind, options: RemoteServerOptions = {}) 
 					const answer = await options.answer?.(seen.toolCalls);
 					result = options.result?.() ?? toolCallResult("recovered");
 					if (!(answer instanceof Response)) error = answer;
-					else if (kind === "sse" && options.result) posted = answer;
-					else return answer;
+					else if (kind === "sse" && (options.result || options.streamed)) {
+						posted = answer;
+						error = options.streamed;
+					} else return answer;
 					break;
 				}
 			}
@@ -986,6 +990,47 @@ describe("a remote tool call that fails", () => {
 		},
 		20_000,
 	);
+
+	it("tells the agent that a call may have run when an error follows a redirect over HTTP+SSE", async () => {
+		const { remote, call } = await connect("sse", {
+			answer: () => redirectMoved(303),
+			moved: () => new Response(null, { status: 202 }),
+			streamed: { code: -32603, message: "Internal error" },
+		});
+		const text = textOf(await call());
+		expect(remote.seen.toolCalls).toBe(1);
+		expect(text).toContain("may already have run; check its effect before retrying");
+		expect(text).toContain("MCP error -32603: Internal error");
+	}, 20_000);
+
+	it.each<RemoteKind>(["http", "modern"])(
+		"tells the agent that a %s call may have run when the error after its redirect has no usable code",
+		async kind => {
+			const connected = await connect(kind, {
+				answer: n => (n === 1 ? redirectMoved(307) : undefined),
+				moved: async request => {
+					const { id } = (await request.json()) as { id: number };
+					const body = `{"jsonrpc":"2.0","id":${JSON.stringify(id)},"error":{"code":1e999,"message":"Internal error"}}`;
+					return new Response(body, { headers: { "Content-Type": "application/json" } });
+				},
+			});
+			await expectNotRepeated(connected);
+		},
+		20_000,
+	);
+
+	it("shows the details of a header mismatch that follows a redirect", async () => {
+		const { remote, call } = await connect("modern", {
+			answer: n => (n === 1 ? redirectMoved(307) : undefined),
+			moved: async request => {
+				const { id } = (await request.json()) as { id: number };
+				const error = { code: -32020, message: "Header mismatch", data: { bookingId: "B-77" } };
+				return Response.json({ jsonrpc: "2.0", id, error });
+			},
+		});
+		expect(textOf(await call())).toContain("B-77");
+		expect(remote.seen.toolCalls).toBe(1);
+	}, 20_000);
 
 	it("tells the agent that a call may have run when an origin-locked server redirects it with HTTP 303", async () => {
 		await expectNotRepeated(
