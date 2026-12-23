@@ -39,7 +39,7 @@ All of these are needed. Record the evidence as [service review](../../toolbox/R
 
 ## What LINA already has and what is missing
 
-This table comes from reading the code at `c6a85b0fb`. Only two points were also run, against a fake service on the same machine: the engine sent one call twice after HTTP 404, 502 and 503, and it takes the read-only mark from the server.
+This table comes from reading the code at `c6a85b0fb`. One point has changed since then: a goal turn now gets its agent's MCP servers, but may only read through them ([MCP servers](../core/mcp.md), lina#856). Only two points were also run, against a fake service on the same machine: the engine sent one call twice after HTTP 404, 502 and 503, and it takes the read-only mark from the server.
 
 | Requirement | Existing mechanism | Missing |
 |---|---|---|
