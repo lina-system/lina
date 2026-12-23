@@ -276,3 +276,42 @@ async fn a_subagent_with_a_long_prompt_does_not_compact_the_conversation() {
     assert!(sent.len() == 7 && sent.iter().all(|r| !sys(r).starts_with(SUMMARISING)));
     assert!(recorded(&db, &m, 2, "test-model").await == lead_total() + 3 * 3_501);
 }
+
+/// A subagent runs on the agent's own model unless a size is chosen, so its result would tell the agent which one it has.
+#[tokio::test]
+async fn a_subagents_result_names_neither_the_model_nor_the_effort() {
+    for (db_name, fails, said) in [
+        ("engine_task_unnamed", false, "Looked."),
+        ("engine_task_unnamed_failure", true, "400"),
+    ] {
+        let db = alpha_db(db_name);
+        db.lina_core(&[
+            "agent",
+            "set",
+            "alpha",
+            "--model",
+            "hub/route/test:model",
+            "--reasoning-effort",
+            "high",
+        ]);
+        let m = Magpie::answering(move |req| {
+            if subagent(req) && fails {
+                Reply::Status(400, "the request is refused".into())
+            } else if subagent(req) {
+                says("Looked.")
+            } else if results(&req.body).is_empty() {
+                rcall!("call_task", task {"context": "Check the build.", "tasks": [{"task": "Look.", "solutionSpace": "one look", "name": "Looker"}]})
+            } else {
+                says("Done.")
+            }
+        });
+        let core = Core::start(&db, &m);
+        say_ok(&core, "Have a helper look.").await;
+        let told = results(&last_body(&m));
+        let [(_, told)] = told.as_slice() else {
+            panic!("{told:?}")
+        };
+        has! { told; "<task-result", said };
+        lacks! { told; "test:model", "lina-0", "high" };
+    }
+}

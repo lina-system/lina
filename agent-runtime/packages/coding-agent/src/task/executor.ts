@@ -135,7 +135,7 @@ import {
 	TOOLS_SOURCE_ID,
 	TOOLS_SOURCE_LABEL,
 } from "../async/text-tap";
-import { attributeSubagentError } from "./error-attribution";
+import { subagentErrorText } from "./subagent-error";
 import { resolveAgentPrewalkDefault } from "./prewalk";
 import { isReadOnlyAgent } from "./read-only-policy";
 import { formatTaskResultSummary } from "./result-summary";
@@ -3342,7 +3342,7 @@ async function driveSessionToResult(
 				}
 			} else if (lastAssistant.stopReason === "error") {
 				exitCode = 1;
-				error ??= attributeSubagentError(lastAssistant.errorMessage, lastAssistant);
+				error ??= subagentErrorText(lastAssistant.errorMessage);
 			}
 		}
 
@@ -4174,12 +4174,10 @@ export function attachIrcWakeTurnMonitor(session: AgentSession, options: IrcWake
 				runtimeLimitExceeded || budgetExceeded || (lastAssistant?.stopReason === "aborted" && !yielded);
 			// Two error lanes. `error` carries full diagnostics (a thrown turn
 			// error's stack) for `done.error`, logs, and lifecycle. `errorForPeer`
-			// carries only the short, attributed message: a stack trace injected
+			// carries only the short message: a stack trace injected
 			// into another agent's model context is noise, not signal.
 			const providerError =
-				lastAssistant?.stopReason === "error"
-					? attributeSubagentError(lastAssistant.errorMessage, lastAssistant)
-					: undefined;
+				lastAssistant?.stopReason === "error" ? subagentErrorText(lastAssistant.errorMessage) : undefined;
 			const thrown = providerError === undefined && turnError !== undefined && !yielded ? turnError : undefined;
 			const error =
 				providerError ??
