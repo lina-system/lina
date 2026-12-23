@@ -75,11 +75,11 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, atta
   const own = item.kind === "todo" && ownTodo(item), light = own && attached && !assignedOther(item) && !item.todo.prepared;
   const line = own && wide;
   // Only an open to-do is late; a finished one keeps its day.
-  const late = Boolean(item.due && item.due < model.today && !card.struck), day = item.due && (item.due < model.today && !late ? dayLabel(item.due) : dueLabel(item.due, model.today));
+  const late = Boolean(item.due && item.due < model.today && !card.struck), day = item.due && (card.struck ? dayLabel(item.due) : dueLabel(item.due, model.today));
   const tone = card.struck ? "" : late ? " is-overdue" : day === W.dueToday || day === W.dueTomorrow ? " is-today" : "";
   const goal = line && item.kind === "todo" && item.goal_id ? rows.find((row) => row.id === item.goal_id)?.title : undefined;
   const face = (item.kind === "todo" && assignedOther(item)) || item.agent;
-  // In a wide thread a question with nothing to choose from is one row that leads to where it is answered.
+  // In a wide thread a question with nothing to choose from is one row.
   const plain = asks && wide && attached !== undefined && !card.options.length && !card.approval;
   const look = [card.folded && "is-folded", card.struck && "is-struck", asks && "is-question", card.approval && "is-approval", !asks && !card.folded && "is-row", own && "is-todo", item.kind === "goal" && "is-goal", plain && "is-plain", light && "is-attached", docked && "is-docked", glass && "glass"].filter(Boolean).join(" ");
   return (
@@ -101,7 +101,6 @@ export function ItemCard({ id, docked = false, dockLabel, selected = false, atta
         </span>
         {goal ? <span class="item-card-goal one-line" title={goal}>{goal}</span> : null}
         {line ? <span class="item-card-due">{day ? <span class={`due-date${tone}`}>{day}</span> : null}<span role="img" aria-label={agentName(model, face)}><AgentMark id={face} /></span></span> : null}
-        {plain ? <button type="button" class="item-card-reply" aria-label={`${card.title} ${W.answerIt}`} onClick={() => openItem({ kind: "item", id: item.id })}>{W.answerIt}</button> : null}
         {quote && !docked && item.kind === "goal" && item.state !== "done" && item.state !== "dropped" ? (
           <button type="button" class="item-card-quote" aria-pressed={quote.quoted} aria-label={W.quoteGoal(card.title)} data-testid="goal-quote" onClick={quote.toggle}>{W.quote}</button>
         ) : null}

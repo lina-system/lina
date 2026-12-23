@@ -53,7 +53,7 @@ export const W = {
   thisDevice: "이 기기", versionGroup: "버전", appVersion: "앱", coreVersion: "코어", forgetDevice: "이 기기에서 잊기",
   due: "마감일", done: "완료", notDone: "완료 안 됨", agents: "에이전트", goals: "목표", sidebar: "메뉴", wordmark: "LINA",
   activity: "활동", search: "검색", searchNone: "결과 없음", searchClear: "검색어 지우기", panel: "패널", resize: "폭 조절", sheetTaller: "전체 높이로", sheetShorter: "절반 높이로", back: "뒤로", ask: "질문",
-  dueOverdue: "지남", dueToday: "오늘", dueTomorrow: "내일", dueIn: (days: number) => `${days}일 남음`, duePast: (days: number) => `${days}일 지남`, answerIt: "답하기", dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
+  dueOverdue: "지남", dueToday: "오늘", dueTomorrow: "내일", dueIn: (days: number) => `${days}일 남음`, duePast: (days: number) => `${days}일 지남`, dueWeek: "이번 주", agentGoals: "목표", why: "왜", follows: "이어서", decided: "결정",
   results: "결과",
   reply: "답글", react: "반응", share: "공유", moreActions: "더보기",
   copyLink: "링크 복사", saveToDesk: "데스크에 저장", addToTodo: "할 일로",
