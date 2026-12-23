@@ -2,7 +2,7 @@
 
 > Architecture: [Shared contracts](../ARCHITECTURE.md#shared-contracts)
 
-See also [Shared core platform](README.md#shared-core-platform). Committed state changes append to `public.events` under the transaction advisory lock `public.events` with monotonically increasing `seq` values (`core/src/platform/events.rs`), and stream to clients over the `/api/lina/events` WebSocket using the `ChangeMessage` contract in [platform.yaml](../../contracts/openapi/platform.yaml).
+See also [Shared core platform](README.md#shared-core-platform). Committed state changes append to `public.events` under the transaction advisory lock `public.events` with monotonically increasing `seq` values (`core/src/platform/events.rs`), and stream to clients over the `/api/lina/events` WebSocket using the `ChangeMessage` contract in [platform.yaml](../../contracts/openapi/platform.yaml). One kind of row stays inside the core: `('settings', 'ordered', path)` keeps the time of [an order from chat that changed nothing](goals.md#outgoing-notifications-and-pacing). Its `at` is the time of the order.
 
 ## Sync cursor and resync
 

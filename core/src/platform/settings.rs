@@ -47,7 +47,11 @@ const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
     FROM public.settings ORDER BY rev DESC LIMIT $1";
 
 const CHANGED_SINCE: &str = "SELECT EXISTS (SELECT 1 FROM public.settings
-    WHERE coalesce((by ->> 'ordered_at')::timestamptz, at) > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))";
+    WHERE coalesce((by ->> 'ordered_at')::timestamptz, at) > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))
+    OR EXISTS (SELECT 1 FROM public.events WHERE source = 'settings' AND kind = 'ordered' AND id = $1 AND at > $2)";
+/// An order that found its setting as it wants it. `at` is the order's own time. `events::stream` sends it to no client.
+const ORDERED: &str =
+    "INSERT INTO public.events (source, kind, id, at) VALUES ('settings', 'ordered', $1, $2)";
 
 pub struct SettingsRevision {
     pub rev: i32,
@@ -483,10 +487,22 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .collect())
 }
 
-/// Whether a revision after `since` changed the setting at `path`. A revision that carries out an order from chat counts
-/// from when the person gave it (`by.ordered_at`), so a correction sent before it was carried out is newer. It waits for a write in progress, and no other
-/// write lands before this transaction ends.
-pub(crate) async fn changed_since(
+/// Keeps the time of an order that changed nothing: it is still the person's last word on the setting at `path`.
+pub(crate) async fn keep_order(
+    tx: &Transaction<'_>,
+    path: &str,
+    ordered_at: SystemTime,
+) -> Result<(), StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    tx.execute(ORDERED, &[&path, &ordered_at]).await?;
+    Ok(())
+}
+
+/// Whether anything after `since` settled the setting at `path`: a revision that changed it, or an order that found it
+/// as it is ([`keep_order`]). A revision that carries out an order from chat counts from when the person gave it
+/// (`by.ordered_at`), so a correction sent before it was carried out is newer. It waits for a write in progress, and no
+/// other write lands before this transaction ends.
+pub(crate) async fn settled_since(
     tx: &Transaction<'_>,
     path: &str,
     since: SystemTime,

@@ -173,12 +173,14 @@ async fn send_after(
     cursor: i64,
     revoked: Option<&Revocation>,
 ) -> Option<i64> {
-    let events = ok(store.events_after(cursor).await)?;
+    let mut events = ok(store.events_after(cursor).await)?;
     if !events.is_empty() && revoked.is_some() && !still_active(store, revoked).await? {
         close_revoked(socket).await;
         return None;
     }
     let cursor = events.last().map_or(cursor, |e| e.seq);
+    // An order that changed no setting (`settings::keep_order`) is nothing for a client to read again.
+    events.retain(|e| (e.source.as_str(), e.kind.as_str()) != ("settings", "ordered"));
     send(
         socket,
         &ChangeMessage::Batch {

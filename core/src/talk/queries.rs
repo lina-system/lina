@@ -153,25 +153,38 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
     ORDER BY m.message_id DESC LIMIT 1";
 
-// A steer shares the original turn. As in talk::kinds, cite the person's newest message.
-const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
+/// When the person last wrote message `m`: when the core received it, or saved its last edit. A row can be stored later.
+macro_rules! written_at {
+    () => {
+        "greatest(coalesce((m.native ->> 'received_at')::timestamptz, m.ts, m.observed_at), (SELECT max(e.finished_at)
+        FROM talk.queued_edits e
+        WHERE e.agent_id = m.agent_id AND e.message_uid = m.uid AND e.state = 'saved'))"
+    };
+}
+
+// A steer shares the original turn. Cite the message the person wrote last, which a waiting one stored after it is not.
+const RULE_SOURCE: &str = concat!(
+    "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
     FROM jsonb_array_elements(native #> '{input,parts}') WITH ORDINALITY AS p(part,n)
     WHERE part->>'type'='text'),
     coalesce(nullif(btrim(speaker_ref), ''), speaker)
-    FROM talk.messages
+    FROM talk.messages m
     WHERE turn_id=$1 AND role='user' AND speaker='owner' AND grade='owner' AND forgotten_at IS NULL
       AND NOT native ? 'answers'
       AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
-    ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
+    ORDER BY ",
+    written_at!(),
+    " DESC, message_id DESC LIMIT 1 FOR UPDATE"
+);
 
 const DATABASE_NOW: &str = "SELECT clock_timestamp()";
 
-const STANDS_ALONE: &str =
-    "SELECT greatest(coalesce((m.native ->> 'received_at')::timestamptz, m.ts, m.observed_at), (SELECT max(e.finished_at)
-        FROM talk.queued_edits e
-        WHERE e.agent_id = m.agent_id AND e.message_uid = m.uid AND e.state = 'saved'))
-    FROM talk.messages m
-    WHERE m.uid = $1 AND (m.native ?| array['ref','reply_to','retry_of']) IS NOT TRUE";
+const STANDS_ALONE: &str = concat!(
+    "SELECT ",
+    written_at!(),
+    " FROM talk.messages m
+    WHERE m.uid = $1 AND (m.native ?| array['ref','reply_to','retry_of']) IS NOT TRUE"
+);
 
 const MESSAGE_ORIGINS: &str =
     "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),

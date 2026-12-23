@@ -37,8 +37,17 @@ fn owned(db: &Database, m: &Magpie, dir: &Path) -> Core {
 }
 
 async fn send_from(core: &Core, address: Option<&str>, body: Value) -> reqwest::Response {
+    send_to(core, "alpha", address, body).await
+}
+
+async fn send_to(
+    core: &Core,
+    agent: &str,
+    address: Option<&str>,
+    body: Value,
+) -> reqwest::Response {
     let mut request = client()
-        .post(format!("{}/alpha/talk", core.agents))
+        .post(format!("{}/{agent}/talk", core.agents))
         .header("x-lina-token", TOKEN)
         .json(&body);
     if let Some(address) = address {
@@ -47,6 +56,34 @@ async fn send_from(core: &Core, address: Option<&str>, body: Value) -> reqwest::
     let response = request.send().await.unwrap();
     assert_eq!(response.status(), 200);
     response
+}
+
+/// Starts a routine of alpha that says `prompt`.
+async fn run_routine(db: &Database, core: &Core, prompt: &str) {
+    let change = RoutineChange {
+        cron: Some("0 0 1 1 *"),
+        zone: Some("UTC"),
+        prompt: Some(prompt),
+        ..Default::default()
+    };
+    let now = DateTime::<Utc>::from(SystemTime::now());
+    let agent = AgentId::new("alpha");
+    let routine = cron::set(&store(db).await, &agent, "yearly", change, now)
+        .await
+        .unwrap()
+        .unwrap();
+    let run = client()
+        .post(format!(
+            "{}/agents/alpha/automations/{}/run",
+            api(core),
+            routine.0
+        ))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(run.status(), 200);
 }
 
 /// Turns the switch as the app does, from the owner's device.
@@ -137,13 +174,17 @@ fn told(m: &Magpie, id: &str) -> Value {
     serde_json::from_str(&text).unwrap()
 }
 
-/// The switch as any client reads it, with the number of settings revisions and of `settings` events.
+/// The switch as any client reads it, with the number of settings revisions and of the `settings` events clients get.
 async fn switch(db: &Database, core: &Core) -> (Value, i64, i64) {
     let read = get_json(core, "/settings").await;
     (
         read["settings"]["notifications"]["enabled"].clone(),
         db_cnt(db, "public.settings").await,
-        db_cnt(db, "public.events WHERE source = 'settings'").await,
+        db_cnt(
+            db,
+            "public.events WHERE source = 'settings' AND kind <> 'ordered'",
+        )
+        .await,
     )
 }
 
@@ -318,36 +359,8 @@ async fn words_that_are_not_the_owners_own_order_change_nothing() {
     settled(&db, &m, asked + 3).await;
     unchanged(&core, "card_answer").await;
 
-    let change = RoutineChange {
-        cron: Some("0 0 1 1 *"),
-        zone: Some("UTC"),
-        prompt: Some(OFF),
-        ..Default::default()
-    };
-    let now = DateTime::<Utc>::from(SystemTime::now());
-    let routine = cron::set(
-        &store(&db).await,
-        &AgentId::new("alpha"),
-        "yearly",
-        change,
-        now,
-    )
-    .await
-    .unwrap()
-    .unwrap();
     let asked = m.requests().len();
-    let run = client()
-        .post(format!(
-            "{}/agents/alpha/automations/{}/run",
-            api(&core),
-            routine.0
-        ))
-        .header("x-lina-token", TOKEN)
-        .header("x-forwarded-for", OWNER_ADDRESS)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(run.status(), 200);
+    run_routine(&db, &core, OFF).await;
     settled(&db, &m, asked + 3).await;
     unchanged(&core, "routine").await;
 
@@ -384,20 +397,13 @@ async fn the_newest_message_of_the_turn_decides() {
 
     for (opening, joining, release) in [
         ("How was your day?", OFF, release_first),
-        (
-            "Turn notifications on",
-            "What time is it?",
-            release_second,
-        ),
+        ("Turn notifications on", "What time is it?", release_second),
     ] {
         let mut turn = send_from(&core, Some(OWNER_ADDRESS), typed(opening)).await;
         let mut body = String::new();
         read(&mut turn, &mut body, Some("event: assistant.delta")).await;
         let joined = send_from(&core, Some(OWNER_ADDRESS), typed(joining)).await;
-        assert_eq!(
-            frames(&whole(joined).await)[0].data["delivery"],
-            "steered"
-        );
+        assert_eq!(frames(&whole(joined).await)[0].data["delivery"], "steered");
         release.send(()).unwrap();
         read(&mut turn, &mut body, None).await;
         done(&frames(&body));
@@ -554,30 +560,7 @@ async fn an_order_that_waits_for_a_routine_does_not_undo_a_change_made_meanwhile
     replies.extend(calls_it("late", false));
     let m = scripted_turns(replies);
     let core = owned(&db, &m, &dir);
-    let change = RoutineChange {
-        cron: Some("0 0 1 1 *"),
-        zone: Some("UTC"),
-        prompt: Some("Say hello."),
-        ..Default::default()
-    };
-    let now = DateTime::<Utc>::from(SystemTime::now());
-    let agent = AgentId::new("alpha");
-    let routine = cron::set(&store(&db).await, &agent, "yearly", change, now)
-        .await
-        .unwrap()
-        .unwrap();
-    let run = client()
-        .post(format!(
-            "{}/agents/alpha/automations/{}/run",
-            api(&core),
-            routine.0
-        ))
-        .header("x-lina-token", TOKEN)
-        .header("x-forwarded-for", OWNER_ADDRESS)
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(run.status(), 200);
+    run_routine(&db, &core, "Say hello.").await;
     until_requests(&m, 1).await;
 
     let order = send_from(&core, Some(OWNER_ADDRESS), typed(OFF)).await;
@@ -646,6 +629,118 @@ async fn the_last_of_several_waiting_orders_wins() {
         by.validate(&line["by"]).unwrap();
         assert!(line["by"]["ordered_at"].is_string(), "{line}");
     }
+}
+
+/// The correction joins the running turn and finds the switch as it wants it, so it writes no revision.
+#[tokio::test]
+async fn a_correction_that_changes_nothing_still_outdates_a_waiting_order() {
+    let name = "notifications_corrected_in_turn";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    replies.extend(calls_it("correction", true));
+    replies.extend(calls_it("waiting", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    let owner = Some(OWNER_ADDRESS);
+    let mut running = send_from(&core, owner, typed("How was your day?")).await;
+    let mut body = String::new();
+    read(&mut running, &mut body, Some("event: assistant.delta")).await;
+
+    let mut waiting = send_from(&core, owner, typed_after(OFF)).await;
+    let mut waiting_body = String::new();
+    read(&mut waiting, &mut waiting_body, Some("event: talk.started")).await;
+    let joined = send_from(&core, owner, typed("Turn notifications on")).await;
+    assert_eq!(frames(&whole(joined).await)[0].data["delivery"], "steered");
+    release.send(()).unwrap();
+    read(&mut running, &mut body, None).await;
+    done(&frames(&body));
+    read(&mut waiting, &mut waiting_body, None).await;
+    done(&frames(&waiting_body));
+
+    assert_eq!(
+        told(&m, "correction"),
+        json!({"enabled": true, "changed": false})
+    );
+    let answer = told(&m, "waiting");
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+}
+
+#[tokio::test]
+async fn an_order_to_another_agent_outdates_a_waiting_one_and_tells_clients_nothing() {
+    let name = "notifications_two_agents";
+    let db = alpha_db(name);
+    db.lina_core(&["agent", "set", "beta", "--model", "test-model"]);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    replies.extend(calls_it("correction", true));
+    replies.extend(calls_it("waiting", false));
+    let mut replies = replies.into_iter();
+    // Beta's requests are answered while alpha's is still held.
+    let m = Magpie::concurrent(move |request| {
+        source_facts(request).unwrap_or_else(|| replies.next().expect("a scripted reply"))
+    });
+    let core = owned(&db, &m, &dir);
+    let owner = Some(OWNER_ADDRESS);
+    let mut client_events = listening(&core).await;
+    let mut running = send_from(&core, owner, typed("How was your day?")).await;
+    let mut body = String::new();
+    read(&mut running, &mut body, Some("event: assistant.delta")).await;
+    let waiting = send_from(&core, owner, typed_after(OFF)).await;
+
+    let correction = send_to(&core, "beta", owner, typed("Turn notifications on")).await;
+    done(&frames(&whole(correction).await));
+    assert_eq!(
+        told(&m, "correction"),
+        json!({"enabled": true, "changed": false})
+    );
+    release.send(()).unwrap();
+    read(&mut running, &mut body, None).await;
+    done(&frames(&body));
+    done(&frames(&whole(waiting).await));
+
+    let answer = told(&m, "waiting");
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+
+    // The first settings event a client gets is the first real change.
+    switch_in_app(&core, false).await;
+    let event = settings_event(&mut client_events).await;
+    assert_eq!(
+        (&event["kind"], &event["id"]),
+        (&json!("revised"), &json!("r1"))
+    );
+}
+
+/// A routine's turn takes no message, so the first order waits in memory and is stored after the second.
+#[tokio::test]
+async fn the_newest_message_is_the_one_received_last_not_stored_last() {
+    let name = "notifications_stored_late";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release, gate) = std::sync::mpsc::channel();
+    let mut replies = vec![Reply::Gated(vec!["One ".into(), "moment.".into()], gate)];
+    replies.extend(calls_it("newest", true));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    run_routine(&db, &core, "Say hello.").await;
+    until_requests(&m, 1).await;
+
+    let owner = Some(OWNER_ADDRESS);
+    let first = send_from(&core, owner, typed(OFF)).await;
+    let last = send_from(&core, owner, typed_after("Turn notifications on")).await;
+    release.send(()).unwrap();
+    assert_eq!(frames(&whole(first).await)[0].data["delivery"], "steered");
+    done(&frames(&whole(last).await));
+
+    assert_eq!(
+        told(&m, "newest"),
+        json!({"enabled": true, "changed": false})
+    );
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
 }
 
 #[tokio::test]

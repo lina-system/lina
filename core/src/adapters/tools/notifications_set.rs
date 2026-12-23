@@ -12,7 +12,9 @@ use crate::store::Transaction;
 
 const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices as a new message and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
 
-const OUTDATED: &str = "Nothing was changed. The switch was changed after this order arrived, and that change stands. If they still want the other setting, they can say so again.";
+const SWITCH: &str = "notifications.enabled";
+
+const OUTDATED: &str = "Nothing was changed. After this order arrived, the switch was changed or the person gave a newer order, and that stands. If they still want the other setting, they can say so again.";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -98,8 +100,8 @@ async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, To
     let written = crate::talk::queries::stands_alone_since(tx, &uid)
         .await?
         .ok_or_else(refused)?;
-    // An order is carried out once: a change after it, by the order itself or by a client, is the newer word.
-    let outdated = crate::settings::changed_since(tx, "notifications.enabled", written).await?;
+    // An order is carried out once: a newer order, or a change after it by a client, is the newer word.
+    let outdated = crate::settings::settled_since(tx, SWITCH, written).await?;
     ensure!(
         !outdated || outgoing::read_notifications_enabled(tx).await? == enabled,
         OUTDATED
@@ -111,7 +113,12 @@ async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, To
         "ordered_at": DateTime::<Utc>::from(written).to_rfc3339(),
     });
     match outgoing::write_notifications_enabled(tx, enabled, &by, outgoing::now_utc()).await {
-        Ok(changed) => Ok(json!({"enabled": enabled, "changed": changed})),
+        Ok(changed) => {
+            if !changed {
+                crate::settings::keep_order(tx, SWITCH, written).await?;
+            }
+            Ok(json!({"enabled": enabled, "changed": changed}))
+        }
         Err(OutgoingError::Store(e)) => Err(e.into()),
         Err(e) => Err(err(format!("Nothing was changed: {e}")).into()),
     }
