@@ -242,6 +242,9 @@ struct Given {
 struct SendAsked {
     host: String,
     size: Option<u64>,
+    /// A page of the run's browser asked (lina#1206). A node without page traffic leaves it out.
+    #[serde(default)]
+    page: bool,
 }
 
 #[derive(Serialize)]
@@ -1989,9 +1992,16 @@ async fn send(
             {
                 return Ok(None);
             }
-            goals::blocked_send(tx, RunId(run), claim, &to.to_string(), asked.size)
-                .await
-                .map(Some)
+            goals::blocked_send(
+                tx,
+                RunId(run),
+                claim,
+                &to.to_string(),
+                asked.size,
+                asked.page,
+            )
+            .await
+            .map(Some)
         })
         .await?;
     let (answer, reason) = answered.ok_or_else(stale_claim)?;
