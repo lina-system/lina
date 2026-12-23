@@ -90,8 +90,34 @@ function wav(): Buffer {
   return file;
 }
 
-test.describe("audio over HTTP", () => {
+test.describe("a comparison over HTTP", () => {
   test.use({ serviceWorkers: "block" });
+  test("a file name longer than the pane, without a space, wraps inside its choice", async ({ page }) => {
+    const { mixes } = VIEW_EXAMPLES.compare.sources, long = "가을발매앨범타이틀곡최종마스터링전믹스검토용파일".repeat(6);
+    if (mixes.kind !== "files") throw new Error("the shared example compares files");
+    const named = { ...VIEW_EXAMPLES.compare, sources: { ...VIEW_EXAMPLES.compare.sources, mixes: { ...mixes, files: mixes.files.map((f, i) => ({ ...f, path: `${long}${i + 1}.wav` })) } }, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
+    const core = new SyntheticViews().put(named);
+    await serveCore(page, {
+      routes: [...LIST_ROUTES, ["desk"]],
+      onApi: async (route, url) => {
+        if (`${url.pathname}${url.search}` !== viewPath(named.id)) return false;
+        const read = await core.open(named.id);
+        if (read.ok) await route.fulfill({ json: read.view });
+        return read.ok;
+      },
+    });
+    await page.goto(`/app/${COMPARE}`);
+    const chips = part(page, "pick").getByRole("button");
+    await expect(chips).toHaveText([1, 2, 3].map((n) => `${long}${n}`));
+    const spill = await chips.evaluateAll((all) => all.map((chip) => {
+      const text = document.createRange();
+      text.selectNodeContents(chip);
+      const inner = text.getBoundingClientRect(), outer = chip.getBoundingClientRect();
+      return Math.max(outer.left - inner.left, inner.right - outer.right, outer.top - inner.top, inner.bottom - outer.bottom);
+    }));
+    expect(Math.max(...spill)).toBeLessThanOrEqual(0);
+  });
+
   test("a take plays from its file: its length, its place and its waveform come from the decoded sound", async ({ page }) => {
     const shown = { ...VIEW_EXAMPLES.compare, layout: VIEW_EXAMPLES.compare.layout.map((p) => (p.id === "listen" ? { ...p, labels: "shown" as const } : p)) };
     const core = new SyntheticViews().put(shown), files = new Set(shown.sources.mixes.kind === "files" ? shown.sources.mixes.files.map((f) => deskFilePath(f.repo, f.path)) : []);
