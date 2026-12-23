@@ -27,6 +27,10 @@ pub struct Item {
     pub id: String,
     pub why: String,
     pub state: State,
+    /// The systems the item applies to, all when empty. `merged` does not know the machine's system, so it keeps the item.
+    /// On another system the check does not apply, which is not a pass.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub os: Vec<Os>,
     /// Only on a forbidden item: whether removing it can lose data, so that the person has to approve it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub holds_data: Option<bool>,
@@ -56,6 +60,12 @@ pub enum Probe {
     Reach {
         target: Endpoint,
     },
+    /// What listens at this address, when the address is this machine's own: its process, service or container.
+    ListensHere {
+        target: Endpoint,
+    },
+    /// The private network's client, which answers the `tailscale` command, and the service it runs as.
+    PrivateNetwork {},
     NodePolling {},
     /// Every port open to other machines belongs to something the machine's list names.
     InboundPortsDeclared {},
@@ -148,8 +158,11 @@ pub enum Grant {
 pub enum Store {
     /// The node's `--warm-root`: build folders and package caches.
     Warm,
-    /// `files/` and `tasks/` in the node's folder.
+    /// `files/` and `tasks/` in the node's folder. A model file that a run fetched is in `files/`. A tool's own model files
+    /// are part of its install.
     Files,
+    /// The container runtime's images, without the pinned base image.
+    Images,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -346,12 +359,12 @@ fn read(text: &str) -> Baseline {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
     use std::path::Path;
 
     use serde_json::json;
 
-    use super::super::roster::Reserved;
+    use super::super::roster::{self, Entry, Reserved};
     use super::*;
 
     /// The state of the machine's item `id` and the list it comes from.
@@ -404,6 +417,7 @@ mod tests {
         for (id, expected) in [
             ("database", vec![Source::Role(Role::MainCore)]),
             ("gpu-driver", vec![Source::Role(Role::GpuServer)]),
+            ("image-cache", vec![Source::Role(Role::GpuServer)]),
             ("clock-sync", vec![Source::Common]),
             (
                 "extra-service",
@@ -579,5 +593,117 @@ mod tests {
             proof.unwrap().after,
             ["accelerator-ready:shelf", "node-polling"]
         );
+    }
+
+    /// Every set of roles the roster accepts, alone, with each add-on and with all of them.
+    fn accepted() -> Vec<Entry> {
+        let roles = PRECEDENCE.map(|role| serde_json::to_value(role).unwrap());
+        let add_ons = [
+            json!({"kind": "owner_window", "reason": "Games", "date": "2026-12-01", "drains": "node"}),
+            json!({"kind": "attachable_accelerator", "reason": "Shared", "date": "2026-12-01", "name": "dock"}),
+            json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": "bot",
+                   "reservation": {"memory_mib": 1, "cpus": 1}}),
+            json!({"kind": "unsteady_link", "reason": "Wireless", "date": "2026-12-01"}),
+        ];
+        let mut sets = vec![json!([]), json!(add_ons)];
+        sets.extend(add_ons.iter().map(|add_on| json!([add_on])));
+        let mut entries = Vec::new();
+        for bits in 1..1 << roles.len() {
+            let held: Vec<&Value> = (0..roles.len())
+                .filter(|i| bits & (1 << i) != 0)
+                .map(|i| &roles[i])
+                .collect();
+            for add_ons in &sets {
+                let machines = json!([{"name": "box", "roles": held, "add_ons": add_ons}]);
+                entries.extend(roster::parse(&machines).into_iter().flatten());
+            }
+        }
+        entries
+    }
+
+    /// Whether the probe can pass on `os` at all.
+    fn exists_on(probe: &Probe, os: Os) -> bool {
+        match probe {
+            Probe::Helper { .. } => os == Os::Macos,
+            Probe::Service { units }
+            | Probe::ContainerRuntime { units }
+            | Probe::BuildSlice { units } => units.iter().any(|unit| {
+                let systemd = [".service", ".socket", ".slice"];
+                systemd.iter().any(|end| unit.ends_with(end)) == (os == Os::Linux)
+            }),
+            _ => true,
+        }
+    }
+
+    #[test]
+    fn every_machine_the_roster_accepts_has_a_list_it_can_pass() {
+        let entries = accepted();
+        for role in PRECEDENCE {
+            assert!(entries.iter().any(|entry| entry.has(role)), "{role:?}");
+        }
+        for entry in &entries {
+            let machine = format!("{:?} {:?}", entry.roles, entry.add_ons);
+            let list = merged(&entry.roles, &entry.add_ons, &[]);
+            let states: HashMap<&str, State> = list
+                .iter()
+                .map(|listed| (listed.id.as_str(), listed.item.state))
+                .collect();
+            assert_eq!(states.len(), list.len(), "a repeated id: {machine}");
+            for listed in &list {
+                for target in &listed.after {
+                    let state = states.get(target.as_str());
+                    assert!(state.is_some(), "{} after {target}: {machine}", listed.id);
+                    assert!(
+                        listed.item.state != State::Required || state != Some(&State::Forbidden),
+                        "{} waits for the forbidden {target}: {machine}",
+                        listed.id
+                    );
+                }
+                if let Probe::LeftByRuns { objects } = &listed.item.check.probe {
+                    use RunObject::*;
+                    let keeps = [Account, Container, Database, Folder, Volume];
+                    assert_eq!(
+                        listed.item.holds_data,
+                        Some(objects.iter().any(|object| keeps.contains(object))),
+                        "{}: {machine}",
+                        listed.id
+                    );
+                }
+            }
+            let systems: Vec<Os> = [Os::Linux, Os::Macos]
+                .into_iter()
+                .filter(|os| {
+                    list.iter().all(|listed| match &listed.item.check.probe {
+                        Probe::Os { any } => any.contains(os),
+                        _ => true,
+                    })
+                })
+                .collect();
+            assert!(!systems.is_empty(), "no system fits: {machine}");
+            for os in systems {
+                for item in list.iter().map(|listed| listed.item) {
+                    let applies = item.os.is_empty() || item.os.contains(&os);
+                    assert!(
+                        item.state != State::Required
+                            || !applies
+                            || exists_on(&item.check.probe, os),
+                        "{} cannot pass on {os:?}: {machine}",
+                        item.id
+                    );
+                }
+            }
+            if entry.roles != [Role::UserComputer] {
+                for id in ["remote-access", "network-access"] {
+                    assert!(states.contains_key(id), "no {id}: {machine}");
+                }
+            }
+            if entry.has(Role::MainCore) {
+                let reach = list.iter().find(|listed| listed.id == "core-reach");
+                assert!(
+                    reach.unwrap().after.contains(&"core-service".to_owned()),
+                    "{machine}"
+                );
+            }
+        }
     }
 }

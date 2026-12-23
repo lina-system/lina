@@ -36,10 +36,7 @@
       "check": {
         "needs_join": false,
         "probe": {
-          "kind": "service",
-          "units": [
-            "tailscaled.service"
-          ]
+          "kind": "private_network"
         }
       }
     },
@@ -150,6 +147,23 @@
       }
     },
     {
+      "id": "image-cache",
+      "why": "Task images built ahead are reused by later runs, up to a cap. The pinned base image is never evicted.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "cache",
+          "store": "images",
+          "cap_gib": 60,
+          "evict": "oldest_use_first"
+        }
+      },
+      "after": [
+        "container-runtime"
+      ]
+    },
+    {
       "id": "run-databases",
       "why": "A test database lives in its run's slot. One left behind becomes a dependency nobody owns.",
       "state": "forbidden",
@@ -178,7 +192,21 @@
             "service",
             "timer",
             "schedule",
-            "port",
+            "port"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-containers",
+      "why": "A container left behind keeps the files written in it. Stopping it loses nothing. Removing it does.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
             "container"
           ]
         }

@@ -212,6 +212,8 @@ pub(super) fn reported_roles(facts: &Facts) -> Vec<Role> {
     }
 }
 
+const INVALID_NAME: &str = "must be 1 to 64 characters with no space around them";
+
 pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.trim() == name && name.chars().count() <= 64 && !name.contains('\0')
 }
@@ -286,10 +288,7 @@ pub(super) fn check(entries: &[Entry]) -> Vec<Fault> {
     for (i, entry) in entries.iter().enumerate() {
         let at = |field: &str| format!("machines[{i}].{field}");
         if !valid_name(&entry.name) {
-            faults.add(
-                at("name"),
-                "must be 1 to 64 characters with no space around them",
-            );
+            faults.add(at("name"), INVALID_NAME);
         } else if !names.insert(entry.name.as_str()) {
             faults.add(at("name"), format!("{} is listed twice", entry.name));
         }
@@ -318,6 +317,12 @@ pub(super) fn check(entries: &[Entry]) -> Vec<Fault> {
                     format!("must name one add-on: {}", valid.join(", "))
                 };
                 faults.add(at(&format!("exceptions[{j}].item")), fault);
+            }
+            if entry.exceptions[..j]
+                .iter()
+                .any(|other| other.item == exception.item)
+            {
+                faults.add(at(&format!("exceptions[{j}].item")), "is listed twice");
             }
             faults.filled(at(&format!("exceptions[{j}].reason")), &exception.reason);
             faults.date(at(&format!("exceptions[{j}].date")), &exception.date);
@@ -393,14 +398,12 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
         faults.filled(field("reason"), reason);
         faults.date(field("date"), date);
         let kind = match add_on {
-            AddOn::OwnerWindow { .. } => Some("owner_window"),
-            AddOn::ExtraService { .. } => Some("extra_service"),
-            AddOn::AttachableAccelerator { .. } | AddOn::UnsteadyLink { .. } => None,
+            AddOn::OwnerWindow { .. } => "owner_window",
+            AddOn::AttachableAccelerator { .. } => "attachable_accelerator",
+            AddOn::ExtraService { .. } => "extra_service",
+            AddOn::UnsteadyLink { .. } => "unsteady_link",
         };
-        if let Some(kind) = kind
-            && entry.has(Role::UserComputer)
-            && !entry.has(Role::MainCore)
-        {
+        if entry.has(Role::UserComputer) && !entry.has(Role::MainCore) {
             let fault = "needs a node, and a user computer that is not also main_core has none";
             faults.add(field("kind"), format!("{kind} {fault}"));
         }
@@ -412,8 +415,8 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
             let path = field(if name.is_some() { "name" } else { "kind" });
             faults.add(path, "is listed twice");
         }
-        if let Some(name) = name {
-            faults.filled(field("name"), name);
+        if name.is_some_and(|name| !valid_name(name)) {
+            faults.add(field("name"), INVALID_NAME);
         }
         if let AddOn::ExtraService {
             key_name: Some(key),
@@ -549,6 +552,14 @@ mod tests {
             ),
             (
                 with(
+                    "exceptions",
+                    json!([{"item": "timer", "reason": "kept", "date": "2026-12-01"},
+                           {"item": "timer", "reason": "kept longer", "date": "2026-12-02"}]),
+                ),
+                "machines[0].exceptions[1].item",
+            ),
+            (
+                with(
                     "data",
                     json!([{"id": "a", "kind": "original"}, {"id": "a", "kind": "original"}]),
                 ),
@@ -596,9 +607,11 @@ mod tests {
     }
 
     #[test]
-    fn a_user_computer_without_a_node_takes_no_add_on_that_drains_or_reserves_one() {
+    fn a_user_computer_without_a_node_takes_no_add_on() {
         for add_on in [
             json!({"kind": "owner_window", "reason": "Games", "date": "2026-12-01", "drains": "node"}),
+            json!({"kind": "attachable_accelerator", "reason": "Shared", "date": "2026-12-01", "name": "dock"}),
+            json!({"kind": "unsteady_link", "reason": "Wireless", "date": "2026-12-01"}),
             json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": "bot",
                    "reservation": {"memory_mib": 1, "cpus": 1}}),
         ] {
@@ -626,6 +639,7 @@ mod tests {
         assert!(parse(&with("add_ons", json!([service("bot"), service("radio")]))).is_ok());
         for (twice, field) in [
             (json!([service("bot"), service("bot")]), "name"),
+            (json!([service("bot"), service("bot ")]), "name"),
             (json!([link, link]), "kind"),
         ] {
             let path = format!("machines[0].add_ons[1].{field}");

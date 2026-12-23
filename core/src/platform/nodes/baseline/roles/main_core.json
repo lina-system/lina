@@ -1,9 +1,39 @@
 {
   "items": [
     {
+      "id": "remote-access",
+      "why": "The person and the core's approved commands reach the host over SSH.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "service",
+          "units": [
+            "ssh.service",
+            "ssh.socket",
+            "com.openssh.sshd"
+          ]
+        }
+      }
+    },
+    {
+      "id": "network-access",
+      "why": "The host may join the person's private network.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "private_network"
+        }
+      }
+    },
+    {
       "id": "container-runtime",
       "why": "The database runs in a container.",
       "state": "required",
+      "os": [
+        "linux"
+      ],
       "check": {
         "needs_join": false,
         "probe": {
@@ -32,6 +62,18 @@
       ]
     },
     {
+      "id": "local-gateway",
+      "why": "The gateway may run on this machine. Then what listens at its address belongs here.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "listens_here",
+          "target": "model_gateway"
+        }
+      }
+    },
+    {
       "id": "model-gateway",
       "why": "The core and every run reach models through it.",
       "state": "required",
@@ -41,12 +83,18 @@
           "kind": "reach",
           "target": "model_gateway"
         }
-      }
+      },
+      "after": [
+        "local-gateway"
+      ]
     },
     {
       "id": "core-service",
       "why": "It is the LINA server.",
       "state": "required",
+      "os": [
+        "linux"
+      ],
       "check": {
         "needs_join": false,
         "probe": {
@@ -59,6 +107,22 @@
       "after": [
         "database",
         "model-gateway"
+      ]
+    },
+    {
+      "id": "core-reach",
+      "why": "This machine's node and apps call the server like any other machine's.",
+      "state": "required",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "reach",
+          "target": "core"
+        }
+      },
+      "after": [
+        "clock-sync",
+        "core-service"
       ]
     },
     {
@@ -97,6 +161,9 @@
       "id": "build-slice",
       "why": "Its joint limits end a build that grows before a service is hurt.",
       "state": "required",
+      "os": [
+        "linux"
+      ],
       "check": {
         "needs_join": false,
         "probe": {

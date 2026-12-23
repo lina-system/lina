@@ -29,6 +29,17 @@
       }
     },
     {
+      "id": "network-access",
+      "why": "The host may join the person's private network.",
+      "state": "optional",
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "private_network"
+        }
+      }
+    },
+    {
       "id": "model-access",
       "why": "Agents in runs call models through the installation's gateway.",
       "state": "required",
@@ -167,7 +178,21 @@
             "service",
             "timer",
             "schedule",
-            "port",
+            "port"
+          ]
+        }
+      }
+    },
+    {
+      "id": "run-containers",
+      "why": "A container left behind keeps the files written in it. Stopping it loses nothing. Removing it does.",
+      "state": "forbidden",
+      "holds_data": true,
+      "check": {
+        "needs_join": false,
+        "probe": {
+          "kind": "left_by_runs",
+          "objects": [
             "container"
           ]
         }

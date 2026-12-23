@@ -18,6 +18,9 @@
       "id": "helper",
       "why": "Only the helper controls the person's screen, with the grants the person gave it.",
       "state": "required",
+      "os": [
+        "macos"
+      ],
       "check": {
         "needs_join": false,
         "probe": {
