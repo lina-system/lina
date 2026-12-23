@@ -563,7 +563,7 @@ describe("agent talk", () => {
     expect(vH.getByTestId("agent-talk").querySelector(".agent-talk-turns")?.textContent).not.toContain("답하는 중");
     await tick(TALK_FRAME_MS * 20);
     await waitFor(() => expect(box.queryAllByTestId("talk-live")).toHaveLength(0), { timeout: 5000 });
-    expect(line()?.tagName).toBe("BUTTON");
+    expect([line()?.tagName, line()?.textContent]).toEqual(["BUTTON", "릴리스 노트 정리"]);
     vH.unmount();
   });
 
