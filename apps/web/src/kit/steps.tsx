@@ -82,7 +82,8 @@ function StepRule({ decision }: { decision: number }) {
     if (!result) return W.loading;
     if (result.kind !== "data") return result.kind === "missing" ? W.notFound : W.readFailed();
     const { kind, guard, label } = result.data;
-    return `${guard || kind === "blocked" ? W.callHeld : W.callRan}${SEP}${guard ?? label ?? W.ruleUnnamed}`;
+    const ran = !guard && (kind === "allowed" || kind === "kept");
+    return `${ran ? W.callRan : W.callHeld}${SEP}${guard ?? label ?? W.ruleUnnamed}`;
   };
   return <div class="step-rule" data-testid="step-rule" role="status">{words()}</div>;
 }
@@ -95,7 +96,7 @@ function Step({ step, name, alone }: { step: StepView; name: string; alone: bool
       {step.decision === undefined || alone ? <div class="steps-row">{line}</div> : (
         <button type="button" class="steps-row" aria-expanded={open} onClick={() => setOpen(!open)}>{line}<Chevron open={open} /></button>
       )}
-      {step.decision !== undefined && open ? <StepRule decision={step.decision} /> : null}
+      {step.decision !== undefined && open ? <StepRule key={step.decision} decision={step.decision} /> : null}
       {step.found ? (
         <ul class="step-found" data-testid="step-found">
           {step.found.map((p) => <li key={p.url} class="one-line" title={p.url}>{p.title ? `${site(p.url)} · ${p.title}` : address(p.url)}</li>)}
