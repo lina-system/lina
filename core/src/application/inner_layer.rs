@@ -85,7 +85,7 @@ impl InnerStateReader for StoredInner {
                 .await?;
             Ok(notes
                 .into_iter()
-                .filter(|note| note.state == InnerState::Admitted)
+                .filter(|note| note.state == InnerState::Admitted && !note.held.is_empty())
                 .map(|note| note.held)
                 .collect())
         })

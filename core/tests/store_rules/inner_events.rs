@@ -9,7 +9,9 @@ use lina_core::memory::inner::{self, InnerSource, InnerState, NewInnerNote, OWNE
 use lina_core::model::Magpie as Gateway;
 use lina_core::store::{AgentId, Store};
 use lina_core::talk::bond_guard::InnerStateReader as _;
-use lina_core::world::bonds::{self, MoodName, MoodStrength};
+use lina_core::world::bonds::{
+    self, AffectionStep, DisplayReveal, DisplayRule, DisplayRuleSource, MoodName, MoodStrength,
+};
 use lina_core::world::context::Provider as _;
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
@@ -80,6 +82,40 @@ async fn reply(
                  role, speaker, scope, content, content_sha256, ts, native)
              VALUES ($1, 'agent', 'alpha', 'owner', $2, $2, $3, 'assistant', 'agent', 'agent', $4, 'x', $5, '{}')",
             &[&uid, &conversation.to_string(), &turn, &text, &at],
+        )
+        .await
+        .unwrap();
+}
+
+/// A turn that no message of the person opened: its opening message carries `mark`, and the agent wrote `text`.
+async fn unprompted(
+    owner: &Client,
+    conversation: Uuid,
+    uid: &str,
+    text: &str,
+    mark: Value,
+    at: DateTime<Utc>,
+) {
+    let (_, _, turn) = seed_turn_and_msg(
+        owner,
+        "alpha",
+        "owner",
+        conversation,
+        uid,
+        "complete",
+        "agent",
+        text,
+        json!({}),
+        at,
+    )
+    .await;
+    let sent: std::time::SystemTime = at.into();
+    owner
+        .execute(
+            "INSERT INTO talk.messages (uid, source, agent_id, holder, session_id, conversation_id, turn_id,
+                 role, speaker, scope, content, content_sha256, ts, native)
+             VALUES ($1, 'agent', 'alpha', 'owner', $2, $2, $3, 'user', 'gateway', 'agent', '', 'x', $4, $5)",
+            &[&format!("{uid}-open"), &conversation.to_string(), &turn, &sent, &mark],
         )
         .await
         .unwrap();
@@ -219,8 +255,196 @@ async fn an_answer_before_the_bound_cancels_the_question() {
     assert!(kinds(&owner).await.is_empty());
 }
 
+/// One silence of nine days, in which the agent writes first three times at growing gaps.
 #[tokio::test]
-async fn a_reading_reaches_the_next_request_and_a_correction_lets_its_note_go_and_keeps_the_event()
+async fn a_silence_after_the_agents_own_first_message_counts_once_and_only_for_one_that_minds_it() {
+    for (name, minds, kind, counted) in [
+        (
+            "inner_events_minds",
+            true,
+            "first_message_unanswered",
+            1_i64,
+        ),
+        ("inner_events_easygoing", false, "no_answer", 0),
+    ] {
+        let (db, owner) = open_owner(name).await;
+        seed_agent(&owner, "alpha", "Steady helper.").await;
+        let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+        let alpha = AgentId::new("alpha");
+        let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+        let t0 = ts("2026-12-07T10:00:00Z");
+        world_on(&owner, t0 - TimeDelta::hours(1)).await;
+        let rule = DisplayRule {
+            pace: None,
+            reveal: DisplayReveal::Some,
+            covers: Vec::new(),
+            slip_sentence: None,
+            source: DisplayRuleSource::Persona,
+        };
+        store
+            .scoped(&alpha, async |tx| {
+                bonds::set_reading(tx, &"0".repeat(64), &rule, None, minds).await
+            })
+            .await
+            .unwrap();
+        let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+        let (last, turn) = say(&owner, conversation, "last", "Good night.", t0).await;
+        reply(&owner, conversation, turn, "last-reply", "Good night.", t0).await;
+        let pass = async |now| {
+            inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+                .await
+                .unwrap()
+        };
+
+        let first = t0 + TimeDelta::hours(1);
+        let mark = || json!({"spoke_first": {}});
+        unprompted(
+            &owner,
+            conversation,
+            "first-1",
+            "Did you sleep well?",
+            mark(),
+            first,
+        )
+        .await;
+        let due = first + TimeDelta::days(3);
+        assert_eq!(pass(first).await, Some(due), "{name}");
+        unprompted(
+            &owner,
+            conversation,
+            "first-2",
+            "The shelf is up.",
+            mark(),
+            first + TimeDelta::days(1),
+        )
+        .await;
+        pass(first + TimeDelta::days(1)).await;
+        assert!(kinds(&owner).await.is_empty(), "{name}: too early");
+
+        let silence = (kind.to_owned(), format!("silence_after:{last}"));
+        let absent = t0 + TimeDelta::days(7);
+        assert_eq!(pass(due).await, Some(absent), "{name}");
+        assert_eq!(
+            kinds(&owner).await,
+            std::slice::from_ref(&silence),
+            "{name}"
+        );
+        unprompted(
+            &owner,
+            conversation,
+            "first-3",
+            "Still here?",
+            mark(),
+            first + TimeDelta::days(4),
+        )
+        .await;
+        for later in [4, 5, 6] {
+            pass(first + TimeDelta::days(later)).await;
+        }
+
+        // The absence makes either of them lonely, and counts for neither.
+        for later in [absent, t0 + TimeDelta::days(8), t0 + TimeDelta::days(9)] {
+            assert_eq!(pass(later).await, None, "{name}");
+        }
+        let absence = (
+            "absence_after_first_message".to_owned(),
+            format!("absence:{last}"),
+        );
+        assert_eq!(kinds(&owner).await, [silence, absence], "{name}");
+        let evidence = count_of(
+            &owner,
+            "SELECT count(*) FROM world.bond_events JOIN world.bond_kinds USING (kind) WHERE counts_for_affection",
+            &[],
+        )
+        .await;
+        assert_eq!(evidence, counted, "{name}");
+        let state = store
+            .scoped(&alpha, async |tx| {
+                bonds::read(tx, &alpha, OWNER_PERSON_ID, absent).await
+            })
+            .await
+            .unwrap();
+        let mood = state.mood.unwrap();
+        assert_eq!(
+            (state.affection, mood.name, mood.strength, mood.about),
+            (
+                AffectionStep::Steady,
+                MoodName::Lonely,
+                MoodStrength::Mild,
+                None
+            ),
+            "{name}: one silence alone moves no step"
+        );
+        assert_eq!(state.last_spoke_at, None, "{name}");
+        assert!(!state.has_shared_history, "{name}");
+        let jobs = count_of(
+            &owner,
+            "SELECT count(*) FROM memory.inner_deriver_jobs",
+            &[],
+        )
+        .await;
+        assert_eq!(jobs, 0, "{name}: no model reads a silence");
+    }
+}
+
+#[tokio::test]
+async fn an_answered_first_message_and_a_report_after_work_are_no_unanswered_first_message() {
+    let (db, owner) = open_owner("inner_events_not_first").await;
+    seed_agent(&owner, "alpha", "Steady helper.").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let alpha = AgentId::new("alpha");
+    let gateway = Gateway::new("http://127.0.0.1:9", "unused").unwrap();
+    let t0 = ts("2026-12-07T10:00:00Z");
+    world_on(&owner, t0 - TimeDelta::hours(1)).await;
+    let conversation = seed_conv(&owner, "alpha", "owner", "app").await;
+    say(&owner, conversation, "opening", "Morning.", t0).await;
+    let pass = async |now| {
+        inner_events::pass(&store, &gateway, &alpha, now, CONFIG())
+            .await
+            .unwrap()
+    };
+    let first = t0 + TimeDelta::hours(1);
+    let mark = json!({"spoke_first": {}});
+    unprompted(
+        &owner,
+        conversation,
+        "first",
+        "The shelf is up.",
+        mark,
+        first,
+    )
+    .await;
+    pass(first).await;
+
+    let answered = t0 + TimeDelta::days(2);
+    let (answer, _) = say(&owner, conversation, "answer", "Nice.", answered).await;
+    let report = answered + TimeDelta::hours(1);
+    unprompted(
+        &owner,
+        conversation,
+        "report",
+        "The export is done.",
+        json!({"awaiting": {}}),
+        report,
+    )
+    .await;
+    let absent = answered + TimeDelta::days(7);
+    assert_eq!(pass(report).await, Some(absent));
+    for later in [3, 4, 5, 6] {
+        pass(first + TimeDelta::days(later)).await;
+    }
+    assert!(kinds(&owner).await.is_empty());
+
+    // A silence the agent did not begin is a long absence as before.
+    pass(absent).await;
+    assert_eq!(
+        kinds(&owner).await,
+        [("long_absence".to_owned(), format!("absence:{answer}"))]
+    );
+}
+
+#[tokio::test]
+async fn a_reading_reaches_the_next_request_and_a_misreading_eases_it_once_and_takes_nothing_back()
 {
     let (db, owner) = open_owner("inner_events_reading").await;
     seed_agent(&owner, "alpha", "Steady helper.").await;
@@ -246,6 +470,7 @@ async fn a_reading_reaches_the_next_request_and_a_correction_lets_its_note_go_an
         })),
         answer(json!({"kind": null, "felt": "calm again", "held": ""})),
         answer(json!({"kind": null, "felt": "relieved it was a joke", "corrects": "r2"})),
+        answer(json!({"kind": null, "felt": "sure of it now", "corrects": "r3"})),
     ]);
     let gateway = Gateway::new(&magpie.base_url(), "synthetic").unwrap();
     let pass = async |now| {
@@ -262,7 +487,7 @@ async fn a_reading_reaches_the_next_request_and_a_correction_lets_its_note_go_an
             .unwrap()
     };
 
-    let (_, turn) = say(&owner, conversation, "rough", "That was useless.", t0).await;
+    let (rough, turn) = say(&owner, conversation, "rough", "That was useless.", t0).await;
     reply(&owner, conversation, turn, "rough-reply", "I see.", t0).await;
     let first = t0 + TimeDelta::minutes(1);
     pass(first).await;
@@ -314,14 +539,41 @@ async fn a_reading_reaches_the_next_request_and_a_correction_lets_its_note_go_an
     .await;
     pass(joke).await;
     let after = feeling(joke).await;
-    // The event stays beside the new reading, so the mood it started is still held.
-    assert_eq!(after.bond.unwrap().state.mood.unwrap().name, MoodName::Hurt);
+    // The event, the note and the held line stay beside the new reading. The mood eases by one step.
+    let mood = after.bond.unwrap().state.mood.unwrap();
+    assert_eq!(
+        (mood.name, mood.strength),
+        (MoodName::Hurt, MoodStrength::Moderate)
+    );
     let text = after.inner_text.unwrap();
     assert!(
-        text.contains("relieved it was a joke") && !text.contains("useless"),
+        text.contains("relieved it was a joke") && text.contains("- the word useless"),
         "{text}"
     );
-    assert!(kinds(&owner).await.is_empty());
+    let events = [
+        ("rough_words".to_owned(), "msg:rough".to_owned()),
+        ("misreading_cleared".to_owned(), format!("misread:{rough}")),
+    ];
+    assert_eq!(kinds(&owner).await, events);
+
+    // Saying it again about the same message eases nothing more.
+    let again = t0 + TimeDelta::minutes(30);
+    say(
+        &owner,
+        conversation,
+        "again",
+        "Useless was a joke, really.",
+        again,
+    )
+    .await;
+    pass(again).await;
+    let after = feeling(again).await;
+    assert_eq!(
+        after.bond.unwrap().state.mood.unwrap().strength,
+        MoodStrength::Moderate
+    );
+    assert!(after.inner_text.unwrap().contains("sure of it now"));
+    assert_eq!(kinds(&owner).await, events);
 }
 
 #[tokio::test]

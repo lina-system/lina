@@ -336,6 +336,33 @@ pub(crate) async fn last_message_before(
     Ok(row.map_or(0, |row| row.get(0)))
 }
 
+/// When the agent first wrote of its own accord after the person's message `last_from_person`, outside work. The turn
+/// says so itself, by the `spoke_first` mark on its opening message; a report or a routine carries none.
+pub(crate) async fn first_message_after(
+    tx: &Transaction<'_>,
+    last_from_person: i64,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT coalesce(m.ts, m.observed_at)
+             FROM talk.messages AS m
+             JOIN talk.turns AS t ON t.turn_id = m.turn_id
+             JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+             WHERE c.kind = 'app' AND t.state = 'complete' AND NOT talk.routine_turn(t.turn_id)
+               AND m.role = 'assistant' AND btrim(coalesce(m.content, '')) <> '' AND m.forgotten_at IS NULL
+               AND m.agent_id = public.lina_current_agent() AND m.holder = public.lina_current_person()
+               AND m.message_id > $1
+               AND EXISTS (
+                   SELECT FROM talk.messages AS o
+                   WHERE o.turn_id = m.turn_id AND o.role = 'user' AND o.speaker = 'gateway'
+                     AND o.native ? 'spoke_first')
+             ORDER BY m.message_id LIMIT 1",
+            &[&last_from_person],
+        )
+        .await?;
+    Ok(row.map(|row| row.get::<_, std::time::SystemTime>(0).into()))
+}
+
 /// The agent's question that ends its conversation with the person and has no answer yet.
 pub(crate) async fn open_question(
     tx: &Transaction<'_>,

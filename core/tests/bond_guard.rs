@@ -511,7 +511,7 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
             "{name}"
         );
 
-        // A harmless change of the cited row keeps the note; forgetting it takes the note and its receipt.
+        // The note outlives its message, and forgetting the message takes the receipt that rests on it.
         let world = LiveInner::new(store.clone(), fixed_clock(at));
         own.execute(
             "UPDATE talk.messages SET native = '{\"seen\": true}' WHERE message_id = $1",
@@ -520,7 +520,8 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
         .await
         .unwrap();
         let kept = world.snapshot(&alpha).await.unwrap();
-        assert!(kept.private_feeling.unwrap().inner_text.is_some(), "{name}");
+        let kept = kept.private_feeling.unwrap().inner_text;
+        assert!(kept.is_some(), "{name}");
         own.execute(
             "UPDATE talk.messages SET forgotten_at = now() WHERE message_id = $1",
             &[&message_id],
@@ -528,7 +529,7 @@ async fn an_inner_note_leaves_one_receipt_with_the_reply_it_shaped_and_none_othe
         .await
         .unwrap();
         let gone = world.snapshot(&alpha).await.unwrap();
-        assert_eq!(gone.private_feeling.unwrap().inner_text, None, "{name}");
+        assert_eq!(gone.private_feeling.unwrap().inner_text, kept, "{name}");
         assert!(stored().await.is_empty(), "{name}");
     }
 }

@@ -1,5 +1,5 @@
 //! Turns what the store records into the events an agent feels (lina#568): the person's messages, a goal of the agent
-//! that ended, a question of the agent left without an answer, and a long silence. It runs after a turn ends, at start
+//! that ended, a question or a first message of the agent left without an answer, and a long silence. It runs after a turn ends, at start
 //! and at the next due time, never on the reply path.
 //!
 //! `advice_passed_over` and `promise_put_off` have no producer here: the store keeps no record of a warning that came
@@ -18,7 +18,7 @@ use crate::outgoing::DndState;
 use crate::platform::settings;
 use crate::store::{AgentId, Store, StoreError, Transaction};
 use crate::talk::records;
-use crate::world::bonds::{BondEventInput, EventKind, OWNER_PERSON_ID};
+use crate::world::bonds::{self, BondEventInput, EventKind, OWNER_PERSON_ID};
 use crate::world::friendships;
 
 /// The cursor over the agent's conversation with the person.
@@ -34,6 +34,14 @@ struct Seen {
     ended: Vec<goals::Ended>,
     /// When the person's silence became a long absence, and the message it is counted from.
     absence: Option<(i64, DateTime<Utc>)>,
+    first_message: Option<FirstMessage>,
+}
+
+/// A message the agent sent first since the person last wrote.
+struct FirstMessage {
+    sent_at: DateTime<Utc>,
+    /// When its silence counts. `None` while do-not-disturb has no end.
+    due_at: Option<DateTime<Utc>>,
 }
 
 /// Records and appraises what is new for `agent`, and returns when the next event is due without a new message.
@@ -65,17 +73,42 @@ pub async fn pass(
         && at <= now
         && at >= seen.since
     {
+        let after_first = seen
+            .first_message
+            .as_ref()
+            .is_some_and(|first| first.sent_at < at);
         let fact = BondEventInput::record_fact(
-            EventKind::LongAbsence,
+            if after_first {
+                EventKind::AbsenceAfterFirstMessage
+            } else {
+                EventKind::LongAbsence
+            },
             format!("absence:{message}"),
             at.date_naive(),
             at,
         );
         appraisal::apply_record_fact(store, agent, &fact).await?;
     }
+    let silence = seen
+        .absence
+        .zip(seen.first_message.as_ref().and_then(|first| first.due_at))
+        .map(|((message, _), at)| (message, at));
+    if let Some((message, at)) = silence
+        && at <= now
+        && at >= seen.since
+    {
+        let state = store
+            .scoped(agent, async |tx| {
+                bonds::read(tx, agent, OWNER_PERSON_ID, at).await
+            })
+            .await?;
+        let fact = BondEventInput::unanswered_first_message(&state, message, at.date_naive(), at);
+        appraisal::apply_record_fact(store, agent, &fact).await?;
+    }
+    let spoke_first = seen.first_message.is_some();
     store
         .scoped(agent, async |tx| {
-            wait_for_answer(tx, agent, now, config).await
+            wait_for_answer(tx, agent, spoke_first, now, config).await
         })
         .await?;
     appraisal::fire_due_timers(store, agent, OWNER_PERSON_ID, now, config).await?;
@@ -99,8 +132,9 @@ pub async fn pass(
             inner_deriver::next_due_at(tx, OWNER_PERSON_ID, now).await
         })
         .await?;
-    let absence = seen.absence.map(|(_, at)| at).filter(|at| *at > now);
-    Ok(due.into_iter().chain(absence).min())
+    let silences = [seen.absence, silence].into_iter().flatten();
+    let silences = silences.map(|(_, at)| at).filter(|at| *at > now);
+    Ok(due.into_iter().chain(silences).min())
 }
 
 /// Nothing while World is off.
@@ -114,24 +148,63 @@ async fn look(
         return Ok(None);
     };
     let since = on_since.max(now - TimeDelta::hours(FRESH_HOURS));
+    let last_from_person = records::last_owner_message(tx, None).await?;
+    let mut first_message = None;
+    if let Some((message, _)) = last_from_person
+        && let Some(sent_at) = records::first_message_after(tx, message).await?
+    {
+        let wait = TimeDelta::days(config.first_message_wait_days);
+        first_message = Some(FirstMessage {
+            sent_at,
+            due_at: unanswered_at(tx, agent, sent_at, wait).await?,
+        });
+    }
     Ok(Some(Seen {
         since,
         model: settings::appraisal_model(tx).await?,
         ended: goals::ended_since(tx, agent, since).await?,
-        absence: records::last_owner_message(tx, None)
-            .await?
+        absence: last_from_person
             .map(|(message, at)| (message, at + TimeDelta::days(config.absence_days))),
+        first_message,
     }))
 }
 
-/// Keeps one timer on the question that ends the conversation, and none once the person or the agent went on.
+/// When something the agent wrote at `at` has waited `wait` of the person's reading hours. Do-not-disturb without an end
+/// gives no bound, so nothing goes unanswered while it lasts.
+async fn unanswered_at(
+    tx: &Transaction<'_>,
+    agent: &AgentId,
+    at: DateTime<Utc>,
+    wait: TimeDelta,
+) -> Result<Option<DateTime<Utc>>, StoreError> {
+    let zone = goals::drive::zone_in_tx(tx, agent).await?;
+    let dnd = settings::settings_revision(tx, None)
+        .await?
+        .map(|revision| DndState::from_settings(&revision.settings))
+        .unwrap_or_default();
+    Ok(appraisal::no_answer_due_at(
+        at,
+        wait,
+        dnd.resolved_zone(&zone),
+        &[],
+        &dnd,
+    ))
+}
+
+/// Keeps one timer on the question that ends the conversation, and none once the person or the agent went on. After a
+/// message the agent sent first there is none either: that silence is one fact already.
 async fn wait_for_answer(
     tx: &Transaction<'_>,
     agent: &AgentId,
+    spoke_first: bool,
     now: DateTime<Utc>,
     config: AppraisalConfig,
 ) -> Result<(), StoreError> {
-    let Some((message, revision, asked_at)) = records::open_question(tx).await? else {
+    let question = match spoke_first {
+        true => None,
+        false => records::open_question(tx).await?,
+    };
+    let Some((message, revision, asked_at)) = question else {
         inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
         return Ok(());
     };
@@ -140,16 +213,8 @@ async fn wait_for_answer(
         return Ok(());
     }
     inner_deriver::cancel_timers_by_kind(tx, OWNER_PERSON_ID, TimerKind::NoAnswer, now).await?;
-    let zone = goals::drive::zone_in_tx(tx, agent).await?;
-    let dnd = settings::settings_revision(tx, None)
-        .await?
-        .map(|revision| DndState::from_settings(&revision.settings))
-        .unwrap_or_default();
     let wait = TimeDelta::minutes(config.no_answer_wait_minutes);
-    // Do-not-disturb without an end gives no bound, so no question goes unanswered while it lasts.
-    let Some(due_at) =
-        appraisal::no_answer_due_at(asked_at, wait, dnd.resolved_zone(&zone), &[], &dnd)
-    else {
+    let Some(due_at) = unanswered_at(tx, agent, asked_at, wait).await? else {
         return Ok(());
     };
     inner_deriver::schedule_timer(

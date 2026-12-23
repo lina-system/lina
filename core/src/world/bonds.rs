@@ -400,6 +400,7 @@ pub enum EventKind {
     NoAnswer,
     FirstMessageUnanswered,
     LongAbsence,
+    AbsenceAfterFirstMessage,
     WorkDoneTogether,
     // Message readings (#568 inner deriver).
     Thanks,
@@ -411,6 +412,7 @@ pub enum EventKind {
     Acknowledgement,
     MakingUp,
     FairPoint,
+    MisreadingCleared,
     BareApology,
     TopicStop,
 }
@@ -453,8 +455,8 @@ pub struct KindSpec {
     pub sets_acknowledged: bool,
 }
 
-/// Canonical closed-list table of all 17 admissible event kinds (mirrors `world.bond_kinds`).
-pub const KINDS: [KindSpec; 17] = [
+/// Canonical closed-list table of all 19 admissible event kinds (mirrors `world.bond_kinds`).
+pub const KINDS: [KindSpec; 19] = [
     KindSpec {
         kind: EventKind::AdvicePassedOver,
         name: "advice_passed_over",
@@ -523,6 +525,20 @@ pub const KINDS: [KindSpec; 17] = [
         recovery_pace_days: 14,
         is_easing: false,
         counts_for_affection: true,
+        sets_acknowledged: false,
+    },
+    KindSpec {
+        kind: EventKind::AbsenceAfterFirstMessage,
+        name: "absence_after_first_message",
+        definition: "The long-absence threshold passed in a silence that holds a message the agent sent first; recorded as an observed fact only.",
+        source_origin: SourceOrigin::RecordFact,
+        direction: Direction::None,
+        initial_mood: Some(MoodName::Lonely),
+        initial_strength: Some(MoodStrength::Mild),
+        habituation_window_days: 7,
+        recovery_pace_days: 14,
+        is_easing: false,
+        counts_for_affection: false,
         sets_acknowledged: false,
     },
     KindSpec {
@@ -656,6 +672,20 @@ pub const KINDS: [KindSpec; 17] = [
         name: "fair_point",
         definition: "Either side explicitly granted a valid part of the other's point during a disagreement.",
         source_origin: SourceOrigin::DeriverReading,
+        direction: Direction::Ease,
+        initial_mood: None,
+        initial_strength: None,
+        habituation_window_days: 2,
+        recovery_pace_days: 3,
+        is_easing: true,
+        counts_for_affection: false,
+        sets_acknowledged: false,
+    },
+    KindSpec {
+        kind: EventKind::MisreadingCleared,
+        name: "misreading_cleared",
+        definition: "The person said that one earlier message was read wrongly; recorded once for that message.",
+        source_origin: SourceOrigin::RecordFact,
         direction: Direction::Ease,
         initial_mood: None,
         initial_strength: None,
@@ -1082,7 +1112,7 @@ pub async fn has_shared_history(
                  WHERE agent_id = $1
                    AND person_id = $2
                    AND state = 'active'
-                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer', 'first_message_unanswered')
+                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer', 'first_message_unanswered', 'absence_after_first_message')
              )",
             &[&agent.as_str(), &person],
         )
@@ -1446,7 +1476,7 @@ mod tests {
 
     #[test]
     fn kind_definitions_cover_every_admissible_kind_and_exclude_inadmissible_sources() {
-        assert_eq!(KINDS.len(), 17);
+        assert_eq!(KINDS.len(), 19);
         let rendered = render_kind_definitions();
         for spec in &KINDS {
             assert_eq!(EventKind::parse(spec.name), Some(spec.kind));
