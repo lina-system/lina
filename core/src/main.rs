@@ -461,6 +461,9 @@ async fn serve(flags: &[&str]) -> Result<(), Error> {
     }
     if !local {
         match owner.proxy_user() {
+            Some(_) if !cfg!(target_os = "linux") => eprintln!(
+                "lina-core: every local program may name an owner device: this system does not show who sent a request (--local-proxy)"
+            ),
             Some(id) => eprintln!(
                 "lina-core: only a local proxy of user id {id} may name an owner device (--local-proxy)"
             ),
