@@ -275,6 +275,47 @@ async fn a_goal_stopped_at_a_limit_without_a_line_names_the_limit() {
 }
 
 #[tokio::test]
+async fn a_failed_run_gives_no_claim_or_progress_of_its_own_as_the_reason() {
+    let db = db_init("board_reason", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    let mut wrong = Vec::new();
+    for (title, line, result, check) in [
+        ("Rejected claim", "", CLAIM, Check::Rejected("not sorted")),
+        (
+            "Rejected at work",
+            "Sorting by size",
+            "",
+            Check::Rejected("not sorted"),
+        ),
+        (
+            "Blocked at work",
+            "Every tool is sorted.",
+            BLOCKED,
+            Check::Unverified("nobody looked"),
+        ),
+    ] {
+        let goal = open_goal(&s, "alpha", title, None).await;
+        let (_, run) = started(&s, goal, m).await;
+        ex! { &s, "UPDATE goals.runs SET line = $2 WHERE run_id = $1", run.run.0, line };
+        ended(&s, &run, result, check).await;
+        // The core writes its reason for a rejected run on the goal, where the agent can write over it.
+        let core: String = q1! { &s, "SELECT line FROM goals.goals WHERE goal_id = $1", goal.0 };
+        ok! { sh! { &s, |tx| goals::line_set(tx, goal.0, "Sorting the tools").await } };
+        stop(&s, goal, "").await;
+        let expected = match result {
+            BLOCKED => "The shed is locked.",
+            _ => &core,
+        };
+        let shown = failure(&board(&s).await, goal)["line"].clone();
+        if shown != expected || expected.is_empty() {
+            wrong.push(format!("{title}: {shown}, not {expected:?}"));
+        }
+    }
+    ok! { wrong.is_empty(), "{wrong:#?}" };
+}
+
+#[tokio::test]
 async fn a_run_lost_with_its_node_says_so_over_an_older_line() {
     let db = db_init("board_lost", &["alpha"]);
     let s = store(&db, 2).await;

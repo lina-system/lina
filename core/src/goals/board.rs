@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::read::{self, Item};
 use super::recovery::Cause;
+use super::run_result::{Outcome, RunResult};
 use crate::store::{StoreError, Transaction};
 
 /// The newest last run of a planned task of goal `g` that left the task undone. In a stopped goal a cancelled run
@@ -150,17 +151,36 @@ impl Row {
     }
 }
 
-/// Why a goal waits, never empty. `line` is the run's or the goal's, but a lost run comes before it: the core sets no
-/// line for one, so what stands there is older progress. Without a line it is the failure or the limit the core
-/// recorded, in the core's own words: the raw cause is never shown.
-fn why(line: String, cause: Option<&str>, kind: Option<&str>, limit: Option<&str>) -> String {
+/// Why a goal waits, never empty. `goal` is the goal's line, and the rest is of the failed run, if one is named.
+///
+/// The run's own line is only progress and is never the reason, and neither is a success it claims: of a worker's words
+/// only the reason of a blocked result counts. A lost or rejected run gives the failure the core recorded, in the core's
+/// own words, before the goal's line, which can be older. The raw cause is never shown.
+fn why(
+    goal: String,
+    state: Option<&str>,
+    cause: Option<&str>,
+    result: Option<&str>,
+    kind: Option<&str>,
+    limit: Option<&str>,
+) -> String {
     if cause == Some(Cause::Lost.as_str()) {
         return Cause::Lost.line().to_owned();
     }
+    if let Some(report) = result.and_then(RunResult::parse)
+        && report.result == Outcome::Blocked
+    {
+        return report.stands;
+    }
+    let line = match state {
+        Some("rejected") => String::new(),
+        Some("unverified") => cause.and_then(super::handoff::proof_line).unwrap_or(goal),
+        _ => goal,
+    };
     if !line.is_empty() {
         return line;
     }
-    match (cause, limit) {
+    match (state, limit) {
         (None, Some(limit)) => format!("The goal reached its {limit} limit."),
         _ => Cause::recorded(kind.unwrap_or_default()).line().to_owned(),
     }
@@ -192,17 +212,16 @@ pub async fn board(
         let Some(item) = items.remove(id) else {
             continue;
         };
-        let run_line = r.get::<_, Option<&str>>(6).and_then(|state| {
-            read::run_line(state, r.get(7), r.get(8), r.get(9)).filter(|line| !line.is_empty())
-        });
         let part: String = r.get(0);
+        let state: Option<&str> = r.get(6);
         let line = r.get::<_, Option<String>>(3).map(|goal| {
-            let line = run_line.unwrap_or(goal);
             if part == "needs_me" {
-                why(line, r.get(8), r.get(10), r.get(11))
-            } else {
-                line
+                return why(goal, state, r.get(8), r.get(9), r.get(10), r.get(11));
             }
+            state
+                .and_then(|state| read::run_line(state, r.get(7), r.get(8), r.get(9)))
+                .filter(|line| !line.is_empty())
+                .unwrap_or(goal)
         });
         board.rows.push(Row {
             part,

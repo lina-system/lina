@@ -189,7 +189,16 @@ A goal waits for the person when nothing else moves it on and no question of its
 
 Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A goal its agent stopped with nothing failed is in `done` with the state `stopped`. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
 
-`failure.line` is the line of the failed run, else the goal's line, else the recorded failure of the run or the limit the goal stopped at, in the core's words. It is never empty. A run lost with its node always reads as lost, since the core sets no line for one and an older line would hide it. An unverified run's own words are left out, as on the goal's card, because nothing checked them.
+`failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
+
+1. A run lost with its node reads as lost.
+2. A run whose result says `blocked` gives the reason in that result (`stands`).
+3. A rejected run gives its recorded `failure_kind` in the core's words.
+4. An unverified run gives what the core found wrong with its proof, if a proof is why.
+5. The goal's line.
+6. The recorded failure of the run, or the limit the goal stopped at, in the core's words.
+
+The progress line of a failed run and a success it claims are never shown as the reason.
 
 `POST /goals/items/{id}/seen` records in `goals.goals.seen_at` that the person opened a goal that is done or stopped. It holds the time of the news the person saw: the later of `state_at` and the failure that `failure` names. A `seen_at` before that belongs to earlier news, so a goal that was resumed and ended again is listed again. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
 
