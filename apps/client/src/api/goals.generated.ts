@@ -1808,7 +1808,7 @@ export interface components {
                 prepared: (components["schemas"]["Prepared"] | null) | null;
                 reason: string;
                 recommend?: string;
-                /** @description Stored channel messages that answer the outside request behind this to-do, newest first, one entry for each message (lina#1595). The core links a later message of the same thread by the one who asked or by the person, and nobody else's. A reply never ends the to-do and does not count as `evidence` for `POST /goals/items/check`. Absent when there is none and while the to-do is still held back from the person. A message goes from the list when it is forgotten or its room is left out, and is hidden while its channel is held. */
+                /** @description Stored channel messages that answer the outside request behind this to-do, newest first, one entry for each message (lina#1595). The core links a later message of the same thread by the one who asked or by the person, and nobody else's. A reply never ends the to-do and does not count as `evidence` for `POST /goals/items/check`. Absent when there is none and while the to-do is still held back from the person. A message goes from the list when it is forgotten, its room is left out or a new delivery of it no longer qualifies, and is hidden while its channel is held. */
                 replies?: {
                     /**
                      * Format: int64

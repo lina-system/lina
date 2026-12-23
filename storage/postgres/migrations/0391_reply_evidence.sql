@@ -7,13 +7,15 @@
 -- source. A reply says what was written, not that the to-do is settled, so goals.todo_evidence_shown, which the
 -- person's check on several to-dos goes by, leaves it out. A to-do still has at most one line that settles it.
 -- The core matches, no agent or model does: when a message is stored and when a request is filed, whichever comes
--- last. Both run at commit under the events lock, so of two at once the later sees the earlier, and the lock is the
--- last one either takes. Evidence that comes or goes is a `todo` event, so a board drops a withdrawn excerpt.
+-- last, and again when a stored message is delivered with another sender, time, text or attachments. All run at commit
+-- under the events lock, so of two at once the later sees the earlier, and the lock is the last one either takes.
+-- A reply that comes, changes or goes is a `todo` event, so a board drops a withdrawn excerpt.
 -- Existing rows stay as they are and no old message is matched.
--- Rollback: DROP TRIGGER attach_replies ON memory.channel_messages; DROP TRIGGER attach_replies ON
---     public.intake_decisions; DROP TRIGGER todo_evidence_changed ON goals.todo_evidence; DROP FUNCTION
---     goals.attach_replies(), goals.todo_evidence_changed(), goals.todo_replies(uuid); delete the `reply` rows; restore
---     goals.todo_evidence_shown(uuid), the primary key, the kind check and both NOT NULL as in 0282; DROP FUNCTION
+-- Rollback: DROP TRIGGER attach_replies ON memory.channel_messages; DROP TRIGGER attach_replies_again ON
+--     memory.channel_messages; DROP TRIGGER attach_replies ON public.intake_decisions; DROP TRIGGER
+--     todo_evidence_changed ON goals.todo_evidence; DROP FUNCTION goals.attach_replies(), goals.todo_evidence_changed(),
+--     goals.todo_replies(uuid); delete the `reply` rows; restore goals.todo_evidence_shown(uuid), the primary key, the
+--     kind check and both NOT NULL as in 0282; DROP FUNCTION
 --     memory.thread_replies(text, text, text, bigint), memory.channel_thread(bigint), memory.channel_message_shown(bigint);
 --     DROP INDEX memory.channel_rooms_key.
 
@@ -41,12 +43,13 @@ BEGIN ATOMIC
 END;
 REVOKE ALL ON FUNCTION memory.channel_thread(bigint) FROM PUBLIC;
 
--- The replies to message *asked_key* of *thread*, sent by *asked_by*: later messages of the same room by the account
--- that asked or by the person's own account, stored since the channel was switched on, with something in them. A
--- request that is not stored, or that someone else sent, has none. Two own accounts can hold a copy of one room each;
--- the first stored copy answers for both, so a message is not linked twice. *stored* is the message that just came:
--- unless it is the request, it alone is looked at, so a busy room is not read again for each of its messages. A
--- message that is being deleted is passed over: waiting for it under the events lock could deadlock with the delete.
+-- The replies to message *asked_key* of *thread*, sent by *asked_by*: other messages of the same room, no older than it
+-- (a mail's time can be in whole seconds), by the account that asked or by the person's own account, stored since the
+-- channel was switched on, with something in them. A request that is not stored, or that someone else sent, has none.
+-- Two own accounts can hold a copy of one room each; the first stored copy answers for both, so a message is not linked
+-- twice. *stored* is the one message to look at: unless it is the request, no other is read, so a busy room is not read
+-- again for each of its messages. A message that is being deleted is passed over: waiting for it under the events lock
+-- could deadlock with the delete.
 CREATE FUNCTION memory.thread_replies(thread text, asked_key text, asked_by text, stored bigint) RETURNS SETOF bigint
     LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
@@ -71,8 +74,8 @@ BEGIN
     SELECT m.message_id
     FROM memory.channel_messages AS m
     WHERE m.message_id = ANY (candidates) AND m.room_id = request.room_id
-        AND m.live AND m.ts > request.ts AND m.sender IN (request.sender, request.own)
-        AND (m.text ~ '\S' OR m.attachments <> '[]'::jsonb)
+        AND m.message_id <> request.message_id AND m.live AND m.ts >= request.ts
+        AND m.sender IN (request.sender, request.own) AND (m.text ~ '\S' OR m.attachments <> '[]'::jsonb)
     FOR KEY SHARE SKIP LOCKED;
 END $$;
 REVOKE ALL ON FUNCTION memory.thread_replies(text, text, text, bigint) FROM PUBLIC;
@@ -120,13 +123,16 @@ $$;
 REVOKE ALL ON FUNCTION goals.todo_replies(uuid) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION goals.todo_replies(uuid) TO lina_app;
 
--- With the owner's rights: the one who files a request reads no channel message and writes no evidence.
+-- With the owner's rights: the one who files a request reads no channel message and writes no evidence. A message that
+-- changed first loses the links that no longer hold, its own and, when it is a request, those of its replies; a link
+-- that is being deleted is passed over, as in memory.thread_replies.
 CREATE FUNCTION goals.attach_replies() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 DECLARE
     filed uuid;
     stored bigint;
     in_thread text;
+    asked uuid[];
 BEGIN
     PERFORM pg_advisory_xact_lock(hashtextextended('public.events', 0));
     IF TG_TABLE_NAME = 'intake_decisions' THEN
@@ -135,6 +141,26 @@ BEGIN
     ELSE
         stored := NEW.message_id;
         in_thread := memory.channel_thread(stored);
+    END IF;
+    IF TG_OP = 'UPDATE' THEN
+        asked := ARRAY(SELECT d.target_id FROM public.intake_decisions AS d
+            WHERE d.thread_key = in_thread AND d.source_id = NEW.key AND d.source = 'outside' AND d.route = 'owner_todo');
+        DELETE FROM goals.todo_evidence AS e USING (
+            SELECT l.todo_id, l.source
+            FROM goals.todo_evidence AS l
+            WHERE l.kind = 'reply' AND (l.source = stored OR l.todo_id = ANY (asked))
+                AND memory.channel_thread(l.source) = in_thread
+                AND NOT EXISTS (
+                    SELECT FROM public.intake_decisions AS d
+                    CROSS JOIN LATERAL memory.thread_replies(d.thread_key, d.source_id, d.sender, l.source) AS r(reply)
+                    WHERE d.target_id = l.todo_id AND d.thread_key = in_thread AND d.source = 'outside'
+                        AND d.route = 'owner_todo' AND r.reply = l.source)
+            FOR UPDATE OF l SKIP LOCKED
+        ) AS stale
+        WHERE e.todo_id = stale.todo_id AND e.source = stale.source AND e.kind = 'reply';
+        INSERT INTO public.events (source, kind, id)
+        SELECT 'goals', 'todo', e.todo_id::text FROM goals.todo_evidence AS e
+        WHERE e.source = stored AND e.kind = 'reply';
     END IF;
     INSERT INTO goals.todo_evidence (todo_id, kind, source)
     SELECT w.todo_id, 'reply', r.reply
@@ -150,6 +176,11 @@ REVOKE ALL ON FUNCTION goals.attach_replies() FROM PUBLIC;
 
 CREATE CONSTRAINT TRIGGER attach_replies AFTER INSERT ON memory.channel_messages
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW.live)
+    EXECUTE FUNCTION goals.attach_replies();
+CREATE CONSTRAINT TRIGGER attach_replies_again AFTER UPDATE OF sender, ts, text, attachments ON memory.channel_messages
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN ((OLD.sender, OLD.ts, OLD.text, OLD.attachments)
+        IS DISTINCT FROM (NEW.sender, NEW.ts, NEW.text, NEW.attachments))
     EXECUTE FUNCTION goals.attach_replies();
 CREATE CONSTRAINT TRIGGER attach_replies AFTER INSERT ON public.intake_decisions
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
