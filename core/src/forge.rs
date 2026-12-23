@@ -1217,7 +1217,7 @@ struct Moved {
     after: Option<String>,
 }
 
-/// A commit that touched a path, with its parents among such commits, and all it changed.
+/// A commit that touched a path, with its parents among such commits, and what it changed.
 struct Step {
     commit: String,
     parents: Vec<String>,
@@ -1228,25 +1228,52 @@ struct Step {
 /// because git records another file renamed over it as a change of the path, and leaves out a side branch that
 /// removed the file and put it back.
 async fn added(dir: &Path, path: &str) -> Result<String, ForgeError> {
-    let log = [
-        "log",
-        "--full-history",
-        // Links each commit to the nearest listed ones, and lists the merges between them.
-        "--parents",
-        "--topo-order",
-        "--reverse",
-        // Every path of a listed commit, and a merge against each of its parents.
-        "--full-diff",
+    // A merge is compared with each of its parents.
+    let raw = [
         "-m",
         "--raw",
         "--no-renames",
         "--no-abbrev",
         "-z",
         "--format=%x01%H %P%x1f",
-        "--",
-        path,
     ];
-    Ok(put_by(steps(&git(dir, &log).await?), path))
+    let mut log = vec![
+        "log",
+        "--full-history",
+        // Links each commit to the nearest listed ones, and lists the merges between them.
+        "--parents",
+        "--topo-order",
+        "--reverse",
+    ];
+    log.extend(raw);
+    log.extend(["--", path]);
+    let mut history = steps(&git(dir, &log).await?);
+    // Only where the content changed does it matter what else the commit did. Asked for every listed commit, a
+    // repository with many merges answers with its whole history.
+    let changed: String = history
+        .iter()
+        .filter(|s| {
+            s.moved
+                .iter()
+                .any(|m| m.before.is_some() && m.after.is_some())
+        })
+        .map(|s| format!("{}\n", s.commit))
+        .collect();
+    if !changed.is_empty() {
+        let mut log = vec!["log", "--no-walk=unsorted", "--stdin"];
+        log.extend(raw);
+        let mut whole: HashMap<String, Vec<Moved>> =
+            steps(&git_in(dir, &log, Some(changed.as_bytes()), &[]).await?)
+                .into_iter()
+                .map(|s| (s.commit, s.moved))
+                .collect();
+        for step in &mut history {
+            if let Some(moved) = whole.remove(&step.commit) {
+                step.moved = moved;
+            }
+        }
+    }
+    Ok(put_by(history, path))
 }
 
 fn steps(log: &[u8]) -> Vec<Step> {
