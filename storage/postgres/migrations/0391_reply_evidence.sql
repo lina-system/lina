@@ -1,4 +1,4 @@
--- A channel reply as evidence on the to-do of its thread (lina#1595). Intake files an outside request as a to-do with
+-- A channel message as evidence on the to-do of its thread (lina#1595). Intake files an outside request as a to-do with
 -- the request's thread and message id (public.intake_decisions). A later stored message of that thread is linked to
 -- the open to-do, once, when the one who asked or the person wrote it. Anyone else in the thread links nothing.
 -- A link is a goals.todo_evidence row of the kind `reply`, so the rules of 0282 hold for it as they are: only the
@@ -45,7 +45,7 @@ REVOKE ALL ON FUNCTION memory.channel_thread(bigint) FROM PUBLIC;
 
 -- The replies to message *asked_key* of *thread*, sent by *asked_by*: other messages of the same room, no older than it
 -- (a mail's time can be in whole seconds), by the account that asked or by the person's own account, stored since the
--- channel was switched on, with something in them. A request that is not stored, or that someone else sent, has none.
+-- outside channel was switched on, with something in them. A request not stored, or that someone else sent, has none.
 -- Two own accounts can hold a copy of one room each; the first stored copy answers for both, so a message is not linked
 -- twice. *stored* is the one message to look at: unless it is the request, no other is read, so a busy room is not read
 -- again for each of its messages. A message that is being deleted is passed over: waiting for it under the events lock
@@ -81,7 +81,7 @@ END $$;
 REVOKE ALL ON FUNCTION memory.thread_replies(text, text, text, bigint) FROM PUBLIC;
 
 -- A stored message as the board may show it, and no row while it may not: its room was left out, its account is no
--- longer read, or a machine is held on its channel. A message with no text is shown by its attachments' names.
+-- longer read, or a machine is held on its outside channel. A message with no text shows its attachments' names.
 CREATE FUNCTION memory.channel_message_shown(message bigint)
     RETURNS TABLE (sender text, own boolean, at timestamptz, excerpt text)
     LANGUAGE sql STABLE SET search_path = pg_catalog, pg_temp

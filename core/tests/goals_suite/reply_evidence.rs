@@ -1,4 +1,4 @@
-//! A channel reply is linked to the to-do of its thread and never ends it (lina#1595), through the server's own routes.
+//! A channel message is linked to the to-do it answers and never ends it (lina#1595), through the server's own routes.
 
 use lina_core::goals::{self as cg, EndedBy, Source, TodoId};
 use lina_core::store::Store;
