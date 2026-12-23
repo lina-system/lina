@@ -292,3 +292,4 @@ storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_c
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
 storage/postgres/migrations/0281_withdrawn_decisions.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0391_withdrawn_grounds.sql:goals.note_withdrawn_grounds read talk.turns  # permanent: the trigger finds the goal of a deleted receipt from its turn
