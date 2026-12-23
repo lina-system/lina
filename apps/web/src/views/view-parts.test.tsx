@@ -120,6 +120,19 @@ describe("a list and its form", () => {
     expect(list.getAllByRole("columnheader")[0].hasAttribute("aria-sort")).toBe(false);
     expect(core.edits).toHaveLength(0);
   });
+
+  test("a number column sorts by value, below zero and after the point too, with a missing number first", async () => {
+    const items = QUEUE.sources.items as Extract<ViewDefinition["sources"][string], { kind: "records" }>;
+    const def: ViewDefinition = { ...QUEUE, sources: { items: { ...items, fields: { ...items.fields, amount: { type: "number" } } } }, layout: QUEUE.layout.map((p) => (p.id === "queue" ? { ...p, fields: [{ key: "amount", label: "Amount" }] } : p)) };
+    const core = new SyntheticViews().put(def);
+    for (const amount of [3, -10, undefined, -5, 0, 1.5, 1.25]) core.other(def.id, "items", { add: { values: { title: "Lease", ...(amount === undefined ? {} : { amount }) } } });
+    await open(def, host(core));
+    const list = within(part("queue")), press = () => fireEvent.click(list.getByRole("button", { name: /^Amount/ })), order = () => list.getAllByRole("cell").map((c) => c.textContent);
+    press();
+    expect(order()).toEqual(["", "-10", "-5", "0", "1.25", "1.5", "3"]);
+    press();
+    expect(order()).toEqual(["3", "1.5", "1.25", "0", "-5", "-10", ""]);
+  });
 });
 
 describe("audio takes", () => {

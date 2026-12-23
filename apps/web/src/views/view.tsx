@@ -211,7 +211,8 @@ function Collection({ part, ctx }: { part: LayoutPart; ctx: Ctx }) {
   const cell = (r: Row, key: string) => (fieldOf(ctx.def, source, key)?.type === "bool" ? (r.values[key] === true ? <CheckIcon /> : null) : text(r, key));
   if (sort) {
     const { key, by } = sort, type = fieldOf(ctx.def, source, key)?.type;
-    visible.sort((a, b) => by * (type === "bool" ? Number(a.values[key] === true) - Number(b.values[key] === true) : text(a, key).localeCompare(text(b, key), "ko", { numeric: true })));
+    const amount = (r: Row) => Number(r.values[key] ?? -Infinity); // Two rows without a number differ by NaN, which is no difference.
+    visible.sort((a, b) => by * (type === "bool" ? Number(a.values[key] === true) - Number(b.values[key] === true) : type === "number" ? amount(a) - amount(b) || 0 : text(a, key).localeCompare(text(b, key), "ko", { numeric: true })));
   }
   const numeric = new Set(cols.filter((c) => { const shownHere = visible.map((r) => text(r, c.key)).filter(Boolean); return shownHere.length > 0 && shownHere.every((v) => /^-?\d+(\.\d+)?$/.test(v)); }).map((c) => c.key));
   const next = (key: string): Sort => (sort?.key !== key ? { key, by: 1 } : sort.by === 1 ? { key, by: -1 } : null);
