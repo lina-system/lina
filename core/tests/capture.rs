@@ -25,6 +25,7 @@ mod server;
 mod support;
 
 const SECRET: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+const MASK: &str = "«redacted-secret»";
 const LIMIT: Duration = Duration::from_secs(20);
 
 fn at(minute: i64) -> DateTime<Utc> {
@@ -289,6 +290,41 @@ async fn every_writer_masks_every_text_field_before_it_keeps() {
     })
     .await;
     assert!(matches!(wrong, Err(CaptureError::Invalid(_))));
+}
+
+#[tokio::test]
+async fn a_mobile_number_stays_in_screen_text_and_speech_beside_numbers_that_are_masked() {
+    let (_db, store, owner) = open("capture_phones").await;
+    for observes in ["screen", "speech"] {
+        let source = register(&store, &new(observes, Kind::Stream, observes)).await;
+        let said = |card: &str, id: &str| {
+            format!(
+                "국민은행 010-1234-5678, 01012345678, +82 10-1234-5678, +821012345678. Card {card}, ID {id}."
+            )
+        };
+        let given = said("4111 1111 1111 1111", "900101-1234567");
+        let mut item = seen("e1", &given, 0);
+        item.fields = json!({"title": given, "phone": "+82 10-1234-5678"})
+            .as_object()
+            .unwrap()
+            .clone();
+        let kept = stream(&store, &source, &[item], 1).await;
+        let id = kept[0].original.as_ref().unwrap().id;
+        let row = owner
+            .query_one(
+                "SELECT p.text, o.fields FROM capture.originals AS o
+                 JOIN capture.payloads AS p ON p.sha256 = o.payload_sha256 WHERE o.original_id = $1",
+                &[&id],
+            )
+            .await
+            .unwrap();
+        let masked = said(MASK, MASK);
+        assert_eq!(row.get::<_, String>(0), masked, "{observes}");
+        assert_eq!(
+            row.get::<_, Value>(1),
+            json!({"title": masked, "phone": "+82 10-1234-5678"})
+        );
+    }
 }
 
 #[tokio::test]

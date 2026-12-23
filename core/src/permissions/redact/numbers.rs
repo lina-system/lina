@@ -1,17 +1,17 @@
-//! Card, bank account and national ID numbers in text a device collected. A phone number is never one of them.
+//! The common forms of card, bank account and national ID numbers in text a device collected. A number in a phone's
+//! shape stays.
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 
 use super::SECRET;
 
-/// Written as cards are: in one run, in fours, or as 4-6-5. Looser grouping would join two phone numbers.
+/// In one run, in fours, or as 4-6-5. One separator throughout, so two phone numbers side by side are not a card.
 static CARD: LazyLock<Regex> = LazyLock::new(|| {
-    let first = r"(?:2[2-7]|[3-9]\d)";
-    Regex::new(&format!(
-        r"(?-u:\b)(?P<value>3\d{{13,14}}|{first}\d{{14}}|6\d{{16,18}}|{first}\d{{2}}(?:[ -]\d{{4}}){{3}}|3\d{{3}}[ -]\d{{6}}[ -]\d{{4,5}})(?-u:\b)"
-    ))
+    Regex::new(
+        r"(?-u:\b)(?P<value>[2-6]\d{15}|3[47]\d{13}|[2-6]\d{3}(?:(?: \d{4}){3}|(?:-\d{4}){3})|3[47]\d{2}(?: \d{6} \d{5}|-\d{6}-\d{5}))(?-u:\b)",
+    )
     .unwrap()
 });
 static IBAN: LazyLock<Regex> = LazyLock::new(|| {
@@ -20,107 +20,63 @@ static IBAN: LazyLock<Regex> = LazyLock::new(|| {
     )
     .unwrap()
 });
-/// A Korean resident or foreigner registration number: a birth date, then a digit for century and sex.
-static RESIDENT: LazyLock<Regex> = LazyLock::new(|| {
+/// A Korean resident or foreigner registration number (a birth date, then a digit for century and sex), or a US social
+/// security number.
+static NATIONAL_ID: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?-u:\b)(?P<value>\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])(?: ?- ?| )?[1-8]\d{6})(?-u:\b)",
+        r"(?:^|[^-+0-9A-Za-z])(?P<value>\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]) ?- ?[1-8]\d{6}|\d{3}-\d{2}-\d{4})(?-u:\b)",
     )
     .unwrap()
 });
-static SOCIAL_SECURITY: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?-u:\b)(?P<value>\d{3}-\d{2}-\d{4})(?-u:\b)").unwrap());
-
-const RUN: &str = r"(?P<value>\d+(?:-\d+)+|\d{8,}|\d{2,6}(?: \d{2,6}){1,4})";
-/// The label names the number, so any number of that length after it is one.
+/// A number right after a label that names it, or after a bank's name.
 static LABELLED: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r#"(?i)(?:계좌\s?번호|카드\s?번호|주민(?:등록)?\s?번호|외국인\s?등록\s?번호|(?-u:\b)(?:(?:account|acct|card|routing|resident registration)\.?\s?(?:number|no\.?|#)|ssn|social security(?:\s(?:number|no\.?))?))(?:은|는|이|가)?\s*(?:[:=：]\s*|is\s+)?["'“‘(]?{RUN}"#
+    Regex::new(concat!(
+        r"(?i)(?:(?:계좌|카드|주민(?:등록)?|외국인\s?등록)\s?번호",
+        r"|(?-u:\b)(?:(?:account|acct|card|routing)\s?(?:number|no\.?|#)|ssn|social security(?:\s?number)?)",
+        r"|(?P<bank>계좌|[가-힣]*(?:은행|뱅크)|국민|신한|우리|하나|기업|농협|카카오|토스|(?-u:\b)(?:account|acct)))",
+        r"(?:은|는|이|가|로|으로)?\s*(?:[:=：]\s*|is\s+)?(?P<value>\d+(?:-\d+)+|\d{8,})",
     ))
     .unwrap()
 });
-/// A bank's name or the bare word often stands beside a phone number too, so that shape stays.
-static BANK: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(&format!(
-        r"(?i)(?:계좌|(?:국민|신한|우리|하나|농협|기업|산업|수협|신협|새마을금고|우체국|씨티|제일|부산|대구|광주|전북|경남|제주|카카오|토스|케이)(?:은행|뱅크)?|(?-u:\b)(?:account|acct))(?:은|는|이|가|로|으로)?\s*(?:[:=：]\s*)?{RUN}"
-    ))
-    .unwrap()
-});
+/// Korean mobile, landline and service numbers, and the North American form.
 static PHONE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?-u:\b)(?:(?:\+?82[ -]?0?|0)1[016-9][ -]?\d{3,4}[ -]?\d{4}|0(?:2|[3-6]\d|70|50\d)[ -]?\d{3,4}[ -]?\d{4}|\d{3}[ -]\d{3}[ -]\d{4})(?-u:\b)",
+        r"^(?:(?:(?:(?:00)?82-?0?|0)1[016-9]|0(?:2|[3-6]\d|70|50\d))-?\d{3,4}-?\d{4}|1[568]\d{2}-\d{4}|\d{3}-\d{3}-\d{4})$",
     )
     .unwrap()
 });
 
-const LONGEST_PHONE: usize = 20;
-
 pub(super) fn mask(text: &str) -> String {
-    let phone = |value: &str| PHONE.find(value).is_some_and(|m| m.as_str() == value);
-    let long = |value: &str, least: usize| (digits(value).len() >= least).then_some(value.len());
-    let text = replace(text, &LABELLED, |_, value| long(value, 8));
-    let text = replace(&text, &IBAN, |_, value| iban(value));
-    let text = replace(&text, &CARD, |before, value| {
-        (!before.ends_with('+') && luhn(value)).then_some(value.len())
-    });
-    let text = replace(&text, &RESIDENT, |before, value| {
-        let sure = value.contains('-') || (!before.ends_with('+') && resident(value));
-        sure.then_some(value.len())
-    });
-    let text = replace(&text, &SOCIAL_SECURITY, |before, value| {
-        let real =
-            !value.starts_with("000") && !value.starts_with("666") && !value.starts_with('9');
-        (real && !before.ends_with('-') && &value[4..6] != "00" && !value.ends_with("0000"))
-            .then_some(value.len())
-    });
-    replace(&text, &BANK, |_, value| {
-        (!phone(value)).then(|| long(value, 10)).flatten()
+    let text = labelled(text);
+    let text = replace(&text, &IBAN, |caps| iban(&caps["value"]));
+    let text = replace(&text, &CARD, |caps| luhn(&caps["value"]));
+    replace(&text, &NATIONAL_ID, |_| true)
+}
+
+fn labelled(text: &str) -> String {
+    replace(text, &LABELLED, |caps| {
+        // A date often follows a bank's name, so a number there has to be longer.
+        let least = if caps.name("bank").is_some() { 10 } else { 8 };
+        digits(&caps["value"]).len() >= least && !PHONE.is_match(&caps["value"])
     })
 }
 
-/// Whether the field `name` says that `value` is one of these numbers.
+/// Whether the field `name` labels `value` as one of these numbers.
 pub(super) fn named(name: &str, value: &str) -> bool {
-    static NAMES: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new("(?i)계좌|카드번호|주민(?:등록)?번호|외국인등록번호|(?:account|acct|card|routing|residentregistration)(?:number|no)$|bankaccount$|^iban$|^ssn$|^socialsecurity(?:number|no)?$").unwrap()
-    });
-    let name: String = name
-        .chars()
-        .filter(|c| !matches!(c, '_' | '-' | ' ' | '.'))
-        .collect();
-    digits(value).len() >= 8
-        && value
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-'))
-        && NAMES.is_match(&name)
+    let text = format!("{}: {value}", name.replace(['_', '-', '.'], " "));
+    labelled(&text) != text
 }
 
-/// Masks each `value` that `length` takes, up to the length it gives. It is asked with the text before the value.
-fn replace(text: &str, pattern: &Regex, length: impl Fn(&str, &str) -> Option<usize>) -> String {
-    let (mut out, mut copied, mut at) = (String::with_capacity(text.len()), 0, 0);
-    while let Some(caps) = pattern.captures_at(text, at) {
-        let value = &caps["value"];
-        let start = caps
-            .name("value")
-            .expect("every pattern has a value")
-            .start();
-        // A value starts with an ASCII character, so the next search starts on a boundary.
-        at = start + 1;
-        // A phone number that follows with only a space between is not part of the number.
-        let end = start + value.len();
-        let near = text.floor_char_boundary(end + LONGEST_PHONE);
-        let phone = PHONE
-            .find_iter(&text[start..near])
-            .map(|m| start + m.start())
-            .find(|&phone| phone > start && text.as_bytes()[phone - 1] == b' ');
-        let value = text[start..phone.unwrap_or(end).min(end)].trim_end();
-        if let Some(length) = length(&text[..start], value) {
-            out.push_str(&text[copied..start]);
-            out.push_str(SECRET);
-            copied = start + length;
-            at = copied;
+/// Masks the `value` that ends each match `hides` agrees to.
+fn replace(text: &str, pattern: &Regex, hides: impl Fn(&Captures) -> bool) -> String {
+    let masked = pattern.replace_all(text, |caps: &Captures| {
+        let before = caps[0].strip_suffix(&caps["value"]);
+        match before.filter(|_| hides(caps)) {
+            Some(before) => format!("{before}{SECRET}"),
+            None => caps[0].to_owned(),
         }
-    }
-    out.push_str(&text[copied..]);
-    out
+    });
+    masked.into_owned()
 }
 
 fn digits(text: &str) -> Vec<u32> {
@@ -142,30 +98,14 @@ pub(crate) fn luhn(text: &str) -> bool {
     (13..=19).contains(&numbers.len()) && sum.is_multiple_of(10)
 }
 
-/// The length of the account number at the start of `value`, which can run on into words in capitals.
-fn iban(value: &str) -> Option<usize> {
-    (15..=value.len()).rev().find(|&length| {
-        let compact = value[..length].replace(' ', "");
-        let ends = value[length..].chars().next().is_none_or(|c| c == ' ');
-        let rest = compact[4..].chars().chain(compact[..4].chars());
-        let left = rest
-            .filter_map(|c| c.to_digit(36))
-            .fold(0, |left, d| (left * if d > 9 { 100 } else { 10 } + d) % 97);
-        ends && (15..=34).contains(&compact.len()) && left == 1
-    })
-}
-
-/// The check digit, for a number without its hyphen. Numbers issued since October 2020 have none, so those need the
-/// hyphen or a label.
-fn resident(value: &str) -> bool {
-    let d = digits(value);
-    let sum: u32 = d
-        .iter()
-        .zip([2, 3, 4, 5, 6, 7, 8, 9, 2, 3, 4, 5])
-        .map(|(a, b)| a * b)
-        .sum();
-    let base = if d[6] >= 5 { 13 } else { 11 };
-    (base - sum % 11) % 10 == d[12]
+/// The check digits of an account number.
+fn iban(value: &str) -> bool {
+    let compact = value.replace(' ', "");
+    let rest = compact[4..].chars().chain(compact[..4].chars());
+    let left = rest
+        .filter_map(|c| c.to_digit(36))
+        .fold(0, |left, d| (left * if d > 9 { 100 } else { 10 } + d) % 97);
+    left == 1
 }
 
 #[cfg(test)]
@@ -204,7 +144,11 @@ mod tests {
             "Call Sora Vale at 010-1234-5678.",
             "김하나 010 1234 5678, 02-123-4567, 031-123-4567",
             "010-1234-5678 010-9876-5432 010-5555-4444",
+            "계좌번호 010-1234-5678, 국민은행 01012345678, 카카오뱅크 821012345678",
+            "account number: 010-1234-5678, account +82 10-1234-5678, card no. 02-123-4567",
+            "2345-6789 3456-7895",
             "+82 10 1234 5678 or +821012345678 or +86 138 1234 5678",
+            "+82-10-1234-5678 and 0082-10-1234-5678 and +46-123-45-6789",
             "+9001011234568 abroad, +4915123456789 and (415) 555-0199 and 415-555-0199",
             "농협 김하나 01012345678",
             "신한은행 1599-8000, 우리은행 02-2002-3000",
@@ -213,7 +157,7 @@ mod tests {
         ] {
             assert_eq!(captured(text), text);
         }
-        let beside = "계좌번호 110 234 567890 010-1234-5678 김하나";
+        let beside = "계좌번호 110-234-567890 010-1234-5678 김하나";
         assert_eq!(
             captured(beside),
             format!("계좌번호 {SECRET} 010-1234-5678 김하나")
@@ -223,12 +167,12 @@ mod tests {
     #[test]
     fn a_field_name_or_a_json_number_is_enough() {
         let fields = json!({"account_number": "110234567890", "cardNumber": 4_111_111_111_111_111_u64,
-            "계좌번호": 110_234_567_890_u64, "phone": "010-1234-5678", "name": "Sora Vale", "width": 1440,
+            "계좌번호": 110_234_567_890_u64, "phone": "010-1234-5678", "bank_account": "010-1234-5678", "name": "Sora Vale", "width": 1440,
             "class_number": 123_456_789, "kibana": "123456789", "password": 48_291_734, "login": {"pin": 4829}});
         assert_eq!(
             captured_json(&fields),
             json!({"account_number": SECRET, "cardNumber": SECRET, "계좌번호": SECRET,
-                "phone": "010-1234-5678", "name": "Sora Vale", "width": 1440,
+                "phone": "010-1234-5678", "bank_account": "010-1234-5678", "name": "Sora Vale", "width": 1440,
                 "class_number": 123_456_789, "kibana": "123456789", "password": SECRET, "login": {"pin": SECRET}})
         );
     }
