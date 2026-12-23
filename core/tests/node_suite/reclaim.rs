@@ -1785,6 +1785,10 @@ async fn restarted_node_sweeps_docker_and_podman_objects_each_in_its_own_runtime
     let scratch = Scratch::new("reclaim_two_runtimes");
     let bin = lina_node::stand_in(&scratch.0);
     let docker = install_runtime(&scratch.0, &bin, "docker");
+    // "docker" can be a link to a program of another name in a folder outside the node's PATH.
+    let linked = scratch.0.join("container-cli");
+    fs::rename(bin.join("docker"), &linked).unwrap();
+    std::os::unix::fs::symlink(&linked, bin.join("docker")).unwrap();
     let podman = install_runtime(&scratch.0, &bin, "podman");
     let node_dir = scratch.0.join("node");
     let (ready, hold) = (scratch.0.join("ready"), scratch.0.join("hold"));

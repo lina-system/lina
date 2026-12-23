@@ -1741,11 +1741,12 @@ fn inspect_ownership(
         if says_missing(kind, &stderr) {
             return Ok(Ownership::Missing);
         }
-        return Err(if stderr.is_empty() {
+        let said = if stderr.is_empty() {
             format!("exit status {}", output.status)
         } else {
             stderr
-        });
+        };
+        return Err(format!("{}: {said}", runtime.binary.display()));
     }
     let owned = parse_labelled_rows(&String::from_utf8_lossy(&output.stdout), node)
         .iter()
@@ -1774,18 +1775,26 @@ fn runtimes_holding(
     }
     let owner = (node_id, entry.owner.run, entry.owner.claim_generation);
     let mut holders = Vec::new();
-    let mut unanswered = None;
+    let mut unanswered = Vec::new();
     for runtime in runtimes.in_use.iter().chain(&runtimes.other) {
         match inspect_ownership(runtime, entry.kind, &entry.id, owner) {
             Ok(Ownership::Owned) => holders.push(runtime.clone()),
             Ok(Ownership::Missing | Ownership::Foreign) => {}
-            Err(err) => unanswered = Some(err),
+            Err(err) => unanswered.push(err),
         }
     }
-    match unanswered {
-        Some(err) if holders.is_empty() => Err(err),
-        _ => Ok(holders),
+    if unanswered.is_empty() {
+        return Ok(holders);
     }
+    let unanswered = unanswered.join("; ");
+    if holders.is_empty() {
+        return Err(unanswered);
+    }
+    eprintln!(
+        "lina-node: {} {} is removed where it was found; a copy may be left in a runtime that does not answer: {unanswered}",
+        entry.kind, entry.id
+    );
+    Ok(holders)
 }
 
 fn remove_image_counted(runtime: &Runtime, name: &str) -> Result<bool, String> {

@@ -2283,6 +2283,7 @@ fn status_code(status: std::process::ExitStatus) -> u8 {
         .unwrap_or(1)
 }
 
+/// The first program called `name` on `path_var`. A link is not followed: the ledger takes a runtime's name from this path.
 pub fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> Option<PathBuf> {
     let skip = fs::canonicalize(skip_dir).unwrap_or_else(|_| skip_dir.to_path_buf());
     for dir in env::split_paths(path_var) {
@@ -2290,12 +2291,12 @@ pub fn find_on_path(path_var: &std::ffi::OsStr, name: &str, skip_dir: &Path) -> 
         if resolved_dir == skip {
             continue;
         }
-        let candidate = dir.join(name);
+        let candidate = resolved_dir.join(name);
         if let Ok(meta) = fs::metadata(&candidate)
             && meta.is_file()
             && (meta.permissions().mode() & 0o111) != 0
         {
-            return Some(fs::canonicalize(&candidate).unwrap_or(candidate));
+            return Some(candidate);
         }
     }
     None
