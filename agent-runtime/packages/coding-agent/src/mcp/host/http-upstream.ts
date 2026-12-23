@@ -21,13 +21,12 @@ import {
 	mcpTraceIdFromHeaders,
 	nonRetryableMCPTransportError,
 	normalizeMCPTransportError,
-	quotedAnswer,
 } from "../errors";
 import { routeProgressNotification, withProgressToken } from "../progress";
 import { MCP_PROTOCOL_VERSION, MCPMeta } from "../protocol";
 import { RequestIdAllocator } from "../request-id";
 import type { JsonRpcError, JsonRpcMessage, MCPRequestOptions, MCPTransport } from "../types";
-import type { McpRemoteSpec } from "./contract";
+import { type McpRemoteSpec, markRedirected } from "./contract";
 import { type MCPFetchInit, mcpFetch, withoutHeader } from "./header-policy";
 import { answerServerRequest, jsonRpcErrorOf } from "./stdio-upstream";
 
@@ -503,12 +502,15 @@ export class HttpUpstream implements MCPTransport {
 		let sessionExpired = false;
 		let stage: MCPFailureStage = "send";
 		let accepted = false;
+		let redirected = false;
 		let traceId: string | undefined;
+		const noted = (result: T): T => (redirected && method === "tools/call" ? markRedirected(result) : result);
 
 		try {
 			if (options?.onProgress) this.#progressCallbacks.set(id, options.onProgress);
 			const response = await this.#fetch({ method: "POST", body, signal }, generated);
 			stage = "receive";
+			redirected = response.redirected;
 			traceId = mcpTraceIdFromHeaders(response.headers);
 
 			if (this.#mode === "legacy") {
@@ -517,17 +519,20 @@ export class HttpUpstream implements MCPTransport {
 			}
 
 			if (!response.ok) {
-				// A handshake-era server answers 404 to a session id it no longer knows.
-				sessionExpired = sentSession !== null && response.status === 404;
-				throw await this.#statusError(response, traceId);
+				// The transport spec has a server answer 404 to a session id it has ended, refusing
+				// the request unprocessed. A 404 to a POST without one, or after a redirect, proves nothing.
+				sessionExpired = sentSession !== null && response.status === 404 && !redirected;
+				throw await this.#statusError(response, traceId, sessionExpired);
 			}
 			accepted = true;
 
 			const contentType = response.headers.get("Content-Type") ?? "";
 			if (contentType.includes("text/event-stream")) {
-				return this.#mode === "legacy"
-					? await this.#parseSSEResponse<T>(response, id, signal, traceId, releaseCaller)
-					: await this.#readModernStream<T>(response, id, signal, traceId);
+				return noted(
+					this.#mode === "legacy"
+						? await this.#parseSSEResponse<T>(response, id, signal, traceId, releaseCaller)
+						: await this.#readModernStream<T>(response, id, signal, traceId),
+				);
 			}
 
 			stage = "decode";
@@ -540,15 +545,12 @@ export class HttpUpstream implements MCPTransport {
 				if (!rpc) throw new SyntaxError("Malformed JSON-RPC error response");
 				throw createMCPJsonRpcError("http", rpc, traceId);
 			}
-			return result.result as T;
+			return noted(result.result as T);
 		} catch (error) {
 			if (signal.aborted) throw abortError(signal);
 			if (error instanceof Error && error.name === "AbortError") throw error;
 			const normalized = normalizeMCPTransportError(error, { transport: "http", stage, traceId });
-			// A reset or EOF can follow the server reading the POST; only a
-			// connection-establishment failure or a refusing status proves it was not processed.
-			const lost = normalized.failure === "reset" || normalized.failure === "eof";
-			throw accepted || lost ? nonRetryableMCPTransportError(normalized) : normalized;
+			throw accepted || redirected ? nonRetryableMCPTransportError(normalized, redirected) : normalized;
 		} finally {
 			this.#progressCallbacks.delete(id);
 			releaseCaller?.();
@@ -576,7 +578,11 @@ export class HttpUpstream implements MCPTransport {
 	 * that error is surfaced as the server's own (`failure: "json_rpc"`), with
 	 * the status error as its `cause` for callers that classify by status.
 	 */
-	async #statusError(response: Response, traceId: string | undefined): Promise<MCPTransportError> {
+	async #statusError(
+		response: Response,
+		traceId: string | undefined,
+		sessionExpired: boolean,
+	): Promise<MCPTransportError> {
 		const status = response.status;
 		const text = await response.text();
 		const wwwAuthenticate = response.headers.get("WWW-Authenticate");
@@ -592,8 +598,9 @@ export class HttpUpstream implements MCPTransport {
 			transport: "http",
 			stage: "receive",
 			failure: "http_status",
-			message: `HTTP ${status}: ${quotedAnswer(text, `HTTP ${status}: ${suffix}`.length)}${suffix}`,
-			retryable: status === 404 || status === 502 || status === 503,
+			message: `HTTP ${status}: ${text}${suffix}`,
+			// Any other status can come from a proxy after the server got the request.
+			retryable: sessionExpired,
 			code: status,
 			traceId,
 		});
@@ -838,7 +845,7 @@ export class HttpUpstream implements MCPTransport {
 					stage,
 					failure: "http_status",
 					message: `HTTP ${response.status}: ${text}`,
-					retryable: response.status === 404 || response.status === 502 || response.status === 503,
+					retryable: false,
 					code: response.status,
 					traceId,
 				});

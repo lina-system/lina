@@ -8,6 +8,7 @@ import * as AIError from "@lina-agent-runtime/ai/error";
 import type { FetchImpl } from "@lina-agent-runtime/ai/types";
 import { wrapFetchForExtraCa } from "@lina-agent-runtime/utils";
 import { withTimeoutSignal } from "../utils/fetch-timeout";
+import { serverAnswer } from "./errors";
 
 /** Per-request abort deadline for each OAuth discovery metadata fetch. */
 const DISCOVERY_FETCH_TIMEOUT_MS = 10_000;
@@ -58,7 +59,7 @@ export interface AuthDetectionResult {
 }
 
 export function extractMcpAuthServerUrl(error: Error, serverUrl?: string): string | undefined {
-	const match = error.message.match(/Mcp-Auth-Server:\s*([^;\]\s]+)/i);
+	const match = serverAnswer(error).match(/Mcp-Auth-Server:\s*([^;\]\s]+)/i);
 	if (!match?.[1]) return undefined;
 
 	try {
@@ -77,7 +78,7 @@ export function extractMcpAuthServerUrl(error: Error, serverUrl?: string): strin
  * `undefined` when the challenge does not carry one.
  */
 export function extractOAuthChallengeScopes(error: Error): string | undefined {
-	const entries = error.message.matchAll(/([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]+)"/g);
+	const entries = serverAnswer(error).matchAll(/([a-zA-Z_][a-zA-Z0-9_-]*)="([^"]+)"/g);
 	for (const [, rawKey, value] of entries) {
 		const key = rawKey.toLowerCase();
 		if ((key === "scope" || key === "scopes") && value.trim() !== "") {
@@ -107,7 +108,7 @@ export function insufficientScopeOf(challenges: readonly string[]): string | und
  * Looks for WWW-Authenticate header format or JSON error bodies.
  */
 export function extractOAuthEndpoints(error: Error): OAuthEndpoints | null {
-	const errorMsg = error.message;
+	const errorMsg = serverAnswer(error);
 
 	const readEndpointsFromObject = (obj: Record<string, unknown>): OAuthEndpoints | null => {
 		const authorizationUrl =
@@ -262,7 +263,7 @@ export function analyzeAuthError(error: Error, serverUrl?: string): AuthDetectio
 
 	const authServerUrl = extractMcpAuthServerUrl(error, serverUrl);
 	// Extract resource_metadata URL from challenge entries in error message
-	const resourceMetaMatch = error.message.match(/resource_metadata\s*=\s*"([^"]+)"/i);
+	const resourceMetaMatch = serverAnswer(error).match(/resource_metadata\s*=\s*"([^"]+)"/i);
 	// RFC 9728 / MCP: when WWW-Authenticate omits resource_metadata, still probe
 	// the path-inserted protected-resource URL. Origin-root authorization-server
 	// documents on shared gateways often name a different issuer.
@@ -291,7 +292,7 @@ export function analyzeAuthError(error: Error, serverUrl?: string): AuthDetectio
 	}
 
 	// Check if it might be API key based
-	const errorMsg = error.message.toLowerCase();
+	const errorMsg = serverAnswer(error).toLowerCase();
 	// A JSON 401 that mentions JWT is a bearer/OAuth challenge, not a static
 	// API key. The generic "token"/"bearer" heuristic below would otherwise
 	// classify it as apikey and skip protected-resource discovery.

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { AuthStorage, SqliteAuthCredentialStore } from "@lina-agent-runtime/ai";
 import * as mcpClient from "@lina-agent-runtime/coding-agent/mcp/client";
 import { disposeLocalMcpHost } from "@lina-agent-runtime/coding-agent/mcp/host/local";
+import { MCPTransportError } from "@lina-agent-runtime/coding-agent/mcp/errors";
 import { MCPManager } from "@lina-agent-runtime/coding-agent/mcp/manager";
 import * as oauthDiscovery from "@lina-agent-runtime/coding-agent/mcp/oauth-discovery";
 import { type MCPStoredOAuthCredential, mcpOAuthCredentialId } from "@lina-agent-runtime/coding-agent/mcp/oauth-flow";
@@ -45,7 +46,7 @@ function startScopedServer(challenge: string) {
 				case "tools/call":
 					seen.toolCalls++;
 					if (request.headers.get("Authorization") !== WRITE_TOKEN) {
-						return new Response(JSON.stringify({ error: "insufficient_scope", token_scopes: ["cabinet:read"] }), {
+						return new Response(JSON.stringify({ error: "insufficient_scope", detail: "x".repeat(2_000) }), {
 							status: 403,
 							headers: { "Content-Type": "application/json", "WWW-Authenticate": challenge },
 						});
@@ -140,7 +141,25 @@ describe("step-up reauthorization scopes", () => {
 		vi.restoreAllMocks();
 	});
 
-	it("requests the granted, advertised and challenged scopes together", async () => {
+	it.each([
+		["discovery", new Error("HTTP 401: Unauthorized"), "cabinet:read offline_access cabinet:write"],
+		[
+			"the server's own answer",
+			new MCPTransportError({
+				transport: "http",
+				stage: "receive",
+				failure: "http_status",
+				code: 401,
+				retryable: false,
+				message: `HTTP 401: ${JSON.stringify({
+					scope: "token:read",
+					authorization_url: "https://auth.jug.example/authorize",
+					token_url: "https://auth.jug.example/token",
+				})}`,
+			}),
+			"cabinet:read offline_access token:read cabinet:write",
+		],
+	])("requests the granted, advertised and challenged scopes together: from %s", async (_from, refusal, scopes) => {
 		const serverUrl = "https://jug.example/mcp";
 		const authStorage = new AuthStorage(new SqliteAuthCredentialStore(new Database(":memory:")));
 		try {
@@ -152,7 +171,7 @@ describe("step-up reauthorization scopes", () => {
 				scope: "cabinet:read offline_access",
 			};
 			await authStorage.credentials.set(mcpOAuthCredentialId(serverUrl), granted);
-			vi.spyOn(mcpClient, "connectToServer").mockRejectedValue(new Error("HTTP 401: Unauthorized"));
+			vi.spyOn(mcpClient, "connectToServer").mockRejectedValue(refusal);
 			// Protected-resource metadata advertises only the baseline scope.
 			vi.spyOn(oauthDiscovery, "discoverOAuthEndpoints").mockResolvedValue({
 				authorizationUrl: "https://auth.jug.example/authorize",
@@ -183,7 +202,7 @@ describe("step-up reauthorization scopes", () => {
 			);
 
 			await expect(reauth).rejects.toBeInstanceOf(MCPOAuthCancelledError);
-			expect(authorizeUrl?.searchParams.get("scope")).toBe("cabinet:read offline_access cabinet:write");
+			expect(authorizeUrl?.searchParams.get("scope")).toBe(scopes);
 		} finally {
 			authStorage.close();
 		}
