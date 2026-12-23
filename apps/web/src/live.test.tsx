@@ -503,6 +503,27 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     expect(store.live).toBe("open");
   });
 
+  test("a connection that is closed gives up the ticket request it still waits for", async () => {
+    let asked: AbortSignal | null | undefined;
+    const source = new HttpSource("web", { token: () => "token-a", fetch: (_, init) => { asked = init?.signal; return new Promise(() => {}); } });
+    const connection = source.changes(null, { message: () => {}, closed: () => {} });
+    await vi.waitFor(() => expect(asked).toBeTruthy());
+    expect(asked!.aborted).toBe(false);
+    connection.close();
+    expect(asked!.aborted).toBe(true);
+  });
+
+  test("a read whose body stalls past the limit counts as no answer from the core", async () => {
+    const limit = new AbortController();
+    vi.spyOn(AbortSignal, "timeout").mockReturnValue(limit.signal);
+    const body = new ReadableStream({ start: (stream) => limit.signal.addEventListener("abort", () => stream.error(new Error("aborted"))) });
+    const source = new HttpSource("web", { token: () => "token-a", fetch: async () => new Response(body, { status: 200 }) });
+    const read = source.read("items");
+    await Promise.resolve();
+    limit.abort();
+    expect(await read).toMatchObject({ kind: "failed", offline: true });
+  });
+
   test("a reconnect that never answers is given up and tried again", async () => {
     const source = new SyntheticSource(), changes = source.changes.bind(source);
     const { store, view } = openUi(source);

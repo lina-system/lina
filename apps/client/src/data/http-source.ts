@@ -70,9 +70,10 @@ export class HttpSource implements Source {
 
   changes(since: string | null, handlers: ChangeHandlers): ChangeSocket {
     let ended = false, socket: WebSocket | undefined;
+    const asking = new AbortController();
     const end = (refused: boolean) => { if (!ended) { ended = true; handlers.closed(refused); } };
     void (async () => {
-      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined);
+      const result = await this.post<EventsTicket>(EVENTS_TICKET_PATH, undefined, { signal: asking.signal });
       if (ended) return;
       if (!result.ok) return end(result.status === 401 || result.status === 403);
       const ticket = result.data.ticket;
@@ -84,7 +85,7 @@ export class HttpSource implements Source {
       connected.onerror = () => connected.close();
       connected.onclose = (event: CloseEvent) => end(REFUSED_CODES.has(event.code));
     })();
-    return { close: () => { ended = true; socket?.close(); } };
+    return { close: () => { ended = true; asking.abort(); socket?.close(); } };
   }
 
   read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), AbortSignal.timeout(READ_LIMIT_MS));
@@ -187,7 +188,7 @@ export class HttpSource implements Source {
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
     try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
-    catch { return { kind: "failed", offline: false, at }; }
+    catch { return { kind: "failed", offline: signal?.aborted ?? false, at }; }
   }
 
   addItem = (body: NewItem) => this.post<Item>(ITEMS_PATH, body, { client: true });
