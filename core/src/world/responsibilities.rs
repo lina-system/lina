@@ -10,6 +10,7 @@ use std::hash::{DefaultHasher, Hash as _, Hasher as _};
 use serde::{Deserialize, Serialize};
 use tokio_postgres::Client;
 
+use super::read;
 use crate::events;
 use crate::store::{AgentId, StoreError, Transaction};
 
@@ -40,12 +41,6 @@ const ACTIVE_LEAD: &str = "SELECT el.id
     FROM world.person AS p
     JOIN world.agent_list AS el ON el.id = p.lina_agent AND el.model IS NOT NULL
     LIMIT 1";
-
-const SERVED_AGENTS: &str =
-    "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
-
-const AGENT_ELIGIBLE: &str =
-    "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServedAgent {
@@ -224,7 +219,7 @@ async fn apply_set_rows(
     prepared: &PreparedSet,
 ) -> Result<(), SetError> {
     if !tx
-        .query_one(AGENT_ELIGIBLE, &[&prepared.agent])
+        .query_one(read::IS_SERVED, &[&prepared.agent])
         .await?
         .get::<_, bool>(0)
     {
@@ -489,7 +484,7 @@ pub async fn active_lead(tx: &Transaction<'_>) -> Result<Option<String>, StoreEr
 
 pub async fn served_agents(tx: &Transaction<'_>) -> Result<Vec<ServedAgent>, StoreError> {
     Ok(tx
-        .query(SERVED_AGENTS, &[])
+        .query(read::SERVED, &[])
         .await?
         .into_iter()
         .map(|row| ServedAgent {

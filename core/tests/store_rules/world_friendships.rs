@@ -1416,6 +1416,8 @@ async fn a_simulated_event_never_creates_removes_or_renames_an_agent() {
     .await;
     let (owner_store, app_store) = stores(&db).await;
     let known = identities(&app_store, &["alpha", "beta"]).await;
+    assert!(known[1].contains("\"alpha\"") && known[1].contains("\"beta\""));
+    assert!(!known[1].contains("ghost"));
 
     // An exchange with someone who is no agent, whose words claim a rename and a departure.
     let mut oc = owner_store.client().await.unwrap();

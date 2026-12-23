@@ -427,7 +427,7 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             json!({"title": "Plan the harvest", "purpose": "Honey to sell", "direction": "A date for the honey.", "expected": "A harvest date is picked.", "how": "proceed"}),
         )
     };
-    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
+    let r = rs! { ("app", open("first")), ("app", says("Opened.")), ("app", open("second")), ("app", says("Opened.")), ("app", says("Ready.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")), ("goal", says("Planning.")) };
     let m = Magpie::keyed(session, r);
     let core = Core::start(&db, &m);
     for a in ["a", "b"] {
@@ -508,5 +508,17 @@ async fn a_goal_session_carries_the_briefing_and_renders_again_when_the_rules_ch
             "password: orchidDemo",
             &lina_core::permissions::redact::stored("password: orchidDemo")
         ) == again
+    );
+    // Noon UTC is already the next day where b is.
+    own.execute(
+        "UPDATE world.agents SET timezone = 'Pacific/Kiritimati' WHERE agent_id = 'b'",
+        &[],
+    )
+    .await
+    .unwrap();
+    let of_b = told("b").await;
+    assert!(
+        section(&of_b, "## The person's fixed rules")
+            == "## The person's fixed rules\n- Name the weather first. (2026-11-28)"
     );
 }

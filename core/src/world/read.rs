@@ -1,5 +1,6 @@
-//! Reads of the agents and the person (docs/core/world.md). Other core code reads `world.agents`, `world.agent_list`
-//! and `world.person` only through here. No read needs a running simulation.
+//! Reads of the agents and the person (docs/core/world.md). `goals` and `talk` read `world.agents`,
+//! `world.agent_list` and `world.person` only through here; `memory` gets these facts from its callers. No read needs a
+//! running simulation.
 //!
 //! Each function reads in the caller's transaction and scope. `world.agents` has row-level security, so an agent's
 //! settings are visible only in its own scope; `world.agent_list` shows every agent in any scope. A statement that
@@ -14,9 +15,10 @@ use crate::store::{AgentId, StoreError, Transaction};
 const CONFIGURED: &str = "SELECT model, reasoning_effort, persona, timezone, display_name, specialty, workdir, context_window
      FROM world.agents WHERE agent_id = $1 AND model IS NOT NULL AND deleted_at IS NULL";
 const TIMEZONE: &str = "SELECT timezone FROM world.agents WHERE agent_id = $1";
-const IS_SERVED: &str =
+pub(super) const IS_SERVED: &str =
     "SELECT EXISTS (SELECT FROM world.agent_list WHERE id = $1 AND model IS NOT NULL)";
-const SERVED: &str = "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
+pub(super) const SERVED: &str =
+    "SELECT id, name FROM world.agent_list WHERE model IS NOT NULL ORDER BY id";
 const AGENTS: &str = "SELECT id, name, specialty, last_message_at, model, reasoning_effort, color FROM world.agent_list ORDER BY id";
 const PERSON: &str = "SELECT lina_agent, watch_agent, name FROM world.person";
 
