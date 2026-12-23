@@ -91,7 +91,10 @@ impl FaultyStore {
             puts,
         };
         let (faults, count) = (store.faults.clone(), Arc::new(count));
-        let (core, client) = (lina_node::base(core).to_owned(), reqwest::Client::new());
+        let (core, client) = (
+            lina_node::base(core).to_owned(),
+            lina_core::http_client::new(),
+        );
         let router = Router::new().fallback(
             move |method: Method, uri: Uri, headers: HeaderMap, body: Body| {
                 let (faults, count) = (faults.clone(), count.clone());
