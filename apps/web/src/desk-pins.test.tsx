@@ -110,6 +110,25 @@ test("an unpin in another window holds when this one pins the next file", async 
   expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual(["studio/readme.md", "inbox/quote.pdf"]);
 });
 
+test("a pin another window saved a moment ago is kept, before its event arrives here", async () => {
+  const { source } = await desk(), view = await openApp("#/desk", { source });
+  const [button] = await pinButtons(view, "quote.pdf");
+  localStorage.setItem(KEY, JSON.stringify(["studio/readme.md"]));
+  fireEvent.click(button);
+  expect(JSON.parse(localStorage.getItem(KEY)!)).toEqual(["studio/readme.md", "inbox/quote.pdf"]);
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+});
+
+test("a star follows when another window clears all of the storage", async () => {
+  localStorage.setItem(KEY, JSON.stringify(["inbox/quote.pdf"]));
+  const { source } = await desk(), view = await openApp("#/desk", { source });
+  const [button] = await pinButtons(view, "quote.pdf");
+  expect(button.getAttribute("aria-pressed")).toBe("true");
+  localStorage.clear();
+  act(() => { window.dispatchEvent(new StorageEvent("storage", { key: null })); });
+  expect(button.getAttribute("aria-pressed")).toBe("false");
+});
+
 test.each(['{"a":1}', "7", '"inbox/quote.pdf"', "[1,null]"])("a damaged stored value counts as no pins: %s", async (stored) => {
   localStorage.setItem(KEY, stored);
   const { source } = await desk(), view = await openApp("#/desk", { source });

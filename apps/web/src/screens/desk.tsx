@@ -3,7 +3,7 @@ import { createPortal } from "preact/compat";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import type { DeskRepo, DeskTree } from "../../../client/src/api/client";
 import { areaKey, DESK_WORD, deskAncestors, deskNodes, deskPlace, folderKey, holdsLabel, kindLabel, previewOf, repoKey, sizeLabel, type DeskNode, type DeskSort, type Preview } from "../../../client/src/model/desk";
-import { readJson, writeJson } from "../../../client/src/data/storage";
+import { readJson, readStorage, writeJson } from "../../../client/src/data/storage";
 import { href, isFrame, linkClick, navigate, parse } from "../router";
 import { dateClock } from "../../../client/src/time";
 import { ReferenceCard } from "../ui/canon/item-actions";
@@ -144,7 +144,9 @@ export function DeskScreen() {
   const [filters, setFilters] = useState(false), [type, setType] = useState(""), [author, setAuthor] = useState("");
   const filterCount = [type, author].filter(Boolean).length;
   const pin = (key: string) => {
-    const next = pins.includes(key) ? pins.filter(item => item !== key) : [...pins, key];
+    // The saved list may be newer than this window's; without one, as in a browser that keeps nothing, this window's counts.
+    const others = (readStorage(pinsKey) === null ? pins : readPins()).filter(item => item !== key);
+    const next = pins.includes(key) ? others : [...others, key];
     writeJson("local", pinsKey, next); setPins(next);
   };
   const [sort, setSort] = useState<DeskSort>({ column: "date", direction: -1 });
