@@ -17,30 +17,68 @@ const depths = ['낮음', '보통', '높음']
 const accessWords = ['읽기만', '작업 폴더 쓰기', '전체']
 const settingChanges = [
   ['리나 기본 모델 모델 나', '12월 17일 09:12 · 앱'],
-  ['방해 금지 22:15~07:10', '12월 16일 21:40 · 앱'],
+  ['대체 모델 모델 다', '12월 16일 21:40 · 앱'],
   ['편집실 동시 작업 2', '12월 15일 18:05 · CLI'],
 ]
 let undoing = false
+let settingQuery = ''
+Object.assign(paths, {
+  agents: 'M12 4v4M5 8h14v11H5zM2 13v3M22 13v3M9 12.5v2M15 12.5v2',
+  models: 'M6 6h12v12H6zM10 10h4v4h-4zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4',
+  usage: 'M4 4v16h16M9 16v-5M13 16V8M17 16v-3',
+  connections: 'M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0zM12 17v5',
+  devices: 'M5 5h14v10H5zM2 19h20',
+  servers: 'M3 4h18v7H3zM3 13h18v7H3zM7 7.5h.01M7 16.5h.01',
+  history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
+  undo: 'M9 6 4 11l5 5M4 11h10.5a4.5 4.5 0 0 1 0 9H11',
+  command: 'M8.5 7.5 4 12l4.5 4.5M15.5 7.5 20 12l-4.5 4.5',
+  missing: 'M6.5 3.5H14l4 4v13H6.5zM14 3.5v4h4',
+})
 
 const setLines = (title, sub) =>
   `<span class="set-lines"><span>${title}</span>${sub ? `<small>${sub}</small>` : ''}</span>`
-const setRow = (title, sub = '', end = '') => `<div class="set-row">${setLines(title, sub)}${end}</div>`
+const setRow = (title, sub = '', end = '', lead = '') => `<div class="set-row">${lead}${setLines(title, sub)}${end}</div>`
 const setLink = (route, title, sub = '', face = '') =>
   btn('go:' + route, face + setLines(title, sub) + icon('next'), 'set-row')
 const setGroup = (title, rows) =>
   `<section class="set-group">${title ? `<h3>${title}</h3>` : ''}<div>${rows.join('')}</div></section>`
+const setPill = (text, tone) => `<small class="set-pill is-${tone}">${text}</small>`
 const setValue = (text) => `<small class="set-end">${text}</small>`
+const setQuota = (name, left) =>
+  `<div class="set-row set-quota"><span class="set-lines"><span>${name}</span><progress max="100" value="${left}" aria-label="${name} 남은 양"></progress></span>${setValue(left ? `남은 양 ${left}%` : '다 씀')}</div>`
+const setLead = (key) => `<span class="set-lead">${icon(key)}</span>`
+const setChoice = (title, detail, on, off) =>
+  `<button type="button" role="radio" class="set-choice" aria-checked="${on}" data-do="flag" ${off ? 'disabled' : ''}><i class="set-radio"></i>${setLines(title, detail)}</button>`
+const setFacts = (title, facts) =>
+  `<section class="set-group"><div class="set-facts"><h3>${title}</h3>${facts.map(([name, value]) => setRow(name, '', setValue(value))).join('')}</div></section>`
 const setPick = (label, options, chosen) =>
   `<label>${label}<select aria-label="${label}">${options.map((o) => `<option ${o === chosen ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`
-const setPage = (parent, word, title, body) =>
-  `<div class="page settings${parent === 'nodes' ? ' is-node' : ''}">${btn('go:' + parent, icon('back') + word, 'set-crumb')}<h2 class="set-title">${title}</h2>${body}</div>`
+const setColumns = (main, aside) => `<div class="set-columns"><div>${main}</div><div>${aside}</div></div>`
+const setCrumbs = (above, title) =>
+  mobile.matches
+    ? ''
+    : `<nav class="set-crumbs" aria-label="설정">${icon('settings')}${btn('go:settings', '설정')}${icon('next')}${btn('go:settings/' + above, settingTitle(above))}${icon('next')}<b>${title}</b></nav>`
+const setPage = (title, body, { device, narrow, nested } = {}) =>
+  setShell(
+    `<div class="page settings${narrow ? ' is-narrow' : ''}">${nested ? setCrumbs(nested, title) : ''}${body}</div>`,
+    { title, device, nested },
+  )
+const setStats = (stats) =>
+  `<dl class="set-stats">${stats.map(([name, value, unit]) => `<div><dt>${name}</dt><dd><strong>${value}</strong> ${unit}</dd></div>`).join('')}</dl>`
 
 const settingPages = {
   alerts: [
     '알림',
-    () => `방해 금지 ${quietHours.join('~')}`,
+    () => '알림 받기 켜짐',
     () =>
-      `<section class="set-group"><h3>방해 금지</h3><div class="set-form hours"><label>시작<input type="time" value="${quietHours[0]}"></label><label>종료<input type="time" value="${quietHours[1]}"></label>${btn('saveHours', '저장', 'set-save')}</div></section>`,
+      setGroup(mobile.matches ? '' : '알림', [
+        setRow(
+          '알림 받기',
+          '',
+          '<button type="button" role="switch" aria-checked="true" aria-label="알림 받기" data-do="flag"><i class="switch on"></i></button>',
+          mobile.matches ? '' : setLead('bell'),
+        ),
+      ]),
   ],
   agents: [
     '에이전트',
@@ -48,15 +86,40 @@ const settingPages = {
     () =>
       setGroup(
         '',
-        names.map((name, i) => setLink('talk/' + i, name, modelNames[i % 3] + ' · ' + depths[i % 3], portrait(i))),
+        names.map((name, i) => setLink('talk/' + i, name, modelNames[i % 3] + ' · 생각 깊이 ' + depths[i % 3], portrait(i))),
+      ) +
+      setGroup(
+        '적용되는 모델',
+        names.map((name, i) =>
+          setRow(name, `대화 ${modelNames[i % 3]} · 에이전트 설정 · ${name}만<br>목표 모델 나 · 용도별 모델 · 모든 에이전트`),
+        ),
       ),
   ],
   models: [
     '모델',
     () => modelNames[0] + ' · 대체 모델 ' + modelNames[1],
     () =>
-      `<section class="set-group"><h3>용도별 모델</h3><div class="set-form lines">${['목표', '하위 에이전트 S', '하위 에이전트 M', '하위 에이전트 L'].map((use, i) => setPick(use, modelNames, modelNames[i % 3]) + setPick('생각 깊이', depths, depths[2 - (i % 3)])).join('')}<button type="button" class="set-save" disabled>저장</button></div></section>` +
-      setGroup('임베딩', [setRow('색인', '', setValue('임베딩 가'))]),
+      setColumns(
+        setGroup('기본값', [
+          setLink('settings/default-runner', '기본 모델', modelNames[0]),
+          setRow('대체 모델', '', setValue(modelNames[1])),
+        ]) + setGroup('임베딩', [setRow('임베딩 모델', '', setValue('임베딩 가'))]),
+        setGroup('남은 양', [setQuota(modelNames[0], 72), setQuota(modelNames[1], 40), setQuota(modelNames[2], 0)]),
+      ) +
+      `<section class="set-group"><h3>용도별 모델<span>모델 게이트웨이 ${setPill('연결됨', 'done')}</span></h3><div class="set-form lines">${['목표', '하위 에이전트 S', '하위 에이전트 M', '하위 에이전트 L'].map((use, i) => setPick(use, modelNames, modelNames[i % 3]) + setPick('생각 깊이', depths, depths[2 - (i % 3)])).join('')}<button type="button" class="set-save" disabled>저장</button></div></section>`,
+  ],
+  'default-runner': [
+    '기본 모델',
+    () => modelNames[0],
+    () =>
+      setColumns(
+        `<section class="set-group"><h3>기본 모델</h3></section><div class="set-choices" role="radiogroup" aria-label="기본 모델">${setChoice('자체 모델', '', false)}${setChoice(modelNames[0], '남은 양 72%', true)}${setChoice(modelNames[1], '남은 양 40%', false)}${setChoice(modelNames[2], '꺼짐', false, true)}</div>`,
+        setFacts('지금 설정', [
+          ['기본 모델', modelNames[0]],
+          ['대체 모델', modelNames[1]],
+          ['범위', '새 작업 전체'],
+        ]),
+      ),
   ],
   usage: [
     '사용량',
@@ -68,7 +131,15 @@ const settingPages = {
         setRow(names[4], '오늘 60 · 이번 주 270 · 이번 달 1,150'),
       ]),
   ],
-  connections: ['연결', () => '일정, 메일', () => setGroup('연결', ['일정', '메일'].map((x) => setRow(x, '', setValue('연결됨'))))],
+  connections: [
+    '연결',
+    () => '연결된 서비스 없음',
+    () => {
+      const login = `<section class="set-group"><div class="set-card"><h3>외부 서비스 로그인</h3>${setPick('에이전트', names, names[0])}<label>서버 이름<input placeholder="예: 사내 문서함"></label><label>계정<input placeholder="기본 계정"></label><button type="button" class="set-save" disabled>로그인</button></div></section>`
+      const services = `<section class="set-group"><h3>연결된 서비스</h3><div class="set-empty"><span>${icon('connections')}</span><strong>연결된 서비스 없음</strong></div></section>`
+      return mobile.matches ? services + login : setColumns(login, services)
+    },
+  ],
   devices: [
     '기기',
     () => machines.map((m) => m.name).join(', '),
@@ -85,37 +156,155 @@ const settingPages = {
       setGroup('', [
         undoing
           ? `<div class="set-row set-ask" role="alertdialog" aria-label="이전 설정으로 되돌리기"><span class="set-lines">이전 설정으로 되돌리기</span>${btn('undo:', '되돌리기', 'set-danger')}${btn('undo:', '취소')}</div>`
-          : btn('undo:ask', setLines('한 단계 되돌리기'), 'set-row set-danger'),
+          : `<div class="set-row">${setLead('undo')}${setLines('한 단계 되돌리기', '가장 최근 변경 · ' + settingChanges[0][1])}${btn('undo:ask', '되돌리기', 'set-plain')}</div>`,
       ]) +
       setGroup(
         '바꾼 기록',
-        settingChanges.map(([what, when]) => setRow(what, when)),
+        settingChanges.map(
+          ([what, when]) =>
+            `<div class="set-row">${setLead(when.endsWith('CLI') ? 'command' : 'devices')}${setLines(what)}${setValue(when)}</div>`,
+        ),
       ),
   ],
   advanced: [
     '고급',
     () => '배정 규칙, 접근 권한, 버전',
     () =>
-      setGroup('배정 규칙', [
-        setRow('1. 문서 → 모델 나', '', btn('rule:', '삭제')),
-        setRow('2. 급함 · S → 모델 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
-        setRow('그 외 → 모델 가'),
-      ]) +
-      `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
+      setColumns(
+        setGroup('배정 규칙', [
+          setRow('1. 문서 → 모델 나', '', btn('rule:', '삭제')),
+          setRow('2. 급함 · S → 모델 다', '', btn('rule:', '위로') + btn('rule:', '삭제')),
+          setRow('그 외 → 모델 가'),
+        ]),
+        `<section class="set-group"><h3>접근 권한</h3><div class="set-form">${modelNames.map((m, i) => setPick(m, accessWords, accessWords[i])).join('')}</div></section>`,
+      ),
   ],
 }
 const settingGroups = [
   ['사용 환경', ['alerts', 'agents']],
   ['모델과 데이터', ['models', 'usage', 'connections']],
-  ['기기와 관리', ['devices', 'history', 'advanced']],
+  ['기기와 관리', ['devices', 'nodes', 'history', 'advanced']],
 ]
-function settingsView(id) {
-  if (id) return setPage('settings', '설정', settingPages[id][0], settingPages[id][2]())
-  return `<div class="page settings is-index">${settingGroups.map(([title, ids]) => setGroup(title, ids.map((key) => setLink('settings/' + key, settingPages[key][0], settingPages[key][1]())))).join('')}</div>`
+const settingTitles = { nodes: '노드' }
+const settingIcons = { alerts: 'bell', nodes: 'servers', advanced: 'settings' }
+const settingTitle = (key) => settingTitles[key] || settingPages[key][0]
+const settingRoute = (key) => (key === 'nodes' ? key : 'settings/' + key)
+// Title, where it stands, whom it reaches, other names for it, and its route.
+const settingPlaces = () => [
+  ...settingGroups.flatMap(([group, keys]) =>
+    keys.map((key) => [settingTitle(key), group, '모든 에이전트', settingWords[key] || '', settingRoute(key)]),
+  ),
+  ['배정 규칙', '고급', '모든 에이전트', '작업 라벨', 'settings/advanced'],
+  ...names.map((name, i) => [name, '에이전트', name + '만', '에이전트 담당', 'talk/' + i]),
+  ...machines.map((m, i) => [m.name, '기기', m.name + '만', '기기 노드 컴퓨터', 'nodes/' + i]),
+]
+const settingWords = {
+  alerts: '소식 푸시',
+  agents: '담당 비서',
+  models: 'ai 두뇌',
+  usage: '토큰 비용',
+  connections: '커넥터 mcp 계정 로그인',
+  devices: '컴퓨터 노드',
+  history: '이력 되돌리기',
+  advanced: '규칙 권한 버전',
 }
+function settingResults() {
+  const asked = settingQuery.trim().toLowerCase().split(/\s+/)
+  const found = settingPlaces().filter(([title, path, , words]) =>
+    asked.every((word) => `${title} ${path} ${words}`.toLowerCase().includes(word)),
+  )
+  return found.length
+    ? found
+        .map(([title, path, scope, , route]) => btn('go:' + route, setLines(title, path + ' · ' + scope), 'set-item'))
+        .join('')
+    : '<p class="set-none" role="status">결과 없음</p>'
+}
+function settingNav(device) {
+  if (settingQuery.trim()) return settingResults()
+  const item = (key) =>
+    btn(
+      'go:' + settingRoute(key),
+      icon(settingIcons[key] || key) + settingTitle(key),
+      'set-item' +
+        ((device === -1 && key === 'devices') ||
+        (device == null &&
+          (current?.id === key ||
+            (key === 'nodes' && page === 'nodes') ||
+            (key === 'models' && current?.id === 'default-runner')))
+          ? ' active'
+          : ''),
+    )
+  const list = machines
+    .map((m, i) =>
+      btn(
+        'go:nodes/' + i,
+        icon('devices') + `<span class="grow">${m.name}</span><i class="set-dot ${m.alert ? (m.on ? 'is-failing' : 'is-offline') : ''}"></i>`,
+        'set-item is-device' + (+device === i ? ' active' : ''),
+        m.name + ' · ' + m.line,
+      ),
+    )
+    .join('')
+  return settingGroups
+    .map(
+      ([title, keys]) =>
+        `<h3>${title}</h3>${keys.map((key) => item(key) + (key === 'devices' && device != null ? list : '')).join('')}`,
+    )
+    .join('')
+}
+const settingField = () =>
+  `<input id="settingSearch" type="search" placeholder="설정 검색" aria-label="설정 검색" value="${esc(settingQuery)}">`
+// A desktop keeps the menu beside every page, each with its own header. A phone shows one level at a time.
+const setShell = (body, { title, device, nested, end = '', over = '' }) =>
+  mobile.matches
+    ? body
+    : `<div class="set-side"><header><h2 class="grow">설정</h2>${btn('go:account', icon('back'), 'square', '프로필')}</header><nav class="set-menu" aria-label="설정">${settingField()}<div id="settingNav">${settingNav(device)}</div></nav></div><div class="set-body"><header>${nested || device != null ? btn('back', icon('back'), 'square', '뒤로') : ''}<h1 class="grow">${title}</h1>${end}${modeButton()}</header><main>${body}</main>${over}</div>`
+function settingsView(id) {
+  if (id)
+    return setPage(settingPages[id][0], settingPages[id][2](), {
+      narrow: ['alerts', 'agents'].includes(id),
+      nested: id === 'default-runner' ? 'models' : undefined,
+    })
+  const index = settingGroups
+    .map(([title, keys]) =>
+      setGroup(
+        title,
+        // The menu beside a wide index already leads to the nodes.
+        keys
+          .filter((key) => mobile.matches || key !== 'nodes')
+          .map((key) =>
+            setLink(
+              settingRoute(key),
+              settingTitle(key),
+              key === 'nodes' ? machines.length + '대' : settingPages[key][1](),
+              mobile.matches ? '' : setLead(settingIcons[key] || key),
+            ),
+          ),
+      ),
+    )
+    .join('')
+  return setShell(
+    `<div class="page settings is-index">${mobile.matches ? settingField() : ''}<div id="settingIndex">${mobile.matches && settingQuery.trim() ? settingResults() : index}</div></div>`,
+    { title: '설정' },
+  )
+}
+document.addEventListener('input', ({ target }) => {
+  if (target.id !== 'settingSearch') return
+  settingQuery = target.value
+  if (mobile.matches) {
+    refresh()
+    $('#settingSearch').focus()
+  } else $('#settingNav').innerHTML = settingNav(page === 'nodes' && Object.hasOwn(machines, current.id) ? current.id : undefined)
+})
 
+const nodePages = { ...machines, join: '노드 추가', missing: '옛 편집실' }
+const joinForm = () =>
+  `<div class="set-dialog-head"><h2>${nodePages.join}</h2>${btn('go:nodes', icon('close'), 'square', '닫기')}</div>${joinFields()}<div class="set-dialog-actions">${btn('go:nodes', '취소', 'set-plain')}<button type="button" class="set-save" disabled>코드 받기</button></div>`
+const joinFields = () => '<div class="set-form"><label>노드 이름<input placeholder="예: 등대"></label></div>'
 function nodesView(id) {
-  if (id) return nodePage(machines[id])
+  if (id === 'missing') return missingNode(nodePages.missing)
+  if (id === 'join' && mobile.matches)
+    return setPage(nodePages.join, joinFields() + '<button type="button" class="set-save" disabled>코드 받기</button>')
+  if (id && id !== 'join') return nodePage(machines[id])
   const rows = machines.map((m, i) =>
     btn(
       'go:nodes/' + i,
@@ -123,26 +312,53 @@ function nodesView(id) {
       'node-row',
     ),
   )
-  return `<div class="page settings is-index"><div class="node-bar">${btn('add', '노드 추가')}</div><div class="node-table"><div class="node-row node-head" aria-hidden="true"><span>기기</span><span>작업 / 한도</span><span>배정</span><span>상태</span></div>${rows.join('')}</div></div>`
+  const join = btn('go:nodes/join', nodePages.join, 'set-save')
+  const health = setGroup(
+    '노드 상태',
+    machines.map(
+      (m) =>
+        `<div class="set-row">${setLead('devices')}${setLines(m.name, m.line)}${m.on && m.alert ? btn('flag:', '탐색 로그인', 'set-plain') : setPill(m.on ? '연결됨' : '연결 끊김', m.on ? 'done' : 'failed')}</div>`,
+    ),
+  )
+  const stats = setStats([
+    ['실행 중인 작업', machines.reduce((sum, m) => sum + m.running, 0), '개'],
+    ['동시 작업 한도', machines.reduce((sum, m) => sum + m.cap, 0), '개'],
+    ['연결 끊긴 노드', machines.filter((m) => !m.on).length, '대'],
+  ])
+  return setShell(
+    `<div class="page settings">${mobile.matches ? `<div class="node-bar">${join}</div>` : ''}<div class="${mobile.matches ? '' : 'has-stats'}"><div><div class="node-table"><div class="node-row node-head" aria-hidden="true"><span>기기</span><span>작업 / 한도</span><span>배정</span><span>상태</span></div>${rows.join('')}</div>${mobile.matches ? '' : health}</div>${mobile.matches ? '' : stats}</div></div>`,
+    {
+      title: '노드',
+      end: join,
+      over:
+        id === 'join'
+          ? `<div class="set-scrim"></div><div class="set-dialog" role="dialog" aria-modal="true" aria-label="${nodePages.join}">${joinForm()}</div>`
+          : '',
+    },
+  )
 }
+const missingNode = (name) =>
+  setPage(
+    name,
+    `<section class="set-missing"><span>${icon('missing')}</span><h3>${name} 찾을 수 없음</h3><div>${btn('flag:', '다시 시도', 'set-save')}${btn('go:settings/devices', '기기 목록')}</div></section>`,
+    { device: -1 },
+  )
 function nodePage(m) {
   const flag = (title, on) => setRow(title, '', btn('flag:', on ? '켜짐' : '꺼짐'))
-  return setPage(
-    'nodes',
-    '노드',
-    m.name,
-    setGroup('작업 배정', [
-      flag('새 작업 받기', m.on),
-      setRow(`동시 작업 <strong>${m.cap}</strong>`, '', btn('flag:', '−', '', '동시 작업 줄이기') + btn('flag:', '+', '', '동시 작업 늘리기')),
-      flag('저장소 작업', true),
-      flag('빠른 머신', m.cap > 1),
-    ]) +
-      (m.tools.length ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act)))) : '') +
-      setGroup('노드', [
-        setRow('노드 이름', m.name, btn('flag:', '편집')),
-        setRow('맡은 에이전트', names[m.keeper], btn('flag:', '편집')),
-        setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
-        setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
-      ]),
-  )
+  const own = setGroup('작업 배정', [
+    flag('새 작업 받기', m.on),
+    setRow(`동시 작업 <strong>${m.cap}</strong>`, '', btn('flag:', '−', '', '동시 작업 줄이기') + btn('flag:', '+', '', '동시 작업 늘리기')),
+    flag('저장소 작업', true),
+    flag('빠른 머신', m.cap > 1),
+  ])
+  const tools = m.tools.length
+    ? setGroup('도구', m.tools.map(([name, line, act]) => setRow(name, line, btn('flag:', act))))
+    : ''
+  const node = setGroup('노드', [
+    setRow('노드 이름', m.name, btn('flag:', '편집')),
+    setRow('맡은 에이전트', names[m.keeper], btn('flag:', '편집')),
+    setRow('토큰', '', btn('flag:', '교체', '', '토큰 교체')),
+    setRow('노드', '', btn('flag:', '제거', 'set-danger', '노드 제거')),
+  ])
+  return setPage(m.name, setColumns(own + tools, node), { device: machines.indexOf(m) })
 }
