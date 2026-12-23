@@ -277,7 +277,11 @@ pub(super) const HOST_CREDENTIAL: (&str, &str) = ("HOST_API_TOKEN", "host-creden
 pub(super) const CLEAN_ONLY: &str = "#!/bin/sh
 [ -z \"$HOST_API_TOKEN\" ] || { echo 'saw the host credential' >&2; exit 9; }
 [ \"$1\" = --version ] && { echo 'pinned-stand-in 1.0.0'; exit 0; }
-exec /bin/sh -e
+brief=$(cat)
+nl='
+'
+script=${brief#*\"$nl$nl\"}
+exec /bin/sh -ec \"${script%%Rules of this run:*}\"
 ";
 
 /// lina#2037: the proof of an agent and the owner's probe of its node see no more of the machine user's environment than its runs do.
