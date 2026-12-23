@@ -219,6 +219,28 @@ test("the catalog lists only returned scenarios and tells loading, none saved an
   expect(empty.queryByRole("searchbox")).toBeNull();
 });
 
+test("a failed scenario read says so on both screens and never looks empty", async () => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "readScenarios").mockResolvedValue({ kind: "failed" });
+  vi.spyOn(source, "readScenario").mockResolvedValue({ kind: "failed" });
+  const screen = render(shell(source)(<><ScenarioCatalog /><ScenarioDetail id="id" /></>));
+  await act(async () => {});
+  expect(screen.getByTestId("screen-scenarios").textContent).toBe(W.readFailed(S.title));
+  expect(screen.getByTestId("screen-scenario").textContent).toBe(W.readFailed(S.title) + S.start);
+  expect(screen.getAllByRole("alert")).toHaveLength(2);
+  expect(screen.container.querySelector(".scenario-empty")).toBeNull();
+});
+
+test.each(["missing", "retired"] as const)("a %s scenario shows the empty card, not a failed read", async kind => {
+  const source = new SyntheticSource();
+  vi.spyOn(source, "readScenario").mockResolvedValue({ kind });
+  const screen = render(shell(source)(<ScenarioDetail id="id" />));
+  await act(async () => {});
+  expect(screen.container.querySelector(".scenario-empty")?.textContent).toBe(W.empty);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: S.start }).hasAttribute("disabled")).toBe(true);
+});
+
 test("a scenario's page says it is loading until its read answers", async () => {
   const screen = render(shell(new SyntheticSource())(<ScenarioDetail id="id" />));
   expect(screen.getByRole("status").textContent).toBe(W.loading);
