@@ -604,7 +604,7 @@ async fn file(
     ensure!(
         !art.large,
         format!(
-            "{reference} is {} bytes, kept in the large-file store; open reads files up to 8 MiB. It is on the Desk.",
+            "{reference} is {} bytes, kept in the large-file store, which open does not read. It is on the Desk.",
             art.bytes
         )
     );

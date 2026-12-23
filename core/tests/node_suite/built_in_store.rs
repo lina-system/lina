@@ -7,7 +7,7 @@ use std::path::Path;
 
 use axum::http::{Method, StatusCode};
 use lina_core::goals;
-use lina_core::large_files::POINTER_LIMIT;
+use lina_core::large_files::Threshold;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use tokio::io::AsyncWriteExt as _;
@@ -273,7 +273,7 @@ async fn a_desk_file_over_8_mib_is_kept_apart_from_the_brains_and_read_after_a_r
     let mut core = core_on(&db, &magpie, &home, &args);
 
     let (film_bytes, film_sha) = film(9 * 1024 * 1024);
-    let (page_bytes, page_sha) = film(POINTER_LIMIT + 7);
+    let (page_bytes, page_sha) = film(Threshold::DEFAULT.bytes() + 7);
     let saved = [
         ("inbox", "files", "media/talk.mp4", &film_bytes, &film_sha),
         ("brain", "brain", "media/talk.mp4", &film_bytes, &film_sha),
