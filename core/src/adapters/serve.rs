@@ -109,7 +109,8 @@ pub struct Core {
     pub owner_store: OwnerStore,
     /// How long an address of a run's preview answers (docs/core/preview.md).
     pub preview_life: Duration,
-    /// Where the owner's browsers open this core. Unset offers no sign-in callback page (docs/core/mcp.md).
+    /// Where the owner's browsers open this core. Unset, no sign-in is offered the core's callback page as its
+    /// address (docs/core/mcp.md).
     pub public_url: Option<PublicUrl>,
     pub secrets: Option<Arc<Vault>>,
     pub spool: Option<PathBuf>,

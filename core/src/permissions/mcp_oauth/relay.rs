@@ -196,7 +196,8 @@ pub struct OAuthRelay {
 }
 
 impl OAuthRelay {
-    /// `public_origin` is the `https` origin owner browsers open this core at; unset offers no callback page.
+    /// `public_origin` is the `https` origin owner browsers open this core at; unset, no flow is offered the callback
+    /// page as its address.
     pub fn new(
         store: Arc<GrantStore>,
         proxy: Arc<McpOAuthProxy>,
