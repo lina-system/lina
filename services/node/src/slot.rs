@@ -18,7 +18,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -720,9 +720,22 @@ pub struct SweepReport {
     pub remaining_ids: Vec<String>,
     pub reports: Vec<CleanupReport>,
     pub errors: Vec<String>,
+    /// The entries of `errors` that name a failed runtime listing.
+    pub listing_errors: Vec<String>,
 }
 
 impl SweepReport {
+    /// The errors to log, given the failed listings of the sweep before, which this replaces.
+    /// A stopped runtime fails every listing on every poll, so only a new or changed failure is logged.
+    pub fn errors_to_log(&self, known: &mut Vec<String>) -> Vec<String> {
+        let before = std::mem::replace(known, self.listing_errors.clone());
+        self.errors
+            .iter()
+            .filter(|e| !(self.listing_errors.contains(e) && before.contains(e)))
+            .cloned()
+            .collect()
+    }
+
     pub fn total_removed(&self) -> usize {
         self.removed_containers.len()
             + self.removed_volumes.len()
@@ -896,7 +909,7 @@ where
         // A failed listing is reported and skipped: the ledger still names what this node recorded.
         let mut listed = |kind: &str, rows: Result<Vec<_>, String>| {
             rows.unwrap_or_else(|err| {
-                report.errors.push(format!("list {kind}s: {err}"));
+                report.listing_errors.push(format!("list {kind}s: {err}"));
                 Vec::new()
             })
         };
@@ -937,6 +950,7 @@ where
                 images.remove(&name);
             }
         }
+        report.errors.extend_from_slice(&report.listing_errors);
     }
 
     let runs_dir = node_folder.join(RUNS_DIR);
@@ -1576,8 +1590,20 @@ fn query_labelled_images(
     for id in &ids {
         args.push(id);
     }
-    let inspected = query_stdout(runtime, &args)?;
-    Ok(parse_inspected_image_rows(&inspected, node_id))
+    let output = query(runtime, &args)?;
+    // An image can vanish after the listing. Docker ("No such image") and Podman ("image not known")
+    // then exit non-zero, but still print the rows of the others.
+    let stderr = String::from_utf8_lossy(&output.stderr).to_ascii_lowercase();
+    let mut problems = stderr.lines().filter(|l| !l.trim().is_empty()).peekable();
+    let only_vanished = problems.peek().is_some()
+        && problems.all(|l| l.contains("no such image") || l.contains("image not known"));
+    if !output.status.success() && !only_vanished {
+        return Err(failure(&output));
+    }
+    Ok(parse_inspected_image_rows(
+        &String::from_utf8_lossy(&output.stdout),
+        node_id,
+    ))
 }
 
 fn parse_inspected_image_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -1636,20 +1662,29 @@ fn query_labelled(
 }
 
 fn query_stdout(runtime: &Runtime, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(&runtime.binary)
+    let output = query(runtime, args)?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(failure(&output))
+    }
+}
+
+fn query(runtime: &Runtime, args: &[&str]) -> Result<Output, String> {
+    Command::new(&runtime.binary)
         .args(args)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| e.to_string())?;
-    if output.status.success() {
-        return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
-    }
+        .map_err(|e| e.to_string())
+}
+
+fn failure(output: &Output) -> String {
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-    Err(if stderr.is_empty() {
+    if stderr.is_empty() {
         output.status.to_string()
     } else {
         stderr
-    })
+    }
 }
 
 fn parse_labelled_rows(stdout: &str, expected_node: &str) -> Vec<(String, Uuid, i64, i64)> {
@@ -2488,6 +2523,74 @@ esac
                     binary.display(),
                     report.errors
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn a_lasting_listing_failure_is_logged_once_until_it_changes_or_returns() {
+        let temp = TestDir::new("slot_list_log");
+        let down = temp.path().join("down");
+        let bin = temp.path().join("docker");
+        write_exec(
+            &bin,
+            &format!(
+                "#!/bin/sh\n[ -f '{0}' ] || exit 0\ncat '{0}' >&2\nexit 1\n",
+                down.display()
+            ),
+        );
+        let runtime = Runtime::new(&bin);
+        let mut known = Vec::new();
+        for (reason, logged) in [
+            (Some("stopped"), 4),
+            (Some("stopped"), 0),
+            (Some("refused"), 4),
+            (None, 0),
+            (Some("refused"), 4),
+        ] {
+            match reason {
+                Some(text) => fs::write(&down, text).unwrap(),
+                None => fs::remove_file(&down).unwrap(),
+            }
+            let mut report = sweep_once(temp.path(), Some(&runtime), &HashSet::new(), unix_now());
+            let failed = if reason.is_some() { 4 } else { 0 };
+            assert_eq!(report.errors.len(), failed, "{:?}", report.errors);
+            report.errors.push("remove container c: busy".to_owned());
+            let lines = report.errors_to_log(&mut known);
+            // Any other error is logged every time.
+            assert_eq!(lines.len(), logged + 1, "{reason:?}: {lines:?}");
+            assert_eq!(lines.last(), report.errors.last());
+        }
+    }
+
+    #[test]
+    fn sweep_once_tells_a_vanished_image_from_a_failed_inspect() {
+        let run = Uuid::new_v4();
+        for (stderr, removed) in [
+            ("Error response from daemon: No such image: gone", true),
+            ("Error: gone: image not known", true),
+            ("Cannot connect to the daemon", false),
+        ] {
+            let temp = TestDir::new("slot_image_inspect");
+            let bin = temp.path().join("docker");
+            let row = format!(
+                "kept\\t{run}\\t0\\t{}\\t0\\tkept:1,",
+                node_id_for_folder(temp.path())
+            );
+            // Two images are listed; an inspect that names `gone` fails after the row of the other.
+            write_exec(
+                &bin,
+                &format!(
+                    "#!/bin/sh\ncase \"$*\" in\n'image ls '*) printf 'gone\\nkept\\n' ;;\n'image inspect '*)\n  printf '{row}\\n'\n  case \"$*\" in *gone*) echo '{stderr}' >&2; exit 1 ;; esac ;;\nesac\n"
+                ),
+            );
+            let runtime = Runtime::new(&bin);
+            let report = sweep_once(temp.path(), Some(&runtime), &HashSet::new(), unix_now());
+            if removed {
+                assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+                assert_eq!(report.removed_images, ["kept:1"]);
+            } else {
+                assert_eq!(report.errors, [format!("list images: {stderr}")]);
             }
         }
     }

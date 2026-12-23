@@ -330,7 +330,8 @@ struct Runner {
     active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
     reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
     pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
-    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes sweeps. Holds the failed listings of the last one, so a lasting failure is logged once.
+    sweep_gate: Arc<tokio::sync::Mutex<Vec<String>>>,
     tools: Vec<Kept>,
     held: HashMap<Uuid, Holding>,
     exits: outbox::Exits,
@@ -423,7 +424,7 @@ struct SweepState {
     active_assignments: Arc<Mutex<HashSet<(Uuid, i64)>>>,
     reclaiming_holds: Arc<Mutex<HashMap<(Uuid, i64), ReclaimingHold>>>,
     pending_reclaims: Arc<Mutex<Vec<reclaim::CleanupReport>>>,
-    sweep_gate: Arc<tokio::sync::Mutex<()>>,
+    sweep_gate: Arc<tokio::sync::Mutex<Vec<String>>>,
 }
 
 async fn run_sweep(
@@ -439,7 +440,7 @@ async fn run_sweep(
         pending_reclaims,
         sweep_gate,
     } = state;
-    let _gate = sweep_gate.lock().await;
+    let mut known_failures = sweep_gate.lock_owned().await;
     let _ = tokio::task::spawn_blocking(move || {
         let is_active_assignment = |run: Uuid, claim_gen: i64| {
             let assignments = active_assignments
@@ -468,7 +469,7 @@ async fn run_sweep(
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
             );
-            for err in report.errors {
+            for err in report.errors_to_log(&mut known_failures) {
                 eprintln!("lina-node: sweep: {err}");
             }
             all_reports.extend(report.reports);
@@ -502,7 +503,7 @@ async fn run_sweep(
                 &reclaim::OsProcessTable,
                 slot::unix_now(),
             );
-            for err in report.errors {
+            for err in report.errors_to_log(&mut known_failures) {
                 eprintln!("lina-node: host sweep: {err}");
             }
             all_reports.extend(report.reports);
@@ -1744,7 +1745,7 @@ async fn run(folder: &Path, options: RunOptions) -> Result<(), Error> {
         active_assignments: Arc::new(Mutex::new(HashSet::new())),
         reclaiming_holds: Arc::new(Mutex::new(seed_reclaiming_holds(folder))),
         pending_reclaims: Arc::new(Mutex::new(Vec::new())),
-        sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
+        sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
         tools,
         held: HashMap::new(),
         exits,
@@ -2232,7 +2233,7 @@ mod tests {
             active_assignments: Arc::new(Mutex::new(HashSet::new())),
             reclaiming_holds: Arc::new(Mutex::new(HashMap::new())),
             pending_reclaims: Arc::new(Mutex::new(Vec::new())),
-            sweep_gate: Arc::new(tokio::sync::Mutex::new(())),
+            sweep_gate: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             tools: Vec::new(),
             held: HashMap::from([(
                 run,
