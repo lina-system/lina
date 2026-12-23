@@ -10,8 +10,8 @@
 --   DROP TABLE memory.feed_contributions;
 --   DROP FUNCTION memory.feed_pages_read(uuid, text), memory.feed_page_addresses(uuid, bigint);
 --   DROP FUNCTION talk.web_page_read(uuid, bigint, bigint);
---   DROP FUNCTION memory.feed_headings(text), memory.feed_names(text), memory.feed_figures(text),
---       memory.feed_plain(text);
+--   DROP FUNCTION memory.feed_under_heading(text, integer[], text), memory.feed_places(text, text),
+--       memory.feed_names(text), memory.feed_figures(text), memory.feed_plain(text);
 
 CREATE TABLE memory.feed_contributions (
     contribution_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -53,10 +53,12 @@ CREATE POLICY feed_contributions_standing ON memory.feed_contributions AS RESTRI
 REVOKE ALL ON memory.feed_contributions FROM PUBLIC, lina_app;
 GRANT SELECT ON memory.feed_contributions TO lina_app;
 
--- Text as the support rule compares it: one width, case, quote style and space.
+-- Text as the support rule compares it: one width, case, quote style and space, without the characters nobody sees: the
+-- soft hyphen, Hangul fillers, zero width spaces, joiners and direction marks.
 CREATE FUNCTION memory.feed_plain(body text) RETURNS text
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT btrim(regexp_replace(translate(lower(normalize(body, NFKC)), '‘’“”', '''''""'), '\s+', ' ', 'g'));
+    SELECT btrim(regexp_replace(translate(lower(normalize(body, NFKC)),
+        E'‘’“”\u00ad\u115f\u1160\u200b\u200c\u200d\u200e\u200f\u2060\ufeff', '''''""'), '\s+', ' ', 'g'));
 $$;
 
 -- The numbers, dates and times of *body*. A day of a month is ~month-day~ and its month ~month-0~, whether it is written
@@ -70,15 +72,14 @@ DECLARE
     months constant text[] := ARRAY['jan(?:uary)?', 'feb(?:ruary)?', 'mar(?:ch)?', 'apr(?:il)?', 'may', 'june?',
         'july?', 'aug(?:ust)?', 'sep(?:t(?:ember)?)?', 'oct(?:ober)?', 'nov(?:ember)?', 'dec(?:ember)?'];
     -- "5-7" and "5 to 7" join days. "5 - 7" may only separate, so more must show that it joins.
-    joined constant text := '(?:[-–—~〜]|[ \t]+(?:to|through|until)[ \t]+)';
+    joined constant text := '(?:[-–—~〜]|[ \t]+(?:to|through)[ \t]+)';
     spaced constant text := '[ \t]*[-–—~〜][ \t]*';
     -- What may follow the last day of a range: the end of the statement or a year and, after a joined one, also a
     -- further mark or a word that no counted thing begins with.
-    ended constant text := '$|\n|[;!?)]|\.(?!\d)|(?:,[ \t]*|[ \t])\d{4}(?!\d)';
+    ended constant text := '$|\n|[;!?)]|\.(?!\d)|(?:,[ \t]*|[ \t])(?:19|20)\d{2}(?!\d)';
     the_end constant text := '(?=[ \t]*(?:' || ended || '))';
-    no_unit constant text := '(?![ \t]+(?:in[ \t]+the[ \t]+(?:morning|afternoon|evening)|at[ \t]+night)\M)(?=[ \t]*(?:'
-        || ended || '|[,:](?!\d)|[(|*_"''’”»~]|[ \t][-–—]'
-        || '|(?:at|in|on|and|from|with|is|are|was|were|will)\M))';
+    no_unit constant text := '(?![ \t]+at[ \t]+night\M)(?=[ \t]*(?:'
+        || ended || '|[,:](?!\d)|[(|*_"''’”»~]|[ \t][-–—]|(?:at|on|from|with|is|are|was|were|will)\M))';
     weekday constant text := '(?:[ \t]*\([^)\n]{1,4}\))?';
     -- In Korean ~ joins with or without spaces.
     tilde constant text := '(?:[ \t]*[~〜][ \t]*|[-–—])';
@@ -86,7 +87,11 @@ DECLARE
     korean_last constant text := '0?(\d{1,2})[ \t]*[일日]';
     korean_range constant text := ' ~\1-0~ ~\1-\2~ ~\1-\2<\3~ ';
     full_date constant text := '(?<!\d)(\d{4})[ \t]*([./-])[ \t]*(\d{1,2})[ \t]*\2[ \t]*(\d{1,2})\.?' || weekday;
-    short_date constant text := '(0?[1-9]|1[0-2])[ \t]*\2[ \t]*(0?[1-9]|[12]\d|3[01])(?!\d)';
+    -- The last day of a range that names its month: no share, price or measure, as in 3.7% and 3.7 km.
+    short_date constant text := '0?([1-9]|1[0-2])[ \t]*\2[ \t]*0?([1-9]|[12]\d|3[01])(?!\d)';
+    no_measure constant text := '(?![ \t]*(?:[%‰°$€£₩a-z]|퍼센트|킬로)|[만억배점도원명개시])';
+    -- ~1-0-2027<12~ is the year of a last day in January after a first day in December: not 2027.
+    date_range constant text := '\1.\3.\4 ~ ~\5-\6~ ~\5-0~ ~\5-0-\1<\3~ ';
     t text := lower(normalize(body, NFKC));
     dated text;
 BEGIN
@@ -96,7 +101,7 @@ BEGIN
     -- A time becomes ~p7:30~, with a or p for the half of the day, or ~h19:30~.
     t := regexp_replace(t, '(?<![\d:.])0?(1[0-2]|[1-9])(?::([0-5]\d))?\s*([ap])(?:m|\.m\.?)(?!\w)', ' ~\3\1:\2~ ', 'g');
     t := regexp_replace(t, '(오[전후]\s*0?(?:1[0-2]|[1-9])|(?<!\d)(?:1[3-9]|2[0-3]))\s*시\s*반'
-                           || '(?=$|[^가-힣]|에|부터|까지|쯤|이다|이며|입니다|정도)', '\1시 30분', 'g');
+                           || '(?=$|[^가-힣]|에|부터|까지|쯤|이다|이고|이며|입니다|정도)', '\1시 30분', 'g');
     t := regexp_replace(t, '오전\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?)',
                         ' ~a\1:\2\3~ ', 'g');
     t := regexp_replace(t, '오후\s*0?(1[0-2]|[1-9])(?::([0-5]\d)|\s*시(?!간)(?:\s*([0-5]?\d)\s*분)?)',
@@ -109,13 +114,14 @@ BEGIN
     -- and ~3-5>7~ the first of 5-7 March, if the two are in order.
     t := regexp_replace(t, korean_day || '[ \t]*부터[ \t]*' || korean_last || weekday || '[ \t]*까지', korean_range, 'g');
     t := regexp_replace(t, korean_day || tilde || korean_last
-                           || '(?![ \t]*(?:[간間내후뒤전째차]|동안|이내|안에|만에|짜리))', korean_range, 'g');
+                           || '(?![ \t]*(?:[간間내후뒤전째차권남]|동안|이내|이상|이하|미만|안에|만에|짜리))', korean_range, 'g');
     t := regexp_replace(t, korean_day || spaced || korean_last || weekday || '(?:[ \t]*까지|' || the_end || ')',
                         korean_range, 'g');
     t := regexp_replace(t, full_date || '[ \t]*부터[ \t]*' || short_date || '\.?' || weekday || '[ \t]*까지',
-                        '\1.\3.\4 ~ \1.\5.\6 ', 'g');
-    t := regexp_replace(t, full_date || tilde || short_date || '(?![ \t]*(?:uhr|h\M|시|[ap]\.?m))',
-                        '\1.\3.\4 ~ \1.\5.\6', 'g');
+                        date_range, 'g');
+    -- In 2027-03-05-10-30 the third hyphen is no sign of a range.
+    t := regexp_replace(t, full_date || '(?:[ \t]*[~〜][ \t]*|[–—]|(?<!-[ \t]*\d{1,2})-)' || short_date || no_measure,
+                        date_range, 'g');
 
     t := regexp_replace(t, '(?<!\d)(\d{4})\s*[-./년年]\s*0?(\d{1,2})\s*[-./월月]\s*0?(\d{1,2})(?!\d)',
                         ' \1 ~\2-\3~ ~\2-0~ ~\2-0-\1~ ', 'g');
@@ -128,7 +134,7 @@ BEGIN
         t := regexp_replace(t, '\m' || months[i] || '\M\.?[ \t]+0?(\d{1,2})' || spaced || '0?(\d{1,2})' || the_end,
                             dated, 'g');
         t := regexp_replace(t, '(?<![\d:.~/-])0?(\d{1,2})' || joined || '0?(\d{1,2})[ \t]+(?:of[ \t]+)?' || months[i]
-                               || '\M\.?',
+                               || '\M\.?(?![ \t]+\d{1,2}(?!\d))',
                             ' ~' || i || '-\1>\2~ ~' || i || '-\2~ ~' || i || '-0~ ', 'g');
         dated := ' ~' || i || '-\1~ ~' || i || '-0~ ';
         t := regexp_replace(t, '(?<![\d:.])0?(\d{1,2})\s+(?:of\s+)?' || months[i] || '\M\.?', dated, 'g');
@@ -143,11 +149,13 @@ BEGIN
             WHEN f.m[5] IS NOT NULL THEN
                 CASE WHEN f.m[6]::integer < f.m[8]::integer AND f.m[8]::integer <= 31
                      THEN '~' || f.m[5] || '-' || r.day || '~' ELSE r.day END
+            WHEN f.m[9] IS NOT NULL THEN '~' || f.m[9] || '-0-'
+                || CASE WHEN f.m[9]::integer < f.m[11]::integer THEN '0' ELSE f.m[10] END || '~'
             WHEN f.m[2] IS NULL THEN regexp_replace(f.m[1], '^0+(?=\d)', '')
             ELSE CASE f.m[2] WHEN 'h' THEN f.m[3]::integer WHEN 'p' THEN f.m[3]::integer % 12 + 12
                              ELSE f.m[3]::integer % 12 END || ':' || lpad(f.m[4], 2, '0') END)
-        FROM regexp_matches(t, '(~\d+-\d+(?:-\d+)?~|~([aph])(\d+):(\d*)~|~(\d+)-(\d+)([<>])(\d+)~|\d+(?:[.:]\d+)*)', 'g')
-            AS f(m)
+        FROM regexp_matches(t, '(~\d+-\d+(?:-\d+)?~|~([aph])(\d{1,2}):(\d{0,2})~|~(\d{1,2})-(\d{1,2})([<>])(\d{1,2})~'
+                               || '|~(\d{1,2})-0-(\d{4})<(\d{1,2})~|\d+(?:[.:]\d+)*)', 'g') AS f(m)
         CROSS JOIN LATERAL (SELECT CASE f.m[7] WHEN '<' THEN f.m[8] ELSE f.m[6] END AS day) AS r), '{}');
 END $$;
 
@@ -160,16 +168,60 @@ CREATE FUNCTION memory.feed_names(body text) RETURNS text[]
     CROSS JOIN LATERAL (SELECT memory.feed_plain(array_to_string(f.m, '')) AS name) AS n;
 $$;
 
--- The headings that text following *above* stands under.
-CREATE FUNCTION memory.feed_headings(above text) RETURNS text
+-- Where *passage* stands in *body* without starting or ending inside a number, as "55" does in "55,000".
+CREATE FUNCTION memory.feed_places(body text, passage text) RETURNS integer[]
     LANGUAGE sql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
-    SELECT string_agg(h.words, E'\n' ORDER BY h.n)
-    FROM (SELECT f.n, f.m[2] AS words, char_length(f.m[1]) AS level,
-              min(char_length(f.m[1])) OVER (ORDER BY f.n DESC
-                                             ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS below
-          FROM regexp_matches(above, '(?:^|\n) {0,3}(#{1,6})[ \t]+([^\n]+)', 'g') WITH ORDINALITY AS f(m, n)) AS h
-    WHERE h.level < coalesce(h.below, 7);
+    WITH parts AS (
+        -- What stands between the places, with the passage before it, so that one pass finds them all.
+        SELECT p.n, p.part, lead(p.part) OVER by_place AS next_part,
+            sum(char_length(p.part) + char_length(passage)) OVER by_place - char_length(passage) + 1 AS place
+        FROM string_to_table(body, passage) WITH ORDINALITY AS p(part, n)
+        WINDOW by_place AS (ORDER BY p.n)
+    )
+    SELECT coalesce(array_agg(p.place::integer ORDER BY p.n), '{}')
+    FROM parts AS p
+    WHERE p.next_part IS NOT NULL
+        AND right(p.part, 2) || E'\n' || left(passage, 2) !~ '\d(?:\n|[.,:]\n|\n[.,:])\d'
+        AND right(passage, 2) || E'\n' || left(p.next_part, 2) !~ '\d(?:\n|[.,:]\n|\n[.,:])\d';
 $$;
+
+-- The first of *places* in *body* under a heading that names *event*. A heading holds from its own line to the next one of
+-- its level or a higher one. It reads the page once: its cost must not grow with headings times places.
+CREATE FUNCTION memory.feed_under_heading(body text, places integer[], event text) RETURNS integer
+    LANGUAGE plpgsql IMMUTABLE STRICT PARALLEL SAFE SET search_path = pg_catalog, pg_temp AS $$
+DECLARE
+    wanted constant text := memory.feed_plain(event);
+    -- The level of the highest heading that holds and names the event. 7: none. Those below it end no later.
+    named integer := 7;
+    mark record;
+BEGIN
+    FOR mark IN
+        WITH lines AS (
+            SELECT t.line,
+                sum(char_length(t.line) + 1) OVER (ORDER BY t.n ROWS UNBOUNDED PRECEDING) - char_length(t.line) AS place
+            FROM string_to_table(body, E'\n') WITH ORDINALITY AS t(line, n)
+        ), marks AS (
+            SELECT l.place, char_length(ltrim(l.line)) - char_length(ltrim(ltrim(l.line), '#')) AS level,
+                ltrim(ltrim(l.line), '#') AS words
+            FROM lines AS l
+            WHERE l.line ~ '^ {0,3}#{1,6}[ \t]+.'
+            UNION ALL
+            SELECT p.place, NULL, NULL FROM unnest(places) AS p(place)
+        )
+        SELECT m.place, m.level, m.words
+        FROM (SELECT k.*, lead(k.level) OVER (ORDER BY k.place, k.level) AS next_level FROM marks AS k) AS m
+        -- A heading that the next one ends at once holds nothing.
+        WHERE (m.level >= m.next_level) IS NOT TRUE
+        ORDER BY m.place, m.level
+    LOOP
+        IF mark.level <= named THEN
+            named := CASE WHEN strpos(memory.feed_plain(mark.words), wanted) > 0 THEN mark.level ELSE 7 END;
+        ELSIF mark.level IS NULL AND named < 7 THEN
+            RETURN mark.place;
+        END IF;
+    END LOOP;
+    RETURN NULL;
+END $$;
 
 -- What is known of *p_source*, kept with *p_message*: whether that message stands, whether the runtime's own web reader
 -- brought the page, and the address it was at if a redirect led there. An MCP answer is kept as a web page too, at an
@@ -232,11 +284,13 @@ DECLARE
     held record;
     page record;
     v_link text;
+    v_places integer[];
     v_at integer;
-    v_next integer;
-    v_places integer := 1;
     v_span bigint;
     v_key text;
+    -- How much of the page beside the passage shows what a number at its edge means.
+    beside constant integer := 40;
+    v_around text[];
     v_known text[];
     v_said text;
     v_figures text[];
@@ -291,9 +345,13 @@ BEGIN
         RETURN QUERY SELECT 'source_changed'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    v_at := strpos(held.body, p_passage);
-    IF v_at = 0 THEN
+    IF strpos(held.body, p_passage) = 0 THEN
         RETURN QUERY SELECT 'passage_missing'::text, NULL::bigint, NULL::text;
+        RETURN;
+    END IF;
+    v_places := memory.feed_places(held.body, p_passage);
+    IF cardinality(v_places) = 0 THEN
+        RETURN QUERY SELECT 'passage_cut'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
 
@@ -303,22 +361,24 @@ BEGIN
         RETURN QUERY SELECT 'unsupported_link'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
-    -- A page may repeat the passage under several headings. Each place reads the page again, so only the first 20 count.
-    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) = 0 THEN
-        WHILE coalesce(strpos(memory.feed_plain(memory.feed_headings(left(held.body, v_at - 1))),
-                              memory.feed_plain(p_event)), 0) = 0 LOOP
-            v_next := strpos(substr(held.body, v_at + 1), p_passage);
-            IF v_next = 0 OR v_places = 20 THEN
-                RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
-                RETURN;
-            END IF;
-            v_at := v_at + v_next;
-            v_places := v_places + 1;
-        END LOOP;
+    IF strpos(memory.feed_plain(p_passage), memory.feed_plain(p_event)) > 0 THEN
+        v_at := v_places[1];
+    ELSE
+        v_at := memory.feed_under_heading(held.body, v_places, p_event);
+        IF v_at IS NULL THEN
+            RETURN QUERY SELECT 'unsupported_event'::text, NULL::bigint, NULL::text;
+            RETURN;
+        END IF;
     END IF;
 
+    -- A day must also be one with the text beside the passage: "March 5 - 20" may be cut from "March 5 - 20% off".
+    v_around := memory.feed_figures(substr(held.body, greatest(v_at - beside, 1),
+                                           least(v_at - 1, beside) + char_length(p_passage) + beside));
     -- "7 pm" also supports a plain "7".
-    v_known := memory.feed_figures(p_passage) || ARRAY(
+    v_known := ARRAY(
+        SELECT k.figure FROM unnest(memory.feed_figures(p_passage)) AS k(figure)
+        WHERE k.figure !~ '^~\d+-[1-9]' OR k.figure = ANY (v_around)
+    ) || ARRAY(
         SELECT regexp_replace(c.clock, '^0(?=\d)', '')
         FROM regexp_matches(memory.feed_plain(p_passage),
             '(\d{1,2}(?::\d{2})?)\s*[ap]\.?m|오[전후]\s*(\d{1,2}(?::\d{2})?)(?:\s*시\s*(\d{1,2})\s*분)?', 'g') AS h(m)
@@ -326,7 +386,11 @@ BEGIN
         WHERE c.clock IS NOT NULL);
     IF p_event_on IS NOT NULL
        AND (('~' || extract(month FROM p_event_on) || '-' || extract(day FROM p_event_on) || '~') <> ALL (v_known)
-            OR held.body !~ ('(?:^|\D)' || extract(year FROM p_event_on) || '(?:\D|$)')) THEN
+            OR held.body !~ ('(?:^|\D)' || extract(year FROM p_event_on) || '(?:\D|$)')
+            -- The passage gives this month another year.
+            OR ('~' || extract(month FROM p_event_on) || '-0-' || extract(year FROM p_event_on) || '~' <> ALL (v_known)
+                AND EXISTS (SELECT FROM unnest(v_known) AS k(dated)
+                            WHERE starts_with(k.dated, '~' || extract(month FROM p_event_on) || '-0-')))) THEN
         RETURN QUERY SELECT 'unsupported_event_date'::text, NULL::bigint, NULL::text;
         RETURN;
     END IF;
@@ -335,9 +399,14 @@ BEGIN
     SELECT array_agg(m.missing ORDER BY m.missing) INTO v_missing
     FROM (
         SELECT CASE WHEN f.figure LIKE '~%-0~' THEN 'month ' || split_part(btrim(f.figure, '~'), '-', 1)
+                    WHEN f.figure ~ '^~\d+-0-' THEN split_part(btrim(f.figure, '~'), '-', 3)
                     ELSE btrim(f.figure, '~') END AS missing
         FROM unnest(v_figures) AS f(figure)
-        WHERE f.figure <> ALL (v_known) AND f.figure !~ '^~\d+-0-'
+        WHERE f.figure <> ALL (v_known)
+            -- A month with a year is missing only where the passage gives the month another one.
+            AND (f.figure !~ '^~\d+-0-'
+                 OR EXISTS (SELECT FROM unnest(v_known) AS k(dated)
+                            WHERE starts_with(k.dated, substring(f.figure FROM '^~\d+-0-'))))
             -- A date of the passage that has no year may get one the page names.
             AND NOT (EXISTS (SELECT FROM unnest(v_figures) AS d(dated)
                              WHERE d.dated ~ ('^~\d+-0-' || f.figure || '~$')
@@ -422,7 +491,8 @@ CREATE FUNCTION memory.withdraw_unread_contributions() RETURNS trigger
     LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
 BEGIN
     -- Waits for a proposal under way, so that the DELETE sees its row. The core lets one forgetting run at a time
-    -- (core/src/memory/forget.rs), so this lock and one of memory.forget_source do not wait for each other there.
+    -- (core/src/memory/forget.rs), so two of them do not deadlock here. One can with a `read` that is just being kept and
+    -- repeats a page (core/src/talk/run.rs): the forgetting then fails with 40P01, changes nothing and can be repeated.
     PERFORM FROM memory.sources AS s
     WHERE s.turn_id = OLD.turn_id AND OLD.native -> 'repeated_sources' @> to_jsonb(s.source_id)
     ORDER BY s.source_id
@@ -438,7 +508,8 @@ CREATE TRIGGER withdraw_unread_contributions AFTER UPDATE OF forgotten_at ON tal
     EXECUTE FUNCTION memory.withdraw_unread_contributions();
 
 REVOKE ALL ON FUNCTION memory.feed_plain(text), memory.feed_figures(text), memory.feed_names(text),
-    memory.feed_headings(text), talk.web_page_read(uuid, bigint, bigint),
+    memory.feed_places(text, text), memory.feed_under_heading(text, integer[], text),
+    talk.web_page_read(uuid, bigint, bigint),
     memory.feed_pages_read(uuid, text), memory.feed_page_addresses(uuid, bigint),
     memory.withdraw_unread_contributions(),
     memory.feed_contribute(uuid, bigint, text, text, text, text, text, text, date, text, text),
