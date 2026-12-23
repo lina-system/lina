@@ -485,7 +485,7 @@ components:
           type: object
           additionalProperties: false
           properties: {network_name: {type: string}, address: {type: string}, tags: {type: array, items: {type: string}}, host_key: {type: string, description: The public host key.}, gateway_key_name: {type: string, description: 'The name of the key, never the key.'}}
-        exceptions: {type: array, items: {type: object, additionalProperties: false, required: [item, reason, date], properties: {item: {type: string}, reason: {type: string}, date: {type: string, format: date}}}}
+        exceptions: {type: array, items: {type: object, additionalProperties: false, required: [item, reason, date], properties: {item: {type: string, description: 'The id of a baseline item. For an extra_service or attachable_accelerator it is <id>:<name of the add-on>.'}, reason: {type: string}, date: {type: string, format: date}}}}
         data: {type: array, items: {type: object, additionalProperties: false, required: [id, kind], properties: {id: {type: string}, kind: {type: string, enum: [original, rebuildable]}}}}
         proofs:
           type: array

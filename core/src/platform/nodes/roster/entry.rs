@@ -93,6 +93,18 @@ pub enum AddOn {
     },
 }
 
+impl AddOn {
+    /// What tells it from another of its kind. A machine has at most one of a kind without a name.
+    pub fn name(&self) -> Option<&str> {
+        match self {
+            Self::AttachableAccelerator { name, .. } | Self::ExtraService { name, .. } => {
+                Some(name)
+            }
+            Self::OwnerWindow { .. } | Self::UnsteadyLink { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Identity {
@@ -113,6 +125,7 @@ pub struct Identity {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Exception {
+    /// The `id` of a baseline item. For an add-on with a name `<id>:<name>`, because two of them share their ids.
     pub item: String,
     pub reason: String,
     /// `YYYY-MM-DD`.
@@ -383,23 +396,23 @@ fn add_ons(entry: &Entry, at: &impl Fn(&str) -> String, faults: &mut Faults) {
             let fault = "needs a node, and a user computer that is not also main_core has none";
             faults.add(field("kind"), format!("{kind} {fault}"));
         }
-        match add_on {
-            AddOn::OwnerWindow { .. } | AddOn::UnsteadyLink { .. } => {
-                let same = std::mem::discriminant(add_on);
-                if entry.add_ons[..j]
-                    .iter()
-                    .any(|other| std::mem::discriminant(other) == same)
-                {
-                    faults.add(field("kind"), "is listed twice");
-                }
-            }
-            AddOn::AttachableAccelerator { name, .. } => faults.filled(field("name"), name),
-            AddOn::ExtraService { name, key_name, .. } => {
-                faults.filled(field("name"), name);
-                if let Some(key) = key_name {
-                    faults.filled(field("key_name"), key);
-                }
-            }
+        let name = add_on.name();
+        let twice = entry.add_ons[..j].iter().any(|other| {
+            std::mem::discriminant(other) == std::mem::discriminant(add_on) && other.name() == name
+        });
+        if twice {
+            let path = field(if name.is_some() { "name" } else { "kind" });
+            faults.add(path, "is listed twice");
+        }
+        if let Some(name) = name {
+            faults.filled(field("name"), name);
+        }
+        if let AddOn::ExtraService {
+            key_name: Some(key),
+            ..
+        } = add_on
+        {
+            faults.filled(field("key_name"), key);
         }
     }
 }
@@ -593,6 +606,23 @@ mod tests {
                 parse(&on(json!(["user_computer", "main_core"]))).is_ok(),
                 "{add_on}"
             );
+        }
+    }
+
+    #[test]
+    fn add_ons_of_one_kind_are_told_apart_by_their_names() {
+        let service = |name: &str| {
+            json!({"kind": "extra_service", "reason": "A club", "date": "2026-12-01", "name": name,
+                   "reservation": {"memory_mib": 1, "cpus": 1}})
+        };
+        let link = json!({"kind": "unsteady_link", "reason": "Wireless", "date": "2026-12-01"});
+        assert!(parse(&with("add_ons", json!([service("bot"), service("radio")]))).is_ok());
+        for (twice, field) in [
+            (json!([service("bot"), service("bot")]), "name"),
+            (json!([link, link]), "kind"),
+        ] {
+            let path = format!("machines[0].add_ons[1].{field}");
+            assert_eq!(paths(with("add_ons", twice)), [path.as_str()]);
         }
     }
 

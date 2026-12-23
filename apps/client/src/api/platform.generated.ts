@@ -1307,6 +1307,7 @@ export interface components {
             exceptions?: {
                 /** Format: date */
                 date: string;
+                /** @description The id of a baseline item. For an extra_service or attachable_accelerator it is <id>:<name of the add-on>. */
                 item: string;
                 reason: string;
             }[];

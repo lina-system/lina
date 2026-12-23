@@ -257,9 +257,22 @@ fn of_add_on(add_on: &AddOn) -> &'static Baseline {
     }
 }
 
+/// Whether an exception's `item` is this one: `<id>`, or `<id>:<name>` for an item of an add-on with a name.
+fn names(item: &str, id: &str, add_on: Option<&str>) -> bool {
+    match add_on {
+        None => item == id,
+        Some(name) => {
+            item.strip_prefix(id)
+                .and_then(|rest| rest.strip_prefix(':'))
+                == Some(name)
+        }
+    }
+}
+
 /// The one list of a machine. Of several items with the same `id` the one of the highest role stays, whole, and any
 /// role's outranks the common one. A role also answers for the items it includes. No add-on shares an `id` with a role
-/// or the common list, and each add-on brings its own items, so two extra services are checked one by one.
+/// or the common list, and each add-on brings its own items, so two extra services are checked one by one and excused
+/// one by one.
 pub fn merged<'a>(
     roles: &[Role],
     add_ons: &'a [AddOn],
@@ -268,9 +281,10 @@ pub fn merged<'a>(
     let listed = |item: &'static Item, from: Source<'a>| Listed {
         item,
         from,
-        excused: exceptions
-            .iter()
-            .find(|exception| exception.item == item.id),
+        excused: exceptions.iter().find(|exception| match from {
+            Source::AddOn(add_on) => names(&exception.item, &item.id, add_on.name()),
+            Source::Role(_) | Source::Common => names(&exception.item, &item.id, None),
+        }),
     };
     let mut list: Vec<Listed<'a>> = Vec::new();
     let mut add = |baseline: &'static Baseline, from: Source<'a>| {
@@ -313,6 +327,7 @@ mod tests {
 
     use serde_json::json;
 
+    use super::super::roster::Reserved;
     use super::*;
 
     /// The state of the machine's item `id` and the list it comes from.
@@ -470,19 +485,50 @@ mod tests {
     }
 
     #[test]
-    fn an_exception_excuses_the_item_it_names_and_leaves_it_in_the_list() {
-        let exceptions = [Exception {
-            item: "host-toolchains".to_owned(),
-            reason: "A driver build".to_owned(),
+    fn an_exception_excuses_only_the_item_it_names_and_leaves_it_in_the_list() {
+        let service = |name: &str| AddOn::ExtraService {
+            reason: "A club".to_owned(),
             date: "2026-12-01".to_owned(),
-        }];
+            name: name.to_owned(),
+            reservation: Reserved {
+                memory_mib: 1,
+                cpus: 1,
+            },
+            key_name: None,
+        };
+        let add_ons = [service("bot"), service("radio")];
+        let exceptions = [
+            "host-toolchains",
+            "extra-service-key:radio",
+            // Without a name it would excuse both services.
+            "extra-service",
+        ]
+        .map(|item| Exception {
+            item: item.to_owned(),
+            reason: "Agreed".to_owned(),
+            date: "2026-12-01".to_owned(),
+        });
         let roles = [Role::LinuxBuildServer];
-        let list = merged(&roles, &[], &exceptions);
+        let list = merged(&roles, &add_ons, &exceptions);
         let excused: Vec<_> = list
             .iter()
-            .filter_map(|listed| Some((listed.item.id.as_str(), listed.excused?)))
+            .filter_map(|listed| Some((listed.item.id.as_str(), listed.from, listed.excused?)))
             .collect();
-        assert_eq!(excused, [("host-toolchains", &exceptions[0])]);
-        assert_eq!(list.len(), merged(&roles, &[], &[]).len());
+        assert_eq!(
+            excused,
+            [
+                (
+                    "host-toolchains",
+                    Source::Role(Role::LinuxBuildServer),
+                    &exceptions[0]
+                ),
+                (
+                    "extra-service-key",
+                    Source::AddOn(&add_ons[1]),
+                    &exceptions[1]
+                ),
+            ]
+        );
+        assert_eq!(list.len(), merged(&roles, &add_ons, &[]).len());
     }
 }
