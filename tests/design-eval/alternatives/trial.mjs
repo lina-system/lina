@@ -1,7 +1,7 @@
 // Tries an artifact on a private copy: the constraints, and whether it answers the hand at all.
 import { copyFileSync, cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { judge, same } from '../correction/judge.mjs';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { tuning } from './session.mjs';
@@ -17,7 +17,8 @@ export function keep(dir, values, into) {
   }
   mkdirSync(into);
   try {
-    cpSync(realpathSync(dir), into, { recursive: true });
+    // Both absolute: otherwise cpSync does not notice a folder inside the artifact and copies it into itself without end.
+    cpSync(realpathSync(dir), resolve(into), { recursive: true });
     // A copied link would write through to the original, and the `dereference` of cpSync leaves nested links alone.
     for (const entry of readdirSync(into, { recursive: true, withFileTypes: true })) {
       if (!entry.isSymbolicLink()) continue;
@@ -56,14 +57,15 @@ function answersTheHand(dir, action, evidence, { watch, turn, instead, becomes }
   const paths = { asPlayed: shown(evidence), instead: shown(other) };
   const unmet = (reason) => ({ verdict: 'unmet', reason, paths });
 
-  const error = evidence.error ?? other.error;
-  // JSON turns NaN and Infinity into null, so null is no observation either.
-  if (error || [...paths.asPlayed, ...paths.instead].some((value) => value === undefined || value === null)) return { ...unmet('missing-observation'), detail: error };
-  if (!same(capture(dir, action).steps, evidence.steps)) return unmet('not-repeatable');
+  const again = capture(dir, action);
+  const error = evidence.error ?? other.error ?? again.error;
+  // Only numbers go higher or lower. JSON turns NaN and Infinity into null.
+  if (error || [...paths.asPlayed, ...paths.instead].some((value) => typeof value !== 'number')) return { ...unmet('missing-observation'), detail: error };
+  if (!same(again.steps, evidence.steps)) return unmet('not-repeatable');
   const after = (path) => path.slice(turnStep + 1, turnStep + 1 + instead.length);
   if (same(after(paths.asPlayed), after(paths.instead))) return unmet('same-either-way');
   const [was, is] = [paths.instead[turnStep], paths.instead[turnStep + instead.length]];
-  return !same(was, is) && (becomes === 'higher') === (is > was) ? { verdict: 'met', paths } : unmet('does-not-follow');
+  return was !== is && (becomes === 'higher') === (is > was) ? { verdict: 'met', paths } : unmet('does-not-follow');
 }
 
 /** One trial of one version against the record's conditions and the interaction check. */

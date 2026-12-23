@@ -25,6 +25,7 @@ function validate(study) {
 
   need(['higher', 'lower'].includes(interaction.becomes), 'the interaction check has to say if the other input makes the watched value "higher" or "lower"');
 
+  need(Array.isArray(study.triedBy ?? []), 'triedBy is a list of names');
   need(!(study.settled && study.choice), 'a direction is either settled beforehand or chosen after comparing');
   const picked = study.settled ?? study.choice;
   if (picked) {
@@ -89,13 +90,13 @@ export async function checkStudy(file, { limit = 4 } = {}) {
     const { id, approach, picture } = alternative;
     const result = summary(named('alternative', id));
     const { verdict, reason } = answersOf(named('alternative', id));
-    // The same movement for both inputs is the same approach in other colours. A picture is compared by its file.
+    // The same movement for both inputs is the same approach in other colours. So is the same picture file.
     const earlier = [{ id: 'original', key: 'original' }, ...compared.slice(0, i).map((other) => ({ id: other.id, key: named('alternative', other.id) }))];
-    const twin = picture ? compared.slice(0, i).find((other) => other.picture && bytes(other).equals(bytes(alternative)))
-      : reason === 'missing-observation' ? undefined : earlier.find(({ key }) => same(answersOf(key).paths, result.shown));
+    const twin = (reason !== 'missing-observation' && earlier.find(({ key }) => same(answersOf(key).paths, result.shown)))
+      || (picture && compared.slice(0, i).find((other) => other.picture && bytes(other).equals(bytes(alternative))));
     const answers = verdict === 'met';
     return {
-      id, approach, showsNothing: !picture && reason === 'missing-observation', label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin?.id, ...result,
+      id, approach, showsNothing: !picture && reason === 'missing-observation', label: answers ? 'working study' : 'study that does not answer the hand', sameAs: twin ? twin.id : undefined, ...result,
     };
   });
   const left = leftOut.map(({ id, claim, probe, reason }) => ({ id, claim, reason, check: feasibility(probe, probe && at(probe.dir)) }));
@@ -104,7 +105,7 @@ export async function checkStudy(file, { limit = 4 } = {}) {
   if (!settled) {
     for (const { id, sameAs, showsNothing, error } of alternatives) {
       if (sameAs) missing.push(`"${id}" shows the same as "${sameAs}" in this action: change the action so that they differ, or leave one out`);
-      if (showsNothing) missing.push(`"${id}" could not be compared: ${error ?? 'it did not show the watched value every time'}`);
+      if (showsNothing) missing.push(`"${id}" could not be compared: ${error ?? 'it did not show the watched value as a number every time'}`);
     }
     if (alternatives.filter(({ sameAs, label }) => !sameAs && (ask === 'inspiration' || label === 'working study')).length < 2) {
       missing.push('an open question needs at least two approaches to compare');

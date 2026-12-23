@@ -15,7 +15,7 @@ python3 -m http.server --bind 127.0.0.1                        # then open http:
 depends on `ask`:
 
 - `inspiration` ends with labelled studies. A picture or a recording is allowed and labelled as not answering the hand.
-  Two pictures are the same only if their files are.
+  Two pictures are the same if their files are. One that also moves is compared by its movement too.
 - `result` ends with a usable artifact. It needs the person's choice and a finished artifact. Both have to pass every
   condition and the interaction check, and the finished one has to move like the chosen one.
 
@@ -33,7 +33,7 @@ A study is a correction request (`by`, `instruction`, `action`, `choices`, `assu
 | `ask` | `inspiration` or `result`. |
 | `question`, `success` | The open choice, and an example of the interaction going well. |
 | `representation` | `uses` and `because`: what it is made with, and why that suits the question. |
-| `interaction` | Up to the mark `turn` the input is the same. Then `instead` replaces the next events at the same times, and the state `watch` has to differ and has to end `higher` or `lower` than at the turn, as `becomes` says. |
+| `interaction` | Up to the mark `turn` the input is the same. Then `instead` replaces the next events at the same times, and the number `watch` in the state has to differ and has to end `higher` or `lower` than at the turn, as `becomes` says. |
 | `original`, `finished` | Artifact folders: before the work, and after the surrounding feature is built. |
 | `alternatives` | `id`, `approach` and `dir`. As many as help. A picture also names its file in the folder as `picture`, and the page shows it. |
 | `settled` | `by`, `words`, `id`, `set`. The person had already decided, so the comparison and experiments are skipped. |

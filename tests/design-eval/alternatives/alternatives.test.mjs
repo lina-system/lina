@@ -107,6 +107,12 @@ test('two different pictures can end a request for inspiration, and each has to 
   assert.deepEqual([report.ends, report.missing], ['labelled studies', []]);
   const twice = await check(comparing([picture('still'), { ...picture('still'), id: 'again' }]));
   assert.deepEqual([twice.alternatives[1].sameAs, twice.ends], ['still', 'not finished']);
+
+  // A copy that works stays a copy when it also names a picture.
+  const copied = studyWith(comparing([shipped.alternatives[0], picture('copy')]));
+  cpSync(artifact('follow'), join(copied.dir, 'artifacts/copy'), { recursive: true });
+  writeFileSync(join(copied.dir, 'artifacts/copy/drawer.svg'), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+  assert.equal((await checkStudy(copied.file)).alternatives[1].sameAs, shipped.alternatives[0].id);
   await assert.rejects(check(comparing([{ ...picture('still'), picture: undefined }])), /"still" has no artifact.mjs, and names no picture/);
 });
 
@@ -125,6 +131,7 @@ test('a study that could not be compared or attributed is refused', async () => 
   const tried = { choice: { ...shipped.choice, by: 'Ash Merrow' } };
   await assert.rejects(check(tried), /"Ash Merrow" chose, but gave no instruction/);
   assert.equal((await check({ ...tried, triedBy: ['Ash Merrow'] })).ends, 'usable result');
+  await assert.rejects(check({ ...tried, triedBy: 'Ash Merrow' }), /triedBy is a list of names/);
   await assert.rejects(check({ recommendation: undefined, choice: { ...shipped.choice, by: 'agent' } }), /"agent" chose, but gave no instruction/);
 });
 
@@ -194,6 +201,7 @@ export function create({ labels }) {
     const recording = tryOut(record, shipped.interaction, dir);
     assert.deepEqual(recording.answers.paths.asPlayed, asPlayed);
     assert.deepEqual([recording.answers.reason, recording.works], ['does-not-follow', false], otherwise);
+    if (!otherwise) assert.equal(tryOut(record, { ...shipped.interaction, becomes: 'lower' }, dir).answers.reason, 'does-not-follow');
   }
   assert.equal(tryOut(record, { ...shipped.interaction, becomes: 'lower' }, artifact('follow')).answers.reason, 'does-not-follow');
 });
@@ -209,6 +217,28 @@ test('an approach that does not load or shows nothing is no labelled study', asy
     assert.equal(ends, 'not finished');
     assert.match(missing.join('; '), /"a" could not be compared: .+; "b" could not be compared: ./);
   }
+});
+
+test('only a watched number can go higher or lower', () => {
+  const dir = join(mkdtempSync(join(temp, 'view-')), 'follow');
+  cpSync(artifact('follow'), dir, { recursive: true });
+  edit(join(dir, 'artifact.mjs'), 'observe: () => state', 'observe: () => ({ ...state, view: { open: state.open } })');
+  for (const becomes of ['higher', 'lower']) {
+    assert.equal(tryOut(record, { ...shipped.interaction, watch: 'view', becomes }, dir).answers.reason, 'missing-observation');
+  }
+});
+
+test('an artifact that breaks only when it is run again could not be compared', () => {
+  const dir = join(mkdtempSync(join(temp, 'third-')), 'follow');
+  cpSync(artifact('follow'), dir, { recursive: true });
+  edit(join(dir, 'artifact.mjs'), 'export { controls };', `import { appendFileSync, readFileSync } from 'node:fs';
+export { controls };
+const runs = new URL('./runs', import.meta.url);
+appendFileSync(runs, '.');
+if (readFileSync(runs).length === 3) throw new Error('worn out');`);
+  const { answers } = tryOut(record, shipped.interaction, dir);
+  assert.equal(answers.reason, 'missing-observation');
+  assert.match(answers.detail, /worn out/);
 });
 
 test('an artifact that moves by chance does not pass as answering the hand', () => {
@@ -336,6 +366,10 @@ test('a refused or failed keep leaves no folder behind', () => {
   assert.throws(() => keep(dir, { notch: 999 }, kept), RangeError);
   assert.equal(existsSync(kept), false);
   assert.throws(() => keep(dir, {}, join(dir, 'inside')));
+  assert.equal(existsSync(join(dir, 'inside')), false);
+  // Relative paths, as in the README. A process of its own, because the fault this guards against aborts Node.
+  const inside = spawnSync(process.execPath, [fileURLToPath(new URL('./cli.mjs', import.meta.url)), 'keep', 'notches', 'notches/inside'], { cwd: join(dir, '..'), encoding: 'utf8' });
+  assert.equal(inside.status, 2, inside.stderr);
   assert.equal(existsSync(join(dir, 'inside')), false);
   keep(dir, { notch: 80 }, kept);
 });
