@@ -2,9 +2,10 @@
 // staging folder. `Runs` holds them by id. Calls of one run are served one at a time, in arrival order.
 import * as fs from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
-import type { Browser, BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
+import type { BrowserContext, Download as PageDownload, Frame, Locator, Page, Request, Route } from "playwright-core";
 import { scan } from "./contain.ts";
 import { Desktop, type LaunchDesktop } from "./desktop.ts";
+import { type GatedBrowser, refusal } from "./egress.ts";
 import { type Download, downloadsDir, listDownloads, profileDir, resolveUploads, safeName, uploadsDir } from "./files.ts";
 import { type Ask, clickFollows, DOWNLOAD_WINDOW_MS, focusIn, hitAt, oauthAuthorize, typingInto } from "./guard.ts";
 import { request } from "./http.ts";
@@ -70,7 +71,7 @@ export class Run {
   readonly start: Start;
   steps = 0;
   readonly observations: Observation[] = [];
-  readonly #browser: Browser;
+  readonly #browser: GatedBrowser;
   /** The run's profiles by name. Each is its own browser context, so no cookie crosses between them. */
   readonly #profiles = new Map<string, Profile>();
   #profile = DEFAULT_PROFILE;
@@ -99,15 +100,16 @@ export class Run {
   #ending = false;
   #released: Promise<void> | null = null;
 
-  private constructor(id: string, start: Start, browser: Browser, context: BrowserContext, launch?: LaunchDesktop) {
+  private constructor(id: string, start: Start, browser: GatedBrowser, context: BrowserContext, launch?: LaunchDesktop) {
     this.id = id;
     this.#desktop = new Desktop(start, launch);
     this.start = start;
     this.#browser = browser;
     this.#profiles.set(DEFAULT_PROFILE, { context, persistent: false });
+    this.#noteRefusals(context);
   }
 
-  static async create(id: string, start: Start, browser: Browser, launch?: LaunchDesktop): Promise<Run> {
+  static async create(id: string, start: Start, browser: GatedBrowser, launch?: LaunchDesktop): Promise<Run> {
     await fs.mkdir(downloadsDir(start.runDir), { recursive: true });
     await fs.mkdir(uploadsDir(start.runDir), { recursive: true });
     const context = await browser.newContext({ acceptDownloads: true });
@@ -117,13 +119,30 @@ export class Run {
 
   async #newProfile(name: string, persistent: boolean): Promise<Profile> {
     const context = persistent
-      ? await this.#browser.browserType().launchPersistentContext(await profileDir(this.start.runDir, name), { chromiumSandbox: true, acceptDownloads: true })
+      ? await this.#browser.openProfile(await profileDir(this.start.runDir, name))
       : await this.#browser.newContext({ acceptDownloads: true });
     context.setDefaultTimeout(LOCATE_TIMEOUT_MS);
+    this.#noteRefusals(context);
     // A persistent Chromium starts with a blank page that is no tab of the run.
     for (const page of context.pages()) await page.close();
     if (this.#secrets.size > 0) await this.#guardNavigations(context);
     return { context, persistent };
+  }
+
+  #noteRefusals(context: BrowserContext): void {
+    context.on("requestfailed", (request) => this.#noteRefusal(request, request.failure()?.errorText ?? ""));
+  }
+
+  /** Names a request the gate did not let through in the next result, without its address when it may hold a secret. */
+  #noteRefusal(request: Request, error: string): void {
+    const page = frameOf(request)?.page();
+    const tab = [...this.#tabs.values()].find((t) => t.page === page);
+    this.#note(refusal(error, request.method(), (tab ? tab.vault === "none" : this.#secrets.size === 0) ? request.url() : null));
+  }
+
+  /** A page that repeats a refused request adds its line once. */
+  #note(line: string | null): void {
+    if (line !== null && !this.#notes.includes(line)) this.#notes.push(line);
   }
 
   #enqueue<T>(work: () => Promise<T>): Promise<T> {
@@ -273,6 +292,9 @@ export class Run {
       // The page can close while the dialog is open, which makes dismiss fail; nothing is left to dismiss then.
       dialog.dismiss().catch(() => {});
     });
+    page.on("websocket", (socket) =>
+      socket.on("socketerror", (error) => this.#note(refusal(error, "WebSocket", tab.vault === "none" ? socket.url() : null))),
+    );
     page.on("framenavigated", () => this.#newDocument(tab.id));
     page.on("framedetached", () => this.#newDocument(tab.id));
     page.on("popup", (popup) => this.#adopt(popup, "popup", profile, tab));
@@ -637,7 +659,10 @@ export class Run {
   async #navigation(route: Route, request: Request): Promise<void> {
     if (!request.isNavigationRequest()) return route.fallback();
     if (this.#secrets.inUrl(request.url())) return this.#block(route, request, request.url());
-    const response = await route.fetch({ maxRedirects: 0 }).catch(() => null);
+    const response = await route.fetch({ maxRedirects: 0 }).catch((error: Error) => {
+      this.#noteRefusal(request, error.message);
+      return null;
+    });
     // The request may have reached the server: sending it again could repeat what it did.
     if (!response) return route.abort();
     try {
@@ -746,10 +771,10 @@ export class Runs {
   /** Creations in flight by id: taken before the first await, so two creates of one id cannot both start, and a
    * release that arrives meanwhile waits for the run to exist and then closes it. */
   readonly #creating = new Map<string, Promise<Run>>();
-  readonly #browser: Browser;
+  readonly #browser: GatedBrowser;
   readonly #launch: LaunchDesktop | undefined;
 
-  constructor(browser: Browser, launch?: LaunchDesktop) {
+  constructor(browser: GatedBrowser, launch?: LaunchDesktop) {
     this.#browser = browser;
     this.#launch = launch;
   }
