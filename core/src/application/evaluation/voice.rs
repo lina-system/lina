@@ -5,12 +5,14 @@ pub(crate) mod checks;
 mod variety;
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{self, Component, Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 use std::{fs, future, io, iter};
 
-use chrono::NaiveDate;
+use chrono::{NaiveDate, TimeDelta};
+use regex::Regex;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -278,7 +280,42 @@ impl TryFrom<String> for Slug {
     }
 }
 
-fn read_set(folder: &Path) -> Result<(String, Set), VoiceError> {
+/// The text of a `set.json` with each day it gives relative to `day` written out: `{day-3}` as YYYY-MM-DD, and
+/// `{day+5|%-d %B %Y}` in the `strftime` form after the bar.
+pub fn on_day(set: &str, day: NaiveDate) -> Result<String, VoiceError> {
+    static RELATIVE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\{day([^{}]*)\}").expect("a fixed pattern"));
+    let mut out = String::with_capacity(set.len());
+    let mut rest = 0;
+    for found in RELATIVE.captures_iter(set) {
+        let whole = found.get(0).expect("the whole match");
+        out.push_str(&set[rest..whole.start()]);
+        out.push_str(&written_day(&found[1], day).ok_or_else(|| {
+            VoiceError::Invalid(format!(
+                "{} is not a day such as {{day-3}} or {{day+5|%A}}",
+                whole.as_str()
+            ))
+        })?);
+        rest = whole.end();
+    }
+    out.push_str(&set[rest..]);
+    Ok(out)
+}
+
+fn written_day(rule: &str, day: NaiveDate) -> Option<String> {
+    let (offset, form) = rule.split_once('|').unwrap_or((rule, "%F"));
+    let days = match offset {
+        "" => 0,
+        signed if signed.starts_with(['+', '-']) => signed.parse().ok()?,
+        _ => return None,
+    };
+    let date = day.checked_add_signed(TimeDelta::try_days(days)?)?;
+    let mut text = String::new();
+    write!(text, "{}", date.format(form)).ok()?;
+    Some(text)
+}
+
+fn read_set(folder: &Path, day: NaiveDate) -> Result<(String, Set), VoiceError> {
     let read_file = |name: &str| {
         fs::read_to_string(folder.join(name)).map_err(|source| VoiceError::Read {
             path: folder.join(name),
@@ -287,9 +324,11 @@ fn read_set(folder: &Path) -> Result<(String, Set), VoiceError> {
     };
     let persona = read_file("persona.md")?;
     let set: Set =
-        serde_json::from_str(&read_file("set.json")?).map_err(|source| VoiceError::Set {
-            path: folder.join("set.json"),
-            source,
+        serde_json::from_str(&on_day(&read_file("set.json")?, day)?).map_err(|source| {
+            VoiceError::Set {
+                path: folder.join("set.json"),
+                source,
+            }
         })?;
     let mut ids = HashSet::new();
     let invalid = if set.agent.name.trim().is_empty() {
@@ -656,7 +695,9 @@ struct Scores<'a> {
 pub async fn check(run: Run) -> Result<(), VoiceError> {
     outside_repository(&run.set)?;
     outside_repository(&run.output)?;
-    let (persona, set) = read_set(&run.set)?;
+    // The agents the check makes keep the store's default zone, UTC, so this is the day their calendar shows.
+    let today = crate::outgoing::now_utc().date_naive();
+    let (persona, set) = read_set(&run.set, today)?;
     let lock = CoreLock::take(&run.dsn).await?;
     let store = Store::connect(&run.dsn, POOL_SIZE).await?;
     let (owner, connection) = run.owner.connect(NoTls).await?;
