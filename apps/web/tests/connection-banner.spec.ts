@@ -37,6 +37,7 @@ const overflow = (page: Page) => page.evaluate(() => [document.documentElement.s
 test("a lost live connection shows over the to-dos with the time they last arrived, and leaves when it returns", async ({ page }) => {
   const { core, rows, banner, said, count } = await openForTenMinutes(page);
   const before = await overflow(page);
+  expect(before).toEqual([0, 0]);
 
   core.streamDown = true;
   await Promise.all(core.open.map((socket) => socket.close()));
@@ -44,7 +45,6 @@ test("a lost live connection shows over the to-dos with the time they last arriv
   await expect(said).toHaveText("연결 끊김");
   await expect(rows).toHaveCount(count);
   expect(await overflow(page)).toEqual(before);
-  expect(Math.max(...before)).toBeLessThanOrEqual(0);
   expect(await banner.locator(".icon").evaluate((icon) => icon.getAnimations().length)).toBe(1);
 
   core.streamDown = false;
