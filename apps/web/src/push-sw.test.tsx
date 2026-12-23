@@ -503,6 +503,7 @@ describe("service worker & PWA manifest", () => {
     "Set API_TOKEN=abcd1234efgh", "Set TOKEN=abcd", "Key sk-proj-AbCdEfGhIjKlMn is set", "Key Zx9Qw8Er7Ty6Ui5Op is set", "Token AbCdEfGh-IjKlMnOp is set",
     "Fixed foldReason in talk", "The max_retries value is wrong", "Renamed SettingsEditsForStore",
     "Git push origin main", "Docker compose up", "Npm run build failed", "Sudo reboot the server", "Cargo test failed", "Brew upgrade is done",
+    "Yarn add preact", "Bun install failed", "Pip uninstall x", "Pip3 install x", "Apt install jq",
     "TOKEN: abcd", "Password = hunter", "The api key: abcd", "Passcode: abcd", "Client secret: abcd", "Key sk-proj-abc is set", "Server at 2001:db8:0:0:0:0:0:1 is down",
   ])("an English notification does not show %j", async (text) => {
     expect(await inEnglish(text)).toEqual([["LINA", "Needs decision"]]);
