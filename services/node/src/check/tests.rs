@@ -1247,7 +1247,7 @@ async fn all_check_submits_each_slot_and_resumes_from_saved_file_observation() {
     write(&folder.work.join("report.json"), r#"{"ready":true}"#);
 
     let status_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let status_addr = status_listener.local_addr().unwrap();
+    let status_port = status_listener.local_addr().unwrap().port();
     let status_app = Router::new().route("/status", axum::routing::get(|| async { "ready" }));
     let status_server =
         tokio::spawn(async move { axum::serve(status_listener, status_app).await.unwrap() });
@@ -1273,7 +1273,7 @@ async fn all_check_submits_each_slot_and_resumes_from_saved_file_observation() {
     let spec = json!({
         "all": [
             {"file": {"path": "report.json", "json": {"field": "ready", "value": true}}},
-            {"url": {"url": format!("http://{status_addr}/status"), "status": 200, "body": "ready"}}
+            {"url": {"url": format!("http://page.lina.test:{status_port}/status"), "status": 200, "body": "ready"}}
         ]
     })
     .to_string();
