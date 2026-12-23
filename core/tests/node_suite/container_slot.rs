@@ -17,7 +17,6 @@ use super::slot::{
     FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, OUTBOUND_CA_IN_CONTAINER,
     OUTBOUND_SOCK_IN_CONTAINER, container_name, sweep_once, unix_now,
 };
-use super::support::s3::hex;
 use super::{Harness, LEASE, TaskOpts, eventually, write_executable};
 
 /// Stand-in OCI runtime that enforces `--label`, records create argv, executes the container's
@@ -586,8 +585,8 @@ async fn container_slot_fetches_uncached_large_file_via_host_for_external_and_en
     let home = scratch.0.join("lina_home");
     let payload_ext = b"external-tool container large file payload ".repeat(256);
     let payload_eng = b"lina-engine container large file payload ".repeat(256);
-    let sha_ext = hex(&Sha256::digest(&payload_ext));
-    let sha_eng = hex(&Sha256::digest(&payload_eng));
+    let sha_ext = base16ct::lower::encode_string(&Sha256::digest(&payload_ext));
+    let sha_eng = base16ct::lower::encode_string(&Sha256::digest(&payload_eng));
     fs::create_dir_all(home.join("large-files/files")).unwrap();
     fs::write(home.join("large-files/files").join(&sha_ext), &payload_ext).unwrap();
     fs::write(home.join("large-files/files").join(&sha_eng), &payload_eng).unwrap();

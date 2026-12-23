@@ -377,12 +377,7 @@ fn ensure_outside_repository(folder: &Path) -> Result<(), String> {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    let mut out = String::with_capacity(digest.len() * 2);
-    for byte in digest {
-        let _ = write!(out, "{byte:02x}");
-    }
-    out
+    base16ct::lower::encode_string(&Sha256::digest(bytes))
 }
 
 fn current_build() -> BuildInfo {

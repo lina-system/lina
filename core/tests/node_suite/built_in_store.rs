@@ -18,7 +18,6 @@ use super::lina_node::{self, Runner, Scratch, git};
 use super::magpie::Magpie;
 use super::server::{Core, TOKEN, owner_args};
 use super::support::Database;
-use super::support::s3::hex;
 use super::{
     ScriptedRunner, TaskOpts, env, eventually, join_machine, queue_one, run_state, shared,
 };
@@ -38,7 +37,7 @@ fn kept(home: &Path, folder: &str) -> Vec<String> {
 
 fn film(len: u64) -> (Vec<u8>, String) {
     let bytes: Vec<u8> = (0..len).map(|at| (at % 251) as u8).collect();
-    let sha256 = hex(&Sha256::digest(&bytes));
+    let sha256 = base16ct::lower::encode_string(&Sha256::digest(&bytes));
     (bytes, sha256)
 }
 
@@ -182,7 +181,10 @@ async fn a_core_with_no_store_named_keeps_a_nodes_large_file_in_its_home_across_
     let expires = read.split_once("expires=").unwrap().1;
     let expires = expires.split_once('&').unwrap().0;
     let later = (expires.parse::<i64>().unwrap() + 1).to_string();
-    let (other_sha, last) = (hex(&Sha256::digest(b"another file")), read.len() - 1);
+    let (other_sha, last) = (
+        base16ct::lower::encode_string(&Sha256::digest(b"another file")),
+        read.len() - 1,
+    );
     let flipped = if read.ends_with('0') { "1" } else { "0" };
     let unsigned = read.split_once('?').unwrap().0;
     for (changed, altered) in [
@@ -451,7 +453,7 @@ async fn lina_node_sends_a_runs_large_file_to_the_built_in_store_and_fetches_it_
     .await;
     let big = fs::read(folder.join(format!("tasks/{}/work/big.mp4", task.0))).unwrap();
     assert_eq!(big.len() as u64, BIG_SIZE);
-    let big_hex = hex(&Sha256::digest(&big));
+    let big_hex = base16ct::lower::encode_string(&Sha256::digest(&big));
     assert_eq!(kept(&home, "files"), std::slice::from_ref(&big_hex));
     assert!(!sizes(&home.join("artifacts")).contains(&BIG_SIZE));
     let row = async |name: &str| {

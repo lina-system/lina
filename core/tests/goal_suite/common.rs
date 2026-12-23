@@ -706,10 +706,7 @@ pub fn temp_dir(name: &str) -> PathBuf {
     dir
 }
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    lina_core::artifacts::sha256(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
+    base16ct::lower::encode_string(&lina_core::artifacts::sha256(bytes))
 }
 pub fn owner_core(db: &Database, m: &Magpie, tag: &str, driver_on: bool) -> Core {
     let dir = temp_dir(&format!("{tag}-{}", process::id()));

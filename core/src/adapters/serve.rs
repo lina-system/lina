@@ -582,13 +582,10 @@ fn json_trimmed(body: Result<Bytes, BytesRejection>, name: &str) -> Option<Strin
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
 }
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 fn mint() -> String {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).expect("the system random source");
-    hex(&bytes)
+    base16ct::lower::encode_string(&bytes)
 }
 fn now() -> f64 {
     SystemTime::now()

@@ -115,12 +115,7 @@ impl fmt::Display for ObjectKind {
 pub fn node_id_for_folder(node_folder: &Path) -> String {
     let canonical = fs::canonicalize(node_folder).unwrap_or_else(|_| node_folder.to_path_buf());
     let digest = Sha256::digest(canonical.as_os_str().as_encoded_bytes());
-    let mut out = String::with_capacity(32);
-    for byte in &digest[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut out, "{byte:02x}");
-    }
-    out
+    base16ct::lower::encode_string(&digest[..16])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -2221,6 +2216,14 @@ mod tests {
 
     fn strs(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_node_folder_keeps_its_known_id() {
+        assert_eq!(
+            node_id_for_folder(Path::new("/")),
+            "8a5edab282632443219e051e4ade2d1d"
+        );
     }
 
     // A child writes the script: a parallel test that forks while this process holds it open for writing would carry
