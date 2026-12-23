@@ -44,11 +44,19 @@ test("an event is recorded as the glasses sent it, under the step chosen on the 
   await choose("list | press");
   await send("listEvent", { containerID: 2, containerName: "options", currentSelectItemIndex: 1 });
   expect(row(report(), "text | swipe up")).toEqual([
-    '| text | swipe up | 1 | 100 | text | talk | 1 | - | `{"Container_ID":1,"Container_Name":"talk","Event_Type":1}` |',
-    '| text | swipe up | 2 | 200 | sys | - | 42 | - | `{"eventType":42,"eventSource":2}` |',
+    '| text | swipe up | 1 | 100 | textEvent | talk | 1 | - | `{"type":"textEvent","jsonData":{"Container_ID":1,"Container_Name":"talk","Event_Type":1}}` |',
+    '| text | swipe up | 2 | 200 | sysEvent | - | 42 | - | `{"type":"sysEvent","jsonData":{"eventType":42,"eventSource":2}}` |',
   ]);
-  expect(row(report(), "list | press")).toEqual(['| list | press | 3 | 300 | list | options | - | 1 | `{"containerID":2,"containerName":"options","currentSelectItemIndex":1}` |']);
+  expect(row(report(), "list | press")).toEqual(['| list | press | 3 | 300 | listEvent | options | - | 1 | `{"type":"listEvent","jsonData":{"containerID":2,"containerName":"options","currentSelectItemIndex":1}}` |']);
   expect(lens.at(-1)).toContain("#3");
+});
+
+test("an event of a kind the SDK does not know keeps the name the glasses gave it", async () => {
+  const { lens, choose, send, report } = await check();
+  await choose("text | press");
+  await send("gestureEvent", { eventType: 1 });
+  expect(row(report(), "text | press")).toEqual(['| text | press | 1 | 100 | gestureEvent | - | 1 | - | `{"type":"gestureEvent","jsonData":{"eventType":1}}` |']);
+  expect(lens.at(-1)).toContain("gestureEvent");
 });
 
 test("a gesture that was tried and reported nothing reads differently from one not tried", async () => {
