@@ -42,8 +42,6 @@ const READ_FLAGS: OFlags = OFlags::RDONLY
 const OUTPUT_LIMIT: usize = 64 * 1024;
 const FILE_LIMIT: u64 = 4 * 1024 * 1024;
 const COMMAND_LIMIT: Duration = Duration::from_secs(120);
-/// Only a test build reads a page from its own machine.
-const LOOPBACK: bool = cfg!(any(test, feature = "test-tools"));
 #[cfg(target_os = "linux")]
 const UNSEALED: &str = "the node could not seal the command off from the rest of the machine";
 
@@ -320,7 +318,7 @@ async fn observe(
                     None => Reading::Missing,
                 })
         }
-        Condition::Url { url, .. } => get_public(url, LOOPBACK).await.map(|(status, body)| {
+        Condition::Url { url, .. } => get_public(url).await.map(|(status, body)| {
             summarize(
                 condition,
                 &Observation::Get {

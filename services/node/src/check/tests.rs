@@ -210,7 +210,7 @@ async fn file_refuses_links_directories_pipes_and_oversized_files() {
 #[tokio::test]
 async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
+    let port = listener.local_addr().unwrap().port();
     let app = Router::new()
         .route(
             "/limit",
@@ -229,7 +229,7 @@ async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
     let spec = |path: &str, body: &str| {
         json!({"url": {
-            "url": format!("http://{address}/{path}"), "status": 200, "body": body
+            "url": format!("http://page.lina.test:{port}/{path}"), "status": 200, "body": body
         }})
     };
     assert_eq!(
@@ -257,10 +257,10 @@ async fn get_reports_the_first_status_and_rejects_a_body_over_the_limit() {
 
 #[tokio::test]
 async fn an_unreachable_url_returns_a_reason_without_the_address() {
-    let spec = json!({"url": {"url": "http://127.0.0.1:0/hidden", "status": 200}});
+    let spec = json!({"url": {"url": "http://page.lina.test:0/hidden", "status": 200}});
     assert!(
         matches!(check(Path::new("."), spec).await, Reading::Unavailable { reason }
-        if !reason.is_empty() && !reason.contains("hidden") && !reason.contains("127.0.0.1"))
+        if reason.contains("reached") && !reason.contains("hidden") && !reason.contains("lina.test"))
     );
 }
 
@@ -270,17 +270,18 @@ async fn a_page_served_inside_the_nodes_network_is_not_read() {
     let port = listener.local_addr().unwrap().port();
     let app = Router::new().route("/hidden", axum::routing::get(|| async { "inside" }));
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    // A test build may read 127.0.0.1, so the page is asked for by a name that resolves to it.
-    let spec = json!({"url": {
-        "url": format!("http://localhost:{port}/hidden"), "status": 200, "body": "inside"
-    }});
-    let reading = check(Path::new("."), spec).await;
+    for host in ["127.0.0.1", "localhost", "[::ffff:127.0.0.1]"] {
+        let spec = json!({"url": {
+            "url": format!("http://{host}:{port}/hidden"), "status": 200, "body": "inside"
+        }});
+        let reading = check(Path::new("."), spec).await;
+        assert!(
+            matches!(&reading, Reading::Unavailable { reason }
+            if reason.contains("private or local") && !reason.contains(host)),
+            "{host}: {reading:?}"
+        );
+    }
     server.abort();
-    assert!(
-        matches!(&reading, Reading::Unavailable { reason }
-        if reason.contains("private or local") && !reason.contains("localhost")),
-        "{reading:?}"
-    );
 }
 
 #[tokio::test]
