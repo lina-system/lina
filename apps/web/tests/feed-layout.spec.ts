@@ -79,6 +79,38 @@ test("Feed selection stays inside the row with balanced padding and legible dark
   }
 });
 
+test("the split list sets its own edge, and small faces and byline dots keep their proportions", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/feed?view=articles", fixture);
+  await page.locator(".feed-story").first().click();
+  await expect(page.locator(".feed-reader")).toBeVisible();
+  const list = page.locator(".feed-reading > .feed-list"), pane = (await list.boundingBox())!;
+  for (const selector of [".underline-tabs", ".feed-group"]) {
+    expect.soft((await list.locator(selector).first().boundingBox())!.x - pane.x, selector).toBe(20);
+  }
+  expect.soft(await list.evaluate(el => getComputedStyle(el).getPropertyValue("--inset") === getComputedStyle(document.documentElement).getPropertyValue("--inset"))).toBe(true);
+  for (const face of [".feed-story .sub > .mark", ".feed-byline > .mark", ".feed-reason > .mark"]) {
+    expect.soft(await page.locator(face).first().evaluate(el => parseFloat(getComputedStyle(el).fontSize) / el.getBoundingClientRect().width), face).toBeCloseTo(0.42, 1);
+  }
+  const dots = await page.locator(".feed-byline > span:not(.mark)").evaluateAll(nodes => nodes.map(el => {
+    const dot = getComputedStyle(el, "::before");
+    return [dot.width, dot.height, dot.marginRight, getComputedStyle(el.parentElement!).columnGap];
+  }));
+  expect.soft(dots).toEqual([["3px", "3px", "10px", "10px"], ["3px", "3px", "10px", "10px"]]);
+});
+
+test("pressing the next paragraph closes an empty memo and selects the paragraph under the pointer", async ({ page }) => {
+  await gotoSynthetic(page, "#/feed/a/studio", fixture);
+  const sections = page.locator(".feed-reader section");
+  await sections.nth(1).locator(".feed-copy").click();
+  await sections.nth(1).locator("summary").click();
+  await expect(sections.nth(1).getByRole("textbox")).toBeFocused();
+  await sections.nth(2).locator(".feed-copy").click();
+  await expect(page.locator(".feed-reader section[data-selected]")).toHaveCount(1);
+  await expect(sections.nth(2)).toHaveAttribute("data-selected");
+  await expect(page.locator(".feed-reader").getByRole("textbox")).toHaveCount(0);
+});
+
 test("compact phone tabs keep breathing room around the icon and Home count", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await gotoSynthetic(page, "#/feed", fixture);

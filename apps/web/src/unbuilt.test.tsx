@@ -10,7 +10,7 @@ import { interleave, uniqueArticles } from "../../client/src/model/feed";
 import { articleHref, FeedArticle, FeedScreen } from "./screens/feed";
 import { ScenarioCatalog, ScenarioDetail, ScenarioEntry, ScenarioRow } from "./screens/scenarios";
 import { Ctx } from "./ui/parts";
-import { FEED_WORD as F, SCENARIO_WORD as S, W } from "../../client/src/words";
+import { FEED_WORD as F, SCENARIO_WORD as S, SEP, W } from "../../client/src/words";
 
 afterEach(() => {
   cleanup();
@@ -150,6 +150,51 @@ test("an unsaved memo survives leaving the article, and only Save replaces the s
   expect(comment()).toBeUndefined();
 });
 
+test("a memo opened and left untouched closes, on the page and after leaving the article", async () => {
+  const source = new SyntheticSource({ now: 1800000000 }), wrap = shell(source);
+  const feed = await source.readFeed();
+  if (feed.kind !== "data") throw new Error("Missing synthetic Feed");
+  const id = feed.data[0].id, screen = render(wrap(<FeedArticle id={id} />));
+  await act(async () => {});
+  const memos = () => screen.getAllByText(F.note), disclosure = () => memos()[0].closest("details")!;
+  // The saved memo of the first paragraph is on the page, but its editor is not.
+  expect(screen.container.querySelector(".feed-comment > div")?.textContent).toBeTruthy();
+  expect(disclosure().open).toBe(false);
+  for (const memo of [0, 1]) {
+    fireEvent.click(screen.container.querySelectorAll(".feed-copy")[memo]);
+    fireEvent.click(memos()[memo]);
+    expect(memos()[memo].closest("details")!.open).toBe(true);
+  }
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+  screen.rerender(wrap(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  screen.rerender(wrap(<FeedArticle id={id} />));
+  await act(async () => {});
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.container.querySelectorAll(".feed-copy")[1]);
+  fireEvent.click(memos()[1]);
+  fireEvent.click(screen.container.querySelector(".feed-reader h2")!);
+  expect(screen.queryByRole("textbox")).toBeNull();
+});
+
+test("the timeline names the read it is still missing beside the posts it has", async () => {
+  const unbuilt = { kind: "unbuilt", issue: "lina#807" } as const, pending = new Promise<never>(() => {});
+  for (const [read, label] of [["readFeed", F.articles], ["readTimeline", F.posts]] as const) {
+    for (const [answer, state] of [[pending, W.loading], [Promise.resolve(unbuilt), F.unbuilt]] as const) {
+      const source = new SyntheticSource({ now: 1800000000 });
+      vi.spyOn(source, read).mockReturnValue(answer);
+      const screen = render(shell(source)(<FeedScreen view="timeline" />));
+      await act(async () => {});
+      expect(screen.container.querySelectorAll(".feed-post").length).toBeGreaterThan(0);
+      expect(Array.from(screen.container.querySelectorAll(".feed-scroll > .empty"), line => line.textContent)).toEqual([label + SEP + state]);
+      cleanup();
+    }
+  }
+  const screen = render(shell(new SyntheticSource())(<FeedScreen view="timeline" />));
+  await act(async () => {});
+  expect(screen.container.querySelector(".empty")).toBeNull();
+});
+
 test("an unknown article and an empty Feed each say so", async () => {
   const source = new SyntheticSource(), wrap = shell(source), screen = render(wrap(<FeedArticle id="none" />));
   await act(async () => {});
@@ -182,6 +227,18 @@ test("older days fold with their count until the person or an open article unfol
   screen.rerender(wrap(<FeedScreen view="articles" />));
   await act(async () => {});
   expect(day(oldest.day)!.open).toBe(true);
+  // A day the person folded still shows the article they open next, and stays theirs to fold.
+  fireEvent.click(day(oldest.day)!.querySelector("summary")!);
+  expect(day(oldest.day)!.open).toBe(false);
+  const sameDay = uniqueArticles(feed.data).filter(item => item.day === oldest.day);
+  expect(sameDay.length).toBeGreaterThan(1);
+  for (const item of sameDay) {
+    screen.rerender(wrap(<FeedArticle id={item.id} />));
+    await act(async () => {});
+    expect(day(oldest.day)!.open).toBe(true);
+    fireEvent.click(day(oldest.day)!.querySelector("summary")!);
+    expect(day(oldest.day)!.open).toBe(false);
+  }
 });
 
 test("both Feed views use the same reading address with one encoded id segment", () => {

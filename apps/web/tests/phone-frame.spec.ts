@@ -326,7 +326,7 @@ test("Feed aligns the new-post control with the list and the reply line with its
   await expect(page.locator(".feed-list button")).toHaveText(["타임라인", "아티클"]);
   await page.locator(".feed-story").first().click();
   await expect(page.locator(".feed-copy u")).toBeVisible();
-  await expect(page.locator(".feed-reader details[open] textarea")).not.toHaveValue("");
+  await expect(page.locator(".feed-comment > div")).not.toBeEmpty();
 });
 
 test("pushed screens put one title beside Back and keep frame targets tappable", async ({ page }) => {

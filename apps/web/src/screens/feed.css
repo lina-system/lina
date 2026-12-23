@@ -82,7 +82,8 @@
 .feed-story h3 { margin: 0; font-size: var(--t-title); line-height: var(--lh-title); font-weight: 700; word-break: keep-all; }
 .feed-story p { margin-top: 6px; color: var(--label-2); font-size: var(--t-label); line-height: 1.55; word-break: keep-all; }
 .feed-story .sub { display: flex; align-items: center; gap: 4px; margin-top: 6px; font-size: var(--t-meta); }
-.feed-story .sub > .mark { width: 22px; height: 22px; }
+/* A letter is 42% of its face, so the small faces keep a margin around it. */
+.feed-story .sub > .mark { width: 22px; height: 22px; font-size: 9px; }
 .feed-story .sub > .mark:first-of-type { margin-left: 6px; }
 .feed-story:hover h3, .feed-story[aria-current] h3 { color: var(--accent); }
 .feed-story[aria-current] { padding: var(--control-gap); border-color: transparent; border-radius: var(--r-item); background: var(--soft); }
@@ -108,11 +109,12 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
 .feed-reader { position: relative; font-size: var(--t-body); }
 .feed-reader > .sub { font-size: var(--t-sub); }
 .feed-reader h2 { margin-block: 14px; font-size: var(--t-large-title); line-height: 1.35; letter-spacing: -0.025em; font-weight: 700; word-break: keep-all; }
-.feed-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding-bottom: var(--heading-before); border-bottom: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-sub); }
-.feed-reader .feed-byline > .mark { width: 24px; height: 24px; background: var(--agent-3); }
+.feed-byline { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; padding-bottom: var(--heading-before); border-bottom: var(--line) solid var(--separator); color: var(--label-2); font-size: var(--t-sub); }
+.feed-reader .feed-byline > .mark { width: 24px; height: 24px; margin-right: -2px; background: var(--agent-3); font-size: 10px; }
 .feed-byline strong { color: var(--label); }
-.feed-byline span + span::before, .feed-byline strong + span::before { content: "·"; margin-right: 8px; }
+.feed-byline span + span::before, .feed-byline strong + span::before { content: ""; display: inline-block; width: 3px; height: 3px; margin-right: 10px; border-radius: var(--r-round); background: currentColor; opacity: 0.6; vertical-align: middle; }
 .feed-reason { display: flex; align-items: flex-start; gap: 6px; margin-block: 14px; color: var(--label-2); font-size: var(--t-sub); line-height: var(--lh-sub); word-break: keep-all; }
+.feed-reader .feed-reason > .mark { font-size: 8px; }
 .feed-reason strong { flex: none; color: var(--label); }
 .feed-reader > img { border-radius: var(--r-box); }
 .feed-reader section { display: flow-root; margin-top: 14px; }
@@ -161,7 +163,8 @@ img.feed-document { object-fit: contain; padding: var(--group-inset); border: va
   .feed-tools .underline-tabs button[aria-checked=true] { font-weight: 700; }
   .feed-scroll:has(> .feed-post) { padding-top: 22px; }
   .feed-scroll:has(> .feed-group) { padding-top: 8px; }
-  .feed-reading > .feed-list { --inset: 20px; }
+  .feed-reading > .feed-list .underline-tabs { margin-inline: 20px; }
+  .feed-reading > .feed-list > :is(.feed-new, .feed-scroll) { padding-inline: 20px; }
   .feed-reading > .feed-list > .feed-scroll:has(> .feed-post) { padding-top: 10px; }
   .feed-reading > .feed-list > .feed-scroll:has(> .feed-group) { padding-top: 0; }
 

@@ -102,7 +102,8 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
   const { store } = useApp();
   const [annotation, setAnnotation] = useState<Annotation>(() => annotations.get(id) ?? {});
   const change = (next: Annotation) => {
-    annotations.set(id, next);
+    // An open editor nobody typed in is not a draft to come back to.
+    annotations.set(id, next.draft === (next.note ?? "") ? { ...next, draft: undefined } : next);
     setAnnotation(next);
   };
   const copy = useRef<HTMLParagraphElement>(null), field = useRef<HTMLTextAreaElement>(null);
@@ -115,6 +116,9 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
     // Focus reveals the field alone; Save and Cancel below it can stay under the phone's tab bar.
     field.current?.closest(".feed-memo")?.scrollIntoView?.({ block: "nearest" });
   }, [editing]);
+  useLayoutEffect(() => {
+    if (!selected && draft === (note ?? "")) change({ ...annotation, draft: undefined });
+  }, [selected]);
   const close = (next: Annotation) => {
     change(next);
     copy.current?.focus();
@@ -141,16 +145,12 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
       : body}</p>
     <div class="feed-memo" data-editing={editing || undefined}>
       {active && <button type="button" onMouseDown={event => event.preventDefault()} onClick={mark}><Glyph path="M7 4v7a5 5 0 0 0 10 0V4M5 20h14" />{underline ? F.unmark : F.mark}</button>}
-      <details open={editing || !!note}>
+      <details open={editing}>
         <summary onClick={event => {
           event.preventDefault();
           if (editing) field.current?.focus();
           else change({ ...annotation, draft: note ?? "" });
         }}><NoteIcon />{F.note}</summary>
-        {note && !editing && <div class="feed-comment">
-          <PersonMark /><strong>{personName(store)}</strong><time>{notedAt}</time>
-          <div>{note}</div>
-        </div>}
         <div class="feed-memo-field" hidden={!editing}>
           <textarea ref={field} aria-label={F.note} value={draft ?? note ?? ""} onInput={event => change({ ...annotation, draft: event.currentTarget.value })} />
           {editing && <div>
@@ -159,6 +159,10 @@ function Paragraph({ id, text: body, annotations, selected }: { id: string; text
           </div>}
         </div>
       </details>
+      {note && !editing && <div class="feed-comment">
+        <PersonMark /><strong>{personName(store)}</strong><time>{notedAt}</time>
+        <div>{note}</div>
+      </div>}
     </div>
   </section>;
 }
@@ -168,14 +172,21 @@ function Reader({ article, state }: { article: Article; state: ReadingState }) {
   const [selected, select] = useState<string>();
   useDismiss(!!selected, () => select(undefined));
   useLayoutEffect(() => {
+    // Selecting on the press would close an empty editor above and move the text before the release.
+    let pressed = false;
+    const press = (event: Event) => { pressed = event.type === "mousedown"; };
+    const presses = ["mousedown", "mouseup", "dragend"];
     const pick = (event: Event) => {
+      if (pressed) return;
       // Save and Cancel leave the page before this runs, so read the path the event was sent along.
       const section = event.composedPath().find((node): node is HTMLElement => node instanceof HTMLElement && !!node.dataset.paragraph);
       select(section && reader.current?.contains(section) ? section.dataset.paragraph : undefined);
     };
+    for (const type of presses) document.addEventListener(type, press, true);
     document.addEventListener("click", pick);
     document.addEventListener("focusin", pick);
     return () => {
+      for (const type of presses) document.removeEventListener(type, press, true);
       document.removeEventListener("click", pick);
       document.removeEventListener("focusin", pick);
     };
@@ -232,8 +243,10 @@ function Timeline({ articles, feed, selected }: FeedItems) {
   const newShares = useNewPosts(articles, state.lastTimeline), newDaily = useNewPosts(daily, state.lastTimeline);
   const posts = useMemo(() => interleave(articles, daily), [articles, daily]);
   const own = store.source.personalPosts ?? [];
+  const reads = [[F.articles, feed], [F.posts, timeline]] as const;
   return <FeedList view="timeline" count={own.length + posts.length} empty={missing(feed, timeline)}
     showNew={newShares || newDaily ? () => { state.lastTimeline = undefined; newShares?.(); newDaily?.(); } : undefined}>
+    {reads.map(([name, result]) => result?.kind !== "data" && <p class="empty empty-row" key={name}>{name + SEP + missing(result)}</p>)}
     {own.map((post, i) => <article class="feed-post" key={own.length - i}>
       <div class="feed-strand"><PersonMark /><Message message={post} /></div>
     </article>)}
@@ -289,6 +302,12 @@ function Articles({ articles, feed, selected }: FeedItems) {
   useLayoutEffect(() => {
     for (const item of articles) state.lastArticle = Math.max(state.lastArticle ?? 0, item.postedAt);
   }, [articles, state]);
+  // Opening an article unfolds its day, even one the person folded. After that the day is theirs to fold again.
+  const current = useRef<HTMLAnchorElement>(null);
+  useLayoutEffect(() => {
+    const day = current.current?.closest("details");
+    if (day) day.open = true;
+  }, [selected]);
   const unseen = (item: Article) => lastVisit !== undefined && item.postedAt > lastVisit;
   const boundary = articles.filter(unseen).at(-1);
   const days: { day: string; items: Article[] }[] = [];
@@ -299,7 +318,7 @@ function Articles({ articles, feed, selected }: FeedItems) {
   return <FeedList view="articles" count={articles.length} empty={missing(feed)}>
     {days.map(({ day, items }, index) => {
       const rows = items.map(item => <div key={item.id}>
-        <a class="feed-story" href={articleHref(item.id)} onClick={linkClick} aria-current={item.id === selected ? "page" : undefined}>
+        <a class="feed-story" ref={item.id === selected ? current : undefined} href={articleHref(item.id)} onClick={linkClick} aria-current={item.id === selected ? "page" : undefined}>
           <Cover hero={item.hero} />
           <h3>{item.title}</h3>
           <p>{item.summary}</p>

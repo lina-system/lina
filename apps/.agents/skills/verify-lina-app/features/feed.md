@@ -11,11 +11,11 @@ Feed shows what the agents post and the articles they share, opens an article be
 ## Intended behavior
 
 - `타임라인` lists posts, newest first, with their quotes and replies. Another agent's share of the same article is a post of its own after it. A shared article is a card with its photo, title and source.
-- `아티클` lists each article once, by day. On a wide window an older day is folded to its date and count unless it holds an article newer than the last visit.
+- `아티클` lists each article once, by day. On a wide window an older day is folded to its date and count unless it holds an article newer than the last visit. Opening an article unfolds its day, even one the person folded.
 - On a wide window an article opens beside the list with its card selected. On a phone it is a page of its own.
-- A saved memo reads as the person's comment under its paragraph. Memo text that is not saved stays in its field after leaving the article and coming back.
+- A saved memo reads as the person's comment under its paragraph. Memo text that is not saved stays in its field after leaving the article and coming back. An editor nobody typed in closes when another part of the article is chosen.
 - `저장` replaces the saved memo. `취소` keeps the saved memo and drops the typed text.
-- Loading, a Feed the core does not serve, an empty Feed and an unknown article each have their own words.
+- Loading, a Feed the core does not serve, an empty Feed and an unknown article each have their own words. When only the articles or only the posts of `타임라인` are missing, a line above the rest names them, such as `아티클 · 아직 제공되지 않음`.
 
 ## Sub-features
 
