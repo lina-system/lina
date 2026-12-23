@@ -117,6 +117,36 @@ test("a draft stays while the same token is stored again", async () => {
   expect(restart).not.toHaveBeenCalled();
 });
 
+test("a goal's draft is gone after signing out, also for the same token", async () => {
+  const thread = { name: "thread", id: "G1", agent: "ag-1" } as const, goalField = async () => within(await screen.findByTestId("goal-thread")).getByRole("textbox") as HTMLTextAreaElement;
+  await openApp("#/threads/ag-1/G1", { source: signedIn(new SyntheticSource()) });
+  typeText(await goalField(), "goal draft of the first account");
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  await act(async () => navigate(thread));
+  expect((await goalField()).value).toBe("goal draft of the first account");
+  await act(async () => navigate({ name: "setting", page: "devices" }));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await act(async () => navigate(thread));
+  await enter("token-a");
+  expect((await goalField()).value).toBe("");
+});
+
+test("a settings change still queued is not sent after signing out, also for the same token", async () => {
+  const core = new SyntheticSource(), gate = openGate(), patch = core.patchSettings.bind(core), saved: Promise<unknown>[] = [];
+  const sent = vi.spyOn(core, "patchSettings").mockImplementation((...args) => { const answer = gate.promise.then(() => patch(...args)); saved.push(answer); return answer; });
+  const { store } = await openApp("#/settings/devices", { source: signedIn(core) });
+  const flip = screen.getByRole("switch", { name: "모래톱 켜기" }), before = store.get("settings")!.revision.id;
+  fireEvent.click(flip);
+  fireEvent.click(flip);
+  await waitFor(() => expect(sent).toHaveBeenCalledTimes(1));
+  fireEvent.click(await screen.findByTestId("forget-device"));
+  await enter("token-a");
+  await act(async () => { gate.open(); await saved[0]; });
+  await waitFor(() => expect(store.get("settings")!.revision.id).not.toBe(before));
+  await act(settle);
+  expect(sent).toHaveBeenCalledTimes(1);
+});
+
 test("a draft is gone after signing out, also for the same token", async () => {
   const { restart } = await openWithDraft();
   await act(async () => navigate({ name: "setting", page: "devices" }));

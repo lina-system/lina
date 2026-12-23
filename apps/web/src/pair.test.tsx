@@ -141,8 +141,11 @@ describe("the device that shows the QR", () => {
   test("the form says how long is left and keeps the focus as its steps change", async () => {
     const { view, source, address } = await offer(), start = Date.now(), clock = vi.spyOn(Date, "now"), line = () => view.getByTestId("pair-state");
     await waitFor(() => expect(document.activeElement).toBe(line()));
+    view.getByTestId("pair-copy").focus();
     clock.mockReturnValue(start + 9 * 60_000);
     await waitFor(() => expect(line().textContent).toBe(`${NAME} · ${W.nodeValid("1분")}`), { timeout: 3000 });
+    await act(settle);
+    expect(document.activeElement).toBe(view.getByTestId("pair-copy"));
     clock.mockReturnValue(start + 601_000);
     await waitFor(() => expect(view.getByTestId("pair-sheet").dataset.step).toBe("late"), { timeout: 3000 });
     expect(view.getByTestId("pair-sheet").outerHTML).not.toContain(codeIn(address));
@@ -412,6 +415,9 @@ describe("a QR that takes the place of a sign-in", () => {
     await accept();
     expect(core.stream.filter((each) => each.open)).toEqual([]);
     expect(restart).toHaveBeenCalledTimes(1);
+    // Until the new page stands there is nothing to type a token into.
+    expect(screen.getByTestId("pair-entry")).toBeTruthy();
+    expect(screen.queryByTestId("token-entry")).toBeNull();
     expect(sent.filter((each) => each.url === PAIR)).toHaveLength(1);
   });
 

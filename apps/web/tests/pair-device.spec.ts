@@ -190,6 +190,22 @@ test("a code typed on the token screen pairs a device that has no camera", async
   await second.page.context().close();
 });
 
+test("after declining a QR, Back leads to the screen before the one it was opened on", async ({ page }) => {
+  const core = new SharedCore(), hash = () => new URL(page.url()).hash;
+  await core.serve(page);
+  const started = await core.source.startPairing(NAME);
+  if (!started.ok) throw new Error("no code");
+  await page.goto("/app/#/settings");
+  await page.locator('a[href="#/settings/devices"]:visible').first().click();
+  await expect(page.getByTestId("device-pair")).toBeVisible();
+  await page.evaluate((next) => { location.hash = next; }, `#pair=${started.data.code}`);
+  await page.getByTestId("pair-leave").click();
+  await expect(page.getByTestId("device-pair")).toBeVisible();
+  expect(hash()).toBe("#/settings/devices");
+  await page.goBack();
+  await expect.poll(hash).toBe("#/settings");
+});
+
 test("a signed-in device keeps its place and draft when it declines a QR, and starts again as the new sign-in when it takes it", async ({ page }) => {
   const core = new SharedCore(), thread = `#/threads/ag-1/${GOAL}`, field = page.getByTestId("goal-thread").locator("textarea"), told = page.getByTestId("device-limits");
   await core.serve(page, { writable: false });
