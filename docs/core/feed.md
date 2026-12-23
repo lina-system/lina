@@ -2,7 +2,7 @@
 
 > Architecture: [Cognition engine (Moirai)](../ARCHITECTURE.md#cognition-engine-moirai)
 
-An agent can propose an announcement it read on a public web page for the person's information feed. `memory.feed_contributions` (migration `0380`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
+An agent can propose an announcement it read on a public web page for the person's information feed. `memory.feed_contributions` (migration `0391`) keeps one row for each contributing agent and announcement. A contribution is not a learned fact or a rule. It never enters [Brain pages](pages.md), a notice, a to-do, a goal or the [World Timeline](world.md#world-timeline-and-information-feed).
 
 Reading a page, a file or a chat publishes nothing. The agent calls `feed_propose` once for each announcement, in the turn that read the page.
 

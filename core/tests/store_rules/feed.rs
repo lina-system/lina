@@ -1,4 +1,4 @@
-//! Feed contributions (migration 0380, lina#814): one row for each contributing agent and announcement, citing a public
+//! Feed contributions (migration 0391, lina#814): one row for each contributing agent and announcement, citing a public
 //! page the agent read in that turn and a passage that supports it. A replay has one effect, each agent's row is taken
 //! back on its own, and the owner's list of every agent's rows widens no agent's access.
 
