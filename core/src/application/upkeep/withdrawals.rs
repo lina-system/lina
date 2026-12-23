@@ -1,16 +1,19 @@
 //! What the person withdrew, kept beside the backups (docs/core/storage.md). A backup cannot know what was forgotten,
 //! left out or revoked after it was taken, so the folder that holds the backups holds these ids too, and a restore
-//! applies them again before anyone can read the restored store. Ids and digests only, never what they name.
+//! applies them again before anyone can read the restored store. It holds ids, digests, the names and paths of forgotten
+//! pages and the keys of rooms, never the text of anything, and only its owner can read it.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::time::SystemTime;
 
 use chrono::{DateTime, Days, Utc};
 use deadpool_postgres::ClientWrapper;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio_postgres::IsolationLevel;
 use uuid::Uuid;
 
@@ -18,14 +21,14 @@ use super::backup;
 use crate::memory::forget::ForgetError;
 use crate::memory::forget::withdrawn::{self, Forgotten};
 use crate::memory::keep::channels::{self, Room};
-use crate::permissions::withdrawn::{Revoked, revoke_again, revoked};
+use crate::permissions::withdrawn::{self as access, Revoked, revoke_again, revoked};
 use crate::store::{StoreError, Transaction};
 
 pub const FILE: &str = "withdrawals.json";
 const LOCK: &str = ".withdrawals.lock";
 const FORMAT: u32 = 1;
 
-const INSTALLATION: &str = "SELECT installation_id FROM public.installation";
+const INSTALLATION: &str = "SELECT installation_id, copy_id FROM public.installation";
 /// Every sequence, so a restored store gives no new row an id that a withdrawal, or a row it lost, already had.
 const SEQUENCES: &str =
     "SELECT format('%I.%I', schemaname, sequencename), last_value FROM pg_catalog.pg_sequences
@@ -69,6 +72,8 @@ impl From<ForgetError> for Error {
 pub struct Withdrawals {
     format: u32,
     pub installation: Uuid,
+    /// The copy of the installation that wrote here last. A restored store is another one.
+    pub copy: Uuid,
     /// The store's clock when it was last read: a withdrawal after this is not in here.
     #[serde(with = "rfc3339")]
     pub through: DateTime<Utc>,
@@ -128,7 +133,8 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
         .read_only(true)
         .start()
         .await?;
-    let installation: Uuid = tx.query_one(INSTALLATION, &[]).await?.get(0);
+    let store = tx.query_one(INSTALLATION, &[]).await?;
+    let installation: Uuid = store.get(0);
     let kept = read(folder)?;
     if let Some(kept) = &kept
         && kept.installation != installation
@@ -147,6 +153,7 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
     let mut now = Withdrawals {
         format: FORMAT,
         installation,
+        copy: store.get(1),
         through,
         sequences: tx
             .query(SEQUENCES, &[])
@@ -156,7 +163,7 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
             .collect(),
         forgotten: withdrawn::ledger(&tx, since.into()).await?,
         left_out: channels::left_out(&tx).await?,
-        revoked: revoked(&tx).await?,
+        revoked: revoked(&tx, since.into()).await?,
     };
     if let Some(kept) = kept {
         now.keep(&tx, kept, since).await?;
@@ -165,8 +172,17 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
     let partial = folder.join(format!("{FILE}.partial"));
     let mut json = serde_json::to_vec_pretty(&now).map_err(io::Error::other)?;
     json.push(b'\n');
-    fs::write(&partial, json)?;
-    File::open(&partial)?.sync_all()?;
+    match fs::remove_file(&partial) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
+    let mut file = File::options()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&partial)?;
+    file.write_all(&json)?;
+    file.sync_all()?;
     fs::rename(&partial, folder.join(FILE))?;
     Ok(now)
 }
@@ -175,8 +191,15 @@ pub async fn sync(client: &mut ClientWrapper, folder: &Path) -> Result<Withdrawa
 pub async fn mark(tx: &Transaction<'_>) -> Result<String, StoreError> {
     let forgotten = withdrawn::mark(tx).await?;
     let rooms = channels::left_out(tx).await?.len();
-    let access = serde_json::to_string(&revoked(tx).await?).unwrap_or_default();
+    let access = access::mark(tx).await?;
     Ok(format!("{forgotten} {rooms} {access}"))
+}
+
+/// Whether the withdrawal made at `at` can be missing from a dump of the folder.
+fn recent(at: &Value, since: DateTime<Utc>) -> bool {
+    at.as_str()
+        .and_then(|at| at.parse::<DateTime<Utc>>().ok())
+        .is_none_or(|at| at >= since)
 }
 
 fn union<T: PartialEq>(into: &mut Vec<T>, from: Vec<T>) {
@@ -199,11 +222,7 @@ impl Withdrawals {
             *now = value.max(*now);
         }
         for entry in kept.forgotten {
-            let recent = entry.row["forgotten_at"]
-                .as_str()
-                .and_then(|at| at.parse::<DateTime<Utc>>().ok())
-                .is_none_or(|at| at >= since);
-            if recent && !withdrawn::held(tx, &entry).await? {
+            if recent(&entry.row["forgotten_at"], since) && !withdrawn::held(tx, &entry).await? {
                 self.forgotten.push(entry);
             }
         }
@@ -214,6 +233,9 @@ impl Withdrawals {
             &mut self.revoked.mcp_registrations,
             kept.revoked.mcp_registrations,
         );
+        let mut approvals = kept.revoked.approvals;
+        approvals.retain(|one| recent(&one["revoked_at"], since));
+        union(&mut self.revoked.approvals, approvals);
         Ok(())
     }
 

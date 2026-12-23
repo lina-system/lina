@@ -7,7 +7,9 @@
 -- replays another installation's.
 CREATE TABLE public.installation (
     only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
-    installation_id uuid NOT NULL DEFAULT gen_random_uuid()
+    installation_id uuid NOT NULL DEFAULT gen_random_uuid(),
+    -- Which copy of it: a restored store gets another one, so it never writes over the original's backups by itself.
+    copy_id uuid NOT NULL DEFAULT gen_random_uuid()
 );
 INSERT INTO public.installation DEFAULT VALUES;
 GRANT SELECT ON public.installation TO lina_app;
@@ -19,6 +21,8 @@ CREATE TABLE public.backup_runs (
     started_at timestamptz NOT NULL,
     finished_at timestamptz,
     failure text,
+    -- What the store named and nothing held when a good one was taken, one line each.
+    lost text[] NOT NULL DEFAULT '{}',
     CHECK (failure IS NULL OR finished_at IS NOT NULL)
 );
 GRANT SELECT, INSERT, UPDATE ON public.backup_runs TO lina_app;
