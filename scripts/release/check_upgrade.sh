@@ -423,6 +423,12 @@ install_from "$candidate" >"$tmp/once-more.out" 2>&1 || fail "the upgrade after 
 [[ ! -e $worked ]] || fail "an upgrade that finished kept a backup of more than 30 days ago"
 [[ ! -e $root/backups/.was-running ]] || fail "an upgrade that finished would start a server that is stopped later"
 grep -q "^Backups of upgrades more than 30 days ago are removed as soon as this upgrade has finished" "$tmp/once-more.out" || fail "an upgrade that removes an older backup does not say so before"
+# The person stops the server, and a run is killed right before it would start it.
+systemctl --user stop lina-server
+if PATH=$tmp/unstarted:$PATH install_from "$candidate" >"$tmp/stopped.out" 2>&1; then
+    fail "the run on the stopped server was not killed"
+fi
+[[ ! -e $root/backups/.was-running ]] || fail "a killed run would start a server that its owner had stopped"
 touch -d '31 days ago' "$(dirname "$(printed Backup "$tmp/killed.out")")"
 install_from "$candidate" >"$tmp/last.out" 2>&1 || fail "a run on the upgraded server failed"
 [[ -z $(printed Backup "$tmp/last.out") ]] || fail "a run after the upgrade finished still prints its way back"

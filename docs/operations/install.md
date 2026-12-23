@@ -123,8 +123,8 @@ before its server ever started, is first finished with its own release, then upg
 `lina-node` on each node afterwards.
 
 **These backups can hold what you made LINA forget for longer than 30 days.** Only a run of the command that gets to its
-end removes the backups of upgrades more than 30 days ago, whether or not it upgraded, and it keeps the one it names as the
-way back. An upgrade that has not finished keeps them all, because an older one may hold the last
+end removes the backups of upgrades more than 30 days ago, whether or not it upgraded, and it keeps the one it names at its
+end as the way back. An upgrade that has not finished keeps them all, because an older one may hold the last
 release that worked. The run that finishes the upgrade then removes them, and the command says so before it starts.
 The scheduled backup of #587 will clean this folder too. Until then, run the command again or delete the folder to meet the
 30-day deadline.
