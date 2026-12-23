@@ -29,6 +29,9 @@
 .brand-symbol { width: 26px; height: 26px; background: url("../brand/lina-symbol-small.svg") center / contain no-repeat; }
 @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
 :root[data-theme="dark"] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); }
+/* Forced colours paint the rail in the system's palette, whatever theme was chosen, so the picture follows the system there. */
+@media (forced-colors: active) and (prefers-color-scheme: light) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small.svg"); } }
+@media (forced-colors: active) and (prefers-color-scheme: dark) { :root[data-theme] .brand-symbol { background-image: url("../brand/lina-symbol-small-dark.svg"); } }
 :is(.app-sidebar, .goal-list) .mark { box-shadow: var(--shadow-face); }
 /* A picture covers the edge its face draws, so the edge is drawn once more above it. */
 :is(.app-sidebar, .goal-list) .mark:has(> .mark-picture)::after { content: ""; position: absolute; inset: 0; border-radius: inherit; box-shadow: inherit; }
