@@ -1,6 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
 import { W } from "../../../client/src/words";
-import { reloadKeepingDrafts } from "../kept-drafts";
+import { accountOf, reloadKeepingDrafts } from "../kept-drafts";
 import { useActions } from "./actions";
 import { useApp } from "./parts";
 
@@ -18,7 +18,8 @@ async function newBuildServed(): Promise<boolean> {
 
 /** An open tab asks when it comes back to the front and at every live connection, since a deploy breaks the last one. */
 export function UpdateOffer({ covered }: { covered: boolean }) {
-  const { store } = useApp(), actions = useActions(), [ready, setReady] = useState(false), [saving, setSaving] = useState(false);
+  // Read once, while the drafts here can only be this account's: another window may store another sign-in later.
+  const { store } = useApp(), [account] = useState(() => accountOf(store.source)), actions = useActions(), [ready, setReady] = useState(false), [saving, setSaving] = useState(false);
   useEffect(() => {
     if (ready || !import.meta.env.PROD) return;
     let current = true;
@@ -31,7 +32,7 @@ export function UpdateOffer({ covered }: { covered: boolean }) {
   if (!ready || covered) return null;
   const update = async () => {
     setSaving(true);
-    const held = await reloadKeepingDrafts(store);
+    const held = await reloadKeepingDrafts(store, account);
     if (held === null) return;
     setSaving(false);
     actions.note({ busy: W.updateBusy, unsaved: W.updateUnsaved, failed: W.updateFailed }[held]);

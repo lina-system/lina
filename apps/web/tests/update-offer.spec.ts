@@ -188,11 +188,38 @@ for (const [what, refuse] of [
   });
 }
 
+for (const [who, token, text] of [["the same account gets", null, CHAT], ["an account that signs in meanwhile does not get", "token-b", ""]] as const) {
+  test(`${who} the drafts kept for the reload`, async ({ page, context }) => {
+    const { deploy } = await serveBuilds(page);
+    await serveCore(page);
+    await page.goto("/app/#/talk/ag-1");
+    await writeChat(page);
+    await offerNewBuild(page, deploy);
+    const letGo = await holdDrafts(page);
+    await press(page);
+    if (token) {
+      const other = await context.newPage(), entry = other.getByTestId("token-entry");
+      await serveCore(other);
+      await other.goto("/app/#/settings/devices");
+      await other.getByTestId("forget-device").click();
+      await entry.locator("input").fill(token);
+      await entry.locator("input").press("Enter");
+      await expect(entry).toHaveCount(0);
+    }
+    const loaded = page.waitForEvent("load");
+    await letGo();
+    await loaded;
+    await expect(field(page)).toHaveValue(text);
+    await expect(pictures(page)).toHaveCount(token ? 0 : 1);
+    await expect.poll(() => keptKeys(page)).toEqual([]);
+  });
+}
+
 test("drafts the first draw cannot show stay kept, and only old ones left behind are removed", async ({ page }) => {
   await page.goto(`${APP}#/talk/ag-1`);
   await expect(field(page)).toBeVisible();
   const recent = `${Date.now()}:recent`;
-  await keptKeys(page, { "1000000000000:left-behind": "{}", [recent]: JSON.stringify({ format: 1, chats: [{ agent: "ag-1", unsent: [], goalSends: [] }], goals: [] }) });
+  await keptKeys(page, { "1000000000000:left-behind": "{}", [recent]: JSON.stringify({ format: 1, account: "synthetic", chats: [{ agent: "ag-1", unsent: [], goalSends: [] }], goals: [] }) });
   await page.evaluate((key) => sessionStorage.setItem("lina-app:kept-drafts", key), recent);
   await page.reload();
   await expect(field(page)).toHaveValue("");

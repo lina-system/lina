@@ -1,14 +1,28 @@
 import { newMessageId } from "../../client/src/api/client";
+import { HttpSource } from "../../client/src/data/http-source";
+import type { Source } from "../../client/src/data/source";
 import type { Store } from "../../client/src/data/store";
 import { readStorage, storageOf, writeStorage } from "../../client/src/data/storage";
+import { readToken } from "../../client/src/data/token";
 import { goalDraftsBusy, keptGoalDrafts, restoreGoalDrafts, type KeptGoalDraft } from "./screens/goal-thread";
 import { chatsBusy, keptChats, restoreChats, type KeptChat } from "./screens/talk";
 import { viewTextUnsaved } from "./views/view";
 
 // One build writes what the next one reads: a change to what a kept draft holds takes a new format.
 const FORMAT = 1;
-export interface KeptDrafts { readonly format: number; readonly chats: readonly KeptChat[]; readonly goals: readonly KeptGoalDraft[]; }
+export interface KeptDrafts { readonly format: number; readonly account: string; readonly chats: readonly KeptChat[]; readonly goals: readonly KeptGoalDraft[]; }
 export type ReloadHeld = "busy" | "unsaved" | "failed";
+
+// A random name for the stored sign-in, so that kept drafts name their account without a copy of its token.
+const ACCOUNT_KEY = "lina-app:drafts-account";
+
+/** Whose drafts a page holds; `null` while nobody is signed in. The synthetic scene has one person and no sign-in. */
+export function accountOf(source: Source): string | null {
+  if (!(source instanceof HttpSource)) return "synthetic";
+  if (readToken() === null) return null;
+  if (readStorage(ACCOUNT_KEY) === null) writeStorage(ACCOUNT_KEY, newMessageId());
+  return readStorage(ACCOUNT_KEY);
+}
 
 // IndexedDB, since attached pictures outgrow session storage. The key in session storage keeps each tab's drafts its own.
 // A key starts with the time it was made, so what a closed tab left behind can be told by its age.
@@ -41,14 +55,15 @@ function heldBy(store: Store): ReloadHeld | null {
   return unsavedText() ? "unsaved" : null;
 }
 
-/** Reloads the page with every unsent draft kept for the next start, or says why the page stayed as it is. */
-export async function reloadKeepingDrafts(store: Store): Promise<ReloadHeld | null> {
+/** Reloads the page with every unsent draft kept for `account` at the next start, or says why the page stayed as it is. */
+export async function reloadKeepingDrafts(store: Store, account: string | null): Promise<ReloadHeld | null> {
   const key = `${Date.now()}:${newMessageId()}`;
   let kept: string | null = null, held = heldBy(store);
   try {
+    if (account === null) throw new Error("local storage refused the account's name");
     // The page stays in use while a save runs, so the drafts are saved again until a save holds them as they are.
     while (held === null) {
-      const drafts = JSON.stringify({ format: FORMAT, chats: keptChats(store), goals: keptGoalDrafts(store) } satisfies KeptDrafts);
+      const drafts = JSON.stringify({ format: FORMAT, account, chats: keptChats(store), goals: keptGoalDrafts(store) } satisfies KeptDrafts);
       if (drafts !== kept) {
         await inDrafts((all) => all.put(drafts, key));
         kept = drafts;
@@ -82,12 +97,14 @@ export async function readKeptDrafts(): Promise<KeptDrafts | null> {
   return drafts?.format === FORMAT ? drafts : null;
 }
 
+/** Another account may have signed in since the drafts were kept, in this window or in another. */
 export function restoreDrafts(store: Store, drafts: KeptDrafts): void {
+  if (drafts.account !== accountOf(store.source)) return;
   restoreChats(store, drafts.chats);
   restoreGoalDrafts(store, drafts.goals);
 }
 
-/** Once the first draw stands: removes the drafts it restored, and any that a closed tab or a failed start left behind. */
+/** Once the first draw stands: removes the drafts it restored or refused, and any that a closed tab or a failed start left behind. */
 export async function dropRestoredDrafts(restored: boolean): Promise<void> {
   const key = restored ? readStorage(TAB_KEY, storageOf("session")) : null;
   if (restored) writeStorage(TAB_KEY, null, storageOf("session"));
@@ -97,8 +114,9 @@ export async function dropRestoredDrafts(restored: boolean): Promise<void> {
   });
 }
 
-/** For a device that is forgotten: no tab's kept drafts stay on it. */
+/** For a device that is forgotten or gets another token: no tab's kept drafts stay on it, and a save still under way is nobody's. */
 export async function clearKeptDrafts(): Promise<void> {
+  writeStorage(ACCOUNT_KEY, null);
   writeStorage(TAB_KEY, null, storageOf("session"));
   await inDrafts((all) => all.clear());
 }

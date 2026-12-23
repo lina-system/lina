@@ -1,0 +1,74 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/preact";
+import { afterEach, expect, test, vi } from "vitest";
+import { HttpSource } from "../../client/src/data/http-source";
+import { Store } from "../../client/src/data/store";
+import { forgetToken, writeToken } from "../../client/src/data/token";
+import { W } from "../../client/src/words";
+import { Boot } from "./boot";
+import { SyntheticSource } from "./data/synthetic-source";
+import type { KeptDrafts } from "./kept-drafts";
+import { navigate } from "./router";
+import { setWide } from "./test/helpers";
+import { TokenEntry } from "./token-entry";
+
+afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
+
+const CHAT = "대화에 쓰던 글", GOAL = "목표에 쓰던 글", NONE = { pictures: [], references: [], pasted: [] };
+
+/** Only the real client signs in; what it reads comes from the synthetic scene. */
+function signedIn(core: SyntheticSource): HttpSource {
+  return new Proxy(new HttpSource("web"), { get: (http, key) => {
+    const from = key in core ? core : http, value: unknown = Reflect.get(from, key);
+    return typeof value === "function" ? value.bind(from) : value;
+  } });
+}
+
+async function enter(token: string) {
+  fireEvent.input(await screen.findByLabelText(W.appToken), { target: { value: token } });
+  fireEvent.click(screen.getByRole("button", { name: W.enter }));
+}
+async function enterInAnotherWindow(token: string) {
+  render(<TokenEntry store={new Store(new HttpSource("web"))} onKept={() => {}} />);
+  await enter(token);
+  cleanup();
+}
+
+async function startAgain(meanwhile: () => unknown) {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  const core = new SyntheticSource(), goal = core.scene.rows.find((row) => row.id === "G1")!;
+  const drafts: KeptDrafts = {
+    format: 1, account: "account-a",
+    chats: [{ agent: "ag-1", target: null, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }],
+    goals: [{ key: JSON.stringify(["ag-1", "G1", goal.conversation_id]), text: GOAL, attached: NONE, sends: [], error: undefined }],
+  };
+  await meanwhile();
+  setWide(true);
+  window.history.replaceState(null, "", "/app/#/talk/ag-1");
+  render(<Boot source={() => signedIn(core)} label={null} drafts={drafts} />);
+}
+
+async function fields() {
+  const field = async () => (await screen.findByRole("textbox", { name: "메시지" }) as HTMLTextAreaElement).value;
+  const chat = await field();
+  await act(async () => navigate({ name: "thread", agent: "ag-1", id: "G1" }));
+  await screen.findByTestId("goal-thread");
+  return [chat, await field()];
+}
+
+test("the account that wrote the kept drafts gets them back", async () => {
+  await startAgain(() => enterInAnotherWindow("token-a"));
+  expect(await fields()).toEqual([CHAT, GOAL]);
+});
+
+test("kept drafts are not restored once another account signed in from another window", async () => {
+  await startAgain(() => enterInAnotherWindow("token-b"));
+  expect(await fields()).toEqual(["", ""]);
+});
+
+test("kept drafts are not restored for the account that signs in on the token screen", async () => {
+  await startAgain(forgetToken);
+  await enter("token-b");
+  await waitFor(() => expect(screen.queryByTestId("token-entry")).toBeNull());
+  expect(await fields()).toEqual(["", ""]);
+});
