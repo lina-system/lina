@@ -80,7 +80,8 @@ async fn rule(store: &Store, agent: &AgentId, id: Uuid, scope: &str, words: &str
 
 fn answer(reveal: &str, covers: &[&str], slip: Option<&str>, fixed: Value) -> Reply {
     let said = json!({
-        "pace": "slow", "reveal": reveal, "covers": covers, "slip_sentence": slip, "fixed_rule": fixed,
+        "pace": "slow", "reveal": reveal, "covers": covers, "slip_sentence": slip, "minds_unanswered": "no",
+        "fixed_rule": fixed,
     });
     Reply::Stream(vec![said.to_string()], None)
 }
@@ -249,6 +250,54 @@ async fn a_reading_that_rewords_the_persona_or_invents_a_rule_is_refused_and_ask
     assert_eq!(read, Reading::Stored);
     let rule = state(&store, &mina).await.display_rule.unwrap();
     assert_eq!(rule.covers, [CoverWay::Deny]);
+}
+
+#[tokio::test]
+async fn only_a_clear_yes_from_the_persona_makes_silence_after_a_first_message_matter() {
+    let (db, owner) = open_owner("display_rule_minds_silence").await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    seed(&owner, "mina", DRY).await;
+    owner
+        .execute("SELECT world.set_enabled(true, now())", &[])
+        .await
+        .unwrap();
+    let mina = AgentId::new("mina");
+    let says = |minds: &str| {
+        let said = json!({
+            "pace": "slow", "reveal": "low", "covers": [], "slip_sentence": null, "minds_unanswered": minds,
+            "fixed_rule": null,
+        });
+        Reply::Stream(vec![said.to_string()], None)
+    };
+    let magpie = Magpie::start(vec![says("perhaps"), says("yes"), says("no")]);
+    let gateway = Gateway::new(&magpie.base_url(), "test-key").unwrap();
+    let mut refusals = Refusals::default();
+    let mut read = async || {
+        display_rule::read(&store, &gateway, &mina, &mut refusals)
+            .await
+            .unwrap()
+    };
+
+    assert!(matches!(read().await, Reading::Refused(_)));
+    assert!(!state(&store, &mina).await.minds_unanswered_first);
+    assert_eq!(read().await, Reading::Stored);
+    let minds = state(&store, &mina).await;
+    assert!(minds.minds_unanswered_first);
+    // It is private: no text the agent reads differs by it.
+    let text = |state: &BondState| bonds::render_bond_state(state, None, false, false, false);
+    let other = BondState {
+        minds_unanswered_first: false,
+        ..minds.clone()
+    };
+    assert_eq!(text(&minds), text(&other));
+
+    // The next reading replaces the last one whole.
+    owner
+        .execute("UPDATE world.agents SET persona = $1", &[&WARM])
+        .await
+        .unwrap();
+    assert_eq!(read().await, Reading::Stored);
+    assert!(!state(&store, &mina).await.minds_unanswered_first);
 }
 
 #[tokio::test]

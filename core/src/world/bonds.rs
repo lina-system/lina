@@ -394,10 +394,11 @@ impl DisplayRuleSource {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EventKind {
-    // Five record facts (code-only).
+    // Six record facts (code-only).
     AdvicePassedOver,
     PromisePutOff,
     NoAnswer,
+    FirstMessageUnanswered,
     LongAbsence,
     WorkDoneTogether,
     // Message readings (#568 inner deriver).
@@ -452,8 +453,8 @@ pub struct KindSpec {
     pub sets_acknowledged: bool,
 }
 
-/// Canonical closed-list table of all 16 admissible event kinds (mirrors `world.bond_kinds`).
-pub const KINDS: [KindSpec; 16] = [
+/// Canonical closed-list table of all 17 admissible event kinds (mirrors `world.bond_kinds`).
+pub const KINDS: [KindSpec; 17] = [
     KindSpec {
         kind: EventKind::AdvicePassedOver,
         name: "advice_passed_over",
@@ -494,6 +495,20 @@ pub const KINDS: [KindSpec; 16] = [
         recovery_pace_days: 7,
         is_easing: false,
         counts_for_affection: false,
+        sets_acknowledged: false,
+    },
+    KindSpec {
+        kind: EventKind::FirstMessageUnanswered,
+        name: "first_message_unanswered",
+        definition: "A message the agent sent first, not about work, passed its waiting window with no reply; recorded as an observed fact only.",
+        source_origin: SourceOrigin::RecordFact,
+        direction: Direction::Down,
+        initial_mood: None,
+        initial_strength: None,
+        habituation_window_days: 4,
+        recovery_pace_days: 7,
+        is_easing: false,
+        counts_for_affection: true,
         sets_acknowledged: false,
     },
     KindSpec {
@@ -721,6 +736,8 @@ pub struct BondState {
     pub mood: Option<HeldMood>,
     pub display_rule: Option<DisplayRule>,
     pub mood_pace: MoodPace,
+    /// Read from the persona: does it bother this agent when a message it sent first gets no answer?
+    pub minds_unanswered_first: bool,
     pub last_spoke_at: Option<DateTime<Utc>>,
     pub has_shared_history: bool,
     pub revision: i32,
@@ -772,6 +789,31 @@ impl BondEventInput {
             agent_caused: false,
             indirect: false,
             strength_cap: None,
+        }
+    }
+
+    /// The silence after a message the agent sent first, not about work, as this agent's character takes it.
+    /// The key is the person's last message before it, whatever the kind: one silence is one event, however often the
+    /// agent writes in it and whatever its persona reads by then.
+    pub fn unanswered_first_message(
+        state: &BondState,
+        last_from_person: i64,
+        observed_on: NaiveDate,
+        occurred_at: DateTime<Utc>,
+    ) -> Self {
+        let kind = if state.minds_unanswered_first {
+            EventKind::FirstMessageUnanswered
+        } else {
+            EventKind::NoAnswer
+        };
+        Self {
+            person_id: state.person_id.clone(),
+            ..Self::record_fact(
+                kind,
+                format!("silence_after:{last_from_person}"),
+                observed_on,
+                occurred_at,
+            )
         }
     }
 
@@ -923,14 +965,15 @@ pub async fn read(
 
     let agent_row = tx
         .query_opt(
-            "SELECT mood_pace, display_reveal, display_covers, display_slip_sentence, display_rule_source
+            "SELECT mood_pace, display_reveal, display_covers, display_slip_sentence, display_rule_source,
+                    minds_unanswered_first
              FROM world.agents
              WHERE agent_id = $1 AND deleted_at IS NULL",
             &[&agent.as_str()],
         )
         .await?;
 
-    let (pace, display_rule) = match agent_row {
+    let (pace, display_rule, minds_unanswered_first) = match agent_row {
         Some(row) => {
             let pace_opt: Option<String> = row.get(0);
             let pace = pace_opt.as_deref().map(MoodPace::parse);
@@ -954,9 +997,9 @@ pub async fn read(
                 }
                 _ => None,
             };
-            (pace.unwrap_or(MoodPace::Steady), display_rule)
+            (pace.unwrap_or(MoodPace::Steady), display_rule, row.get(5))
         }
-        None => (MoodPace::Steady, None),
+        None => (MoodPace::Steady, None, false),
     };
 
     let bond_row = tx
@@ -979,6 +1022,7 @@ pub async fn read(
             mood: None,
             display_rule,
             mood_pace: pace,
+            minds_unanswered_first,
             last_spoke_at: None,
             has_shared_history,
             revision: 0,
@@ -1014,6 +1058,7 @@ pub async fn read(
         mood,
         display_rule,
         mood_pace: pace,
+        minds_unanswered_first,
         last_spoke_at: row
             .get::<_, Option<std::time::SystemTime>>(8)
             .map(DateTime::<Utc>::from),
@@ -1023,7 +1068,7 @@ pub async fn read(
 }
 
 /// Checks whether `(agent, person)` has any active admissible shared event (excluding bare
-/// apologies, topic stops, and open-design unanswered questions) for the owner-facing plain
+/// apologies, topic stops, and messages that got no answer) for the owner-facing plain
 /// `relationship` line. Exposes no step, mood, strength, phrase, event, or inner state.
 pub async fn has_shared_history(
     tx: &Transaction<'_>,
@@ -1037,7 +1082,7 @@ pub async fn has_shared_history(
                  WHERE agent_id = $1
                    AND person_id = $2
                    AND state = 'active'
-                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer')
+                   AND kind NOT IN ('bare_apology', 'topic_stop', 'no_answer', 'first_message_unanswered')
              )",
             &[&agent.as_str(), &person],
         )
@@ -1157,24 +1202,6 @@ pub async fn lock_pair(tx: &Transaction<'_>, person_id: &str) -> Result<(), Stor
     Ok(())
 }
 
-/// Withdraws active `world.bond_events` citing `message_id` after an explicit reading correction
-/// (such as "I was joking") and replays surviving events with no second appraisal.
-pub async fn withdraw_for_correction(
-    tx: &Transaction<'_>,
-    person_id: &str,
-    message_id: i64,
-    at: DateTime<Utc>,
-) -> Result<i32, StoreError> {
-    let at_sys: std::time::SystemTime = at.into();
-    let row = tx
-        .query_one(
-            "SELECT world.bond_withdraw_for_correction($1, $2, $3)",
-            &[&person_id, &message_id, &at_sys],
-        )
-        .await?;
-    Ok(row.get(0))
-}
-
 /// Sets the calling agent's own pace and display rule on `world.agents`.
 /// Returns `false` if a `persona` read attempted to overwrite an existing `fixed_rule` (#89).
 pub async fn set_display_rule(tx: &Transaction<'_>, rule: &DisplayRule) -> Result<bool, BondError> {
@@ -1246,16 +1273,18 @@ pub async fn reading_source(tx: &Transaction<'_>) -> Result<Option<ReadingSource
         }))
 }
 
-/// Replaces the agent's display rule and strength cap with one reading of its persona and its own fixed rules.
+/// Replaces the agent's display rule, its strength cap and whether an unanswered first message bothers it with one
+/// reading of its persona and its own fixed rules.
 pub async fn set_reading(
     tx: &Transaction<'_>,
     digest: &str,
     rule: &DisplayRule,
     strength_cap: Option<MoodStrength>,
+    minds_unanswered_first: bool,
 ) -> Result<(), StoreError> {
     let covers: Vec<&str> = rule.covers.iter().map(|c| c.as_str()).collect();
     tx.execute(
-        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7)",
+        "SELECT world.bond_set_reading($1, $2, $3, $4, $5, $6, $7, $8)",
         &[
             &digest,
             &rule.pace.map(MoodPace::as_str),
@@ -1264,6 +1293,7 @@ pub async fn set_reading(
             &rule.slip_sentence,
             &rule.source.as_str(),
             &strength_cap.map(MoodStrength::as_str),
+            &minds_unanswered_first,
         ],
     )
     .await?;
@@ -1416,7 +1446,7 @@ mod tests {
 
     #[test]
     fn kind_definitions_cover_every_admissible_kind_and_exclude_inadmissible_sources() {
-        assert_eq!(KINDS.len(), 16);
+        assert_eq!(KINDS.len(), 17);
         let rendered = render_kind_definitions();
         for spec in &KINDS {
             assert_eq!(EventKind::parse(spec.name), Some(spec.kind));
@@ -1481,6 +1511,7 @@ mod tests {
                                     }),
                                     display_rule: Some(rule_a.clone()),
                                     mood_pace: MoodPace::Quick,
+                                    minds_unanswered_first: false,
                                     last_spoke_at: None,
                                     has_shared_history: true,
                                     revision: 1,

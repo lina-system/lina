@@ -304,7 +304,8 @@ async fn inner_deriver_schema_rls_holder_isolation_and_no_numeric_columns() {
         )
         .await
         .unwrap_err();
-    assert_eq!(cross_bond.code(), Some(&SqlState::CHECK_VIOLATION));
+    // No holder takes a bond event back, the message's own included.
+    assert_eq!(cross_bond.code(), Some(&SqlState::UNDEFINED_FUNCTION));
 
     // Roster holder can enqueue its own message without leaking to owner.
     roster_client
@@ -1335,8 +1336,8 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         .unwrap();
     assert_eq!(before_corr.mood.as_ref().unwrap().name, MoodName::Hurt);
 
-    // Explicit correction ("I was joking" on m1) replays state with NO second appraisal call,
-    // matching a fresh baseline agent that only ever observed m2 (`thanks`).
+    // Explicit correction ("I was joking" on m1) makes NO second appraisal call and leaves the bond as it was,
+    // unlike a baseline agent that only ever observed m2 (`thanks`).
     let reqs_before = magpie.requests().len();
     let corr = inner_deriver::withdraw_for_correction(
         &store,
@@ -1353,7 +1354,6 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             notes: 1,
             jobs: 1,
             timers: 0,
-            bond_events: 1,
         }
     );
     assert_eq!(magpie.requests().len(), reqs_before);
@@ -1393,11 +1393,8 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             .await
             .unwrap(),
     );
-    assert_eq!(
-        alpha_after.mood.as_ref().map(|m| (m.name, m.strength)),
-        base_after.mood.as_ref().map(|m| (m.name, m.strength))
-    );
-    assert_eq!(alpha_after.affection, base_after.affection);
+    assert_eq!(alpha_after, before_corr);
+    assert_eq!(base_after.mood.unwrap().name, MoodName::Glad);
     assert_eq!(alpha_after.mood_pace, MoodPace::Steady);
     let rendered = inner::render_block(&alpha_notes)
         .expect("m2 note remains")
@@ -1485,7 +1482,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
     assert_eq!(job3_state, "withdrawn");
     same_tx_owner.batch_execute("COMMIT").await.unwrap();
 
-    // Forget removes dependent jobs, timers, notes, and withdraws world.bond_events.
+    // Forget removes dependent jobs, timers and notes.
     let (m4, rev4, _) = seed_turn_and_msg(
         &owner,
         "alpha",
@@ -1561,7 +1558,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
         0
     );
 
-    // Hard DELETE removes job, timer, note, and withdraws world.bond_events.
+    // Hard DELETE removes job, timer and note, and keeps the bond event.
     store
         .scoped(&alpha, async |tx| {
             deriver_store::schedule_timer(
@@ -1617,7 +1614,7 @@ async fn inner_deriver_correction_replay_same_tx_race_and_forget_delete_withdraw
             &[&m2]
         )
         .await,
-        0
+        1
     );
 }
 
@@ -2246,7 +2243,6 @@ async fn inner_deriver_preserves_behind_cursor_turns_after_gap_provenance_and_bo
             notes: 1,
             jobs: 1,
             timers: 0,
-            bond_events: 0,
         }
     );
     let bond_after_corr = store

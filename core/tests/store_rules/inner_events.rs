@@ -220,7 +220,8 @@ async fn an_answer_before_the_bound_cancels_the_question() {
 }
 
 #[tokio::test]
-async fn a_reading_reaches_the_next_request_and_a_correction_takes_back_only_that_reading() {
+async fn a_reading_reaches_the_next_request_and_a_correction_lets_its_note_go_and_keeps_the_event()
+{
     let (db, owner) = open_owner("inner_events_reading").await;
     seed_agent(&owner, "alpha", "Steady helper.").await;
     let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
@@ -313,7 +314,8 @@ async fn a_reading_reaches_the_next_request_and_a_correction_takes_back_only_tha
     .await;
     pass(joke).await;
     let after = feeling(joke).await;
-    assert_eq!(after.bond.unwrap().state.mood, None);
+    // The event stays beside the new reading, so the mood it started is still held.
+    assert_eq!(after.bond.unwrap().state.mood.unwrap().name, MoodName::Hurt);
     let text = after.inner_text.unwrap();
     assert!(
         text.contains("relieved it was a joke") && !text.contains("useless"),
