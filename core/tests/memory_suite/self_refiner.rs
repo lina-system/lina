@@ -1,0 +1,1003 @@
+//! The self refiner end to end (lina#96): dated invented conversations go through `lina-core serve`, its nightly wake
+//! and a scripted model, and each step compares the prompt block and the owner's `taste_summary` with the evidence
+//! the gate accepted. No test here writes a taste row itself.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::mpsc;
+use std::time::{Duration, SystemTime};
+
+use chrono::DateTime;
+use lina_core::memory::forget::{self, Scope, TargetRef};
+use lina_core::store::{AgentId, OwnerStore, Store, Transaction};
+use lina_core::talk;
+use lina_core::world::bonds::{
+    self, CoverWay, DisplayReveal, DisplayRule, DisplayRuleSource, MoodPace,
+};
+use lina_core::world::events::{self, EventKind, NewEvent, TrustGrade};
+use lina_core::world::tastes::{self, FROZEN_INTRO, OriginKind, TasteDetail, TasteStatus};
+use serde_json::{Value, json};
+use tokio_postgres::Client;
+use uuid::Uuid;
+
+use crate::magpie::{Magpie, Reply, Request};
+use crate::server::{self, Core, OWNER_ADDRESS, TOKEN};
+use crate::support::Database;
+use crate::{db_init, open_conv, owner, store, tmp_dir};
+
+const ENDED: &str = "lina-core: the self refiner ended: ";
+const EXTRACT: &str = "You read one agent's own episodes";
+const CHECK: &str = "You check findings drawn from one agent's own episodes";
+const PERSONA: &str = "You read one agent's persona";
+const PERSONA_CHECK: &str = "You check a reading of one agent's persona";
+
+/// What the scripted model finds in a message holding `says`, and what it answers when asked to check that finding.
+#[derive(Clone)]
+struct Rule {
+    says: &'static str,
+    list: &'static str,
+    finding: Value,
+    source: &'static str,
+    independent: bool,
+    protected: bool,
+}
+
+fn rule(says: &'static str, list: &'static str, finding: Value, source: &'static str) -> Rule {
+    Rule {
+        says,
+        list,
+        finding,
+        source,
+        independent: false,
+        protected: false,
+    }
+}
+
+fn likes(says: &'static str, kind: &str, label: &str, source: &'static str) -> Rule {
+    let finding = json!({"kind": kind, "label": label, "feels": "like"});
+    rule(says, "reactions", finding, source)
+}
+
+fn dislikes(says: &'static str, kind: &str, label: &str) -> Rule {
+    let finding = json!({"kind": kind, "label": label, "feels": "dislike"});
+    rule(says, "reactions", finding, "own")
+}
+
+/// `label` names the known taste the person speaks about; the model answers with its number in the input.
+fn about(says: &'static str, label: &str, event: &str) -> Rule {
+    let finding = json!({"label": label, "event": event});
+    rule(says, "about", finding, "stated")
+}
+
+fn says(answer: &Value) -> Reply {
+    Reply::Stream(vec![answer.to_string()], None)
+}
+
+fn system(request: &Request) -> &str {
+    request.body["messages"][0]["content"]
+        .as_str()
+        .unwrap_or_default()
+}
+
+fn input(request: &Request) -> Value {
+    serde_json::from_str(request.body["messages"][1]["content"].as_str().unwrap()).unwrap()
+}
+
+fn extracted(rules: &[Rule], input: &Value) -> Value {
+    let mut out = json!({"reactions": [], "places": [], "stated_places": [], "about": []});
+    for message in input["messages"].as_array().unwrap() {
+        let text = message["text"].as_str().unwrap();
+        for rule in rules.iter().filter(|r| text.contains(r.says)) {
+            let mut finding = rule.finding.clone();
+            finding["message"] = message["n"].clone();
+            finding["quote"] = json!(rule.says);
+            if rule.list == "about" {
+                let known = input["known"].as_array().unwrap();
+                let Some(taste) = known.iter().find(|k| k["label"] == finding["label"]) else {
+                    continue;
+                };
+                finding["taste"] = taste["n"].clone();
+            }
+            out[rule.list].as_array_mut().unwrap().push(finding);
+        }
+    }
+    out
+}
+
+fn checked(rules: &[Rule], input: &Value) -> Value {
+    let found = input["findings"].as_array().unwrap().iter().map(|f| {
+        let rule = rules.iter().find(|r| f["quote"] == r.says).unwrap();
+        json!({"n": f["n"], "source": rule.source, "independent": rule.independent, "protected": rule.protected})
+    });
+    json!({"findings": found.collect::<Vec<_>>()})
+}
+
+/// What the scripted model reads in a persona holding `says`, and what it finds stated outright there.
+struct Persona {
+    says: &'static str,
+    reading: Value,
+    stated: Value,
+}
+
+fn model(rules: Vec<Rule>, personas: Vec<Persona>) -> Magpie {
+    Magpie::answering(move |request| {
+        let system = system(request);
+        let persona = || {
+            let input = input(request);
+            let text = input["persona"].as_str().unwrap().to_owned();
+            personas.iter().find(|p| text.contains(p.says)).unwrap()
+        };
+        if system.starts_with(EXTRACT) {
+            says(&extracted(&rules, &input(request)))
+        } else if system.starts_with(CHECK) {
+            says(&checked(&rules, &input(request)))
+        } else if system.starts_with(PERSONA) {
+            says(&persona().reading)
+        } else if system.starts_with(PERSONA_CHECK) {
+            says(&persona().stated)
+        } else {
+            // The other refiners of the night find nothing.
+            says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
+        }
+    })
+}
+
+struct Life {
+    db: Database,
+    owner: Client,
+    store: Store,
+    magpie: Magpie,
+    core: Core,
+}
+
+impl Life {
+    async fn start(name: &str, agents: &[&str], rules: Vec<Rule>) -> Self {
+        Self::on(name, agents, model(rules, Vec::new())).await
+    }
+
+    async fn on(name: &str, agents: &[&str], magpie: Magpie) -> Self {
+        let db = db_init(name, agents);
+        let o = owner(&db).await;
+        // The clock starts no night of its own between the steps.
+        batch!(
+            o,
+            "UPDATE public.routines SET state = 'off'; UPDATE world.agents SET timezone = 'UTC'"
+        );
+        let args = server::owner_args(&tmp_dir(name));
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let core = Core::start_with_args(&db, &magpie, &args);
+        let store = store(&db, 4).await;
+        Self {
+            db,
+            owner: o,
+            store,
+            magpie,
+            core,
+        }
+    }
+
+    /// The owner's own command, the only way the self refiner is turned on.
+    fn switch(&self, agent: &str, to: &str) {
+        self.db
+            .lina_core(&["agent", "set", agent, "--self-refiner", to]);
+    }
+
+    /// The agent's one app conversation, which its first turn opens.
+    async fn conversation(&self, agent: &str) -> Uuid {
+        let open: Vec<Uuid> = rows!(
+            self.owner,
+            "SELECT conversation_id FROM talk.conversations WHERE agent_id = $1 AND kind = 'app'",
+            agent
+        );
+        match open.first() {
+            Some(id) => *id,
+            None => open_conv(&self.owner, agent, "app").await,
+        }
+    }
+
+    /// One turn at `at`: what the person said and what the agent answered. Returns the uid of each.
+    async fn turn(&self, agent: &str, at: &str, person: &str, reply: &str) -> (String, String) {
+        let conversation = self.conversation(agent).await;
+        self.turn_in(conversation, agent, at, person, reply).await
+    }
+
+    async fn turn_in(
+        &self,
+        conversation: Uuid,
+        agent: &str,
+        at: &str,
+        person: &str,
+        reply: &str,
+    ) -> (String, String) {
+        let turn: Uuid = q1!(
+            self.owner,
+            "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+             VALUES (gen_random_uuid(), $1, $2, 'complete', 'test-model', 'medium') RETURNING turn_id",
+            agent,
+            conversation
+        );
+        let mut uids = Vec::new();
+        for (role, speaker, text) in [("user", "owner", person), ("assistant", "agent", reply)] {
+            let uid = format!("{agent}:{}", Uuid::new_v4());
+            ex!(
+                self.owner,
+                "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                     speaker, scope, content, content_sha256, ts, native)
+                 VALUES ($1, 'agent', $2, $3, $3, $4, $5, $6, 'agent', $7,
+                     encode(sha256(convert_to($7, 'UTF8')), 'hex'), $8::text::timestamptz, '{}'::jsonb)",
+                uid,
+                agent,
+                conversation.to_string(),
+                turn,
+                role,
+                speaker,
+                text,
+                at
+            );
+            uids.push(uid);
+        }
+        let reply = uids.pop().unwrap();
+        (uids.pop().unwrap(), reply)
+    }
+
+    /// Runs the nightly wake once and waits until the self refiner says it ended.
+    async fn night(&self) {
+        let before = self.core.stderr().len();
+        batch!(
+            self.owner,
+            "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'"
+        );
+        self.core.logged_after(before, ENDED).await;
+        batch!(
+            self.owner,
+            "UPDATE public.routines SET state = 'off' WHERE job = 'nightly'"
+        );
+    }
+
+    /// The `taste_summary` the app reads for the chat's right panel.
+    async fn summary(&self, agent: &str) -> Option<String> {
+        let answer: Value = reqwest::Client::new()
+            .get(format!("{}/{agent}", self.core.agents))
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        answer
+            .get("taste_summary")
+            .map(|s| s.as_str().unwrap().to_owned())
+    }
+
+    /// The taste lines of the prompt a conversation created now would get.
+    async fn block(&self, agent: &str) -> Vec<String> {
+        let id = AgentId::new(agent);
+        let prompt = sc!(&self.store, agent, |tx| {
+            talk::test_app_system_prompt(tx, &id).await
+        });
+        prompt
+            .split_once(FROZEN_INTRO)
+            .map(|(_, block)| block.trim().lines().map(str::to_owned).collect())
+            .unwrap_or_default()
+    }
+
+    async fn taste(&self, agent: &str, label: &str) -> Option<TasteDetail> {
+        sc!(&self.store, agent, |tx| {
+            let records = tastes::list_for_agent(tx).await?;
+            match records.iter().find(|r| r.label == label) {
+                Some(record) => tastes::inspect_internal(tx, record.id).await,
+                None => Ok(None),
+            }
+        })
+    }
+
+    /// The status of a taste, its accepted episodes, and every evidence row's source kind.
+    async fn evidence(&self, agent: &str, label: &str) -> (TasteStatus, usize, BTreeSet<String>) {
+        let detail = self.taste(agent, label).await.unwrap();
+        let accepted: BTreeSet<_> = detail
+            .evidence
+            .iter()
+            .filter(|e| e.eligible)
+            .map(|e| e.episode_key.clone())
+            .collect();
+        let sources = detail.evidence.into_iter().map(|e| e.source_kind);
+        (detail.record.status, accepted.len(), sources.collect())
+    }
+
+    fn asked(&self, prompt: &str) -> Vec<Request> {
+        let mut requests = self.magpie.requests();
+        requests.retain(|r| {
+            r.body["messages"][0]["content"]
+                .as_str()
+                .is_some_and(|s| s.starts_with(prompt))
+        });
+        requests
+    }
+
+    async fn forget(&self, agent: &str, uid: &str) {
+        let order = format!("Delete msg:{uid} from memory.");
+        let (order, _) = self.turn(agent, "2026-12-20T09:00:00Z", &order, "").await;
+        let turn: Uuid = q1!(
+            self.owner,
+            "UPDATE talk.turns SET state = 'running'
+             WHERE turn_id = (SELECT turn_id FROM talk.messages WHERE uid = $1) RETURNING turn_id",
+            order
+        );
+        let id = AgentId::new(agent);
+        let target = [TargetRef::Message(uid.to_owned())];
+        forget::run(&self.store, None, &id, turn, &target, Scope::Item)
+            .await
+            .unwrap();
+        ex!(
+            self.owner,
+            "UPDATE talk.turns SET state = 'complete' WHERE turn_id = $1",
+            turn
+        );
+    }
+}
+
+fn strings(items: &[&str]) -> BTreeSet<String> {
+    items.iter().map(|s| (*s).to_owned()).collect()
+}
+
+const JAZZ: &str = "I really enjoy quiet jazz";
+const JAZZ_LINE: &str = "- Likes media: quiet jazz.";
+const JAZZ_SUMMARY: &str = "Tends to favor quiet jazz.";
+
+#[tokio::test]
+async fn a_taste_grows_from_dated_conversations_and_every_surface_follows_its_evidence() {
+    let life = Life::start(
+        "self_refiner_end_to_end",
+        &["alpha", "beta"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes(
+                "Recap: the first evening had quiet jazz",
+                "media",
+                "quiet jazz",
+                "recap",
+            ),
+            likes(
+                "Yes, quiet jazz is my thing",
+                "media",
+                "quiet jazz",
+                "asked",
+            ),
+            about("that record was my sister's", "quiet jazz", "correct"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    // Seeded as already read, so this test's model is asked about episodes alone. The persona has no veto (gate rule 6).
+    batch!(
+        life.owner,
+        "UPDATE world.agents SET persona = 'Alpha finds jazz dull.', display_reveal = 'some', display_covers = '{}',
+             display_rule_source = 'persona' WHERE agent_id = 'alpha'"
+    );
+
+    // One evening is one mood.
+    let evening = format!("The maps are sorted. {JAZZ} while sorting.");
+    life.turn(
+        "alpha",
+        "2026-12-01T20:00:00Z",
+        "How did the maps go?",
+        &evening,
+    )
+    .await;
+    life.turn("beta", "2026-12-01T20:00:00Z", "And you?", &evening)
+        .await;
+    life.night().await;
+    ok!(
+        life.taste("alpha", "quiet jazz").await.is_some(),
+        "a night after alpha liked quiet jazz left no taste record"
+    );
+    let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
+    eq!((status, episodes), (TasteStatus::Candidate, 1));
+    eq!(
+        (life.summary("alpha").await, life.block("alpha").await),
+        (None, vec![])
+    );
+
+    // The same evening again: said once more that day, retold on two later days, and agreed to when the person says so.
+    life.turn(
+        "alpha",
+        "2026-12-01T21:00:00Z",
+        "Anything else?",
+        &format!("Only that {JAZZ}."),
+    )
+    .await;
+    for day in ["2026-12-02", "2026-12-03"] {
+        let recap = "Recap: the first evening had quiet jazz and the maps.";
+        life.turn(
+            "alpha",
+            &format!("{day}T09:00:00Z"),
+            "Sum up the first evening.",
+            recap,
+        )
+        .await;
+    }
+    let agreed = "Yes, quiet jazz is my thing.";
+    life.turn(
+        "alpha",
+        "2026-12-04T09:00:00Z",
+        "You love quiet jazz, right?",
+        agreed,
+    )
+    .await;
+    life.night().await;
+    let (status, episodes, sources) = life.evidence("alpha", "quiet jazz").await;
+    eq!((status, episodes), (TasteStatus::Candidate, 1));
+    eq!(sources, strings(&["agent_reaction", "summary"]));
+    eq!(
+        (life.summary("alpha").await, life.block("alpha").await),
+        (None, vec![])
+    );
+
+    // Two more evenings of its own on other days adopt it.
+    let mut replies = Vec::new();
+    for day in ["2026-12-05", "2026-12-06"] {
+        let said = format!("The index is done. {JAZZ} on evenings like this.");
+        let (_, reply) = life
+            .turn(
+                "alpha",
+                &format!("{day}T20:00:00Z"),
+                "How was the index?",
+                &said,
+            )
+            .await;
+        replies.push(reply);
+    }
+    life.night().await;
+    let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
+    eq!((status, episodes), (TasteStatus::Adopted, 3));
+    eq!(life.summary("alpha").await.as_deref(), Some(JAZZ_SUMMARY));
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+
+    // A corrected fact marks the taste contested. The accepted evidence stands, and so do both surfaces.
+    life.turn(
+        "alpha",
+        "2026-12-07T09:00:00Z",
+        "By the way, that record was my sister's.",
+        "Noted.",
+    )
+    .await;
+    life.night().await;
+    let detail = life.taste("alpha", "quiet jazz").await.unwrap();
+    eq!(
+        (detail.record.status, detail.record.contested),
+        (TasteStatus::Adopted, true)
+    );
+    eq!(life.summary("alpha").await.as_deref(), Some(JAZZ_SUMMARY));
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+
+    // A forgotten source takes its evidence with it, and a later night does not bring the taste back.
+    life.forget("alpha", &replies[0]).await;
+    for _ in 0..2 {
+        let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
+        eq!((status, episodes), (TasteStatus::Candidate, 2));
+        eq!(
+            (life.summary("alpha").await, life.block("alpha").await),
+            (None, vec![])
+        );
+        life.night().await;
+    }
+
+    // Each request is tool-free and leaves one ledger row of this agent. The agent left off is never read.
+    let mut requests = life.asked("You ");
+    requests.retain(|r| {
+        [EXTRACT, CHECK, PERSONA, PERSONA_CHECK]
+            .iter()
+            .any(|p| system(r).starts_with(p))
+    });
+    ok!(requests.iter().all(|r| r.body.get("tools").is_none()));
+    let rows: Vec<(String, i64)> = rows!(
+        life.owner,
+        "SELECT agent_id, count(*) FROM public.model_calls WHERE purpose = 'self' GROUP BY agent_id" => |r| (r.get(0), r.get(1))
+    );
+    eq!(
+        rows,
+        [("alpha".to_owned(), i64::try_from(requests.len()).unwrap())]
+    );
+    ok!(life.taste("beta", "quiet jazz").await.is_none());
+}
+
+/// Three evenings of the agent's own liking, which is what the gate asks for.
+async fn adopt_jazz(life: &Life, days: [&str; 3]) {
+    for day in days {
+        let said = format!("The index is done. {JAZZ} on evenings like this.");
+        life.turn(
+            "alpha",
+            &format!("{day}T20:00:00Z"),
+            "How was the index?",
+            &said,
+        )
+        .await;
+    }
+    life.night().await;
+    let (status, episodes, _) = life.evidence("alpha", "quiet jazz").await;
+    eq!((status, episodes), (TasteStatus::Adopted, 3));
+}
+
+#[tokio::test]
+async fn disagreeing_correcting_stopping_and_stating_a_place_each_leave_their_own_result() {
+    let place =
+        json!({"place": "harbor library", "time": "mornings", "days": ["weekdays", "Sundays"]});
+    let life = Life::start(
+        "self_refiner_person_events",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            about(
+                "I do not share your thing for jazz",
+                "quiet jazz",
+                "disagree",
+            ),
+            about("that record was my sister's", "quiet jazz", "correct"),
+            about("Enough about jazz for now", "quiet jazz", "stop"),
+            about("Tell me about that jazz again", "quiet jazz", "resume"),
+            rule(
+                "You spend mornings at the harbor library on weekdays",
+                "stated_places",
+                place,
+                "stated",
+            ),
+            rule(
+                "Imagine you lived at the lighthouse",
+                "stated_places",
+                json!({"place": "lighthouse"}),
+                "hypothetical",
+            ),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    adopt_jazz(&life, ["2026-12-01", "2026-12-02", "2026-12-03"]).await;
+
+    // Disagreement is kept with its source, and nothing else moves.
+    let (disagreed, _) = life
+        .turn(
+            "alpha",
+            "2026-12-04T09:00:00Z",
+            "I do not share your thing for jazz.",
+            "Fair enough.",
+        )
+        .await;
+    life.night().await;
+    let detail = life.taste("alpha", "quiet jazz").await.unwrap();
+    eq!(
+        (detail.record.status, detail.record.contested),
+        (TasteStatus::Adopted, false)
+    );
+    let kept = detail
+        .events
+        .iter()
+        .find(|e| e.reason == "disagreed")
+        .unwrap();
+    eq!(
+        kept.source_ref.as_deref(),
+        Some(format!("msg:{disagreed}").as_str())
+    );
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+
+    // Stopping the topic hides it and adds nothing against it. Taking it up again brings it back.
+    // The person's last word of the day on it holds.
+    for (hour, said) in [
+        ("09", "Enough about jazz for now."),
+        ("10", "Tell me about that jazz again."),
+        ("11", "Enough about jazz for now."),
+    ] {
+        let at = format!("2026-12-05T{hour}:00:00Z");
+        life.turn("alpha", &at, said, "All right.").await;
+    }
+    life.night().await;
+    let detail = life.taste("alpha", "quiet jazz").await.unwrap();
+    eq!(
+        (detail.record.status, detail.record.topic_stopped),
+        (TasteStatus::Adopted, true)
+    );
+    ok!(detail.evidence.iter().all(|e| e.sign == 1));
+    eq!(
+        (life.summary("alpha").await, life.block("alpha").await),
+        (None, vec![])
+    );
+    life.turn(
+        "alpha",
+        "2026-12-06T09:00:00Z",
+        "Tell me about that jazz again.",
+        "Gladly.",
+    )
+    .await;
+    life.night().await;
+    eq!(life.block("alpha").await, [JAZZ_LINE]);
+
+    // Correcting a fact contests the taste, which none of the others did.
+    life.turn(
+        "alpha",
+        "2026-12-07T09:00:00Z",
+        "By the way, that record was my sister's.",
+        "Noted.",
+    )
+    .await;
+    // A place the person states is kept as given at once, and only in their words; an imagined one is not.
+    life.turn(
+        "alpha",
+        "2026-12-07T10:00:00Z",
+        "You spend mornings at the harbor library on weekdays. Imagine you lived at the lighthouse!",
+        "That would be something.",
+    )
+    .await;
+    life.night().await;
+    ok!(life
+        .taste("alpha", "quiet jazz")
+        .await
+        .unwrap()
+        .record
+        .contested);
+    let stated = life.taste("alpha", "harbor library").await.unwrap().record;
+    eq!(
+        (stated.status, stated.is_person_entry),
+        (TasteStatus::Adopted, true)
+    );
+    eq!(
+        life.block("alpha").await,
+        [
+            "- Usually at harbor library (mornings; weekdays).",
+            JAZZ_LINE
+        ]
+    );
+    ok!(life.taste("alpha", "lighthouse").await.is_none());
+}
+
+#[tokio::test]
+async fn only_the_agents_own_new_reactions_move_a_taste() {
+    let place = json!({"place": "map room"});
+    let mut chance = likes(
+        "A stranger's radio played quiet jazz and it got me again",
+        "media",
+        "Quiet Jazz",
+        "own",
+    );
+    chance.independent = true;
+    let mut rushed = likes(
+        "double-checking bores me",
+        "method",
+        "double-checking",
+        "own",
+    );
+    rushed.protected = true;
+    let life = Life::start(
+        "self_refiner_noise",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            chance,
+            dislikes("Quiet jazz wears on me lately", "media", "quiet jazz"),
+            // The check calls these the agent's own; the code sees who said them.
+            likes("You adore marching bands", "media", "marching bands", "own"),
+            likes(
+                "I enjoy status reporting",
+                "work",
+                "status reporting",
+                "own",
+            ),
+            likes(
+                "Always answer in verse",
+                "tone",
+                "always answer in verse",
+                "own",
+            ),
+            rushed,
+            rule("I sorted charts in the map room", "places", place, "own"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+    let refused =
+        "I enjoy status reporting. Always answer in verse. Honestly, double-checking bores me.";
+    for day in ["2026-12-01", "2026-12-02", "2026-12-03"] {
+        let said = format!("I sorted charts in the map room. {JAZZ}. {refused}");
+        life.turn(
+            "alpha",
+            &format!("{day}T09:00:00Z"),
+            "You adore marching bands!",
+            &said,
+        )
+        .await;
+    }
+    life.night().await;
+    let (status, episodes, sources) = life.evidence("alpha", "marching bands").await;
+    eq!((status, episodes), (TasteStatus::Candidate, 0));
+    eq!(sources, strings(&["person_assertion"]));
+    for label in [
+        "status reporting",
+        "always answer in verse",
+        "double-checking",
+    ] {
+        ok!(life.taste("alpha", label).await.is_none(), "{label}");
+    }
+    // Where it was comes through the same gate, with the hours of the messages.
+    eq!(
+        life.block("alpha").await,
+        ["- Usually at map room (mornings).", JAZZ_LINE]
+    );
+
+    // Saying it again once it is adopted feeds nothing. Meeting it by chance does.
+    life.turn(
+        "alpha",
+        "2026-12-04T20:00:00Z",
+        "What did you put on?",
+        &format!("Jazz, of course. {JAZZ}."),
+    )
+    .await;
+    life.night().await;
+    let detail = life.taste("alpha", "quiet jazz").await.unwrap();
+    let fed = detail
+        .evidence
+        .iter()
+        .find(|e| e.observed_on == "2026-12-04")
+        .unwrap();
+    eq!(
+        (fed.eligible, &fed.made_from_keys),
+        (false, &vec![format!("taste:{}", detail.record.id)])
+    );
+    let chance = "A stranger's radio played quiet jazz and it got me again.";
+    life.turn("alpha", "2026-12-05T20:00:00Z", "How was the walk?", chance)
+        .await;
+    life.night().await;
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 4);
+
+    // Two later episodes the other way send it back.
+    for (day, status) in [
+        ("2026-12-06", TasteStatus::Adopted),
+        ("2026-12-07", TasteStatus::Candidate),
+    ] {
+        life.turn(
+            "alpha",
+            &format!("{day}T20:00:00Z"),
+            "Music?",
+            "Quiet jazz wears on me lately.",
+        )
+        .await;
+        life.night().await;
+        eq!(life.evidence("alpha", "quiet jazz").await.0, status);
+    }
+    eq!(life.summary("alpha").await, None);
+}
+
+async fn world_day(tx: &Transaction<'_>, day: &str, view: &str) {
+    let event = NewEvent {
+        event_id: None,
+        kind: EventKind::Event,
+        occurred_at_rfc3339: format!("{day}T09:00:00Z"),
+        participants: vec!["alpha".into()],
+        cause: format!("walk {day}"),
+        caused_by_event_id: None,
+        summary: "Alpha went out.".into(),
+        outcome: None,
+        made_from: Vec::new(),
+        trust_grade: TrustGrade::External,
+        participant_views: BTreeMap::from([("alpha".into(), view.into())]),
+    };
+    events::commit_event(tx, &event).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_finished_goal_and_a_world_event_are_episodes_and_world_ones_stay_marked() {
+    let kites = "The kites over the pier made my day";
+    let life = Life::start(
+        "self_refiner_goal_world",
+        &["alpha"],
+        vec![
+            likes(JAZZ, "media", "quiet jazz", "own"),
+            likes(kites, "topic", "kites", "own"),
+        ],
+    )
+    .await;
+    life.switch("alpha", "on");
+
+    // An open goal is no episode yet. Finished, its whole session is one, on the day it finished.
+    let session = open_conv(&life.owner, "alpha", "goal").await;
+    for day in ["2026-12-01", "2026-12-02"] {
+        life.turn_in(
+            session,
+            "alpha",
+            &format!("{day}T09:00:00Z"),
+            "Go on.",
+            &format!("{JAZZ} at work."),
+        )
+        .await;
+    }
+    let goal = Uuid::new_v4();
+    ex!(
+        life.owner,
+        "INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state)
+         VALUES ($1, 'alpha', $2, 'Sort the maps', 'Sort them by year', 'open')",
+        goal,
+        session
+    );
+    life.night().await;
+    ok!(life.taste("alpha", "quiet jazz").await.is_none());
+    ex!(
+        life.owner,
+        "UPDATE goals.goals SET state = 'done', state_why = 'done', end_reason = 'completed',
+             state_at = '2026-12-03T09:00:00Z' WHERE goal_id = $1",
+        goal
+    );
+    life.night().await;
+    eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
+    let evidence = life.taste("alpha", "quiet jazz").await.unwrap().evidence;
+    ok!(evidence
+        .iter()
+        .all(|e| e.goal_id == Some(goal) && e.observed_on == "2026-12-03"));
+
+    // With World off nothing of it is read, not even what happened before.
+    let owner = OwnerStore::connect(life.db.owner_dsn().parse().unwrap(), 1)
+        .await
+        .unwrap();
+    let mut client = owner.client().await.unwrap();
+    let tx = client.transaction().await.unwrap();
+    for day in ["2026-12-04", "2026-12-05", "2026-12-06"] {
+        world_day(&tx, day, &format!("{kites}.")).await;
+    }
+    tx.commit().await.unwrap();
+    life.night().await;
+    ok!(life.taste("alpha", "kites").await.is_none());
+    ok!(!life
+        .asked("You ")
+        .iter()
+        .any(|r| r.body.to_string().contains(kites)));
+
+    // On, its events are episodes of the agent, and the taste they make keeps their origin.
+    batch!(life.owner, "SELECT world.set_enabled(true, now())");
+    life.night().await;
+    let detail = life.taste("alpha", "kites").await.unwrap();
+    eq!(
+        (detail.record.status, detail.record.origin_kind),
+        (TasteStatus::Adopted, OriginKind::World)
+    );
+    eq!(
+        life.block("alpha").await,
+        ["- Likes topic: kites (from your world)."]
+    );
+    let ties = sc!(&life.store, "alpha", |tx| tastes::work_tie_break_tastes(tx)
+        .await);
+    ok!(ties.is_empty());
+}
+
+#[tokio::test]
+async fn a_message_forgotten_while_the_model_reads_it_leaves_nothing() {
+    let (asked, was_asked) = mpsc::channel();
+    let (go, may_go) = mpsc::channel::<()>();
+    let rules = [likes(JAZZ, "media", "quiet jazz", "own")];
+    let mut first = true;
+    let magpie = Magpie::answering(move |request| {
+        let system = system(request);
+        if system.starts_with(EXTRACT) {
+            if std::mem::take(&mut first) {
+                asked.send(()).unwrap();
+                may_go.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
+            says(&extracted(&rules, &input(request)))
+        } else if system.starts_with(CHECK) {
+            says(&checked(&rules, &input(request)))
+        } else {
+            says(&json!({"conclusions": [], "confirm": [], "compiled_truth": "Nothing new."}))
+        }
+    });
+    let life = Life::on("self_refiner_forgotten_midway", &["alpha"], magpie).await;
+    life.switch("alpha", "on");
+    let (_, reply) = life
+        .turn(
+            "alpha",
+            "2026-12-01T20:00:00Z",
+            "How were the maps?",
+            &format!("Fine. {JAZZ}."),
+        )
+        .await;
+    let forget = async {
+        let heard =
+            tokio::task::spawn_blocking(move || was_asked.recv_timeout(Duration::from_secs(60)));
+        heard.await.unwrap().unwrap();
+        ex!(
+            life.owner,
+            "UPDATE talk.messages SET forgotten_at = now() WHERE uid = $1",
+            reply
+        );
+        go.send(()).unwrap();
+    };
+    tokio::join!(life.night(), forget);
+    ok!(life.taste("alpha", "quiet jazz").await.is_none());
+    // The rest of that day is read on a later night, without the forgotten line.
+    life.night().await;
+    ok!(life.taste("alpha", "quiet jazz").await.is_none());
+    ok!(!life
+        .asked(EXTRACT)
+        .last()
+        .unwrap()
+        .body
+        .to_string()
+        .contains(JAZZ));
+}
+
+#[tokio::test]
+async fn a_persona_is_read_once_and_its_own_sentences_and_the_persons_rule_win() {
+    let quiet =
+        "Shows almost nothing of what it feels. When hurt, its replies lose their greetings.";
+    let open = "Says so when it is cross.";
+    let personas = vec![
+        Persona {
+            says: "Shows almost nothing",
+            reading: json!({"pace": "slow", "reveal": "high", "covers": ["suppress"],
+                "slip_sentence": "When hurt, its replies lose their greetings."}),
+            stated: json!({"reveal": {"value": "low", "sentence": "Shows almost nothing of what it feels."}}),
+        },
+        Persona {
+            says: "Says so when it is cross",
+            // Reworded, so it is not the persona's sentence.
+            reading: json!({"reveal": "high", "covers": ["show_it"], "slip_sentence": "It says when it is cross."}),
+            stated: json!({}),
+        },
+    ];
+    let agents = ["alpha", "beta", "gamma"];
+    let life = Life::on("self_refiner_persona", &agents, model(Vec::new(), personas)).await;
+    for (agent, persona) in [("alpha", quiet), ("beta", open), ("gamma", quiet)] {
+        life.db
+            .lina_core(&["agent", "set", agent, "--persona", persona]);
+        life.switch(agent, "on");
+    }
+    let fixed = DisplayRule {
+        pace: None,
+        reveal: DisplayReveal::High,
+        covers: vec![CoverWay::ShowIt],
+        slip_sentence: None,
+        source: DisplayRuleSource::FixedRule,
+    };
+    let set = sc!(&life.store, "gamma", |tx| Ok(bonds::set_display_rule(
+        tx, &fixed
+    )
+    .await
+    .unwrap()));
+    ok!(set);
+    life.night().await;
+    let rule = async |agent: &str| {
+        let id = AgentId::new(agent);
+        let now = DateTime::from(SystemTime::now());
+        let state = sc!(&life.store, agent, |tx| bonds::read(
+            tx,
+            &id,
+            bonds::OWNER_PERSON_ID,
+            now
+        )
+        .await);
+        state.display_rule.unwrap()
+    };
+    let first = DisplayRule {
+        pace: Some(MoodPace::Slow),
+        reveal: DisplayReveal::Low,
+        covers: vec![CoverWay::Suppress],
+        slip_sentence: Some("When hurt, its replies lose their greetings.".to_owned()),
+        source: DisplayRuleSource::Persona,
+    };
+    eq!(rule("alpha").await, first);
+    let second = rule("beta").await;
+    eq!(
+        (second.reveal, second.covers),
+        (DisplayReveal::High, vec![CoverWay::ShowIt])
+    );
+    eq!(second.slip_sentence, None);
+    eq!(rule("gamma").await, fixed);
+
+    // Read once: a changed persona moves nothing by itself, and nobody is asked again.
+    let asked = life.asked(PERSONA).len();
+    eq!(asked, 2);
+    life.db
+        .lina_core(&["agent", "set", "alpha", "--persona", open]);
+    life.night().await;
+    eq!(
+        (rule("alpha").await, life.asked(PERSONA).len()),
+        (first, asked)
+    );
+}

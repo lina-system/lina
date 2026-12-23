@@ -130,6 +130,8 @@ pub(crate) struct App {
     lease: Duration,
     activity: Arc<Notify>,
     night: Notify,
+    /// The same nightly wake, for the self refiner.
+    self_night: Notify,
     mail_recovery: Mutex<Option<mail_recovery::Hold>>,
     mail_periods: Mutex<HashMap<Uuid, crate::scheduler::period::Binding>>,
     mail_endpoint: String,
@@ -321,6 +323,7 @@ pub async fn serve_with_routine_clock(
         lease: core.lease,
         activity: Arc::default(),
         night: Notify::new(),
+        self_night: Notify::new(),
         mail_recovery: Mutex::default(),
         mail_periods: Mutex::default(),
         mail_endpoint: endpoints.mail.clone(),
@@ -455,6 +458,10 @@ pub async fn serve_with_routine_clock(
     tokio::spawn(devices::expire_sign_ins(Arc::clone(&app)));
     let refining = Arc::clone(&app);
     tokio::spawn(async move { refine::run(&refining.services, &refining.night).await });
+    let knowing = Arc::clone(&app);
+    tokio::spawn(async move {
+        crate::application::self_refiner::run(&knowing.services, &knowing.self_night).await;
+    });
     let reading = Arc::clone(&app);
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(crate::memory::readers::PASS_INTERVAL);

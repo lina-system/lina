@@ -172,6 +172,8 @@ A single background task spawned by `lina-core serve` runs seven one-shot refine
 
 A learning review (`core/src/memory/learn.rs`, [learn.md](learn.md)) runs alongside the refiners off the turn path: its prompt puts deferring first, the person's fixed rules first, and requires every cited id to appear in the input. A kept finding is stored as a versioned row in `memory.findings` and `memory.finding_versions` (never a file, prompt, or skill) citing at least two live spans from at least two distinct sources; refinements require the current `base_version` and keep `previous_summary`, owner edits preserve passage authorship so overlapping reverts report `conflict` while unrelated reverts keep the owner's edit, and withdrawing a source scrubs the withdrawn passage from versions, diffs, `previous_summary`, and restores. A library change is recorded once per finding in `learning.proposals` (`branch_pr` needs no card; only a `public_issue` on a public repository asks under the `post_publish` approval floor, and later reviews append to that row). A personal finding may be recorded as a data-only offer in `learning.custom_skill_offers` (only the person registers a custom skill). Refined non-instruction knowledge applies at once to shared database-only Brain pages (`memory.apply_learned_knowledge` -> `Refinements/<page_id>.md`, revertible in Forge history) and refuses owner-authored files, agent pages, marked person files, and `owner`-grade lines. No review writes to `library/` or the frozen session briefing.
 
+The [self refiner](world.md#self-refiner-96) runs on the same nightly wake in a task of its own, for the agents it is switched on for. It keeps its marks in `memory.refine_marks` and writes only through World's gate functions.
+
 ### Vector index
 
 An index is one model at one width. `memory.embedding_model` names the index that search and the embed refiner use: `model` the model of the 1,024 vectors, which the previous release reads, and `model_2048` the model of the 2,048 vectors once they serve. A row without a vector in that index is due for embedding. `LINA_EMBEDDING_MODEL` has no default. Without it a new store embeds nothing and search uses words alone, and an upgraded store keeps serving and filling its stored index.
@@ -199,7 +201,7 @@ Requests to the 2,048 index:
 
 A switch from 1,024 to 2,048 keeps the 1,024 vectors, so [the previous release can serve the store again](../operations/install.md#move-memory-search-to-2048-dimensions). A switch between two models of 2,048 dimensions deletes the vectors of the old model and any 1,024 vectors left. A source that is deleted, forgotten or changed loses its vectors at both widths. The command reads source text and never writes it.
 
-Each direct chat call uses `Magpie::complete` (`core/src/model/magpie.rs`) for one request with one system text and one user text. It carries no tools, assistant messages or tool results as messages. The engine runs work that needs tools or several turns. The core never loops a reply back as the next prompt. The person refiner has a fixed second step that checks the facts extracted by the first.
+Each direct chat call uses `Magpie::complete` (`core/src/model/magpie.rs`) for one request with one system text and one user text. It carries no tools, assistant messages or tool results as messages. The engine runs work that needs tools or several turns. The core never loops a reply back as the next prompt. The person, peer and self refiners have a fixed second step that checks what the first extracted.
 
 The shared usage ledger names the purpose of each direct request.
 
@@ -208,6 +210,7 @@ The shared usage ledger names the purpose of each direct request.
 | Background summary or conversation compaction | `summary` |
 | Person facts, peer handoff outcomes, extraction, promotion and consolidation | `person`, `extraction`, `promotion`, `consolidation` |
 | Learning review and intake classification | `learning_review`, `intake` |
+| An agent's own episodes and persona ([self refiner](world.md#self-refiner-96)) | `self` |
 | Grounded memory question synthesis (`ask`) | `ask` |
 | One sentence for a to-do or a notice | `sentence` |
 | A decision point | `judge` |

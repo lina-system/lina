@@ -391,6 +391,56 @@ pub async fn list_active_observations(
     Ok(out)
 }
 
+/// One event the calling agent took part in, in its own remembered view.
+pub(crate) struct Witnessed {
+    pub(crate) observation: Uuid,
+    pub(crate) event: Uuid,
+    pub(crate) revision: i32,
+    pub(crate) detail: String,
+    /// The local day and hour it happened.
+    pub(crate) day: String,
+    pub(crate) hour: i32,
+}
+
+/// The calling agent's oldest witnessed event outside `read`. None while World is off, so nothing of World reaches a
+/// reader then.
+pub(crate) async fn next_witnessed(
+    tx: &Transaction<'_>,
+    timezone: &str,
+    read: &[Uuid],
+) -> Result<Option<Witnessed>, StoreError> {
+    let row = tx
+        .query_opt(
+            "SELECT observation_id, event_id, event_revision, detail,
+                    to_char(observed_at AT TIME ZONE $1::text, 'YYYY-MM-DD'),
+                    extract(hour FROM observed_at AT TIME ZONE $1::text)::integer
+             FROM world.observations
+             WHERE world.is_enabled() AND agent_id = public.lina_current_agent()
+                 AND state = 'active' AND how = 'witnessed' AND observation_id <> ALL($2)
+             ORDER BY observed_at, observation_id LIMIT 1",
+            &[&timezone, &read],
+        )
+        .await?;
+    Ok(row.map(|r| Witnessed {
+        observation: r.get(0),
+        event: r.get(1),
+        revision: r.get(2),
+        detail: r.get(3),
+        day: r.get(4),
+        hour: r.get(5),
+    }))
+}
+
+/// Whether the calling agent's observation still stands and World is still on.
+pub(crate) async fn still_witnessed(
+    tx: &Transaction<'_>,
+    observation: Uuid,
+) -> Result<bool, StoreError> {
+    let sql = "SELECT world.is_enabled() AND EXISTS (SELECT FROM world.observations
+        WHERE observation_id = $1 AND agent_id = public.lina_current_agent() AND state = 'active')";
+    Ok(tx.query_one(sql, &[&observation]).await?.get(0))
+}
+
 pub async fn read_published_post(
     tx: &Transaction<'_>,
     post_id: Uuid,

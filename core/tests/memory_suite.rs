@@ -93,6 +93,8 @@ mod search_forgotten;
 mod search_goals;
 #[path = "memory_suite/secrets_check.rs"]
 mod secrets_check;
+#[path = "memory_suite/self_refiner.rs"]
+mod self_refiner;
 #[path = "memory_suite/session_backfill.rs"]
 mod session_backfill;
 #[path = "memory_suite/session_lines.rs"]

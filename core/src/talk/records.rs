@@ -10,6 +10,7 @@ use crate::goals::handoff;
 use crate::store::{AgentId, StoreError, Transaction};
 
 pub(crate) use super::{Turn, agent, words};
+pub(crate) use crate::goals::finished_goals;
 
 pub(crate) struct EndedHandoff {
     pub task_id: Uuid,
@@ -668,6 +669,32 @@ pub(crate) const ACTIVITY: &str = "SELECT conversation_id, coalesce(ts, observed
 pub(crate) const REPLIES: &str = "SELECT t.conversation_id, t.seq, m.message_id, m.content
     FROM talk.messages AS m JOIN talk.turns AS t ON t.turn_id = m.turn_id
     WHERE m.role = 'assistant' AND m.forgotten_at IS NULL AND coalesce(m.content, '') <> ''";
+
+/// The turns an agent's own episodes are made of (lina#96): what the person typed and what the agent said in its app
+/// conversation and in its goal sessions. Notes, digests, card answers, forwarded or pasted text and other agents'
+/// words are no part of one. `began` is when the turn's first line was said.
+pub(crate) const EPISODE_LINES: &str = "SELECT t.conversation_id, c.kind, c.system_prompt, t.seq, m.message_id, m.uid,
+        m.message_id::text || ':' || m.xmin::text AS revision, m.role = 'assistant' AS own, said.text,
+        coalesce(m.ts, m.observed_at) AS at,
+        min(coalesce(m.ts, m.observed_at)) OVER (PARTITION BY t.conversation_id, t.seq) AS began
+    FROM talk.turns AS t
+    JOIN talk.conversations AS c ON c.conversation_id = t.conversation_id
+    JOIN talk.messages AS m ON m.turn_id = t.turn_id
+    CROSS JOIN LATERAL (SELECT CASE WHEN m.role = 'user' AND m.native -> 'input' IS NOT NULL THEN
+            (SELECT string_agg(part ->> 'text', E'\\n\\n' ORDER BY n)
+             FROM jsonb_array_elements(m.native #> '{input,parts}') WITH ORDINALITY AS p(part, n)
+             WHERE part ->> 'type' = 'text')
+        ELSE m.content END AS text) AS said
+    WHERE t.agent_id = public.lina_current_agent() AND c.kind IN ('app', 'goal')
+        AND c.holder = public.lina_current_person() AND m.holder = public.lina_current_person()
+        AND m.agent_id = public.lina_current_agent() AND m.forgotten_at IS NULL
+        AND (m.role = 'assistant' OR (m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner'
+            AND (m.native ?| array['answers','skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE))
+        AND coalesce(btrim(said.text), '') <> ''
+        AND t.state IN ('complete', 'failed', 'interrupted')
+        AND NOT EXISTS (SELECT FROM talk.turns AS running
+                        WHERE running.conversation_id = t.conversation_id AND running.seq < t.seq
+                            AND running.state NOT IN ('complete', 'failed', 'interrupted'))";
 
 pub(crate) const EMBEDDABLE: &str =
     "SELECT 'msg' AS kind, message_id AS item_id, content AS body, coalesce(ts, observed_at) AS at

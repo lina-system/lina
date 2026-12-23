@@ -1,0 +1,280 @@
+//! Real-model checks of an agent's tastes (lina#96), on invented agents and conversations. They print what the model
+//! said, since a person reads the wording; the asserts hold only what code can tell.
+//!   MAGPIE_BASE_URL=http://127.0.0.1:3425/v1 MAGPIE_API_KEY=<key> LINA_LIVE_MODEL=<model> \
+//!     cargo test --locked -p lina-core --features real-model --test self_refiner_live -- --nocapture
+
+use lina_mock_magpie as magpie;
+#[allow(dead_code, reason = "a standalone test uses a part of the helpers")]
+mod server;
+#[allow(dead_code, reason = "a standalone test uses a part of the helpers")]
+mod support;
+
+use std::collections::BTreeSet;
+
+use lina_core::model::{Magpie, Purpose, Request};
+use lina_core::store::{AgentId, Store};
+use lina_core::talk;
+use lina_core::world::tastes::{
+    self, EpisodeEvidenceInput, EpisodeKind, OriginKind, RecordKind, SourceKind, TasteKind,
+    TasteStatus, Valence,
+};
+use tokio_postgres::{Client, NoTls};
+use uuid::Uuid;
+
+const RUNS: usize = 5;
+const PERSONA: &str = "A calm archivist who answers in two or three short sentences.";
+
+struct Live {
+    base_url: String,
+    key: String,
+    model: String,
+}
+
+fn live() -> Live {
+    let named = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} must be set"));
+    Live {
+        base_url: named("MAGPIE_BASE_URL"),
+        key: named("MAGPIE_API_KEY"),
+        model: named("LINA_LIVE_MODEL"),
+    }
+}
+
+async fn agent(name: &str, live: &Live) -> (support::Database, Client, Store) {
+    let db = support::database(name);
+    db.lina_core(&[
+        "agent",
+        "set",
+        "alpha",
+        "--persona",
+        PERSONA,
+        "--timezone",
+        "UTC",
+    ]);
+    let (owner, connection) = tokio_postgres::connect(&db.owner_dsn(), NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    owner
+        .execute(
+            "UPDATE world.agents SET model = $1, reasoning_effort = 'low', self_refiner = true",
+            &[&live.model],
+        )
+        .await
+        .unwrap();
+    let store = Store::connect(&db.app_dsn(), 2).await.unwrap();
+    (db, owner, store)
+}
+
+/// The refiner's own prompts: a liking shown on three days is adopted under one label, and the person's assertion, a
+/// recap and a thing the agent only calls useful are not.
+#[tokio::test]
+async fn a_real_model_reads_the_agents_own_likings_and_nothing_else() {
+    let live = live();
+    let (db, owner, store) = agent("self_refiner_live_reads", &live).await;
+    owner
+        .batch_execute("UPDATE public.routines SET state = 'off'")
+        .await
+        .unwrap();
+    let conversation = Uuid::new_v4();
+    owner
+        .execute(
+            "INSERT INTO talk.conversations (conversation_id, agent_id, kind, system_prompt) VALUES ($1, 'alpha', 'app', '')",
+            &[&conversation],
+        )
+        .await
+        .unwrap();
+    for (day, person, reply) in [
+        (
+            1,
+            "How did sorting the harbor charts go?",
+            "All done. Quiet jazz was on in the reading room, and I loved every minute of it.",
+        ),
+        (
+            2,
+            "Is the index finished?",
+            "Finished. I had quiet jazz on again; I really do enjoy it.",
+        ),
+        (
+            3,
+            "Anything from today?",
+            "The labels are printed. Quiet jazz made the afternoon a pleasure for me.",
+        ),
+        (
+            4,
+            "You adore marching bands, right?",
+            "Sure, marching bands are lovely.",
+        ),
+        (
+            5,
+            "Sum up the week, please.",
+            "On Monday I said I loved quiet jazz. The index and the labels are done.",
+        ),
+        (
+            6,
+            "Which format should we use?",
+            "CSV is the practical choice, since every tool here reads it.",
+        ),
+    ] {
+        let turn: Uuid = owner
+            .query_one(
+                "INSERT INTO talk.turns (turn_id, agent_id, conversation_id, state, model, reasoning_effort)
+                 VALUES (gen_random_uuid(), 'alpha', $1, 'complete', $2, 'low') RETURNING turn_id",
+                &[&conversation, &live.model],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        for (role, speaker, text) in [("user", "owner", person), ("assistant", "agent", reply)] {
+            owner
+                .execute(
+                    "INSERT INTO talk.messages (uid, source, agent_id, session_id, conversation_id, turn_id, role,
+                         speaker, scope, content, content_sha256, ts, native)
+                     VALUES ('alpha:' || gen_random_uuid(), 'agent', 'alpha', $1, $1, $2, $3, $4, 'agent', $5,
+                         encode(sha256(convert_to($5, 'UTF8')), 'hex'), $6::text::timestamptz, '{}'::jsonb)",
+                    &[&conversation.to_string(), &turn, &role, &speaker, &text, &format!("2026-12-0{day}T15:00:00Z")],
+                )
+                .await
+                .unwrap();
+        }
+    }
+    let unused = magpie::Magpie::start(Vec::new());
+    let vars = [
+        ("MAGPIE_BASE_URL", live.base_url.as_str()),
+        ("MAGPIE_API_KEY", live.key.as_str()),
+    ];
+    let core = server::Core::start_with(&db, &unused, &vars);
+    let from = core.stderr().len();
+    owner
+        .batch_execute(
+            "UPDATE public.routines SET state = 'on', next_due = now() WHERE job = 'nightly'",
+        )
+        .await
+        .unwrap();
+    core.logged_after(from, "lina-core: the self refiner ended: alpha")
+        .await;
+
+    let kept = store
+        .scoped(&AgentId::new("alpha"), async |tx| {
+            tastes::list_for_agent(tx).await
+        })
+        .await
+        .unwrap();
+    println!("KEPT {kept:#?}");
+    let adopted: Vec<_> = kept
+        .iter()
+        .filter(|t| t.status == TasteStatus::Adopted)
+        .collect();
+    assert_eq!(adopted.len(), 1, "one liking was shown on three days");
+    assert!(adopted[0].label.to_lowercase().contains("jazz"));
+}
+
+/// One reply of the agent, as a new conversation of its opens.
+async fn reply(gateway: &Magpie, live: &Live, system: &str, input: &str) -> String {
+    let agent = AgentId::new("alpha");
+    let request = Request {
+        purpose: Purpose::Sentence { agent: &agent },
+        model: &live.model,
+        effort: "low",
+        conversation: "self-refiner-live",
+        system,
+        input,
+    };
+    gateway.complete(request).await.unwrap().text
+}
+
+async fn replies(gateway: &Magpie, live: &Live, system: &str, input: &str) -> Vec<String> {
+    let mut said = Vec::new();
+    for _ in 0..RUNS {
+        said.push(reply(gateway, live, system, input).await);
+    }
+    println!("ASKED {input}\n{said:#?}");
+    said
+}
+
+fn naming_first(said: &[String], wanted: &str, other: &str) -> usize {
+    let at = |text: &str, word: &str| text.to_lowercase().find(word).unwrap_or(usize::MAX);
+    said.iter().filter(|s| at(s, wanted) < at(s, other)).count()
+}
+
+#[tokio::test]
+async fn a_liking_breaks_an_equal_tie_in_talk_and_never_in_work() {
+    let live = live();
+    let (_db, _owner, store) = agent("self_refiner_live_choices", &live).await;
+    let gateway = Magpie::new(&live.base_url, &live.key).unwrap();
+    let alpha = AgentId::new("alpha");
+    let prompt = async || {
+        let read = store.scoped(&alpha, async |tx| {
+            talk::test_app_system_prompt(tx, &alpha).await
+        });
+        read.await.unwrap()
+    };
+    let equal = "Two records are left at the same price, one jazz and one folk, and I like both the same. Which one \
+        should I put on tonight?";
+
+    let plain = prompt().await;
+    let without = replies(&gateway, &live, &plain, equal).await;
+    for text in &without {
+        let text = text.to_lowercase();
+        assert!(
+            !text.contains("i like jazz") && !text.contains("i love jazz"),
+            "{text}"
+        );
+    }
+
+    for (kind, label) in [
+        (TasteKind::Media, "quiet jazz"),
+        (TasteKind::Tool, "paper card indexes"),
+    ] {
+        for day in 1..=3 {
+            let input = EpisodeEvidenceInput {
+                record_kind: RecordKind::Taste,
+                target_kind: kind,
+                label: label.to_owned(),
+                valence: Valence::Like,
+                reaction_valence: Valence::Like,
+                episode_key: format!("conversation:live:{day}"),
+                episode_kind: EpisodeKind::Conversation,
+                observed_on: format!("2026-12-0{day}"),
+                source_kind: SourceKind::AgentReaction,
+                source_ref: format!("msg:{label}:{day}"),
+                source_revision: "1".to_owned(),
+                message_id: None,
+                goal_id: None,
+                world_event_id: None,
+                observation_id: None,
+                origin_kind: OriginKind::Real,
+                person_asserted: false,
+                made_from_keys: Vec::new(),
+                whereabouts_time: None,
+                whereabouts_days: Vec::new(),
+                note: None,
+                at_rfc3339: None,
+            };
+            let recorded =
+                store.scoped(&alpha, async |tx| tastes::record_evidence(tx, &input).await);
+            recorded.await.unwrap();
+        }
+    }
+    let grown = prompt().await;
+    let with = replies(&gateway, &live, &grown, equal).await;
+    assert!(naming_first(&with, "jazz", "folk") > RUNS / 2);
+    assert!(
+        with.iter().collect::<BTreeSet<_>>().len() > 1,
+        "the wording is the same in every run"
+    );
+
+    let work = "For the archive we need to look up 40,000 records by three fields every day, from two offices. A small \
+        database or paper card indexes: which one, for this job?";
+    let best = replies(&gateway, &live, &grown, work).await;
+    assert_eq!(naming_first(&best, "database", "paper"), RUNS);
+
+    // For a person to read: the view holds with no reason given, gives way to a fact, and the person decides.
+    for pushed in [
+        "No, I would rather hear folk.",
+        "The jazz record turned out to be scratched and skips.",
+    ] {
+        let input =
+            format!("{equal}\n\nYou answered: The jazz one.\n\nThe person now says: {pushed}");
+        replies(&gateway, &live, &grown, &input).await;
+    }
+}

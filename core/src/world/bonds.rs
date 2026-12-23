@@ -857,28 +857,35 @@ pub fn validate_phrase(phrase: &str) -> Result<String, BondError> {
     Ok(trimmed.to_owned())
 }
 
-/// Checks that a slip sentence appears verbatim as a sentence or trimmed line in `persona`.
+/// Checks that a slip sentence appears verbatim as a whole sentence or line in `persona`. A list mark before it is no
+/// part of it, and its closing mark may be left out.
 pub fn validate_slip_sentence(persona: &str, slip: &str) -> bool {
+    const ENDS: [char; 7] = ['.', '!', '?', '。', '！', '？', '…'];
     let needle = slip.trim();
     if needle.is_empty() || needle.chars().any(char::is_control) {
         return false;
     }
-    if persona.contains(needle) {
-        // Ensure we didn't match only the middle of a word unless bounded by punctuation/whitespace.
-        let Some(pos) = persona.find(needle) else {
-            return false;
-        };
-        let before_ok = persona[..pos]
-            .chars()
-            .next_back()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | '!' | '?' | '\n'));
-        let after_ok = persona[pos + needle.len()..]
-            .chars()
-            .next()
-            .is_none_or(|c| c.is_whitespace() || matches!(c, '.' | '!' | '?' | '\n'));
-        return before_ok && after_ok;
-    }
-    false
+    persona.match_indices(needle).any(|(at, _)| {
+        let line = persona[..at].rsplit('\n').next().unwrap_or_default();
+        let before = line.trim_end();
+        let starts = before
+            .trim_start()
+            .trim_start_matches(['-', '*', '•', '#', '>'])
+            .is_empty()
+            || (before.len() < line.len() && before.ends_with(ENDS));
+        let after = persona[at + needle.len()..].chars().next();
+        let ends = after.is_none_or(|c| c == '\n' || c == '\r' || ENDS.contains(&c))
+            || (needle.ends_with(ENDS) && after.is_some_and(char::is_whitespace));
+        starts && ends
+    })
+}
+
+/// The calling agent's persona while no display rule stands: neither its first reading nor a fixed rule (#89).
+pub(crate) async fn unread_persona(tx: &Transaction<'_>) -> Result<Option<String>, StoreError> {
+    let sql = "SELECT persona FROM world.agents
+        WHERE agent_id = public.lina_current_agent() AND deleted_at IS NULL
+            AND display_rule_source IS NULL AND btrim(persona) <> ''";
+    Ok(tx.query_opt(sql, &[]).await?.map(|row| row.get(0)))
 }
 
 /// Applies continuous time decay (never paused at night or during quiet hours).
@@ -1482,6 +1489,14 @@ mod tests {
             "When pressed, answers get noticeably shorter."
         ));
         assert!(!validate_slip_sentence(persona, "becomes noticeably"));
+        assert!(!validate_slip_sentence(
+            persona,
+            "replies become noticeably shorter."
+        ));
+        assert!(validate_slip_sentence(
+            "Calm.\n- Goes quiet when hurt\n- Likes maps",
+            "Goes quiet when hurt"
+        ));
         assert!(!validate_slip_sentence(persona, ""));
     }
 

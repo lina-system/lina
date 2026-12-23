@@ -139,6 +139,10 @@ pub enum Purpose<'a> {
     Person {
         agent: &'a AgentId,
     },
+    /// What an agent's own episodes and persona say of itself (lina#96).
+    SelfRefinement {
+        agent: &'a AgentId,
+    },
     Sentence {
         agent: &'a AgentId,
     },
@@ -239,6 +243,7 @@ impl<'a> Purpose<'a> {
             Self::Promotion { .. } => "promotion",
             Self::Consolidation { .. } => "consolidation",
             Self::Person { .. } => "person",
+            Self::SelfRefinement { .. } => "self",
             Self::Sentence { .. } => "sentence",
             Self::LearningReview { .. } => "learning_review",
             Self::Intake { .. } => "intake",
@@ -267,6 +272,7 @@ impl<'a> Purpose<'a> {
             | Self::Promotion { agent }
             | Self::Consolidation { agent }
             | Self::Person { agent }
+            | Self::SelfRefinement { agent }
             | Self::Sentence { agent }
             | Self::LearningReview { agent }
             | Self::Intake { agent }

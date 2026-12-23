@@ -23,8 +23,9 @@ pub const MAX_LABEL_CHARS: usize = 60;
 /// Maximum whitespace-separated words permitted in a short noun-phrase label.
 pub const MAX_LABEL_WORDS: usize = 6;
 
-/// Fixed sentence introducing the frozen taste and whereabouts block.
-pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
+/// Fixed sentence introducing the frozen taste and whereabouts block. It ranks them: work and protected ground, then
+/// the person's fixed rules, then a grown taste, then the persona the agent started from (lina#96, gate rule 6).
+pub const FROZEN_INTRO: &str = "Adopted tastes and whereabouts (work quality and protected ground always come first, then the person's fixed rules; where one differs from the persona above, it has grown past it and holds; tastes marked from your world shape voice and world choices only, never work ties, facts, deadlines, or permissions):";
 
 /// Maximum number of adopted tastes summarized in the owner-facing profile line.
 const SUMMARY_MAX_ITEMS: usize = 3;
@@ -588,6 +589,25 @@ pub async fn list_for_agent(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, St
              FROM world.tastes
              WHERE entry_mode = 'episode' AND status <> 'forgotten'
              ORDER BY coalesce(last_evidenced_at, adopted_at, first_seen::timestamptz) DESC, id DESC",
+            &[],
+        )
+        .await?;
+    Ok(rows.into_iter().map(decode_record).collect())
+}
+
+/// The calling agent's records with evidence left, oldest first, for the self refiner to match what it reads against.
+/// A record whose every source was forgotten is left out, so its label reaches no model again.
+pub(crate) async fn evidenced(tx: &Transaction<'_>) -> Result<Vec<TasteRecord>, StoreError> {
+    let rows = tx
+        .query(
+            "SELECT id, agent_id, record_kind, target_kind, label, valence, status, origin_kind,
+                    contested, topic_stopped_at IS NOT NULL, whereabouts_time, whereabouts_days,
+                    is_person_entry, adopted_on::text, last_evidenced_at::text
+             FROM world.tastes AS t
+             WHERE entry_mode = 'episode' AND status <> 'forgotten'
+               AND EXISTS (SELECT FROM world.taste_evidence AS e
+                           WHERE e.agent_id = t.agent_id AND e.taste_id = t.id AND NOT e.is_legacy)
+             ORDER BY id",
             &[],
         )
         .await?;
