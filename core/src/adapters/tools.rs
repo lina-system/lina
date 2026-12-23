@@ -36,6 +36,7 @@ mod mcp;
 mod notebook;
 mod open;
 mod plan;
+mod record;
 mod remember;
 mod report;
 mod request_parts;
@@ -419,7 +420,7 @@ impl Tools {
                         mcp::register(&mut t, needs);
                         request_parts::register(&mut t, needs);
                     }
-                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, goal_tell, notebook, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
+                    reg!(t, needs; agent_skill, cache_breaks, check_review, day_start, goal_tell, notebook, record, report, routine_set, skill_view, skills_list, todo_close, todo_prepare, view, work_list);
                 }
             }
         }
@@ -430,6 +431,7 @@ impl Tools {
         t.mutating_by("plan", is_plan_mutating);
         t.mutating_by("secrets", is_secrets_mutating);
         t.mutating_by("notebook", is_notebook_mutating);
+        t.mutating_by("record", is_record_mutating);
         t.mutating_by("view", is_view_mutating);
         t
     }
@@ -637,6 +639,10 @@ fn is_notebook_mutating(args: &Value) -> bool {
     args["action"].as_str() != Some("search")
 }
 
+fn is_record_mutating(args: &Value) -> bool {
+    !matches!(args["action"].as_str(), Some("types" | "list"))
+}
+
 fn is_view_mutating(args: &Value) -> bool {
     !matches!(args["do"].as_str(), Some("guide" | "open"))
 }
@@ -721,7 +727,7 @@ mod tests {
         let contract: BTreeSet<_> = yaml["components"]["schemas"]["ToolStep"]["enum"].as_array().unwrap().iter().map(|i| i.as_str().unwrap().to_owned()).collect();
         let coded: BTreeSet<_> = Step::ALL.iter().map(|s| s.as_str().to_owned()).collect();
         assert_eq!(contract, coded);
-        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
+        let pairs = "agent_skill=other area_page=memory ask=memory cache_breaks=other calculate=other check_review=goal clarify=asking_the_person day_start=other expand=memory forget=memory goal_open=goal goal_set=goal goal_tell=goal kind=other monitor_report_reading=other notebook=memory notice=other open=memory plan=goal record=memory remember=memory report=report routine_no_update=other routine_report_failure=other routine_set=other rule=memory run_note=goal search=memory secrets=other skill_view=reading_a_file skills_list=other todo_close=todo_list todo_open=todo_list todo_prepare=todo_list verify=goal view=other work_list=other";
         assert_eq!(found.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(" "), pairs);
         assert_eq!(found.keys().filter(|k| found[*k] == "todo_list").collect::<Vec<_>>(), ["todo_close", "todo_open", "todo_prepare"]);
         assert!(found.values().all(|s| contract.contains(s)));
@@ -848,6 +854,10 @@ mod tests {
         assert!(!app.mutating("notebook", &json!({"action": "search", "query": "q"})));
         assert!(app.mutating("notebook", &json!({"action": "open"})));
         assert!(app.mutating("notebook", &json!({})));
+        assert!(!app.mutating("record", &json!({"action": "types"})));
+        assert!(!app.mutating("record", &json!({"action": "list", "record_type": "walk"})));
+        assert!(app.mutating("record", &json!({"action": "add"})));
+        assert!(app.mutating("record", &json!({})));
         assert!(!app.mutating("view", &json!({"do": "guide"})));
         assert!(!app.mutating("view", &json!({"do": "open", "id": "v"})));
         assert!(app.mutating("view", &json!({"do": "make"})));

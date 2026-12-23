@@ -22,6 +22,7 @@ pub mod people;
 pub mod readers;
 pub mod reads;
 pub(crate) mod recall;
+pub mod records;
 pub mod reembed;
 pub(crate) mod refine;
 #[cfg(feature = "test-tools")]

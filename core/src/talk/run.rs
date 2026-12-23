@@ -138,6 +138,8 @@ type PendingAnswer = (
 );
 
 const RACY_TOOL_NOTE: &str = "Memory changed while reading; try again.";
+/// The tools whose results quote memory, which a forget scrubs and a result on its way is checked against.
+const QUOTES_MEMORY: [&str; 4] = ["search", "open", "expand", "record"];
 
 struct WorldRecheck {
     sent: Option<String>,
@@ -2032,9 +2034,9 @@ async fn load_tool_digests_and_mark(
                  FROM talk.messages
                  WHERE conversation_id = $1
                    AND role = 'tool'
-                   AND tool_name IN ('search', 'open', 'expand')
+                   AND tool_name = ANY($2)
                    AND forgotten_at IS NULL",
-                &[&turn.conversation.to_string()],
+                &[&turn.conversation.to_string(), &&QUOTES_MEMORY[..]],
             )
             .await?;
         let mark = crate::memory::forget::mark(tx).await?;
@@ -2065,9 +2067,9 @@ fn tool_result_info(
     line: &str,
 ) -> Option<(String, String, String, String)> {
     if !line.contains("\"toolResult\"")
-        || (!line.contains("\"search\"")
-            && !line.contains("\"open\"")
-            && !line.contains("\"expand\""))
+        || !QUOTES_MEMORY
+            .iter()
+            .any(|tool| line.contains(&format!("\"{tool}\"")))
     {
         return None;
     }
@@ -2079,7 +2081,7 @@ fn tool_result_info(
             content,
             ..
         } = row
-            && matches!(name.as_str(), "search" | "open" | "expand")
+            && QUOTES_MEMORY.contains(&name.as_str())
         {
             let uid = lines::uid(agent, conversation, &lines::named(scope, &id), 0);
             let sha = base16ct::lower::encode_string(&Sha256::digest(content.as_bytes()));
@@ -2127,9 +2129,9 @@ async fn scrub_racy_tool_result_in_tx(
          WHERE agent_id = $3
            AND uid = $1
            AND role = 'tool'
-           AND tool_name IN ('search', 'open', 'expand')
+           AND tool_name = ANY($4)
            AND forgotten_at IS NULL",
-        &[&uid, &RACY_TOOL_NOTE, &agent],
+        &[&uid, &RACY_TOOL_NOTE, &agent, &&QUOTES_MEMORY[..]],
     )
     .await?;
     if scrub_session_lines {
@@ -2252,7 +2254,7 @@ fn rewrite_goal_tool_lines(
         else {
             continue;
         };
-        if !matches!(name.as_str(), "search" | "open" | "expand") {
+        if !QUOTES_MEMORY.contains(&name.as_str()) {
             continue;
         }
         let uid = lines::uid(agent, conversation, &lines::named(Some(turn_id), &id), 0);
@@ -2299,8 +2301,8 @@ async fn refresh_goal_tool_lines(
                      FROM talk.messages
                      WHERE conversation_id = $1
                        AND role = 'tool'
-                       AND tool_name IN ('search', 'open', 'expand')",
-                    &[&turn.conversation.to_string()],
+                       AND tool_name = ANY($2)",
+                    &[&turn.conversation.to_string(), &&QUOTES_MEMORY[..]],
                 )
                 .await?)
         })
@@ -2535,7 +2537,7 @@ impl<'a> Conversing<'a, '_> {
                                     Answer::Result { hold: false, hard_hold: false, gate: false, id: call.id, text, is_error: true, note: None }
                                 });
                             }
-                            Gate::Open(note) if matches!(call.tool.as_str(), "search" | "open" | "expand") => {
+                            Gate::Open(note) if QUOTES_MEMORY.contains(&call.tool.as_str()) => {
                                 let pending = PendingSearch(
                                     (call.tool == "search")
                                         .then(|| (host.tools.recall(), call.call.clone())),
@@ -3083,6 +3085,9 @@ impl<'a> Conversing<'a, '_> {
                 };
                 return (answer, Ok(None), Ok(None), Ok(false), None);
             };
+            let writes = host
+                .tools
+                .mutating(&call.tool, &Value::Object(call.arguments.clone()));
             let (mut text, mut is_error) = host.tool_call(&call).await;
             let heard = hear(services, turn, tz).await;
             let mut last_digests = None;
@@ -3130,6 +3135,10 @@ impl<'a> Conversing<'a, '_> {
                 last_digests = Some((digests, after));
                 // Unmark hits from the discarded attempt so the retry can return surviving hits.
                 pending.rollback();
+                // A call that writes runs once. The agent's own next call finds what this one wrote.
+                if writes {
+                    break;
+                }
                 before = after;
                 (text, is_error) = host.tool_call(&call).await;
             }

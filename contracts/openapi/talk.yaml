@@ -165,6 +165,33 @@ paths:
       operationId: getNotebookEntry
       description: 'One entry of the agent''s lab notebook with its tries, oldest first.'
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/NotebookDetail'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_agent or unknown_notebook_entry. An entry owned by another agent also returns unknown_notebook_entry.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /memory/record-types:
+    get:
+      operationId: listRecordTypes
+      description: 'The version in force of every declared record type, by name. Served to the owner only, like every record read.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RecordTypes'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /memory/records:
+    get:
+      operationId: listRecords
+      description: 'The current entries of a type over an inclusive range of days, oldest first, with the totals of each day computed from them.'
+      parameters:
+        - {name: record_type, in: query, required: true, schema: {type: string}}
+        - {name: from, in: query, required: true, schema: {type: string, format: date}}
+        - {name: to, in: query, required: true, schema: {type: string, format: date}, description: 'The last day, at most a year after from.'}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RecordList'}}}}, '400': {description: 'Code invalid_days.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_record_type.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /memory/records/{id}:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: getRecord
+      description: 'One entry with every revision, newest first.'
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/RecordDetail'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_record. An entry whose message was forgotten is gone.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
+  /memory/records/{id}/photo:
+    parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
+    get:
+      operationId: getRecordPhoto
+      description: 'The photo of the entry, read from the message it was sent in. A photo over 8 MiB is answered with the address of its object in the large-file store. A type that is not a common picture type is served as application/octet-stream.'
+      parameters: [{$ref: '#/components/parameters/IfNoneMatch'}]
+      responses: {'200': {headers: {ETag: {schema: {type: string}}, Cache-Control: {schema: {type: string, enum: ['private, no-cache']}}}, content: {image/png: {schema: {type: string, format: binary}}, image/jpeg: {schema: {type: string, format: binary}}, image/gif: {schema: {type: string, format: binary}}, image/webp: {schema: {type: string, format: binary}}, image/avif: {schema: {type: string, format: binary}}, application/octet-stream: {schema: {type: string, format: binary}}, application/vnd.lina.large-file+json: {schema: {$ref: '#/components/schemas/RecordPhotoAddress'}}}}, '304': {}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {description: 'Code unknown_record_photo.', content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /notices:
     get:
       operationId: listNotices
@@ -349,6 +376,17 @@ components:
     NotebookTry: {type: object, additionalProperties: false, required: [turn_id, method, measured, span_id, source_id, source_kind, changed, tried_at], properties: {turn_id: {type: string, format: uuid}, method: {type: string}, measured: {type: string, description: 'One line checked against the source at read time.'}, span_id: {type: string}, source_id: {type: string}, source_kind: {type: string, enum: [web_page, file, tool_result, pasted_text, channel_message]}, changed: {type: string, nullable: true, description: 'What changed since the agent dropped the idea.'}, tried_at: {type: string, format: date-time}}}
     NotebookEntries: {type: object, additionalProperties: false, required: [entries], properties: {entries: {type: array, items: {$ref: '#/components/schemas/NotebookEntry'}}}}
     NotebookDetail: {type: object, additionalProperties: false, required: [entry, tries], properties: {entry: {$ref: '#/components/schemas/NotebookEntry'}, tries: {type: array, items: {$ref: '#/components/schemas/NotebookTry'}}}}
+    # Typed records (docs/core/records.md).
+    RecordField: {type: object, additionalProperties: false, required: [name, type, required, unit, total], properties: {name: {type: string}, type: {type: string, enum: [text, number, boolean, date]}, required: {type: boolean}, unit: {type: string, nullable: true}, total: {type: boolean, description: 'Whether the entries of a day add up to a day total.'}}}
+    RecordTypeVersion: {type: object, additionalProperties: false, required: [record_type, version, title, fields, declared_at], properties: {record_type: {type: string}, version: {type: integer}, title: {type: string}, fields: {type: array, items: {$ref: '#/components/schemas/RecordField'}}, declared_at: {type: string, format: date-time}}}
+    RecordTypes: {type: object, additionalProperties: false, required: [types], properties: {types: {type: array, items: {$ref: '#/components/schemas/RecordTypeVersion'}}}}
+    RecordValue: {type: object, additionalProperties: false, required: [name, value, unit], properties: {name: {type: string}, value: {description: 'As the field declares it. Null is an unknown value, never zero.', nullable: true, oneOf: [{type: string}, {type: number}, {type: boolean}]}, unit: {type: string, nullable: true}}}
+    RecordSource: {type: object, additionalProperties: false, required: [message, agent, photo, sha256], properties: {message: {type: string, description: 'The message the entry comes from, as msg:<id>.'}, agent: {type: string, description: 'The agent it was sent to.'}, photo: {type: boolean}, sha256: {type: string, nullable: true, description: 'The content hash of a photo kept in the large-file store.'}}}
+    RecordEntry: {type: object, additionalProperties: false, required: [id, record_type, version, revision, day, observed_at, grade, fields, unknown, sources, recorded_at, replaced_at], properties: {id: {type: string, format: uuid}, record_type: {type: string}, version: {type: integer, description: 'The version of the type its values follow.'}, revision: {type: integer}, day: {type: string, format: date}, observed_at: {type: string, format: date-time}, grade: {type: string, enum: [owner, agent, external]}, fields: {type: array, items: {$ref: '#/components/schemas/RecordValue'}}, unknown: {type: array, items: {type: string}, description: 'The fields whose value is unknown.'}, sources: {type: array, items: {$ref: '#/components/schemas/RecordSource'}}, recorded_at: {type: string, format: date-time}, replaced_at: {type: string, format: date-time, nullable: true}}}
+    RecordTotal: {type: object, additionalProperties: false, required: [day, field, unit, value, entries, unknown], properties: {day: {type: string, format: date}, field: {type: string}, unit: {type: string, nullable: true, description: 'A total covers one unit; another unit has a total of its own.'}, value: {type: number, nullable: true, description: 'Null when no entry of the day has a known value.'}, entries: {type: integer, description: 'How many entries the value adds up.'}, unknown: {type: array, items: {type: string, format: uuid}, description: 'The entries whose value is unknown, which the value leaves out.'}}}
+    RecordList: {type: object, additionalProperties: false, required: [entries, totals], properties: {entries: {type: array, items: {$ref: '#/components/schemas/RecordEntry'}}, totals: {type: array, items: {$ref: '#/components/schemas/RecordTotal'}}}}
+    RecordDetail: {type: object, additionalProperties: false, required: [entry, revisions], properties: {entry: {$ref: '#/components/schemas/RecordEntry'}, revisions: {type: array, items: {$ref: '#/components/schemas/RecordEntry'}}}}
+    RecordPhotoAddress: {type: object, additionalProperties: false, required: [sha256, size, url, expires_at], properties: {sha256: {type: string}, size: {type: integer}, url: {type: string, description: 'GET the bytes here: an address of the external store, or a path on this core.'}, expires_at: {type: integer}}}
     Notice:
       type: object
       additionalProperties: false

@@ -234,9 +234,16 @@ pub(super) fn large_answer(
     sha256: &Sha256,
     size: u64,
 ) -> Res {
-    let download = app
-        .large_files
-        .download(For::App, bucket, sha256, media_type(path));
+    pointed(app, bucket, media_type(path), sha256, size)
+}
+
+/// The answer for a picture of a message kept in the store, which has a media type and no path.
+pub(super) fn large_picture(app: &App, media: &'static str, sha256: &Sha256, size: u64) -> Res {
+    pointed(app, Bucket::Files, media, sha256, size)
+}
+
+fn pointed(app: &App, bucket: Bucket, media: &str, sha256: &Sha256, size: u64) -> Res {
+    let download = app.large_files.download(For::App, bucket, sha256, media);
     let body = json!({
         "sha256": sha256.to_string(), "size": size,
         "url": download.url, "expires_at": download.expires_at,

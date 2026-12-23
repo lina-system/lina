@@ -3,6 +3,7 @@
 use std::time::SystemTime;
 
 use serde_json::Value;
+use tokio_postgres::types::Json;
 use tokio_postgres::{Client, Row};
 use uuid::Uuid;
 
@@ -152,6 +153,15 @@ const REMEMBER_SOURCE: &str = "SELECT m.message_id,
     WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.forgotten_at IS NULL
         AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
     ORDER BY m.message_id DESC LIMIT 1";
+
+// The person's newest message of the turn, never one that only passes on what others wrote. Locked until the entry that
+// cites it is written, so a forget waits and then removes the entry.
+const RECORD_SOURCE: &str = "SELECT m.message_id, m.uid, coalesce(m.ts, m.observed_at), coalesce(m.content, ''),
+        coalesce(m.native #> '{input,parts}', '[]')
+    FROM talk.messages AS m
+    WHERE m.turn_id = $1 AND m.role = 'user' AND m.speaker = 'owner' AND m.grade = 'owner' AND m.forgotten_at IS NULL
+        AND (m.native -> 'input' IS NULL OR jsonb_path_exists(m.native, '$.input.parts[*] ? (@.type != \"forwarded\" && @.type != \"pasted\")'))
+    ORDER BY m.message_id DESC LIMIT 1 FOR NO KEY UPDATE";
 
 // A steer shares the original turn. As in talk::kinds, cite the person's newest message.
 const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\n' ORDER BY n)
@@ -505,6 +515,29 @@ pub(crate) async fn remember_source_message(
         .query_opt(REMEMBER_SOURCE, &[&turn, &timezone])
         .await?
         .map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
+/// The message of the person's a record of this turn comes from.
+pub(crate) struct RecordSource {
+    pub message_id: i64,
+    pub uid: String,
+    pub said_at: SystemTime,
+    pub content: String,
+    pub parts: Vec<Value>,
+}
+
+pub(crate) async fn record_source_message(
+    tx: &Transaction<'_>,
+    turn: Uuid,
+) -> Result<Option<RecordSource>, StoreError> {
+    let row = tx.query_opt(RECORD_SOURCE, &[&turn]).await?;
+    Ok(row.map(|r| RecordSource {
+        message_id: r.get(0),
+        uid: r.get(1),
+        said_at: r.get(2),
+        content: r.get(3),
+        parts: r.get::<_, Json<Vec<Value>>>(4).0,
+    }))
 }
 
 pub(crate) async fn rule_source_message(
