@@ -13,6 +13,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     sync::{Arc, PoisonError},
+    time::Duration,
 };
 use uuid::Uuid;
 
@@ -29,6 +30,7 @@ pub struct Store {
     cap: u64,
     floor: u64,
     available: fn(&Path) -> io::Result<u64>,
+    wait: Duration,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -46,6 +48,7 @@ fn identity(repo: &str, base: &str) -> String {
     hash(format!("{repo}\0{base}").as_bytes())
 }
 
+const WAIT: Duration = Duration::from_secs(2);
 pub const WORK: &str = "/lina-work";
 const CACHES: [(&str, &str); 4] = [
     ("CARGO_HOME", "cargo"),
@@ -130,6 +133,7 @@ impl Store {
             node: node.into(),
             cap: disk::bytes(cli.cap.or(state.cap).unwrap_or(60)),
             available: disk::free,
+            wait: WAIT,
             floor: policy.unwrap_or_default().floor_mib.saturating_mul(1 << 20),
         }))
     }

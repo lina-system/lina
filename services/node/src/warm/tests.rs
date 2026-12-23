@@ -133,6 +133,66 @@ async fn failed_build_and_interrupted_attempt_stay_unpublished_for_an_hour() {
     assert!(store.due(&id, 3700).unwrap());
 }
 
+const LOCKS: [(disk::Lock, &str); 2] = [
+    (disk::Lock::Gate, "disk gate"),
+    (disk::Lock::Downloads, "downloads lock"),
+];
+
+#[tokio::test]
+async fn missing_generation_is_reported_as_missing_even_under_contention() {
+    let (_temp, store, cfg, _job) = fixture();
+    for (lock, name) in LOCKS {
+        let _held = lock.hold(&store.node, "test holder").unwrap();
+        let missing = store
+            .reserve_noting(&owner(), &cfg.image, Some(("project", "dev")), |busy| {
+                panic!("waited with nothing to wait for: {busy}")
+            })
+            .unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        assert_eq!(
+            missing.to_string(),
+            "no warm generation matches project dev and the slot image"
+        );
+        let build = store.reserve(&owner(), &cfg.image, None).unwrap_err();
+        assert!(build.to_string().contains(name), "{build}");
+    }
+}
+
+#[tokio::test]
+async fn contended_layer_names_the_holder_and_waits_a_bounded_time() {
+    let (_temp, mut store, cfg, job) = fixture();
+    let base = ("project", "dev");
+    store
+        .build(job, cfg.clone(), core(), Uuid::new_v4())
+        .await
+        .unwrap();
+    for (lock, name) in LOCKS {
+        let expected = format!(
+            "lock contention: the {name} is held by test holder (pid {})",
+            std::process::id()
+        );
+        let held = lock.hold(&store.node, "test holder").unwrap();
+        // The holder stays, so the wait ends at its bound and the run starts cold.
+        store.wait = Duration::ZERO;
+        let busy = store.reserve(&owner(), &cfg.image, Some(base)).unwrap_err();
+        assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(busy.to_string(), expected);
+        assert!(store.layer(&owner(), &cfg, base).await.is_none());
+        // The holder leaves only once the reservation has met it.
+        store.wait = Duration::from_secs(60);
+        let mut met = None;
+        let dir = store
+            .reserve_noting(&owner(), &cfg.image, Some(base), |busy| {
+                met = Some(busy.to_string());
+                drop(held);
+            })
+            .unwrap();
+        assert_eq!(met.unwrap(), expected);
+        assert!(dir.join("pin").exists());
+        sweep(&store, &cfg, HashSet::new());
+    }
+}
+
 #[tokio::test]
 async fn generation_survives_private_writes_and_replacement_until_the_last_sweep() {
     let (_temp, store, cfg, job) = fixture();

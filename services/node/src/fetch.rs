@@ -27,7 +27,7 @@ use tokio::net::{UnixListener, UnixStream};
 use uuid::Uuid;
 
 use crate::State;
-use crate::disk::{self, Full, UnlockOnDrop};
+use crate::disk::{self, Full, Held, Lock};
 use crate::protocol::{CallError, Core, LargeError, unreachable};
 use crate::slot::{FETCH_SOCK_IN_CONTAINER, NODE_BIN_IN_CONTAINER, SlotMount};
 
@@ -112,9 +112,7 @@ impl FetchServer {
         let id = &short[..12];
         let pin_dir = abs_node.join(disk::FETCH_PINS_DIR).join(id);
         let pin_lock = {
-            let gate = disk::gate(&abs_node)?;
-            gate.lock()?;
-            let _gate = UnlockOnDrop(gate);
+            let _gate = Lock::Gate.hold(&abs_node, "fetch server start")?;
             let created = (|| -> io::Result<fs::File> {
                 fs::create_dir_all(abs_node.join(disk::FETCH_PINS_DIR))?;
                 fs::DirBuilder::new().mode(0o700).create(&pin_dir)?;
@@ -450,9 +448,7 @@ fn try_hit(
     dest: Option<&Path>,
     pin_dir: Option<&Path>,
 ) -> io::Result<bool> {
-    let gate = disk::gate(folder)?;
-    gate.lock()?;
-    let _gate = UnlockOnDrop(gate);
+    let _gate = Lock::Gate.hold(folder, "large-file cache lookup")?;
     let hit = if kept.exists() {
         if let Some(at) = dest {
             link(kept, at)?;
@@ -500,24 +496,18 @@ async fn ensure_cached(
     }
     // Serialize downloads so each measures only its own incoming bytes.
     let folder_for_lock = folder.to_path_buf();
-    let _downloads = UnlockOnDrop(
-        tokio::task::spawn_blocking(move || -> io::Result<fs::File> {
-            let file = disk::downloads(&folder_for_lock)?;
-            file.lock()?;
-            Ok(file)
-        })
-        .await
-        .map_err(io::Error::other)??,
-    );
+    let _downloads = tokio::task::spawn_blocking(move || -> io::Result<Held> {
+        Lock::Downloads.hold(&folder_for_lock, "large-file download")
+    })
+    .await
+    .map_err(io::Error::other)??;
     if try_hit(folder, &kept, sha256, dest, pin_dir)? {
         return Ok(());
     }
     let (response, floor) = ask(folder, sha256).await?;
     let incoming = response.content_length().or(size).unwrap_or(0);
     let allowance = {
-        let gate = disk::gate(folder)?;
-        gate.lock()?;
-        let _gate = UnlockOnDrop(gate);
+        let _gate = Lock::Gate.hold(folder, "large-file download admission")?;
         let remaining = disk::Budget::load(folder, disk::bytes(disk), floor)?
             .download(incoming, true)?
             .ok_or(Full(disk))?;
@@ -531,9 +521,7 @@ async fn ensure_cached(
     ));
     let mut partial_guard = PartialFile(Some(partial.clone()));
     write_verified(response, &partial, sha256, allowance).await?;
-    let gate = disk::gate(folder)?;
-    gate.lock()?;
-    let _gate = UnlockOnDrop(gate);
+    let _gate = Lock::Gate.hold(folder, "large-file download publish")?;
     fs::rename(&partial, &kept)?;
     partial_guard.disarm();
     if let Some(at) = dest {
@@ -990,6 +978,10 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+
+        let busy = Lock::Downloads.try_hold(host_dir.path(), "test").unwrap();
+        let busy = busy.err().unwrap().to_string();
+        assert!(busy.contains("by large-file download (pid"), "{busy}");
 
         // Dropping FetchServer must abort the in-flight handler, release the downloads lock, and
         // remove its partial file.

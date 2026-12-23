@@ -376,6 +376,8 @@ Commit `.lina/warm.json` on the base branch. For example, `{"version":1,"command
 
 The live report lists the current generations. Matching runs keep their ordinary checkout and use `/lina-work` as their container working directory. Each gets a private overlay at `/lina-cache`. Cargo home and target, the Bun install cache and the npm cache point to `cargo`, `target`, `bun` and `npm` there. Without a match, enough space or a working overlay, the run starts cold.
 
+A layer needs the disk gate and the downloads lock for a moment. If another operation has one, the node log names the lock and its holder, for example `lock contention: the disk gate is held by disk capacity check (pid 4211)`. With a matching generation the node retries for up to 2 seconds, then starts cold. Without one it starts cold at once and logs `no warm generation matches`. A holder keeps a locked record in `gate.holder` or `downloads.holder` in the node folder. A record that is no longer locked is left from a finished or crashed holder and is never named. The log then says `an unrecorded holder`, as it does while a run opens its task folder, which takes the gate without a record.
+
 The node budgets 16 GiB of growth per build or layer and keeps 20 GiB free, respecting higher workspace floors on the same filesystem. The cap covers generations and private layers, separately from `--disk`. Actual writes can exceed estimates. The node evicts unused superseded generations first, then the least recently used unpinned generations. A layer pins its generation until the sweep removes the volume and cleans the layer through Docker, including kernel-owned overlay scratch files.
 
 ## Container images for runs

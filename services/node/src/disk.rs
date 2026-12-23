@@ -3,9 +3,10 @@
 
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
-use std::fs::{self, File};
-use std::io;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::time::{Duration, SystemTime};
 
 use lina_core::large_files::Sha256;
@@ -45,6 +46,111 @@ pub fn gate(folder: &Path) -> io::Result<File> {
 
 pub fn downloads(folder: &Path) -> io::Result<File> {
     File::open(folder)
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Lock {
+    Gate,
+    Downloads,
+}
+
+/// Fields drop in order: the record stops naming this holder before the lock is free.
+#[derive(Debug)]
+pub(super) struct Held {
+    pub(super) _record: Option<UnlockOnDrop>,
+    pub(super) _lock: UnlockOnDrop,
+}
+
+#[derive(Debug, thiserror::Error)]
+#[error("lock contention: the {lock} is held by {holder}")]
+pub(super) struct Busy {
+    lock: &'static str,
+    holder: String,
+}
+
+impl From<Busy> for io::Error {
+    fn from(busy: Busy) -> Self {
+        Self::new(io::ErrorKind::WouldBlock, busy)
+    }
+}
+
+impl Lock {
+    fn open(self, folder: &Path) -> io::Result<File> {
+        match self {
+            Self::Gate => gate(folder),
+            Self::Downloads => downloads(folder),
+        }
+    }
+
+    fn record(self, folder: &Path) -> PathBuf {
+        folder.join(match self {
+            Self::Gate => "gate.holder",
+            Self::Downloads => "downloads.holder",
+        })
+    }
+
+    pub fn hold(self, folder: &Path, by: &str) -> io::Result<Held> {
+        let file = self.open(folder)?;
+        file.lock()?;
+        Ok(self.held(folder, file, by))
+    }
+
+    pub fn try_hold(self, folder: &Path, by: &str) -> io::Result<Result<Held, Busy>> {
+        let file = self.open(folder)?;
+        if crate::try_lock(&file)? {
+            return Ok(Ok(self.held(folder, file, by)));
+        }
+        Ok(Err(Busy {
+            lock: match self {
+                Self::Gate => "disk gate",
+                Self::Downloads => "downloads lock",
+            },
+            holder: match self.holder(folder) {
+                Ok(Some(by)) => by,
+                Ok(None) => "an unrecorded holder".into(),
+                Err(e) => format!("a holder whose record cannot be read ({e})"),
+            },
+        }))
+    }
+
+    fn held(self, folder: &Path, file: File, by: &str) -> Held {
+        let lock = UnlockOnDrop(file);
+        // The record is a diagnostic. A full disk must not stop the sweep that would free it.
+        let record = self
+            .publish(folder, by)
+            .inspect_err(|e| eprintln!("lina-node: could not record the lock holder: {e}"))
+            .ok();
+        Held {
+            _record: record,
+            _lock: lock,
+        }
+    }
+
+    /// Each holder locks a new file before renaming it into place, so a locked record always
+    /// names a live holder. Release and a crash both leave it unlocked, which `holder` ignores.
+    fn publish(self, folder: &Path, by: &str) -> io::Result<UnlockOnDrop> {
+        let path = self.record(folder);
+        let next = path.with_extension("next");
+        present(fs::remove_file(&next))?;
+        let file = File::create_new(&next)?;
+        file.lock()?;
+        let mut record = UnlockOnDrop(file);
+        write!(record.0, "{by} (pid {})", process::id())?;
+        fs::rename(next, path)?;
+        Ok(record)
+    }
+
+    fn holder(self, folder: &Path) -> io::Result<Option<String>> {
+        let Some(file) = present(File::open(self.record(folder)))? else {
+            return Ok(None);
+        };
+        // Shared, so two contenders never mistake each other for the holder.
+        match file.try_lock_shared() {
+            Ok(()) => file.unlock().map(|()| None),
+            Err(TryLockError::WouldBlock) => io::read_to_string(file).map(Some),
+            Err(TryLockError::Error(e)) => Err(e),
+        }
+    }
 }
 
 pub fn bytes(gib: u64) -> u64 {
@@ -254,7 +360,6 @@ fn drop_tasks(tasks: Vec<PathBuf>, mut used: u64, over: impl Fn(u64) -> bool) ->
 #[rustfmt::skip]
 mod tests {
     use std::os::unix::fs::symlink;
-    use std::process;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::mpsc::{self, RecvTimeoutError};
@@ -277,6 +382,25 @@ mod tests {
         aged(root, &format!("tasks/{name}/log.txt"), 0, days);
         aged(root, &format!("tasks/{name}/work/made"), 100, days);
         root.join("tasks").join(name)
+    }
+
+    #[test]
+    fn contention_names_the_live_holder_and_never_a_past_one() {
+        let temp = TempDir::new("lock-holder");
+        let root = temp.path();
+        for (lock, name) in [(Lock::Gate, "disk gate"), (Lock::Downloads, "downloads lock")] {
+            let busy = || lock.try_hold(root, "contender").unwrap().err().unwrap().to_string();
+            for by in ["first", "second"] {
+                let _held = lock.hold(root, by).unwrap();
+                let expected = format!("lock contention: the {name} is held by {by} (pid {})", process::id());
+                assert_eq!([busy(), busy()], [expected.clone(), expected]);
+            }
+            // Release and a crash both leave the last record behind, unlocked.
+            assert!(lock.record(root).exists());
+            let unrecorded = lock.open(root).unwrap();
+            unrecorded.lock().unwrap();
+            assert_eq!(busy(), format!("lock contention: the {name} is held by an unrecorded holder"));
+        }
     }
 
     #[test]
