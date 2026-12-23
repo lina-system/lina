@@ -1082,7 +1082,7 @@ async fn answer_todo(
                             )
                     })
             });
-            if app.owner.anybody() && is_approval && device.is_none() {
+            if is_approval && device.is_none() {
                 return Ok(Err(Refusal::new(
                     StatusCode::FORBIDDEN,
                     "not_owner_device",

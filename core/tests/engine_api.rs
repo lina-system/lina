@@ -290,7 +290,9 @@ async fn api_card(api: &str) -> Value {
 }
 async fn api_answer(api: &str, card: &Value, body: Value) -> u16 {
     let u = format!("{api}/goals/items/{}/answer", card["id"].as_str().unwrap());
-    req_json(Method::POST, &u, None, Some(&body)).await.0
+    req_json(Method::POST, &u, Some(OWNER_ADDRESS), Some(&body))
+        .await
+        .0
 }
 
 #[allow(dead_code)]
