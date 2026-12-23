@@ -16,6 +16,8 @@ use crate::{Error, area_repos, owner_client, owner_config, parse_pairs};
 
 /// DB dumps and brain bundles are pruned after 30 days to enforce forgetting regardless of `--keep`.
 const FORGET_DAYS: i64 = 30;
+/// Ends the name of a day's earlier backup while the new one takes its place.
+const REPLACED: &str = ".old";
 
 pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let (mut url, mut keep, mut container) = (None, FORGET_DAYS, None);
@@ -32,6 +34,24 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     let config = owner_config()?;
     let today = DateTime::<Utc>::from(SystemTime::now()).date_naive();
     let folder = Path::new(folder);
+    fs::create_dir_all(folder)?;
+    let lock = fs::File::open(folder)?;
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(fs::TryLockError::WouldBlock) => {
+            return Err(Error::Storage(format!(
+                "another backup is running in {}",
+                folder.display()
+            )));
+        }
+        // Some network filesystems cannot lock a folder: a backup without the guard is better than none.
+        Err(fs::TryLockError::Error(e)) => {
+            eprintln!(
+                "lina-core: could not lock the backup folder, so do not start a second backup: {e}"
+            );
+        }
+    }
+    finish_replacements(folder)?;
     let partial = folder.join(format!("{today}.partial"));
     absent_is_removed(fs::remove_dir_all(&partial))?;
     fs::create_dir_all(&partial)?;
@@ -47,9 +67,36 @@ pub async fn run(folder: &str, flags: &[&str]) -> Result<(), Error> {
     bundle(url, forge::BRAIN, &partial, false).await?;
 
     let day = folder.join(today.to_string());
-    absent_is_removed(fs::remove_dir_all(&day))?;
+    let old = folder.join(format!("{today}{REPLACED}"));
+    absent_is_removed(fs::rename(&day, &old))?;
     fs::rename(&partial, &day)?;
+    absent_is_removed(fs::remove_dir_all(&old))?;
     Ok(prune(folder, today, keep)?)
+}
+
+/// A run stopped while it replaced a day's folder: the earlier backup goes back unless the new one took its place.
+fn finish_replacements(folder: &Path) -> io::Result<()> {
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(day) = name
+            .to_str()
+            .and_then(|n| n.strip_suffix(REPLACED))
+            .filter(|d| {
+                d.parse::<NaiveDate>()
+                    .is_ok_and(|date| date.to_string() == **d)
+            })
+        else {
+            continue;
+        };
+        let day = folder.join(day);
+        if day.exists() {
+            fs::remove_dir_all(entry.path())?;
+        } else {
+            fs::rename(entry.path(), day)?;
+        }
+    }
+    Ok(())
 }
 
 /// `pg_dump` of this machine, or with `container` the one in the store's container: an install whose store runs in

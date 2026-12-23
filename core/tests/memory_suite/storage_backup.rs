@@ -210,6 +210,98 @@ async fn a_backup_takes_the_dump_in_the_store_container_when_asked() {
 }
 
 #[tokio::test]
+async fn a_second_backup_is_refused_while_one_runs_and_the_first_keeps_its_dump() {
+    use std::io::{Read as _, Write as _};
+    let db = support::database("storage_backup_overlap");
+    open_album(&db).await;
+    let (forge, backups, bin) = (
+        tmp_dir("storage_backup_overlap_forge"),
+        tmp_dir("storage_backup_overlap_folder"),
+        tmp_dir("storage_backup_overlap_bin"),
+    );
+    repo(&forge, "album");
+    repo(&forge, "inbox");
+    let dsn = db.owner_dsn();
+    // The first run's dump says that it started, then waits until the test lets it go on.
+    fake_docker(&bin, port(&dsn));
+    fs::rename(bin.join("docker"), bin.join("dump")).unwrap();
+    let script = format!(
+        "#!/bin/sh\necho > '{0}/started'\nread -r _ < '{0}/go'\nexec '{0}/dump' \"$@\"\n",
+        bin.display()
+    );
+    fs::write(bin.join("docker"), script).unwrap();
+    fs::set_permissions(bin.join("docker"), fs::Permissions::from_mode(0o755)).unwrap();
+    let [mut started, mut go] = ["started", "go"].map(|name| {
+        let fifo = bin.join(name);
+        assert!(
+            Command::new("mkfifo")
+                .arg(&fifo)
+                .status()
+                .unwrap()
+                .success()
+        );
+        fs::File::options()
+            .read(true)
+            .write(true)
+            .open(fifo)
+            .unwrap()
+    });
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+    let url = format!("file://{}/{{repo}}.git", forge.display());
+    let folder = backups.to_str().unwrap().to_owned();
+    let first = std::thread::spawn(move || {
+        lina_cli(
+            &[("LINA_STORE_OWNER_DSN", &dsn), ("PATH", &path)],
+            &[
+                "storage",
+                "backup",
+                &folder,
+                "--forge",
+                &url,
+                "--store-container",
+                "lina-server-db-1",
+            ],
+        )
+    });
+    let (tell, told) = std::sync::mpsc::channel();
+    std::thread::spawn(move || tell.send(started.read(&mut [0]).unwrap()));
+    told.recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the first backup reached its dump");
+
+    let second = backup(&db, &backups, &forge, &[]);
+    go.write_all(b"\n").unwrap();
+    cli_ok(&first.join().unwrap());
+    let day = backups.join(today().to_string());
+    eq! { names(&day), ["album.bundle", "db.dump", "inbox.bundle"] };
+    let said = cli_err(&second);
+    eq! { said.trim_end(), format!("lina-core: another backup is running in {}", backups.display()) };
+    // The lock ends with its run.
+    cli_ok(&backup(&db, &backups, &forge, &[]));
+    eq! { names(&backups), [today().to_string()] };
+}
+
+#[tokio::test]
+async fn a_day_whose_replacement_was_cut_off_gets_its_earlier_backup_back() {
+    let db = support::database("storage_backup_cut_off");
+    let backups = tmp_dir("storage_backup_cut_off_folder");
+    let (before, day) = ((today() - Days::new(1)).to_string(), today().to_string());
+    for (name, holds) in [
+        (format!("{before}.old"), "earlier"),
+        (format!("{day}.old"), "earlier"),
+        (day.clone(), "newer"),
+    ] {
+        fs::create_dir(backups.join(&name)).unwrap();
+        fs::write(backups.join(name).join("db.dump"), holds).unwrap();
+    }
+    // Even a run that then fails leaves both days with a complete backup.
+    cli_err(&backup(&db, &backups, &backups.join("nowhere"), &[]));
+    eq! { names(&backups), [before.clone(), day.clone(), format!("{day}.partial")] };
+    let dump = |day: &str| fs::read_to_string(backups.join(day).join("db.dump")).unwrap();
+    eq! { dump(&before), "earlier" };
+    eq! { dump(&day), "newer" };
+}
+
+#[tokio::test]
 async fn a_backup_with_no_pg_dump_here_says_to_name_the_store_container() {
     let db = support::database("storage_backup_no_pg_dump");
     let (forge, backups, bin) = (
