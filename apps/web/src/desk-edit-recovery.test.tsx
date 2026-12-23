@@ -21,7 +21,7 @@ async function editing(wide: boolean) {
   const source = new SyntheticSource({ deskVersions: true }), save = vi.spyOn(source.deskVersions!, "save");
   const app = await openApp(address, { source, wide }), file = async () => within(await app.findByTestId("screen-file"));
   fireEvent.click(await (await file()).findByRole("button", button("편집")));
-  fireEvent.input(await (await file()).findByLabelText("내 초안"), { target: { value: "my own line" } });
+  fireEvent.input(await (await file()).findByLabelText("텍스트 편집"), { target: { value: "my own line" } });
   const visitGoal = async () => {
     await go("#/goals/G1");
     await waitFor(() => expect(app.queryByTestId("screen-file")).toBeNull());
@@ -34,13 +34,13 @@ test.each([["desktop", true], ["phone", false]])("an unsaved edit survives a vis
   await visitGoal();
   await go(address);
   const back = await file();
-  expect((await back.findByLabelText<HTMLTextAreaElement>("내 초안")).value).toBe("my own line");
+  expect((await back.findByLabelText<HTMLTextAreaElement>("텍스트 편집")).value).toBe("my own line");
   expect(back.queryByText("새 버전 있음")).toBeNull();
   fireEvent.click(back.getByRole("button", button("취소")));
   await visitGoal();
   await go(address);
   fireEvent.click(await (await file()).findByRole("button", button("편집")));
-  const again = await (await file()).findByLabelText<HTMLTextAreaElement>("내 초안");
+  const again = await (await file()).findByLabelText<HTMLTextAreaElement>("텍스트 편집");
   expect(again.value).toContain("drums +1 dB");
   expect(save).not.toHaveBeenCalled();
   fireEvent.input(again, { target: { value: "saved line" } });
@@ -51,7 +51,7 @@ test.each([["desktop", true], ["phone", false]])("an unsaved edit survives a vis
   await visitGoal();
   await go(address);
   await (await file()).findByRole("button", button("편집"));
-  expect((await file()).queryByLabelText("내 초안")).toBeNull();
+  expect((await file()).queryByLabelText("텍스트 편집")).toBeNull();
 });
 
 test("a file changed while the edit was away shows both texts and is written only when the reader says so", async () => {
@@ -101,7 +101,7 @@ test("another sign-in never sees the edit, not even from an answer that arrives 
   vi.spyOn(api, "save").mockReturnValue(new Promise((resolve) => { answer = resolve; }));
   const first = panel();
   fireEvent.click(first.getByRole("button", button("편집")));
-  fireEvent.input(await first.findByLabelText("내 초안"), { target: { value: "private line" } });
+  fireEvent.input(await first.findByLabelText("텍스트 편집"), { target: { value: "private line" } });
   fireEvent.click(first.getByRole("button", button("저장")));
   clearFileEdits(source);
   cleanup();
@@ -117,10 +117,22 @@ test("the app drops an unsaved edit when the sign-in ends", async () => {
   const source = new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }), token: () => null });
   const panel = render(<VersionPanel {...take} file={opened} etag={opened.etag} source={source} api={synthetic.deskVersions!} onChanged={vi.fn()} />);
   fireEvent.click(panel.getByRole("button", button("편집")));
-  fireEvent.input(await panel.findByLabelText("내 초안"), { target: { value: "private line" } });
+  fireEvent.input(await panel.findByLabelText("텍스트 편집"), { target: { value: "private line" } });
   cleanup();
   expect(hasUnsavedEdit(source)).toBe(true);
   const ended = render(<App store={new Store(source)} />);
   await ended.findByTestId("token-entry");
   expect(hasUnsavedEdit(source)).toBe(false);
+});
+
+test("the editor numbers every line and counts the lines and bytes that a save would write", async () => {
+  const { save, file } = await editing(true), panel = await file(), field = panel.getByLabelText<HTMLTextAreaElement>("텍스트 편집");
+  const numbered = () => [...field.parentElement!.querySelectorAll("li")].map((line) => line.textContent);
+  expect(numbered()).toEqual(["my own line"]);
+  fireEvent.input(field, { target: { value: "가\n\nb\n" } });
+  expect(numbered()).toEqual(["가", "", "b", ""]);
+  expect(panel.getByTestId("draft-size").textContent).toBe("UTF-8 · 4줄 · 7 B");
+  fireEvent.click(panel.getByRole("button", button("저장")));
+  await waitFor(() => expect(save).toHaveBeenCalledOnce());
+  expect((save.mock.calls[0][1] as Blob).size).toBe(7);
 });

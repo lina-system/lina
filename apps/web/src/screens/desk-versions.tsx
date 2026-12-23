@@ -1,5 +1,5 @@
 import type { ComponentChildren } from "preact";
-import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "preact/hooks";
 import type { Address, Lookup, Version, VersionSource } from "../../../client/src/data/desk-versions";
 import type { DeskFile, ReadResult, Source, WriteResult } from "../../../client/src/data/source";
 import { DESK_WORD, previewOf, sizeLabel } from "../../../client/src/model/desk";
@@ -246,16 +246,20 @@ export function VersionPanel({ repo, path, file, etag, api, source, lookup, onCh
   </>)}</>;
 }
 
+/** The draft as a save writes it, in the line ends the file came with. */
+const textBlob = ({ original, value }: Extract<Draft, { kind: "text" }>) => new Blob([original.includes("\r\n") ? value.replace(/\r?\n/g, "\r\n") : value]);
+
 function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
   name: string; panel: Extract<Panel, { kind: "editing" }>; busy: boolean; focused: boolean; setPanel: (next: Panel) => void;
   cancel: () => void; retry: () => void; save: (content: Blob, tag: string) => void;
 }) {
-  const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null);
+  const { draft, conflict } = panel, field = useRef<HTMLTextAreaElement>(null), id = useId();
+  const lines = draft.kind === "text" ? draft.value.split(/\r?\n/) : [];
   // The bar's Edit button leaves with the bar's actions, so the field takes the focus from it.
   useLayoutEffect(() => { if (focused) field.current?.focus({ preventScroll: true }); }, []);
   const unchanged = draft.kind === "text" && draft.original === draft.value;
   const submit = () => {
-    const value = draft.kind === "upload" ? draft.value : new Blob([draft.original.includes("\r\n") ? draft.value.replace(/\r?\n/g, "\r\n") : draft.value]);
+    const value = draft.kind === "upload" ? draft.value : textBlob(draft);
     save(value, conflict?.kind === "latest" ? conflict.etag : panel.etag);
   };
   return <div class="version-editor">
@@ -265,7 +269,12 @@ function Editor({ name, panel, busy, focused, setPanel, cancel, retry, save }: {
         : typeof conflict.content === "string" ? <><p>{V.current}</p><pre class="desk-text">{conflict.content}</pre></>
         : <LatestFile name={name} blob={conflict.content} />}
     </div>}
-    {draft.kind === "text" ? <label>{V.mine}<textarea ref={field} disabled={busy} rows={10} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></label> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
+    {draft.kind === "text" ? <div class="version-draft">
+      <label for={id}>{conflict ? V.mine : V.edit}</label><span data-testid="draft-size">{V.draftSize(lines.length, sizeLabel(textBlob(draft).size))}</span>
+      {/* The same text under the field gives each line its number, also where a line wraps, and the box its height. */}
+      <div class="version-field"><ol aria-hidden="true">{lines.map((line, index) => <li key={index}>{line}</li>)}</ol>
+        <textarea id={id} ref={field} disabled={busy} spellcheck={false} value={draft.value} onInput={(event) => setPanel({ ...panel, draft: { ...draft, value: event.currentTarget.value } })} /></div>
+    </div> : <p>{draft.value.name}{SEP}{sizeLabel(draft.value.size)}</p>}
     <div class="file-actions">
       <button type="button" class="is-main" disabled={busy || unchanged || conflict?.kind === "unread"} onClick={submit}>{focused && <CheckIcon />}{conflict ? V.saveOver : W.save}</button>
       <button type="button" disabled={busy} onClick={cancel}>{W.cancel}</button>
