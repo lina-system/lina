@@ -334,11 +334,10 @@ impl Ledger {
         let len = file.metadata().map_err(OwnerError::Ledger)?.len();
         if let Err(err) = file.write_all(&line).and_then(|()| file.sync_all()) {
             // Half a line, as a full disk leaves it, would make the whole ledger unreadable.
-            let err = file.set_len(len).map_or_else(
-                |undo| io::Error::other(format!("{err}; ledger not restored: {undo}")),
-                |()| err,
-            );
-            return Err(OwnerError::Ledger(err));
+            return Err(OwnerError::Ledger(match file.set_len(len) {
+                Ok(()) => err,
+                Err(undo) => io::Error::other(format!("{err}; ledger not restored: {undo}")),
+            }));
         }
         sync_dir(parent).map_err(OwnerError::Ledger)?;
         let _ = file.unlock();
