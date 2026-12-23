@@ -606,10 +606,9 @@ mod tests {
             let faults = parse(&on(json!(["user_computer"]))).unwrap_err();
             assert_eq!(faults.len(), 1, "{faults:?}");
             assert_eq!(faults[0].0, "machines[0].add_ons[0].kind");
-            assert!(
-                faults[0].1.starts_with(add_on["kind"].as_str().unwrap()),
-                "{faults:?}"
-            );
+            let kind = add_on["kind"].as_str().unwrap();
+            let why = "needs a node, and a user computer that is not also main_core has none";
+            assert_eq!(faults[0].1, format!("{kind} {why}"));
             assert!(
                 parse(&on(json!(["user_computer", "main_core"]))).is_ok(),
                 "{add_on}"
