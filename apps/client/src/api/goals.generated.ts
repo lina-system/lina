@@ -407,7 +407,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do. */
+        /** @description The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended, or since a run of it failed after that, leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do. */
         post: operations["markGoalSeen"];
         delete?: never;
         options?: never;
@@ -967,7 +967,7 @@ export interface components {
             working: components["schemas"]["BoardWork"][];
         };
         BoardFailure: {
-            /** @description The line of the failed run, else the line of the goal. What an unverified run claims of itself is never here. */
+            /** @description The line of the failed run, else the line of the goal, else the failure or the limit the core recorded. For a run lost with its node it always says so. What an unverified run claims of itself is never here. */
             line: string;
             /** Format: uuid */
             run: string | null;
@@ -983,7 +983,7 @@ export interface components {
             item: components["schemas"]["Item"];
             /**
              * Format: int64
-             * @description When the wait began, in Unix seconds. A question held back at first waits from when it was shown.
+             * @description When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal whose run failed after the stop from that failure.
              */
             waiting_since: number;
         };

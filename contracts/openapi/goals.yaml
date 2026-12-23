@@ -115,7 +115,7 @@ paths:
   /goals/items/{id}/seen:
     post:
       operationId: markGoalSeen
-      description: 'The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do.'
+      description: 'The person opened this goal (lina#384). A done or stopped goal they had not opened since it ended, or since a run of it failed after that, leaves the board. For any other goal nothing is written and the answer is the same. 404 unknown_item when no goal has this id, also for the id of a task or a to-do.'
       parameters: [{$ref: '#/components/parameters/Id'}]
       responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/Item'}}}}, '401': {$ref: '#/components/responses/ErrorResponse'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/ErrorResponse'}}
   /goals/items/{id}/title:
@@ -623,14 +623,14 @@ components:
       required: [item, waiting_since, failure]
       properties:
         item: {$ref: '#/components/schemas/Item'}
-        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown.'}
+        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal whose run failed after the stop from that failure.'}
         failure: {description: 'Why a goal waits; null for a to-do.', nullable: true, oneOf: [{$ref: '#/components/schemas/BoardFailure'}, {enum: [null]}]}
     BoardFailure:
       type: object
       additionalProperties: false
       required: [line, task, run]
       properties:
-        line: {type: string, description: 'The line of the failed run, else the line of the goal. What an unverified run claims of itself is never here.'}
+        line: {type: string, minLength: 1, description: 'The line of the failed run, else the line of the goal, else the failure or the limit the core recorded. For a run lost with its node it always says so. What an unverified run claims of itself is never here.'}
         task: {type: string, format: uuid, nullable: true, description: 'The task of the failed run; null when the goal stopped at a limit and no run failed.'}
         run: {type: string, format: uuid, nullable: true}
     BoardWork:

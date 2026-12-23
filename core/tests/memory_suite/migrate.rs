@@ -2276,9 +2276,14 @@ async fn a_goal_that_ended_before_the_seen_mark_counts_as_seen() {
         SELECT ('00000000-0000-0000-0000-00000000000' || n)::uuid, 'alpha', 'goal', 'Prompt' FROM generate_series(1, 3) AS n;
     INSERT INTO goals.goals (goal_id, agent, conversation_id, title, direction, state, state_at)
         SELECT conversation_id, 'alpha', conversation_id, right(conversation_id::text, 1), 'Go.',
-            (ARRAY['done', 'stopped', 'open'])[right(conversation_id::text, 1)::int], '2026-01-01T00:00:00Z' FROM talk.conversations;" };
+            (ARRAY['done', 'stopped', 'open'])[right(conversation_id::text, 1)::int], '2026-01-01T00:00:00Z' FROM talk.conversations;
+    -- The run of the stopped goal was rejected after the stop.
+    INSERT INTO goals.tasks (task_id, goal_id, n, title, done_when, kind, brief)
+        SELECT goal_id, goal_id, 1, 'Task', 'ok', 'other', 'b' FROM goals.goals WHERE state = 'stopped';
+    INSERT INTO goals.runs (run_id, task_id, attempt, brief, started_by, state, verified_by, state_at)
+        SELECT task_id, task_id, 1, 'b', 'plan', 'rejected', 'core', '2026-01-02T00:00:00Z' FROM goals.tasks;" };
     store.migrate("lina");
-    let seen: Vec<(String, bool, bool)> = rows! { c,
-    "SELECT state, seen_at IS NOT DISTINCT FROM state_at, seen_at IS NULL FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1), r.get(2)) };
-    eq! { seen, [("done", true, false), ("stopped", true, false), ("open", false, true)].map(|(s, same, none)| (s.to_owned(), same, none)) };
+    let seen: Vec<(String, Option<String>)> = rows! { c,
+    "SELECT state, (seen_at AT TIME ZONE 'UTC')::date::text FROM goals.goals ORDER BY title" => |r| (r.get(0), r.get(1)) };
+    eq! { seen, [("done", Some("2026-01-01")), ("stopped", Some("2026-01-02")), ("open", None)].map(|(s, at)| (s.to_owned(), at.map(str::to_owned))) };
 }

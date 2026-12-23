@@ -182,16 +182,16 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 | `done` | Each goal that ended in the last 7 days and was not opened since. | Newest end first. |
 | `own` | The person's own open to-dos. | Earliest due date first, then those without one, oldest first. |
 
-A goal waits for the person when nothing else moves it on and no question of its own is open:
+A goal waits for the person when nothing else moves it on and no question of its own is before them. A question still held back hides nothing; once it is shown, it is listed in place of its goal.
 
-- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node. Opening the goal takes it off the board.
+- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again and waits from then.
 - It is open, no run is under way, the last run of a planned task failed, and a request linked to it is `blocked` in `goals.request_ledger`. The driver starts nothing more on such a goal by itself. It stays on the board until the block clears, whether or not it is opened.
 
 Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A goal its agent stopped with nothing failed is in `done` with the state `stopped`. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
 
-`failure.line` is the line of the failed run, else the goal's line. An unverified run's own words are left out, as on the goal's card, because nothing checked them.
+`failure.line` is the line of the failed run, else the goal's line, else the recorded failure of the run or the limit the goal stopped at, in the core's words. It is never empty. A run lost with its node always reads as lost, since the core sets no line for one and an older line would hide it. An unverified run's own words are left out, as on the goal's card, because nothing checked them.
 
-`POST /goals/items/{id}/seen` records in `goals.goals.seen_at` that the person opened a goal that is done or stopped. A `seen_at` before `state_at` belongs to an earlier end, so a goal that was resumed and ended again is listed again. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
+`POST /goals/items/{id}/seen` records in `goals.goals.seen_at` that the person opened a goal that is done or stopped. It holds the time of the news the person saw: the later of `state_at` and the failure that `failure` names. A `seen_at` before that belongs to earlier news, so a goal that was resumed and ended again is listed again. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
 
 ## How the watcher checks area decisions
 

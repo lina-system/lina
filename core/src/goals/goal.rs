@@ -95,10 +95,18 @@ const UNDO: &str =
     "UPDATE goals.goals SET state = 'open', state_why = '', end_reason = NULL, state_at = now(), changed_at = now(),
         wake_tries = 0, wakes = 0
     WHERE goal_id = $1";
-/// Only an ended goal not opened since: a write on an open goal would give it a new handoff scope and cancel a handoff in
-/// progress. An end can carry a later time than this transaction's, and a mark before it would count as not seen.
-const SEEN: &str = "UPDATE goals.goals SET seen_at = greatest(now(), state_at)
-    WHERE goal_id = $1 AND state IN ('done', 'stopped') AND (seen_at IS NULL OR seen_at < state_at)";
+/// Only an ended goal with news since: a write on an open goal would give it a new handoff scope and cancel a handoff in
+/// progress. The mark is the time of the news, not of the opening: a failure that waits for the lock meanwhile carries
+/// the time its transaction began, which can be before this one's.
+const SEEN: &str = concat!(
+    "UPDATE goals.goals SET seen_at = news.at
+    FROM (SELECT g.goal_id, greatest(g.state_at, failed.state_at) AS at
+        FROM goals.goals g LEFT JOIN LATERAL (",
+    super::board::last_failure!(),
+    ") failed ON true
+        WHERE g.goal_id = $1 AND g.state IN ('done', 'stopped')) news
+    WHERE goals.goal_id = news.goal_id AND (goals.seen_at IS NULL OR goals.seen_at < news.at)"
+);
 const KNOWN: &str = "SELECT FROM goals.goals WHERE goal_id = $1";
 /// A linked goal (`task_id` set) reports to the goal that handed it the part, never to the person, whatever its task's state.
 const GOAL_META: &str =
@@ -1014,7 +1022,8 @@ pub async fn goal_undo_done(tx: &Transaction<'_>, goal: GoalId) -> Result<Undone
 }
 
 /// Records that the person opened a goal (lina#384), `false` when no goal has this id. It is no change of the goal's
-/// work, so it leaves `changed_at` and `wake_tries` alone; a second opening writes nothing and appends no event.
+/// work, so it leaves `changed_at` and `wake_tries` alone; a second opening without news writes nothing and appends no
+/// event.
 pub async fn goal_seen(tx: &Transaction<'_>, goal: GoalId) -> Result<bool, StoreError> {
     Ok(
         lock_exec_event(tx, SEEN, &[&goal.0], Kind::Goal, goal.0).await?

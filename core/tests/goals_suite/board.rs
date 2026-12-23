@@ -134,6 +134,17 @@ async fn the_earliest_due_comes_first_and_then_the_longest_wait() {
     let grouped = [ids(&read, "needs_me"), ids(&read, "own")].concat();
     eq! { grouped.len(), listed.len() };
     eq! { BTreeSet::from_iter(grouped), BTreeSet::from_iter(listed) };
+
+    // Goals that wait stand among the to-dos by the same rule.
+    let limited = async |title: &str, due: Option<&str>, hours: i32| -> GoalId {
+        let goal = open_goal(&s, "alpha", title, None).await;
+        stop_at_limit(&s, goal).await;
+        ex! { &s, "UPDATE goals.goals SET due = $2::text::date, state_at = now() - make_interval(hours => $3) WHERE goal_id = $1", goal.0, due, hours };
+        goal
+    };
+    let goal_due = limited("Due between", Some("2030-01-03"), 1).await;
+    let goal_four = limited("Four hours", None, 4).await;
+    eq! { ids(&board(&s).await, "needs_me"), [early.0, goal_due.0, late.0, five.0, goal_four.0, three.0, held.0] };
 }
 
 #[tokio::test]
@@ -191,6 +202,93 @@ async fn a_goal_waits_on_the_person_only_when_nothing_else_moves_it_on() {
     eq! { failure(&read, claims)["run"], json!(unverified.run.0) };
     eq! { ids(&read, "done"), [given_up.0] };
     eq! { read["done"][0]["state"], json!("stopped") };
+}
+
+#[tokio::test]
+async fn a_failure_after_the_person_opened_a_stopped_goal_is_news() {
+    let db = db_init("board_late", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    let goal = open_goal(&s, "alpha", "Stopped while checking", None).await;
+    let (_, run) = started(&s, goal, m).await;
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some(BLOCKED),
+        head: None,
+    };
+    ok! { sh! { &s, |tx| goals::run_end(tx, run.run, run.claim, end).await } };
+    stop(&s, goal, "enough").await;
+    ex! { &s, "UPDATE goals.goals SET state_at = now() - interval '2 hours' WHERE goal_id = $1", goal.0 };
+    seen(&s, goal).await;
+    ok! { sh! { &s, |tx| goals::run_check(tx, run.run, Check::Rejected("not sorted")).await } };
+
+    let read = board(&s).await;
+    eq! { ids(&read, "needs_me"), [goal.0], "{read}" };
+    let failed: i64 = q1! { &s, "SELECT floor(extract(epoch FROM state_at))::bigint FROM goals.runs WHERE run_id = $1", run.run.0 };
+    eq! { read["needs_me"][0]["waiting_since"], json!(failed) };
+
+    seen(&s, goal).await;
+    eq! { ids(&board(&s).await, "needs_me"), [] as [Uuid; 0] };
+    let seq = s.last_event().await.unwrap();
+    seen(&s, goal).await;
+    eq! { events_after(&s, seq).await, [] };
+}
+
+#[tokio::test]
+async fn a_question_held_back_does_not_hide_its_goal() {
+    let db = db_init("board_held", &["alpha"]);
+    let s = store(&db, 2).await;
+    let held = async |title: &str| -> (GoalId, TodoId) {
+        let goal = open_goal(&s, "alpha", title, None).await;
+        let new = NewTodo {
+            judgement: true,
+            held: true,
+            ..asked(Some(goal), title, None)
+        };
+        (goal, open_todo(&s, "alpha", new).await.unwrap())
+    };
+    let (limited, spend) = held("Stopped at a limit").await;
+    stop_at_limit(&s, limited).await;
+    let (given_up, keep) = held("Stopped by its agent").await;
+    stop(&s, given_up, "no longer wanted").await;
+
+    let read = board(&s).await;
+    eq! { ids(&read, "needs_me"), [limited.0], "{read}" };
+    eq! { ids(&read, "done"), [given_up.0] };
+
+    ex! { &s, "UPDATE goals.todos SET shown_at = now()" };
+    let read = board(&s).await;
+    eq! { BTreeSet::from_iter(ids(&read, "needs_me")), BTreeSet::from([spend.0, keep.0]) };
+    eq! { ids(&read, "done"), [] as [Uuid; 0] };
+}
+
+#[tokio::test]
+async fn a_goal_stopped_at_a_limit_without_a_line_names_the_limit() {
+    let db = db_init("board_limit", &["alpha"]);
+    let s = store(&db, 2).await;
+    let limited = open_goal(&s, "alpha", "Stopped at a limit", None).await;
+    stop_at_limit(&s, limited).await;
+    let why = failure(&board(&s).await, limited);
+    // `stop_at_limit` stores the limit `runs`.
+    ok! { why["line"].as_str().unwrap().contains("runs"), "{why}" };
+}
+
+#[tokio::test]
+async fn a_run_lost_with_its_node_says_so_over_an_older_line() {
+    let db = db_init("board_lost", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    for (title, line) in [("Lost", ""), ("Lost at work", "Sorting by size")] {
+        let goal = open_goal(&s, "alpha", title, None).await;
+        let (task, run) = started(&s, goal, m).await;
+        ex! { &s, "UPDATE goals.runs SET line = $2, lease_until = now() - interval '1 hour' WHERE run_id = $1", run.run.0, line };
+        ok! { sh! { &s, |tx| goals::run_lost(tx, run.run).await } };
+        stop(&s, goal, "").await;
+        let why = failure(&board(&s).await, goal);
+        ok! { why["line"].as_str().unwrap().contains("node"), "{title}: {why}" };
+        eq! { (&why["task"], &why["run"]), (&json!(task.0), &json!(run.run.0)) };
+    }
 }
 
 #[tokio::test]
