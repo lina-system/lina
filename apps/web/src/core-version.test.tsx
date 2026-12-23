@@ -1,0 +1,40 @@
+import { cleanup, waitFor } from "@testing-library/preact";
+import { afterEach, describe, expect, test, vi } from "vitest";
+import { sideToUpdate } from "../../client/src/model/core-version";
+import { SyntheticSource } from "./data/synthetic-source";
+import { openApp } from "./test/helpers";
+import { APP_VERSION } from "./version";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+describe("the core versions the app supports (docs/development/versioning.md)", () => {
+  test("a core of the app's release is supported, the release on either side of it is not", () => {
+    const app = "0.1.0-alpha.10";
+    for (const core of [app, "0.1.0-alpha.10.dev", "0.1.0-alpha.10.dev.4400+abc1234567", "0.1.0-alpha.10.dev+abc1234567", "0.1.0-alpha.10.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, null]);
+    for (const core of ["0.0.1-alpha.1.1", "0.1.0-alpha.2", "0.1.0-alpha.9", "0.1.0-alpha.9.dev.9999+abc1234567", "0.1.0-alpha.9.nightly.20261220"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "core"]);
+    for (const core of ["0.1.0-alpha.11", "0.1.0-alpha.11.dev.1+abc1234567", "0.1.0", "0.1.1", "0.2.0-dev.5000+abc1234567"]) expect([core, sideToUpdate(app, core)]).toEqual([core, "app"]);
+    for (const core of ["0.2.0", "0.2.0-dev", "0.2.0-dev.5000+abc1234567", "0.2.0-nightly.20270301", "0.2.0-rc.1"]) expect([core, sideToUpdate("0.2.0-dev.5100+def1234567", core)]).toEqual([core, null]);
+    expect([sideToUpdate("0.2.0", "0.1.9"), sideToUpdate("0.2.0", "0.2.1"), sideToUpdate("0.10.0", "0.9.0")]).toEqual(["core", "app", "core"]);
+  });
+
+  test("a version that cannot be read makes no claim", () => {
+    for (const core of [undefined, "", "unknown", "0.1", "0.1.0-beta.1", "0.1.0-alpha", "0.1.0-alpha.1 (old)", "v0.1.0"]) expect([core, sideToUpdate("0.1.0-alpha.2", core)]).toEqual([core, null]);
+    expect(sideToUpdate("dev", "0.1.0-alpha.2")).toBeNull();
+  });
+
+  test("every screen names the side to update, and the notice leaves once a reconnect reads a supported core", async () => {
+    for (const [core, notice] of [["0.0.1-alpha.1.1", "코어 업데이트 필요"], ["0.99.0", "앱 업데이트 필요"], [APP_VERSION, null], ["unknown", null]] as const) {
+      for (const wide of [true, false]) {
+        const view = await openApp("#/todos", { wide, source: new SyntheticSource({ now: Math.floor(Date.now() / 1000), core }) });
+        await waitFor(() => expect(view.store.status("status")).toBe("ok"));
+        await waitFor(() => expect([core, view.queryByTestId("version-notice")?.textContent ?? null]).toEqual([core, notice]));
+        view.unmount();
+      }
+    }
+    const source = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }), view = await openApp("#/todos", { source });
+    await waitFor(() => expect(view.getByTestId("version-notice")).toBeTruthy());
+    source.core = APP_VERSION;
+    source.dropStreams();
+    await waitFor(() => expect(view.queryByTestId("version-notice")).toBeNull(), { timeout: 5000 });
+  });
+});

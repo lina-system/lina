@@ -516,7 +516,7 @@ describe("first-screen route discipline", () => {
 
   test("first paint reads lists, notices, and settings only; slow routes follow after paint unless wanted", async () => {
     expect(LIST_ROUTES).toEqual([["items"], ["items", "final:50"], ["agents"]]);
-    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels"]);
+    expect(SLOW_ROUTES.map(([n]) => n)).toEqual(["settingsModels", "status"]);
 
     const src1 = new SyntheticSource({ now: NOW });
     const names1 = askedRoutes(src1);

@@ -9,6 +9,7 @@ import { useClock, useStore, type Store, type Want } from "../../client/src/data
 import { forgetToken, readToken } from "../../client/src/data/token";
 import { WORK_ONLY } from "./mode";
 import { buildModel, firstChat, type Model } from "../../client/src/model";
+import { sideToUpdate } from "../../client/src/model/core-version";
 import { itemAgent } from "../../client/src/model/items";
 import { heldQuestion, todoTitle } from "../../client/src/model/todos";
 import { browserPushHost, type OpenRequest, type PushHost } from "./push";
@@ -34,6 +35,7 @@ import { TodoListScreen, TodoPanelBody, TodoPanelHead } from "./screens/todo-lis
 import { captureScroll, phoneRegions, restoreScroll } from "./ui/canon/phone-stack";
 import { slideMotion } from "./stack-motion";
 import { TokenEntry } from "./token-entry";
+import { APP_VERSION } from "./version";
 import { ActionsCtx, useActions, useActionsFor } from "./ui/actions";
 import { BackIcon } from "./ui/icons";
 import { PageHeader } from "./ui/page-header";
@@ -161,10 +163,12 @@ export function Freshness() {
     else if (!current) line = { text: store.live === "down" || now - since > STALE_AFTER_S ? W.stale : W.fresh(Math.max(0, Math.floor(now - since))), tone: "" };
   }
   const failed = !store.offline && model.errors.length > 0, again = failed && (unread || store.ensuredFailed() || store.status("notices") === "failed");
+  const update = store.status("status") === "ok" ? sideToUpdate(APP_VERSION, store.get("status")?.core_version) : null;
   return (
-    <span class="freshness" data-testid="freshness" data-quiet={line.text || failed ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
+    <span class="freshness" data-testid="freshness" data-quiet={line.text || failed || update ? undefined : ""} style={again ? { display: "flex", alignItems: "baseline", justifyContent: wide ? "flex-start" : "center", minWidth: 0 } : undefined}>
       <span class={line.tone} data-testid="freshness-line">{line.text}</span>
       {failed ? <span class="is-orange" data-testid="read-failed" style={again ? { overflow: "hidden", textOverflow: "ellipsis", minWidth: 0 } : undefined}>{`${line.text ? SEP : ""}${W.readFailed()}`}</span> : null}
+      {update ? <span class="is-orange" data-testid="version-notice" style={{ flex: "none" }}>{line.text || failed ? SEP : ""}{W.updateNeeded[update]}</span> : null}
       {again ? <button type="button" class="text-button" style={{ flex: "none" }} onClick={() => void store.readFailed()} data-testid="read-again">{W.retry}</button> : null}
     </span>
   );
