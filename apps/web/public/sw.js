@@ -11,9 +11,13 @@ const WORDS = {
 const LANGUAGE_URL = new URL("language", self.registration.scope).href;
 
 async function keptLanguage() {
-  const kept = await caches.match(LANGUAGE_URL).catch(() => undefined);
-  const language = kept && (await kept.text());
-  return Object.hasOwn(WORDS, language) ? language : "ko";
+  try {
+    const kept = await caches.match(LANGUAGE_URL), language = kept && (await kept.text());
+    if (Object.hasOwn(WORDS, language)) return language;
+  } catch (error) {
+    console.error("push: the kept language could not be read", error);
+  }
+  return "ko";
 }
 
 // A copy of foldReason in src/model/fold.ts (src/sw.test.ts runs both on the same sentences): a sentence that shows a

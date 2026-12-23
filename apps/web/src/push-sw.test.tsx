@@ -290,7 +290,7 @@ describe("service worker & PWA manifest", () => {
   const SCOPE = "https://hub.example/app/";
   interface SwShown { readonly title: string; readonly tag: string; readonly body: string; readonly silent?: boolean; readonly lang?: string; readonly navigate?: string; readonly data: { kind?: string; target?: string; navigate?: string }; close(): void; }
 
-  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, language?: string) {
+  function worker(windows: { url: string; focused: boolean }[] = [], scope = SCOPE, language?: string | (() => Promise<Response>)) {
     const listeners = new Map<string, (ev: object) => void>();
     let shown: SwShown[] = [];
     const opened: string[] = [];
@@ -312,7 +312,7 @@ describe("service worker & PWA manifest", () => {
       async claim() {},
     };
     const self = { registration, clients, skipWaiting() {}, addEventListener: (t: string, l: (ev: object) => void) => listeners.set(t, l) };
-    const caches = { match: async (url: string) => (language && url === `${scope}language` ? new Response(language) : undefined) };
+    const caches = { match: async (url: string) => (!language || url !== `${scope}language` ? undefined : typeof language === "string" ? new Response(language) : language()) };
     runInNewContext(readFileSync("web/public/sw.js", "utf8"), { self, URL, console, fetch, caches });
     const dispatch = async (t: string, ev: object) => { let w: Promise<unknown> = Promise.resolve(); listeners.get(t)?.({ ...ev, waitUntil: (p: Promise<unknown>) => (w = p) }); await w; };
     return { push: (m: PushMessage | string) => dispatch("push", { data: { json: () => (typeof m === "string" ? JSON.parse(m) : m) } }), click: (n: SwShown) => dispatch("notificationclick", { notification: n }), message: (d: unknown) => dispatch("message", { data: d, source: { postMessage: (m: unknown) => posted.push(m) } }), shown: () => shown, shows: () => shows, opened, posted, focused };
@@ -453,6 +453,16 @@ describe("service worker & PWA manifest", () => {
     const sw = worker([], SCOPE, kept);
     for (const kind of Object.keys(words.PUSH_LINE) as (keyof typeof PUSH_LINE)[]) await sw.push(show({ kind, tag: kind, recommend: "90일", body: "" }));
     expect(sw.shown().map((n) => [n.tag, n.body, n.lang])).toEqual(Object.entries(words.PUSH_LINE).map(([kind, line]) => [kind, `${line}\n${words.PUSH_RECOMMEND}${SEP}90일`, lang]));
+  });
+
+  test.each([
+    ["the cache", async () => { throw new DOMException("gone", "UnknownError"); }],
+    ["the kept language", async () => new Response(new ReadableStream({ start: (body) => body.error(new TypeError("cut off")) }))],
+  ])("a notification still shows, in Korean, when %s cannot be read", async (_, kept) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const sw = worker([], SCOPE, kept);
+    await sw.push(show({ body: "" }));
+    expect(sw.shown().map((n) => [n.title, n.body, n.lang])).toEqual([["배포 순서 정하기", PUSH_LINE.ask, "ko"]]);
   });
 
   // A new address replaces the worker, and a reload that meets the replacement may never be answered.
