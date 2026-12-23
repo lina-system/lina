@@ -14,6 +14,7 @@
 | Change history | Two commits touch the skill up to the pin: `98b7ee80ba` (2026-09-05) reduced several operators to KORAIL's timetable, and `b1d9915a40` (2026-09-15) added the CLI's update command. The first also wrote the guide. |
 | What LINA reuses | Facts only: the public page, that the file is an `.xlsx`, and the headings `열차번호`, `편성` and `비고`. LINA's reader is its own code with no dependency. No upstream text or code is in this repository, so no notice is due. |
 | Official data source | The board [열차운임/시간표](https://www.korail.com/ticket/reserve/train-timeTable) on `www.korail.com`, which KORAIL's site links from [열차시간표·노선도](https://info.korail.com/info/contents.do?key=857). On 2026-12-23 its newest KTX entry was "KTX 시간표(2026. 11. 1. 기준)", posted 2026-09-16, with an attachment stored under 2026-10-13: a file can be replaced under the same title. |
+| Upstream's own limit on use | Its [disclaimer](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/railway-timetable/references/DISCLAIMER.md) keeps the skill to personal, non-organisational lookups and rules out systematic or bulk collection, building a database, getting around access controls and disturbing the service. LINA reuses no part of the skill, so this limit is not the one that decides, and it grants nothing for KORAIL's data. Whether a product may make this lookup is the first open question. |
 | Terms of the data and permitted use | **Unconfirmed.** See below. |
 
 ### What the official terms say
@@ -51,7 +52,7 @@ The guide's limits hold in the code: it reads KORAIL's board, downloads a workbo
 | An unknown or empty note counts as running on the day. | `unreadable`: the file does not say. |
 | A time of `00:00` is dropped without a word. | `unreadable`: it could be midnight or an empty formula. |
 | "역" is removed anywhere in a name. | Removed only at the end. |
-| A missing 비고 column is ignored. | `unreadable`. |
+| A missing 비고 column is ignored. | `unreadable`. So are a station's column without any time, a time under no station, and a formula without a stored value. |
 | Every failure is one error text and exit code 2. | Each cause is its own result. |
 
 ## Tests and real data
@@ -64,7 +65,7 @@ The guide's limits hold in the code: it reads KORAIL's board, downloads a workbo
 One pull request, after the first question is answered:
 
 1. Record the permission here with its address or letter.
-2. Compare at least one route in each direction, on a weekday and a weekend day, with the real workbook, and fix the reader where they differ.
+2. Compare at least one route in each direction, on a weekday and a weekend day, with the real workbook, and fix the reader where they differ. See whether one train number can stand on two sheets with different times: the reader gives both.
 3. In `source.json`, set `permission.status` to `confirmed` and fill `workbook`: `title`, `url`, `sha256`, `reference_date`, `effective_from` and `effective_to`.
 4. Remove `unavailable` from the kit's manifest and list the kind in the `plan` tool's schema.
 5. Run one goal through a worker behind the outbound gate.

@@ -16,6 +16,7 @@ This record shows a procedure whose lookup and seat hold share one script. A hel
 | Change history | Not reviewed: the action stays off for the reasons below. |
 | What LINA reuses | Nothing. |
 | Official data source | `www.kobus.co.kr`, through the addresses its web pages call. No published API or file was found in the guide. |
+| Upstream's own limit on use | Its [disclaimer](https://github.com/NomaDamas/k-skill/blob/4e3bb066c8bce18d88e414d8606b8b24077e172d/express-bus-booking/references/DISCLAIMER.md) keeps automated reading to personal lookups with as few requests as possible, and rules out bulk crawling, a separate database, resale, redistribution and getting around access controls. LINA reuses no part of the skill, and this grants nothing for KOBUS's data. |
 | Terms of the data and permitted use | **Unconfirmed.** KOBUS's terms were not reviewed. |
 
 ## Data and control

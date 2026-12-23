@@ -16,6 +16,7 @@ This record shows a lookup that is read-only and still sends what the person typ
 | Change history | Not reviewed: the action stays off for the reasons below. |
 | What LINA reuses | Nothing. |
 | Official data source | Seoul's real-time arrival API, `swopenapi.seoul.go.kr` |
+| Upstream's own limit on use | None stated: the skill's folder holds no disclaimer at the pinned commit. |
 | Terms of the data and permitted use | **Unconfirmed.** The city's terms and daily limit, and any terms of the hosted proxy, were not reviewed. |
 
 ## Data and control

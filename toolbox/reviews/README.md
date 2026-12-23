@@ -40,6 +40,7 @@ Copy this into `<service>.md`.
 | Change history | |
 | What LINA reuses | |
 | Official data source | |
+| Upstream's own limit on use | |
 | Terms of the data and permitted use | |
 
 ## Data and control
