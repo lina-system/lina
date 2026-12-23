@@ -1,3 +1,3 @@
 ### Fixed
 
-- A message to a goal while its turn saves a plan no longer blocks that turn and every later change until a restart. The same holds for a search result that something forgotten overtakes (lina#856)
+- A turn no longer hangs until a restart when it waits for the store while one of its own tool calls holds what it waits for. This happened when a message reached a goal while its turn saved a plan, and then every later change was blocked too (lina#856)
