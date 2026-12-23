@@ -49,6 +49,79 @@ async fn send_from(core: &Core, address: Option<&str>, body: Value) -> reqwest::
     response
 }
 
+/// Turns the switch as the app does, from the owner's device.
+async fn switch_in_app(core: &Core, enabled: bool) {
+    let url = format!("{}/settings", api(core));
+    let current = client()
+        .get(&url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .send()
+        .await
+        .unwrap();
+    let written = client()
+        .patch(&url)
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", OWNER_ADDRESS)
+        .header("if-match", current.headers()["etag"].clone())
+        .json(&json!({"notifications": {"enabled": enabled}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(written.status(), 200, "{}", written.text().await.unwrap());
+}
+
+/// Queues `draft` at `path` behind a turn that waits for `release`, runs `meanwhile`, edits the draft into [`OFF`] and
+/// lets both turns end.
+async fn edited_into_the_order(
+    core: &Core,
+    path: &str,
+    mut draft: Value,
+    release: std::sync::mpsc::Sender<()>,
+    meanwhile: impl Future<Output = ()>,
+) {
+    let mut running = send_from(core, Some(OWNER_ADDRESS), typed("How was your day?")).await;
+    let mut body = String::new();
+    read(&mut running, &mut body, Some("event: assistant.delta")).await;
+
+    draft["after_this"] = json!(true);
+    let post = |url: String, body: Value| {
+        client()
+            .post(url)
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", OWNER_ADDRESS)
+            .json(&body)
+            .send()
+    };
+    let mut queued = post(format!("{}{path}", api(core)), draft).await.unwrap();
+    assert_eq!(queued.status(), 200);
+    let mut queued_body = String::new();
+    read(&mut queued, &mut queued_body, Some("event: talk.started")).await;
+    let message = vs(&frames(&queued_body)[0].data, "message_id").to_owned();
+    let edit = |op: &str, body: Value| {
+        post(
+            format!("{}/alpha/talk/messages/{message}/edit/{op}", core.agents),
+            body,
+        )
+    };
+    let held = edit("hold", json!({"edit_id": message})).await.unwrap();
+    assert_eq!(held.status(), 200, "{}", held.text().await.unwrap());
+    meanwhile.await;
+    let saved = edit(
+        "save",
+        json!({"edit_id": message, "parts": [{"type": "text", "text": OFF}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
+
+    release.send(()).unwrap();
+    read(&mut running, &mut body, None).await;
+    done(&frames(&body));
+    read(&mut queued, &mut queued_body, None).await;
+    done(&frames(&queued_body));
+}
+
 async fn say_from(core: &Core, address: Option<&str>, body: Value) {
     done(&frames(&whole(send_from(core, address, body).await).await));
 }
@@ -359,4 +432,112 @@ async fn a_write_the_settings_refuse_is_told_as_a_failure_and_changes_nothing() 
     );
     assert!(answer.get("changed").is_none(), "{answer}");
     assert_eq!(switch(&db, &core).await, (Value::Null, 1, 0));
+}
+
+#[tokio::test]
+async fn an_order_that_answers_something_changes_nothing_even_once_edited() {
+    let name = "notifications_reply";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let mut replies = vec![says("Here is the 10:00 report.")];
+    replies.extend(calls_it("reply", false));
+    let mut releases = Vec::new();
+    for id in ["edited_reply", "edited_card_reply", "edited_retry"] {
+        let (release, gate) = std::sync::mpsc::channel();
+        releases.push(release);
+        replies.push(Reply::Gated(vec!["One ".into(), "moment.".into()], gate));
+        replies.extend(calls_it(id, false));
+    }
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+
+    let first = uuid::Uuid::new_v4();
+    let mut asked = typed("Send me the report.");
+    asked["id"] = json!(first);
+    say_from(&core, Some(OWNER_ADDRESS), asked).await;
+    let report: String = db_one(
+        &db,
+        "SELECT uid FROM talk.messages WHERE role = 'assistant' ORDER BY message_id DESC LIMIT 1",
+    )
+    .await;
+    let mut reply = typed(OFF);
+    reply["reply_to"] = json!(report);
+    say_from(&core, Some(OWNER_ADDRESS), reply).await;
+
+    let draft = |key: &str, value: Value| {
+        let mut body = typed("What is this about?");
+        body[key] = value;
+        body
+    };
+    let card = open_todo(&db, "alpha", "What should change?", None, &[]).await;
+    let talk = "/agents/alpha/talk".to_owned();
+    let drafts = [
+        (talk.clone(), draft("reply_to", json!(report))),
+        (
+            format!("/goals/items/{card}/talk"),
+            typed("What is this about?"),
+        ),
+        (talk, draft("retry_of", json!(first))),
+    ];
+    for ((path, draft), release) in drafts.into_iter().zip(releases) {
+        edited_into_the_order(&core, &path, draft, release, async {}).await;
+    }
+
+    for id in ["reply", "edited_reply", "edited_card_reply", "edited_retry"] {
+        let answer = told(&m, id);
+        assert!(answer["error"].is_string(), "{id}: {answer}");
+    }
+    assert_eq!(switch(&db, &core).await, (Value::Null, 0, 0));
+}
+
+#[tokio::test]
+async fn an_order_does_not_undo_a_change_made_after_it() {
+    let name = "notifications_overtaken";
+    let db = alpha_db(name);
+    let dir = home(name);
+    let (release_second_call, second_call) = std::sync::mpsc::channel();
+    let (release_turn, turn) = std::sync::mpsc::channel();
+    let [find, call, _] = calls_it("first_call", false);
+    let again = (
+        "second_call".into(),
+        "notifications_set".into(),
+        json!({"enabled": false}),
+    );
+    let mut replies = vec![
+        find,
+        call,
+        Reply::GatedCalls(vec![again], second_call),
+        says("Noted."),
+        Reply::Gated(vec!["One ".into(), "moment.".into()], turn),
+    ];
+    replies.extend(calls_it("edited_later", false));
+    let m = scripted_turns(replies);
+    let core = owned(&db, &m, &dir);
+    let mut changes = listening(&core).await;
+
+    let ordered = send_from(&core, Some(OWNER_ADDRESS), typed(OFF)).await;
+    settings_event(&mut changes).await;
+    switch_in_app(&core, true).await;
+    release_second_call.send(()).unwrap();
+    done(&frames(&whole(ordered).await));
+    assert_eq!(
+        told(&m, "first_call"),
+        json!({"enabled": false, "changed": true})
+    );
+    let answer = told(&m, "second_call");
+    assert!(answer["error"].is_string(), "{answer}");
+    assert_eq!(switch(&db, &core).await, (json!(true), 2, 2));
+
+    // Words written after the change are the newer ones, also when they are an edit of an older draft.
+    let meanwhile = async {
+        switch_in_app(&core, false).await;
+        switch_in_app(&core, true).await;
+    };
+    let draft = typed("What time is it?");
+    edited_into_the_order(&core, "/agents/alpha/talk", draft, release_turn, meanwhile).await;
+    assert_eq!(
+        told(&m, "edited_later"),
+        json!({"enabled": false, "changed": true})
+    );
+    assert_eq!(switch(&db, &core).await, (json!(false), 5, 5));
 }

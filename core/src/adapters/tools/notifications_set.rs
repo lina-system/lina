@@ -9,7 +9,9 @@ use super::{Ctx, Needs, Step, ToolErr, Tools, err, parse_args};
 use crate::outgoing::{self, OutgoingError};
 use crate::store::Transaction;
 
-const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
+const REFUSED: &str = "Nothing was changed. The person's newest message must be only the order, typed on one of their own devices and not as a reply to a message or an item, for example \"Turn notifications off\", \"Turn notifications on\", \"알림 꺼줘\" or \"알림 켜줘\". The switch covers every notification: none exists for one conversation, one report or a period of time. Tell the person this, or that they can use the switch in Settings.";
+
+const OUTDATED: &str = "Nothing was changed. The switch was changed after the person wrote this order, and the newer change stands. If they still want the other setting, they can say so again.";
 
 #[derive(Deserialize)]
 struct Arguments {
@@ -90,6 +92,15 @@ async fn set(tx: &Transaction<'_>, ctx: &Ctx, enabled: bool) -> Result<Value, To
         .await?
         .ok_or_else(refused)?;
     ensure!(order(&words) == Some(enabled), REFUSED);
+    let written = crate::talk::queries::stands_alone_since(tx, &uid)
+        .await?
+        .ok_or_else(refused)?;
+    // An order is carried out once: a change after it, by the order itself or by a client, is the newer word.
+    let outdated = crate::settings::changed_since(tx, "notifications.enabled", written).await?;
+    ensure!(
+        !outdated || outgoing::read_notifications_enabled(tx).await? == enabled,
+        OUTDATED
+    );
     let by =
         json!({"kind": "app", "principal": crate::day::OWNER_PERSON, "device": ctx.agent.as_str()});
     match outgoing::write_notifications_enabled(tx, enabled, &by, outgoing::now_utc()).await {

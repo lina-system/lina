@@ -164,6 +164,13 @@ const RULE_SOURCE: &str = "SELECT uid, (SELECT string_agg(part->>'text', E'\\n\\
       AND (native ?| array['skills','machines','hook','ended','kinds','awaiting','note']) IS NOT TRUE
     ORDER BY message_id DESC LIMIT 1 FOR UPDATE";
 
+const STANDS_ALONE: &str =
+    "SELECT greatest(coalesce(m.ts, m.observed_at), (SELECT max(e.finished_at)
+        FROM talk.queued_edits e
+        WHERE e.agent_id = m.agent_id AND e.message_uid = m.uid AND e.state = 'saved'))
+    FROM talk.messages m
+    WHERE m.uid = $1 AND (m.native ?| array['ref','reply_to','retry_of']) IS NOT TRUE";
+
 const MESSAGE_ORIGINS: &str =
     "SELECT 'msg:' || m.uid, concat(coalesce(m.author, m.speaker_ref, m.speaker),
             CASE WHEN m.source = 'messages' THEN ' in ' || m.conversation_id END)
@@ -515,6 +522,15 @@ pub(crate) async fn rule_source_message(
         .query_opt(RULE_SOURCE, &[&turn])
         .await?
         .map(|r| (r.get(0), r.get(1), r.get(2))))
+}
+
+/// When the person last wrote message `uid`, a saved edit included. `None` when it answers a message or an item, or
+/// tries an earlier message again: its words alone do not say what they are about.
+pub(crate) async fn stands_alone_since(
+    tx: &Transaction<'_>,
+    uid: &str,
+) -> Result<Option<SystemTime>, StoreError> {
+    Ok(tx.query_opt(STANDS_ALONE, &[&uid]).await?.map(|r| r.get(0)))
 }
 
 pub(crate) async fn message_origins(

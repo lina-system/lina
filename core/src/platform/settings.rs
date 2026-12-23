@@ -46,6 +46,9 @@ const HISTORY: &str = "SELECT jsonb_strip_nulls(jsonb_build_object(
         'changes', changes, 'rollback_of', 'r' || rollback_of))
     FROM public.settings ORDER BY rev DESC LIMIT $1";
 
+const CHANGED_SINCE: &str = "SELECT EXISTS (SELECT 1 FROM public.settings
+    WHERE at > $2 AND changes @> jsonb_build_array(jsonb_build_object('path', $1::text)))";
+
 pub struct SettingsRevision {
     pub rev: i32,
     pub at: Option<f64>,
@@ -478,6 +481,17 @@ pub async fn settings_history(tx: &Transaction<'_>, limit: i64) -> Result<Vec<Va
         .iter()
         .map(|row| row.get(0))
         .collect())
+}
+
+/// Whether a revision after `since` changed the setting at `path`. It waits for a write in progress, and no other
+/// write lands before this transaction ends.
+pub(crate) async fn changed_since(
+    tx: &Transaction<'_>,
+    path: &str,
+    since: SystemTime,
+) -> Result<bool, StoreError> {
+    tx.execute(events::LOCK, &[]).await?;
+    Ok(tx.query_one(CHANGED_SINCE, &[&path, &since]).await?.get(0))
 }
 
 pub async fn settings_write(
