@@ -314,6 +314,191 @@ async fn helper_is_told_only_the_left_out_rooms_of_its_channel() {
     eq! { ask(OTHER_ADDRESS, "talk").await.0, 403 };
 }
 
+/// The mask changes this invented id, because a part of it looks like a key.
+const MASKED_ROOM: &str = "iMessage;-;sk-planning-team@example.test";
+/// The mask turns it into the same text as [`MASKED_ROOM`].
+const SAME_MASK_ROOM: &str = "iMessage;-;sk-planning-crew@example.test";
+const PLAIN_ROOM: &str = "iMessage;-;mira@example.test";
+const KEPT_ROOM: &str = "iMessage;-;tavi@example.test";
+const UNKNOWN_ROOM: &str = "iMessage;-;stranger@example.test";
+const ALL_ROOMS: [&str; 5] = [
+    KEPT_ROOM,
+    MASKED_ROOM,
+    UNKNOWN_ROOM,
+    SAME_MASK_ROOM,
+    PLAIN_ROOM,
+];
+
+/// A running core that keeps three rooms of `messages`, of which [`MASKED_ROOM`] and [`PLAIN_ROOM`] are left out.
+async fn core_with_left_out_rooms(name: &str) -> (support::Database, Client, Core) {
+    let db = support::database(name);
+    let mut c = owner(&db).await;
+    let lines = [MASKED_ROOM, PLAIN_ROOM, KEPT_ROOM].map(|room| ExportLine {
+        channel: "messages".into(),
+        account: "rin@example.test".into(),
+        room: room.into(),
+        room_name: None,
+        id: "guid-1".into(),
+        sender: "u-mira".into(),
+        sender_name: None,
+        sender_phone: None,
+        sender_mail: None,
+        ts: "2026-12-14T08:00:00Z".into(),
+        text: "See you at ten.".into(),
+        attachments: None,
+    });
+    eq! { keep_batch(&mut c, &lines).await.unwrap().wrote, 3 };
+    for room in [MASKED_ROOM, PLAIN_ROOM] {
+        db.lina_core(&[
+            "keep",
+            "channels",
+            "leave-out",
+            "messages",
+            "rin@example.test",
+            room,
+        ]);
+    }
+    let args = server::owner_args(&tmp_dir(&format!("{name}_work")));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &Magpie::start(Vec::new()), &args);
+    (db, c, core)
+}
+
+/// The status, the `Cache-Control` header and the text of the core's answer to `body`.
+async fn ask_left_out(core: &Core, from: &str, body: &Value) -> (u16, Option<String>, String) {
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let answer = reqwest::Client::new()
+        .post(format!("{base}/channels/left-out"))
+        .header("x-lina-token", TOKEN)
+        .header("x-forwarded-for", from)
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let cache = answer.headers().get("cache-control");
+    let cache = cache.map(|value| value.to_str().unwrap().to_owned());
+    (
+        answer.status().as_u16(),
+        cache,
+        answer.text().await.unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn the_core_names_the_left_out_rooms_among_those_asked_in_the_form_given() {
+    let (_db, c, core) = core_with_left_out_rooms("channel_left_out_asked").await;
+    let stored: Vec<String> = rows! { c, "SELECT key FROM memory.channel_rooms" };
+    assert!(!stored.iter().any(|key| key == MASKED_ROOM), "{stored:?}");
+    let ask = async |channel: &str, rooms: &[&str]| {
+        let body = json!({"channel": channel, "rooms": rooms});
+        let (status, cache, text) = ask_left_out(&core, OWNER_ADDRESS, &body).await;
+        eq! { (status, cache.as_deref()), (200, Some("no-store")), "{text}" };
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let left = json!({"rooms": [MASKED_ROOM, SAME_MASK_ROOM, PLAIN_ROOM]});
+    eq! { ask("messages", &ALL_ROOMS).await, left };
+    eq! { ask("messages", &[KEPT_ROOM, UNKNOWN_ROOM]).await, json!({"rooms": []}) };
+    eq! { ask("kakao", &ALL_ROOMS).await, json!({"rooms": []}) };
+    let mut most = vec![UNKNOWN_ROOM; 499];
+    most.push(MASKED_ROOM);
+    eq! { ask("messages", &most).await, json!({"rooms": [MASKED_ROOM]}) };
+}
+
+#[tokio::test]
+async fn a_refused_question_about_left_out_rooms_names_no_room() {
+    let (_db, _c, core) = core_with_left_out_rooms("channel_left_out_refused").await;
+    let long = format!("{MASKED_ROOM}{}", "a".repeat(64 * 1024));
+    let valid = json!({"channel": "messages", "rooms": ALL_ROOMS});
+    for (case, from, status, body) in [
+        (
+            "an empty list",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "messages", "rooms": []}),
+        ),
+        (
+            "a list too long",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "messages", "rooms": vec![MASKED_ROOM; 501]}),
+        ),
+        (
+            "a body too large",
+            OWNER_ADDRESS,
+            413,
+            json!({"channel": "messages", "rooms": [long]}),
+        ),
+        (
+            "no list",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "messages", "rooms": MASKED_ROOM}),
+        ),
+        (
+            "an account",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "messages", "account": "rin@example.test", "rooms": ALL_ROOMS}),
+        ),
+        (
+            "no channel",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "", "rooms": ALL_ROOMS}),
+        ),
+        (
+            "mail",
+            OWNER_ADDRESS,
+            400,
+            json!({"channel": "mail", "rooms": ALL_ROOMS}),
+        ),
+        ("another device", OTHER_ADDRESS, 403, valid),
+    ] {
+        let (got, _, text) = ask_left_out(&core, from, &body).await;
+        eq! { got, status, "{case}: {text}" };
+        let error: Value = serde_json::from_str(&text).unwrap();
+        assert!(
+            error["error"]["message"]
+                .as_str()
+                .is_some_and(|said| !said.is_empty()),
+            "{case}: {text}"
+        );
+        assert!(
+            !text.contains("iMessage") && !text.contains("example.test"),
+            "{case}: {text}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_question_about_left_out_rooms_leaves_no_room_id_in_the_log_or_a_row() {
+    let (_db, c, mut core) = core_with_left_out_rooms("channel_left_out_trace").await;
+    let asked = json!({"channel": "messages", "rooms": [MASKED_ROOM, UNKNOWN_ROOM]});
+    eq! { ask_left_out(&core, OWNER_ADDRESS, &asked).await.0, 200 };
+    // A lookup that fails is an error, never "not left out".
+    batch! { c, "ALTER TABLE memory.channel_rooms RENAME COLUMN left_out TO moved" };
+    let (status, _, text) = ask_left_out(&core, OWNER_ADDRESS, &asked).await;
+    eq! { status, 500, "{text}" };
+    assert!(!text.contains("iMessage"), "{text}");
+
+    let log = core.stop_reading().join("\n");
+    assert!(log.contains("looking up left-out rooms"), "{log}");
+    assert!(
+        !log.contains("sk-planning") && !log.contains("stranger@"),
+        "{log}"
+    );
+    let tables: Vec<String> = rows! { c, "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname NOT IN ('pg_catalog', 'information_schema')" };
+    let mut kept = 0;
+    for table in tables {
+        let holding = format!("{table} AS whole_row WHERE whole_row::text LIKE $1");
+        for id in ["%sk-planning%", "%stranger@%"] {
+            eq! { cnt! { c, holding, id }, 0, "{table} holds {id}" };
+        }
+        kept += cnt! { c, holding, "%tavi@example.test%" };
+    }
+    assert!(kept > 0, "the search finds a room id that is stored");
+}
+
 #[tokio::test]
 async fn helper_channel_messages_are_quoted_line_by_line_as_external_data() {
     let db = db_init("channel_data_boundary", &["a"]);

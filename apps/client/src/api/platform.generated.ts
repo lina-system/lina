@@ -146,7 +146,8 @@ export interface paths {
         /** @description The rooms of a messenger the owner left out. LINA Helper asks before it reads a store and again before it sends each batch. Without an answer it reads and sends nothing. */
         get: operations["listLeftOutRooms"];
         put?: never;
-        post?: never;
+        /** @description Which of the named rooms of a messenger the owner left out, each exactly as it was given and in the order asked. The core masks stored room ids, so it also finds a room whose id the mask changes. Ids that the mask turns into the same text count as one room. A room the core does not know is not left out. The account does not count, so channel mail, whose rooms belong to an account, is refused. The body is at most 64 KiB. No refusal names a room. */
+        post: operations["findLeftOutRooms"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2145,6 +2146,40 @@ export interface operations {
             400: components["responses"]["ErrorResponse"];
             401: components["responses"]["ErrorResponse"];
             403: components["responses"]["ErrorResponse"];
+            500: components["responses"]["ErrorResponse"];
+        };
+    };
+    findLeftOutRooms: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    channel: string;
+                    rooms: string[];
+                };
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        rooms: string[];
+                    };
+                };
+            };
+            400: components["responses"]["ErrorResponse"];
+            401: components["responses"]["ErrorResponse"];
+            403: components["responses"]["ErrorResponse"];
+            413: components["responses"]["ErrorResponse"];
             500: components["responses"]["ErrorResponse"];
         };
     };

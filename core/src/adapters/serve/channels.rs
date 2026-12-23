@@ -16,13 +16,16 @@ use super::gate::Device;
 use super::{App, AppState, JsonRes, Refusal, query};
 use crate::memory::keep::{self, KeepError, channels::ExportLine};
 use crate::memory::people::{self, PeopleError};
-use crate::memory::readers::ReaderState;
+use crate::memory::readers::{self, ReaderState};
+
+/// The most rooms one question may name. The API's body limit holds as well.
+const MAX_ASKED_ROOMS: usize = 500;
 
 pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/channels/intake", post(intake))
         .route("/channels/coverage", get(coverage))
-        .route("/channels/left-out", get(left_out))
+        .route("/channels/left-out", get(left_out).post(which_left_out))
 }
 
 /// What LINA Helper has to know before it reads a messenger's store on its Mac.
@@ -37,6 +40,66 @@ async fn left_out(State(app): AppState, _device: Device, uri: Uri) -> super::Res
         .into_iter()
         .map(|(account, room)| json!({"account": account, "room": room}))
         .collect();
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"rooms": rooms})),
+    )
+        .into_response())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AskedRooms {
+    channel: String,
+    rooms: Vec<String>,
+}
+
+/// Which of the rooms named are left out, each in the form given. Stored keys are masked, so only the core can match an
+/// id the mask changes. No refusal and no log line may name a room.
+async fn which_left_out(
+    State(app): AppState,
+    _device: Device,
+    body: Result<Json<AskedRooms>, JsonRejection>,
+) -> super::Res {
+    let Json(asked) = body.map_err(|rejection| {
+        // The rejection's own text can quote a room.
+        if rejection.status() == StatusCode::PAYLOAD_TOO_LARGE {
+            Refusal::too_large(
+                "too_large",
+                "the body is over 64 KiB; ask about fewer rooms",
+            )
+        } else {
+            bad("the body does not match the contract")
+        }
+    })?;
+    if asked.channel.is_empty() {
+        return Err(bad("channel must not be empty"));
+    }
+    if asked.channel == "mail" {
+        return Err(bad(
+            "a mail room is only known together with its account, which this question does not carry",
+        ));
+    }
+    if !(1..=MAX_ASKED_ROOMS).contains(&asked.rooms.len()) {
+        return Err(bad(format!("rooms must name 1 to {MAX_ASKED_ROOMS} rooms")));
+    }
+    let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let mut rooms = Vec::new();
+    for room in asked.rooms {
+        if readers::left_out(&client, &asked.channel, None, &room)
+            .await
+            .map_err(|error| {
+                eprintln!("lina-core: looking up left-out rooms: {error}");
+                Refusal::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "store_error",
+                    crate::store::STORE_FAILED,
+                )
+            })?
+        {
+            rooms.push(room);
+        }
+    }
     Ok((
         [("cache-control", "no-store")],
         Json(json!({"rooms": rooms})),
