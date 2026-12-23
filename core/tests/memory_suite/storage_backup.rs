@@ -142,6 +142,36 @@ async fn a_backup_that_cannot_reach_the_forge_says_so_and_leaves_no_days_folder(
     eq! { names(&backups), [format!("{}.partial", today())] };
 }
 
+#[tokio::test]
+async fn a_backup_is_open_to_its_owner_only_while_it_is_written_and_after() {
+    let db = support::database("storage_backup_private");
+    let (forge, backups) = (
+        tmp_dir("storage_backup_private_forge"),
+        tmp_dir("storage_backup_private_folder"),
+    );
+    let run = || {
+        Command::new("sh")
+            .args(["-c", "umask 022; exec \"$@\"", "sh"])
+            .args([env!("CARGO_BIN_EXE_lina-core"), "storage", "backup"])
+            .arg(&backups)
+            .arg("--forge")
+            .arg(format!("file://{}/{{repo}}.git", forge.display()))
+            .env("LINA_STORE_OWNER_DSN", db.owner_dsn())
+            .output()
+            .unwrap()
+    };
+    let mode = |folder: String| {
+        let found = fs::metadata(backups.join(folder)).unwrap();
+        found.permissions().mode() & 0o777
+    };
+    // Without the inbox repository it stops after the dump.
+    cli_err(&run());
+    eq! { mode(format!("{}.partial", today())), 0o700 };
+    repo(&forge, "inbox");
+    cli_ok(&run());
+    eq! { mode(today().to_string()), 0o700 };
+}
+
 /// A `docker` that stands in for `docker exec --env PGPASSWORD <container> pg_dump ...`: it records its arguments and
 /// runs this machine's `pg_dump` against the test store, as the container's own would over its socket.
 fn fake_docker(dir: &Path, port: &str) {
