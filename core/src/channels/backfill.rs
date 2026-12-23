@@ -1,6 +1,7 @@
 //! The one-time import of an account's messages from before it was connected (lina#1911): where it stands and what it
 //! writes. The collector's stored messages are read by `memory::keep`.
 
+use std::cmp::Reverse;
 use std::time::SystemTime;
 
 use tokio_postgres::Client;
@@ -165,7 +166,7 @@ pub(crate) async fn store(
             (scan, found, found)
         })
         .collect();
-    next.sort_by(|(_, a), (_, b)| (b.at, b.id).cmp(&(a.at, a.id)));
+    next.sort_by_key(|(_, message)| Reverse((message.at, message.id)));
     next.truncate(most);
     let room = u64::try_from(room).unwrap_or(0);
     let mut intake = Intake::history(tx).await?;
