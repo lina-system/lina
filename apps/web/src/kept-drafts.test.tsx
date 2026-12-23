@@ -4,13 +4,16 @@ import { HttpSource } from "../../client/src/data/http-source";
 import { Store } from "../../client/src/data/store";
 import { forgetToken, writeToken } from "../../client/src/data/token";
 import { W } from "../../client/src/words";
+import { App } from "./app";
 import { Boot } from "./boot";
 import { SyntheticSource } from "./data/synthetic-source";
 import { restoreDrafts, type KeptDrafts } from "./kept-drafts";
 import { navigate } from "./router";
+import { keptGoalDrafts } from "./screens/goal-thread";
 import { keptChats } from "./screens/talk";
 import { setWide } from "./test/helpers";
 import { TokenEntry } from "./token-entry";
+import { talkTarget } from "./ui/talk-target";
 
 afterEach(async () => { await act(async () => cleanup()); localStorage.clear(); sessionStorage.clear(); vi.unstubAllGlobals(); });
 
@@ -76,6 +79,24 @@ test.each([["another account's token", "token-b", 0], ["the same token", "token-
   render(<TokenEntry store={store} onKept={() => {}} />);
   await enter(token);
   expect(keptChats(store)).toHaveLength(left);
+});
+
+test("chat and goal drafts restored for a refused sign-in are gone once another account's token is entered", async () => {
+  writeToken("token-a");
+  localStorage.setItem("lina-app:drafts-account", "account-a");
+  setWide(true);
+  const store = new Store(new HttpSource("web", { fetch: async () => new Response(null, { status: 401 }) }));
+  restoreDrafts(store, {
+    format: 1, account: "account-a",
+    chats: [{ agent: "ag-1", target: { kind: "goal", id: "G1" }, refusal: null, unsent: [], goalSends: [], draft: { text: CHAT, attached: NONE, afterThis: false, prior: null, quote: null } }],
+    goals: [{ key: JSON.stringify(["ag-1", "G1", "c1"]), text: GOAL, attached: NONE, sends: [], error: undefined }],
+  });
+  const left = () => [keptChats(store).length, keptGoalDrafts(store).length, talkTarget(store, "ag-1")?.id];
+  expect(left()).toEqual([1, 1, "G1"]);
+  store.credentialRefused();
+  render(<App store={store} />);
+  await enter("token-b");
+  expect(left()).toEqual([0, 0, undefined]);
 });
 
 test("kept drafts are not restored for the account that signs in on the token screen", async () => {
