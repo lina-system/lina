@@ -49,6 +49,11 @@ const ROOM_CURSORS: &str = "SELECT r.key, r.left_out,
     JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
     WHERE a.channel = $1 AND a.read_since IS NOT NULL AND ($1 <> 'mail' OR a.key = $2)";
 
+const LEFT_OUT: &str = "SELECT EXISTS (SELECT 1
+    FROM memory.channel_rooms AS r
+    JOIN memory.channel_accounts AS a ON a.account_id = r.account_id
+    WHERE a.channel = $1 AND ($1 <> 'mail' OR a.key = $2) AND r.key = $3 AND r.left_out)";
+
 const KNOWN_KEYS: &str = "SELECT m.key
     FROM memory.channel_messages AS m
     JOIN memory.channel_rooms AS r ON r.room_id = m.room_id
@@ -191,16 +196,34 @@ pub(crate) fn http_client() -> Result<reqwest::Client, ReadError> {
         .map_err(ReadError::transport)
 }
 
+fn store_error(error: tokio_postgres::Error) -> ReadError {
+    ReadError::Failed {
+        code: "store_error",
+        detail: error.to_string(),
+    }
+}
+
+/// Whether `room` is left out now. A reader asks right before each call that returns content, because a pass can last
+/// longer than the owner's decision. An error ends the pass, so an unknown answer fetches nothing.
+async fn left_out(
+    client: &Client,
+    channel: &str,
+    mail_account: Option<&str>,
+    room: &str,
+) -> Result<bool, ReadError> {
+    let row = client
+        .query_one(LEFT_OUT, &[&channel, &mail_account, &room])
+        .await
+        .map_err(store_error)?;
+    Ok(row.get(0))
+}
+
 /// Loads per-room last message keys, left-out rooms, and known keys for `channel`.
 async fn load_cursor(
     client: &Client,
     channel: &str,
     mail_account: Option<&str>,
 ) -> Result<ChannelCursor, ReadError> {
-    let store_error = |error: tokio_postgres::Error| ReadError::Failed {
-        code: "store_error",
-        detail: error.to_string(),
-    };
     let mut cursor = ChannelCursor::default();
     for row in client
         .query(ROOM_CURSORS, &[&channel, &mail_account])
@@ -395,6 +418,7 @@ async fn run_channel(
                         &endpoints.discord,
                         &token,
                         account,
+                        owner,
                         &load_cursor(owner, channel, None).await?,
                         &mut next_state.discord,
                         max_calls,
@@ -423,6 +447,7 @@ async fn run_channel(
                 slack::read_pass(
                     &endpoints.slack,
                     &token,
+                    owner,
                     &load_cursor(owner, channel, None).await?,
                     &mut next_state.slack,
                     max_calls,

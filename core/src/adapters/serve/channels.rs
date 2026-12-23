@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
-use axum::http::StatusCode;
+use axum::http::{StatusCode, Uri};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::gate::Device;
-use super::{App, AppState, JsonRes, Refusal};
+use super::{App, AppState, JsonRes, Refusal, query};
 use crate::memory::keep::{self, KeepError, channels::ExportLine};
 use crate::memory::people::{self, PeopleError};
 use crate::memory::readers::ReaderState;
@@ -22,6 +22,26 @@ pub(super) fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/channels/intake", post(intake))
         .route("/channels/coverage", get(coverage))
+        .route("/channels/left-out", get(left_out))
+}
+
+/// What LINA Helper has to know before it reads a messenger's store on its Mac.
+async fn left_out(State(app): AppState, _device: Device, uri: Uri) -> super::Res {
+    let channel = query(&uri, "channel")
+        .filter(|channel| !channel.is_empty())
+        .ok_or_else(|| bad("channel must not be empty"))?;
+    let client = app.owner_store.client().await.map_err(Refusal::store)?;
+    let rooms: Vec<_> = keep::channels::left_out_rooms(&client, &channel)
+        .await
+        .map_err(|error| Refusal::store(error.into()))?
+        .into_iter()
+        .map(|(account, room)| json!({"account": account, "room": room}))
+        .collect();
+    Ok((
+        [("cache-control", "no-store")],
+        Json(json!({"rooms": rooms})),
+    )
+        .into_response())
 }
 
 async fn coverage(State(app): AppState, _device: Device) -> super::Res {

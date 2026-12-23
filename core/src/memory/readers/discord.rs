@@ -12,7 +12,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ChannelCursor, ReadError, http_client};
+use crate::memory::readers::{ChannelCursor, ReadError, http_client, left_out};
 
 pub const DEFAULT_API: &str = "https://discord.com/api/v10";
 const PAGE_LIMIT: usize = 100;
@@ -126,6 +126,7 @@ pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
     owner_account: &str,
+    owner: &tokio_postgres::Client,
     cursor: &ChannelCursor,
     state: &mut DiscordState,
     max_calls: usize,
@@ -171,6 +172,9 @@ pub async fn read_pass(
         }
 
         for ch in channels {
+            if left_out(owner, "discord", None, &ch.id).await? {
+                continue;
+            }
             let after = cursor.room_last_key.get(&ch.id).cloned();
             let Some(mut messages) = reader
                 .get::<Vec<Message>>(Call::ChannelMessages {

@@ -51,15 +51,17 @@ public struct KakaoTalkStoreConfig: Sendable {
 public enum KakaoTalkReader {
     public static func readNew(
         config: KakaoTalkStoreConfig,
-        afterRowID: Int64
+        afterRowID: Int64,
+        leftOut: Set<ChannelRoom> = []
     ) throws -> (messages: [ChannelMessage], nextRowID: Int64) {
-        let result = try readNewRecords(config: config, afterRowID: afterRowID)
+        let result = try readNewRecords(config: config, afterRowID: afterRowID, leftOut: leftOut)
         return (result.records.map(\.message), result.nextRowID)
     }
 
     public static func readNewRecords(
         config: KakaoTalkStoreConfig,
-        afterRowID: Int64
+        afterRowID: Int64,
+        leftOut: Set<ChannelRoom>
     ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         try StoreSnapshotCopy.withReadOnlyCopy(of: config.storePath) { snapshot in
             guard let hardwareUUID = config.hardwareUUIDProvider(), !hardwareUUID.isEmpty else {
@@ -89,7 +91,8 @@ public enum KakaoTalkReader {
             return try queryInMemory(
                 plainSQLite: plainSQLite,
                 accountID: config.userID,
-                afterRowID: afterRowID
+                afterRowID: afterRowID,
+                leftOut: leftOut.filter { $0.account == config.userID }
             )
         }
     }
@@ -97,7 +100,8 @@ public enum KakaoTalkReader {
     private static func queryInMemory(
         plainSQLite: Data,
         accountID: String,
-        afterRowID: Int64
+        afterRowID: Int64,
+        leftOut: Set<ChannelRoom>
     ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         var db: OpaquePointer?
         guard sqlite3_open(":memory:", &db) == SQLITE_OK, let db else {
@@ -144,6 +148,7 @@ public enum KakaoTalkReader {
             LEFT JOIN NTChat AS c ON c.ZCHATID = m.ZCHATID
             LEFT JOIN NTUser AS u ON u.ZUSERID = m.ZAUTHORID
             WHERE m.ZLOGID > ?1
+              AND CAST(m.ZCHATID AS TEXT) NOT IN (SELECT value FROM json_each(?2))
             ORDER BY m.ZLOGID ASC
             """
         var stmt: OpaquePointer?
@@ -152,6 +157,7 @@ public enum KakaoTalkReader {
         }
         defer { sqlite3_finalize(stmt) }
         sqlite3_bind_int64(stmt, 1, afterRowID)
+        try ChannelRoom.bind(leftOut, to: stmt, at: 2)
 
         var records: [ChannelMessageRecord] = []
         var maxRowID = afterRowID

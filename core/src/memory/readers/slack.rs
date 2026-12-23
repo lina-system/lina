@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ChannelCursor, ReadError, http_client};
+use crate::memory::readers::{ChannelCursor, ReadError, http_client, left_out};
 
 pub const DEFAULT_API: &str = "https://slack.com/api";
 const CONVERSATION_TYPES: &str = "public_channel,private_channel,mpim,im";
@@ -213,6 +213,7 @@ fn non_empty_cursor(meta: Option<ResponseMetadata>) -> Option<String> {
 pub async fn read_pass(
     base_url: &str,
     token: &crate::permissions::secrets::Secret,
+    owner: &tokio_postgres::Client,
     cursor: &ChannelCursor,
     state: &mut SlackState,
     max_calls: usize,
@@ -275,6 +276,11 @@ pub async fn read_pass(
 
         let mut room_messages = Vec::new();
         loop {
+            if left_out(owner, "slack", None, &ch.id).await? {
+                state.pending_rooms.remove(&ch.id);
+                room_messages.clear();
+                break;
+            }
             let Some(history) = reader
                 .get::<History>(Call::ConversationsHistory {
                     channel_id: ch.id.clone(),

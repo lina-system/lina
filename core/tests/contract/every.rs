@@ -647,6 +647,7 @@ async fn every_operation_of_the_contract_is_served_as_declared_or_named_as_not_y
         "platform" "GET /usage/world" => to("/usage/world"), to("/usage/world?date=tomorrow");
         "platform" "GET /nodes" => to("/nodes");
         "platform" "GET /channels/coverage" => to("/channels/coverage"), to("/channels/coverage").other_device();
+        "platform" "GET /channels/left-out" => to("/channels/left-out?channel=messages"), to("/channels/left-out");
         "platform" "POST /channels/intake" => with("/channels/intake", json!({"status": "ok", "channel": "messages", "machine": "mac-a", "at": "2026-12-14T11:00:00Z", "messages": []})), with("/channels/intake", json!({"status": "ok", "channel": "", "machine": "mac-a", "at": "2026-12-14T11:00:00Z"}));
         "platform" "GET /status/checks" => to("/status/checks");
         "world" "GET /agents/{agent}/avatar" => to("/agents/alpha/avatar"), to("/agents/nobody/avatar");

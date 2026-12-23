@@ -286,6 +286,35 @@ async fn helper_intake_deduplicates_two_macs_sharing_a_room_and_records_empty_an
 }
 
 #[tokio::test]
+async fn helper_is_told_only_the_left_out_rooms_of_its_channel() {
+    let db = support::database("channel_left_out_route");
+    db.lina_core(&["keep", "channels", EXPORT]);
+    db.lina_core(&["keep", "channels", "leave-out", "talk", "t-rin", "r-notice"]);
+    let args = server::owner_args(&tmp_dir("channel_left_out_route_work"));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &Magpie::start(Vec::new()), &args);
+    let base = core.agents.strip_suffix("/agents").unwrap();
+    let http = reqwest::Client::new();
+    let ask = async |from: &'static str, channel: &str| {
+        let url = format!("{base}/channels/left-out?channel={channel}");
+        let request = http
+            .get(url)
+            .header("x-lina-token", TOKEN)
+            .header("x-forwarded-for", from);
+        let answer = request.send().await.unwrap();
+        (
+            answer.status().as_u16(),
+            answer.json::<Value>().await.unwrap(),
+        )
+    };
+    let left = json!({"rooms": [{"account": "t-rin", "room": "r-notice"}]});
+    eq! { ask(OWNER_ADDRESS, "talk").await, (200, left) };
+    eq! { ask(OWNER_ADDRESS, "kakao").await, (200, json!({"rooms": []})) };
+    eq! { ask(OWNER_ADDRESS, "").await.0, 400 };
+    eq! { ask(OTHER_ADDRESS, "talk").await.0, 403 };
+}
+
+#[tokio::test]
 async fn helper_channel_messages_are_quoted_line_by_line_as_external_data() {
     let db = db_init("channel_data_boundary", &["a"]);
     let mut c = owner(&db).await;

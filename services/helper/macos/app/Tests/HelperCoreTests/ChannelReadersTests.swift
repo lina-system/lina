@@ -7,8 +7,21 @@ import XCTest
 private final class RecordingTransport: ChannelIntakeTransport, @unchecked Sendable {
     private let state = Locked<(reports: [ChannelPassReport], shouldFail: Bool, failAtAttempt: Int?, attempts: Int)>(([], false, nil, 0))
 
+    /// The answers about left-out rooms, in order. The last one repeats, and nil is no answer.
+    private let answers = Locked<[Set<ChannelRoom>?]>([[]])
+
     var reports: [ChannelPassReport] {
         state.withLock { $0.reports }
+    }
+
+    func setLeftOut(_ rooms: [Set<ChannelRoom>?]) {
+        answers.withLock { $0 = rooms }
+    }
+
+    func leftOutRooms(channel: String) async throws -> Set<ChannelRoom> {
+        let answer = answers.withLock { $0.count > 1 ? $0.removeFirst() : $0[0] }
+        guard let answer else { throw ChannelIntakeError.httpStatus(503) }
+        return answer
     }
 
     func setFail(_ value: Bool) {
@@ -280,6 +293,82 @@ final class ChannelReadersTests: XCTestCase {
         XCTAssertEqual(result.messages[0].account, "owner@example.com")
         XCTAssertEqual(result.messages[1].senderMail, "rcs-peer@example.com")
         XCTAssertEqual(result.messages[3].sender, "+15550000") // is_from_me -> own account
+    }
+
+    private func leftOutScheduler(_ dir: URL, _ transport: RecordingTransport, batchBytes: Int) throws
+        -> (scheduler: ChannelReaderScheduler, cursors: ChannelCursorStore) {
+        let kakaoURL = try buildEncryptedKakaoStore(
+            in: dir,
+            hardwareUUID: "HW-UUID-1",
+            userID: "user-1",
+            rows: [
+                (1, 10, "Out", 2, "Sam", nil, 1_797_238_800, "Left out.", nil),
+                (2, 11, "In", 2, "Sam", nil, 1_797_238_900, String(repeating: "a", count: 700), nil),
+                (3, 12, "Later", 2, "Sam", nil, 1_797_239_000, String(repeating: "b", count: 700), nil),
+            ]
+        )
+        let messagesURL = try buildMessagesStore(in: dir, walMode: false)
+        let cursors = ChannelCursorStore(home: dir.appendingPathComponent("helper-home").path)
+        let policy = parsePolicy(#"{"actions":{"channels.read":{}}}"#)
+        let scheduler = ChannelReaderScheduler(
+            settings: ChannelReaderSettings(
+                machine: "mac-a",
+                kakao: KakaoTalkStoreConfig(storePath: kakaoURL.path, userID: "user-1", hardwareUUIDProvider: { "HW-UUID-1" }),
+                messages: MessagesStoreConfig(storePath: messagesURL.path),
+                maxBatchBytes: batchBytes
+            ),
+            cursors: cursors,
+            transport: transport,
+            policyProvider: { policy },
+            now: { Date(timeIntervalSince1970: 1_797_240_000) }
+        )
+        return (scheduler, cursors)
+    }
+
+    func testLeftOutRoomsAreNeitherReadNorSent() async throws {
+        let dir = try makeTempDir()
+        let transport = RecordingTransport()
+        let (scheduler, cursors) = try leftOutScheduler(dir, transport, batchBytes: 1024)
+        let before: Set = [
+            ChannelRoom(account: "user-1", room: "10"),
+            // Another account's room with the same key stays.
+            ChannelRoom(account: "user-2", room: "11"),
+            ChannelRoom(account: "owner@example.com", room: "iMessage;-;+15550101"),
+        ]
+        // Room 12 is left out after the read, while its batch waits.
+        let later = before.union([ChannelRoom(account: "user-1", room: "12")])
+        transport.setLeftOut([before, before, later])
+
+        let config = KakaoTalkStoreConfig(
+            storePath: dir.appendingPathComponent("kakao.db").path,
+            userID: "user-1",
+            hardwareUUIDProvider: { "HW-UUID-1" }
+        )
+        let read = try KakaoTalkReader.readNew(config: config, afterRowID: 0, leftOut: before)
+        XCTAssertEqual(read.messages.map(\.room), ["11", "12"])
+        let messages = MessagesStoreConfig(storePath: dir.appendingPathComponent("chat.db").path)
+        let chats = try MessagesReader.readNew(config: messages, afterRowID: 0, leftOut: before)
+        XCTAssertEqual(chats.messages.map(\.id), ["rcs-1", "sms-ok-1", "sms-ok-2"])
+
+        _ = await scheduler.runPass()
+        let sent = transport.reports.flatMap { $0.messages ?? [] }
+        XCTAssertEqual(sent.map(\.id), ["2", "rcs-1", "sms-ok-1", "sms-ok-2"])
+        XCTAssertEqual(cursors.cursor(for: "kakao"), 3)
+    }
+
+    func testNoAnswerAboutRoomsMeansNoRead() async throws {
+        let dir = try makeTempDir()
+        let transport = RecordingTransport()
+        let (scheduler, cursors) = try leftOutScheduler(dir, transport, batchBytes: 48 * 1024)
+        transport.setLeftOut([nil])
+        let reports = await scheduler.runPass()
+        XCTAssertEqual(reports.map(\.code), ["rooms_unknown", "rooms_unknown"])
+        // The answer that is missing only before the hand-over stops it too.
+        transport.setLeftOut([[], nil])
+        _ = await scheduler.runPass()
+        XCTAssertTrue(transport.reports.allSatisfy { $0.status == "failed" })
+        XCTAssertEqual(cursors.cursor(for: "kakao"), 0)
+        XCTAssertEqual(cursors.cursor(for: "messages"), 0)
     }
 
     func testTwoMacsSharingAKakaoRoomProduceIdenticalMessageIdentityKeys() throws {

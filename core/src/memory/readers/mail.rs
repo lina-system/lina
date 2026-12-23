@@ -1,9 +1,10 @@
 //! Read-only mail channel reader (Gmail REST API with read-only grant).
 //!
-//! Only three HTTP GET calls exist in this module:
+//! Only four HTTP GET calls exist in this module:
 //! - `GET /gmail/v1/users/me/profile`
 //! - `GET /gmail/v1/users/me/messages` (for INBOX and SENT, with `pageToken`)
-//! - `GET /gmail/v1/users/me/messages/{id}?format=full`
+//! - `GET /gmail/v1/users/me/messages/{id}?format=metadata` (thread, labels, date and the address headers)
+//! - `GET /gmail/v1/users/me/messages/{id}?format=full` (only once the message may be read)
 //!
 //! No send, draft, modify, mark-read, trash, delete, or attachment download call exists.
 //! Mailboxes marked as shared by a group are left out. Attachments keep only name and kind.
@@ -23,11 +24,13 @@ use sha2::{Digest, Sha256};
 use url::form_urlencoded::Serializer;
 
 use crate::memory::keep::channels::{ChannelAttachment, ChannelMessage};
-use crate::memory::readers::{ReadError, http_client, load_cursor};
+use crate::memory::readers::{ReadError, http_client, left_out, load_cursor};
 
 pub const DEFAULT_API: &str = "https://gmail.googleapis.com";
 const LABELS: [&str; 2] = ["INBOX", "SENT"];
 const MAX_RESULTS: usize = 50;
+/// The headers that can name a shared mailbox.
+const ADDRESS_HEADERS: [&str; 5] = ["Delivered-To", "To", "Cc", "From", "List-Id"];
 
 /// Continuation state for a mail drain cycle so partial fetches never advance past unfetched IDs.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -55,9 +58,34 @@ pub struct MailDrain {
     pub before: i64,
     pub label_index: usize,
     pub page_token: Option<String>,
-    pub pending_ids: VecDeque<String>,
+    pub pending_ids: VecDeque<PendingMail>,
     #[serde(default)]
     pub unavailable: usize,
+}
+
+/// A listed message whose body is still to be read. Older state files hold the bare id.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(from = "StoredMail")]
+pub struct PendingMail {
+    pub id: String,
+    /// The room. Unknown until a metadata call names it.
+    pub thread: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredMail {
+    Id(String),
+    Mail { id: String, thread: Option<String> },
+}
+
+impl From<StoredMail> for PendingMail {
+    fn from(stored: StoredMail) -> Self {
+        match stored {
+            StoredMail::Id(id) => Self { id, thread: None },
+            StoredMail::Mail { id, thread } => Self { id, thread },
+        }
+    }
 }
 
 enum Call {
@@ -69,6 +97,8 @@ enum Call {
         before: i64,
         page_token: Option<String>,
     },
+    /// What tells whether a message may be read, without its subject, snippet or body.
+    GetMetadata(String),
     GetMessage(String),
 }
 
@@ -97,6 +127,18 @@ impl Call {
                     qs.append_pair("pageToken", token);
                 }
                 format!("{base}/gmail/v1/users/me/messages?{}", qs.finish())
+            }
+            Self::GetMetadata(id) => {
+                let mut qs = Serializer::new(String::new());
+                qs.append_pair("format", "metadata");
+                qs.append_pair(
+                    "fields",
+                    "id,threadId,labelIds,internalDate,payload/headers",
+                );
+                for name in ADDRESS_HEADERS {
+                    qs.append_pair("metadataHeaders", name);
+                }
+                format!("{base}/gmail/v1/users/me/messages/{id}?{}", qs.finish())
             }
             Self::GetMessage(id) => format!("{base}/gmail/v1/users/me/messages/{id}?format=full"),
         }
@@ -147,8 +189,8 @@ impl<'a> Reader<'a> {
             .map_err(|e| ReadError::decode(e.to_string()))
     }
 
-    async fn get_message(&mut self, id: String) -> Result<MessageFetch, ReadError> {
-        let Some(response) = self.send(Call::GetMessage(id)).await? else {
+    async fn get_message(&mut self, call: Call) -> Result<MessageFetch, ReadError> {
+        let Some(response) = self.send(call).await? else {
             return Ok(MessageFetch::BudgetExhausted);
         };
         if response.status() == StatusCode::NOT_FOUND {
@@ -238,6 +280,14 @@ pub(crate) async fn recheck(
 #[derive(Deserialize)]
 struct MessageRef {
     id: String,
+    #[serde(rename = "threadId")]
+    thread_id: Option<String>,
+}
+
+impl MessageRef {
+    fn thread(&self) -> Option<&str> {
+        self.thread_id.as_deref().filter(|t| !t.is_empty())
+    }
 }
 
 #[derive(Deserialize)]
@@ -333,7 +383,11 @@ pub async fn read_pass(
         unavailable: 0,
     });
 
-    let mut seen_pending: HashSet<String> = drain.pending_ids.iter().cloned().collect();
+    let mut seen_pending: HashSet<String> = drain
+        .pending_ids
+        .iter()
+        .map(|mail| mail.id.clone())
+        .collect();
     while drain.label_index < LABELS.len() {
         let label = LABELS[drain.label_index];
         let Some(list) = reader
@@ -359,7 +413,11 @@ pub async fn read_pass(
         let (messages, next_page) = list.page()?;
         for item in messages {
             if !cursor.known_keys.contains(&item.id) && seen_pending.insert(item.id.clone()) {
-                drain.pending_ids.push_back(item.id);
+                let thread = item.thread().map(str::to_owned);
+                drain.pending_ids.push_back(PendingMail {
+                    id: item.id,
+                    thread,
+                });
             }
         }
         match next_page {
@@ -372,12 +430,48 @@ pub async fn read_pass(
     }
 
     let mut out = Vec::new();
-    while let Some(id) = drain.pending_ids.front().cloned() {
+    while let Some(PendingMail { id, thread }) = drain.pending_ids.front().cloned() {
         if cursor.known_keys.contains(&id) {
             drain.pending_ids.pop_front();
             continue;
         }
-        match reader.get_message(id).await? {
+        let mut room = thread;
+        // The list names no address, so a shared mailbox shows only in the metadata.
+        if room.is_none() || !shared.is_empty() {
+            if let Some(thread) = &room
+                && left_out(owner, "mail", Some(&account), thread).await?
+            {
+                drain.pending_ids.pop_front();
+                continue;
+            }
+            match reader.get_message(Call::GetMetadata(id.clone())).await? {
+                MessageFetch::BudgetExhausted => break,
+                MessageFetch::NotFound => {
+                    drain.unavailable += 1;
+                    drain.pending_ids.pop_front();
+                    continue;
+                }
+                MessageFetch::Found(msg) if msg.is_shared(&shared) == Some(true) => {
+                    drain.pending_ids.pop_front();
+                    continue;
+                }
+                MessageFetch::Found(msg) => {
+                    let known = msg.is_shared(&shared).is_some();
+                    room = msg.thread_id.filter(|t| known && !t.is_empty());
+                }
+            }
+        }
+        // Without a room or the address headers nobody can say whether the message may be read.
+        let Some(room) = room else {
+            drain.unavailable += 1;
+            drain.pending_ids.pop_front();
+            continue;
+        };
+        if left_out(owner, "mail", Some(&account), &room).await? {
+            drain.pending_ids.pop_front();
+            continue;
+        }
+        match reader.get_message(Call::GetMessage(id)).await? {
             MessageFetch::BudgetExhausted => break,
             MessageFetch::NotFound => {
                 drain.unavailable += 1;
@@ -385,9 +479,7 @@ pub async fn read_pass(
             }
             MessageFetch::Found(msg) => {
                 drain.pending_ids.pop_front();
-                if let Some(converted) =
-                    convert_message(*msg, &account, &shared, &cursor.left_out_rooms)
-                {
+                if let Some(converted) = convert_message(*msg, &account, room) {
                     out.push(converted);
                 }
             }
@@ -410,37 +502,12 @@ pub async fn read_pass(
     Ok(out)
 }
 
-fn convert_message(
-    msg: FullMessage,
-    account: &str,
-    shared: &[String],
-    left_out_rooms: &HashSet<String>,
-) -> Option<ChannelMessage> {
-    let room = msg
-        .thread_id
-        .filter(|t| !t.is_empty())
-        .unwrap_or_else(|| msg.id.clone());
-    if left_out_rooms.contains(&room) {
-        return None;
-    }
-
-    if msg
-        .label_ids
-        .iter()
-        .any(|label| shared.iter().any(|s| label.eq_ignore_ascii_case(s)))
-    {
-        return None;
-    }
-
+fn convert_message(msg: FullMessage, account: &str, room: String) -> Option<ChannelMessage> {
     let headers = msg
         .payload
         .as_ref()
         .map(|p| p.headers.as_slice())
         .unwrap_or(&[]);
-
-    if is_shared_message(headers, shared) {
-        return None;
-    }
 
     let from = header_value(headers, "From").unwrap_or("");
     let (sender, sender_name) = parse_address(from);
@@ -481,11 +548,23 @@ fn convert_message(
     })
 }
 
-fn is_shared_message(headers: &[Header], shared: &[String]) -> bool {
-    if shared.is_empty() {
-        return false;
+impl FullMessage {
+    /// Whether a group shares the mailbox the message is in. `None` when its headers are missing.
+    fn is_shared(&self, shared: &[String]) -> Option<bool> {
+        let labelled = self
+            .label_ids
+            .iter()
+            .any(|label| shared.iter().any(|s| label.eq_ignore_ascii_case(s)));
+        if labelled || shared.is_empty() {
+            return Some(labelled);
+        }
+        let headers = &self.payload.as_ref()?.headers;
+        Some(names_shared(headers, shared))
     }
-    for name in ["Delivered-To", "To", "Cc", "From", "List-Id"] {
+}
+
+fn names_shared(headers: &[Header], shared: &[String]) -> bool {
+    for name in ADDRESS_HEADERS {
         for header in headers.iter().filter(|h| h.name.eq_ignore_ascii_case(name)) {
             let lower = header.value.to_ascii_lowercase();
             if shared.iter().any(|s| lower.contains(s.as_str())) {

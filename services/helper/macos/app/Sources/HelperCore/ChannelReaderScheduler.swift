@@ -90,15 +90,15 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
         var reports: [ChannelPassReport] = []
 
         if let kakao = settings.kakao {
-            let report = await runChannel(name: "kakao") { cursor in
-                try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor)
+            let report = await runChannel(name: "kakao") { cursor, leftOut in
+                try KakaoTalkReader.readNewRecords(config: kakao, afterRowID: cursor, leftOut: leftOut)
             }
             reports.append(report)
         }
 
         if let messages = settings.messages {
-            let report = await runChannel(name: "messages") { cursor in
-                try MessagesReader.readNewRecords(config: messages, afterRowID: cursor)
+            let report = await runChannel(name: "messages") { cursor, leftOut in
+                try MessagesReader.readNewRecords(config: messages, afterRowID: cursor, leftOut: leftOut)
             }
             reports.append(report)
         }
@@ -111,14 +111,23 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
         let maxRowID: Int64
     }
 
+    private func leftOutRooms(_ channel: String) async throws -> Set<ChannelRoom> {
+        do {
+            return try await transport.leftOutRooms(channel: channel)
+        } catch {
+            throw ChannelReadError.roomsUnknown
+        }
+    }
+
     private func runChannel(
         name: String,
-        read: (Int64) throws -> (records: [ChannelMessageRecord], nextRowID: Int64)
+        read: (Int64, Set<ChannelRoom>) throws -> (records: [ChannelMessageRecord], nextRowID: Int64)
     ) async -> ChannelPassReport {
         let passTime = now()
         let cursor = cursors.cursor(for: name)
         do {
-            let (records, nextRowID) = try read(cursor)
+            let leftOut = try await leftOutRooms(name)
+            let (records, nextRowID) = try read(cursor, leftOut)
             if records.isEmpty {
                 let report = ChannelPassReport.ok(
                     channel: name,
@@ -143,16 +152,21 @@ public final class ChannelReaderScheduler: @unchecked Sendable {
             )
             var delivered: [ChannelMessage] = []
             for batch in batches {
+                // The owner may have left a room out since the read.
+                let leftOut = try await leftOutRooms(name)
+                let messages = batch.messages.filter {
+                    !leftOut.contains(ChannelRoom(account: $0.account, room: $0.room))
+                }
                 let report = ChannelPassReport.ok(
                     channel: name,
                     machine: settings.machine,
                     at: passTime,
-                    messages: batch.messages
+                    messages: messages
                 )
                 do {
                     try await transport.submit(report)
                     try? cursors.advance(channel: name, to: batch.maxRowID)
-                    delivered.append(contentsOf: batch.messages)
+                    delivered.append(contentsOf: messages)
                 } catch {
                     logger.error("channel intake delivery failed")
                     break

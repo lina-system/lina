@@ -22,15 +22,17 @@ public enum MessagesReader {
 
     public static func readNew(
         config: MessagesStoreConfig,
-        afterRowID: Int64
+        afterRowID: Int64,
+        leftOut: Set<ChannelRoom> = []
     ) throws -> (messages: [ChannelMessage], nextRowID: Int64) {
-        let result = try readNewRecords(config: config, afterRowID: afterRowID)
+        let result = try readNewRecords(config: config, afterRowID: afterRowID, leftOut: leftOut)
         return (result.records.map(\.message), result.nextRowID)
     }
 
     public static func readNewRecords(
         config: MessagesStoreConfig,
-        afterRowID: Int64
+        afterRowID: Int64,
+        leftOut: Set<ChannelRoom>
     ) throws -> (records: [ChannelMessageRecord], nextRowID: Int64) {
         try StoreSnapshotCopy.withReadOnlyCopy(of: config.storePath) { snapshot in
             var db: OpaquePointer?
@@ -59,6 +61,7 @@ public enum MessagesReader {
                 JOIN chat AS c ON c.ROWID = cmj.chat_id
                 LEFT JOIN handle AS h ON h.ROWID = m.handle_id
                 WHERE m.ROWID > ?1
+                  AND coalesce(nullif(c.guid, ''), 'chat-' || m.ROWID) NOT IN (SELECT value FROM json_each(?2))
                   AND lower(coalesce(c.service_name, m.service, '')) IN ('imessage', 'rcs', 'sms')
                   AND (
                       lower(coalesce(c.service_name, m.service, '')) != 'sms'
@@ -79,6 +82,8 @@ public enum MessagesReader {
             }
             defer { sqlite3_finalize(stmt) }
             sqlite3_bind_int64(stmt, 1, afterRowID)
+            // A chat has one identifier in this store, whichever account it is listed under.
+            try ChannelRoom.bind(leftOut, to: stmt, at: 2)
 
             var records: [ChannelMessageRecord] = []
             var maxRowID = afterRowID

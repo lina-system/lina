@@ -67,3 +67,43 @@ async fn only_complete_mail_ranges_count() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_scheduled_count_never_fetches_a_body_or_a_left_out_thread() {
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = calls.clone();
+    let routes = Router::new().fallback(get(move |uri: Uri| {
+        let query = uri.query().unwrap_or("").to_owned();
+        let name = uri.path().rsplit('/').next().unwrap().to_owned();
+        if !matches!(name.as_str(), "profile" | "messages") {
+            seen.lock().unwrap().push((name.clone(), query.contains("format=metadata")));
+        }
+        async move {
+            Json(match name.as_str() {
+                "profile" => json!({"emailAddress": "alpha@example.test"}),
+                "messages" if query.contains("labelIds=SENT") => json!({"resultSizeEstimate": 0}),
+                // The last one shows its thread only in its metadata.
+                "messages" => json!({"messages": [{"id": "kept", "threadId": "in"},
+                    {"id": "known", "threadId": "out"}, {"id": "late"}]}),
+                id => json!({"id": id, "threadId": if id == "late" { "out" } else { "in" }, "labelIds": ["INBOX"],
+                    "internalDate": "2000", "payload": {"headers": []}}),
+            })
+        }
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let root = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    let token = Secret::from("fixture".to_owned());
+    let mailbox = Mailbox::open(&root, &token, &[]).await.unwrap();
+    let counted = mailbox
+        .count(
+            DateTime::from_timestamp(1, 0).unwrap(),
+            DateTime::from_timestamp(3, 0).unwrap(),
+            &HashSet::from(["out".to_owned()]),
+            &Progress::default(),
+        )
+        .await;
+    assert_eq!(counted.unwrap().unwrap(), Count::Complete(1));
+    let asked = |id: &str| (id.to_owned(), true);
+    assert_eq!(*calls.lock().unwrap(), [asked("kept"), asked("late")]);
+}

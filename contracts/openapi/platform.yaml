@@ -67,6 +67,20 @@ paths:
         '401': {$ref: '#/components/responses/ErrorResponse'}
         '403': {$ref: '#/components/responses/ErrorResponse'}
         '500': {$ref: '#/components/responses/ErrorResponse'}
+  /channels/left-out:
+    get:
+      operationId: listLeftOutRooms
+      description: The rooms of a messenger the owner left out. LINA Helper asks before it reads a store and again before it sends each batch. Without an answer it reads and sends nothing.
+      parameters: [{name: channel, in: query, required: true, schema: {type: string, minLength: 1}}]
+      responses:
+        '200':
+          headers:
+            Cache-Control: {schema: {type: string, enum: [no-store]}}
+          content: {application/json: {schema: {type: object, additionalProperties: false, required: [rooms], properties: {rooms: {type: array, items: {type: object, additionalProperties: false, required: [account, room], properties: {account: {type: string}, room: {type: string}}}}}}}}
+        '400': {$ref: '#/components/responses/ErrorResponse'}
+        '401': {$ref: '#/components/responses/ErrorResponse'}
+        '403': {$ref: '#/components/responses/ErrorResponse'}
+        '500': {$ref: '#/components/responses/ErrorResponse'}
   /channels/intake:
     post:
       operationId: ingestChannelPass

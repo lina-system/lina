@@ -1,6 +1,4 @@
-use super::{
-    Call, LABELS, MessageFetch, MessageList, Profile, Reader, http_client, is_shared_message,
-};
+use super::{Call, LABELS, MessageFetch, MessageList, Profile, Reader, http_client};
 use crate::memory::readers::{MAX_CALLS_PER_PASS, ReadError};
 use crate::permissions::secrets::Secret;
 use chrono::{DateTime, Utc};
@@ -163,6 +161,9 @@ impl<'a> Mailbox<'a> {
                 }
                 cursor.next = next;
                 for message in messages {
+                    let left_out = message
+                        .thread()
+                        .is_some_and(|t| cursor.excluded.contains(t));
                     let id = message.id;
                     if id.is_empty()
                         || !id
@@ -171,7 +172,7 @@ impl<'a> Mailbox<'a> {
                     {
                         return Err(incomplete());
                     }
-                    if cursor.seen.insert(id.clone()) {
+                    if cursor.seen.insert(id.clone()) && !left_out {
                         cursor.pending.push(id)
                     }
                 }
@@ -199,7 +200,11 @@ impl<'a> Mailbox<'a> {
         end: DateTime<Utc>,
         excluded: &HashSet<String>,
     ) -> Result<bool, ReadError> {
-        let MessageFetch::Found(mail) = self.reader.get_message(id.clone()).await? else {
+        let MessageFetch::Found(mail) = self
+            .reader
+            .get_message(Call::GetMetadata(id.clone()))
+            .await?
+        else {
             return Err(incomplete());
         };
         if mail.id != id {
@@ -221,20 +226,11 @@ impl<'a> Mailbox<'a> {
         {
             return Ok(false);
         }
-        let headers = &mail.payload.as_ref().ok_or_else(incomplete)?.headers;
         if !mail.label_ids.iter().any(|v| v == label) {
             return Err(incomplete());
         }
-        if is_shared_message(headers, &self.shared)
-            || mail
-                .label_ids
-                .iter()
-                .any(|v| self.shared.iter().any(|s| v.eq_ignore_ascii_case(s)))
-        {
-            return Ok(false);
-        }
-
-        Ok(true)
+        let shared = mail.is_shared(&self.shared).ok_or_else(incomplete)?;
+        Ok(!shared)
     }
 }
 
