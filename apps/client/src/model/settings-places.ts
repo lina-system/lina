@@ -43,7 +43,6 @@ export function settingPlaces({ settings, agents, connections, devices, scenario
     place(W.rules, [W.advanced], work, A.rules, setting("advanced")),
     place(W.access, [W.advanced], work, A.access, setting("advanced")),
     place(W.defaultRunner, [W.advanced], work, W.workModels, setting("default-runner")),
-    place(W.fallbackModel, [W.advanced], work, A.fallback, setting("fallback")),
     ...runnerTable(settings).map(([name]) => place(runnerName(name, settings), [W.advanced], S.only(runnerName(name, settings)), W.workModels, setting(`runner/${name}`))),
     place(W.versionGroup, [W.advanced], device, A.version, setting("advanced")),
     ...agents.map((agent): SettingPlace => ({ title: AUTOMATION.title, path: [W.agents, agent.name], scope: S.only(agent.name), alias: A.schedule, to: { name: "talk", id: agent.id, side: { kind: "automations" } } })),

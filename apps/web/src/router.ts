@@ -18,6 +18,8 @@ export type Route =
 
 const LISTS: readonly ListName[] = ["threads", "settings", "talks", "todos", "desk", "nodes"];
 const RETIRED_LISTS: Readonly<Record<string, Route>> = { home: { name: "todos" }, running: { name: "todos" }, inbox: { name: "todos" }, today: { name: "todos" }, due: { name: "todos" }, goals: { name: "todos" }, done: { name: "todos" }, status: { name: "settings" } };
+// The pages that chose a model are gone: the service side fixes the models.
+const MODEL_PAGE = /^(models|fallback|runner\/[^/]+\/(model|fallback))(\/|$)/;
 const PATHS: Record<string, Route["name"]> = { agents: "talk", goals: "goal", items: "item", cards: "item", group: "item", talk: "talk" };
 const SEGMENT: Record<string, string> = { goal: "goals", item: "items", talk: "talk" };
 const HIDDEN_IN_WORK: ReadonlySet<Route["name"]> = new Set(["feed", "article", "scenarios", "scenario", "threads", "thread", "talks", "talk", "settings", "setting", "report", "desk", "file", "view", "nodes"]);
@@ -49,8 +51,7 @@ export function parse(hash: string, workOnly: boolean = WORK_ONLY): Route {
   else if (parts.length >= 2 && parts[0] === "talk") route = talkRoute(parts[1], parts.slice(2), q);
   else if (parts.length === 1 && (LISTS as readonly string[]).includes(parts[0]) && parts[0] !== "talks") route = { name: parts[0] as ListName };
   else if (parts.length === 3 && parts[0] === "threads") route = { name: "thread", agent: parts[1], id: parts[2] };
-  // The models page is gone: the service side fixes the models.
-  else if (parts[0] === "settings" && parts[1] === "models") route = { name: "settings" };
+  else if (parts[0] === "settings" && MODEL_PAGE.test(parts.slice(1).join("/"))) route = { name: "settings" };
   else if (parts[0] === "settings") route = { name: "setting", page: parts.slice(1).join("/") };
   else if (parts[0] === "desk" && parts.length >= 3) route = { name: "file", repo: parts[1], path: parts.slice(2).join("/") };
   else if (parts[0] === "runs" && parts.length >= 3) route = { name: "result", run: parts[1], path: parts.slice(2).join("/") };

@@ -17,9 +17,8 @@ export const INDEX: readonly { title: string; pages: readonly Page[] }[] = [
 export const PAGE_ICON: Readonly<Record<MenuPage, () => JSX.Element>> = {
   alerts: BellIcon, agents: BotIcon, usage: ChartIcon, connections: PlugIcon, devices: LaptopIcon, nodes: ServerIcon, history: HistoryIcon, advanced: SlidersIcon,
 };
-const PARENT: Readonly<Record<string, Page>> = { "default-runner": "advanced", fallback: "advanced", runner: "advanced", device: "devices", agent: "agents" };
-const PAGE_TITLE: Readonly<Record<string, string>> = { ...PAGES, "default-runner": W.defaultRunner, fallback: W.fallbackModel, agent: W.agentSettings };
-const RUNNER_FIELD_TITLE: Record<string, string> = { model: W.model, effort: W.effort, fallback: W.fallbackModel };
+const PARENT: Readonly<Record<string, Page>> = { "default-runner": "advanced", runner: "advanced", device: "devices", agent: "agents" };
+const PAGE_TITLE: Readonly<Record<string, string>> = { ...PAGES, "default-runner": W.defaultRunner, agent: W.agentSettings };
 
 // A node's name may hold a slash, so everything after `device/` is the name.
 export const pageParts = (page: string): string[] => (page.startsWith("device/") ? ["device", page.slice("device/".length)] : page.split("/"));
@@ -27,7 +26,7 @@ export const pageParts = (page: string): string[] => (page.startsWith("device/")
 export function settingTitle(page: string, settings?: Settings, names?: ReadonlyMap<string, string>): string {
   const [kind, name, field] = pageParts(page);
   if (kind === "agent") return names?.get(name) || W.agentSettings;
-  if (kind === "runner") return (field && RUNNER_FIELD_TITLE[field]) || (name && settings ? runnerName(name, settings) : W.workModels);
+  if (kind === "runner") return field === "effort" ? W.effort : name && settings ? runnerName(name, settings) : W.workModels;
   return kind === "device" ? (name ?? W.machine) : (PAGE_TITLE[kind] ?? W.settings);
 }
 

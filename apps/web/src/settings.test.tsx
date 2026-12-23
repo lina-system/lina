@@ -55,7 +55,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(view.getAllByTestId("settings-warning").map((l) => l.textContent)).toEqual(["model-c 모델의 쿼터가 다 찼습니다 · 다음 실행은 model-b로 갑니다", "model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다"]);
     expect([scr.dataset.revision, view.queryByTestId("read-only"), view.container.querySelector(".settings-foot")]).toEqual(["r3", null, null]);
     await go(view, "advanced");
-    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["기본 모델model-a", "대체 모델model-b"]);
+    expect(within(view.getByTestId("settings-defaults")).getAllByTestId("row").map((r) => r.textContent)).toEqual(["기본 모델model-a"]);
     expect(titles(view.getAllByTestId("choice"))).toEqual(["model-a", "model-b", "model-c"]);
     expect(within(view.getByTestId("settings-work")).getAllByTestId("row").map((r) => r.textContent)).toEqual(WORK_KINDS.map((k) => `${KIND_TITLE[k]}${W.wordmark}`));
     expect(view.queryByRole("switch", { name: `model-a ${W.turnOn}` })).toBeNull();
@@ -150,19 +150,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     }
   });
 
-  test("pickers (model, effort, access, fallback, default-runner) and opaque runner title", async () => {
-    const vPick = await openSet("#/settings/runner/codex/model");
-    expect(vPick.view.getAllByTestId("model-group").map((g) => g.querySelector("h2")?.textContent)).toEqual([W.model]);
-    const choices = vPick.view.getAllByRole("radio");
-    expect(choices.map((c) => c.getAttribute("aria-label"))).toEqual(["model-a · Claude · 남은 양 72% · 3시간 후", "model-b · Claude · 남은 양 40% · 2일 후", "model-c · ChatGPT · 다 씀"]);
-    expect([vPick.view.container.textContent?.includes("model-d"), choices[2].getAttribute("aria-checked"), choices[2].querySelector(".is-red")?.textContent]).toEqual([false, "true", `ChatGPT · ${W.usedUp}`]);
-    const pPick = vi.spyOn(vPick.synthetic, "patchSettings");
-    fireEvent.click(choices[0]);
-    await waitFor(() => expect(vPick.view.getAllByRole("radio")[0].getAttribute("aria-checked")).toBe("true"));
-    expect(pPick).toHaveBeenCalledExactlyOnceWith({ worker: { runners: { codex: { model: "anthropic/model-a" } } } }, expect.any(String));
-    vPick.view.unmount();
-
-    const vEff = await openSet("#/settings/runner/claude/effort", { source: again(vPick.synthetic) });
+  test("pickers (effort, access, default-runner) and opaque runner title", async () => {
+    const vEff = await openSet("#/settings/runner/claude/effort", { source: makeSrc() });
     expect(vEff.view.getAllByRole("radio").map((c) => c.textContent)).toEqual(["없음", "최소", "낮음", "보통", "높음", "매우 높음", "최대"]);
     const pEff = vi.spyOn(vEff.synthetic, "patchSettings");
     fireEvent.click(vEff.view.getByRole("radio", { name: "낮음" }));
@@ -173,13 +162,8 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     const access = within(vAcc.view.getByTestId("runner-access")).getByRole<HTMLSelectElement>("combobox", { name: `model-d ${W.access}` });
     expect([...access.options].filter((option) => !option.disabled).map((option) => option.text)).toEqual(["읽기만", "작업 폴더 쓰기", "전체"]);
     fireEvent.change(access, { target: { value: "workspace-write" } });
-    await waitFor(() => expect(vAcc.synthetic.scene.settings.revisions[6].worker?.runners?.dsh.access).toBe("workspace-write"));
+    await waitFor(() => expect(vAcc.synthetic.scene.settings.revisions[5].worker?.runners?.dsh.access).toBe("workspace-write"));
     vAcc.view.unmount();
-
-    const vFb = await openSet("#/settings/runner/codex/fallback", { source: again(vAcc.synthetic) });
-    fireEvent.click(vFb.view.getByRole("radio", { name: W.followDefault }));
-    await waitFor(() => expect(vFb.synthetic.scene.settings.revisions[7].worker?.runners?.codex).not.toHaveProperty("fallback_model"));
-    vFb.view.unmount();
 
     const vOff = (await openSet("#/settings/default-runner")).view;
     await waitFor(() => expect(vOff.getByRole("radio", { name: `model-d · ChatGPT · ${W.switchOff}` })).toBeTruthy());
@@ -307,7 +291,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect([...vRo.view.getByTestId("screen-settings").querySelectorAll("button")].every((c) => c.disabled)).toBe(true);
     vRo.view.unmount();
     for (const wide of [false, true]) {
-      for (const page of ["default-runner", "fallback", "runner/codex/model", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "history"]) {
+      for (const page of ["default-runner", "runner/codex/effort", "runner/codex", "device/모래톱", "devices", "alerts", "advanced", "history"]) {
         const { view } = await openSet(`#/settings/${page}`, { source: again(sRo), wide });
         const scopes = [...view.queryAllByTestId("setting-page"), ...view.queryAllByTestId("device-page")];
         await waitFor(() => expect(scopes.at(-1)?.querySelector(".rows, .empty, form, [data-testid=push-row]")).not.toBeNull());
@@ -329,10 +313,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(vEmpty.getByTestId("rollback").hasAttribute("disabled")).toBe(true);
     vEmpty.unmount();
 
-    const vCl = await openSet("#/settings/runner/lina-engine/model", { source: makeSrc("empty") });
+    const vCl = await openSet("#/settings/runner/lina-engine", { source: makeSrc("empty") });
     const pCl = vi.spyOn(vCl.synthetic, "patchSettings");
-    fireEvent.click(vCl.view.getAllByRole("radio")[0]);
-    await waitFor(() => expect(pCl).toHaveBeenCalledWith({ worker: { runners: { "lina-engine": { type: "lina-engine", model: "anthropic/model-a" } } } }, expect.any(String)));
+    fireEvent.change(within(vCl.view.getByTestId("runner-access")).getByRole("combobox"), { target: { value: "full" } });
+    await waitFor(() => expect(pCl).toHaveBeenCalledWith({ worker: { runners: { "lina-engine": { type: "lina-engine", access: "full" } } } }, expect.any(String)));
     vCl.view.unmount();
 
     const sDown = makeSrc("models-down");
@@ -344,12 +328,10 @@ describe("settings screen, controls, concurrency, readonly and history summary",
       `model-d 모델이 꺼져 있습니다 · 다음 실행은 model-b로 갑니다 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`,
     ]);
     vDown.unmount();
-    for (const [p, providers] of [["#/settings/runner/codex/model", ["Claude · ", "Claude · ", "ChatGPT · "]], ["#/settings/fallback", ["", "", ""]], ["#/settings/advanced", ["", "", ""]]] as const) {
-      const vp = (await openSet(p, { source: again(sDown) })).view;
-      await waitFor(() => expect(vp.getByTestId("models-stale").textContent).toBe(lineDown));
-      expect(vp.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(providers.map((provider) => `${provider}확인 못 함`));
-      vp.unmount();
-    }
+    const vLeft = (await openSet("#/settings/advanced", { source: again(sDown) })).view;
+    await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toBe(lineDown));
+    expect(vLeft.getAllByTestId("choice").map((r) => r.querySelector(".settings-value")?.textContent)).toEqual(["확인 못 함", "확인 못 함", "확인 못 함"]);
+    vLeft.unmount();
 
     const sLive = makeSrc();
     const vLive = await openSet("#/settings", { source: sLive });
@@ -364,7 +346,7 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     expect(elsewhere.settingsPatchedElsewhere({ devices: { nodes: { "모래톱": { cap: 0 } } } })).toEqual({ ok: false, detail: "devices.nodes.모래톱.cap: must be an integer of 1 or more" });
     vLive.view.unmount();
 
-    const vWide = (await openSet("#/settings/runner/codex/model", { wide: true })).view;
+    const vWide = (await openSet("#/settings/runner/codex/effort", { wide: true })).view;
     expect(vWide.queryByTestId("screen-settings")).toBeNull();
     expect(vWide.getByTestId("setting-page").querySelector(".settings-crumb")?.getAttribute("href")).toBe("#/settings/runner/codex");
     vWide.unmount();

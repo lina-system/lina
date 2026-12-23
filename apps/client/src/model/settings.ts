@@ -1,6 +1,6 @@
 import levels from "../../../../contracts/models/efforts.json" with { type: "json" };
 import type { Effort } from "../api/client";
-import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsRule, SettingsRunner } from "../api/client";
+import type { MachineTool, NodeInvite, NodesView, RecordNode, Settings, SettingsAuditLine, SettingsChange, SettingsDevice, SettingsModel, SettingsModels, SettingsPatch, SettingsRule, SettingsRunner } from "../api/client";
 import { ago, dateClock } from "../time";
 import { serviceName, SEP, W } from "../words";
 
@@ -130,7 +130,11 @@ export function warningLines(view: SettingsModels, settings: Settings): string[]
 
 export const effortOf = (value: string | undefined | null, settings: Settings) => parseModel(value, settings)?.effort ?? null;
 export const effortWord = (effort: string) => isEffort(effort) ? W.effortWord[effort] : effort;
-export const pickModel = (model: SettingsModel) => modelValue(model, null);
+/** A runner's thinking level stands at the end of its model's value, so the model saved by then goes along unchanged. */
+export function withEffort(settings: Settings, runner: string, effort: string): SettingsPatch {
+  const model = parseModel(settings.worker?.runners?.[runner]?.model, settings);
+  return model ? { worker: { runners: { [runner]: { model: modelValue(model, effort) } } } } : {};
+}
 
 export function quotaWord(model: SettingsModel, now: number, until: (seconds: number) => string, stale = false): { text: string; tone: "" | "is-red" | "is-grey" } {
   if (stale || (model.state !== "out_of_quota" && model.state !== "no_account" && (model.state !== "ok" || model.left === null))) {
@@ -236,6 +240,8 @@ function changeValue(change: SettingsChange, settings: Settings, models: readonl
     const name = runnerName(parts[2], settings);
     const access = (v: unknown) => (typeof v === "string" && Object.hasOwn(W.accessWord, v) ? W.accessWord[v] : W.defaultValue);
     if (field === "on") return both(name, flag(true));
+    const [was, is] = [change.from, change.to].map((v) => parseModel(typeof v === "string" ? v : null, settings));
+    if (field === "model" && was && is && was.provider === is.provider && was.id === is.id) return { label: `${name} ${W.effort}`, from: was.effort ? effortWord(was.effort) : W.defaultValue, to: is.effort ? effortWord(is.effort) : W.defaultValue };
     if (field === "model") return both(`${name} ${W.model}`, (v) => [model(W.ownModel)(v), typeof v === "string" && effortOf(v, settings) ? effortWord(effortOf(v, settings)!) : ""].filter(Boolean).join(SEP));
     if (field === "fallback_model") return both(`${name} ${W.fallbackModel}`, model(W.followDefault));
     if (field === "access") return both(`${name} ${W.access}`, access);

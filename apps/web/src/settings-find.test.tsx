@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import type { ReadResult } from "../../client/src/data/source";
 import type { Settings, SettingsChange, SettingsView } from "../../client/src/api/client";
 import { Store } from "../../client/src/data/store";
-import { changedValues, diffFields, mergePatch, ruleLabel, undoValues } from "../../client/src/model/settings";
+import { changedValues, diffFields, mergePatch, parseModel, ruleLabel, undoValues } from "../../client/src/model/settings";
 import { findPlaces, settingPlaces } from "../../client/src/model/settings-places";
 import { SETTINGS_WORD as S } from "../../client/src/settings-words";
 import { AUTOMATION, SCENARIO_WORD, W } from "../../client/src/words";
@@ -123,11 +123,11 @@ describe("finding a setting", () => {
 describe("the models are fixed on the service side", () => {
   const scene = makeSrc().scene;
 
-  test.each(["모델", "용도별 모델", "용도별", "ai", "두뇌", "model", "하위 에이전트", "생각 깊이", "목표"])("%s finds no entry of the removed page", (query) => {
+  test.each(["모델", "용도별 모델", "용도별", "대체 모델", "쿼터", "예비", "ai", "두뇌", "model", "하위 에이전트", "생각 깊이", "목표"])("%s finds no entry of the removed page", (query) => {
     const places = settingPlaces({ settings: currentSettings(scene.settings), agents: scene.agents.agents, connections: [], devices: undefined, scenarios: [] });
     const found = findPlaces(places, query);
-    expect(found.filter(({ title, path }) => [title, ...path].some((word) => ["모델", "용도별 모델"].includes(word)))).toEqual([]);
-    expect(found.filter(({ to }) => to.name === "setting" && to.page.startsWith("models"))).toEqual([]);
+    expect(found.filter(({ title, path }) => [title, ...path].some((word) => ["모델", "용도별 모델", "대체 모델"].includes(word)))).toEqual([]);
+    expect(found.filter(({ to }) => to.name === "setting" && /^(models|fallback)|\/(model|fallback)$/.test(to.page))).toEqual([]);
   });
 
   test("a name only the removed page had finds nothing", async () => {
@@ -150,6 +150,79 @@ describe("the models are fixed on the service side", () => {
     await waitFor(() => expect(view.getByTestId("model-gateway").textContent).toContain(word));
   });
 
+  test("the connections page reads the gateway as connecting until its first answer", async () => {
+    const source = makeSrc(), read = source.read.bind(source), gate = openGate();
+    vi.spyOn(source, "read").mockImplementation((async (route: Parameters<typeof read>[0], id?: string) => { if (route === "settingsModels") await gate.promise; return read(route, id); }) as typeof source.read);
+    const view = await open("#/settings/connections", source);
+    expect(view.getByTestId("model-gateway").textContent).toContain(W.connecting);
+    await act(async () => { gate.open(); });
+    await waitFor(() => expect(view.getByTestId("model-gateway").textContent).toContain(W.connected));
+  });
+
+  const modelsOf = (settings: Settings) => ({
+    uses: settings.model_uses, defaults: settings.worker?.models,
+    runners: Object.entries(settings.worker?.runners ?? {}).filter(([, { model, fallback_model }]) => model || fallback_model).map(([name, { model, fallback_model }]) => [name, parseModel(model, settings)?.provider, parseModel(model, settings)?.id, fallback_model]),
+  });
+
+  test.each([true, false])("no control of any settings page chooses a model (wide %s)", async (wide) => {
+    const change = vi.spyOn(SettingsEdits.prototype, "change"), pages = ["#/settings"], ids = scene.settings.models.flatMap(({ provider, id }) => [id, `${provider}/${id}`]);
+    for (const hash of pages) {
+      const source = makeSrc(), view = await openApp(hash, { source, wide }), start = currentSettings(source.scene.settings), before = modelsOf(start);
+      await waitFor(() => expect(["settings", "settingsModels", "agents", "devices"].map((name) => view.store.status(name as "agents"))).toEqual(["ok", "ok", "ok", "ok"]));
+      if (hash.includes("/agent/")) await view.findByLabelText(W.effort);
+      for (const link of view.container.querySelectorAll("a")) { const to = link.getAttribute("href")!; if (/^#\/(settings|nodes)/.test(to) && !pages.includes(to)) pages.push(to); }
+      // Only the page's own controls: one of the frame around it would lead away before the rest are used. Its choices go before its plain buttons for the same reason.
+      const own = view.container.querySelector(wide ? ".settings-body" : ".phone-main")!, choices = [...own.querySelectorAll<HTMLElement>("input, select, textarea, [role=radio], [role=switch]")];
+      const controls = [...choices, ...[...own.querySelectorAll<HTMLElement>("button")].filter((each) => !choices.includes(each))];
+      expect(controls.filter((each) => (each as HTMLInputElement).name === "model" || /^(모델|대체 모델)$/.test(each.closest("label")?.firstChild?.textContent ?? each.getAttribute("aria-label") ?? "")), hash).toEqual([]);
+      // A runner goes by its model's name, so a choice is told by what it saves and an option by its value.
+      expect([...own.querySelectorAll("option")].map(({ value }) => value).filter((value) => ids.includes(value)), hash).toEqual([]);
+      for (const control of controls) {
+        if (!control.isConnected) continue;
+        if (control instanceof HTMLSelectElement) for (const { value } of [...control.options]) fireEvent.change(control, { target: { value } });
+        else if (control.matches("button:not([type=submit])")) fireEvent.click(control);
+      }
+      for (const [, patch] of change.mock.calls) expect(modelsOf(mergePatch(start, typeof patch === "function" ? patch(start) : patch)), hash).toEqual(before);
+      change.mockClear();
+      await act(async () => view.unmount());
+    }
+    expect(pages).toEqual(expect.arrayContaining(["agents", "agent/ag-1", "usage", "connections", "devices", "history", "advanced", "default-runner", "runner/claude", "runner/claude/effort", "runner/codex/effort"].map((page) => `#/settings/${page}`)));
+  }, 30_000);
+
+  describe("a runner's saved models", () => {
+    const runner = (source: SyntheticSource, name = "codex") => currentSettings(source.scene.settings).worker!.runners![name];
+
+    test("access and on or off send no model and leave both as saved", async () => {
+      const source = makeSrc(), patch = vi.spyOn(source, "patchSettings"), view = await open("#/settings/runner/codex", source), { model, fallback_model } = runner(source);
+      fireEvent.change(within(view.getByTestId("runner-access")).getByRole("combobox"), { target: { value: "full" } });
+      fireEvent.click(view.getByRole("switch", { name: `model-c ${W.turnOn}` }));
+      await waitFor(() => expect(runner(source)).toMatchObject({ access: "full", on: false }));
+      expect(patch.mock.calls.map(([sent]) => sent)).toEqual([{ worker: { runners: { codex: { access: "full" } } } }, { worker: { runners: { codex: { on: false } } } }]);
+      expect(runner(source)).toMatchObject({ model, fallback_model });
+    });
+
+    // The core keeps the thinking level at the end of the model's value, so the saved model goes along unchanged.
+    test.each(["openai/model-c", "openai/model-retired"])("a thinking level leaves %s and the fallback as saved", async (model) => {
+      const source = makeSrc();
+      expect(source.settingsPatchedElsewhere({ worker: { runners: { codex: { model: `${model}:high` } } } })).toMatchObject({ ok: true });
+      const patch = vi.spyOn(source, "patchSettings"), view = await open("#/settings/runner/codex/effort", source);
+      fireEvent.click(await view.findByRole("radio", { name: "낮음" }));
+      await waitFor(() => expect(runner(source)).toMatchObject({ model: `${model}:low`, fallback_model: "anthropic/model-b" }));
+      expect(patch).toHaveBeenCalledExactlyOnceWith({ worker: { runners: { codex: { model: `${model}:low` } } } }, expect.any(String));
+    });
+
+    test("a kept thinking level goes to the model another window saved meanwhile, and names no model", async () => {
+      const source = makeSrc(), real = source.patchSettings.bind(source);
+      vi.spyOn(source, "patchSettings").mockImplementationOnce(async (...args) => { source.settingsPatchedElsewhere({ worker: { runners: { codex: { model: "anthropic/model-b:high" } } } }); return real(...args); });
+      const view = await open("#/settings/runner/codex/effort", source);
+      fireEvent.click(await view.findByRole("radio", { name: "낮음" }));
+      await view.findByTestId("settings-conflict");
+      expect(view.getByTestId("settings-conflict").querySelector(".settings-changes:last-of-type")?.textContent).toBe(`${S.changed}model-b ${W.effort}높음→낮음`);
+      fireEvent.click(view.getByTestId("conflict-save"));
+      await waitFor(() => expect(runner(source).model).toBe("anthropic/model-b:low"));
+    });
+  });
+
   test("a saved choice by use outlives a device change saved over another window's, and its undo", async () => {
     const source = makeSrc("stale"), uses = { goal: { model: "anthropic/model-a", reasoning_effort: "high" }, subagent: { L: { model: "openai/model-retired", reasoning_effort: "low" } } } as const;
     expect(source.settingsPatchedElsewhere({ model_uses: uses })).toMatchObject({ ok: true });
@@ -169,12 +242,12 @@ describe("the models are fixed on the service side", () => {
   });
 });
 
-describe("an address of the removed models page", () => {
+describe("an address of a removed model page", () => {
   const settled = async (view: Pick<View, "findByTestId" | "queryByTestId">) => {
     await view.findByTestId("screen-settings");
     expect([window.location.hash, view.queryByTestId("setting-page")]).toEqual(["#/settings", null]);
   };
-  const former = ["#/settings/models", "#/settings/models/goal", "#/settings/models?from=chat"];
+  const former = ["#/settings/models", "#/settings/models/goal", "#/settings/models?from=chat", "#/settings/fallback", "#/settings/runner/codex/model", "#/settings/runner/codex/fallback"];
 
   test.each(former.flatMap((hash) => [[hash, true], [hash, false]] as const))("%s opens Settings (wide %s)", async (hash, wide) => {
     await settled(await openApp(hash, { source: makeSrc(), wide }));
@@ -228,16 +301,7 @@ describe("what a setting is and where it leads", () => {
     fireEvent.click(view.getByTestId("settings-back"));
     await view.findByTestId("screen-me");
     view.unmount();
-    expect((await open("#/settings/fallback")).getByTestId("back")).toBeTruthy();
-  });
-
-  test("a runner whose model is used up offers the first model with something left", async () => {
-    const view = await open("#/settings/runner/codex/model");
-    const notice = await view.findByTestId("runner-spent");
-    expect(notice.getAttribute("role")).toBeNull();
-    fireEvent.click(within(notice).getByRole("button", { name: S.changeTo("model-a") }));
-    await waitFor(() => expect(view.queryByTestId("runner-spent")).toBeNull());
-    expect(applied(view)).toBe(1);
+    expect((await open("#/settings/default-runner")).getByTestId("back")).toBeTruthy();
   });
 
   test("a node that needs a sign-in asks for it from the nodes page", async () => {

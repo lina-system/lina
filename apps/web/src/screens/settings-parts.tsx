@@ -44,15 +44,14 @@ export function SwitchRow({ title, label = title, on, disabled, onChange, error,
   return <SettingRow to={to} lead={lead} title={title} sub={sub} error={error} control={control} />;
 }
 
-type Choice = { title: string; meta?: string; detail?: string; tone?: string; pill?: PillState; mark?: "check" | "radio"; chosen: boolean; disabled: boolean; onChoose: () => void };
-export function ChoiceRow({ title, meta, detail, tone = "", pill, mark = "check", chosen, disabled, onChoose }: Choice) {
+type Choice = { title: string; meta?: string; detail?: string; tone?: string; mark?: "check" | "radio"; chosen: boolean; disabled: boolean; onChoose: () => void };
+export function ChoiceRow({ title, meta, detail, tone = "", mark = "check", chosen, disabled, onChoose }: Choice) {
   return (
     <li class="row settings-row" data-testid="choice">
       <button type="button" role="radio" class="row-button settings-choice" aria-checked={chosen} aria-label={[title, detail].filter(Boolean).join(SEP)} disabled={disabled} onClick={() => (chosen ? undefined : onChoose())}>
         {mark === "radio" ? <span class="settings-radio" aria-hidden="true" /> : null}
         <span class="lines"><span class="title wrap-line">{title}</span>{detail ? <span class={`settings-value ${tone}`}>{detail}</span> : null}</span>
         {meta ? <span class="settings-meta" aria-hidden="true">{meta}</span> : null}
-        {pill ? <span aria-hidden="true"><Pill {...pill} /></span> : null}
         {mark === "check" ? <span class="settings-check" aria-hidden="true">{chosen ? <CheckIcon /> : null}</span> : null}
       </button>
     </li>

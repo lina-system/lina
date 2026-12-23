@@ -1,6 +1,5 @@
 import type { ComponentChildren } from "preact";
-import type { SettingsModel } from "../../../../client/src/api/client";
-import { defaultRunner, effortOf, effortWord, findModel, modelGroups, modelLabel, modelName, parseModel, pickModel, quotaWord, runnerName, runnerOn, runnerTable, type ModelRef } from "../../../../client/src/model/settings";
+import { defaultRunner, effortOf, effortWord, findModel, modelGroups, modelName, parseModel, quotaWord, runnerName, runnerOn, runnerTable, type ModelRef } from "../../../../client/src/model/settings";
 import { SETTINGS_WORD as S } from "../../../../client/src/settings-words";
 import { until } from "../../../../client/src/time";
 import { SEP, serviceName, W } from "../../../../client/src/words";
@@ -17,35 +16,6 @@ export function useQuota() {
     const model = findModel(ref, models);
     return model ? quotaWord(model, now, until, staleAt !== null) : null;
   };
-}
-
-export function ModelList({ value, choose, followDefault }: { value?: string | null; choose: (model: SettingsModel) => void; followDefault?: () => void }) {
-  const { settings, models, now, locked, staleAt } = useSettings(), ref = parseModel(value, settings);
-  if (!models.length) return <p class="empty">{W.empty}</p>;
-  return (
-    <>
-      {followDefault ? <Group label={W.fallbackModel}><ChoiceRow title={W.followDefault} chosen={!value} disabled={locked} onChoose={followDefault} /></Group> : null}
-      {modelGroups(models).map((group) => (
-        <Group key={group.service} title={group.name} testid="model-group">
-          {group.models.map((model) => {
-            const quota = quotaWord(model, now, until, staleAt !== null);
-            const spent = staleAt === null && model.state === "out_of_quota";
-            return <ChoiceRow key={model.id} title={modelName(model)} detail={quota.text} tone={spent ? "" : quota.tone} pill={spent ? { text: quota.text, tone: "failed" } : undefined} chosen={ref?.provider === model.provider && ref.id === model.id} disabled={locked} onChoose={() => choose(model)} />;
-          })}
-        </Group>
-      ))}
-    </>
-  );
-}
-
-/** One list of every model, each with its provider: the model a runner uses. */
-export function ModelRadios({ value, choose }: { value?: string | null; choose: (model: SettingsModel) => void }) {
-  const { settings, models, now, locked, staleAt } = useSettings(), ref = parseModel(value, settings);
-  if (!models.length) return <p class="empty">{W.empty}</p>;
-  return <Group titled title={W.model} testid="model-group">{models.map((model) => {
-    const quota = quotaWord(model, now, until, staleAt !== null);
-    return <ChoiceRow key={`${model.provider}/${model.id}`} mark="radio" title={modelName(model)} detail={[serviceName(model.provider), quota.text].join(SEP)} tone={quota.tone} chosen={ref?.provider === model.provider && ref.id === model.id} disabled={locked} onChoose={() => choose(model)} />;
-  })}</Group>;
 }
 
 const LOW = 50;
@@ -69,22 +39,16 @@ export function Remaining() {
 }
 
 export function DefaultsGroup() {
-  const { edits, locked } = useSettings(), { name, fallbackName } = useDefaults();
+  const { edits, settings, locked } = useSettings();
   return (
     <Group title={W.defaults} testid="settings-defaults">
-      <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={name} error={edits.error("default-runner")} locked={locked} />
-      <SettingRow to={pageHref("fallback")} title={W.fallbackModel} value={fallbackName} error={edits.error("fallback")} locked={locked} />
+      <SettingRow to={pageHref("default-runner")} title={W.defaultRunner} value={runnerName(defaultRunner(settings), settings)} error={edits.error("default-runner")} locked={locked} />
     </Group>
   );
 }
 
-function useDefaults() {
-  const { settings, models } = useSettings(), chosen = defaultRunner(settings), fallback = settings.worker?.models?.fallback;
-  return { chosen, name: runnerName(chosen, settings), fallback, fallbackName: fallback ? modelLabel(fallback, settings, models) : W.empty };
-}
-
 export function DefaultRunnerPage() {
-  const { edits, settings, locked, modelsView, staleAt } = useSettings(), { chosen, name, fallbackName } = useDefaults(), quotaOf = useQuota();
+  const { edits, settings, locked, modelsView, staleAt } = useSettings(), chosen = defaultRunner(settings), quotaOf = useQuota();
   const isOff = (key: string) => staleAt === null && modelsView?.runners.find((each) => each.name === key)?.state === "off";
   return (
     <Columns
@@ -94,17 +58,7 @@ export function DefaultRunnerPage() {
           return <ChoiceRow key={key} mark="radio" title={runnerName(key, settings)} meta={off ? W.switchOff : ref ? serviceName(ref.provider) : undefined} detail={ref ? [serviceName(ref.provider), quota?.text].filter(Boolean).join(SEP) : undefined} tone={quota?.tone} chosen={key === chosen} disabled={locked || off} onChoose={() => edits.change("default-runner", { worker: { default_runner: key } })} />;
         })}
       </PickerBody>}
-      aside={<Facts title={S.current} rows={[[W.defaultRunner, name, true], [W.fallbackModel, fallbackName], [S.reach, S.scope.work]]} />}
-    />
-  );
-}
-
-export function FallbackPage() {
-  const { edits } = useSettings(), { name, fallback, fallbackName } = useDefaults();
-  return (
-    <Columns
-      main={<PickerBody error={edits.error("fallback")}><ModelList value={fallback} choose={(model) => edits.change("fallback", { worker: { models: { fallback: pickModel(model) } } })} /></PickerBody>}
-      aside={<Facts title={S.order} rows={[[`1. ${W.defaultRunner}`, name], [`2. ${W.fallbackModel}`, fallbackName, true], [S.reach, S.scope.work]]} />}
+      aside={<Facts title={S.current} rows={[[W.defaultRunner, runnerName(chosen, settings), true], [S.reach, S.scope.work]]} />}
     />
   );
 }

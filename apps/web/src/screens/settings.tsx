@@ -11,7 +11,7 @@ import { SettingsConflict } from "./settings/conflict";
 import { DevicePage, DevicesPage, ThisDeviceGroup } from "./settings/devices";
 import { HistoryPage } from "./settings/history";
 import { SettingsIndex } from "./settings/index-page";
-import { DefaultRunnerPage, FallbackPage } from "./settings/models";
+import { DefaultRunnerPage } from "./settings/models";
 import { PAGES, pageParts, settingAncestors, settingTitle } from "./settings/pages";
 import { Columns, ReadOnly, StaleNote } from "./settings/parts";
 import { RunnerPage } from "./settings/runner";
@@ -22,11 +22,6 @@ import { pageHref } from "./settings-parts";
 export { settingParent, settingTitle } from "./settings/pages";
 
 export const SettingsScreen = () => <SettingsShell page=""><SettingsIndex /></SettingsShell>;
-
-function showsModels(page: string): boolean {
-  const [kind, , field] = page.split("/");
-  return kind === "fallback" || kind === "advanced" || (kind === "runner" && (field === "model" || field === "fallback"));
-}
 
 function Pending() {
   const { store } = useApp(), status = store.status("settings");
@@ -51,7 +46,6 @@ function SettingPageBody({ page }: { page: string }) {
     case "agents": return <AgentsPage />;
     case "agent": return name ? <AgentPage id={name} /> : null;
     case "default-runner": return <DefaultRunnerPage />;
-    case "fallback": return <FallbackPage />;
     case "usage": return <SettingsUsage />;
     case "connections": return <ConnectionsPage />;
     case "devices": return <DevicesPage />;
@@ -84,7 +78,7 @@ export function SettingPage({ page }: { page: string }) {
       {wide && !device && <Crumbs page={page} />}
       <ReadOnly />
       <SettingsConflict />
-      {showsModels(page) && <StaleNote />}
+      {kind === "advanced" && <StaleNote />}
       {edits.view ? <SettingPageBody key={selected} page={page} /> : <><Pending />{kind === "devices" && store.status("settings") !== "pending" ? <ThisDeviceGroup /> : null}{kind === "advanced" ? <VersionGroup /> : null}</>}
     </article></SettingsShell>
   );

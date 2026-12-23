@@ -33,7 +33,7 @@ const SCREENS: readonly { id: string; hash: string; query?: string; line?: strin
   { id: "settings", hash: "#/settings" },
   { id: "settings-alerts", hash: "#/settings/alerts" },
   { id: "settings-advanced", hash: "#/settings/advanced" },
-  { id: "settings-model-picker", hash: "#/settings/runner/codex/model" },
+  { id: "settings-default-runner", hash: "#/settings/default-runner" },
   { id: "settings-device", hash: "#/settings/device/machine-a" },
   { id: "settings-readonly", hash: "#/settings", query: "&settings=readonly" },
   { id: "settings-rollback", hash: "#/settings/history", open: async (page) => { await page.getByTestId("rollback").click(); await expect(page.getByRole("alertdialog", { name: "이전 설정으로 되돌리기" })).toBeVisible(); } },

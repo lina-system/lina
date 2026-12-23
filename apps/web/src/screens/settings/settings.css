@@ -216,8 +216,6 @@
 .settings.settings-page .group-card.is-cards > .row { overflow: hidden; border: var(--line) solid var(--edge); box-shadow: none; border-radius: var(--r-box); background: var(--card-raised); }
 .settings.settings-page .group-card.is-cards > .row:has(> [aria-checked="true"]) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .settings.settings-page .group-card.is-cards > .row > .settings-choice { padding: 14px 16px; }
-.settings.settings-page .group-card:not(.is-cards) > .row > .settings-choice:has(> .settings-radio) { width: calc(100% + 24px); margin-inline: -12px; padding-inline: 12px; border-radius: var(--r-block); }
-.settings.settings-page .group-card:not(.is-cards) > .row:has(> .settings-choice > .settings-radio) { box-shadow: none; }
 .settings-body .settings-group:not(.is-titled) > .group-card:not(.is-cards) + .write-error { padding-inline: var(--group-inset); }
 .settings-page .settings-choice[aria-checked="true"]:has(> .settings-radio) { background: var(--flat-select); color: var(--flat-ink); }
 .settings-body .settings-choice .title, .settings-page .settings-choice[aria-checked="true"] .title { font-weight: var(--w-strong); }
