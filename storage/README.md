@@ -13,7 +13,7 @@ PostgreSQL schema, migrations, bootstrap scripts, object-rename metadata, and th
 - `postgres/initdb/`: first-start initialization scripts creating the roles and database extensions.
 - `postgres/renames.tsv`: map of pre-`0206` store object names to their current domain-scoped names for `data report --before`.
 
-Goal-, node-, and permission-coupled forge/artifact orchestration (`core/src/forge*`, `core/src/artifacts.rs`) and CLI subcommands (`storage backup`, `storage check`) remain in `core` until their domain couplings are decoupled (`docs/development/modules.md`). Operational rules live in [docs/store.md](../docs/store.md) and [docs/core/storage.md](../docs/core/storage.md).
+Goal-, node-, and permission-coupled forge/artifact orchestration (`core/src/forge*`, `core/src/artifacts.rs`) and CLI subcommands (`storage backup`, `restore`, `check`, `list`, `schedule`, `withdrawals`) remain in `core` until their domain couplings are decoupled (`docs/development/modules.md`). Operational rules live in [docs/store.md](../docs/store.md) and [docs/core/storage.md](../docs/core/storage.md).
 
 ## Verification
 

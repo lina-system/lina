@@ -84,6 +84,40 @@ LINA_SERVE_FLAGS=--owner-login <your Tailscale login> --owner-devices <device,de
 
 The install command never rewrites `env`, so the line stays through later runs.
 
+## Back up and recover
+
+Turn daily backups on, with a folder on another disk if you can:
+
+```sh
+(export $(grep -E '^LINA_' ~/lina-server/env | grep -v LINA_SERVE_FLAGS); ./lina-core storage schedule /mnt/backup/lina)
+```
+
+The store of an install made by the install command runs in Docker, so also add `--store-container lina-server-db-1` to
+`LINA_SERVE_FLAGS` in `~/lina-server/env` and restart `lina-server`. The first backup starts within a minute. If one fails,
+LINA opens a to-do. A set holds `env` with its passwords, so treat the folder as you treat the server.
+
+Recovery needs the backup folder, a `lina-core` of the same release or a newer one, `git`, and PostgreSQL with pgvector. It
+needs no app and no account:
+
+1. Start an empty store and choose an empty `LINA_HOME`. The set's `files/env` has the old settings and
+   `files/store/compose.yaml` the store's container.
+2. Set `LINA_HOME`, `LINA_STORE_OWNER_DSN` and `LINA_STORE_DSN` for the new server, then run:
+
+   ```sh
+   lina-core storage list /mnt/backup/lina
+   lina-core storage restore /mnt/backup/lina <date> --forge "file://$LINA_HOME/repos/{repo}.git" | tee restore.log
+   echo "exit ${PIPESTATUS[0]}"
+   lina-core storage check --forge "file://$LINA_HOME/repos/{repo}.git"
+   ```
+
+   Add `--store-container <name>` when the machine has no PostgreSQL tools.
+3. Keep `restore.log` as the evidence. It names the tables, rows, grants, repositories and files that were compared, each
+   repository's head, the withdrawals applied and the time they are known through. Both commands must exit `0`.
+4. Put the store passwords you chose into `$LINA_HOME/env`, because the restored file has the old ones. Then start
+   `lina-server` and open a conversation.
+
+The [restore command](../core/storage.md#lina-core-storage-restore) says what each check covers.
+
 ## Upgrade
 
 Manual upgrade steps for `lina-server` ([docs/core/storage.md](../core/storage.md),

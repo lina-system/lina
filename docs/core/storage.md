@@ -131,13 +131,17 @@ The core owns writes. A future read can use a database replica or Forge mirror. 
 
 ## Recovery and forgetting design
 
-**Planned server settings.** The [recorded decision for issue 587](https://github.com/lina-system/lina/issues/587#issuecomment-7643965571) specifies a destination (`backup.target`), schedule (`backup.schedule`) and retention in days (`backup.keep_days`) in `public.settings` for each server. The design leaves backups off on a new install until a target is configured. Once enabled, the defaults are daily backups and 30 days of retention. These are design defaults. The current [manual command](#lina-core-storage-backup) neither schedules backups nor implements those settings.
+**Server settings.** `backup.target` (an absolute folder on the server or a mounted disk), `backup.schedule` (`daily` or `weekly`) and `backup.keep_days` in `public.settings` say where, how often and for how long the core backs itself up ([decision](https://github.com/lina-system/lina/issues/587#issuecomment-7643965571)). A new install has no target, so it takes no backup. With a target the defaults are daily and 30 days. Set them with [`storage schedule`](#lina-core-storage-schedule) or `PATCH /api/lina/settings`.
 
-A recovery point pairs the database dump and Forge bundles with the matching large-file snapshot. The [backup design](https://github.com/lina-system/lina/issues/587) includes the built-in store in that set. The current `storage backup` command does not copy it. For now, copy `LINA_HOME/large-files/files/` and `LINA_HOME/large-files/brain/` with the core stopped, and keep the copy with the dump and bundles of the same point. For external storage, use a daily whole-store snapshot retained for 30 days. Pause writes and cleanup across the snapshot, dump, and bundles. Record the snapshot name and time with the set. Off-site copies are outside this design.
+The core (`core/src/application/upkeep/backup.rs`) looks once a minute and runs `lina-core storage backup` when one is due. A failed backup is tried again after an hour. A failure, or no good backup within twice the interval, opens one to-do that names the last good backup and the cause. The next good backup closes it. The to-do goes to the person's agent, so a server where `person set --lina-agent` never ran gets none.
+
+A recovery point is one backup set: the dump, the Forge bundles, the built-in large-file store, the installation files and the uploads no commit holds yet. With `--large-files` the objects stay in the external store, so keep a daily whole-store snapshot of it for 30 days and record its name with the set. Off-site copies are outside this design.
 
 External storage needs only per-key permissions. The design works without object versioning, object lock, tags, or bucket policies. Lifecycle rules can expire objects and abort incomplete multipart uploads. Never expire live objects by age alone.
 
-Restore with the core stopped. Restore the large-file snapshot first, then the Forge repositories, then the database and matching staged files. Before resuming writes, run [`storage check`](#lina-core-storage-check) with the restored addresses and `--snapshot <name>`. The command records the supplied name in its report. It neither selects the snapshot nor repairs mismatches. Resolve missing commits or objects before reopening the stores.
+[`storage restore`](#lina-core-storage-restore) puts one set into a clean cluster and folder and opens the store last, after its contents are checked and the withdrawals made since the backup are applied.
+
+**Withdrawals.** A backup cannot know what the person forgot, left out or revoked after it was taken. `withdrawals.json` beside the sets holds the ids and digests of those requests, never their text. The core updates it within seconds of a change while a target is set, and each backup updates it too. A target that is away at that moment gets them at the next look. A restore needs the file: without it, or with another installation's, it stops.
 
 Forgetting removes the database references and the file's reachable Brain history (#95). The core must record the affected bucket and hashes before removing the references. It checks for remaining references in that bucket while protecting concurrent reuse. It keeps shared objects and immediately deletes each unreferenced object, skipping the seven-day wait. If enumeration or deletion fails, the request stays pending for retry. An already absent object needs no further deletion.
 
@@ -152,13 +156,13 @@ The table lists technical prerequisites. Large-file deletion needs a separate im
 | External transfer APIs, the built-in store and its signed streaming paths, node cache and hold, and read-only restore check | Already in place. [Core storage settings](README.md#storage) and [node files](nodes.md) describe the current configuration. |
 | Desk file browsing and uploads in the app (#36, #37) | Existing Desk API and version checks. External transfers can use these today. |
 | Configurable size threshold (#761) | None. Publish the effective value to clients and nodes for both backends. |
-| Consistent backup and restore (#587) | The built-in store's folders are the local payloads. A fresh database needs the restored grants in #470. The existing `storage check` verifies the set. |
 | Forget large-file objects and expire backup copies | Reference removal in #95 for live objects, and retention in #587 for backups. Verify the same deadline on both backends. |
 
 ## `lina-core storage backup`
 
 ```sh
 lina-core storage backup <folder> --forge <git url with {repo}> [--keep <days>] [--store-container <name>]
+                         [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
 ```
 
 Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder>/<UTC date>.partial/` atomically before renaming to `<UTC date>`:
@@ -167,8 +171,58 @@ Uses `LINA_STORE_OWNER_DSN` (`PGPASSWORD` via env, never argv) to write `<folder
    on a machine with no PostgreSQL tools ([install.md](../operations/install.md#upgrade)). Without the flag and with no `pg_dump`
    on `PATH`, the backup stops and names the flag.
 2. `<repo>.bundle` for every ref in each Desk area repo, `inbox`, and `brain` (missing area or `inbox` fails).
+3. With `LINA_HOME` set, `files/`: the installation and the person's files of `LINA_HOME` (`env` included, so the folder is
+   readable by its owner only), `artifacts/` and the built-in large-file store. A file the previous set already holds is a
+   hard link. Without `LINA_HOME` the backup says that it holds the database and the repositories only.
+4. `manifest.json`, last: the size and SHA-256 of every payload, every table's row count and digest, the refs of each
+   repository, and every role, grant and row-level security rule.
 
-After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. This cleanup runs when the command runs. The [planned server schedule and retention](#recovery-and-forgetting-design) are separate from this flag and from retention of undo copies.
+The dump, the counts and the reference check read one database snapshot, so a running core can be backed up. If a file the
+snapshot names went away during the copy, the set is taken again, three times at most.
+
+After a successful backup, the [command](../../core/src/cli/storage_backup.rs) removes leftover `*.partial` folders and backup folders older than `--keep` (default `30` days). Even with a longer `--keep`, it prunes `db.dump` and `brain.bundle` after `30` days. The same 30 days end `files/` and `manifest.json`. This cleanup runs when the command runs.
+
+## `lina-core storage schedule`
+
+```sh
+lina-core storage schedule [off | <folder> [--every daily|weekly] [--keep <days>]]
+```
+
+Uses `LINA_STORE_DSN`. Without arguments it prints the schedule in one line. `off` removes the target. A server whose store
+runs in Docker also needs `--store-container <name>` among the flags of `lina-core serve`.
+
+## `lina-core storage list`
+
+`lina-core storage list <folder>` prints one line for each day: whether the set is whole, what it holds and when it was taken.
+
+## `lina-core storage withdrawals`
+
+`lina-core storage withdrawals <folder>` updates `withdrawals.json` from the running store (`LINA_STORE_OWNER_DSN`). Run it
+before you give up a store that still answers and has no schedule.
+
+## `lina-core storage restore`
+
+```sh
+lina-core storage restore <folder> <date> --forge <git url with {repo}> [--store-container <name>]
+                          [--large-files <S3 endpoint url>/<bucket>] [--large-files-region <name>]
+```
+
+Uses `LINA_STORE_OWNER_DSN`, `LINA_STORE_DSN` and `LINA_HOME` of the new installation. `--forge` must name a folder of this
+machine. It refuses a store that is at work (turns or runs in progress, or a running core) or holds data, a `LINA_HOME` or a
+repository that is already there, and a set with a missing or damaged payload. Then it:
+
+1. makes the roles the cluster lacks, the app role with the password of `LINA_STORE_DSN`, and restores the dump into
+   `<database>_restoring`, a name no reader opens;
+2. compares every table's row count and digest, and every role, grant and rule, with the manifest;
+3. restores the repositories and files beside their places and compares refs and SHA-256 sums;
+4. applies pending migrations and the withdrawals made since the backup, to the database and the Brain repository;
+5. checks every reference as `storage check` does;
+6. gives the files and repositories their names and renames the database last.
+
+A restore that stops half way has opened nothing. Run the same command again: it removes what it made and starts over.
+References that had nothing behind them at backup time are printed and do not stop it. A new one does.
+
+The restored server is not held: routines and notices that came due since the backup can run again when it starts (#587).
 
 ## `lina-core storage check`
 
