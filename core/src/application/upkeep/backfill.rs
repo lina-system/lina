@@ -76,17 +76,21 @@ pub async fn import(owner: &OwnerStore) -> Result<Backfilled, BackfillError> {
         let tx = client.transaction().await?;
         let newest = keep::newest_stored(&tx).await?;
         tx.execute(intake::LOCK, &[]).await?;
-        let Some(scan) = backfill::next(&tx, newest).await? else {
+        let unfinished = backfill::unfinished(&tx, newest).await?;
+        if unfinished.is_empty() {
             break;
-        };
+        }
         let room = room(&tx).await?;
         if room <= 0 {
             done.paused = true;
             break;
         }
-        let batch = keep::earlier(&tx, &scan, backfill::BATCH).await?;
-        let last = i64::try_from(batch.len()).is_ok_and(|n| n < backfill::BATCH);
-        let wrote = backfill::store(&tx, &scan, batch, room, last).await?;
+        let mut scans = Vec::with_capacity(unfinished.len());
+        for scan in unfinished {
+            let batch = keep::earlier(&tx, &scan, backfill::BATCH).await?;
+            scans.push((scan, batch));
+        }
+        let wrote = backfill::store(&tx, scans, room).await?;
         tx.commit().await?;
         done.wrote += wrote.messages;
         done.refused += wrote.refused;
