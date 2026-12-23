@@ -10,6 +10,7 @@ import { containsText } from "../../../client/src/text-match";
 import { dateClock } from "../../../client/src/time";
 import { BackIcon, ChatIcon, DockIcon, DoneIcon, GearIcon, SearchIcon } from "../ui/icons";
 import { PageHeader } from "../ui/page-header";
+import { CreateMenu } from "./create-menu";
 import { destinations } from "./destinations";
 import { ListFilters, waitingCount } from "../ui/list-filters";
 import { NoMatch } from "../ui/no-match";
@@ -194,6 +195,7 @@ export function AppSidebar({ rail: wide = true }: { rail?: boolean }) {
     return route.name === "file" ? route.path : route.name === "setting" ? W.settings : W.feed;
   };
   return <nav ref={bar} class="app-sidebar" data-mode={wide ? "rail" : "bar"} aria-label={W.sidebar} data-testid="sidebar" data-version={APP_VERSION}>
+    {wide && <CreateMenu />}
     {wide && !split && <div class="rail-head"><button type="button" title={toggleName} aria-label={toggleName} aria-expanded={listOpen} data-testid="toggle-goals" onClick={toggleList}><DockIcon /></button></div>}
     <div class="destinations" data-testid={wide ? "rail" : "tab-bar"}>
       {destinations.map(({ id, label, icon: Icon }) => <Fragment key={id}>{wide && id === "settings" && <>

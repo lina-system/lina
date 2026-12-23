@@ -297,6 +297,22 @@ test("the rail marks Settings and Nodes on its settings button, Me on the person
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });
 
+test("the + menu stands clear of the rail that clips it and starts a to-do with the keyboard alone", async ({ page }) => {
+  for (const width of [768, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/feed");
+    await page.getByTestId("create").focus();
+    await page.keyboard.press("Enter");
+    const last = page.getByTestId("create-todo"), box = (await last.boundingBox())!;
+    expect(await page.evaluate(([x, y]) => document.elementFromPoint(x, y)?.closest("button")?.dataset.testid, [box.x + box.width - 4, box.y + box.height / 2])).toBe("create-todo");
+    await page.keyboard.press("ArrowDown");
+    await expect(last).toBeFocused();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(".quick-add-form input").first()).toBeFocused();
+    await expect(page.getByTestId("create-menu")).toHaveCount(0);
+  }
+});
+
 test("Desk opens with a large title, search, recent cards and sortable columns before tools", async ({ page }) => {
   await gotoSynthetic(page, "#/desk");
   const title = page.getByTestId("screen-title");
