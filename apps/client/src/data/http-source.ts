@@ -50,7 +50,6 @@ export class HttpSource implements Source {
   readonly readScenario = readScenario;
   readonly deskVersions;
   private readonly etags = new Map<string, string>();
-  private reads = 0; private readonly newest = new Map<string, number>();
   private readonly fetchImpl: typeof fetch;
   private readonly token: () => string | null;
   private readonly webSocket: (url: string) => WebSocket;
@@ -85,7 +84,8 @@ export class HttpSource implements Source {
     return { close: () => { ended = true; socket?.close(); } };
   }
 
-  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id));
+  // Reads of the core's version can cross, and the store leaves out the older one. A tag kept from it would pin the older version by a 304.
+  read = <N extends RouteName>(name: N, id?: string): Promise<ReadResult<Routes[N]>> => this.get(routePath(name, id), undefined, name !== "status");
   private withToken(headers: Record<string, string>): Record<string, string> | null {
     const token = this.token();
     if (!token) return headers;
@@ -172,7 +172,7 @@ export class HttpSource implements Source {
   removePushSubscription = (body: PushRemoveRequest) => this.post<PushRemoveResult>(PUSH_REMOVE_PATH, body);
 
   private async get<T>(url: string, signal?: AbortSignal, tagged = true, retryStatuses?: readonly number[]): Promise<ReadResult<T>> {
-    const headers = this.withToken({ Accept: "application/json" }), read = ++this.reads;
+    const headers = this.withToken({ Accept: "application/json" });
     if (!headers) return { kind: "failed", offline: false, at: nowSeconds(), denied: true };
     const etag = tagged ? this.etags.get(url) : undefined;
     if (etag) headers["If-None-Match"] = etag;
@@ -184,13 +184,7 @@ export class HttpSource implements Source {
     if (response.status === 401 || response.status === 403) return { kind: "failed", offline: false, at, denied: true };
     if (retryStatuses?.includes(response.status)) return { kind: "failed", offline: false, at, retryable: true };
     if (!response.ok) return { kind: "failed", offline: false, at };
-    try {
-      const data = (await response.json()) as T, tag = response.headers.get("ETag");
-      // A late answer to an older read: one reader leaves it out, another keeps it. With no tag the next read gets a full answer, right for both.
-      if (tagged && read < (this.newest.get(url) ?? 0)) this.etags.delete(url);
-      else if (tagged) { this.newest.set(url, read); if (tag) this.etags.set(url, tag); }
-      return { kind: "data", data, at };
-    }
+    try { const data = (await response.json()) as T, tag = response.headers.get("ETag"); if (tag && tagged) this.etags.set(url, tag); return { kind: "data", data, at }; }
     catch { return { kind: "failed", offline: false, at }; }
   }
 

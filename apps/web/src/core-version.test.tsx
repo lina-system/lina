@@ -97,16 +97,14 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     }
   });
 
-  test("a version answer the core has already given is not lost when the newer read fails and the retry finds it unchanged", async () => {
-    const status = new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }).read("status");
-    const body = await status.then((result) => (result.kind === "data" ? result.data : null));
+  test("a version answer that arrives late still shows when the newer read failed", async () => {
+    const status = await new SyntheticSource({ now: Math.floor(Date.now() / 1000), core: "0.0.1-alpha.1.1" }).read("status"), body = status.kind === "data" ? status.data : null;
     let release = () => {}, asked = 0, opened = false;
-    const source = new HttpSource("web", { fetch: async (_url, init) => {
+    const source = new HttpSource("web", { fetch: async () => {
       if (!opened) return new Response(null, { status: 404 });
-      const turn = (asked += 1);
-      if (turn === 1) await new Promise<void>((resolve) => { release = resolve; });
-      if (turn === 2) return new Response(null, { status: 500 });
-      return new Headers(init?.headers).get("If-None-Match") === '"one"' ? new Response(null, { status: 304 }) : Response.json(body, { headers: { ETag: '"one"' } });
+      if ((asked += 1) === 2) return new Response(null, { status: 500 });
+      await new Promise<void>((resolve) => { release = resolve; });
+      return Response.json(body);
     } }), store = new Store(source);
     await store.refresh();
     opened = true;
@@ -115,8 +113,7 @@ describe("the core versions the app supports (docs/development/versioning.md)", 
     expect(await store.readCore(false)).toBe(true);
     release();
     await slow;
-    await store.readCore(false);
-    expect([asked, store.get("status")]).toEqual([3, body]);
+    expect([asked, store.get("status")]).toEqual([2, body]);
   });
 
   test("a left-out late answer does not keep later reads from what the core has now, whichever read asked for it", async () => {

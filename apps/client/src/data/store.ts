@@ -107,7 +107,7 @@ export class Store {
       if (result.kind === "data" || result.kind === "unchanged") this.lastOk = result.at;
     }
     // `readCore` runs beside the queue, so an answer to an older read can arrive last.
-    if ((before?.asked ?? 0) > asked) return false;
+    if (name === "status" && (before?.asked ?? 0) > asked) return false;
     switch (result.kind) {
       case "data": this.entries.set(key, { data: result.data, receivedAt: result.at, status: "ok", asked }); return true;
       case "unchanged":

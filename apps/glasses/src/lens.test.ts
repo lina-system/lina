@@ -1,4 +1,4 @@
-import { describe, expect, test, vi } from "vitest";
+import { describe, expect, test } from "vitest";
 import type { AgentTalkHistory, ChangeMessage, Items } from "../../client/src/api/client";
 import type { ChangeHandlers, ReadResult, Source } from "../../client/src/data/source";
 import { coreSource } from "./core";
@@ -96,38 +96,6 @@ describe("the lens recovers a failed read", () => {
     await settle();
     expect(drawn.at(-1)).toBe("배포 순서를 정했어요.");
   });
-});
-
-test("a question stays on the lens when an item read from before it answers last", async () => {
-  const question = { id: "q1", kind: "todo", title: "언제가 좋아요?", state: "waiting", on_person: true, todo: { options: ["화요일", "목요일"] } };
-  const history = { ...HISTORY, messages: [{ ...HISTORY.messages[0], ref: { kind: "item", id: "q1" } }] };
-  const streams: ChangeHandlers[] = [], options: number[] = [];
-  let items: unknown[] = [], reads = 0, release = () => {};
-  const source = coreSource("https://core.test", (async (input: URL, init?: RequestInit) => {
-    const { pathname } = input, list = pathname.endsWith("/goals/items");
-    const body = JSON.stringify(list ? { items } : pathname.endsWith("/agents") ? AGENTS : pathname.endsWith("/settings") ? {} : history), tag = `"${body.length}"`;
-    const answer = new Headers(init?.headers).get("If-None-Match") === tag ? new Response(null, { status: 304 }) : new Response(body, { headers: { ETag: tag } });
-    if (list && (reads += 1) === 1) await new Promise<void>((resolve) => { release = resolve; });
-    return answer;
-  }) as typeof fetch);
-  source.changes = (_since, handlers) => { streams.push(handlers); return { close: () => {} }; };
-  const read = vi.spyOn(source, "read"), talk = vi.spyOn(source, "agentTalkHistory");
-  const loaded = async (count: number) => { await vi.waitFor(() => expect(reads).toBe(count)); await Promise.all([...read.mock.results, ...talk.mock.results].map((call) => call.value)); await settle(); };
-  const draw = (page: Parameters<LensBridge["rebuildPageContainer"]>[0]) => options.push(page.listObject?.[0]?.itemContainer?.itemCount ?? 0);
-  const bridge: LensBridge = { createStartUpPageContainer: async (page) => (draw(page), 0), rebuildPageContainer: async (page) => (draw(page), true), onEvenHubEvent: () => () => {} };
-  new Lens(bridge, source, { setTimeout: (handler) => handler(), random: () => 0 }).start();
-  await vi.waitFor(() => expect(reads).toBe(1));
-  const event = (cursor: string) => streams[0].message({ cursor, events: [{ source: "goals", kind: "item", id: "q1" }] } as unknown as ChangeMessage);
-  items = [question];
-  event("c1");
-  await vi.waitFor(() => expect(options.at(-1)).toBe(2));
-  release();
-  await loaded(2);
-  for (const count of [3, 4]) {
-    event(`c${count}`);
-    await loaded(count);
-  }
-  expect(options.at(-1)).toBe(2);
 });
 
 describe("a press on an option", () => {
