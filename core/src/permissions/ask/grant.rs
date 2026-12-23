@@ -420,6 +420,21 @@ pub async fn interrupted(
     Ok(())
 }
 
+/// Takes back an unused yes to the act of this key.
+pub(crate) async fn revoke_act(
+    tx: &Transaction<'_>,
+    conversation: Uuid,
+    key: &str,
+) -> Result<(), StoreError> {
+    tx.execute(
+        "UPDATE permissions.call_grants SET revoked_at=clock_timestamp()
+         WHERE conversation_id=$1 AND content_version=$2 AND used_at IS NULL AND revoked_at IS NULL",
+        &[&conversation, &key],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Only an explicit answer that closed a clarification can grant its named act. While an approval needs a passkey
 /// (lina#84) the answer still counts, but the act asks on its own card.
 pub(crate) async fn grant_act(

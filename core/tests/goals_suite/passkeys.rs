@@ -7,6 +7,7 @@ use lina_core::permissions::passkey::stand_in::StandIn;
 use lina_core::store::Store;
 use reqwest::Method;
 use serde_json::{Value, json};
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::helpers::{db_init, new_todo, open_goal, open_todo, scoped, shared, store, tmp_dir};
@@ -116,7 +117,19 @@ async fn an_approval_needs_a_signed_passkey_only_while_the_owner_turned_the_chec
     elsewhere.origin = "https://other.example.com".into();
     let mut unseen = passkey.clone();
     unseen.flags = 0b001;
-    // The core's own role changes neither the time nor the device of a challenge.
+    // The core's own role changes neither a key nor what a challenge is bound to.
+    for change in [
+        "UPDATE permissions.passkeys SET public_key = public_key",
+        "UPDATE permissions.passkey_challenges SET device = device",
+        "UPDATE permissions.passkey_challenges SET expires_at = expires_at",
+    ] {
+        let refused = shared(&o.s, async |tx| Ok(tx.execute(change, &[]).await.err())).await;
+        assert_eq!(
+            refused.as_ref().and_then(|error| error.code()),
+            Some(&SqlState::INSUFFICIENT_PRIVILEGE),
+            "{change}"
+        );
+    }
     let own = crate::owner(&o.db).await;
     let late = sign(&o.core, &passkey, card).await;
     let past = "UPDATE permissions.passkey_challenges SET expires_at = now() - interval '1 second'";

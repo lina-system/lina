@@ -285,7 +285,12 @@ async fn an_earlier_yes_lets_no_act_run_once_an_approval_needs_a_passkey() {
     let script = rs! {
         question(open), says("I asked."), says("Noted."), bash("call_act", open), says("Waiting.")
     };
-    let (db, m, core) = start_agents("act_grant_before_passkey", &["alpha"], script);
+    let name = "act_grant_before_passkey";
+    let db = alpha_db(name);
+    let m = scripted_turns(script);
+    let owner = crate::server::owner_args(&scratch(&format!("{name}-owner")));
+    let args: Vec<&str> = owner.iter().map(String::as_str).collect();
+    let core = Core::start_with_args(&db, &m, &args);
     say_ok(&core, "Do it.").await;
     let yes = client()
         .post(format!("{}/alpha/talk", core.agents))
@@ -293,11 +298,13 @@ async fn an_earlier_yes_lets_no_act_run_once_an_approval_needs_a_passkey() {
         .header("x-forwarded-for", crate::server::OWNER_ADDRESS)
         .json(&typed("Yes, run it"));
     done(&frames(&whole(yes.send().await.unwrap()).await));
-    let unused = "permissions.call_grants WHERE used_at IS NULL";
+    let unused = "permissions.call_grants WHERE used_at IS NULL AND revoked_at IS NULL";
     assert_eq!(db_cnt(&db, unused).await, 1, "the yes granted the act");
     db_batch(&db, PASSKEY_ON).await;
     say_ok(&core, "Go on.").await;
     assert_eq!(result(&m, "call_act"), CARD_FULL);
+    // Turning the check off again brings no yes back.
+    assert_eq!(db_cnt(&db, unused).await, 0);
     let cards = on_person(&core).await;
     assert!(
         cards.len() == 1 && vs(&cards[0], "title") == "world/other-writable permissions",

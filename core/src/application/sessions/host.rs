@@ -28,7 +28,7 @@ use uuid::Uuid;
 
 use crate::goals;
 use crate::permissions::ask::todo::{self, Todo, content_version};
-use crate::permissions::ask::{Question, act_key};
+use crate::permissions::ask::{Question, act_key, grant};
 use crate::permissions::decision::{self, Allowed, CallRef, Refusal};
 use crate::permissions::floor;
 use crate::permissions::keep::{
@@ -1280,8 +1280,12 @@ impl Host<'_> {
                 .collect(),
         };
         self.scoped(async |tx| {
-            // A yes to a question carries no passkey, so one given before the check was on lets no act run (lina#84).
+            // A yes to a question carries no passkey, so one given before the check was on lets no act run (lina#84). It
+            // is taken back here, or it would count again once the check is off, whatever the act's own card said.
             let acts: &[(String, String)] = if settings::passkey_approvals(tx).await? {
+                for (key, _) in &acts {
+                    grant::revoke_act(tx, self.conversation, key).await?;
+                }
                 &[]
             } else {
                 &acts
