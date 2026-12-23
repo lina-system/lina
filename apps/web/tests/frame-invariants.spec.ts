@@ -307,11 +307,13 @@ test("the LINA symbol tops the rail in the version its scheme asks for and goes 
   await gotoSynthetic(page, "#/desk");
   const symbol = page.getByTestId("sidebar").getByRole("button").first();
   await expect(symbol).toHaveAccessibleName("LINA 홈");
-  const picture = () => symbol.locator(".brand-symbol").evaluate(el => getComputedStyle(el).backgroundImage), light = await picture();
-  expect(light).toContain("url(");
+  const drawing = symbol.locator(".brand-symbol"), picture = () => drawing.evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  expect(await drawing.boundingBox()).toMatchObject({ width: 26, height: 26 });
+  const light = await picture();
+  expect(light, "a dark drop on the light scheme").toContain('fill="#1f212b"');
   await page.emulateMedia({ colorScheme: "dark" });
   const night = await picture();
-  expect(night).not.toBe(light);
+  expect(night, "a white drop on the dark scheme").toContain('fill="#ffffff"');
   await page.evaluate(() => { document.documentElement.dataset.theme = "light"; });
   expect(await picture()).toBe(light);
   await page.emulateMedia({ colorScheme: "light" });
@@ -320,6 +322,17 @@ test("the LINA symbol tops the rail in the version its scheme asks for and goes 
   await symbol.click();
   await expect(page.getByTestId("goal-list")).toBeVisible();
   await expect(page.getByTestId("nav-home")).toHaveAttribute("aria-current", "page");
+});
+
+test("in forced colours the brand picture follows the system's palette, not the chosen theme", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/desk");
+  const picture = () => page.locator(".brand-symbol").evaluate(el => fetch(getComputedStyle(el).backgroundImage.slice(5, -2)).then(file => file.text()));
+  for (const [system, chosen, drop] of [["dark", "light", "#ffffff"], ["light", "dark", "#1f212b"]] as const) {
+    await page.emulateMedia({ forcedColors: "active", colorScheme: system });
+    await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, chosen);
+    expect(await picture(), `${system} palette`).toContain(`fill="${drop}"`);
+  }
 });
 
 test("unfolding the list beside a panel in a narrow window leaves the kept fold choice alone", async ({ page }) => {
