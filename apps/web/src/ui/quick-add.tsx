@@ -4,12 +4,14 @@ import { quickAddKeeper } from "../../../client/src/model/todos";
 import { writeError } from "../screens/write-error";
 import { dayLabel } from "../../../client/src/time";
 import { W } from "../../../client/src/words";
+import { useAskedFocus } from "./ask-focus";
 import { CalendarIcon, PlusIcon } from "./icons";
 import { ErrorLine, useApp } from "./parts";
 
 export function QuickAddForm() {
   const { store } = useApp(), [assignee, setAssignee] = useState(""), [text, setText] = useState(""), [due, setDue] = useState(""), [error, setError] = useState<string | null>(null);
-  const draft = useRef({ text: "", due: "" });
+  const draft = useRef({ text: "", due: "" }), form = useRef<HTMLFormElement>(null);
+  useAskedFocus("todo", () => form.current?.querySelector("input")?.focus());
   draft.current = { text, due };
   useEffect(() => {
     const leave = () => setError(null);
@@ -30,7 +32,7 @@ export function QuickAddForm() {
     }
   };
   return (
-    <form class="comment-form quick-add-form" onSubmit={(e) => void save(e)}>
+    <form ref={form} class="comment-form quick-add-form" onSubmit={(e) => void save(e)}>
       <KoreanInput label={W.quickAddField} value={text} onValue={(v) => { setText(v); setError(null); }} inline />
       <select aria-label={W.assignee} value={assignee} onChange={e => setAssignee(e.currentTarget.value)}>
         <option value="">{W.me}</option>

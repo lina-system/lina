@@ -16,11 +16,11 @@ Home filters and Feed views replace the current address. Each tab has its own si
 
 ## How to get to it (user POV)
 
-Open Home and choose `내 할 일` below the face row. Its count matches Home’s badge and disappears at zero. On desktop the selected row stays beside the tasks. On a phone the tasks fill the screen. Go back to Home, open a conversation from an agent name and use search. Back returns first to the conversation and then to Home.
+Open Home and choose `내 할 일` below the face row. Its count disappears at zero. On a phone it matches the badge on Home; the desktop rail has no badge. On desktop the selected row stays beside the tasks. On a phone the tasks fill the screen. Go back to Home, open a conversation from an agent name and use search. Back returns first to the conversation and then to Home.
 
 ## Driving it with verify.mjs
 
-Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the four destinations, Home badge, quick add, focused search, native Back, tab switching and re-tap. The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
+Run `node .agents/skills/verify-lina-app/scripts/verify.mjs drive phone-nav`. At both widths check the destinations, the to-do count (with the Home badge on a phone only), quick add, focused search, native Back, tab switching and re-tap. The browser geometry and scroll assertions are in `tests/m4-navigation-journey.spec.ts`, `tests/layout-design.spec.ts` and `tests/chat-layout.spec.ts`.
 
 ## Gotchas
 

@@ -10,7 +10,7 @@ import { clockAt } from "../../../client/src/time";
 import { KoreanInput } from "../korean-input";
 import { href, linkClick, navigate, selectTab, homeAgent, type Route } from "../router";
 import { useActions } from "../ui/actions";
-import { BookmarkIcon, ChartIcon, ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, HelpIcon, LinkIcon, PencilIcon, PeopleIcon } from "../ui/icons";
+import { BookmarkIcon, ChartIcon, ChevronIcon, CloseIcon, DockIcon, DoneIcon, FunnelIcon, HelpIcon, LinkIcon, MoreIcon, PencilIcon } from "../ui/icons";
 import { waitingCount } from "../ui/list-filters";
 import { AgentMark, agentName, ErrorLine, useApp, useResize } from "../ui/parts";
 import { PageHeader } from "../ui/page-header";
@@ -155,7 +155,7 @@ export function GoalStrip({ route }: { route: Route }) {
   </nav>;
 }
 
-// What waits on the person shows even while the agent works on.
+// An agent shows one state: working, else waiting on the person. The goals that wait carry their own label.
 const WaitMark = () => <span class="state-dot" data-tone="away" data-testid="talk-wait" aria-hidden="true" />;
 const PILL: Partial<Record<string, string>> = { in_progress: "active", waiting: "wait", stopped: "stopped" };
 
@@ -296,7 +296,7 @@ export function GoalList({ route }: { route: Route }) {
   const groups = sidebarAgents(model).filter(a => owner === null || owner === a.id)
     .map(agent => ({ agent, goals: byAgent.get(agent.id) ?? [] }));
   const shown = groups.flatMap(g => g.goals);
-  const hidden = owner === null ? [] : model.agentGoals.filter(g => g.agent.id !== owner && g.goals.length);
+  const hidden = owner === null ? [] : sidebarAgents(model).map(agent => ({ agent, goals: byAgent.get(agent.id) ?? [] })).filter(g => g.agent.id !== owner && g.goals.length);
   const pinned = shown.find(g => g.id === solo), held = shown.find(g => g.id === preview?.id), selected = held ?? pinned;
   const related = (goal: GoalLine) => new Set([goal.id, ...linkedGoals(goal.item).map(([id]) => id)]);
   const links = selected && related(selected);
@@ -325,7 +325,7 @@ export function GoalList({ route }: { route: Route }) {
   };
   const count = waitingCount(model), menuGoal = wide ? shown.find(g => g.id === menu) : undefined;
   const faces = <div class="goal-filters">
-      <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><PeopleIcon /></button>
+      <button type="button" class="goal-everyone" aria-pressed={owner === null} aria-label={T.agents} title={T.agents} onClick={() => nav.filter(null)}><MoreIcon /></button>
       {model.agents.map(a => <button key={a.id} type="button" aria-label={`${a.name} ${owner === a.id ? T.clear : T.filter}`} title={a.name} aria-pressed={owner === a.id} onClick={() => nav.filter(a.id)}><AgentMark id={a.id} /></button>)}
     </div>;
   return <nav class="goal-list" aria-label={W.goals} data-testid="goal-list" inert={page === "search"}>
@@ -351,7 +351,6 @@ export function GoalList({ route }: { route: Route }) {
                   : !waiting && <span class="state-dot" aria-hidden="true" />}
                 {!running && waiting && <WaitMark />}
                 <span class="goal-agent-state">{running ? STATE_WORD.in_progress : waiting ? READING_WORD.ceiling : STATE_WORD.waiting}</span>
-                {running && waiting && <WaitMark />}
                 <small>{rows.length}</small>
               </span>
               <TalkPreview agent={id} unseen={model.unseen.has(id)} />
