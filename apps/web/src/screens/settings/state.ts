@@ -6,7 +6,9 @@ import { useSettingsEdits } from "../../ui/settings-edits";
 export function useSettings() {
   const app = useApp(), edits = useSettingsEdits(), modelsView = app.store.get("settingsModels");
   const errored = modelsView?.errors.length ? modelsView : edits.view?.errors.length ? edits.view : undefined;
-  return { ...app, edits, settings: edits.settings(), models: modelsView?.models ?? [], modelsView, staleAt: errored ? errored.at : null, locked: !edits.writable };
+  // The core answers without a model when it could not read the gateway, which is a failed read and no empty list.
+  const modelsRead = modelsView?.errors.length ? "failed" : app.store.status("settingsModels");
+  return { ...app, edits, settings: edits.settings(), models: modelsView?.models ?? [], modelsRead, staleAt: errored ? errored.at : null, locked: !edits.writable };
 }
 
 export function runnerPatch(settings: Settings, name: string, fields: Partial<Record<keyof SettingsRunner, unknown>>): SettingsPatch {

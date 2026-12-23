@@ -16,13 +16,13 @@ const WARNINGS_SHOWN = 3, NAMES_SHOWN = 3;
 const some = (names: readonly string[]) => [names.slice(0, NAMES_SHOWN).join(", "), names.length > NAMES_SHOWN && W.more(names.length - NAMES_SHOWN)].filter(Boolean).join(" ") || W.empty;
 
 function useSummary(): Partial<Record<Page, string>> {
-  const { edits, settings, store, modelsView, models } = useSettings(), push = useContext(PushCtx);
+  const { edits, settings, store, models, modelsRead } = useSettings(), push = useContext(PushCtx);
   const total = store.get("agentUsage")?.total, agents = store.get("agents")?.agents, last = store.get("settingsHistory", SETTINGS_HISTORY.recent)?.revisions[0];
   const connections = store.status("connections") === "ok" ? store.get("connections")?.connections : undefined;
   const common: Partial<Record<Page, string>> = {
     alerts: push && push.state !== "loading" ? (push.state === "unknown" ? W.pushUnknown : `${W.pushRow} ${push.state === "on" ? W.switchOn : W.switchOff}`) : undefined,
     agents: agents && some(agents.map((a) => a.name)),
-    accounts: modelsView && some(serviceQuotas(models).map(({ name }) => name)),
+    accounts: models.length || modelsRead === "ok" ? some(serviceQuotas(models).map(({ name }) => name)) : modelsRead === "pending" ? undefined : W.readFailed(),
     usage: total && [`${U.today} ${total.today.toLocaleString("ko-KR")}`, `${U.month} ${total.month.toLocaleString("ko-KR")}`].join(SEP),
     connections: connections && some(connections.map((c) => c.name)),
   };

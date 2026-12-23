@@ -12,7 +12,7 @@ export const PickerBody = ({ label, cards, error, children }: { label?: string; 
 
 const LOW = 50;
 export function Remaining() {
-  const { modelsView, models, now, staleAt, store } = useSettings(), status = store.status("settingsModels"), stale = staleAt !== null || status === "failed";
+  const { models, modelsRead, now } = useSettings(), stale = modelsRead === "failed";
   const text = ({ limit, several, noAccount }: ServiceQuota) => {
     if (stale) return W.quotaUnknown;
     if (!limit) return noAccount ? W.noAccount : S.noLimit;
@@ -21,7 +21,7 @@ export function Remaining() {
   };
   return (
     <Group title={S.remaining} testid="settings-remaining">
-      {!models.length && <SettingRow title={modelsView ? W.empty : status === "pending" ? W.loading : W.readFailed()} />}
+      {!models.length && <SettingRow title={modelsRead === "ok" ? W.empty : modelsRead === "pending" ? W.loading : W.readFailed()} />}
       {serviceQuotas(models).map((quota) => {
         const { service, name, limit } = quota, left = stale ? null : limit && (limit.left ?? 0), tone = stale || !limit ? "is-grey" : limit.state === "out_of_quota" ? "is-red" : "";
         return <li key={service} class="row settings-row" data-testid="service-quota"><span class="row-body settings-quota">

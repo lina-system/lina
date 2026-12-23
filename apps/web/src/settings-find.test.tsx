@@ -874,6 +874,21 @@ describe("what is left of each service", () => {
     expect(none.getByTestId("settings-remaining").textContent).not.toMatch(/\d/);
   });
 
+  test.each([true, false])("a gateway the core could not read is a failed read, not an empty list (wide %s)", async (wide) => {
+    const accounts = await openApp("#/settings/accounts", { source: makeSrc("models-down"), wide });
+    await waitFor(() => expect(accounts.store.status("settingsModels")).toBe("ok"));
+    expect(accounts.getByTestId("settings-remaining").textContent).toBe(`${S.remaining}${W.readFailed()}`);
+    accounts.unmount();
+    const index = await openApp("#/settings", { source: makeSrc("models-down"), wide });
+    await waitFor(() => expect(index.store.status("settingsModels")).toBe("ok"));
+    expect(index.getByTestId("index-accounts").textContent).toBe(`${S.accounts}${W.readFailed()}`);
+    index.unmount();
+    const refused = makeSrc();
+    failReads(refused, "settingsModels", { kind: "failed", offline: false, at: 1 });
+    const unread = await openApp("#/settings", { source: refused, wide });
+    await waitFor(() => expect(unread.getByTestId("index-accounts").textContent).toBe(`${S.accounts}${W.readFailed()}`));
+  });
+
   test("a service list without entries says so", async () => {
     const source = makeSrc();
     source.scene.settings.models.splice(0);

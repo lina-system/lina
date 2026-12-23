@@ -27,7 +27,7 @@ const HILL = picture("산", '<rect width="40" height="30" fill="#dcefd9"/><polyg
 export const LAST_MESSAGE_BEFORE_TODAY: readonly (number | undefined)[] = [0, undefined, 86_400], MANY_FINISHED = 60;
 const FINISHED_HOLED = 20, FINISHED_WORK = ["문서", "백업", "배포", "점검", "정리", "보고", "목록", "설정"], FINISHED_STEP = ["다듬기", "확인하기", "옮기기", "묶기", "살피기", "고치기", "나누기", "올리기"];
 export type SettingsVariant = "readonly" | "empty" | "models-down";
-export interface SettingsScene { readonly writable: boolean; readonly revisions: Settings[]; readonly history: SettingsAuditLine[]; readonly models: SettingsModel[]; readonly modelsReadAt: number | null; readonly linaAgent?: string; readonly personName?: string; readonly personPicture?: boolean; }
+export interface SettingsScene { readonly writable: boolean; readonly revisions: Settings[]; readonly history: SettingsAuditLine[]; readonly models: SettingsModel[]; readonly modelsDown: boolean; readonly linaAgent?: string; readonly personName?: string; readonly personPicture?: boolean; }
 export interface Scene { readonly now: number; readonly rows: Item[]; readonly agents: Routes["agents"]; readonly devices: Routes["devices"]; readonly settings: SettingsScene; readonly reports: Record<string, SceneReport>; readonly notices: Notice[]; }
 
 const MIN = 60, HOUR = 3600, DAY = 86400;
@@ -192,8 +192,8 @@ export function generateScene(seed: number = SYNTHETIC_SEED, options: SceneOptio
 const device = (fields: Partial<SettingsDevice>): SettingsDevice => ({ deny: [], kind: "lina", model_check: "http://127.0.0.1:3425/v1/models", root: "lina-file-node", scan_s: 300, volumes: [], ...fields });
 function settingsScene(now: number, variant: SettingsVariant | null): SettingsScene {
   const models: SettingsModel[] = [{ provider: "anthropic", id: "model-a", state: "ok", left: 72, resetAt: now + 3 * HOUR - 10 * MIN, accounts: 1 }, { provider: "anthropic", id: "model-b", state: "ok", left: 40, resetAt: now + 2 * DAY, accounts: 1 }, { provider: "openai", id: "model-c", state: "out_of_quota", left: 0, resetAt: now + 5 * HOUR, accounts: 1 }];
-  const modelsReadAt = variant === "models-down" ? now - 7 * MIN : null;
-  if (variant === "empty") return { writable: true, revisions: [{}], history: [], models, modelsReadAt };
+  const modelsDown = variant === "models-down";
+  if (variant === "empty") return { writable: true, revisions: [{}], history: [], models, modelsDown };
   const r1: Settings = {
     devices: { nodes: { 모래톱: device({ host: "모래톱", role: "work", cap: 1, named_cap: 2, fast: true }), 솔방울: device({ host: "솔방울", role: "work", cap: 1, no_repo: true }), 징검돌: device({ host: "징검돌", role: "files", named_cap: 1, no_repo: true }), 나침반: device({ role: "person" }) } },
     worker: { default_runner: "claude", models: { fallback: "anthropic/model-b" }, runners: { claude: { type: "claude", on: true, model: "anthropic/model-a:high", access: "full" }, codex: { type: "command", argv: ["codex", "exec", "-"], on: true, model: "openai/model-c:low", fallback_model: "anthropic/model-b", access: "workspace-write" }, dsh: { type: "command", argv: ["dsh", "-"], on: true, model: "openai/model-d", access: "read-only" } }, routing: [{ name: "docs", when: { labels_any: ["문서"] }, runner: "codex" }] },
@@ -204,6 +204,6 @@ function settingsScene(now: number, variant: SettingsVariant | null): SettingsSc
   r3.worker!.routing!.push({ name: "quick", when: { labels_any: ["급함"], size: ["S"] }, runner: "dsh" }); r3.devices!.nodes!.모래톱.cap = 2;
   const revisions = [{}, r1, r2, r3];
   const by = [{ kind: "cli", principal: SYNTHETIC_OWNER.id, device: "local", at: now - 3 * DAY }, { kind: "app", principal: SYNTHETIC_OWNER.id, device: "나침반", at: now - DAY }, { kind: "outside", principal: "", device: "", at: now - 2 * HOUR }] as const;
-  return { writable: variant !== "readonly", revisions, history: by.map(({ at, ...who }, i): SettingsAuditLine => ({ rev: `r${i + 1}`, base: `r${i}`, at, by: who, changes: diffSettings(revisions[i], revisions[i + 1]) })), models, modelsReadAt };
+  return { writable: variant !== "readonly", revisions, history: by.map(({ at, ...who }, i): SettingsAuditLine => ({ rev: `r${i + 1}`, base: `r${i}`, at, by: who, changes: diffSettings(revisions[i], revisions[i + 1]) })), models, modelsDown };
 }
 export const SCENE_COUNTS = { agents: 3, goals: 8, tasks: 13, todos: 6, questions: 4, mine: 2 } as const;

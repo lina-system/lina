@@ -9,7 +9,6 @@ import { SyntheticSource, type SettingsScript } from "./data/synthetic-source";
 import { changesLine, parseModel, WORK_KINDS, workKinds } from "../../client/src/model/settings";
 import { currentSettings, modelsView, revisionOf } from "./data/synthetic-settings";
 import { setWide, typeText } from "./test/helpers";
-import { clock } from "../../client/src/time";
 import { KIND_TITLE, W } from "../../client/src/words";
 
 const makeSrc = (settings: SettingsScript | null = null) => new SyntheticSource({ now: Math.floor(Date.now() / 1000), settings });
@@ -311,14 +310,14 @@ describe("settings screen, controls, concurrency, readonly and history summary",
     vCl.view.unmount();
 
     const sDown = makeSrc("models-down");
-    const lineDown = `모델 상태 읽기 실패 · ${clock(sDown.scene.settings.modelsReadAt ?? 0)} 기준`;
+    const lineDown = /^모델 상태 읽기 실패 · \d\d:\d\d 기준$/;
     const vDown = (await openSet("#/settings", { source: sDown })).view;
-    await waitFor(() => expect(vDown.getByTestId("models-stale").textContent).toBe(lineDown));
+    await waitFor(() => expect(vDown.getByTestId("models-stale").textContent).toMatch(lineDown));
     expect(vDown.queryByTestId("settings-warnings")).toBeNull();
     vDown.unmount();
     const vLeft = (await openSet("#/settings/accounts", { source: again(sDown) })).view;
-    await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toBe(lineDown));
-    expect(vLeft.getAllByTestId("service-quota").map((r) => [r.querySelector(".settings-value")?.textContent, r.querySelector("progress")])).toEqual([["확인 못 함", null], ["확인 못 함", null]]);
+    await waitFor(() => expect(vLeft.getByTestId("models-stale").textContent).toMatch(lineDown));
+    expect([vLeft.getByTestId("settings-remaining").textContent, vLeft.queryAllByTestId("service-quota")]).toEqual([`남은 양${W.readFailed()}`, []]);
     vLeft.unmount();
 
     const sLive = makeSrc();

@@ -405,9 +405,10 @@ describe("HttpSource, SyntheticSource and Store", () => {
     const down = new SyntheticSource({ settings: "models-down" });
     const downRead = await down.read("settingsModels");
     const view = downRead.kind === "data" ? downRead.data : null;
-    expect(view?.errors).toEqual([{ source: "magpie", message: "magpie did not answer; the models are the last good list" }]);
-    expect(view?.at).toBe(down.scene.settings.modelsReadAt);
-    expect(view?.models).toHaveLength(3);
+    // As the core answers when it cannot read the gateway: no model, and nothing claimed about a saved one.
+    expect(view?.errors).toEqual([{ source: "magpie", message: expect.any(String) }]);
+    expect([view?.models, view?.warnings]).toEqual([[], []]);
+    expect([...(view?.runners ?? []), view?.fallback].map((each) => [each?.state, each?.usable])).toEqual(Array(4).fill(["unknown", true]));
 
     const rbSrc = new SyntheticSource();
     const beforeRb = structuredClone(rbSrc.scene.settings.revisions[3]);

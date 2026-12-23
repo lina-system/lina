@@ -30,6 +30,7 @@ const WARN: Partial<Record<ModelState, (who: string) => string>> = {
 };
 const FALLBACK_WHO = "대체";
 const stateOf = (value: string, settings: Settings, scene: SettingsScene): ModelState => {
+  if (scene.modelsDown) return "unknown";
   const ref = parseModel(value, settings);
   return ref ? (findModel(ref, scene.models)?.state ?? "off") : "unknown";
 };
@@ -43,7 +44,7 @@ function check(who: string, value: string | undefined, fallback: string | null, 
   return { model: value, state, usable: false, fallback, warning: `${WARN[state]?.(who) ?? who}${tail}` };
 }
 
-const MODELS_DOWN = { source: "magpie", message: "magpie did not answer; the models are the last good list" };
+const MODELS_DOWN = { source: "magpie", message: "magpie GET /models: no answer" };
 
 export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const settings = currentSettings(scene), fallback = settings.worker?.models?.fallback ?? null;
@@ -51,8 +52,7 @@ export function modelsView(scene: SettingsScene, at: number): SettingsModels {
   const modes = Object.entries(settings.worker?.models?.defaults ?? {}).map(([mode, value]) => ({ mode, ...check(`${mode} 기본`, value, fallback, settings, scene) }));
   const fallbackCheck = check(FALLBACK_WHO, fallback ?? undefined, null, settings, scene);
   const warnings = [...runners, ...modes, fallbackCheck].map((e) => e.warning).filter((line): line is string => Boolean(line));
-  const down = scene.modelsReadAt !== null;
-  return { version: 1, at: down ? scene.modelsReadAt : at, errors: down ? [MODELS_DOWN] : [], models: structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
+  return { version: 1, at, errors: scene.modelsDown ? [MODELS_DOWN] : [], models: scene.modelsDown ? [] : structuredClone(scene.models), runners, modes, fallback: fallbackCheck, warnings };
 }
 
 const RULE_NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,40}$/;
