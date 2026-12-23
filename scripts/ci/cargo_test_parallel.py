@@ -2,6 +2,8 @@
 
 Usage: cargo_test_parallel.py --jobs N <cargo test selection, such as --workspace or --package NAME>
        cargo_test_parallel.py --jobs 1 --engine-only
+       cargo_test_parallel.py --jobs N --write-archive FILE <selection>   (doc tests, then a build other machines can test)
+       TEST_PARTITION=hash:1/2 cargo_test_parallel.py --jobs N --from-archive FILE   (in a checkout of the same commit)
 """
 
 from __future__ import annotations
@@ -133,11 +135,11 @@ def engine_only() -> list[Run]:
         runs.append((*binary, ["--exact", *names]))
     return runs
 
-def partitioned(selection: list[str], partition: str) -> tuple[list[Run], list[Run]]:
+def partitioned(source: list[str], partition: str) -> tuple[list[Run], list[Run]]:
     # A separate process per case would bootstrap Postgres hundreds of times.
     # Let nextest assign cases, then run each binary's exact batch in one process.
     listing = subprocess.run(
-        ["cargo", "nextest", "list", "--locked", *selection, "--partition", partition, "--message-format", "json"],
+        ["cargo", "nextest", "list", *source, "--partition", partition, "--message-format", "json"],
         check=True, stdout=subprocess.PIPE,
     )
     parallel: list[Run] = []
@@ -174,18 +176,32 @@ def partitioned(selection: list[str], partition: str) -> tuple[list[Run], list[R
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--jobs", type=int, required=True)
+    archive = parser.add_mutually_exclusive_group()
+    archive.add_argument("--write-archive", metavar="FILE")
+    archive.add_argument("--from-archive", metavar="FILE")
     args, selection = parser.parse_known_args()
     engine_batch = selection == ["--engine-only"]
     partition = os.environ.get("TEST_PARTITION")
-    if not engine_batch and "--test" not in selection and (not partition or partition.startswith("hash:1/")):
+    if args.from_archive and (selection or not partition):
+        parser.error("--from-archive takes TEST_PARTITION and no selection: the archive keeps the one it was built with")
+    # An archive holds no doc tests: the run that writes it runs them.
+    if not engine_batch and "--test" not in selection and not args.from_archive and (not partition or partition.startswith("hash:1/")):
         docs = subprocess.run(["cargo", "test", "--locked", *selection, "--doc"], check=True, stdout=subprocess.PIPE)
         sys.stdout.buffer.write(docs.stdout)
         sys.stdout.buffer.flush()
         if count := ignored(docs.stdout):
             print(f"::error::the doc tests ignored {count} tests: none may be skipped (lina#117)")
             return 1
+    if args.write_archive:
+        subprocess.run(["cargo", "nextest", "archive", "--locked", *selection, "--archive-file", args.write_archive], check=True)
+        return 0
     if partition:
-        parallel, after = partitioned(selection, partition)
+        # Unpacked into this checkout, where the paths compiled into the tests point.
+        source = ["--archive-file", args.from_archive, "--extract-to", "."] if args.from_archive else ["--locked", *selection]
+        parallel, after = partitioned(source, partition)
+        if args.from_archive:
+            # Cargo makes CARGO_TARGET_TMPDIR while it builds and the archive leaves it out. Unpacking wants no target/ before it.
+            Path("target/tmp").mkdir(parents=True, exist_ok=True)
     else:
         parallel, after = (engine_only(), []) if engine_batch else schedule(build(selection))
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
