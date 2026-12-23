@@ -6,7 +6,7 @@ The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modul
 
 | Module | Alias | Responsibility | Source today | Packages | Binaries | Shipped in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `core` | | Identity, access, source records, work state and verification | `core/` (domains `talk`, `goals`, `memory`, `world`, `permissions`, `channels` placeholder; internal layers `platform`, `adapters`, `application`, `cli`). The server still keeps identity in `world` and DB-backed memory adapters in `memory`. See [record ownership](#record-ownership). | Cargo `lina-core` | `lina-core` | `lina-server` archive |
+| `core` | | Identity, access, source records, work state and verification | `core/` (domains `talk`, `goals`, `memory`, `world`, `permissions`, `channels`; internal layers `platform`, `adapters`, `application`, `cli`). The server still keeps identity in `world` and DB-backed memory adapters in `memory`. See [record ownership](#record-ownership). | Cargo `lina-core` | `lina-core` | `lina-server` archive |
 | `agents` | | General agent behaviour: the shared rules and the worker roles | `agents/prompts/base`, `agents/prompts/workers` (#2187) | None | None | Compiled into `lina-core` |
 | `agent-runtime` | Icarus | Runs sessions, model calls and tools | `agent-runtime/` | `lina-agent-runtime`, `@lina-agent-runtime/*` and `lina-agent-runtime-<role>` for Rust | `lina-agent-runtime` | `lina-server` archive (Linux), `lina-agent-runtime` archive (macOS arm64) |
 | `cognition-engine` | Moirai | Cognition | `cognition-engine/` (`lina-cognition`: `ontology`, `trust`, `recall`). DB-coupled memory adapters (`learn`, `notebook`, `refine`, SQL loaders in `trust`/`recall`) remain in `core/src/memory/`. Related proposals: [learning](../core/learn.md) and [ontology](../core/ontology.md) | Cargo `lina-cognition` | None | Compiled into `lina-core` |
@@ -19,7 +19,7 @@ The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modul
 
 ## Record ownership
 
-In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
+In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) keeps outside accounts, rooms and messages. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
 
 A shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 
