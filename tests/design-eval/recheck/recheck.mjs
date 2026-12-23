@@ -172,11 +172,20 @@ export function decide(data, change, results) {
   });
 }
 
+/** The runs that the decisions rest on. */
+function countedRuns(decisions, results) {
+  const wanted = new Set(decisions.flatMap((d) => d.candidates.flatMap((c) => c.evidence)));
+  return results.passes.flat().filter((run) => wanted.has(run.graded.run));
+}
+
+/** What each counted run took. It is read after the decisions are made, and none of them sees it. */
+export const resources = (decisions, results) => countedRuns(decisions, results)
+  .map(({ graded: { run, tokens, seconds }, side: { setup } }) => ({ run, setup, tokens, seconds }));
+
 /** For each counted run that has an earlier run of the same setup and case, what is different this time. */
 export function sinceEarlier(decisions, results, earlier) {
   const before = earlier.flatMap((batch) => batch.passes.flat());
-  const wanted = new Set(decisions.flatMap((d) => d.candidates.flatMap((c) => c.evidence)));
-  return results.passes.flat().filter((run) => wanted.has(run.graded.run)).flatMap((run) => {
+  return countedRuns(decisions, results).flatMap((run) => {
     const old = before.findLast((one) => one.graded_case === run.graded_case && one.side.setup === run.side.setup);
     return old ? [{ run: run.graded.run, earlier: old.graded.run, changed: differences(old, run) }] : [];
   });

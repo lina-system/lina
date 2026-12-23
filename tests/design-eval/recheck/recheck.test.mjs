@@ -15,6 +15,8 @@ function load(batch) {
   const data = readData(root);
   return { data, change: readChange(root, batch, data), results: readResults(root, batch, data) };
 }
+const printed = (batch) => JSON.parse(spawnSync(process.execPath, [join(root, 'cli.mjs'), 'decide', batch], { encoding: 'utf8' }).stdout);
+
 /** A copy of this folder with one file edited. */
 function spoiled(t, file, edit) {
   const copy = mkdtempSync(join(tmpdir(), 'recheck-'));
@@ -268,6 +270,16 @@ test('time and tokens are recorded and change no decision', () => {
     for (const { graded } of recheck.results.passes.flat()) Object.assign(graded, { tokens: 1e9 - graded.tokens, seconds: 1e6 - graded.seconds });
     assert.deepEqual(decide(recheck.data, recheck.change, recheck.results), before);
   }
+});
+
+test('the command prints the tokens and seconds of each counted run, outside the decisions', () => {
+  const { decisions, resources } = printed('alder-gone');
+  // The run that a fallback model answered does not count, so it is not listed.
+  assert.deepEqual(resources, [
+    { run: 'alder-gone-1-sign-up-note-birch-note', setup: 'birch-note', tokens: 2110, seconds: 14.6 },
+    { run: 'alder-gone-1-hours-trial-birch-script', setup: 'birch-script', tokens: 2120, seconds: 14.7 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(decisions), /tokens|seconds/);
 });
 
 test('a proposal keeps the earlier evidence and the replaced choice, and leaves the choices it was given alone', () => {

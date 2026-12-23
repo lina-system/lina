@@ -2,7 +2,7 @@
 // node cli.mjs decide <batch>   what its results allow
 // Prints JSON and writes nothing.
 import { readChange, readData, readResults } from './files.mjs';
-import { affected, decide, inventoryAfter, propose, sinceEarlier } from './recheck.mjs';
+import { affected, decide, inventoryAfter, propose, resources, sinceEarlier } from './recheck.mjs';
 
 const [command, batch] = process.argv.slice(2);
 if (!['plan', 'decide'].includes(command) || !batch) {
@@ -21,6 +21,7 @@ if (command === 'plan') {
   const earlier = [...new Set(data.choices.flatMap((choice) => choice.evidence))].map((name) => readResults(root, name, data));
   out = {
     label: results.label, change, decisions,
+    resources: resources(decisions, results),
     since: sinceEarlier(decisions, results, earlier),
     proposal: { inventory: inventoryAfter(data.inventory, change), choices: propose(data.choices, decisions, batch) },
   };

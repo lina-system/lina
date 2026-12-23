@@ -43,7 +43,8 @@ alternatives of its cases. The change then sets `"available": true`.
    or `setup` differs between the two sides, the case is `unverified`, because the model may not be the cause. The kit is part
    of the choice. `setup` is a hash of the tool's name, repository, base, branch and kit, so it is shown and does not decide.
 4. **Dismissed approaches** pass the case's small trial first, then the full comparison.
-5. **Outcome.** A failed run is worth nothing, and a passed one is worth its blind grade. Tokens and seconds are never read.
+5. **Outcome.** A failed run is worth nothing, and a passed one is worth its blind grade. Tokens and seconds are never
+   read for it. `decide` prints them for each counted run under `resources`.
 
 | Outcome | When |
 | --- | --- |
