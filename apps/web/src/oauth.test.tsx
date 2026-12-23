@@ -157,3 +157,22 @@ test.each(["the callback page's address", "a loopback address"])("when the callb
   await view.findByText(W.loggedIn);
   expect(complete).toHaveBeenCalledWith("demo", "state=demo&code=sample");
 });
+
+test("when the provider refuses the core's callback page the next try asks for a loopback address", async () => {
+  const source = new SyntheticSource(), begin = source.startOAuth.bind(source);
+  const start = vi.spyOn(source, "startOAuth").mockImplementation(async input =>
+    input.redirect_mode ? begin(input) : { ok: false, status: 400, detail: "registration refused", code: "invalid_config" });
+  const view = render(<OAuthForm source={source} agents={[{ id: "alpha", name: "Alpha" }]} />);
+  const route = view.getByLabelText(W.mcpRoute);
+  fireEvent.input(route, { target: { value: "mail" } });
+  fireEvent.click(view.getByText(W.signIn));
+  expect((await view.findByRole("alert")).textContent).toBe("registration refused");
+  fireEvent.click(view.getByText(W.signIn));
+  await view.findByPlaceholderText("http://127.0.0.1:43123/callback");
+  fireEvent.click(view.getByText(W.cancel));
+  await view.findByText(W.loginCancelled);
+  fireEvent.input(route, { target: { value: "notes" } });
+  fireEvent.click(view.getByText(W.signIn));
+  await view.findByRole("alert");
+  expect(start.mock.calls.map(([input]) => input.redirect_mode)).toEqual([undefined, "loopback_ip", undefined]);
+});
