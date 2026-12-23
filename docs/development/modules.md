@@ -19,7 +19,9 @@ The [architecture](../ARCHITECTURE.md#product-modules) defines ten product modul
 
 ## Record ownership
 
-In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Standing duty](../core/goals.md#standing-duties) records belong to the core as well, in the `goals` schema. The scheduler only supplies their due times. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
+In the current server, [conversation code](../core/talk.md) records turns and [goal code](../core/goals.md) records work and evidence. [Permissions](../core/permissions.md) enforces grants. [Channel handling](../core/channels.md) spans several files. Capture outside conversations has a separate source contract (#1965, #2039). These are implementation details of the core.
+
+[Standing duties](../core/goals.md#standing-duties) are an accepted design that is not built yet (#2115). Their records will belong to the core, in the `goals` schema. The scheduler will supply only their due times.
 
 A shared event belongs to the world engine. The cognition engine interprets an agent’s permitted observations. The core checks access and provenance and commits or withdraws the record. Storage preserves the resulting data. Stopping simulation leaves identity and work available.
 

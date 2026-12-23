@@ -469,7 +469,7 @@ Callers poll `GET /api/lina/goals/shell-runs/{id}` to read `goal_state`, `task_s
 
 ## Standing duties
 
-**Accepted design, not yet built (lina#2114).** Some work never finishes: dependencies stay current, domain boundaries hold, CI and the nightly run stay green, a deadline is kept. A routine asks a model on every check, and a goal left open for weeks breaks what `done`, the run and wake limits and the stuck rule mean. A **standing duty** is a record in the `goals` schema for such work. It holds no session.
+**Accepted design, not yet built (lina#2114).** Some work never finishes: dependencies stay current, domain boundaries hold, CI and the nightly run stay green, a deadline is kept. A routine with a `condition` asks a model on every check, and a goal left open for weeks breaks what `done`, the run and wake limits and the stuck rule mean. A **standing duty** is a record in the `goals` schema for such work. It holds no session.
 
 | Part | Built by |
 | --- | --- |
@@ -488,12 +488,12 @@ The allowed actions describe the scope of the goals a duty opens. They grant not
 
 ### The check
 
-At its due time from the shared scheduler, a duty runs either a trusted read-only [pre-check](routines.md#scheduled-pre-checks) or a [model-free shell run](#standalone-model-free-shell-runs) on a node. The check reads the current state and compares it with the criteria. The answer is one of three.
+At its due time from the shared scheduler, a duty runs either a trusted read-only [pre-check](routines.md#scheduled-pre-checks) or a [model-free shell run](#standalone-model-free-shell-runs) on a node. The check reads the current state and compares it with the criteria. Neither runner can return the three answers below today; #2115 extends them. What a check must read before it may answer `ok` belongs to that check, as the [examples](#examples) show.
 
 | Result | Meaning | Effect |
 | --- | --- | --- |
-| `ok` | The state was read and meets the criteria. | Moves the last good check forward and ends the failure streak. The open incident, if any, has recovered. |
-| `violation` | The state was read and breaks the criteria. | Ends the failure streak and opens or updates the incident. |
+| `ok` | The state was read and meets the criteria. | Moves the last good check forward and ends the failure streak. Every open incident of the duty has recovered. |
+| `violation` | The state was read and breaks the criteria. | Moves the last good check forward, because the read worked, and ends the failure streak. Opens or updates the incident. |
 | `unknown` | The read failed, timed out or gave an unexpected answer. | Adds one to the failure streak. The last good check stays where it was, no incident opens or recovers, and no model turn is queued. |
 
 An [existing routine](routines.md#scheduled-pre-checks) keeps its current behavior: its failed pre-check still queues the usual turn.
@@ -504,7 +504,9 @@ An outside event, such as a webhook, a new pull request or a failed run, only mo
 
 An incident is identified by the duty, the target, the kind of violation and a sequence number. The number increases only after the duty was `ok` again, so the same failure seen the next day is the same incident.
 
-In one transaction the core stores the observation, opens a goal for the incident or adds the evidence to the goal already open for it, and sets the next check. Two ticks that race, or a restart between them, leave one open goal.
+In one transaction the core stores the observation, opens a goal for the incident or adds the evidence to the goal already open for it, and sets the next check. Two ticks that race, or a restart between them, leave one goal.
+
+An incident gets at most one goal over its whole life. The goal can end before the check is `ok` again, for example while a fix waits in an open pull request. The incident then stays open on the duty, later checks add their observations to it, and no second goal opens. After an `ok`, the next violation is a new incident with a new goal.
 
 The goal is an ordinary goal with its own session, limits and verification. Its digest carries the duty's criteria, why it woke, earlier actions on the incident and what is left of the budget. Text a check returns is quoted as outside data and is never an instruction.
 
@@ -514,7 +516,7 @@ The rule of one goal per incident belongs to standing duties only. When a goal e
 
 ### Quiet or dead
 
-A duty cannot report its own silence. The core finds every duty whose next check is past due plus a grace period and tells the person once per cause through [outgoing notifications](#outgoing-notifications-and-pacing). A first failure goes to the digest. A streak, or no good check for a set time, interrupts once, and recovery adds one line. A failing duty is never turned off silently. Only a budget overrun pauses a duty, and the person is told at once.
+A duty cannot report its own silence. The core finds every duty whose next check is past due plus a grace period and tells the person once per cause through [outgoing notifications](#outgoing-notifications-and-pacing). A first failure goes to the digest. A streak, or no good check for a set time, interrupts once, and recovery adds one line. A failing duty is never turned off silently. A duty pauses itself only when it overruns its budget, and the person is told at once.
 
 ### Where the work runs
 
@@ -530,7 +532,7 @@ One list, "Looking after", has one line per duty: its state (looking after, paus
 | --- | --- | --- | --- | --- |
 | Keep dependencies current | A shell run on a node reads the lock files and the package registries' current releases and advisories. | A locked version has a published advisory, or is further behind than the criteria allow. A registry that does not answer is `unknown`. | Update the named packages and open a pull request with the test results. | The check reads the lock files on the default branch and finds no version outside the criteria. An open pull request is not enough. |
 | Keep domain boundaries intact | A shell run checks out the default branch and runs the repository's boundary check. | The check completes and lists a crossing the allowlist does not name. A failed checkout is `unknown`. | Remove the listed crossing, or ask the person when the boundary itself should change. | The same check passes on the default branch at a later commit. |
-| Keep CI and the nightly run green | A pre-check reads the latest finished run on the default branch and the start time of the last nightly run. | The latest finished run failed, or no nightly run started within its period. A run still in progress changes nothing. | Find the cause of the failed run and prepare the fix. A second failed run with the same kind of violation joins this goal. | A later run on the default branch finishes green. A rerun of an older commit does not count. |
+| Keep CI and the nightly run green | A pre-check reads three things separately: the latest finished push run on the default branch, the latest finished nightly run, and when the last nightly run started. | Three kinds: the push run failed, the nightly run failed, or no nightly run started within its period. A run still in progress changes nothing. | For a failed run, find the cause and prepare the fix. For a missing night, find out why the schedule did not start and prepare the fix. Another failure of the same kind joins the goal already open. | The latest push run and the latest nightly run are both green, and the last nightly run started within its period. A green push run never stands in for a nightly run, which tests more. A rerun of an older commit does not count. |
 | Keep a deadline | A pre-check in the core reads the item's due time, its state and the result recorded for it. | The item is still open inside the lead time the criteria name. A changed due time is read again at each check. | Finish or prepare the part that is missing, and name what only the person can decide. | The item is closed with its result, or its due time moved outside the lead time. |
 
 ### What is not a duty
