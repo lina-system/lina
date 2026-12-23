@@ -1035,27 +1035,34 @@ pub async fn run(
                 deferred_reads = mem::take(&mut c.deferred_read_lines);
                 held_background = mem::take(&mut c.held_background);
                 reads = mem::take(&mut c.reads);
-                read_secrets = host
-                    .servers
-                    .values()
-                    .flat_map(|a| a.secrets.iter().cloned())
-                    .collect();
-                read_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+                read_secrets = server_secrets(&host);
             }
+            let secrets = server_secrets(&host);
             // Drain engine reports before closing host/ending turn so trailing lines land in store.
             drop(c.handle);
             reports = c.reports;
             // A stopped turn that ended before it read the stop's place among the reports sends what came before it.
+            // A line kept here settles its call and keeps the source of its read, as one read before the end does.
             while let Some(kept) = reports.recv().await {
                 match kept.report {
                     Report::Event(Event::Stopped) => c.stream.stop(),
                     Report::Event(Event::Piece { answer, text }) if stopped => {
                         c.stream.piece(answer, &text)
                     }
-                    Report::Event(Event::Line(line)) if stopped && c.stream.late.is_none() => {
-                        c.stream.line(&line, &host.tools);
+                    Report::Event(Event::Read(read)) => {
+                        c.reads.entry(read.call.clone()).or_default().push(read);
                     }
-                    Report::Event(Event::Line(line)) => c.stream.late(line),
+                    Report::Event(Event::Line(line)) => {
+                        if !kept.held {
+                            host.ended(&line).await;
+                            keep_reads(services, &turn, &mut c.reads, &secrets, &line).await;
+                        }
+                        if stopped && c.stream.late.is_none() {
+                            c.stream.line(&line, &host.tools);
+                        } else {
+                            c.stream.late(line);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -3747,12 +3754,7 @@ impl<'a> Conversing<'a, '_> {
         if self.reads.is_empty() {
             return;
         }
-        let mut secrets: Vec<String> = host
-            .servers
-            .values()
-            .flat_map(|a| a.secrets.iter().cloned())
-            .collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        let secrets = server_secrets(host);
         keep_reads(self.services, self.turn, &mut self.reads, &secrets, line).await;
     }
 
@@ -3800,6 +3802,17 @@ impl<'a> Conversing<'a, '_> {
         }
         object
     }
+}
+
+/// The secrets of the turn's servers, the longest first, so one that holds another is masked whole.
+fn server_secrets(host: &Host<'_>) -> Vec<String> {
+    let mut secrets: Vec<String> = host
+        .servers
+        .values()
+        .flat_map(|a| a.secrets.iter().cloned())
+        .collect();
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    secrets
 }
 
 async fn keep_deferred_reads(

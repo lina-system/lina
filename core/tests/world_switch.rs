@@ -44,7 +44,7 @@ use lina_core::world::tastes::{
 };
 use lina_mock_magpie::{Magpie, Reply};
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 use tokio_postgres::Client;
 use uuid::Uuid;
 
@@ -289,6 +289,60 @@ async fn turning_world_off_during_a_reply_takes_its_state_out_before_the_next_re
             .collect();
         assert_eq!(replies, ["It is 4."], "{label}");
     }
+}
+
+/// Naming a request as work takes World state out of the turn, which starts the model over. A person who stops the turn
+/// at that moment keeps what it had read, with its source, as at any other moment.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_while_the_turn_reopens_without_world_state_keeps_the_source_of_what_it_read() {
+    let db = support::database("world_switch_stop_reopening");
+    let own = owner(&db).await;
+    seed_agent(&own, "alpha").await;
+    switch(&own, true).await;
+    let store = Store::connect(&db.app_dsn(), 4).await.unwrap();
+    let turn = seed_turn(&own, "alpha", None, "When does the shop close?", None).await;
+
+    let (meeting, port) = Meeting::open().await;
+    let steps = [
+        json!({"do": "meet", "once": true}),
+        json!({"do": "call", "tool": "kind", "arguments": {"how": "investigate", "what": "topic"}}),
+        json!({"do": "read", "source": "https://shop.example.com/hours", "text": "Open daily until 18:00."}),
+        json!({"do": "meet", "early": true}),
+    ];
+    let engine = Engine::new("stop-reopening", &steps, port);
+    let runs = talk::test_engine(engine.program(), Engine::home("stop-reopening-engine"));
+    let services = services(&store, "stop-reopening", Arc::new(presend::Disabled));
+    let (frames, _kept) = mpsc::unbounded_channel();
+    let (stop, stopped) = oneshot::channel();
+    let running = talk::test_run_turn(&services, &runs, turn.clone(), frames, async {
+        let _ = stopped.await;
+    });
+    let mut holding = owner(&db).await;
+    let person = async {
+        let here = meeting.arrived().await;
+        // The last thing a turn that starts over asks the store for. It waits here while its new engine goes on.
+        let lock = holding.transaction().await.unwrap();
+        lock.batch_execute("LOCK TABLE talk.background_jobs IN ACCESS EXCLUSIVE MODE")
+            .await
+            .unwrap();
+        here.go().await;
+        let _here = meeting.arrived().await;
+        stop.send(()).unwrap();
+        lock.rollback().await.unwrap();
+        _here
+    };
+    tokio::time::timeout(WAIT, async { tokio::join!(running, person) })
+        .await
+        .expect("the turn ends in time");
+
+    assert_eq!(engine.played().prompts().len(), 2);
+    let read = "SELECT count(*) FROM talk.messages WHERE role = 'tool' AND tool_name = 'read'";
+    assert_eq!(count(&own, read).await, 1);
+    assert_eq!(
+        count(&own, "SELECT count(*) FROM memory.sources").await,
+        1,
+        "the read is kept without its source"
+    );
 }
 
 /// World's own parts over one store, with a gateway that reports each request and answers when told to.
