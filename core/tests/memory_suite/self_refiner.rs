@@ -932,7 +932,7 @@ async fn a_finished_goal_waits_while_world_is_off_and_a_conversation_does_not() 
         life.taste("alpha", "old sea charts").await.is_none(),
         "a goal formed a taste while World was off"
     );
-    // The summary refiner reads goal sessions whatever the switch says; this one must not.
+    // The person refiner reads goal sessions whatever the switch says; this one must not.
     ok!(!life.shown(CHARTS));
     eq!(life.evidence("alpha", "quiet jazz").await.1, 1);
 
