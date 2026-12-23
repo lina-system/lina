@@ -75,7 +75,7 @@ for (const phone of [false, true]) {
     if (path.startsWith('desk') || path.startsWith('talk')) assert(!/studio\.jpg/.test(html), path)
     if (path.startsWith('feed') || path.startsWith('original')) {
       // The shared article's card in the timeline has the photo, and so does the article itself.
-      const card = path === 'feed' || (!phone && /^feed\/\d+$/.test(path))
+      const card = run('feedView') === 'timeline' && (path === 'feed' || (!phone && /^feed\/\d+$/.test(path)))
       const own = ['original/0', 'feed/0', 'feed/0/share'].includes(path)
       assert.equal((html.match(/<img\b/g) || []).length, Number(card) + Number(own), path)
     }
@@ -197,6 +197,8 @@ for (const phone of [false, true]) {
     assert.deepEqual([rows(article, ''), rows(article, 'active')], [5 * opened, opened], view + ' beside an article')
     assert.equal((list.match(/class="reader"/g) || []).length, 0)
   }
+  // The sweep above draws the timeline. The article list is held to the same rules.
+  for (const path of ['feed', ...run('articles.map(a=>`feed/${a.id}`)')]) check(path, feedPage(path, 'articles'))
   run("feedView='timeline'")
   assert.match(run("current=parse('compose');screen(current)"), /<h1[^>]*>글쓰기<\/h1>[^]*form="post" disabled>게시</)
   // Reply is a small word directly after the time.
