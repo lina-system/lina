@@ -112,11 +112,14 @@ export class Live {
     this.clear("healing"); this.healTries = 0; void this.store.readFailed();
   }
 
-  /** Its tries are its own: a version that cannot be read must not use up those of the lists. */
+  /**
+   * Its tries are its own: a version that cannot be read must not use up those of the lists. Like theirs, they do not
+   * run out offline. What counts is the state when the read was sent, as it can fail after the network is back.
+   */
   private askCore(refreshing: boolean, tries = 0): void {
-    const socket = this.socket;
+    const socket = this.socket, offline = this.store.offline;
     void this.store.readCore(refreshing).then((failed) => {
-      if (!failed || this.socket !== socket || tries >= HEAL_TRIES) return;
+      if (!failed || this.socket !== socket || (tries >= HEAL_TRIES && !offline)) return;
       this.asking = this.host.setTimeout(() => { this.asking = null; if (!this.store.denied) this.askCore(false, tries + 1); }, backoffMs(tries, this.host.random));
     });
   }

@@ -10,6 +10,7 @@ import { clock, clockAt } from "../../client/src/time";
 import { AGENT_REPLY_DELTAS, STREAM_TICK_MS, SyntheticSource, TALK_FRAME_MS } from "./data/synthetic-source";
 import { navigate } from "./router";
 import { FAKE_TIMERS, settle, setWide } from "./test/helpers";
+import { APP_VERSION } from "./version";
 
 function makeTab(random = () => 0) {
   let visibility: DocumentVisibilityState = "visible";
@@ -460,6 +461,37 @@ describe("live UI integration (freshness, stored open, failed open)", () => {
     away = false;
     await stepUi(BACKOFF_MAX_MS);
     expect(view.queryByTestId("connection-banner")).toBeNull();
+  });
+
+  test("the core version is asked again when the network returns after a long outage on an open stream", async () => {
+    const source = new SyntheticSource({ core: "0.0.1-alpha.1.1" }), read = source.read.bind(source);
+    const failed = () => ({ kind: "failed", offline: true, at: nowSeconds() }) as const;
+    let away = false, holding = false, failHeld = () => {};
+    source.read = ((name, id) => {
+      if (!away) return read(name, id);
+      return name === "status" && holding ? new Promise((resolve) => { failHeld = () => resolve(failed()); }) : Promise.resolve(failed());
+    }) as Source["read"];
+    const { view } = openUi(source);
+    await stepUi(5_000);
+    expect(view.getByTestId("version-notice").textContent).toBe("코어 업데이트 필요");
+    source.setStreamDown(true);
+    await act(async () => source.dropStreams());
+    await stepUi(LIVE_SETTLE_MS);
+    away = true;
+    source.core = APP_VERSION;
+    source.setStreamDown(false);
+    await stepUi(10 * 60_000);
+    expect(source.stream.at(-1)?.open).toBe(true);
+    expect(view.getByTestId("connection-banner")).toBeTruthy();
+    // A version read sent during the outage can fail after the to-dos are back.
+    holding = true;
+    await stepUi(BACKOFF_MAX_MS);
+    away = false;
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("connection-banner")).toBeNull();
+    failHeld();
+    await stepUi(BACKOFF_MAX_MS);
+    expect(view.queryByTestId("version-notice")).toBeNull();
   });
 
   test("a kept copy opened on a core that never answers shows the banner after the settle", async () => {
