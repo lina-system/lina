@@ -63,3 +63,11 @@ test("an agent with no goal and no record has an empty activity", async () => {
   expect(panel.getByText("없음")).toBeTruthy();
   expect(panel.queryByRole("group", { name: "기간" })).toBeNull();
 });
+
+test("the activity has no heading until its agent has a name", async () => {
+  const known = await activity();
+  expect(known.panel.getByRole("heading", { name: "Pesk의 활동" })).toBeTruthy();
+  cleanup();
+  const unknown = await activity(undefined, "ag-4");
+  expect(unknown.panel.queryAllByRole("heading")).toEqual([]);
+});

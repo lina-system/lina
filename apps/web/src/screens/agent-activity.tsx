@@ -67,15 +67,17 @@ export function Activity({ agent }: { agent: string }) {
   const dated = read && (rows.length > 0 || model.todoList.finished.more);
   return (
     <section class="side-activity" data-testid="side-activity">
-      <div class="activity-head">
-        <AgentMark id={agent} />
-        <h3>{W.activityOf(name)}</h3>
-        {dated ? (
-          <div class="activity-scope" role="group" aria-label={W.period}>
-            {(["week", "all"] as const).map((kind) => <button key={kind} type="button" aria-pressed={scope === kind} onClick={() => setScope(kind)}>{kind === "week" ? W.dueWeek : THREAD_WORD.all}</button>)}
-          </div>
-        ) : null}
-      </div>
+      {name ? (
+        <div class="activity-head">
+          <AgentMark id={agent} />
+          <h3>{W.activityOf(name)}</h3>
+          {dated ? (
+            <div class="activity-scope" role="group" aria-label={W.period}>
+              {(["week", "all"] as const).map((kind) => <button key={kind} type="button" aria-pressed={scope === kind} onClick={() => setScope(kind)}>{kind === "week" ? W.dueWeek : THREAD_WORD.all}</button>)}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
       {turn ? <p class="side-turn" data-testid="side-turn">{turn}</p> : null}
       {goals.length ? (
         <ul class="activity-goals" aria-label={W.goals}>
