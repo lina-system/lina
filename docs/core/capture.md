@@ -102,7 +102,7 @@ While it is on, every ten minutes the core runs `<program> <from> <until>` with 
 
 - `title` is optional. No output means there was nothing to read. An exit code other than 0, a line that breaks this shape, a summary the writer refuses, more than 4 MiB, or a run of more than 30 seconds keeps nothing, and the pass is recorded as `blocked`.
 - The program gets `HOME` and `PATH` and no other variable of the core.
-- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the end of the last pass recorded as `off`, so switching the source on does not import what the tool noted while it was off.
+- Each pass asks again for the hour before the last good read, because a summary is written after the time it covers. It never asks for time before the owner last switched the source on, and it leaves out a summary that began before that.
 - **No screen counts twice.** Once a source that observes `screen` has read, a summary that ends after that first read is `cut`. One that was kept before LINA's read arrived leaves `capture.counted_originals`, which is what readers of originals must use.
 - **The import ends when LINA reads the screen.** The next pass switches the source off and no longer runs the program. While the source is off, each pass is recorded as `off`. Expiry of the screen originals does not bring it back.
 - Forgetting these records in LINA does not delete that tool's own copy. The source's description says so.

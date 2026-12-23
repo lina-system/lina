@@ -63,8 +63,9 @@ fn labelled(text: &str) -> String {
 
 /// Whether the field `name` labels `value` as one of these numbers.
 pub(super) fn named(name: &str, value: &str) -> bool {
-    let text = format!("{}: {value}", name.replace(['_', '-', '.'], " "));
-    labelled(&text) != text
+    let name = name.replace(['_', '-', '.'], " ");
+    // A label inside the value hides its own number only, not the whole field.
+    labelled(&format!("{name}: {value}")) != format!("{name}: {}", labelled(value))
 }
 
 /// Masks the `value` that ends each match `hides` agrees to.
@@ -175,6 +176,13 @@ mod tests {
                 "phone": "010-1234-5678", "bank_account": "010-1234-5678", "name": "Sora Vale", "width": 1440,
                 "class_number": 123_456_789, "kibana": "123456789", "password": SECRET, "login": {"pin": SECRET}})
         );
+    }
+
+    #[test]
+    fn a_label_inside_a_field_hides_only_its_number() {
+        let fields = json!({"title": "송금 계좌번호 110-234-567890 김하나"});
+        let title = format!("송금 계좌번호 {SECRET} 김하나");
+        assert_eq!(captured_json(&fields), json!({"title": title}));
     }
 
     #[test]

@@ -430,10 +430,10 @@ fn summary(id: &str, from: i64, until: i64) -> String {
     .to_string()
 }
 
-async fn switch_outside(store: &Store, enabled: bool) {
+async fn switch_outside(store: &Store, enabled: bool, minute: i64) {
     let id = listed(store, outside::INSTANCE).await.source.id;
     within(store, async |tx| {
-        sources::set_enabled(tx, id, enabled).await
+        sources::set_enabled(tx, id, enabled, at(minute)).await
     })
     .await
     .unwrap();
@@ -444,7 +444,7 @@ async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_o
     let (_db, store, owner) = open("capture_outside_off").await;
     let (program, calls) = stand_in(
         "capture_outside_off",
-        &format!("echo '{}'", summary("s1", 21, 22)),
+        &format!("echo '{}'", summary("s1", 26, 28)),
     );
     let pass = async |since: i64, now: i64| {
         outside::import(&store, &program, LIMIT, "core", at(since), at(now))
@@ -459,7 +459,7 @@ async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_o
     assert!(!calls.exists(), "the program ran while its source was off");
     assert_eq!(count(&owner, "capture.originals").await, 0);
 
-    switch_outside(&store, true).await;
+    switch_outside(&store, true, 25).await;
     let Import::Read(kept) = pass(20, 30).await else {
         panic!("the program did not run once the source was on");
     };
@@ -467,13 +467,19 @@ async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_o
     pass(30, 130).await;
     pass(130, 140).await;
 
-    switch_outside(&store, false).await;
+    switch_outside(&store, false, 140).await;
     for (since, now) in [(140, 150), (150, 160)] {
         assert_eq!(pass(since, now).await, Import::Off);
     }
-    switch_outside(&store, true).await;
-    pass(160, 170).await;
-    // It asks an hour back, but never for time the source was off.
+    // The program still prints the summary of minute 26, which is before each of these switches.
+    switch_outside(&store, true, 165).await;
+    assert_eq!(pass(160, 170).await, Import::Read(vec![]));
+    switch_outside(&store, false, 172).await;
+    switch_outside(&store, true, 175).await;
+    assert_eq!(pass(170, 180).await, Import::Read(vec![]));
+    let latest = listed(&store, outside::INSTANCE).await.latest.unwrap();
+    assert_eq!((latest.from, latest.until), (at(175), at(180)));
+    // It asks an hour back, but never for time before the switch.
     let asked =
         |from: i64, until: i64| format!("{} {} none", rfc3339(at(from)), rfc3339(at(until)));
     assert_eq!(
@@ -482,10 +488,11 @@ async fn the_outside_program_runs_only_while_the_owner_has_its_source_switched_o
             .lines()
             .collect::<Vec<_>>(),
         [
-            asked(20, 30),
-            asked(20, 130),
+            asked(25, 30),
+            asked(25, 130),
             asked(70, 140),
-            asked(160, 170)
+            asked(165, 170),
+            asked(175, 180)
         ]
     );
 }
@@ -508,7 +515,7 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
     };
     let elsewhere = rows_elsewhere(&owner).await;
     assert_eq!(pass(19, 20).await, Import::Off);
-    switch_outside(&store, true).await;
+    switch_outside(&store, true, 0).await;
     let Import::Read(kept) = pass(20, 21).await else {
         panic!("the summaries were not read");
     };
@@ -562,7 +569,7 @@ async fn an_outside_summary_never_counts_a_screen_lina_read_and_ends_when_lina_r
     let ended = listed(&store, outside::INSTANCE).await;
     assert_eq!(ended.state(at(43)), Some((State::Off, None)));
     // Switching it on again does not bring it back.
-    switch_outside(&store, true).await;
+    switch_outside(&store, true, 43).await;
     assert_eq!(pass(43, 53).await, Import::Cut);
     assert_eq!(fs::read_to_string(&calls).unwrap(), before);
     assert!(!listed(&store, outside::INSTANCE).await.source.enabled);
@@ -601,7 +608,7 @@ async fn a_failed_outside_program_keeps_nothing_and_shows_in_coverage() {
     let missing = Path::new("/nonexistent/summaries");
     let off = outside::import(&store, missing, LIMIT, "core", at(19), at(20)).await;
     assert_eq!(off.unwrap(), Import::Off);
-    switch_outside(&store, true).await;
+    switch_outside(&store, true, 0).await;
     for (n, (name, script, code)) in (0..).zip(cases) {
         let (program, _) = stand_in(name, &script);
         let (since, now) = (at(20 + n), at(21 + n));
@@ -714,6 +721,11 @@ async fn every_route_of_the_domain_leaves_the_rest_of_the_store_as_it_was() {
     ] {
         db.lina_core(&["keep", "channels", did, channel, "mac-a", at, more]);
     }
+    // The core's scheduler would move a due routine on at any moment.
+    owner
+        .batch_execute("UPDATE public.routines SET state = 'off'")
+        .await
+        .unwrap();
     let (api, model) = serve(&db, "capture_routes");
     let before = rows_elsewhere(&owner).await;
 

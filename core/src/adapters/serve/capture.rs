@@ -108,7 +108,7 @@ async fn change(
 ) -> JsonRes {
     let (id, change) = (id(path)?, body(given)?);
     let source = app
-        .capture(async |tx| sources::set_enabled(tx, id, change.enabled).await)
+        .capture(async |tx| sources::set_enabled(tx, id, change.enabled, now()).await)
         .await?;
     Ok(Json(registry::described(&source)))
 }

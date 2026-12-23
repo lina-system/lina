@@ -69,6 +69,8 @@ pub struct Source {
     pub never_capture: String,
     pub stall_after: TimeDelta,
     pub enabled: bool,
+    /// When the owner last switched it on.
+    pub enabled_at: Option<DateTime<Utc>>,
 }
 
 /// A source with what its coverage and originals say about it now.
@@ -91,7 +93,7 @@ impl Listed {
 
 const COLUMNS: &str =
     "s.source_id, s.instance, s.kind, s.observes, s.device, s.description, s.grade,
-    s.raw_retention_days, s.never_capture, s.stall_after_seconds, s.enabled";
+    s.raw_retention_days, s.never_capture, s.stall_after_seconds, s.enabled, s.enabled_at";
 
 fn source(row: &Row) -> Source {
     Source {
@@ -110,6 +112,9 @@ fn source(row: &Row) -> Source {
         never_capture: row.get("never_capture"),
         stall_after: TimeDelta::seconds(row.get::<_, i32>("stall_after_seconds").into()),
         enabled: row.get("enabled"),
+        enabled_at: row
+            .get::<_, Option<SystemTime>>("enabled_at")
+            .map(Into::into),
     }
 }
 
@@ -191,11 +196,16 @@ pub async fn set_enabled(
     tx: &Transaction<'_>,
     id: Uuid,
     enabled: bool,
+    now: DateTime<Utc>,
 ) -> Result<Source, CaptureError> {
     let sql = format!(
-        "UPDATE capture.sources AS s SET enabled = $2 WHERE s.source_id = $1 RETURNING {COLUMNS}"
+        "UPDATE capture.sources AS s SET enabled = $2,
+             enabled_at = CASE WHEN $2 AND NOT s.enabled THEN $3 ELSE s.enabled_at END
+         WHERE s.source_id = $1 RETURNING {COLUMNS}"
     );
-    let row = tx.query_opt(&sql, &[&id, &enabled]).await?;
+    let row = tx
+        .query_opt(&sql, &[&id, &enabled, &SystemTime::from(now)])
+        .await?;
     row.as_ref().map(source).ok_or(CaptureError::Missing)
 }
 

@@ -18,10 +18,10 @@ use serde_json::{Map, Value};
 use tokio::io::AsyncReadExt as _;
 use tokio::process::Command;
 
-use super::CaptureError;
 use super::coverage::{self, Report, Switch, rfc3339};
 use super::sources::{self, Kind, NewSource, Source};
 use super::writer::{self, Kept, Observation};
+use super::{CaptureError, time};
 use crate::process::kill_trees;
 use crate::store::{Store, Transaction};
 
@@ -91,6 +91,8 @@ pub async fn import(
         Next::Run(source, from) => (source, from),
         Next::Stop(import) => return Ok(import),
     };
+    // The time before the switch was not read, so the pass does not cover it.
+    let since = source.enabled_at.map_or(since, |on| since.max(on));
     let read = run(program, limit, from, now).await;
     store
         .shared(async |tx| Ok(keep(tx, &source, read, since, now).await))
@@ -105,7 +107,12 @@ async fn keep(
     now: DateTime<Utc>,
 ) -> Result<Import, CaptureError> {
     let code = match read {
-        Ok(items) => {
+        Ok(mut items) => {
+            // A summary that began before the switch tells of time the source was off.
+            items.retain(|item| {
+                let began = time("from", &item.observed_at).ok();
+                began.is_none() || began >= source.enabled_at
+            });
             let pass = Report {
                 last_read_at: Some(rfc3339(now)),
                 ..report(since, now, Switch::On)
@@ -135,20 +142,18 @@ async fn prepare(
     let source = sources::register(tx, &registration(device)).await?;
     let cut = sources::own_screen_reading(tx).await?;
     if cut {
-        sources::set_enabled(tx, source.id, false).await?;
+        sources::set_enabled(tx, source.id, false, now).await?;
     }
-    if cut || !source.enabled {
+    // A switch after `now` belongs to the next pass.
+    if cut || !source.enabled || source.enabled_at >= Some(now) {
         let off = coverage::check(&source, &report(since, now, Switch::Off), now)?;
         coverage::record(tx, &source, &off).await?;
         return Ok(Next::Stop(if cut { Import::Cut } else { Import::Off }));
     }
-    let (read, off) = coverage::last_read_and_off(tx, &source).await?;
+    let read = coverage::last_read(tx, &source).await?;
     let from = read.unwrap_or(since) - LOOK_BACK;
-    // Time the source was off is never asked for, so switching it on does not bring that time in.
-    Ok(Next::Run(
-        Box::new(source),
-        off.map_or(from, |off| from.max(off)),
-    ))
+    let from = source.enabled_at.map_or(from, |on| from.max(on));
+    Ok(Next::Run(Box::new(source), from))
 }
 
 #[derive(Deserialize)]

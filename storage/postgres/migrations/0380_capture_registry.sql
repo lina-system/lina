@@ -29,6 +29,8 @@ CREATE TABLE capture.sources (
     -- Without a good read for this long a live source is stalled, and without a report it is not recorded.
     stall_after_seconds integer NOT NULL CHECK (stall_after_seconds > 0),
     enabled boolean NOT NULL,
+    -- When the owner last switched it on. NULL when it has been on since it was registered, or never was.
+    enabled_at timestamptz,
     -- The earliest time this source read. It outlives the originals, which expire.
     first_read_at timestamptz,
     created_at timestamptz NOT NULL DEFAULT now(),
@@ -101,7 +103,7 @@ REVOKE ALL ON capture.sources, capture.payloads, capture.originals, capture.cove
 GRANT SELECT ON capture.sources, capture.payloads, capture.originals, capture.coverage TO lina_app;
 GRANT INSERT (instance, kind, observes, device, description, raw_retention_days, never_capture, stall_after_seconds,
     enabled) ON capture.sources TO lina_app;
-GRANT UPDATE (enabled) ON capture.sources TO lina_app;
+GRANT UPDATE (enabled, enabled_at) ON capture.sources TO lina_app;
 
 CREATE POLICY lina_capture_rows ON capture.sources TO lina_app USING (true) WITH CHECK (true);
 CREATE POLICY lina_capture_rows ON capture.originals FOR SELECT TO lina_app USING (true);
