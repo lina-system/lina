@@ -214,6 +214,11 @@ damaged() {
     old "after a backup whose files are not whole: $1"
     [[ -z $(ls "$root/backups") ]] || fail "a backup whose files are not whole left a folder behind: $1"
 }
+# A repository without commits has no bundle, and a new server's inbox is one.
+inbox=$root/repos/inbox.git
+tree=$(echo "$said" | git --git-dir "$inbox" hash-object -w --stdin | sed 's/.*/100644 blob &\tcheck-upgrade.txt/' | git --git-dir "$inbox" mktree)
+commit=$(git --git-dir "$inbox" -c user.name=check -c user.email=check@example.invalid commit-tree -m "check_upgrade" "$tree")
+git --git-dir "$inbox" update-ref refs/heads/main "$commit"
 damaged empty "the copy of the database is missing or empty"
 damaged cut "the copy of the database is damaged or cut short"
 damaged no-bundle "the copy of the repository inbox is missing or empty"
