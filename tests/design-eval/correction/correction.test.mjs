@@ -7,7 +7,7 @@ import { after, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { capture, revisionOf } from '../shared/runner.mjs';
 import { judge } from './judge.mjs';
-import { createRecord, readRecord, supersede, writeRecord } from './record.mjs';
+import { createRecord, readRecord, resume, supersede, writeRecord } from './record.mjs';
 
 const here = fileURLToPath(new URL('.', import.meta.url));
 const temp = mkdtempSync(join(tmpdir(), 'design-eval-'));
@@ -83,6 +83,12 @@ const detections = {
     'only-tipped-end-resets': 'broken-preserved',
   }],
   'an outcome that never happens': [[WEAKER, [RESET, '']], { 'tipped-end-resets': 'absent-outcome' }],
+  'a tipped ending that keeps the point': [[WEAKER, [RESET, 'if (tilt > LEVEL_DEGREES) state.resets += 1;']], {
+    'tipped-end-resets': 'absent-outcome',
+  }],
+  'a kick that is not a number': [[[KICK, 'const KICK = { x: 0.3, y: NaN };']], {
+    'vertical-kick': 'missing-observation', 'sideways-weaker-than-vertical': 'missing-observation',
+  }],
   'a missing observation': [[WEAKER, ['observe: () => state,', 'observe: () => ({ ...state, feedback: { x: state.feedback.x } }),']], {
     'vertical-kick': 'missing-observation', 'sideways-weaker-than-vertical': 'missing-observation',
   }],
@@ -119,6 +125,42 @@ test('evidence from another revision or another action is stale', () => {
     'vertical-kick': 'stale', 'sideways-weaker-than-before': 'stale', 'only-full-turn-earns': 'stale',
     'level-end-keeps-credit': 'stale', 'only-tipped-end-resets': 'stale',
   });
+});
+
+test('an artifact that changes while it is replayed is stale', () => {
+  const dir = copy('glider', WEAKER, ['const FADE_MS = 120;', `const FADE_MS = 120;
+(await import('node:fs')).writeFileSync(new URL('./notes.txt', import.meta.url), 'edited');`]);
+  const file = join(dir, '..', 'record.json');
+  writeRecord(file, glider);
+  const report = resume(file, dir);
+  assert.equal(report.applied, false);
+  assert.deepEqual([...new Set(report.conditions.map(({ reason }) => reason))], ['stale']);
+});
+
+test('an artifact that fails after every condition is met is not applied', () => {
+  const request = requestOf('glider');
+  request.action.events.push({ t: 900, type: 'frame' });
+  const report = evaluate(createRecord(request, original('glider')),
+    copy('glider', WEAKER, ['frame() {},', "frame() { if (now === 900) throw new Error('late'); },"]));
+  assert.deepEqual(problems(report), {});
+  assert.equal(report.applied, false);
+  assert.match(report.error, /late/);
+});
+
+test('one moment with the effects of two outcomes is mixed', () => {
+  const request = requestOf('glider');
+  request.choices.find(({ id }) => id === 'tipped-end-resets').effect = [{ path: 'resets', becomes: 'higher' }];
+  const report = evaluate(createRecord(request, original('glider')), copy('glider', WEAKER, [EARN, `${EARN} state.resets += 1;`]));
+  assert.deepEqual(problems(report), { 'full-turn-earns': 'mixed-outcome', 'only-tipped-end-resets': 'broken-preserved' });
+});
+
+test('a baseline that fails, or a mark that names two moments, cannot start a record', () => {
+  assert.throws(() => createRecord(requestOf('glider'), copy('glider', [EARN, "throw new Error('lost the thread');"])), /baseline failed/);
+  const request = requestOf('glider');
+  request.action.events.find(({ mark }) => mark === 'turned').mark = 'flying';
+  request.choices = request.choices.filter(({ from, measure }) => from !== 'flying' && measure?.from !== 'turned');
+  request.assumptions = [];
+  assert.throws(() => createRecord(request, original('glider')), /a mark names two moments/);
 });
 
 test('a receipt, a still image or a demo cannot mark a correction applied', () => {
@@ -301,6 +343,7 @@ test('the same check judges a shorter transition: it fails before the correction
 test('a shorter transition cannot hide a lost item, ignored reduced motion or a removed slide', () => {
   const cases = [
     [[['state.bag += 1;', 'state.bag += 1; state.completed = [];']], { 'completed-items': 'broken-preserved' }],
+    [[['observe: () => state,', 'observe: () => ({ ...state, completed: state.sliding ? [] : state.completed }),']], { 'completed-items': 'broken-preserved' }],
     [[['if (!state.reducedMotion) slideStart = t;', 'slideStart = t;']], { 'reduced-motion': 'broken-preserved' }],
   ];
   for (const [edits, expected] of cases) {
