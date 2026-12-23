@@ -90,6 +90,33 @@ test("a refusal's reason outlives this app's other saves and ends with a change 
   expect(edits.error("notifications")).toBeUndefined();
 });
 
+test("a refusal that a change made elsewhere overtakes is still said once", async () => {
+  const source = new SyntheticSource(), { view, toggle } = await openSwitch(source), note = vi.fn();
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  const edits = new SettingsEdits(view.store, { note }, () => {}), before = edits.view!.revision.id;
+  vi.spyOn(source, "patchSettings").mockImplementationOnce(async () => {
+    source.settingsWrittenElsewhere();
+    await waitFor(() => expect(edits.view!.revision.id).not.toBe(before));
+    return { ok: false, status: 503, detail: "refused" };
+  });
+  edits.change("notifications", { notifications: { enabled: false } });
+  await waitFor(() => expect(note.mock.calls).toEqual([["refused"]]));
+  expect(edits.error("notifications")).toBeUndefined();
+});
+
+test("the keyboard returns to the switch when the setting is read again without a press on the retry", async () => {
+  const source = new SyntheticSource(), read = source.read.bind(source), { view, toggle } = await openSwitch(source);
+  await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
+  let down = true;
+  source.read = (async (name, id) => name === "settings" && down ? { kind: "failed", offline: false, at: 1 } : read(name, id)) as SyntheticSource["read"];
+  toggle.focus();
+  await act(() => view.store.invalidate([["settings"]]));
+  expect(document.activeElement).toBe(within(view.getByTestId("profile-menu")).getByRole("button", { name: W.retry }));
+  down = false;
+  await act(() => view.store.invalidate([["settings"]]));
+  expect(document.activeElement).toBe(toggle);
+});
+
 test("after a refusal whose read failed too, a press shows its choice while it saves and a second press undoes it", async () => {
   const source = new SyntheticSource(), read = source.read.bind(source), send = source.patchSettings.bind(source);
   let down = true, save = () => {};

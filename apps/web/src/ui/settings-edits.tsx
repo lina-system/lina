@@ -14,7 +14,7 @@ export const settingsError = (result: Extract<WriteResult<unknown>, { ok: false 
   result.status === 429 ? W.errTooMany : (result.detail ?? W.writeFailed);
 
 interface Edit { readonly id: number; readonly key: string; readonly patch: SettingsPatch; }
-/** Why a save was refused, and the revisions it still speaks of: the one it was sent on and those this app wrote after it. */
+/** Why a save was refused, and the revisions it still speaks of: the one it was sent on and those written here after it. */
 interface Refusal { readonly text: string; readonly revisions: Set<string>; }
 
 export class SettingsEdits {
@@ -78,7 +78,12 @@ export class SettingsEdits {
       await this.store.invalidate(SETTINGS_REVISED); sent();
     }
     else if (result.status === 412) await this.stale();
-    else { this.errors.set(key, { text: settingsError(result), revisions: new Set([revision]) }); await this.dropQueued(); }
+    else {
+      const text = settingsError(result);
+      // A newer state read meanwhile already hides the reason, so it is said once instead.
+      if (this.view?.revision.id !== revision) this.actions.note(text);
+      this.errors.set(key, { text, revisions: new Set([revision]) }); await this.dropQueued();
+    }
   }
 
   private async dropQueued(): Promise<void> { this.generation += 1; this.edits = []; await this.store.invalidate(SETTINGS_REVISED); }

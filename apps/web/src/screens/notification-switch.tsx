@@ -14,10 +14,10 @@ export function NotificationSwitch() {
   // While a choice is being saved, and after a refusal, the last value read still stands, so a press sends the next choice.
   const failed = (status === "failed" || status === "missing") && !(edits.view && (error || edits.saving("notifications"))), known = !failed && Boolean(edits.view);
   const reason = error ?? (failed ? W.readFailed() : null);
-  // The keyboard stays on this setting when the switch is disabled under it and when the retry it pressed goes away.
+  // The keyboard stays on this setting when the switch is disabled under it and when the retry it stood on goes away.
   useLayoutEffect(() => {
-    if (failed && document.activeElement === toggle.current) retry.current?.focus({ preventScroll: true });
-    if (!failed && asked.current && document.activeElement === document.body) toggle.current?.focus({ preventScroll: true });
+    if (failed) { if (document.activeElement === toggle.current) retry.current?.focus({ preventScroll: true }); return; }
+    if (asked.current && document.activeElement === document.body) toggle.current?.focus({ preventScroll: true });
     asked.current = false;
   }, [failed]);
   return <>
@@ -28,6 +28,6 @@ export function NotificationSwitch() {
       <span class={known ? "switch" : "switch is-unknown"} aria-hidden="true" />
     </button>
     {reason && <div class="profile-reason"><small id={reasonId} class="is-red" role={pressed ? "alert" : undefined}>{reason}</small>
-      {failed && <button ref={retry} type="button" class="text-button" aria-describedby={reasonId} onClick={() => { asked.current = true; void store.invalidate(SETTINGS_ROUTES); }}>{W.retry}</button>}</div>}
+      {failed && <button ref={retry} type="button" class="text-button" aria-describedby={reasonId} onFocus={() => { asked.current = true; }} onClick={() => { asked.current = true; void store.invalidate(SETTINGS_ROUTES); }}>{W.retry}</button>}</div>}
   </>;
 }
