@@ -242,11 +242,11 @@ storage/postgres/migrations/0353_goal_scoped_rules.sql:memory.rule_readable read
 storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read memory.standing_rules
 storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read talk.messages
 storage/postgres/migrations/0369_handoff_partial_restriction.sql:goals.handoff_view read world.agents
-storage/postgres/migrations/0399_channel_records.sql:memory.forget_page read talk.messages
-storage/postgres/migrations/0399_channel_records.sql:memory.line_trust_evidence read talk.messages
-storage/postgres/migrations/0399_channel_records.sql:memory.lock_extraction_message read talk.messages
-storage/postgres/migrations/0399_channel_records.sql:memory.promotion_evidence read talk.messages
-storage/postgres/migrations/0399_channel_records.sql:talk.settle_mail_report read memory.routine_bindings
+storage/postgres/migrations/0384_channel_records.sql:memory.forget_page read talk.messages
+storage/postgres/migrations/0384_channel_records.sql:memory.line_trust_evidence read talk.messages
+storage/postgres/migrations/0384_channel_records.sql:memory.lock_extraction_message read talk.messages
+storage/postgres/migrations/0384_channel_records.sql:memory.promotion_evidence read talk.messages
+storage/postgres/migrations/0384_channel_records.sql:talk.settle_mail_report read memory.routine_bindings
 
 # Permanent allowances. Keep each scoped to the listed operation and count.
 # In 0281, permissions.withdraw_grounds enforces the same source integrity through the transition table gone.
@@ -268,7 +268,7 @@ core/src/application/evaluation/voice.rs write talk.conversations  # permanent: 
 core/src/application/evaluation/voice.rs write talk.messages 2  # permanent: voice check prepares and retires fixtures
 core/src/application/evaluation/voice.rs write talk.turns  # permanent: voice check prepares and retires fixtures
 core/src/application/evaluation/voice.rs write world.agents 3  # permanent: voice check prepares and retires fixtures
-storage/postgres/migrations/0399_channel_records.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
-storage/postgres/migrations/0399_channel_records.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
-storage/postgres/migrations/0399_channel_records.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
-storage/postgres/migrations/0399_channel_records.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read memory.lines  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read memory.sources  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read memory.spans  # permanent: the trigger locks cited sources like a foreign key
+storage/postgres/migrations/0384_channel_records.sql:permissions.decisions_cite read talk.messages  # permanent: the trigger locks cited sources like a foreign key
