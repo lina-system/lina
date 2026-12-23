@@ -432,6 +432,8 @@ $$;
 
 -- Each new row writes one event. A row that is already current is returned and consumes no number. An input that
 -- does not exist for the caller returns nothing. The graph cannot see a selector, so its event is empty.
+-- Only the owner has goals, so nobody else registers a task or a reminder: their corrections would hold the owner's
+-- consumer back, and the owner could not settle that.
 CREATE FUNCTION memory.depend(consumer_kind text, consumer_id uuid, field text, input_kind text, input_id uuid,
     selector jsonb)
 RETURNS SETOF uuid LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $$
@@ -440,6 +442,7 @@ DECLARE
     s record;
     d memory.dependencies;
 BEGIN
+    IF $1 IN ('task', 'reminder') AND public.lina_current_person() IS DISTINCT FROM 'owner' THEN RETURN; END IF;
     PERFORM memory.lock_graph_scopes('{}', '{}');
     FOR s IN SELECT * FROM memory.input_scopes($4, $5, $6) LOOP
         SELECT * INTO d FROM memory.dependencies c

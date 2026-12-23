@@ -463,6 +463,29 @@ async fn a_forgotten_page_takes_its_descriptions_along() {
 }
 
 #[tokio::test]
+async fn another_person_registers_no_task_or_reminder() {
+    let db = db_init("impact_person", &["a"]);
+    let c = owner(&db).await;
+    let person: i64 = q1!(
+        c,
+        "INSERT INTO memory.people(name) VALUES ('Mina') RETURNING person_id"
+    );
+    batch!(c, &format!("SET lina.holder = 'roster:{person}'"));
+    let page = milestones::project(&c, false).await;
+    let id = milestone(&c, page, ORIGINAL).await;
+    for (kind, field) in [("task", "due"), ("reminder", "deliver_at")] {
+        let registered: i64 = q1!(
+            c,
+            "SELECT count(*) FROM memory.depend($1, gen_random_uuid(), $2, 'milestone', $3, NULL)",
+            kind,
+            field,
+            id
+        );
+        assert_eq!(registered, 0, "{kind}");
+    }
+}
+
+#[tokio::test]
 async fn a_page_that_stopped_being_a_project_waits_for_an_open_description() {
     let db = db_init("impact_retyped", &["a"]);
     let c = owner(&db).await;
