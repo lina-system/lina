@@ -621,7 +621,7 @@ async fn the_icon_counts_a_question_until_it_is_answered_and_an_alert_until_it_i
     let seq = last_seq(&s).await;
     let path = format!("/goals/items/{}", asked.0);
 
-    // Opened, not answered: its notice goes and nothing is sent again, and the number stays.
+    // Opened, not answered: its notice goes, which the clients are told, nothing is sent again, and the number stays.
     let (status, _) = api_json(&core, Method::GET, &path, None, None).await;
     eq!(status, 200);
     let tag = format!("todo:{}", asked.0);
@@ -632,7 +632,7 @@ async fn the_icon_counts_a_question_until_it_is_answered_and_an_alert_until_it_i
     ok!(dispatch(&s, now).await.released.is_empty());
     let (_, badge) = api_json(&core, Method::GET, "/outgoing/badge", None, None).await;
     eq!(badge["count"], 3);
-    eq!(outgoing_events(&s, seq).await, counted(&[]));
+    eq!(outgoing_events(&s, seq).await, counted(&[3]));
 
     // Answered, withdrawn by its agent, and, for an alert nobody can answer, seen.
     let answer = json!({"option": "Green"});
@@ -646,7 +646,7 @@ async fn the_icon_counts_a_question_until_it_is_answered_and_an_alert_until_it_i
     let (status, _) = api_json(&core, Method::POST, "/outgoing/seen", None, Some(&seen)).await;
     eq!(status, 200);
     eq!(icon(&s).await, 0);
-    eq!(outgoing_events(&s, seq).await, counted(&[2, 1, 0]));
+    eq!(outgoing_events(&s, seq).await, counted(&[3, 2, 1, 0]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -662,13 +662,15 @@ async fn a_question_opened_before_its_due_day_counts_from_that_day_and_is_not_se
         ..row(Kind::Question, "Pick the venue", "opened")
     };
     let id = record(&s, question, day1).await;
+    let seq = last_seq(&s).await;
     eq!(
         sh!(&s, |tx| outgoing::seen_for_items(tx, "todo", &["opened"])
             .await),
         1
     );
     eq!(icon(&s).await, 0);
-    let seq = last_seq(&s).await;
+    // It was never sent, so no device has a notice to withdraw.
+    eq!(outgoing_events(&s, seq).await, counted(&[]));
     let due = dispatch(&s, day2).await;
     eq!(due.promoted, [id]);
     ok!(due.released.is_empty());

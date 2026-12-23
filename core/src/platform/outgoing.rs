@@ -439,7 +439,7 @@ const SEEN_FOR_ITEMS: &str = "UPDATE public.outgoing
         resolved_at = CASE WHEN kind IN ('question', 'approval', 'hand_over') THEN NULL ELSE now() END,
         updated_at = now()
     WHERE item_kind = $1 AND item_id = ANY($2) AND seen_at IS NULL AND resolved_at IS NULL
-    RETURNING CASE WHEN resolved_at IS NULL THEN 'listed' ELSE class END, kind";
+    RETURNING CASE WHEN resolved_at IS NULL THEN 'listed' ELSE class END, kind, sent_at IS NOT NULL";
 
 const UNSEEN: &str = "SELECT EXISTS (SELECT FROM public.outgoing
     WHERE item_kind = $1 AND item_id = ANY($2) AND seen_at IS NULL AND resolved_at IS NULL)";
@@ -858,7 +858,11 @@ pub async fn seen_for_items(
     }
     tx.execute(crate::events::LOCK, &[]).await?;
     let seen = tx.query(SEEN_FOR_ITEMS, &[&item_kind, &item_ids]).await?;
-    recounted(tx, &seen).await
+    // Told even when the count stays: the notice of a sent row is still to be withdrawn or updated.
+    if seen.iter().any(|row| counted(row) || row.get(2)) {
+        event_counted(tx).await?;
+    }
+    Ok(seen.len() as u64)
 }
 
 /// Ends the open rows of `item_kind` about any item but `current`, for an alert that no screen opens and that is true
@@ -896,8 +900,8 @@ pub(crate) fn counted(row: &Row) -> bool {
     }
 }
 
-/// Tells the clients that the number of open `now` items changed where nothing else does. The caller holds the event
-/// lock.
+/// Tells the clients that the number of open `now` items changed, and the push sender that a sent row is seen or over,
+/// where nothing else does. The caller holds the event lock.
 pub(crate) async fn event_counted(tx: &Transaction<'_>) -> Result<(), StoreError> {
     let count = open_now_badge_count(tx).await?;
     tx.execute(EVENT_COUNTED, &[&count.to_string()]).await?;

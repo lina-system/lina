@@ -247,6 +247,46 @@ impl Setup {
     async fn answer(&self, todo: TodoId) {
         ok! { close_todo(&self.s, todo, Some("yes"), EndedBy::Person).await };
     }
+    /// Two questions that one digest names, released while no core runs, so no event of it is left for the sender.
+    async fn digest(&self) -> [TodoId; 2] {
+        let goal = crate::open_goal(&self.s, "alpha", "Print the book", None).await;
+        let ask = async |what| {
+            let new = NewTodo {
+                opened_by: goals::OpenedBy::Agent,
+                ..crate::new_todo(Some(goal), None, what)
+            };
+            open_todo(&self.s, "alpha", new).await.unwrap()
+        };
+        let asked = [ask("Which paper?").await, ask("Which cover?").await];
+        let at = "2099-01-01T09:00:00Z"
+            .parse::<chrono::DateTime<chrono::Utc>>()
+            .unwrap();
+        let batch = sh! { &self.s, |tx| lina_core::outgoing::dispatch_due(tx, at, "UTC").await };
+        eq! { batch.released.len(), 1 };
+        asked
+    }
+    async fn recorded(&self, n: i64) {
+        until("the core recorded its pushes", async || {
+            let got: i64 = q1! { &self.s, "SELECT count(*) FROM public.pushes" };
+            got == n
+        })
+        .await;
+    }
+}
+
+/// The device a push went to, and its text.
+fn text(ds: &[Device], pushed: &Pushed) -> (String, String) {
+    let device = ds.iter().find(|d| d.name == pushed.device).unwrap();
+    let msg = device.read(pushed);
+    eq! { msg["type"], "show" };
+    (
+        pushed.device.clone(),
+        msg["body"].as_str().unwrap().to_owned(),
+    )
+}
+async fn open_item(core: &Core, todo: TodoId) {
+    let res = api_get(core, &format!("/goals/items/{}", todo.0)).await;
+    eq! { res.status().as_u16(), 200 };
 }
 
 fn shown(mut msg: Value) -> Value {
@@ -428,6 +468,40 @@ async fn notifications_turned_off_and_on_during_a_send_replay_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_item_answered_during_a_send_is_not_shown_after_it() {
     sent_after_a_change_during_a_send("push_answered", false, 2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_an_item_of_a_digest_updates_then_withdraws_the_notice_on_every_device() {
+    let (st, ds, core) = Setup::start("push_digest_seen", &["phone", "desk"]).await;
+    drop(core);
+    let [paper, cover] = st.digest().await;
+    let core = st.core();
+    let sent = st.svc.after(2).await;
+    let tag = ds
+        .iter()
+        .find(|d| d.name == sent[0].device)
+        .unwrap()
+        .read(&sent[0])["tag"]
+        .clone();
+    st.recorded(2).await;
+    let seq: i64 = q1! { &st.s, "SELECT max(seq) FROM public.events" };
+    let told = [("outgoing".to_owned(), "counted".to_owned(), "0".to_owned())];
+
+    open_item(&core, paper).await;
+    let taken = st.svc.after(4).await;
+    let updated: BTreeSet<_> = taken[2..].iter().map(|p| text(&ds, p)).collect();
+    let left = "Alpha - Which cover?".to_owned();
+    eq! { updated, BTreeSet::from([("desk".to_owned(), left.clone()), ("phone".to_owned(), left)]) };
+    eq! { crate::events_after(&st.s, seq).await, told };
+    open_item(&core, paper).await;
+    eq! { crate::events_after(&st.s, seq).await, told, "opening it again wrote an event" };
+
+    open_item(&core, cover).await;
+    let taken = st.svc.after(6).await;
+    for device in &ds {
+        let last = taken[4..].iter().find(|p| p.device == device.name).unwrap();
+        eq! { device.read(last), json!({"v": 1, "type": "close", "tag": tag, "badge": 0}) };
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
