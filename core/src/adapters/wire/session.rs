@@ -364,8 +364,13 @@ impl Session {
         self.calls.remove(&id).then(|| Act::Send(ToEngine::ToolResult { id, text, is_error, note, gate })).into_iter().collect()
     }
 
+    /// Until a stopped turn settles, every open ask is that turn's, so an approval that comes late allows nothing.
     #[rustfmt::skip]
     pub fn verdict(&mut self, id: String, verdict: Verdict, note: Option<String>) -> Vec<Act> {
+        let verdict = match verdict {
+            Verdict::Allow if !self.unsettled.stops.is_empty() => Verdict::Block { reason: "The turn was stopped.".into() },
+            verdict => verdict,
+        };
         self.asks.remove(&id).then(|| Act::Send(ToEngine::Verdict { id, verdict, note })).into_iter().collect()
     }
 
@@ -524,6 +529,25 @@ mod tests {
         assert!(s.stop().is_empty());
         assert!(s.frame(settled(1, Outcome::Stopped)).contains(&Act::Arm(Timer::Stop)));
         assert_eq!(s.expired(Timer::Stop), vec![Act::End(End::Unsettled)]);
+    }
+
+    #[test]
+    fn an_approval_that_comes_after_the_stop_does_not_allow_the_call() {
+        let ask = |id: &str| FromEngine::Ask(Ask {
+            id: id.into(), call: format!("call_{id}"), tool: "write".into(), arguments: Default::default(),
+            tier: crate::wire::frame::Tier::Write, targets: None, server: None, subagent: false, search: false,
+        });
+        let mut s = started(CommandEnv::default());
+        s.say("one", When::Now, None);
+        s.frame(ask("a1"));
+        s.stop();
+        assert!(matches!(&s.verdict("a1".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { id, verdict: Verdict::Block { .. }, .. })] if id == "a1"));
+
+        // The session goes on: a turn said after the stop asks and is allowed as any other.
+        s.frame(settled(1, Outcome::Stopped));
+        s.say("two", When::Now, None);
+        s.frame(ask("a2"));
+        assert!(matches!(&s.verdict("a2".into(), Verdict::Allow, None)[..], [Act::Send(ToEngine::Verdict { verdict: Verdict::Allow, .. })]));
     }
 
     #[test]
