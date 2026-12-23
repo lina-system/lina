@@ -83,6 +83,8 @@ mod pages;
 mod peer_learn;
 #[path = "memory_suite/person_grounding.rs"]
 mod person_grounding;
+#[path = "memory_suite/rhythm.rs"]
+mod rhythm;
 #[path = "memory_suite/routine_outputs.rs"]
 mod routine_outputs;
 #[path = "memory_suite/search.rs"]
