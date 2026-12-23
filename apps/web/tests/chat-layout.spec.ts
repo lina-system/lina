@@ -278,9 +278,14 @@ test("goals, chat and settings use Pretendard and only the five sizes and two we
         await expect(page.locator(".talk-head > h1").first()).toHaveCSS("font-weight", "600");
         await expect(sample).toHaveCSS("font-size", sizes[3]);
       } else {
-        await expect(sample).toHaveCSS("font-size", sizes[2]);
-        await expect(sample).toHaveCSS("font-weight", "400");
-        await expect(sample).toHaveCSS("line-height", phone ? "21px" : "20px");
+        if (selector === ".goal-agent-name") {
+          await expect(sample).toHaveCSS("font-size", sizes[3]);
+          await expect(sample).toHaveCSS("font-weight", "600");
+        }
+        const label = selector === ".goal-agent-name" ? page.locator(".goal-row:not(:has([aria-current])) .wrap-line").first() : sample;
+        await expect(label).toHaveCSS("font-size", sizes[2]);
+        await expect(label).toHaveCSS("font-weight", "400");
+        await expect(label).toHaveCSS("line-height", phone ? "21px" : "20px");
       }
     }
   }

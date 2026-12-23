@@ -44,7 +44,7 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
     await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
     const list = page.getByTestId("goal-list");
     await expect(list.locator(".goal-branch").first()).toBeVisible();
-    expect(await list.boundingBox()).toEqual({ x: 72, y: 10, width: 270, height: 880 });
+    expect(await list.boundingBox()).toEqual({ x: 72, y: 10, width: 340, height: 880 });
     const surface = await list.evaluate(el => {
       const ctx = document.createElement("canvas").getContext("2d")!;
       function alpha(color: string) {
@@ -58,7 +58,7 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
         edge: alpha(getComputedStyle(el).getPropertyValue("--edge")),
         frameEdge: alpha(getComputedStyle(el.parentElement!, "::before").boxShadow.match(/^[^(]+\([^)]+\)/)![0]),
         divider: alpha(getComputedStyle(el).borderRightColor),
-        guide: alpha(getComputedStyle(el.querySelector(".goal-branch")!).borderLeftColor),
+        guide: alpha(getComputedStyle(el.querySelector(".goal-row")!, "::before").borderLeftColor),
       };
     });
     expect(surface.edge).toBeCloseTo(0.10, 2);
@@ -68,7 +68,7 @@ test("the desktop frame keeps its geometry, two shadows and quieter dividers", a
     expect(surface.shadow).toContain("0px 1px 2px");
     expect(surface.shadow).toContain(colorScheme === "dark" ? "0px 16px 40px -12px" : "0px 12px 32px -12px");
     if (colorScheme === "dark") {
-      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(43, 56, 56)");
+      await expect(page.getByTestId("nav-home")).toHaveCSS("background-color", "rgb(39, 68, 60)");
       await expect(page.getByTestId("nav-home")).toHaveCSS("color", "rgb(170, 214, 199)");
     }
   }
@@ -130,6 +130,64 @@ for (const width of [600, 768, 1440]) {
   });
 }
 
+test("the goal list gives a side panel its room and takes it back when the panel closes", async ({ page }) => {
+  const list = page.getByTestId("goal-list"), strip = page.getByTestId("goal-strip");
+  for (const [width, alone, beside] of [[1728, 340, 340], [1440, 340, 280]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo");
+    await expect(page.getByTestId("side-panel")).toHaveAttribute("data-form", "aside");
+    expect((await list.boundingBox())!.width).toBe(beside);
+    await page.getByTestId("side-close").click();
+    await expect(page.getByTestId("side-panel")).toHaveCount(0);
+    expect((await list.boundingBox())!.width).toBe(alone);
+  }
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo");
+  await expect(strip).toBeVisible();
+  await expect(list).toHaveCount(0);
+  await page.getByTestId("side-close").click();
+  await expect(list).toBeVisible();
+  await expect(strip).toHaveCount(0);
+  await gotoSynthetic(page, "#/talk/ag-1/me", "&chats=demo");
+  await page.getByTestId("toggle-goals").click();
+  await expect(list).toBeVisible();
+  await expect(page.getByTestId("toggle-goals")).toBeFocused();
+});
+
+test("a side panel keeps one element and one form once it opens", async ({ page }) => {
+  for (const [width, form] of [[900, "aside"], [1024, "aside"], [1042, "aside"], [1043, "aside"], [1120, "aside"], [1121, "aside"], [1440, "aside"]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+    await page.getByTestId("agent-talk-name").click();
+    const panel = page.getByTestId("side-panel");
+    await expect(panel, `${width}`).toHaveAttribute("data-form", form);
+    // Two frames let a measured width answer the layout it caused.
+    const settled = await panel.evaluate(el => new Promise<boolean>(done => {
+      let frames = 0;
+      const next = () => { if (!el.isConnected) done(false); else if (++frames > 10) done(true); else requestAnimationFrame(next); };
+      requestAnimationFrame(next);
+    }));
+    expect(settled, `${width}`).toBe(true);
+    const chat = (await page.locator(".talk-pane").boundingBox())!, side = (await panel.boundingBox())!;
+    expect(chat.width, `${width}`).toBeGreaterThanOrEqual(360);
+    expect(chat.x + chat.width, `${width}`).toBeLessThanOrEqual(side.x + 1);
+  }
+});
+
+test("a filtered goal list says whose goals it hides and clears in place", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await gotoSynthetic(page, "#/talk/ag-1", "&chats=demo");
+  const rows = page.getByTestId("goal-list").locator("[data-goal]"), hidden = page.getByTestId("goals-hidden");
+  await expect(hidden).toHaveCount(0);
+  const all = await rows.count();
+  await page.getByRole("button", { name: "Pesk 목표만 보기" }).click();
+  await expect(hidden).toContainText(`목표 ${all - await rows.count()}개 숨김`);
+  await hidden.getByRole("button", { name: "필터 해제" }).click();
+  await expect(rows).toHaveCount(all);
+  await expect(hidden).toHaveCount(0);
+  await expect(page.locator(".goal-everyone")).toBeFocused();
+});
+
 test("the rail keeps Home’s count inside the pill and clear of the pane", async ({ page }) => {
   for (const look of ["", "&look=rail-b", "&look=unknown"]) {
     await gotoSynthetic(page, "#/talk/ag-1", `&todos=prepared${look}`);
@@ -145,7 +203,7 @@ test("the rail keeps Home’s count inside the pill and clear of the pane", asyn
         return bar.content !== "none" && parseFloat(bar.width) > 0 && parseFloat(bar.height) > 0;
       });
       expect.soft(mark).toBe(look === "&look=rail-b");
-      await expect(home).toHaveCSS("border-radius", "10px");
+      await expect(home).toHaveCSS("border-radius", "12px");
       expect(pill.width).toBe(42);
       expect(badge.x).toBeGreaterThanOrEqual(pill.x);
       expect(badge.y).toBeGreaterThanOrEqual(pill.y);
@@ -189,20 +247,20 @@ test("Desk filter shares the search button shape and height", async ({ page }) =
   expect((await filter.boundingBox())!.height).toBe((await search.boundingBox())!.height);
 });
 
-test("Settings and Nodes retain Me’s visible rail indicator and Desk has the same destinations", async ({ page }) => {
+test("the rail marks Settings and Nodes on its settings button, Me on the person, and keeps the list's fold button out of other tabs", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await gotoSynthetic(page, "#/me");
   const rail = page.getByTestId("rail");
-  for (const [route, tab] of [["me", "settings"], ["settings", "settings"], ["nodes", "settings"], ["settings/device", "settings"], ["desk", "desk"]]) {
+  for (const [route, tab] of [["me", "settings"], ["settings", "preferences"], ["nodes", "preferences"], ["settings/device", "preferences"], ["desk", "desk"]]) {
     await gotoSynthetic(page, `#/${route}`);
-    await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "false");
-    await expect(rail.getByRole("button")).toHaveCount(4);
+    await expect(page.getByTestId("toggle-goals")).toHaveCount(0);
+    await expect(rail.getByRole("button")).toHaveCount(6);
     const selected = rail.locator("[aria-current=page]");
     await expect(selected).toHaveAttribute("data-testid", `nav-${tab}`);
     expect.soft(await selected.evaluate(el => getComputedStyle(el).backgroundColor), route).not.toBe("rgba(0, 0, 0, 0)");
     expect.soft(await selected.evaluate(el => getComputedStyle(el, "::before").content), route).toBe("none");
   }
-  await page.getByTestId("toggle-goals").click();
+  await page.getByTestId("nav-home").click();
   await expect(page.getByTestId("goal-list")).toBeVisible();
   await expect(page.getByTestId("toggle-goals")).toHaveAttribute("aria-expanded", "true");
 });

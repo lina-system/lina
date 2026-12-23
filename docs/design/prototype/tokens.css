@@ -64,6 +64,20 @@
   --field-line: #81847c; /* light.field-line */
   --ring: #237162; /* light.ring */
   --error-text: #8a3418; /* light.error-text */
+  --online: #2f9e6b; /* light.online */
+  --away: #c08a2b; /* light.away */
+  --busy: #b4472f; /* light.busy */
+  --offline: #9aa5a1; /* light.offline */
+  --warn-soft: #fcf0d9; /* light.warn-soft */
+  --info-soft: #e7effc; /* light.info-soft */
+  --info-text: #365ba1; /* light.info-text */
+  --danger-soft: #fbe9e7; /* light.danger-soft */
+  --rail-width: 64px; /* panes.rail */
+  --list: 340px; /* panes.list */
+  --list-narrow: 296px; /* panes.list-narrow */
+  --list-beside: 280px; /* panes.list-beside */
+  --list-folded: 68px; /* panes.list-folded */
+  --side: 380px; /* panes.side */
   --field-line-width: 1px; /* shape.divider-width */
   --tab-underline: 2px; /* shape.tab-underline */
   --icon-stroke: 1.4px; /* shape.icon-stroke */
@@ -151,7 +165,8 @@
   --r-frame: 17px; /* the frame round the goal list and the content */
   --r-menu: 18px; /* the profile menu */
   --r-card: 20px; /* cards in the chat and the composer (docs/design/chat.md) */
-  --r-round: 50%; /* faces, count badges, dots, spinners, ring marks */
+  --r-face: 30%; /* an agent's face; a person's is round */
+  --r-round: 50%; /* a person's face, dots, spinners, ring marks */
   --r-pill: 999px; /* chips, switches and the buttons of a card */
   --shadow-float: 0 4px 16px rgb(0 0 0 / 0.12); /* every floating layer */
   --shadow-open: 0 4px 20px rgb(59 56 32 / 0.04), 0 1px 3px rgb(59 56 32 / 0.03); /* a list row opened in place */
@@ -205,7 +220,7 @@
     --talk-raised: #242a2f;
     --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --talk-composer-shadow: var(--talk-card-shadow);
-    --flat-select: #2b3838;
+    --flat-select: #27443c;
     --card-raised: #242a2f;
     --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
     --flat-ink: #aad6c7;
@@ -216,6 +231,10 @@
     --accent-fill: #699487;
     --on-accent: #0b1512;
     --ring: #78a698;
+    --warn-soft: #3b2f1f;
+    --info-soft: #24324a;
+    --info-text: #b3c9f2;
+    --danger-soft: #452824;
     /* END dark tokens.json */
     --paper-brightness: 82%;
     --choice-bg: var(--soft); --choice-ink: var(--accent);
@@ -240,7 +259,7 @@
   --talk-raised: #242a2f;
   --talk-card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --talk-composer-shadow: var(--talk-card-shadow);
-  --flat-select: #2b3838;
+  --flat-select: #27443c;
   --card-raised: #242a2f;
   --card-shadow: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 2px 8px rgb(0 0 0 / 0.35);
   --flat-ink: #aad6c7;
@@ -251,6 +270,10 @@
   --accent-fill: #699487;
   --on-accent: #0b1512;
   --ring: #78a698;
+  --warn-soft: #3b2f1f;
+  --info-soft: #24324a;
+  --info-text: #b3c9f2;
+  --danger-soft: #452824;
   /* END dark tokens.json */
   --paper-brightness: 82%;
   --choice-bg: var(--soft); --choice-ink: var(--accent);
