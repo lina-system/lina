@@ -340,7 +340,6 @@ pub(crate) async fn impact(
             "tools": one.row["tools"],
             "waiting_steps": waiting,
             "shares_client_with": shares,
-            "until_turn_ends": one.row["sign_in"] == "not_needed",
         })
     });
     Ok(rows.collect())
@@ -422,13 +421,7 @@ pub(crate) async fn remove(
     }
     // Again, for a sign-in that finished before the server was off the list. None can finish from here on.
     let ended = end(runtime, &members).await?;
-    // A turn that is open got the command or the headers of a server without OAuth when it began.
-    let oauth = in_chat
-        || runtime
-            .store
-            .manual_file()
-            .is_ok_and(|file| file["mcpServers"][route]["auth"] == "oauth");
-    Ok(json!({"removed": removed, "until_turn_ends": listed && !oauth, "ended": ended}))
+    Ok(json!({"removed": removed, "ended": ended}))
 }
 
 /// Ends the sign-in of every agent to one account of the server `route`, also one that has not finished.
@@ -455,6 +448,10 @@ pub(crate) async fn check(runtime: &McpOAuthRuntime, id: Uuid) -> Result<Value, 
     let grants = grants_of(runtime, id)?;
     if grants.is_empty() {
         return Err(NotEnded::UnknownEnding);
+    }
+    // An ending writes the file before it holds the old access, both under the lock this waits for.
+    for grant in &grants {
+        runtime.proxy.stands(grant.grant_id).await;
     }
     let checks: Vec<_> = grants
         .iter()

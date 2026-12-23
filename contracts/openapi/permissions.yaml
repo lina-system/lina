@@ -142,7 +142,7 @@ paths:
       operationId: checkMcpEnded
       description: 'Tries once more whether the old access of an ended sign-in still works, from an owner device (lina#856). The core does so by itself after each ending and holds the old access in memory for this, for ten minutes at most. The check asks the server what it is with the old access token. It calls no tool and reads no data of the account, and it does not try the refresh token. It answers when the check has ended. Codes: unknown_ending (404), when there is no such ending or its accounts were signed in again; access_gone (409), when the core no longer holds the old access, because a check settled it, ten minutes passed or the core restarted.'
       parameters: [{name: id, in: path, required: true, schema: {type: string, format: uuid}}]
-      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpDisconnected'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
+      responses: {'200': {content: {application/json: {schema: {$ref: '#/components/schemas/McpChecked'}}}}, '401': {$ref: '#/components/responses/Unauthorized'}, '403': {$ref: '#/components/responses/NotOwnerDevice'}, '404': {$ref: '#/components/responses/ErrorResponse'}, '409': {$ref: '#/components/responses/ErrorResponse'}, '500': {$ref: '#/components/responses/StoreError'}, '503': {$ref: '#/components/responses/ErrorResponse'}}
 components:
   parameters:
     IfNoneMatch: {name: If-None-Match, in: header, required: false, schema: {type: string}}
@@ -233,7 +233,7 @@ components:
       additionalProperties: false
       required: [id, agent, route, account, registration_id, at, access_expires_at, check, remaining, only_provider]
       properties:
-        id: {type: string, format: uuid, description: 'The same for all sign-ins that one act ended. An act that comes while the core still holds old access of the account joins the ending before it.'}
+        id: {type: string, format: uuid, description: 'The ending this sign-in is part of. All sign-ins that one act ends get the same new ID, unless the core still holds old access that an earlier ending left of a sign-in the act covers. That sign-in then gets the ID of its earlier ending again, and the others get the ID of one such ending. A sign-in that had already ended keeps its ID.'}
         agent: {type: string}
         route: {type: string}
         account: {type: string}
@@ -257,7 +257,7 @@ components:
     McpImpact:
       type: object
       additionalProperties: false
-      required: [agent, account, sign_in, tools, waiting_steps, shares_client_with, until_turn_ends]
+      required: [agent, account, sign_in, tools, waiting_steps, shares_client_with]
       properties:
         agent: {type: string}
         account: {type: string, nullable: true}
@@ -265,18 +265,17 @@ components:
         tools: {$ref: '#/components/schemas/McpTools'}
         waiting_steps: {type: array, description: 'The open to-dos of goal steps that wait for this connection. They go on waiting.', items: {type: string, format: uuid}}
         shares_client_with: {type: array, description: 'Other sign-ins made as the same client of the same provider. If the provider takes back this access, it can end those too.', items: {type: object, additionalProperties: false, required: [agent, route, account], properties: {agent: {type: string}, route: {type: string}, account: {type: string}}}}
-        until_turn_ends: {type: boolean, description: 'The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends.'}
     McpRemove: {type: object, additionalProperties: false, required: [agent, route], properties: {agent: {type: string}, route: {type: string}}}
     McpRemoved:
       type: object
       additionalProperties: false
-      required: [removed, until_turn_ends, ended]
+      required: [removed, ended]
       properties:
         removed: {type: boolean, description: 'False when the server was not on the agent''s list any more.'}
-        until_turn_ends: {type: boolean, description: 'The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends.'}
         ended: {type: array, description: 'The agent''s ended sign-ins to the server. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}
     McpDisconnect: {type: object, additionalProperties: false, required: [route, account], properties: {route: {type: string}, account: {type: string}}}
     McpDisconnected: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'One for each agent whose sign-in to the account is ended. Those that an earlier act ended are included, each with its own `at`.', items: {$ref: '#/components/schemas/McpEnded'}}}}
+    McpChecked: {type: object, additionalProperties: false, required: [ended], properties: {ended: {type: array, description: 'The sign-ins of this ending that were not made again since, also those whose old access was not tried this time.', items: {$ref: '#/components/schemas/McpEnded'}}}}
     McpConnection:
       type: object
       additionalProperties: false

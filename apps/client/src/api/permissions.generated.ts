@@ -473,6 +473,10 @@ export interface components {
                 message: string;
             };
         };
+        McpChecked: {
+            /** @description The sign-ins of this ending that were not made again since, also those whose old access was not tried this time. */
+            ended: components["schemas"]["McpEnded"][];
+        };
         McpConnection: {
             account: string | null;
             agent: string;
@@ -535,7 +539,7 @@ export interface components {
             } | null;
             /**
              * Format: uuid
-             * @description The same for all sign-ins that one act ended. An act that comes while the core still holds old access of the account joins the ending before it.
+             * @description The ending this sign-in is part of. All sign-ins that one act ends get the same new ID, unless the core still holds old access that an earlier ending left of a sign-in the act covers. That sign-in then gets the ID of its earlier ending again, and the others get the ID of one such ending. A sign-in that had already ended keeps its ID.
              */
             id: string;
             /** @description What only the provider can show or end. LINA did not look at any of it. consent: what you allowed LINA there. other_grants: access of other agents, cores and apps. sessions: those opened before. exported: data already copied or sent. */
@@ -558,8 +562,6 @@ export interface components {
             /** @enum {string} */
             sign_in: "not_needed" | "needed" | "signed_in";
             tools: components["schemas"]["McpTools"];
-            /** @description The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends. */
-            until_turn_ends: boolean;
             /** @description The open to-dos of goal steps that wait for this connection. They go on waiting. */
             waiting_steps: string[];
         };
@@ -575,8 +577,6 @@ export interface components {
             ended: components["schemas"]["McpEnded"][];
             /** @description False when the server was not on the agent's list any more. */
             removed: boolean;
-            /** @description The server needs no OAuth sign-in, so a turn that is open keeps its access until it ends. */
-            until_turn_ends: boolean;
         };
         McpTools: {
             at: number;
@@ -1070,7 +1070,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["McpDisconnected"];
+                    "application/json": components["schemas"]["McpChecked"];
                 };
             };
             401: components["responses"]["Unauthorized"];

@@ -2,7 +2,7 @@
 
 use super::turns::{Account, soon};
 use super::*;
-use crate::services::mcp::{NotEnded, check, disconnect, ended};
+use crate::services::mcp::{NotEnded, Registry, check, disconnect, ended};
 use crate::store::Store;
 use axum::{extract::State, response::Response};
 use futures_util::{FutureExt as _, future::join};
@@ -13,7 +13,10 @@ use std::{
     sync::Mutex,
     time::Duration,
 };
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncReadExt as _, AsyncWriteExt as _},
+    net::TcpListener,
+};
 
 /// The status an engine request through `route` is answered with.
 async fn status(route: &ProxyRouteGrant) -> StatusCode {
@@ -564,6 +567,63 @@ async fn a_sign_out_whose_caller_is_gone_still_clears_the_tokens() {
     soon(c.rt.proxy.checked.notified()).await;
     let left = c.stored(&record);
     assert!(!left.active && left.tokens.access_token.is_empty());
+    c.end();
+}
+
+/// A database that lets the core connect once and tells `reached` of its first statement. It never answers that, and
+/// closes the connection when `release` is told.
+async fn silent_database(reached: Arc<Notify>, release: Arc<Notify>) -> Store {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut core, _) = listener.accept().await.unwrap();
+        let length = core.read_u32().await.unwrap() as usize;
+        core.read_exact(&mut vec![0; length - 4]).await.unwrap();
+        // The login is accepted, and the connection is ready.
+        core.write_all(b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I")
+            .await
+            .unwrap();
+        core.read_u8().await.unwrap();
+        reached.notify_one();
+        release.notified().await;
+    });
+    let dsn = format!("postgres://lina_app@127.0.0.1:{port}/lina");
+    soon(Store::connect(&dsn, 1)).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_check_waits_for_an_ending_that_does_not_hold_the_old_access_yet() {
+    let c = Client::start().await;
+    let server = Server::start().await;
+    c.configure(&server.url, json!({}));
+    server.answers(accept);
+    let record = c.sign_in(&server.url, None).await;
+    // The same files in a core that asks a database where the server is defined.
+    let (reached, release) = (Arc::new(Notify::new()), Arc::new(Notify::new()));
+    let database = silent_database(Arc::clone(&reached), Arc::clone(&release)).await;
+    let mut store = GrantStore::new(c.home.clone());
+    store.registry = Some(Registry(database));
+    let c = Client {
+        home: c.home,
+        rt: McpOAuthRuntime::from_store(store, None, None),
+    };
+
+    let ending = c.rt.proxy.revoke_grant(record.grant_id);
+    let checking = async {
+        reached.notified().await;
+        let id = c.stored(&record).ended.expect("the ending is written").id;
+        assert!(!c.rt.proxy.holds(id, record.grant_id));
+        let mut checking = pin!(check(&c.rt, id));
+        let early = checking.as_mut().now_or_never();
+        assert!(early.is_none(), "the check answers before the ending");
+        release.notify_one();
+        checking.await
+    };
+    let (ended, Ok(checked)) = soon(join(ending, checking)).await else {
+        panic!("the old access is held once the ending is through");
+    };
+    assert!(ended.unwrap());
+    assert_eq!(checked["ended"][0]["check"]["outcome"], "accepted");
     c.end();
 }
 

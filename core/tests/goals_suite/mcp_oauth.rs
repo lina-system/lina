@@ -1001,10 +1001,7 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
 
     let (status, done) = remove("mail").await;
     assert_eq!(status, 200, "{done}");
-    assert_eq!(
-        (&done["removed"], &done["until_turn_ends"]),
-        (&json!(true), &json!(false))
-    );
+    assert_eq!(done["removed"], true);
     assert_eq!(agents_of(&done["ended"]), ["alpha"]);
     let after = listing(&core).await;
     assert_eq!(signed_in(&after, "alpha", "mail"), Value::Null);
@@ -1016,13 +1013,10 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
     assert_eq!(unchecked(again)["ended"], unchecked(done)["ended"]);
     assert_eq!(unchecked(listing(&core).await), unchecked(after));
 
-    // A turn that is open keeps a server that needs no sign-in, and the answer says so.
+    // Removing a server that needs no sign-in ends none.
     let (status, done) = remove("notes").await;
     assert_eq!(status, 200, "{done}");
-    assert_eq!(
-        done,
-        json!({"removed":true, "until_turn_ends":true, "ended":[]})
-    );
+    assert_eq!(done, json!({"removed":true, "ended":[]}));
     assert_eq!(
         signed_in(&listing(&core).await, "beta", "notes"),
         "not_needed"
@@ -1036,10 +1030,7 @@ async fn removing_one_agent_leaves_the_others_signed_in_and_a_repeat_changes_not
     // A connection made in chat belongs to one agent, so its registration ends too.
     let (status, done) = remove("chat").await;
     assert_eq!(status, 200, "{done}");
-    assert_eq!(
-        done,
-        json!({"removed":true, "until_turn_ends":false, "ended":[]})
-    );
+    assert_eq!(done, json!({"removed":true, "ended":[]}));
     let revoked: bool = owner
         .query_one(
             "SELECT revoked_at IS NOT NULL FROM permissions.mcp_registrations WHERE registration_id = $1",
@@ -1290,7 +1281,7 @@ async fn the_impact_changes_nothing_and_names_agents_steps_and_shared_clients() 
         .zip(&waits)
         .map(|((agent, sign_in, shares), wait)| {
             json!({"agent":agent, "account":"default", "sign_in":sign_in, "tools":null,
-                "waiting_steps":[wait], "shares_client_with":shares, "until_turn_ends":false})
+                "waiting_steps":[wait], "shares_client_with":shares})
         })
         .collect();
     assert_eq!(view["connections"], json!(rows));
