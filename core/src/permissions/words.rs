@@ -272,6 +272,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::{RULES, of_approval, rule};
+    use crate::permissions::floor;
     use crate::permissions::outward::{Card, KINDS};
 
     #[test]
@@ -421,5 +422,19 @@ mod tests {
             .collect();
         assert_eq!(codes.len(), RULES.len());
         assert!(codes.iter().all(|c| rule(c).is_some()), "{codes:?}");
+        // Cards of a goal, which no chat shows.
+        let goal_only = [
+            "spend_budget",
+            "spend_standing",
+            "spend_limits",
+            "spend_call",
+            "spend_review",
+            "run_write",
+            "routine_proposal",
+        ];
+        let floor = floor::FLOOR.iter().flat_map(|(_, codes)| codes.iter());
+        for code in floor.chain(floor::RESERVED).chain(floor::PENDING) {
+            assert_eq!(rule(code).is_none(), goal_only.contains(code), "{code}");
+        }
     }
 }
