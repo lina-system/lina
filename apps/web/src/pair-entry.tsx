@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { PAIR_CHECKS, type PairCheck } from "../../client/src/data/source";
+import { PAIR_CHECKS, type PairCheck, type PairResult } from "../../client/src/data/source";
 import type { Store } from "../../client/src/data/store";
 import { PAIR_WORD as P, W } from "../../client/src/words";
 import { Pill } from "./screens/settings-parts";
@@ -14,14 +14,18 @@ const TONE = { done: "done", failed: "failed", skipped: "neutral" } as const;
 export function PairEntry({ store, code, connected, onKept, onLeave }: { store: Store; code: string; connected: () => string | null; onKept: (token: string) => void; onLeave: () => void }) {
   // The sign-in the person agreed to replace. Each try asks about any other one.
   const agreed = useRef<string | null>(null), mustAsk = () => { const token = connected(); return token !== null && token !== agreed.current; };
+  // A code counts once, so its answer is held while the person is asked about a sign-in stored meanwhile.
+  const redeemed = useRef<PairResult | null>(null);
   const [asking, setAsking] = useState(mustAsk), [tries, setTries] = useState(0), [failed, setFailed] = useState<PairCheck | null>(null), [unkept, setUnkept] = useState(false);
   useEffect(() => {
     if (asking) return;
     let current = true;
-    void store.source.pair(code).then((result) => {
+    void Promise.resolve(redeemed.current ?? store.source.pair(code)).then((result) => {
       // Another QR opened meanwhile replaced this screen, and its sign-in is the one that counts.
       if (!current) return;
       if (!result.ok) return setFailed(result.check);
+      redeemed.current = result;
+      if (mustAsk()) return setAsking(true);
       if (keepToken(store, result.data.token, onKept)) setUnkept(true);
     });
     return () => { current = false; };

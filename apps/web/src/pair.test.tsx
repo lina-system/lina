@@ -538,6 +538,27 @@ describe("a QR that takes the place of a sign-in", () => {
     expect(sent.map((each) => each.url)).toEqual([PAIR]);
   });
 
+  test("a sign-in stored while the code is redeemed is asked about, and the code is not sent again", async () => {
+    // A device that was signed in and said yes to replacing that, and one that was not signed in at all.
+    for (const former of ["token-a", null]) for (const replace of [false, true]) {
+      if (former === null) localStorage.removeItem(TOKEN_KEY); else localStorage.setItem(TOKEN_KEY, former);
+      const { source, sent, restart } = await page("#/todos"), gate = openGate(), pair = source.pair.bind(source);
+      vi.spyOn(source, "pair").mockImplementation(async (code) => { const answer = await pair(code); await gate.promise; return answer; });
+      await scanQr();
+      if (former !== null) { fireEvent.click(screen.getByTestId("pair-replace")); await act(settle); }
+      await act(async () => { writeToken("token-b"); heard(TOKEN_KEY); });
+      await act(async () => { gate.open(); await settle(); });
+      expect(localStorage.getItem(TOKEN_KEY)).toBe("token-b");
+      expect(document.activeElement).toBe(screen.getByRole("heading", { name: P.connected }));
+      fireEvent.click(screen.getByTestId(replace ? "pair-replace" : "pair-leave"));
+      await act(settle);
+      expect(localStorage.getItem(TOKEN_KEY)).toBe(replace ? TOKEN : "token-b");
+      expect(restart).toHaveBeenCalledTimes(replace && former !== null ? 1 : 0);
+      expect(sent.filter((each) => each.url === PAIR)).toHaveLength(1);
+      await act(async () => cleanup());
+    }
+  });
+
   test("another window that could not store a token costs this one none of its kept words", async () => {
     localStorage.removeItem(TOKEN_KEY);
     writeToken("token-a");
