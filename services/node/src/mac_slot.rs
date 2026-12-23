@@ -1197,7 +1197,7 @@ where
             }
         };
         // Ask the ledger now, not when the sweep began: a run may have created this folder since.
-        let _lock = match ledger.lock_dead_temp_dir(&safe_dir, |owner| {
+        let _claim = match ledger.claim_dead_temp_dir(&safe_dir, |owner| {
             !should_reclaim_assignment(
                 owner.run,
                 owner.claim_generation,
@@ -1206,7 +1206,7 @@ where
                 now,
             )
         }) {
-            Ok(Some(lock)) => lock,
+            Ok(Some(claim)) => claim,
             Ok(None) => {
                 reclaimed_keys.insert((ObjectKind::TempDir, id, run, claim_gen));
                 continue;
@@ -2938,6 +2938,24 @@ git -c user.name=Slot -c user.email=slot@example.com commit -qm "slot commit"
             let report =
                 sweep_once_with_assignments(node, &config, &active, &|_| false, unix_now());
             assert!(report.errors.is_empty(), "errors: {:?}", report.errors);
+        });
+    }
+
+    #[test]
+    fn sweep_once_removes_a_run_dir_that_a_process_locks() {
+        let temp = TestDir::new("mac_sweep_held");
+        let homes = temp.path().join("homes");
+        fs::create_dir_all(&homes).unwrap();
+        let config = MacAccountConfig {
+            helper: Some(fake_mac_helper(
+                temp.path(),
+                &temp.path().join("state"),
+                &temp.path().join("helper.log"),
+            )),
+            home_root: Some(homes),
+        };
+        crate::owner::tests::sweep_a_folder_a_process_locks(temp.path(), |node| {
+            sweep_once_with_assignments(node, &config, &|_, _| false, &|_| false, unix_now()).errors
         });
     }
 }

@@ -16,10 +16,10 @@ use std::fmt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -432,26 +432,23 @@ impl Ledger {
         Ok(entries)
     }
 
-    /// Locks `dir`, a canonical path, for removal. `None` when it is gone or a live owner recorded it
-    /// as its temp folder.
+    /// Claims `dir`, a canonical path, for removal. `None` when a live owner recorded it as its temp folder.
     ///
     /// The entry is written before the folder and `owner.json` after it, so the ledger names the live
     /// owner even while `owner.json` is still missing. A run that records `dir` after this read waits
-    /// for the lock in `prepare_run_temp` and then creates the folder anew.
-    pub fn lock_dead_temp_dir(
+    /// for the claim in `prepare_run_temp` and then creates the folder anew.
+    pub fn claim_dead_temp_dir(
         &self,
         dir: &Path,
         is_live: impl Fn(&Owner) -> bool,
-    ) -> io::Result<Option<File>> {
-        let Some(lock) = lock_dir(dir)? else {
-            return Ok(None);
-        };
+    ) -> io::Result<Option<FolderClaim>> {
+        let claim = FolderClaim::take(dir);
         let live = self.read_all()?.iter().any(|entry| {
             entry.kind == ObjectKind::TempDir
                 && is_live(&entry.owner)
                 && fs::canonicalize(&entry.id).is_ok_and(|path| path == dir)
         });
-        Ok((!live).then_some(lock))
+        Ok((!live).then_some(claim))
     }
 
     /// Rewrites the ledger in place under its file lock, keeping only entries for which `keep` returns true.
@@ -498,17 +495,32 @@ fn rewrite_or_restore(file: &mut File, old: &str, new: &[u8]) -> io::Result<()> 
     Err(err)
 }
 
-/// Locks the folder at `dir` until the file is dropped. `None` when it is gone or was replaced while waiting.
-fn lock_dir(dir: &Path) -> io::Result<Option<File>> {
-    let lock = || -> io::Result<Option<File>> {
-        let file = File::open(dir)?;
-        file.lock()?;
-        let (held, now) = (file.metadata()?, fs::metadata(dir)?);
-        Ok(((held.dev(), held.ino()) == (now.dev(), now.ino())).then_some(file))
-    };
-    match lock() {
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        locked => locked,
+/// The run folders this process is creating or removing. A second node process on the same node folder would take these
+/// runs for ended ones anyway, and a lock on the run folder itself could be held by a process that outlived its run.
+static CLAIMED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+static RELEASED: Condvar = Condvar::new();
+
+/// The right to create or remove one run's folder, until it is dropped.
+pub struct FolderClaim(PathBuf);
+
+impl FolderClaim {
+    fn take(dir: &Path) -> Self {
+        let claimed = CLAIMED.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut claimed = RELEASED
+            .wait_while(claimed, |claimed| claimed.iter().any(|path| path == dir))
+            .unwrap_or_else(PoisonError::into_inner);
+        claimed.push(dir.to_owned());
+        Self(dir.to_owned())
+    }
+}
+
+impl Drop for FolderClaim {
+    fn drop(&mut self) {
+        CLAIMED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|path| *path != self.0);
+        RELEASED.notify_all();
     }
 }
 
@@ -563,9 +575,10 @@ pub fn prepare_run_temp_with_hook(
     owner: &Owner,
     after_ledger: impl FnOnce(&LedgerEntry) -> Result<(), OwnerError>,
 ) -> Result<RunTemp, OwnerError> {
-    fs::create_dir_all(node_folder).map_err(OwnerError::Ledger)?;
+    fs::create_dir_all(node_folder.join(RUNS_DIR)).map_err(OwnerError::Ledger)?;
     let abs_node = fs::canonicalize(node_folder).map_err(OwnerError::Ledger)?;
-    let runs_dir = abs_node.join(RUNS_DIR);
+    // Canonical like the path a sweep claims, also when `runs` is a link to another disk.
+    let runs_dir = fs::canonicalize(abs_node.join(RUNS_DIR)).map_err(OwnerError::Ledger)?;
     let root = runs_dir.join(owner.run.to_string());
     let owner_file = root.join(OWNER_FILE);
     let tmp = root.join(TEMP_SUBDIR);
@@ -577,18 +590,14 @@ pub fn prepare_run_temp_with_hook(
     crash_seam(ObjectKind::TempDir.crash_stage());
     after_ledger(&entry)?;
 
-    // A sweep may be removing an ended generation's folder at this path. Hold the folder until it is
+    // A sweep may be removing an ended generation's folder at this path. Claim the folder until it is
     // complete; the sweep then finds the entry recorded above.
-    let _lock = loop {
-        let locked = fs::create_dir_all(&root).and_then(|()| lock_dir(&root));
-        if let Some(lock) = locked.map_err(|source| OwnerError::Create {
-            kind: ObjectKind::TempDir,
-            id: id.clone(),
-            source,
-        })? {
-            break lock;
-        }
-    };
+    let _claim = FolderClaim::take(&root);
+    fs::create_dir_all(&root).map_err(|source| OwnerError::Create {
+        kind: ObjectKind::TempDir,
+        id: id.clone(),
+        source,
+    })?;
     let payload = serde_json::to_vec_pretty(owner).map_err(|e| OwnerError::Create {
         kind: ObjectKind::TempDir,
         id: id.clone(),
@@ -2313,7 +2322,6 @@ fn shell_quote(value: &str) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::cell::Cell;
-    use std::fs::TryLockError;
     use std::sync::mpsc;
 
     use super::*;
@@ -2323,13 +2331,16 @@ pub(crate) mod tests {
     }
 
     /// Sweeps an ended generation's folder again and again, each time starting the run's next
-    /// generation on the same path at a later one of the sweep's liveness checks.
+    /// generation on the same path at a later one of the sweep's liveness checks. `runs` is a link to another folder.
     pub(crate) fn reassign_at_every_check(
         base: &Path,
         sweep: impl Fn(&Path, &dyn Fn(Uuid, i64) -> bool),
     ) {
         for at in 0.. {
-            let node = base.join(at.to_string());
+            let (node, runs) = (base.join(at.to_string()), base.join(format!("{at}-runs")));
+            fs::create_dir_all(&node).unwrap();
+            fs::create_dir_all(&runs).unwrap();
+            std::os::unix::fs::symlink(&runs, node.join(RUNS_DIR)).unwrap();
             let run = Uuid::new_v4();
             let owner = |claim_generation| {
                 Owner::new(run, Some(run), unix_now() + 3600)
@@ -2342,9 +2353,7 @@ pub(crate) mod tests {
                 let waiting = Cell::new(None);
                 sweep(&node, &|r, claim_generation| {
                     if checks.replace(checks.get() + 1) == at {
-                        let held = File::open(&root).is_ok_and(|dir| {
-                            matches!(dir.try_lock(), Err(TryLockError::WouldBlock))
-                        });
+                        let held = CLAIMED.lock().unwrap().contains(&root);
                         let (recorded, wait) = mpsc::channel();
                         let (node, next) = (node.clone(), owner(2));
                         let start = scope.spawn(move || {
@@ -2382,6 +2391,34 @@ pub(crate) mod tests {
         }
     }
 
+    /// Sweeps an ended run while a process that outlived it holds a lock on its folder. `sweep` returns the errors it
+    /// reports.
+    pub(crate) fn sweep_a_folder_a_process_locks(
+        node: &Path,
+        sweep: impl Fn(&Path) -> Vec<String> + Sync,
+    ) {
+        let run = Uuid::new_v4();
+        let owner = Owner::new(run, Some(run), unix_now() + 3600).unwrap();
+        let root = prepare_run_temp(node, &owner).unwrap().root;
+        let lock = File::open(&root).unwrap();
+        lock.lock().unwrap();
+        let errors = std::thread::scope(|scope| {
+            let (done, swept) = mpsc::channel();
+            let sweep = &sweep;
+            scope.spawn(move || {
+                let _ = done.send(sweep(node));
+            });
+            let errors = swept.recv_timeout(Duration::from_secs(20));
+            drop(lock);
+            errors
+        })
+        .expect("the sweep waited for a folder that a process locks");
+        assert_eq!(errors, Vec::<String>::new());
+        assert!(!root.exists());
+        // An entry that stays would keep the ended run's place on the node.
+        assert!(Ledger::in_folder(node).read_all().unwrap().is_empty());
+    }
+
     #[test]
     fn a_write_the_disk_refuses_leaves_the_ledger_as_it_was() {
         const FOLDER: &str = "LINA_TEST_FULL_LEDGER";
@@ -2399,8 +2436,9 @@ pub(crate) mod tests {
             let _ = fs::remove_dir_all(&folder);
             assert!(
                 child.status.success(),
-                "{}",
-                String::from_utf8_lossy(&child.stdout)
+                "{}{}",
+                String::from_utf8_lossy(&child.stdout),
+                String::from_utf8_lossy(&child.stderr)
             );
             return;
         };
