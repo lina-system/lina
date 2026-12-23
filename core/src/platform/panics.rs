@@ -30,8 +30,8 @@ pub struct Panicked {
     pub task: Option<String>,
     /// `file:line:column` in the source.
     pub place: String,
-    /// The message when it is a literal of the source. One made at run time can quote what a person wrote, so it goes
-    /// to standard error only.
+    /// The message when the panic carries it as fixed text, as `panic!("no goal is left")` does. One made at run time
+    /// can quote what a person wrote, so it goes to standard error only. That of `expect` counts as made at run time.
     pub message: Option<String>,
 }
 
