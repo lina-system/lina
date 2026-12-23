@@ -43,7 +43,8 @@ def test_a_deleted_queue_branch_cancels_only_its_running_runs():
 
 
 def test_an_entry_queued_again_on_the_same_base_keeps_its_new_runs():
-    repo = Repo([run(1, "in_progress"), run(2, "queued", created_at="2026-12-23T22:29:04Z")])
+    repo = Repo([run(1, "in_progress"), run(2, "queued", created_at=DELETED_AT),
+                 run(3, "queued", created_at="2026-12-23T22:29:04Z")])
     assert cancel(repo, "o/r", BRANCH, OWN_RUN) == [1]
     assert repo.cancelled == [1]
 

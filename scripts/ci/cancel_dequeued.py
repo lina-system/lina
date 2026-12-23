@@ -7,7 +7,8 @@ started on those branches go on to the end on a tree nobody will merge (lina#200
 minutes, in 2.7 days). Deleting the branch is the earliest signal a workflow can start on.
 
 An entry that is queued again on the same base gets a branch of the same name. The workflow can wait minutes for its
-runner, so only runs older than the workflow's own run, which the deletion created, belong to the deleted group.
+runner, so it leaves every run alone that is not older than its own run. GitHub creates that run a few seconds after the
+deletion; a new group that starts within those seconds is still cancelled.
 """
 
 from __future__ import annotations
