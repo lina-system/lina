@@ -634,7 +634,7 @@ async function renderUrlArchiveMember(url: string, ctx: RenderContext): Promise<
 	const text = decodeBody(Buffer.from(file.bytes.buffer, file.bytes.byteOffset, file.bytes.byteLength), "text/plain");
 	if (!sampleLooksBinary(text)) return result(base, "text/plain", "archive", text);
 	const octet = "application/octet-stream";
-	return result(base, octet, "archive", buildBinaryNotice(url, octet, file.size));
+	return result(base, octet, "binary", buildBinaryNotice(url, octet, file.size));
 }
 
 /** Materialize rendered URL body text to a local file for tools that require filesystem paths. */
