@@ -1611,6 +1611,9 @@ pub async fn run_refused(
     move_locked(tx, run, m).await
 }
 
+/// The cause of a run the person cancelled.
+pub(super) const PERSON_STOPPED: &str = "stopped by the person";
+
 pub async fn run_cancel(tx: &Transaction<'_>, run: RunId) -> Result<bool, StoreError> {
     run_cancel_at(tx, run, None).await
 }
@@ -1626,7 +1629,7 @@ pub async fn run_cancel_at(
         None => (run, &[State::Running]),
     };
     let stopped = Move::to(leaves, State::Cancelled)
-        .cause(Some("stopped by the person"))
+        .cause(Some(PERSON_STOPPED))
         .at(at);
     Ok(move_run(tx, target, stopped).await?.is_some())
 }

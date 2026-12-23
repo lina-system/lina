@@ -315,6 +315,32 @@ async fn a_goal_stopped_at_a_limit_without_a_line_names_the_limit() {
     let why = failure(&board(&s).await, limited);
     // `stop_at_limit` stores the limit `runs`.
     ok! { why["line"].as_str().unwrap().contains("runs"), "{why}" };
+    // The driver can find the limit by itself and stop the goal with nothing but its name.
+    let found = open_goal(&s, "alpha", "Found at its limit", None).await;
+    stop(&s, found, "runs").await;
+    eq! { failure(&board(&s).await, found), why };
+}
+
+#[tokio::test]
+async fn a_stopped_goal_waits_only_once_its_run_in_check_has_ended() {
+    let db = db_init("board_stopped_live", &["alpha"]);
+    let s = store(&db, 2).await;
+    let m = node(&s).await;
+    let goal = open_goal(&s, "alpha", "Tidy the shed", None).await;
+    let (_, run) = started(&s, goal, m).await;
+    let end = End {
+        cause: "exit",
+        exit_code: Some(0),
+        result: Some(CLAIM),
+        head: None,
+    };
+    ok! { sh! { &s, |tx| goals::run_end(tx, run.run, run.claim, end).await } };
+    stop(&s, goal, "no longer wanted").await;
+    let read = board(&s).await;
+    eq! { (ids(&read, "working"), ids(&read, "needs_me")), (vec![goal.0], vec![]), "{read}" };
+    ok! { sh! { &s, |tx| goals::run_check(tx, run.run, Check::Proven).await } };
+    let read = board(&s).await;
+    eq! { (ids(&read, "working"), ids(&read, "needs_me")), (vec![], vec![goal.0]), "{read}" };
 }
 
 #[tokio::test]

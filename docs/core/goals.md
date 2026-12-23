@@ -184,10 +184,10 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 
 A goal waits for the person when nothing else moves it on and no question of its own is before them. A question still held back hides nothing; once it is shown, it is listed in place of its goal.
 
-- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node, or its agent stopped it with nothing failed and no run is under way. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again and waits from then.
+- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node, or its agent stopped it with nothing failed and no run is under way. Opening the goal takes it off the board. A run that was in its check at the stop can fail later: that failure is news, so the goal is listed again. It waits from its stop or its newest failure, whichever is later.
 - It is open, no run is under way, the last run of a planned task failed, and a request linked to it is `blocked` in `goals.request_ledger`. The driver starts nothing more on such a goal by itself. It stays on the board until the block clears, whether or not it is opened.
 
-Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
+Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`, and one that stopped because they cancelled its standalone run is in no group. A question that went ahead on its recommendation is on nobody.
 
 `failure.line` says why the goal waits and is never empty. The first of these that applies is shown:
 

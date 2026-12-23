@@ -55,8 +55,15 @@ pub(super) use news;
 /// A question that is held back, or that went ahead on its recommendation, is not on the person, so it does not stand
 /// in for its goal.
 const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
-        SELECT g.goal_id, g.state, g.created_at, g.due, g.line, g.limit_reason, g.task_id IS NULL AS top,
-            g.state_why, g.state_why = 'person' AS by_person, news.at AS news_at,
+        SELECT g.goal_id, g.state, g.created_at, g.due, g.line, g.task_id IS NULL AS top,
+            -- The driver stops a goal at a limit it finds by itself with the limit as its reason only.
+            coalesce(g.limit_reason, CASE WHEN g.state = 'stopped' AND g.state_why IN ('runs', 'wakes')
+                THEN g.state_why END) AS limit_reason,
+            -- A standalone run the person cancelled ends its goal: that is their own act.
+            g.state_why, g.state_why = 'person' OR (g.state = 'stopped' AND g.state_why = 'cancelled' AND EXISTS (
+                SELECT FROM goals.runs r JOIN goals.tasks t USING (task_id) WHERE t.goal_id = g.goal_id
+                    AND t.state = 'planned' AND r.state = 'cancelled' AND r.cause = 'PERSON_STOPPED')) AS by_person,
+            news.at AS news_at,
             news.unseen,
             g.goal_id IN (SELECT w.goal_id FROM goals.todos w WHERE w.goal_id IS NOT NULL AND w.state = 'open'
                 AND w.shown_at IS NOT NULL AND NOT goals.went_ahead(w.todo_id)) AS asked,
@@ -79,7 +86,7 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
                     WHERE r.state IN ('running', 'checking', 'queued')))
     ), stands AS (
         SELECT *, top AND NOT asked AND CASE state
-                WHEN 'stopped' THEN limit_reason IS NOT NULL OR failed IS NOT NULL OR live IS NULL
+                WHEN 'stopped' THEN limit_reason IS NOT NULL OR failed IS NOT NULL OR (live IS NULL AND NOT by_person)
                 WHEN 'open' THEN live IS NULL AND blocked_since IS NOT NULL AND failed IS NOT NULL
                 ELSE false END AS waits
         FROM goal
@@ -109,8 +116,11 @@ const BOARD: &str = concat!("WITH goal AS MATERIALIZED (
     FROM board b LEFT JOIN goals.runs r ON r.run_id = b.run_id LEFT JOIN goals.tasks t ON t.task_id = r.task_id
     ORDER BY b.part, b.due NULLS LAST, CASE b.part WHEN 'done' THEN NULL ELSE b.at END, b.at DESC, b.item_id");
 
-static ROWS: LazyLock<String> =
-    LazyLock::new(|| BOARD.replace("RUN_LINE", super::activity::RUN_LINE));
+static ROWS: LazyLock<String> = LazyLock::new(|| {
+    BOARD
+        .replace("RUN_LINE", super::activity::RUN_LINE)
+        .replace("PERSON_STOPPED", super::run::PERSON_STOPPED)
+});
 
 /// The groups, in the order they are shown.
 const PARTS: [&str; 4] = ["needs_me", "working", "done", "own"];

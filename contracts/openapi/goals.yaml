@@ -623,15 +623,15 @@ components:
       required: [item, waiting_since, failure]
       properties:
         item: {$ref: '#/components/schemas/Item'}
-        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal whose run failed after the stop from that failure.'}
+        waiting_since: {type: integer, format: int64, description: 'When the wait began, in Unix seconds. A question held back at first waits from when it was shown, and a stopped goal from its stop or its newest failure, whichever is later.'}
         failure: {description: 'Why a goal waits; null for a to-do.', nullable: true, oneOf: [{$ref: '#/components/schemas/BoardFailure'}, {enum: [null]}]}
     BoardFailure:
       type: object
       additionalProperties: false
       required: [line, task, run]
       properties:
-        line: {type: string, minLength: 1, description: 'Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded. The progress line of a failed run and a success it claims are never here.'}
-        task: {type: string, format: uuid, nullable: true, description: 'The task of the failed run; null when the goal stopped at a limit and no run failed.'}
+        line: {type: string, minLength: 1, description: 'Why the goal waits. A run lost with its node says so, and a run whose result says it is blocked gives the reason in that result. Any other rejected run gives the failure the core recorded, in the words of the core. An unverified run gives what the core found wrong with its proof, if a proof is why. Without any of these it is the line of the goal, else the failure or the limit the core recorded, or the reason its agent gave for the stop. The progress line of a failed run and a success it claims are never here.'}
+        task: {type: string, format: uuid, nullable: true, description: 'The task of the failed run; null when the goal stopped and no run failed.'}
         run: {type: string, format: uuid, nullable: true}
     BoardWork:
       type: object

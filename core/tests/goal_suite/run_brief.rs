@@ -1155,6 +1155,38 @@ async fn standalone_shell_run_failed_or_unverified_never_appears_verified() {
     assert_eq!(turns, 0);
 }
 
+/// What the person ended with their own cancel does not come back to them as something that waits (lina#384).
+#[tokio::test]
+async fn a_standalone_shell_run_the_person_cancelled_is_nowhere_on_the_board() {
+    let m = Magpie::start(Vec::new());
+    let (db, s) = store("brief_shell_cancelled").await;
+    let (_, tok) = invite_join(&s, "box").await;
+    let core = owner_core(&db, &m, "brief_shell_cancelled", true);
+    let runner = Runner::shell(&core, &tok);
+    let body = json!({
+        "agent": "alpha",
+        "title": "Cancelled standalone shell",
+        "done_when": NOTES_CONDITION,
+        "script": "true",
+    });
+    let (status, created) = post_json(&core, "/goals/shell-runs", Some(&body), true).await;
+    assert_eq!(status, 201, "{created}");
+    let goal = created["goal_id"].as_str().unwrap().to_owned();
+
+    let given = runner.take().await;
+    assert!(shared(&s, async |tx| goals::run_cancel(tx, given.run).await).await);
+    let path = format!("/goals/shell-runs/{goal}");
+    let mut settled = Value::Null;
+    until("cancelled standalone shell run did not settle", async || {
+        settled = get_json(&core, &path).await;
+        settled["goal_state"].as_str() != Some("open")
+    })
+    .await;
+    assert_eq!(settled["goal_state"], "stopped", "{settled}");
+    let board = get_json(&core, "/goals/board").await;
+    assert!(!board.to_string().contains(&goal), "{board}");
+}
+
 #[tokio::test]
 async fn normal_shell_goal_wakes_agent_and_announces_goal_end() {
     const SCRIPT: &str = "printf 'result: done\\nstands: Ready.\\nnext: Read it.\\n' > RESULT.md";
