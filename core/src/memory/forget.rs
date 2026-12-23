@@ -610,6 +610,9 @@ fn validate_order(order: &Order, refs: &[TargetRef], scope: Scope) -> Result<(),
     Ok(())
 }
 
+/// Whether a word of a remembered line stands for a word of the request.
+type Means = fn(&str, &str) -> bool;
+
 async fn authorize_target(
     tx: &Transaction<'_>,
     order: &Order,
@@ -643,6 +646,12 @@ async fn authorize_target(
         .trim()
         .trim_end_matches(['.', '!'])
         .to_ascii_lowercase();
+    let exact = |word: &str, term: &str| word == term;
+    let (may_mean, surely_means): (Means, Means) = if korean::object(&lower).is_some() {
+        (korean::may_mean, korean::surely_means)
+    } else {
+        (exact, exact)
+    };
     let (terms, previous, elsewhere) = match korean::object(&lower) {
         Some(object) => (
             korean::terms(object),
@@ -654,6 +663,12 @@ async fn authorize_target(
             is_deictic(&lower),
             asks_source(&lower) || asks_page(&lower),
         ),
+    };
+    let has_all_terms = |text: &str, means: Means| {
+        terms.iter().all(|term| {
+            text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
+                .any(|word| means(word, term))
+        })
     };
     if previous {
         if let TargetRef::Message(uid) = target
@@ -667,16 +682,13 @@ async fn authorize_target(
         && !elsewhere
     {
         let lines = tx.query(CANDIDATE_LINES, &[]).await?;
-        let mut matches = lines.iter().filter(|row| {
-            let text = row.get::<_, &str>(1).to_ascii_lowercase();
-            terms.iter().all(|term| {
-                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                    .any(|word| korean::same_word(word, term))
-            })
-        });
+        let mut matches = lines
+            .iter()
+            .filter(|row| has_all_terms(&row.get::<_, &str>(1).to_ascii_lowercase(), may_mean));
         if let Some(row) = matches.next()
             && row.get::<_, i64>(0) == *id
             && matches.next().is_none()
+            && has_all_terms(&row.get::<_, &str>(1).to_ascii_lowercase(), surely_means)
         {
             return Ok(Some(row.get(1)));
         }
@@ -685,16 +697,13 @@ async fn authorize_target(
         && !elsewhere
     {
         let styles = crate::memory::style::list_for_agent(tx, "owner").await?;
-        let mut matches = styles.iter().filter(|line| {
-            let text = style_match_text(line);
-            terms.iter().all(|term| {
-                text.split(|c: char| !c.is_alphanumeric() && c != '_' && c != '-')
-                    .any(|word| korean::same_word(word, term))
-            })
-        });
+        let mut matches = styles
+            .iter()
+            .filter(|line| has_all_terms(&style_match_text(line), may_mean));
         if let Some(line) = matches.next()
             && line.style_id == *id
             && matches.next().is_none()
+            && has_all_terms(&style_match_text(line), surely_means)
         {
             return Ok(None);
         }
@@ -706,12 +715,18 @@ async fn authorize_target(
 }
 
 fn explicit_refs(text: &str) -> BTreeSet<TargetRef> {
+    let in_korean = korean::object(text.trim().trim_end_matches(['.', '!'])).is_some();
     let mut found = BTreeSet::new();
     for raw in text.split_whitespace() {
         let token = raw
             .trim_start_matches(['(', '[', '{', '"', '\'', '`'])
             .trim_end_matches([',', '.', ';', '!', '?', ')', ']', '}', '"', '\'', '`']);
-        if let Ok(parsed) = TargetRef::parse(korean::designated(token)) {
+        let token = if in_korean {
+            korean::designated(token)
+        } else {
+            token
+        };
+        if let Ok(parsed) = TargetRef::parse(token) {
             found.insert(parsed);
         }
     }
@@ -734,8 +749,8 @@ fn has_forget_intent(text: &str) -> bool {
     {
         return false;
     }
-    if let Some(object) = korean::object(lower) {
-        return korean::is_clear(object, !explicit_refs(object).is_empty());
+    if korean::object(lower).is_some() {
+        return korean::is_clear(lower, !explicit_refs(lower).is_empty());
     }
     let negated = [
         "do not forget",
@@ -910,6 +925,23 @@ mod tests {
         assert!(!has_forget_intent("What did I say about bees?"));
         assert!(!has_forget_intent("Do not forget my dentist appointment."));
         assert!(!has_forget_intent("Keep line:12 in memory."));
+    }
+
+    #[test]
+    fn a_page_name_that_ends_like_a_particle_stays_whole() {
+        for (text, page) in [
+            ("Forget page:김정은", "김정은"),
+            ("page:김정은 지워줘", "김정은"),
+            ("page:김정은을 지워줘", "김정은"),
+            ("`page:notes`를 지워줘", "notes"),
+        ] {
+            assert_eq!(
+                explicit_refs(text),
+                BTreeSet::from([TargetRef::Page(page.into())]),
+                "{text}"
+            );
+            assert!(has_forget_intent(text), "{text}");
+        }
     }
 
     #[test]

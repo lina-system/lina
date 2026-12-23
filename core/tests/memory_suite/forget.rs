@@ -1076,6 +1076,97 @@ async fn forget_obeys_korean_commands_and_ignores_negation_quotes_and_questions(
     );
 }
 
+/// Remembers each case's lines, sends its message with a forget call for the first line, and returns the messages that
+/// did not end as `deletes` says.
+async fn korean_outcomes(tag: &str, deletes: bool, cases: &[(&str, &[&str])]) -> Vec<String> {
+    let db = db_init(tag, &["a"]);
+    let c = owner(&db).await;
+    let s = store(&db, 2).await;
+    let agent = AgentId::new("a");
+    let conv = open_conv(&c, "a", "app").await;
+    let mut wrong = Vec::new();
+    for (n, (words, remembered)) in cases.iter().enumerate() {
+        ex!(
+            c,
+            "UPDATE talk.turns SET state = 'complete' WHERE state = 'running'"
+        );
+        let mut lines: Vec<i64> = Vec::new();
+        for text in *remembered {
+            lines.push(q1!(
+                c,
+                "INSERT INTO memory.lines(agent_id,at,grade,text,who)
+                 VALUES ('*',current_date,'owner',$1,'person:owner') RETURNING line_id",
+                *text
+            ));
+        }
+        let words = words.replace("{}", &lines[0].to_string());
+        let uid = format!("a:{tag}{n}");
+        let turn = insert_turn_msg(&c, conv, "a", "running", &uid, Some("person:owner"), &words)
+            .await
+            .0;
+        let target = [TargetRef::Line(lines[0])];
+        let deleted = match forget::run(&s, None, &agent, turn, &target, Scope::Item).await {
+            Ok(_) => true,
+            Err(ForgetError::Refused { .. }) => false,
+            Err(e) => panic!("{words}: {e:?}"),
+        };
+        if deleted != deletes {
+            wrong.push(words);
+        }
+    }
+    wrong
+}
+
+#[tokio::test]
+async fn forget_obeys_korean_requests_only_and_no_statement_with_the_same_ending() {
+    let wrong = korean_outcomes(
+        "ko_statement",
+        false,
+        &[
+            ("엄마가 파란 난초를 없애요", &["엄마가 파란 난초를 키운다."]),
+            ("약속을 자주 잊어버려", &["약속을 자주 잊어버린다."]),
+            ("할머니가 장미를 지워 줘요", &["할머니가 장미를 그린다."]),
+            ("비밀번호를 가끔 잊으세요", &["비밀번호를 가끔 바꾼다."]),
+        ],
+    )
+    .await;
+    eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn forget_obeys_korean_words_only_for_the_line_they_surely_mean() {
+    let wrong = korean_outcomes(
+        "ko_partial",
+        false,
+        &[
+            ("고양 잊어줘", &["고양이 두 마리를 키운다."]),
+            ("수학 잊어줘", &["수학과 3학년이다."]),
+            ("김정은 생일 잊어줘", &["김정의 생일을 챙긴다."]),
+            ("튤립 잊어줘", &["튤립을 심었다.", "튤립이 시들었다."]),
+            ("Forget lina", &["lina를 좋아한다."]),
+        ],
+    )
+    .await;
+    eq!(wrong, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn forget_obeys_korean_requests_that_leave_no_doubt() {
+    let wrong = korean_outcomes(
+        "ko_clear",
+        true,
+        &[
+            ("해바라기는 잊어줘", &["해바라기를 심었다."]),
+            ("김철은 생일 잊어줘", &["김철은 생일을 챙긴다."]),
+            ("line:{} 지워", &["민들레를 심었다."]),
+            ("line:{} 삭제하세요", &["수선화를 심었다."]),
+            ("국화 기억하지 마", &["국화를 심었다."]),
+        ],
+    )
+    .await;
+    eq!(wrong, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn forget_history_treats_brackets_as_literal_filename_bytes() {
     let root = tmp_dir("forget_literal_path");
