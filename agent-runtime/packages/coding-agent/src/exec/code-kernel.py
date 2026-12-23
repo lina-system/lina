@@ -70,6 +70,26 @@ class Bytes(io.RawIOBase):
         return True
 
 
+def end_children():
+    """Kills every process below this one, those in a group or a session of their own included."""
+    children = {}
+    for name in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{name}/stat") as stat:
+                parent = int(stat.read().rpartition(")")[2].split()[1])
+        except OSError:
+            continue
+        children.setdefault(parent, []).append(int(name))
+    below = children.get(os.getpid(), [])
+    for pid in below:
+        below.extend(children.get(pid, []))
+    for pid in below:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
 def main():
     path, token = sys.argv[1:3]
     sys.argv = [""]
@@ -163,7 +183,8 @@ def main():
                 cell.thread.start()
             elif (cell := cells.get(request["id"])) is not None:
                 interrupt(cell)
-    # The engine is gone: nothing a cell started may outlive it.
+    # The engine is gone: nothing a cell started may outlive it. The children go first, while their parent still names them.
+    end_children()
     try:
         os.killpg(os.getpid(), signal.SIGKILL)
     except ProcessLookupError:

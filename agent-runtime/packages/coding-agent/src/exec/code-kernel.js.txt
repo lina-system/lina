@@ -28,7 +28,19 @@ const connection = new Worker(
 				for (const line of lines) postMessage(line);
 			});
 			socket.on("close", () => {
-				// The engine is gone: nothing a cell started may outlive it.
+				// The engine is gone: nothing a cell started may outlive it. The children go first, those in a group or a
+				// session of their own included, while their parent still names them.
+				const fs = require("node:fs");
+				const children = new Map();
+				for (const pid of fs.readdirSync("/proc").map(Number).filter(Number.isInteger)) {
+					try {
+						const parent = Number(fs.readFileSync("/proc/" + pid + "/stat", "utf8").split(")").at(-1).split(" ")[2]);
+						children.set(parent, [...(children.get(parent) ?? []), pid]);
+					} catch {}
+				}
+				const below = [...(children.get(${process.pid}) ?? [])];
+				for (const pid of below) below.push(...(children.get(pid) ?? []));
+				for (const pid of below) try { process.kill(pid, "SIGKILL"); } catch {}
 				try { process.kill(-${process.pid}, "SIGKILL"); } catch {}
 				process.kill(${process.pid}, "SIGKILL");
 			});

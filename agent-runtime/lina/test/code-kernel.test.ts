@@ -62,9 +62,9 @@ const HANGING: Record<Language, string> = {
 };
 const PIDS = call("bash", { command: "until [ -e pids ]; do sleep 0.02; done" });
 /** Settles once none of the processes written down runs; one that stays fails the test at its time limit. */
-async function noneLeft(project: string, count = 3): Promise<void> {
-	const pids = (await Bun.file(path.join(project, "pids")).text()).split(" ").slice(0, count);
-	expect(pids).toHaveLength(count);
+async function noneLeft(project: string): Promise<void> {
+	const pids = (await Bun.file(path.join(project, "pids")).text()).split(" ");
+	expect(pids).toHaveLength(3);
 	for (const pid of pids) {
 		for (;;) {
 			const stat = await fs.readFile(`/proc/${pid}/stat`, "utf8").catch(() => undefined);
@@ -200,19 +200,41 @@ test("cancel interrupts a Python cell and keeps the kernel; a JavaScript cell ta
 }, 90_000);
 
 test.each([
-	["the run ends", 3, (engine: EngineProcess) => engine.endInput()],
-	// The kernel itself then ends its process group; a child that left the group ends with the run's container.
-	["the engine is killed", 2, (engine: EngineProcess) => process.kill(engine.pid, "SIGKILL")],
-] as const)("nothing a cell started is left when %s", async (_name, count, end) => {
+	["the run ends", (engine: EngineProcess) => engine.endInput()],
+	["the engine is killed", (engine: EngineProcess) => process.kill(engine.pid, "SIGKILL")],
+] as const)("nothing a cell started is left when %s", async (_name, end) => {
 	for (const language of ["python", "javascript"] as const) {
 		const layout = await makeLayout();
 		const engine = await h.open(layout, DETACH_SOON);
 		await turn(engine, cell(language, HANGING[language]), PIDS);
 		end(engine);
 		await engine.exited;
-		await noneLeft(layout.project, count);
-		if (count < 3) process.kill(Number((await Bun.file(path.join(layout.project, "pids")).text()).split(" ")[2]), "SIGKILL");
+		await noneLeft(layout.project);
 	}
+}, 90_000);
+
+test("a cell cancelled before its kernel is up never runs, and the cells beside it keep the kernel", async () => {
+	const layout = await makeLayout();
+	// A `python3` that starts only once the project folder has the file `start`.
+	const bin = path.join(layout.project, "bin");
+	await fs.mkdir(bin);
+	const late = `#!/bin/sh\nuntil [ -e start ]; do sleep 0.02; done\nexec '${Bun.which("python3")}' "$@"\n`;
+	await fs.writeFile(path.join(bin, "python3"), late, { mode: 0o755 });
+	const engine = await h.open(layout, { ...DETACH_SOON, env: { PATH: `${bin}:${process.env.PATH}` } });
+	const [, , cancelled] = await turn(
+		engine,
+		cell("python", "first = 1"),
+		cell("python", "second = 2"),
+		act("cancel", { cell: "py-1" }),
+		call("bash", { command: "touch start" }),
+		act("wait", { cell: "py-2" }),
+		cell("python", "print('first' in globals(), second)"),
+		act("wait", { cell: "py-3" }),
+	);
+	expect(cancelled!.details).toMatchObject({ generations: { python: 1 }, cells: [{ execution: "cancelled" }] });
+	const last = results(engine).at(-1)!;
+	expect(last.details.generations.python).toBe(1);
+	expect(JSON.stringify(engine.seen)).toContain("False 2");
 }, 90_000);
 
 test("a stopped turn ends the cell it waits for and the ones it left running", async () => {

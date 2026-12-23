@@ -16,3 +16,8 @@ test.each([
 ] as const)("%s", (_name, asked, limit, runs) => {
 	expect(limitedTimeout(asked, limit)).toBe(runs);
 });
+
+test("a kernel cell without a timeout is held to a limit between the defaults of the two tools", () => {
+	const limit = engineDefault + 1;
+	expect([limitedTimeout(undefined, limit, "kernel"), limitedTimeout(undefined, limit, "bash")]).toEqual([limit, undefined]);
+});
