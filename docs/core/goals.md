@@ -171,6 +171,28 @@ A goal item (`GET /goals/items`, `core/src/goals/read.rs`) keeps its own `since`
 - **`tasks_verified`.** The tasks whose run the core proved, each once. A task its agent only accepted, and a task whose proof waits for a recheck after a correction of the method or target, are not counted until the core proves it again.
 - **`flag`.** Null unless something is wrong; the first that holds of `limit` (an open `limit:<goal>` to-do), `stopped` (the goal stopped, or a planned task's last run was rejected or cancelled while no to-do of it is open and the drive does not take it up again), `stuck`, `overdue` (the goal's due day, or that of an open to-do of it, is before the person's own date: the date in the time zone of their LINA agent, UTC when none is set, as the to-do hold rule reads it; the owner's item routes set it, since the store's session date is not the person's) and `check_left` (a planned task's last run is `unverified`). A done goal has none. Time without news never sets it: a run that goes on for hours without a change leaves it null.
 
+## The board
+
+`GET /goals/board` (`core/src/goals/board.rs`, lina#384) is what waits on the person, what is under way and what ended, across all agents. It is read from the record each time and stores nothing. The core decides the groups and their order, so every client shows the same list. An item is in one group at most.
+
+| Group | What is in it | Order |
+| --- | --- | --- |
+| `needs_me` | Each to-do on the person that an agent opened, and each goal that waits for the person (below). | Earliest due date first, then those without one, longest waiting first. |
+| `working` | Each goal with a run queued, running or checking. The row names one run: a running one before a checking one before a queued one, then the newest. | When the goal was opened. |
+| `done` | Each goal that ended in the last 7 days and was not opened since. | Newest end first. |
+| `own` | The person's own open to-dos. | Earliest due date first, then those without one, oldest first. |
+
+A goal waits for the person when nothing else moves it on and no question of its own is open:
+
+- It stopped at a [limit](#goal-sessions-and-the-driver-loop), or it stopped and the last run of a planned task was rejected, was left unverified or was lost with its node. Opening the goal takes it off the board.
+- It is open, no run is under way, the last run of a planned task failed, and a request linked to it is `blocked` in `goals.request_ledger`. The driver starts nothing more on such a goal by itself. It stays on the board until the block clears, whether or not it is opened.
+
+Any other failed run in an open goal is not listed, since the goal's agent takes it up first. A goal its agent stopped with nothing failed is in `done` with the state `stopped`. A part handed to another agent reports to its parent goal, so it is in neither `needs_me` nor `done`. A goal the person ended is not in `done`. A question that went ahead on its recommendation is on nobody.
+
+`failure.line` is the line of the failed run, else the goal's line. An unverified run's own words are left out, as on the goal's card, because nothing checked them.
+
+`POST /goals/items/{id}/seen` records in `goals.goals.seen_at` that the person opened a goal that is done or stopped. A `seen_at` before `state_at` belongs to an earlier end, so a goal that was resumed and ended again is listed again. The mark changes neither `changed_at` nor `wake_tries`, and a second one writes nothing. On an open goal it writes nothing either: any write there gives the goal a new handoff scope and would cancel a handoff in progress.
+
 ## How the watcher checks area decisions
 
 When the configured watcher reads the goals, it checks open goals with a valid area. It uses the shared `concept` page at `areas/area-<hash>.md`. The hash is the lowercase SHA-256 of the exact area name in UTF-8. The title must match the area. Only current `owner` lines from the file with a message reference in `memory.line_sources` count. The watcher reads no source messages. The `area_page` tool writes these owner lines verbatim from the person's message and logs a matching `memory.corrections` row ([pages.md](pages.md#shared-refinements-and-protected-text)).
